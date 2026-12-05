@@ -39,7 +39,7 @@ You've got ax installed and a graph built. Here's where to go next.
 
 ## Running and deploying
 
-- [Headless Linux build](/guides/headless-linux/) — the build without a built-in interface, for servers, sandboxes, containers and CI.
+- [Headless ax](/guides/headless-ax/) — the build without a built-in interface, for Linux, macOS, Windows and WSL2, and for servers, sandboxes, containers and CI.
 - [Remote MCP](/guides/remote-mcp/) — `ax mcp remote serve`: authenticated HTTPS access for agents on other machines and for `ax-admin`.
 
 ## Reference
@@ -49,9 +49,9 @@ You've got ax installed and a graph built. Here's where to go next.
 - [Rust API](/reference/api/) — embed ax via the `ax-core` crate.
 - [Integrations](/reference/integrations/) — supported agents and manual setup.
 
-## Full ax (being phased out)
+## Full ax (not released)
 
-These pages describe parts that only the full ax has. They stay available while releases ship it.
+These pages describe parts that only the full ax has. They stay available for installations that still run the full ax.
 
 - [Command Center](/guides/command-center/) — policy, graph, memory, logging, and the /ship quality-gate dashboard of the full ax.
 - [Share Command Center](/guides/share/) — LAN token share, PWA, live action stream.

@@ -64,6 +64,13 @@ pub const SCHEMA_SQL: &str = include_str!("../schema.sql");
 /// The coding memory fixture, built in so the bake-off and evaluation run in any project.
 pub const CODING_FIXTURE: &str = include_str!("../../../benchmarks/memory/coding.json");
 
+/// Paraphrase questions over the coding fixture's memories that were written
+/// after the lexical challenger's synonym table and use none of its words.
+/// Challenger admission is measured on these instead of the fixture's own
+/// paraphrase question, which the table was tuned on.
+pub const PARAPHRASE_HELD_OUT: &str =
+    include_str!("../../../benchmarks/memory/paraphrase-held-out.json");
+
 /// Semantic blend weight beside the locked fusion mix. Stays zero until a
 /// held-out run versions a new weight set.
 pub const SEMANTIC_WEIGHT: f64 = 0.0;

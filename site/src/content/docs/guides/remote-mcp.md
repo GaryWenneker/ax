@@ -5,11 +5,11 @@ description: Serve an Ax project over authenticated HTTPS, so that ax-admin, Cha
 
 Remote MCP exposes Ax's existing context tools through an authenticated HTTP endpoint. Ax can run on a server, in a container or on your own computer while ChatGPT, an IDE or [ax-admin](/guides/remote-admin/) on another computer retrieves its rules, graph, memories and working context. The remote connection uses the same [Smart Output](/guides/smart-output/) dispatcher as local stdio.
 
-`ax mcp remote serve` is part of the [headless build](/guides/headless-linux/). A server is set up with a configuration file; see [Configure the server](#configure-the-server). A client gets in with an API key or with a browser sign-in at an external OAuth provider. For a ready-made server for one repository, see [Deploy to the cloud](/guides/headless-linux/#deploy-to-the-cloud).
+`ax mcp remote serve` is part of [headless ax](/guides/headless-ax/). A server is set up with a configuration file; see [Configure the server](#configure-the-server). A client gets in with an API key or with a browser sign-in at an external OAuth provider. For a ready-made server for one repository, see [Deploy to the cloud](/guides/headless-ax/#deploy-to-the-cloud).
 
 This guide describes the remote MCP feature. Availability requires a binary built from the feature or a release containing it. It does not claim that a local build has already been published or that your OAuth provider has been configured.
 
-The full ax, which is being phased out, can also generate a host from its Command Center, with a built-in authorization server where the owner approves each browser sign-in; see [Command Center](/guides/command-center/). A headless Ax has no place to approve those sign-ins.
+The full ax, which is no longer released, can also generate a host from its Command Center, with a built-in authorization server where the owner approves each browser sign-in; see [Command Center](/guides/command-center/). A headless Ax has no place to approve those sign-ins.
 
 ## What runs where
 
@@ -27,7 +27,15 @@ The computer that runs Ax must remain powered on and reachable. Sleep, a stopped
 
 ## Configure the server
 
-Initialize each project normally with `ax init`. Create a private JSON configuration outside your repository. Paths and subjects below are examples; replace them with your actual canonical project root and OAuth subject.
+For one project with the built-in sign-in, one command writes the configuration. Run it in the project folder after `ax init`:
+
+```bash
+ax mcp remote init --config ~/.ax/remote-mcp.json
+```
+
+It creates the file with the project, the built-in sign-in and an admin API key, prints the key once (only its SHA-256 is stored), and prints the `serve` command and the address to connect to. It never replaces an existing file. `--public-url https://ax.example.com` sets the HTTPS address of a tunnel or proxy; without it the configuration is for this computer. See [`ax mcp remote init`](/reference/cli/#ax-mcp-remote) for every flag.
+
+For more projects, an external OAuth provider or other options, write or extend the file by hand. Initialize each project normally with `ax init`. Create a private JSON configuration outside your repository. Paths and subjects below are examples; replace them with your actual canonical project root and OAuth subject.
 
 ```json
 {
@@ -73,7 +81,7 @@ For the example, connect clients to:
 https://ax.example.com/projects/my-project/mcp
 ```
 
-By default the listener binds `127.0.0.1` and serves plain HTTP. Put an HTTPS tunnel, proxy or ingress in front of it. Pass `--bind 0.0.0.0` only behind such an ingress, as the [hosted deployments](/guides/headless-linux/#deploy-to-the-cloud) do.
+By default the listener binds `127.0.0.1` and serves plain HTTP. Put an HTTPS tunnel, proxy or ingress in front of it. Pass `--bind 0.0.0.0` only behind such an ingress, as the [hosted deployments](/guides/headless-ax/#deploy-to-the-cloud) do.
 
 ### API keys without an OAuth provider
 
@@ -105,9 +113,17 @@ The `oauth` block is required. A server that only hands out API keys names the b
 }
 ```
 
-With `"built_in": true`, `issuer` must be `<public_url>/oauth` and `jwks_uri` must be `<public_url>/oauth/jwks`. `subjects` may not be empty. Browser sign-ins at the built-in authorization server are approved in the Command Center of the full ax. A headless Ax has no place to approve them, so with this configuration only the API keys get in. The `-server` container image writes a configuration of this shape.
+With `"built_in": true`, `issuer` must be `<public_url>/oauth` and `jwks_uri` must be `<public_url>/oauth/jwks`. `subjects` may not be empty. Browser sign-ins at the built-in authorization server are approved by a connection with the admin grant: in `ax-admin` under [Settings → Sign-ins](/guides/remote-admin/#sign-ins), or with the `ax_sign_ins` tool. The first admin connection is an API key, so a headless Ax needs at least one key with the admin grant before a browser sign-in can be approved. The `-server` container image writes a configuration of this shape.
 
-`sha256` is the SHA-256 of the key in hexadecimal, never the key itself. For example:
+`sha256` is the SHA-256 of the key in hexadecimal, never the key itself. One command creates a key and adds its hash to the configuration:
+
+```bash
+ax mcp remote key --config /absolute/path/remote-mcp.json --id ide-laptop --grant read
+```
+
+It prints the token once and the MCP address of each project the key may use. `--grant` is `read`, `write` or `admin` (the default); `--project my-project` limits the key to that project, and without it the key covers every project in the configuration. The file is changed only when the result is a configuration the server accepts. Restart `ax mcp remote serve` to load the key. Without `--config` the command writes nothing and prints the token, its hash and the entry to paste.
+
+By hand, the same hash comes from:
 
 ```bash
 KEY="$(openssl rand -hex 32)"
@@ -206,7 +222,7 @@ Merge the server entry into your existing file. The Ax proxy entry is shown unde
 
 A client entry does not issue credentials, authorize additional users or grant writes. Direct OAuth compatibility depends on the actual client surface/version and provider registration; valid JSON alone does not prove a successful login. To check that the public endpoint answers before anyone signs in, see [Verify your tunnel before signing in](#verify-your-tunnel-before-signing-in).
 
-The full ax, which is being phased out, also builds these client entries for you, with copy and download actions and an endpoint check, under **Settings → Connections → Remote MCP** in its Command Center; see [Command Center](/guides/command-center/).
+The full ax, which is no longer released, also builds these client entries for you, with copy and download actions and an endpoint check, under **Settings → Connections → Remote MCP** in its Command Center; see [Command Center](/guides/command-center/).
 
 ## Send and receive an Ax remote connection
 
@@ -242,9 +258,9 @@ ax mcp remote logout \
 
 Add `--write` to CLI login only when memory/policy writes are wanted and granted.
 
-Invalid state or issuer is rejected; cancellation, timeout, missing project permission and unavailable credential storage produce errors rather than a connected confirmation.
+Invalid state or issuer is rejected; cancellation, timeout, missing project permission and unavailable credential storage produce errors rather than a connected confirmation. When the provider denies or cancels the sign-in, the attempt fails at once, even when the provider leaves out the `iss` parameter on its error redirect; a reply with an authorization code still needs `iss` when the provider advertises it. At most 16 sign-ins can be pending at once; finished ones do not count, and their result stays readable for two minutes.
 
-Access and refresh tokens are kept in the OS credential store, with no plaintext fallback. A local metadata file records connection URLs/client IDs/expiry, without tokens. `ax mcp remote status` lists the saved connections; “Credentials saved” is stored state, not a continuous network health check. `ax mcp remote logout` removes local credentials and attempts provider revocation when the provider publishes that endpoint.
+Access and refresh tokens are kept in the OS credential store, with no plaintext fallback. A local metadata file records connection URLs/client IDs/expiry, without tokens. `ax mcp remote status` lists the saved connections; “Credentials saved” is stored state, not a continuous network health check. `ax mcp remote logout` removes local credentials and attempts provider revocation when the provider publishes that endpoint. It also removes the stored tokens of an address whose metadata entry is missing (there is then no provider to revoke them at), and a logout of an address with nothing stored succeeds without changing anything. Saving a sign-in checks that the metadata file can be read before the tokens are stored. If the metadata file then cannot be written (for example a full disk or missing permissions), the save fails and the new tokens of an address that had no entry are removed from the credential store again, on a best-effort basis; an address that is already listed keeps its tokens, since `logout` still finds them. Should that removal also fail, `logout` for the address still removes them.
 
 `ax-admin` uses the same sign-in and shares the stored tokens for that address with `ax mcp remote`; see [Browser sign-in](/guides/remote-admin/#browser-sign-in).
 
@@ -270,6 +286,8 @@ For stdio-only clients, first log in on that laptop, then configure its MCP proc
 
 The bridge sends authenticated HTTPS requests, preserves JSON-RPC responses, forwards the transport session and refreshes a saved token before expiry when possible. Its logs go to stderr; stdout carries MCP responses only.
 
+The bridge looks up the saved token once and keeps it while it is valid for more than 30 seconds, so a request does not read the OS credential store each time; it looks it up again shortly before expiry or after the server rejects it. A server may answer a request with a single JSON document or with a `text/event-stream` (as the Streamable HTTP transport allows); the bridge and the access check after sign-in read both and pass on the JSON-RPC response. In an event stream the bridge takes the response whose `id` matches the request and skips notifications and server-to-client requests; the bridge returns that response as soon as its event is complete, even if the server keeps the stream open afterwards. An error with `id` `null` (a server sends one when it cannot tell the request id, such as a parse error) is passed on with the request's id. A stream that ends without a response gives the IDE a JSON-RPC error for the request, so the request does not hang.
+
 The bridge keeps running when one request fails. When the server answers with an HTTP error (for example 403 for a tool that is unavailable remotely, 429 when the server is busy, or 503 while the project is re-indexed), the IDE gets a JSON-RPC error for that request with code `-32000`, the server's message and `data.httpStatus`. A line that is not JSON gets a parse error (`-32700`), and a line over 128 KiB gets `-32600`. When the server rejects the token (401), the bridge refreshes it once and retries. When the server no longer knows the session (404), for example after a restart, the bridge starts a new session with the IDE's original `initialize` request and retries.
 
 When a token refresh succeeds at the sign-in provider, the new tokens are saved right away, so a rotated refresh token is never lost. If the Ax server then answers 401 or 403, the refresh reports that the account lost access; if the server is briefly unavailable, the new token is used and the request reports the outage.
@@ -285,13 +303,15 @@ An IDE that can securely supply a custom Bearer header can alternatively use a l
 }
 ```
 
-This is not a valid literal key hash. Generate and store the original key outside version control. API-key access does not provide the browser login experience and is **not** the ChatGPT authentication route.
+This is not a valid literal key hash. Generate and store the original key outside version control.
+
+A credential with the [admin grant](#admin-access) can also make, change and remove the API keys of its project while the server runs, with the `ax_api_keys` tool or on the Settings page of [`ax-admin`](/guides/remote-admin/#api-keys). The server writes the change to this file, keeping every other field, and applies it without a restart. API-key access does not provide the browser login experience and is **not** the ChatGPT authentication route.
 
 ## Admin access
 
 Management tools (re-index, sync, policy reload, file list, usage reports and the MCP call log) are not offered remotely unless a credential has the admin grant. The grant is explicit and per project:
 
-- **API key:** add `"admin": true`. The key must also have `"write": true`.
+- **API key:** add `"admin": true`. The key must also have `"write": true`. `ax mcp remote key --config /absolute/path/remote-mcp.json` creates such a key and adds it.
 - **External OAuth provider:** add the subject to the project's `admin_subjects` (it must also be in `write_subjects`) and issue the access token with the `ax:admin` scope next to `ax:context` and `ax:write`.
 
 ```json
@@ -337,7 +357,12 @@ Each transport session is bound to the authenticated principal and selected proj
 
 Remote chat IDs are issued by the server. Pass the `session` from preflight on subsequent calls. Omit it for a new chat. Chat IDs and `ax_expand` cache IDs belong to the principal and project they were issued to, not to one transport session: after a reconnect (an expired session or a client restart) the same principal keeps using them. The server remembers the latest 4096 of each per principal and project, and forgets them when it restarts. A chat or cache ID that this principal was not issued, or that the server no longer knows, gets a tool error (`isError`) that says to omit `session` and start a new chat, or to run the query again. Local Cursor hooks are never used to identify a remote conversation. Keep the returned context hash only while the model still holds its snapshot.
 
-The HTTP endpoint supports Ax's existing **2025-03-26, 2025-06-18 and 2025-11-25** Streamable HTTP behavior with initialize and a transport session. It does not claim the revised 2026-07-28 protocol. POST returns JSON; notifications return empty 202; authenticated DELETE closes the transport session. There is no standalone GET notification stream.
+The HTTP endpoint speaks two eras of MCP on the same URL:
+
+- **2026-07-28 (stateless).** A request whose `params._meta` carries `io.modelcontextprotocol/protocolVersion` needs no `initialize` and no transport session. Each POST must send `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name`, matching the body. `server/discover` returns the supported versions, capabilities and instructions. Results carry `resultType`. GET and DELETE answer 405, and an `Mcp-Session-Id` header is ignored. Stateless requests run under the same principal, project and permission checks as sessions. They have their own engine per principal and project, with the same 30-minute idle expiry, and a limit of 600 requests per principal per minute. They never count against the session limits above.
+- **2025-11-25, 2025-06-18 and 2025-03-26 (legacy).** `initialize` opens a transport session as before. `initialize` never negotiates 2026-07-28. 2025-06-18 and 2025-03-26 are removed after 2027-07-28. Notifications return empty 202; authenticated DELETE closes the transport session.
+
+POST returns JSON. There is no standalone GET notification stream. A POST with neither a stateless version nor a session gets HTTP 400 with error `-32022`, which lists the supported versions.
 
 ## Smart Output, preflight and token use
 
@@ -378,7 +403,9 @@ Run native browser login on the laptop that will use the connection: its callbac
 | 403 | Account/project/scope or Origin denied. Inspect the explicit grant and requested scope. |
 | 404 for session | Unknown/expired transport session. Reconnect; do not reuse a session from another project. |
 | 400 protocol mismatch | Send the version negotiated by initialize with subsequent requests. |
-| 429 | Session or request limit reached: the server is busy, or this principal already has 4 requests in flight. Retry after active requests finish. |
+| 400 with `-32022` | Unsupported protocol version, or a request with neither a stateless version nor a session. Retry with a version from `error.data.supported`. |
+| 400 with `-32020` | A stateless request's `MCP-Protocol-Version`, `Mcp-Method` or `Mcp-Name` header disagrees with its body. |
+| 429 | Session or request limit reached: the server is busy, this principal already has 4 requests in flight, or it sent more than 600 stateless requests this minute. Retry after active requests finish. |
 | Credential store unavailable | Unlock/configure the OS credential store. Ax does not write plaintext credentials as a workaround. |
 | Tunnel cannot reach Ax after restart | Update a TCP upstream to the emitted actual port, or use the stable Unix socket option on macOS/Linux. |
 | OAuth works but connection fails | Check Ax's subject/project grant and that the access token targets the configured Ax resource. |

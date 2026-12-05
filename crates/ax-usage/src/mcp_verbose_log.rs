@@ -103,9 +103,18 @@ pub fn append_verbose_log(lines: &[String], project_root: Option<&Path>) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    // A new day's file means the log rotated: apply the project's opt-in
+    // `[retention]` limits to the older files.
+    let rotated = !path.exists();
     let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) else {
         return;
     };
+    if let (true, Some(root)) = (rotated, project_root) {
+        let root = strip_verbatim_prefix(root);
+        let limit = crate::retention::read_retention_settings(&root).verbose_log;
+        let today = rotation_calendar_date(Some(&root), Utc::now());
+        crate::retention::prune_verbose_logs(&root, limit, today);
+    }
     let ts = iso_timestamp_utc();
     let (session, turn) = correlation(project_root);
     for line in lines {
@@ -122,6 +131,10 @@ fn correlation(project_root: Option<&Path>) -> (Option<String>, Option<String>) 
     if let Some((session, turn)) = project_root.and_then(open_turn) {
         return (Some(session), Some(turn));
     }
+    // A CLI command bound to a session (`ax preflight`, `ax explore`, ...) logs under it.
+    if let Some((session, turn)) = crate::cli_session::log_correlation() {
+        return (Some(session), turn);
+    }
     (crate::read_active_cursor_session(), None)
 }
 
@@ -131,6 +144,12 @@ fn open_turn(root: &Path) -> Option<(String, String)> {
     let session = log_token(value.get("session_id")?.as_str()?)?;
     let turn = log_token(value.get("turn_id")?.as_str()?)?;
     Some((session, turn))
+}
+
+/// The chat of the turn that is open in this project, for a CLI call that
+/// carries no chat id of its own.
+pub(crate) fn open_turn_session(root: &Path) -> Option<String> {
+    open_turn(root).map(|(session, _)| session)
 }
 
 fn log_token(value: &str) -> Option<String> {
@@ -684,17 +703,44 @@ mod tests {
         assert!(nearest_dated_log_before(&dir, before3).is_none());
     }
 
-    fn tempfile_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ax-vlog-{}", uuid_simple()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A temporary project folder, removed when the test ends (also on panic).
+    struct TestDir {
+        _tmp: tempfile::TempDir,
+        path: PathBuf,
     }
 
-    fn uuid_simple() -> u64 {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0)
+    impl std::ops::Deref for TestDir {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.path
+        }
+    }
+
+    fn tempfile_dir() -> TestDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().to_path_buf();
+        TestDir { _tmp: tmp, path }
+    }
+
+    #[test]
+    fn rotation_keeps_old_logs_without_a_retention_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ax = tmp.path().join(".ax");
+        fs::create_dir_all(&ax).unwrap();
+        fs::write(ax.join("mcp-verbose-2020-01-01.log"), "old\n").unwrap();
+        append_verbose_log(&["inbound tool=ax_explore".to_string()], Some(tmp.path()));
+        assert!(ax.join("mcp-verbose-2020-01-01.log").is_file());
+    }
+
+    #[test]
+    fn rotation_applies_the_verbose_log_retention_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ax = tmp.path().join(".ax");
+        fs::create_dir_all(&ax).unwrap();
+        fs::write(ax.join("ship.toml"), "[retention]\nverbose_log_days = 30\n").unwrap();
+        fs::write(ax.join("mcp-verbose-2020-01-01.log"), "old\n").unwrap();
+        append_verbose_log(&["inbound tool=ax_explore".to_string()], Some(tmp.path()));
+        assert!(!ax.join("mcp-verbose-2020-01-01.log").exists());
+        assert!(current_log_path(Some(tmp.path())).is_file());
     }
 }

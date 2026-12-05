@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ax.offline/receipt-v1.schema.json",
+  "title": "ax offline receipt, schema version 1",
+  "description": "Written by ax only, after the database commit. Agents never write receipts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "schema_version", "event_id", "project_id", "status", "decided_at", "content_hash"],
+  "properties": {
+    "protocol": { "const": "ax.offline.receipt" },
+    "schema_version": { "const": 1 },
+    "event_id": { "type": "string" },
+    "project_id": { "type": "string" },
+    "status": { "enum": ["accepted", "already_imported", "deferred", "conflict", "rejected", "unauthorized", "unsupported_version", "invalid_project"] },
+    "decided_at": { "type": "string", "format": "date-time" },
+    "content_hash": { "type": "string", "description": "blake3 hex of the event file bytes" },
+    "canonical_ids": { "type": "object", "additionalProperties": { "type": "string" } },
+    "duplicate": { "type": "boolean" },
+    "attempts": { "type": "integer", "minimum": 0 },
+    "reason": { "type": "string" }
+  }
+}

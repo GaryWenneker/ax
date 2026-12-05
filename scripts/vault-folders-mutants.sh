@@ -16,9 +16,11 @@ ax_mutate web_suite "$fs" "        if part == \".\" || part == \"..\" ||" "     
 ax_mutate web_suite "$fs" "        if meta.file_type().is_symlink() {
             continue;
         }" ""
+# The folder list's validation lives in ax-memory; the Command Center's save goes through it.
+list="$root/crates/ax-memory/src/vault_folders.rs"
+ax_mutate web_suite "$list" "        if !seen.insert(folder.name.to_lowercase()) {" "        if false {"
+ax_mutate web_suite "$list" "        if !folder.path.is_absolute() {" "        if false {"
 cfg="$root/crates/ax-web/src/vault_folders.rs"
-ax_mutate web_suite "$cfg" "        if !seen.insert(folder.name.to_lowercase()) {" "        if false {"
-ax_mutate web_suite "$cfg" "        if !folder.path.is_absolute() {" "        if false {"
 ax_mutate web_suite "$cfg" "    if write && hub.readonly {" "    if false {"
 ax_mutate web_suite "$cfg" "    (!crate::dav::mount::allowed(headers, false, hub.port)).then(" "    false.then("
 ax_mutate web_suite "$cfg" "    for folder in list.iter().filter(|f| f.index && !unchanged(f)) {" "    for folder in list.iter().filter(|f| f.index) {"

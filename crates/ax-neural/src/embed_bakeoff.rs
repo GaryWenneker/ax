@@ -23,23 +23,26 @@ fn locked_questions(fixture: &CodingFixture) -> impl Iterator<Item = &CodingQues
         .filter(|q| LOCKED.contains(&q.family.as_str()))
 }
 
-/// Locked-family metrics and the median per-question latency of one embedding candidate.
-/// Document vectors are computed before timing, so every candidate's latency is query
-/// embedding plus ranking. The first embedding error is returned.
+/// Locked-family metrics, hits per locked family and the median per-question latency
+/// of one embedding candidate. Document vectors are computed before timing, so every
+/// candidate's latency is query embedding plus ranking. The first embedding error is
+/// returned.
 fn measure_locked(
     fixture: &CodingFixture,
     embed: Embed<'_>,
     docs: &[(String, Vec<f32>)],
-) -> Result<(Acc, f64), String> {
+) -> Result<(Acc, f64, FamilyHits), String> {
     let mut times = Vec::new();
     let mut acc = Acc::default();
+    let mut families = FamilyHits::default();
     for q in locked_questions(fixture) {
         let t0 = Instant::now();
         let ranked = rank_with_doc_vectors(&q.prompt, embed, docs)?;
         times.push(t0.elapsed().as_secs_f64() * 1_000_000.0);
         acc.observe(EMBED_BAKEOFF, Some(&q.family), &q.relevant, &ranked);
+        families.observe(&q.family, &q.relevant, &ranked);
     }
-    Ok((acc, crate::fixture::median(&mut times)))
+    Ok((acc, crate::fixture::median(&mut times), families))
 }
 
 /// One measured embedding candidate, or a `failed` candidate naming the embedding error.
@@ -47,8 +50,54 @@ fn embedding_candidate(fixture: &CodingFixture, id: &str, method: &str, embed: E
     let measured =
         doc_vectors(fixture, embed).and_then(|docs| measure_locked(fixture, embed, &docs));
     match measured {
-        Ok((acc, median)) => candidate_measured(id, method, false, false, acc, median),
+        Ok((acc, median, families)) => {
+            let mut candidate = candidate_measured(id, method, false, false, acc, median);
+            candidate["families"] = families.to_json();
+            candidate
+        }
         Err(reason) => candidate_failed(id, method, false, &reason),
+    }
+}
+
+/// One question's hit under the bake-off family rules: the named memory first
+/// for `named_trigger`, nothing returned for `abstention`, and a relevant
+/// memory in the top 3 for every other family (an embedding ranker returns
+/// every document, so "anywhere in the list" would always hit).
+fn family_hit(family: &str, relevant: &[String], ranked: &[String]) -> bool {
+    match family {
+        "named_trigger" => relevant
+            .first()
+            .is_some_and(|named| ranked.first() == Some(named)),
+        "abstention" => relevant.is_empty() && ranked.is_empty(),
+        _ => relevant
+            .iter()
+            .any(|id| ranked.iter().take(3).any(|got| got == id)),
+    }
+}
+
+/// Scored questions and hits per locked family (`{family: {scored, hits}}`),
+/// so a promotion gate can compare a candidate with hash-v1 family by family.
+#[derive(Default)]
+struct FamilyHits(std::collections::BTreeMap<String, (u64, u64)>);
+
+impl FamilyHits {
+    fn observe(&mut self, family: &str, relevant: &[String], ranked: &[String]) {
+        let entry = self.0.entry(family.to_string()).or_default();
+        entry.0 += 1;
+        if family_hit(family, relevant, ranked) {
+            entry.1 += 1;
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        Value::Object(
+            self.0
+                .iter()
+                .map(|(family, (scored, hits))| {
+                    (family.clone(), json!({ "scored": scored, "hits": hits }))
+                })
+                .collect(),
+        )
     }
 }
 
@@ -138,11 +187,21 @@ fn candidate_measured(
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often the bake-off ran on the current thread, so a test can show a
+    /// caller did not run it on an async runtime thread.
+    pub(crate) static RAN_ON_THIS_THREAD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Runs the Phase 3 embed bake-off. Does not link ONNX/Candle; reports them `not_built`.
 pub fn run_embed_bakeoff(fixture_text: &str) -> Result<Value, String> {
+    #[cfg(test)]
+    RAN_ON_THIS_THREAD.with(|count| count.set(count.get() + 1));
     let fixture = load_coding_fixture(fixture_text)?;
 
     let mut lex_times = Vec::new();
+    let mut lex_families = FamilyHits::default();
     let lex_acc = {
         let mut acc = Acc::default();
         for q in fixture
@@ -154,6 +213,7 @@ pub fn run_embed_bakeoff(fixture_text: &str) -> Result<Value, String> {
             let ranked = lexical_rank(&fixture, &q.prompt);
             lex_times.push(t0.elapsed().as_secs_f64() * 1_000_000.0);
             acc.observe(EMBED_BAKEOFF, Some(&q.family), &q.relevant, &ranked);
+            lex_families.observe(&q.family, &q.relevant, &ranked);
         }
         acc
     };
@@ -180,6 +240,7 @@ pub fn run_embed_bakeoff(fixture_text: &str) -> Result<Value, String> {
             lex_median,
         ),
     ];
+    candidates[1]["families"] = lex_families.to_json();
 
     if let Some(backend) = crate::runtime::active() {
         candidates.push(embedding_candidate(
@@ -208,7 +269,7 @@ pub fn run_embed_bakeoff(fixture_text: &str) -> Result<Value, String> {
                 let embed: Embed<'_> = &crate::onnx_embed::try_embed_text;
                 let measured = (|| -> Result<Value, String> {
                     let docs = doc_vectors(&fixture, embed)?;
-                    let (acc, median) = measure_locked(&fixture, embed, &docs)?;
+                    let (acc, median, families) = measure_locked(&fixture, embed, &docs)?;
                     let paraphrase = acc.paraphrase_recall_at_3();
                     let mut held = Acc::default();
                     let mut hash_held = Acc::default();
@@ -224,6 +285,7 @@ pub fn run_embed_bakeoff(fixture_text: &str) -> Result<Value, String> {
                     }
                     let mut cand =
                         candidate_measured(ONNX_ID, ONNX_METHOD, true, true, acc, median);
+                    cand["families"] = families.to_json();
                     if let Ok((path, sum)) = crate::onnx_embed::loaded_model() {
                         cand["modelPath"] = json!(path.display().to_string());
                         cand["checksum"] = json!(sum);
@@ -655,10 +717,63 @@ mod tests {
         let docs = doc_vectors(&fixture, &embed).unwrap();
         let after_docs = calls.get();
         assert_eq!(after_docs, docs.len());
-        let (acc, _) = measure_locked(&fixture, &embed, &docs).unwrap();
+        let (acc, _, _) = measure_locked(&fixture, &embed, &docs).unwrap();
         let questions = locked_questions(&fixture).count();
         assert_eq!(calls.get() - after_docs, questions);
         assert!(acc.summary(SummaryStyle::EmbedBakeoff)["questionsScored"].as_u64() > Some(0));
+    }
+
+    #[test]
+    fn measured_candidates_report_hits_per_locked_family() {
+        let report = run_embed_bakeoff(crate::CODING_FIXTURE).unwrap();
+        let fixture = load_coding_fixture(crate::CODING_FIXTURE).unwrap();
+        for id in ["hash-v1", "lexical-semantic-cpu"] {
+            let candidate = report["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == id)
+                .unwrap();
+            for family in LOCKED {
+                let expected = fixture
+                    .questions
+                    .iter()
+                    .filter(|q| q.family == *family)
+                    .count() as u64;
+                let summary = &candidate["families"][*family];
+                assert_eq!(summary["scored"].as_u64(), Some(expected), "{id} {family}");
+                assert!(
+                    summary["hits"].as_u64().unwrap() <= expected,
+                    "{id} {family}: {summary}"
+                );
+            }
+        }
+        // hash-v1 ranks every document, so it never abstains, and the named
+        // memory is its top result for the named-trigger question.
+        let hash = &report["candidates"][0];
+        assert_eq!(hash["id"], "hash-v1");
+        assert_eq!(hash["families"]["abstention"]["hits"], 0, "{hash}");
+    }
+
+    #[test]
+    fn a_family_hit_follows_the_bakeoff_rules() {
+        let ids = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let named = ids(&["a"]);
+        assert!(family_hit("named_trigger", &named, &ids(&["a", "b"])));
+        assert!(!family_hit("named_trigger", &named, &ids(&["b", "a"])));
+        assert!(family_hit("abstention", &[], &[]));
+        assert!(!family_hit("abstention", &[], &ids(&["a"])));
+        assert!(family_hit(
+            "delivery_budget",
+            &named,
+            &ids(&["x", "y", "a"])
+        ));
+        assert!(!family_hit(
+            "delivery_budget",
+            &named,
+            &ids(&["x", "y", "z", "a"])
+        ));
+        assert!(family_hit("paraphrase", &named, &ids(&["x", "a"])));
     }
 
     #[test]

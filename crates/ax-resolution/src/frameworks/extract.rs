@@ -18,13 +18,38 @@ impl FrameworkExtractResult {
     }
 }
 
+/// A regex compiled once per process from a literal pattern.
+macro_rules! static_regex {
+    ($pattern:expr) => {{
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        RE.get_or_init(|| regex::Regex::new($pattern).expect("valid static regex"))
+    }};
+}
+pub(crate) use static_regex;
+
+/// 1-based line numbers for byte offsets, by binary search over the line
+/// starts, so numbering every match of a file is not quadratic.
+pub struct LineIndex {
+    starts: Vec<usize>,
+}
+
+impl LineIndex {
+    pub fn new(text: &str) -> Self {
+        let mut starts = vec![0];
+        starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+        Self { starts }
+    }
+
+    /// The 1-based line that holds byte `offset`.
+    pub fn line_of(&self, offset: usize) -> i32 {
+        self.starts.partition_point(|&s| s <= offset) as i32
+    }
+}
+
+/// The persisted id of a framework node; the same function extraction uses
+/// (see [`ax_utils::stable_node_id`]).
 pub fn stable_node_id(file_path: &str, qualified_name: &str) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    let mut hasher = DefaultHasher::new();
-    file_path.hash(&mut hasher);
-    qualified_name.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    ax_utils::stable_node_id(file_path, qualified_name)
 }
 
 pub fn now_ms() -> i64 {

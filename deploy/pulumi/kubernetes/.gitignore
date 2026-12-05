@@ -1,0 +1,4 @@
+# Pulumi program for the ax headless remote MCP server: build output and dependencies are
+# not committed (package-lock.json is). https://getax.wenneker.io/deploy/
+node_modules/
+bin/

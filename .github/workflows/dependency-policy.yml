@@ -1,9 +1,27 @@
 # Automatically checks dependency changes without enabling the suspended CI/release pipelines.
+# Runs only for pull requests that change what it checks: lockfiles and manifests, the PHP
+# pins in workflows and Dockerfiles, and its own scripts. A website-only change skips it.
 name: Dependency Policy
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "**/package.json"
+      - "**/package-lock.json"
+      - ".github/workflows/**"
+      - ".github/dependabot.yml"
+      - "Dockerfile"
+      - "Dockerfile.*"
+      - "*.Dockerfile"
+      - "scripts/check_dependency_age.py"
+      - "scripts/test_dependency_age.py"
+      - "scripts/check_dependency_advisories.py"
+      - "scripts/test_dependency_advisories.py"
+      - "scripts/lcm_autofix.py"
+      - "scripts/test_lcm_autofix.py"
 
 permissions:
   contents: read

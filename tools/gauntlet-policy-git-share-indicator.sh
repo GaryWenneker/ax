@@ -10,9 +10,9 @@ echo "== isGitShared unit tests =="
 (cd crates/ax-web/web-ui && node --experimental-strip-types --test src/gitShare.test.ts)
 
 echo "== UI wiring =="
-grep -q 'GitShareDot' crates/ax-web/web-ui/src/pages/PolicyRules.tsx \
+grep -q 'GitShareDot' crates/ax-web/web-ui/src/components/ui/PolicyCalmList.tsx \
   || { echo "FAIL: Rules missing GitShareDot" >&2; exit 1; }
-grep -q 'GitShareDot' crates/ax-web/web-ui/src/pages/PolicySkills.tsx \
+grep -q 'PolicyCalmList' crates/ax-web/web-ui/src/pages/PolicySkills.tsx \
   || { echo "FAIL: Skills missing GitShareDot" >&2; exit 1; }
 grep -q 'GitShareStatus' crates/ax-web/web-ui/src/components/PolicyMetaView.tsx \
   || { echo "FAIL: meta missing GitShareStatus" >&2; exit 1; }

@@ -56,6 +56,7 @@ pub async fn import_policy_from_files(
     project_root: &Path,
     mode: ImportMode,
 ) -> Result<PolicyIndexResult, AxError> {
+    let _writer = crate::write_lock::policy_write_lock(project_root).await;
     let _ = crate::agents_share::migrate_legacy_policy_to_agents(project_root);
     crate::hierarchy::ensure_scope_dirs(project_root, crate::types::PolicyScope::Project)
         .map_err(|e| AxError::Other(e.to_string()))?;
@@ -88,10 +89,38 @@ pub async fn import_policy_from_files(
         .map(|(d, _)| d.frontmatter.name.clone())
         .collect();
 
+    // Decide with reads only whether anything changes. An unchanged policy, the
+    // common case, takes no write lock at all: a deferred transaction that read
+    // first and then ran the prune `DELETE` got SQLITE_BUSY (code 5) at once,
+    // without the busy handler, whenever any other connection was writing.
+    {
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
+        let changes = import_changes(
+            &mut conn,
+            &rules,
+            &skills,
+            (mode == ImportMode::Replace).then_some((&seen_rules, &seen_skills, &kept_paths)),
+        )
+        .await?;
+        if !changes {
+            return Ok(PolicyIndexResult {
+                rules_indexed,
+                skills_indexed,
+                skipped,
+            });
+        }
+    }
+
     // One transaction: a reader never sees a half-updated policy, and rows whose content did
     // not change are not rewritten (so the matcher cache generation stays the same).
+    // `BEGIN IMMEDIATE` takes the write lock before the first read, so SQLite's busy
+    // handler waits for another writer (in this or another process) instead of failing,
+    // and the stored state read below cannot go stale before the writes.
     let mut tx = pool
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
     let stored_rules = stored_state(&mut tx, PruneTable::Rules).await?;
@@ -232,14 +261,16 @@ impl StoredState {
     }
 }
 
+// The queries below interpolate only fixed table and column names (`PruneTable::names`,
+// `RULE_SELECT`, `SKILL_SELECT`) or a `?` placeholder list, so `AssertSqlSafe` holds.
 async fn stored_state(
     conn: &mut sqlx::SqliteConnection,
     table: PruneTable,
 ) -> Result<std::collections::HashMap<String, StoredState>, AxError> {
     let (table_name, key) = table.names();
-    let rows: Vec<(String, String, String, String, Option<String>)> = sqlx::query_as(&format!(
+    let rows: Vec<(String, String, String, String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {key}, content_hash, COALESCE(scope, 'project'), source_path, stub_path FROM {table_name}"
-    ))
+    )))
     .fetch_all(&mut *conn)
     .await
     .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
@@ -664,6 +695,9 @@ pub async fn ensure_policy_ready(
             {
                 import_policy_from_files(pool, project_root, ImportMode::Merge).await
             } else {
+                // This refresh writes rows, so it takes turns with saves and
+                // index passes (the import above takes the lock itself).
+                let _writer = crate::write_lock::policy_write_lock(project_root).await;
                 // Only rows explicitly authored in files may refresh in database mode.
                 // A stale export of a database-owned row is never imported here.
                 // A file that is missing, unreadable or renamed to another id keeps its stored
@@ -832,9 +866,9 @@ async fn stored_rows(
         Option<String>,
     );
     let (table_name, key) = table.names();
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {key}, content_hash, COALESCE(scope, 'project'), source_path, stub_path, storage, properties FROM {table_name}"
-    ))
+    )))
     .fetch_all(&mut *conn)
     .await
     .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
@@ -1029,19 +1063,53 @@ impl PruneTable {
     }
 }
 
-/// Delete file-backed rows not on disk; keep `storage = 'database'` overrides and rows whose
-/// source file (or stub) is in `kept_paths` because it exists but could not be parsed.
-async fn prune_hybrid(
+/// True when an import would write: a row to upsert, or (with `prune`) a row to delete.
+/// Reads only, so it takes no write lock.
+async fn import_changes(
     conn: &mut sqlx::SqliteConnection,
-    table: PruneTable,
-    keep: &[String],
-    kept_paths: &[String],
-) -> Result<(), AxError> {
-    let (table_name, key) = table.names();
+    rules: &[(PolicyRuleDoc, String)],
+    skills: &[(PolicySkillDoc, String)],
+    prune: Option<(&Vec<String>, &Vec<String>, &Vec<String>)>,
+) -> Result<bool, AxError> {
+    let stored_rules = stored_state(conn, PruneTable::Rules).await?;
+    for (doc, hash) in rules {
+        let current = StoredState::of(
+            hash,
+            &doc.frontmatter.scope,
+            &doc.source_path,
+            &doc.stub_path,
+        );
+        if stored_rules.get(&doc.frontmatter.id) != Some(&current) {
+            return Ok(true);
+        }
+    }
+    let stored_skills = stored_state(conn, PruneTable::Skills).await?;
+    for (doc, hash) in skills {
+        let current = StoredState::of(
+            hash,
+            &doc.frontmatter.scope,
+            &doc.source_path,
+            &doc.stub_path,
+        );
+        if stored_skills.get(&doc.frontmatter.name) != Some(&current) {
+            return Ok(true);
+        }
+    }
+    if let Some((seen_rules, seen_skills, kept_paths)) = prune {
+        if prune_count(conn, PruneTable::Rules, seen_rules, kept_paths).await? > 0
+            || prune_count(conn, PruneTable::Skills, seen_skills, kept_paths).await? > 0
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The `WHERE` clause shared by [`prune_hybrid`] and [`prune_count`], with its binds.
+fn prune_filter(table: PruneTable, keep: &[String], kept_paths: &[String]) -> String {
+    let (_, key) = table.names();
     let placeholders = |n: usize| vec!["?"; n].join(",");
-    let mut sql = format!(
-        "DELETE FROM {table_name} WHERE COALESCE(NULLIF(storage, ''), 'files') != 'database'"
-    );
+    let mut sql = "WHERE COALESCE(NULLIF(storage, ''), 'files') != 'database'".to_string();
     if !keep.is_empty() {
         sql.push_str(&format!(" AND {key} NOT IN ({})", placeholders(keep.len())));
     }
@@ -1051,7 +1119,49 @@ async fn prune_hybrid(
             " AND source_path NOT IN ({p}) AND COALESCE(stub_path, '') NOT IN ({p})"
         ));
     }
-    let mut q = sqlx::query(&sql);
+    sql
+}
+
+/// How many rows [`prune_hybrid`] would delete. Reads only.
+async fn prune_count(
+    conn: &mut sqlx::SqliteConnection,
+    table: PruneTable,
+    keep: &[String],
+    kept_paths: &[String],
+) -> Result<i64, AxError> {
+    let (table_name, _) = table.names();
+    let sql = format!(
+        "SELECT COUNT(*) FROM {table_name} {}",
+        prune_filter(table, keep, kept_paths)
+    );
+    let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
+    for id in keep {
+        q = q.bind(id);
+    }
+    for _ in 0..2 {
+        for path in kept_paths {
+            q = q.bind(path);
+        }
+    }
+    q.fetch_one(&mut *conn)
+        .await
+        .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))
+}
+
+/// Delete file-backed rows not on disk; keep `storage = 'database'` overrides and rows whose
+/// source file (or stub) is in `kept_paths` because it exists but could not be parsed.
+async fn prune_hybrid(
+    conn: &mut sqlx::SqliteConnection,
+    table: PruneTable,
+    keep: &[String],
+    kept_paths: &[String],
+) -> Result<(), AxError> {
+    let (table_name, _) = table.names();
+    let sql = format!(
+        "DELETE FROM {table_name} {}",
+        prune_filter(table, keep, kept_paths)
+    );
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
     for id in keep {
         q = q.bind(id);
     }
@@ -1079,11 +1189,12 @@ const SKILL_SELECT: &str = "SELECT name, description, COALESCE(always_apply, 0) 
          FROM policy_skills";
 
 pub async fn list_rules(pool: &SqlitePool) -> Result<Vec<PolicyRuleRow>, AxError> {
-    let rows =
-        sqlx::query_as::<_, RuleDbRow>(&format!("{RULE_SELECT} ORDER BY id COLLATE NOCASE ASC"))
-            .fetch_all(pool)
-            .await
-            .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
+    let rows = sqlx::query_as::<_, RuleDbRow>(sqlx::AssertSqlSafe(format!(
+        "{RULE_SELECT} ORDER BY id COLLATE NOCASE ASC"
+    )))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
     Ok(rows.into_iter().map(RuleDbRow::into_row).collect())
 }
 
@@ -1101,9 +1212,9 @@ pub async fn list_rules_enriched(
 }
 
 pub async fn list_skills(pool: &SqlitePool) -> Result<Vec<PolicySkillRow>, AxError> {
-    let rows = sqlx::query_as::<_, SkillDbRow>(&format!(
+    let rows = sqlx::query_as::<_, SkillDbRow>(sqlx::AssertSqlSafe(format!(
         "{SKILL_SELECT} ORDER BY name COLLATE NOCASE ASC"
-    ))
+    )))
     .fetch_all(pool)
     .await
     .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
@@ -1155,20 +1266,23 @@ pub fn enrich_skill_row(row: &mut PolicySkillRow, default: PolicyStorage) {
 }
 
 pub async fn get_rule(pool: &SqlitePool, id: &str) -> Result<Option<PolicyRuleRow>, AxError> {
-    let row = sqlx::query_as::<_, RuleDbRow>(&format!("{RULE_SELECT} WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
+    let row =
+        sqlx::query_as::<_, RuleDbRow>(sqlx::AssertSqlSafe(format!("{RULE_SELECT} WHERE id = ?")))
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
     Ok(row.map(RuleDbRow::into_row))
 }
 
 pub async fn get_skill(pool: &SqlitePool, name: &str) -> Result<Option<PolicySkillRow>, AxError> {
-    let row = sqlx::query_as::<_, SkillDbRow>(&format!("{SKILL_SELECT} WHERE name = ?"))
-        .bind(name)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
+    let row = sqlx::query_as::<_, SkillDbRow>(sqlx::AssertSqlSafe(format!(
+        "{SKILL_SELECT} WHERE name = ?"
+    )))
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
     Ok(row.map(SkillDbRow::into_row))
 }
 
@@ -1754,19 +1868,20 @@ mod tests {
             .await
             .unwrap();
         for table in ["global_policy_rules", "global_policy_skills"] {
-            sqlx::query(&format!(
+            // Test-only: a literal table name.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TABLE {table} (project_id INTEGER NOT NULL, item_id TEXT NOT NULL,
                     payload TEXT NOT NULL, synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     level TEXT NOT NULL DEFAULT 'global', PRIMARY KEY (project_id, item_id))"
-            ))
+            )))
             .execute(&pool)
             .await
             .unwrap();
         }
         for (table, name, body, level) in rows {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO {table} (project_id, item_id, payload, level) VALUES (1, ?, ?, ?)"
-            ))
+            )))
             .bind(name)
             .bind(serde_json::json!({ "body": body }).to_string())
             .bind(level)
@@ -2226,5 +2341,47 @@ mod tests {
         let doc = parse_rule_file(Path::new("db-only.mdc"), raw).unwrap();
         upsert_rule_doc(&pool, &doc).await.unwrap();
         assert!(!policy_disk_stale(&pool, root).await.unwrap());
+    }
+}
+
+#[cfg(test)]
+mod write_lock_tests {
+    use super::*;
+
+    /// The database-mode refresh of file-owned rows writes rows, so it waits
+    /// for a save that holds the policy write lock instead of putting an
+    /// older file body back underneath it.
+    #[tokio::test]
+    async fn the_database_mode_refresh_waits_for_the_policy_write_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        std::fs::create_dir_all(root.join(".ax")).unwrap();
+        let db = ax_db::Database::open(&root.join(".ax").join("ax.db"))
+            .await
+            .unwrap();
+        let pool = db.pool().clone();
+        std::fs::write(root.join("ax.json"), r#"{"policy":{"storage":"database"}}"#).unwrap();
+        let file = root.join(".agents/rules/held.mdc");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            "---\nid: held\nlevel: INFO\nalwaysApply: true\n---\nbody\n",
+        )
+        .unwrap();
+        // The first call imports into the empty database.
+        ensure_policy_ready(&pool, &root).await.unwrap();
+
+        let writer = crate::write_lock::policy_write_lock(&root).await;
+        let mut refresh = {
+            let (pool, root) = (pool.clone(), root.clone());
+            tokio::spawn(async move { ensure_policy_ready(&pool, &root).await.map(|_| ()) })
+        };
+        let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut refresh).await;
+        assert!(
+            early.is_err(),
+            "the refresh wrote rows while another writer held the lock"
+        );
+        drop(writer);
+        refresh.await.unwrap().unwrap();
     }
 }

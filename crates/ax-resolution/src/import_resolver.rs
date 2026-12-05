@@ -155,8 +155,17 @@ impl ImportResolver {
         }
         if import_path.starts_with('.') {
             let from_dir = Path::new(from_file).parent().unwrap_or(Path::new(""));
-            let joined = from_dir.join(import_path);
-            return vec![joined.to_string_lossy().replace('\\', "/")];
+            let joined = from_dir
+                .join(import_path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            // The index stores normalized paths, so drop `.` and `..`
+            // segments; a path that climbs above the root matches nothing.
+            let normalized = normalize_rel(&joined);
+            if normalized == ".." || normalized.starts_with("../") {
+                return Vec::new();
+            }
+            return vec![normalized];
         }
         match &self.base_url {
             Some(base) => vec![join_rel(base, import_path)],
@@ -398,5 +407,35 @@ mod alias_tests {
         fs::write(dir.path().join("foo.ts"), "export const x = 1").expect("write");
         let r = ImportResolver::new(dir.path());
         assert_eq!(r.resolve_to_indexed_file("src/main.ts", "@crate/foo"), None);
+    }
+
+    #[test]
+    fn relative_imports_from_a_subdirectory_are_normalized() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for f in ["src/app/greet.ts", "src/lib/util.ts", "src/app/main.ts"] {
+            let full = dir.path().join(f);
+            fs::create_dir_all(full.parent().unwrap()).expect("mkdir");
+            fs::write(full, "export const x = 1").expect("write");
+        }
+        let r = ImportResolver::new(dir.path());
+        assert_eq!(
+            r.resolve_to_indexed_file("src/app/main.ts", "./greet"),
+            Some("src/app/greet.ts".to_string())
+        );
+        assert_eq!(
+            r.resolve_to_indexed_file("src/app/main.ts", "../lib/util"),
+            Some("src/lib/util.ts".to_string())
+        );
+        assert_eq!(
+            r.resolve_import("./a/../greet", "src/app/main.ts"),
+            Some("src/app/greet".to_string())
+        );
+    }
+
+    #[test]
+    fn relative_imports_cannot_climb_above_the_project_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let r = ImportResolver::new(dir.path());
+        assert_eq!(r.resolve_import("../../outside", "src/main.ts"), None);
     }
 }

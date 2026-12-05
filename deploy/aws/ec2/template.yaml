@@ -1,0 +1,200 @@
+# AWS CloudFormation: the ax remote MCP server on one Amazon EC2 instance (Ubuntu 24.04) with
+# an encrypted gp3 root volume and an Elastic IP. The user data writes /etc/ax-mcp/ax.env and
+# runs deploy/scripts/install-host.sh, which installs Podman, the Quadlet units and Caddy;
+# Caddy gets a certificate for DomainName once DNS points at the Elastic IP.
+#
+#   aws cloudformation deploy --template-file template.yaml --stack-name ax-mcp \
+#     --capabilities CAPABILITY_IAM --parameter-overrides VpcId=... SubnetId=... \
+#     DomainName=ax.example.com RepoUrl=... ApiKey=...
+#
+# No SSH: port 22 is not opened and no key pair is set; use Session Manager.
+# Deployment Center: https://getax.wenneker.io/deploy/
+AWSTemplateFormatVersion: "2010-09-09"
+Description: ax remote MCP server on one Amazon EC2 instance with Podman, Caddy and an encrypted EBS volume. https://getax.wenneker.io/deploy/
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Network
+        Parameters: [VpcId, SubnetId, DomainName]
+      - Label:
+          default: ax
+        Parameters: [RepoUrl, ApiKey, ApiKeyWrite, AxVersion]
+      - Label:
+          default: Instance
+        Parameters: [InstanceType, Architecture, UbuntuAmiArm64, UbuntuAmiAmd64]
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC of the subnet.
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: A public subnet (route to an internet gateway) for the instance.
+  DomainName:
+    Type: String
+    AllowedPattern: ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$
+    Description: The HTTPS name you point (A record) at the Elastic IP, for example ax.example.com. Becomes AX_PUBLIC_URL=https://<DomainName>.
+  RepoUrl:
+    Type: String
+    NoEcho: true
+    MinLength: 1
+    Description: Git URL of the repository to serve (AX_REPO_URL). Hidden because it can hold a token.
+  ApiKey:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+    AllowedPattern: ^\S+$
+    ConstraintDescription: at least 32 characters, no spaces (openssl rand -hex 32)
+    Description: API key for the MCP endpoint (AX_API_KEY), at least 32 characters, for example openssl rand -hex 32.
+  ApiKeyWrite:
+    Type: String
+    Default: "0"
+    AllowedValues: ["0", "1"]
+    Description: 1 lets the key write memories and policy; 0 keeps it read-only.
+  AxVersion:
+    Type: String
+    Default: 2026.3.0
+    AllowedPattern: ^\d+\.\d+\.\d+$
+    Description: ax release; the image is ghcr.io/garywenneker/ax-slim:<AxVersion>-server. Never latest.
+  InstanceType:
+    Type: String
+    Default: t4g.small
+    Description: Must match Architecture (t4g, m7g, c7g are arm64; t3, m7i are amd64). 2 GiB of memory or more.
+  Architecture:
+    Type: String
+    Default: arm64
+    AllowedValues: [arm64, amd64]
+    Description: CPU architecture of InstanceType; picks the Ubuntu 24.04 image.
+  UbuntuAmiArm64:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id
+    Description: Canonical's public SSM parameter for Ubuntu 24.04 on arm64. Leave the default.
+  UbuntuAmiAmd64:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+    Description: Canonical's public SSM parameter for Ubuntu 24.04 on amd64. Leave the default.
+
+Conditions:
+  IsArm64: !Equals [!Ref Architecture, arm64]
+
+Resources:
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ax-mcp, HTTP and HTTPS for Caddy; no SSH
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - Description: HTTPS
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+        - Description: HTTPS over IPv6
+          IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIpv6: ::/0
+        - Description: HTTP, for the ACME challenge and the redirect to HTTPS
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - Description: HTTP over IPv6
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIpv6: ::/0
+
+  # Session Manager instead of SSH; no other permissions.
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !If [IsArm64, !Ref UbuntuAmiArm64, !Ref UbuntuAmiAmd64]
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      SubnetId: !Ref SubnetId
+      SecurityGroupIds: [!Ref SecurityGroup]
+      MetadataOptions:
+        HttpTokens: required
+        HttpEndpoint: enabled
+        HttpPutResponseHopLimit: 1
+      BlockDeviceMappings:
+        # Holds the Podman volume ax-data (/home/ax in the container: checkout, index, state).
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 20
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-ax-mcp
+      # The API key and the repository URL are in this user data. Anyone with root on the
+      # instance can read user data through the instance metadata service (IMDSv2), and IAM
+      # users with ec2:DescribeInstanceAttribute can read it too. Rotate the key after the first
+      # start: write a new AX_API_KEY into /etc/ax-mcp/ax.env and run systemctl restart ax-mcp.
+      # The quoted heredoc keeps the shell from expanding anything in the values.
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          umask 077
+          install -d -m 700 /etc/ax-mcp
+          cat > /etc/ax-mcp/ax.env <<'AX_ENV'
+          AX_PUBLIC_URL=https://${DomainName}
+          AX_REPO_URL=${RepoUrl}
+          AX_API_KEY=${ApiKey}
+          AX_API_KEY_WRITE=${ApiKeyWrite}
+          AX_ENV
+          chmod 600 /etc/ax-mcp/ax.env
+          # Pin the image to AxVersion: fetch the Quadlet units, set the tag, and let
+          # install-host.sh use them. It keeps /etc/ax-mcp/ax.env because AX_API_KEY is not
+          # exported here.
+          base=https://getax.wenneker.io/deploy
+          units=/var/lib/ax-mcp/units
+          install -d -m 700 "$units"
+          for unit in ax-mcp.container ax-caddy.container ax-mcp.network ax-data.volume; do
+            curl -fsSL --retry 5 "$base/podman/quadlet/$unit" -o "$units/$unit"
+          done
+          sed -i 's|^Image=ghcr.io/garywenneker/ax-slim:[0-9.]*-server$|Image=ghcr.io/garywenneker/ax-slim:${AxVersion}-server|' "$units/ax-mcp.container"
+          curl -fsSL --retry 5 "$base/scripts/install-host.sh" | sh -s -- --units-dir "$units"
+
+  ElasticIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Instance
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-ax-mcp
+
+Outputs:
+  PublicIp:
+    Description: Point DomainName at this address (A record); Caddy then gets a certificate.
+    Value: !Ref ElasticIp
+  McpUrl:
+    Description: MCP endpoint; send the header Authorization Bearer <AX_API_KEY>.
+    Value: !Sub https://${DomainName}/projects/project/mcp
+  SessionManagerCommand:
+    Description: Open a shell on the instance without SSH (needs the Session Manager plugin).
+    Value: !Sub aws ssm start-session --target ${Instance} --region ${AWS::Region}

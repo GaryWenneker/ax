@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 32493dd09a04bb56d9b0b01d57847d8ffdcb7c0bbe1d835213ee29bff689e51e # shrinks to patches = [Patch { instructions: None, vendor: None, model: None, fallbacks: None, tools: Some(ToolsPatch { allow: None, deny: None }), skills: None, rules: None, specs: None, plans: None, memory: None, permissions: Some(PermissionsPatch { filesystem: None, network: None, git_commit: None, git_push: None, git_branches: None, deploy: None }), budget: Some(BudgetPatch { max_cost_usd: None, max_input_tokens: None, max_output_tokens: None, max_duration_secs: None, max_turns: None }), execution_policy: Some(ExecutionPolicyPatch { timeout_secs: None, max_retries: None, requires_approval: None }), list_mode: {} }]

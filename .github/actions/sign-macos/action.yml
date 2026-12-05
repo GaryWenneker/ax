@@ -1,0 +1,93 @@
+name: Sign a macOS program
+description: >-
+  Signs one Mach-O program in place with a Developer ID (hardened runtime, secure
+  timestamp) and notarizes it with Apple, so Gatekeeper and MDM policies accept it.
+  Without a signing identity it gives the program an ad-hoc signature (Apple silicon runs
+  only signed code) and warns, unless `require` is true, which fails the job instead.
+inputs:
+  file:
+    description: Path of the program to sign.
+    required: true
+  identity:
+    description: 'Signing identity, for example "Developer ID Application: Name (TEAMID)" (variable MACOS_SIGNING_IDENTITY). Empty skips Developer ID signing.'
+    default: ""
+  certificate-p12:
+    description: Base64 of the Developer ID Application certificate and key, as .p12 (secret MACOS_CERTIFICATE_P12).
+    default: ""
+  certificate-password:
+    description: Password of that .p12 (secret MACOS_CERTIFICATE_PASSWORD).
+    default: ""
+  apple-id:
+    description: Apple ID that notarizes (secret APPLE_ID).
+    default: ""
+  team-id:
+    description: Apple Developer team id (secret APPLE_TEAM_ID).
+    default: ""
+  app-password:
+    description: App-specific password of that Apple ID (secret APPLE_APP_PASSWORD).
+    default: ""
+  require:
+    description: "\"true\" fails the job when signing is not set up (variable AX_REQUIRE_SIGNING)."
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Sign and notarize
+      shell: bash
+      env:
+        FILE: ${{ inputs.file }}
+        IDENTITY: ${{ inputs.identity }}
+        P12: ${{ inputs.certificate-p12 }}
+        P12_PASSWORD: ${{ inputs.certificate-password }}
+        APPLE_ID: ${{ inputs.apple-id }}
+        TEAM_ID: ${{ inputs.team-id }}
+        APP_PASSWORD: ${{ inputs.app-password }}
+        REQUIRE: ${{ inputs.require }}
+      run: |
+        set -euo pipefail
+        [ -f "$FILE" ] || { echo "::error::No program to sign at $FILE"; exit 1; }
+        if [ -z "$IDENTITY" ]; then
+          if [ "$REQUIRE" = true ]; then
+            echo "::error::AX_REQUIRE_SIGNING is true, but no Developer ID is set up (variable MACOS_SIGNING_IDENTITY is empty)."
+            exit 1
+          fi
+          echo "::warning title=Ad-hoc signed macOS program::$FILE has only an ad-hoc signature; set up a Developer ID (docs/PRODUCTION.md, Code signing)."
+          codesign --force --sign - "$FILE"
+          codesign --verify --strict "$FILE"
+          exit 0
+        fi
+        for name in P12 P12_PASSWORD APPLE_ID TEAM_ID APP_PASSWORD; do
+          [ -n "${!name}" ] || { echo "::error::MACOS_SIGNING_IDENTITY is set, but the secret for $name is empty."; exit 1; }
+        done
+
+        # A throwaway keychain holds the certificate for this job only.
+        keychain="$RUNNER_TEMP/ax-signing.keychain-db"
+        keychain_password="$(uuidgen)"
+        cleanup() { security delete-keychain "$keychain" 2>/dev/null || true; rm -f "$RUNNER_TEMP/ax-signing.p12" "$RUNNER_TEMP/ax-notarize.zip"; }
+        trap cleanup EXIT
+        security create-keychain -p "$keychain_password" "$keychain"
+        security set-keychain-settings -lut 3600 "$keychain"
+        security unlock-keychain -p "$keychain_password" "$keychain"
+        printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/ax-signing.p12"
+        security import "$RUNNER_TEMP/ax-signing.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign >/dev/null
+        security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+        # shellcheck disable=SC2046
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+
+        codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$IDENTITY" "$FILE"
+        codesign --verify --strict --verbose=2 "$FILE"
+
+        # A bare program cannot be stapled; Gatekeeper looks the notarization up online.
+        ditto -c -k --keepParent "$FILE" "$RUNNER_TEMP/ax-notarize.zip"
+        result="$(xcrun notarytool submit "$RUNNER_TEMP/ax-notarize.zip" \
+          --apple-id "$APPLE_ID" --team-id "$TEAM_ID" --password "$APP_PASSWORD" \
+          --wait --timeout 30m --output-format json)"
+        echo "$result"
+        status="$(printf '%s' "$result" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')"
+        if [ "$status" != Accepted ]; then
+          id="$(printf '%s' "$result" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')"
+          [ -n "$id" ] && xcrun notarytool log "$id" --apple-id "$APPLE_ID" --team-id "$TEAM_ID" --password "$APP_PASSWORD" || true
+          echo "::error::Notarization of $FILE ended as '$status'."
+          exit 1
+        fi
+        echo "Signed with $IDENTITY and notarized: $FILE"

@@ -18,6 +18,10 @@ struct Cli {
     /// Do not open the browser
     #[arg(long)]
     no_open: bool,
+    /// Log ax-admin's own debug diagnostics (default: WARN and ERROR only).
+    /// AX_ADMIN_LOG takes a full filter, such as `ax_admin=trace`.
+    #[arg(long)]
+    verbose: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -62,6 +66,9 @@ fn list_connections() -> Result<(), String> {
     Ok(())
 }
 
+/// How long open requests may finish after Ctrl+C.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 async fn serve(port: u16, open: bool) -> Result<(), String> {
     let listener = bind(port).await?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -78,6 +85,16 @@ async fn serve(port: u16, open: bool) -> Result<(), String> {
                 // Without a signal handler, keep serving until the process is killed.
                 std::future::pending::<()>().await;
             }
+            // Open requests (a long tool call, a server restart) get a short grace
+            // period; a second Ctrl+C, or the end of that period, stops at once.
+            println!("Stopping…");
+            tokio::spawn(async {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = tokio::time::sleep(SHUTDOWN_GRACE) => {}
+                }
+                std::process::exit(0);
+            });
         })
         .await
         .map_err(|e| e.to_string())
@@ -92,7 +109,10 @@ async fn main() {
             Ok(())
         }
         Some(Command::Connections) => list_connections(),
-        None => serve(cli.port, !cli.no_open).await,
+        None => {
+            ax_admin::diagnostics::init(cli.verbose);
+            serve(cli.port, !cli.no_open).await
+        }
     };
     if let Err(message) = result {
         eprintln!("ax-admin: {message}");

@@ -1,0 +1,46 @@
+{{- if .Values.networkPolicy.enabled }}
+# NetworkPolicy for the ax headless remote MCP server: ingress on 8080 only from the ingress
+# controller; egress only DNS and git clone (443, and 22 when allowSsh).
+# https://getax.wenneker.io/deploy/
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "ax-mcp.fullname" . }}
+  labels:
+    {{- include "ax-mcp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "ax-mcp.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        {{- if .Values.networkPolicy.ingressFrom }}
+        {{- toYaml .Values.networkPolicy.ingressFrom | nindent 8 }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+        {{- if .Values.networkPolicy.allowSsh }}
+        - protocol: TCP
+          port: 22
+        {{- end }}
+{{- end }}

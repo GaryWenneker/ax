@@ -58,6 +58,20 @@ impl TurnCounter {
     pub fn on_write(&mut self, chat: &str) {
         self.counts.remove(chat);
     }
+
+    /// Preflight turns of `chat` since its last write.
+    pub fn count(&self, chat: &str) -> u32 {
+        self.counts.get(chat).copied().unwrap_or(0)
+    }
+
+    /// Restore `chat`'s count (a CLI client is a new process each call).
+    pub fn set_count(&mut self, chat: &str, count: u32) {
+        if count == 0 {
+            self.counts.remove(chat);
+        } else {
+            self.counts.insert(chat.to_string(), count);
+        }
+    }
 }
 
 #[cfg(test)]

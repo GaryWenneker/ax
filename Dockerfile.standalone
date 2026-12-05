@@ -13,7 +13,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /build
 COPY . .
-RUN cargo build --release --locked -p ax-cli
+# Parallel compile jobs. Unset uses every CPU; 2 keeps the build within about
+# 4 GB of memory: --build-arg CARGO_BUILD_JOBS=2.
+ARG CARGO_BUILD_JOBS
+RUN if [ -z "$CARGO_BUILD_JOBS" ]; then unset CARGO_BUILD_JOBS; fi \
+    && cargo build --release --locked -p ax-cli
 
 FROM debian:bookworm-20261104-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \

@@ -704,9 +704,12 @@ async fn file_neighbors(pool: &SqlitePool, id: &str) -> Result<Vec<String>, AxEr
         serde_json::from_str(&files_json.unwrap_or_else(|| "[]".into())).unwrap_or_default();
     let mut ids = Vec::new();
     for file in files {
+        // memory_files (schema 50) is indexed on path; json_each over every
+        // memory took 0.8 s per file at 428k memories.
         let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT m.id FROM memories m, json_each(m.files) AS f
-             WHERE m.enabled = 1 AND m.id != ? AND f.value = ?",
+            "SELECT DISTINCT m.id FROM memory_files AS mf
+             JOIN memories AS m ON m.id = mf.memory_id
+             WHERE m.enabled = 1 AND m.id != ? AND mf.path = ?",
         )
         .bind(id)
         .bind(&file)
@@ -876,13 +879,15 @@ pub async fn stamp_memory(
     model: &str,
 ) -> Result<(), AxError> {
     let tier = tier_for_kind(kind);
-    sqlx::query(
-        "UPDATE memories SET tier = ?, embedding_model = ?, status = COALESCE(NULLIF(status, ''), 'active') WHERE id = ?",
-    )
-    .bind(tier)
-    .bind(model)
-    .bind(id)
-    .execute(pool)
+    crate::store::retry_locked(|| {
+        sqlx::query(
+            "UPDATE memories SET tier = ?, embedding_model = ?, status = COALESCE(NULLIF(status, ''), 'active') WHERE id = ?",
+        )
+        .bind(tier)
+        .bind(model)
+        .bind(id)
+        .execute(pool)
+    })
     .await
     .map_err(|e| db_err_pub(pool, e))?;
     if tier == TIER_ARCHIVE {

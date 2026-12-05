@@ -45,6 +45,7 @@ RUNNERS = {
     ],
     "scripts/vault-folders-mutants.sh": [
         "crates/ax-web/src/dav/folders.rs",
+        "crates/ax-memory/src/vault_folders.rs",
         "crates/ax-web/src/vault_folders.rs",
         "crates/ax-web/src/dav/fs.rs",
         "crates/ax-web/src/dav/mod.rs",

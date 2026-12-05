@@ -1,13 +1,13 @@
 ---
 name: domain
-description: Extract an opt-in business-domain overlay (domains, flows, steps) and save it to .ax/domain-graph.json for the Command Center Domain graph view. Use when the user asks about business logic, domain view, process flows, or understand-domain.
+description: Refine the business-domain overlay (domains, flows, steps) of the ax-admin Architecture map by saving a curated .ax/domain-graph.json; without one, ax builds the overlay itself from the call graph. Use when the user asks about business logic, domain view, process flows, or understand-domain.
 triggers: ["domain", "business logic", "business process", "understand-domain", "domain graph", "process flow"]
 tags: ["graph", "domain", "onboarding"]
 priority: 70
 ---
-# Domain overlay (opt-in)
+# Domain overlay (curated)
 
-The structural knowledge graph in `ax.db` stays deterministic (tree-sitter, no LLM). This skill writes a **separate** overlay that Command Center Graph can show as a horizontal domain → flow → step view.
+The structural knowledge graph in `ax.db` stays deterministic (tree-sitter, no LLM). The Domain view of the ax-admin Architecture map is never empty: without a saved overlay, ax builds one from the index (areas of the code as domains, entry points as flows, their first calls as steps). This skill writes a **curated** overlay with business names instead. A saved `.ax/domain-graph.json` that contains at least one flow replaces the built one; a file without flows, or one that fails validation, is ignored and the built map is shown with a note.
 
 Do **not** insert domain nodes into the SQLite index. Do **not** call `/understand-domain` from Understand-Anything. Write `.ax/domain-graph.json` (or `PUT /api/domain-graph`).
 
@@ -57,11 +57,11 @@ Allowed node kinds: `domain`, `flow`, `step`.
 Allowed edge kinds: `contains_flow`, `flow_step`, `cross_domain`.  
 Every edge endpoint must be a node id. Max 2000 nodes / 5000 edges.
 
-4. Tell the user to open Command Center → **Graph** → **Domain**. If the overlay is empty or invalid, the API returns 400 and the UI stays on an empty state.
+4. Tell the user to open ax-admin → **Architecture** → **Map** → **Domain**. It says "Saved map" when your file is used; an invalid file is reported in a note under the built map.
 
 ## Rules
 
 - Overlay only — never replace or rewrite `ax.db`.
 - Prefer a small, teachable graph (a handful of domains) over dumping every function as a step.
 - If you cannot map a step to a symbol, omit `codeNodeIds` rather than inventing ids.
-- Re-run this skill after large refactors; the overlay does not auto-update on `ax sync`.
+- Re-run this skill after large refactors: a saved overlay does not follow `ax sync`. Delete the file to go back to the overlay ax builds, which follows the index.

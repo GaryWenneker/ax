@@ -56,6 +56,13 @@
 [functions."latest-release"]
   timeout = 5
 
+# The headless guide was called "Headless Linux build"; old links keep working.
+[[redirects]]
+  from = "/guides/headless-linux/*"
+  to = "/guides/headless-ax/:splat"
+  status = 301
+  force = true
+
 # Legacy /releases/:version/* CDN URLs redirect to GitHub Releases (binaries no longer mirrored on Netlify).
 [[redirects]]
   from = "/releases/:version/*"
@@ -63,13 +70,14 @@
   status = 302
   force = true
 
-# "Deploy to Azure" template (scripts/write-azure-template.mjs). The Azure portal fetches it
-# from the browser, so it needs CORS.
+# Deployment templates under /deploy/ (scripts/write-deploy-assets.mjs and
+# write-azure-template.mjs). The Azure portal fetches the ARM templates from the browser, so
+# they need CORS. Netlify sets the content type from the extension; forcing JSON here would
+# also turn the deployment centre page (/deploy/) and the YAML downloads into JSON.
 [[headers]]
   for = "/deploy/*"
   [headers.values]
     Access-Control-Allow-Origin = "*"
-    Content-Type = "application/json; charset=utf-8"
     Cache-Control = "public, max-age=300"
 
 # The admin token lives in an HttpOnly cookie scoped to /v1/admin; still, only our own

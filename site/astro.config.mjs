@@ -10,6 +10,10 @@ const siteBase = process.env.SITE_BASE || '/';
 export default defineConfig({
 	site: 'https://getax.wenneker.io',
 	base: siteBase,
+	// The headless guide was called "Headless Linux build"; old links keep working.
+	redirects: {
+		'/guides/headless-linux': '/guides/headless-ax/',
+	},
 	integrations: [
 		starlight({
 			title: 'ax',
@@ -156,6 +160,7 @@ export default defineConfig({
 					label: 'ax: CLI and MCP',
 					items: [
 						{ label: 'Indexing a Project', slug: 'guides/indexing' },
+						{ label: 'Agents, schedules and workflows', slug: 'guides/agent-orchestration' },
 						{ label: 'Workspaces (monorepo)', slug: 'guides/workspaces' },
 						{ label: 'Extractor plugins', slug: 'guides/plugins' },
 						{ label: 'LSP enrichment', slug: 'guides/lsp' },
@@ -163,9 +168,11 @@ export default defineConfig({
 						{ label: 'Framework Routes', slug: 'guides/framework-routes' },
 						{ label: 'Open Knowledge Format (OKF)', slug: 'guides/okf' },
 						{ label: 'Policy Engine', slug: 'guides/policy-engine' },
+						{ label: 'Optional skills and rules', slug: 'guides/skills-and-rules' },
 						{ label: 'Remote Policy Share', slug: 'guides/policy-sharing' },
 						{ label: 'CLI-only mode', slug: 'guides/cli-only' },
 						{ label: 'Memory', slug: 'guides/memory' },
+						{ label: 'Offline memory', slug: 'guides/offline-memory' },
 						{ label: 'Smart Output', slug: 'guides/smart-output' },
 						{ label: 'Token Savings', slug: 'guides/token-savings' },
 						{ label: 'Agent budget', slug: 'guides/budget' },
@@ -184,22 +191,23 @@ export default defineConfig({
 				{
 					label: 'Run and deploy',
 					items: [
-						{ label: 'Headless Linux build', slug: 'guides/headless-linux' },
+						{ label: 'Deployment Center', link: '/deploy/' },
+						{ label: 'Headless ax', slug: 'guides/headless-ax' },
 						{ label: 'Remote MCP & OAuth', slug: 'guides/remote-mcp' },
 					],
 				},
 				{
-					label: 'Full ax (phasing out)',
+					label: 'Full ax (not released)',
 					items: [
 						{ label: 'Headless ax and ax-admin', slug: 'guides/phase-out' },
-						{ label: 'Command Center', slug: 'guides/command-center', badge: { text: 'Phasing out', variant: 'caution' } },
-						{ label: 'Command Center walkthrough', slug: 'guides/command-center-walkthrough', badge: { text: 'Phasing out', variant: 'caution' } },
-						{ label: 'Desktop Client', slug: 'guides/desktop-client', badge: { text: 'Phasing out', variant: 'caution' } },
-						{ label: 'Share Command Center', slug: 'guides/share', badge: { text: 'Phasing out', variant: 'caution' } },
-						{ label: 'Cloudflare Tunnel', slug: 'guides/cloudflare', badge: { text: 'Phasing out', variant: 'caution' } },
-						{ label: 'Obsidian Vault', slug: 'guides/obsidian-vault', badge: { text: 'Phasing out', variant: 'caution' } },
-						{ label: 'Standalone server & replicas', slug: 'guides/standalone-ax', badge: { text: 'Phasing out', variant: 'caution' } },
-						{ label: 'Command Center HTTP API', slug: 'reference/web-api', badge: { text: 'Phasing out', variant: 'caution' } },
+						{ label: 'Command Center', slug: 'guides/command-center', badge: { text: 'Not released', variant: 'caution' } },
+						{ label: 'Command Center walkthrough', slug: 'guides/command-center-walkthrough', badge: { text: 'Not released', variant: 'caution' } },
+						{ label: 'Desktop Client', slug: 'guides/desktop-client', badge: { text: 'Not released', variant: 'caution' } },
+						{ label: 'Share Command Center', slug: 'guides/share', badge: { text: 'Not released', variant: 'caution' } },
+						{ label: 'Cloudflare Tunnel', slug: 'guides/cloudflare', badge: { text: 'Not released', variant: 'caution' } },
+						{ label: 'Obsidian Vault', slug: 'guides/obsidian-vault', badge: { text: 'Not released', variant: 'caution' } },
+						{ label: 'Standalone server & replicas', slug: 'guides/standalone-ax', badge: { text: 'Not released', variant: 'caution' } },
+						{ label: 'Command Center HTTP API', slug: 'reference/web-api', badge: { text: 'Not released', variant: 'caution' } },
 					],
 				},
 				{
@@ -210,6 +218,7 @@ export default defineConfig({
 						{ label: 'Integrations', slug: 'reference/integrations' },
 						{ label: 'Rust API', slug: 'reference/api' },
 						{ label: 'Languages', slug: 'reference/languages' },
+						{ label: 'Signatures and privacy', slug: 'reference/code-signing' },
 					],
 				},
 				{ label: 'Troubleshooting', slug: 'troubleshooting' },

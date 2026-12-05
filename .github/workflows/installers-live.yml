@@ -1,0 +1,171 @@
+name: Installers (live)
+run-name: Installers against ${{ inputs.version || 'the newest release' }}
+
+# Runs every installer the website serves (headless ax and ax-admin) against a published GitHub release, on each
+# system and CPU it supports, and checks that what it installs runs. Manual only.
+# Headless ax on WSL2 is the Linux binary; its WSL detection is covered by
+# scripts/test-install-slim.sh in CI.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag to check, for example v10.1.3 (empty: the newest release)"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANTED: ${{ inputs.version }}
+        run: |
+          tag="$WANTED"
+          [ -n "$tag" ] || tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          case "$tag" in v*) ;; *) tag="v$tag" ;; esac
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  unix:
+    needs: resolve
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-latest }
+          # The oldest supported glibc (2.35): ax-admin must run here too.
+          - { name: linux-x64-ubuntu-22.04, os: ubuntu-22.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-latest }
+          - { name: macos-x64, os: macos-15-intel }
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Headless ax (install-slim.sh)
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/slim"
+          AX_VERSION="$TAG" sh install-slim.sh --bin-dir "$dir" 2>&1 | tee slim.log
+          grep -q "installing headless ax $TAG" slim.log
+          "$dir/ax" version
+          "$dir/ax" version | grep -q "${TAG#v}"
+          # It indexes a project and answers from the graph.
+          proj="$RUNNER_TEMP/proj"
+          mkdir -p "$proj"
+          printf 'pub fn greet() -> &%sstatic str { "hi" }\npub fn main() { greet(); }\n' "'" > "$proj/lib.rs"
+          (cd "$proj" && git init -q && "$dir/ax" init . && "$dir/ax" status && "$dir/ax" callers greet)
+          # MCP over stdio answers initialize and lists its tools.
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            | (cd "$proj" && perl -e 'alarm shift; exec @ARGV' 60 "$dir/ax" serve --mcp) > mcp.out || true
+          grep -q '"ax_preflight"' mcp.out
+          # A remote admin key can be created.
+          "$dir/ax" mcp remote key --json | grep -q '"sha256"'
+          sh install-slim.sh --bin-dir "$dir" --uninstall
+          [ ! -e "$dir/ax" ]
+      - name: ax-admin (install-admin.sh)
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/admin"
+          AX_VERSION="$TAG" sh install-admin.sh --bin-dir "$dir"
+          "$dir/ax-admin" version | grep -q "${TAG#v}"
+
+  windows:
+    needs: resolve
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64, os: windows-latest }
+          - { name: windows-arm64, os: windows-11-arm }
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Headless ax (install-slim.ps1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:AX_SLIM_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'slim'
+          ./install-slim.ps1 -Version $env:TAG
+          $ax = Join-Path $env:AX_SLIM_INSTALL_DIR 'bin\ax.exe'
+          $version = & $ax version
+          $version
+          if ($version -notmatch [regex]::Escape($env:TAG.TrimStart('v'))) { throw "installed $version, expected $env:TAG" }
+          $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+          Write-Host "machine: $arch"
+          # The installer put its folder on the user PATH.
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (-not ($userPath -split ';' | Where-Object { $_.TrimEnd('\') -eq (Split-Path $ax).TrimEnd('\') })) { throw 'bin folder not on the user PATH' }
+          # It indexes a project and answers from the graph.
+          $proj = Join-Path $env:RUNNER_TEMP 'proj'
+          New-Item -ItemType Directory -Force $proj | Out-Null
+          Set-Content -Path (Join-Path $proj 'lib.rs') -Value "pub fn greet() -> &'static str { `"hi`" }`npub fn main() { greet(); }"
+          Push-Location $proj
+          git init -q
+          & $ax init .
+          if ($LASTEXITCODE -ne 0) { throw 'ax init failed' }
+          & $ax status
+          if ($LASTEXITCODE -ne 0) { throw 'ax status failed' }
+          & $ax callers greet
+          if ($LASTEXITCODE -ne 0) { throw 'ax callers failed' }
+          Pop-Location
+          $key = & $ax mcp remote key --json | ConvertFrom-Json
+          if ($key.sha256.Length -ne 64) { throw 'ax mcp remote key failed' }
+          # Upgrading while ax.exe runs (as an agent's MCP server or ax watch would) must still work.
+          $running = Start-Process -FilePath $ax -ArgumentList 'watch', '--quiet' -WorkingDirectory $proj -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 3
+          if ($running.HasExited) { throw 'ax watch did not keep running' }
+          $out = ./install-slim.ps1 -Version $env:TAG 6>&1 | Out-String
+          $out
+          if ($out -notmatch 'ax was running') { throw 'the running ax.exe was not moved aside' }
+          Stop-Process -Id $running.Id -Force -ErrorAction SilentlyContinue
+          & $ax version
+          if ($LASTEXITCODE -ne 0) { throw 'ax.exe does not run after the upgrade' }
+          ./install-slim.ps1 -Uninstall
+          if (Test-Path $ax) { throw 'ax.exe still present after uninstall' }
+      - name: ax-admin (install-admin.ps1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:AX_ADMIN_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'admin'
+          ./install-admin.ps1 -Version $env:TAG
+          $version = & (Join-Path $env:AX_ADMIN_INSTALL_DIR 'bin\ax-admin.exe') version
+          if ($version -notmatch [regex]::Escape($env:TAG.TrimStart('v'))) { throw "installed $version, expected $env:TAG" }
+
+  containers:
+    needs: resolve
+    name: containers-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-latest }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+    steps:
+      - name: Images run on this CPU
+        run: |
+          set -eu
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ax-slim:${TAG#v}"
+          for suffix in "" -ubuntu -server; do
+            docker pull -q "$image$suffix"
+            docker run --rm --entrypoint /usr/local/bin/ax "$image$suffix" version | grep -q "${TAG#v}"
+          done
+          docker image inspect "$image" --format '{{.Architecture}}' | grep -qx "${{ matrix.arch }}"

@@ -40,6 +40,10 @@ jobs:
             path: ide/vscode
           - name: obsidian
             path: obsidian/getax
+          - name: deploy
+            path: deploy
+          - name: pulumi-kubernetes
+            path: deploy/pulumi/kubernetes
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

@@ -53,4 +53,4 @@ On session start (you are a subagent if you see this rule and a delegated Task p
 
 ## MCP failure / CLI-only
 
-Report `ax MCP unreachable`, state `Mode: DEGRADED` (skip unreachable wording for intentional CLI-only), then **fully continue** with CLI graph/ops commands. Never stop or refuse work because MCP is down.
+Report `ax MCP unreachable`, state `Mode: CLI` (skip unreachable wording for intentional CLI-only), then **fully continue** with CLI graph/ops commands at full functionality. Never stop or refuse work because MCP is down. State `Mode: DEGRADED` only when a required ax capability fails through the CLI too (`ax` not found, or the command errors).

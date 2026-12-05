@@ -11,23 +11,17 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 
 use crate::workspace_state::WebHub;
 
-pub const FOLDERS_DIR: &str = "folders";
-const CONFIG_FILE: &str = "vault-folders.json";
-const MAX_FOLDERS: usize = 64;
-const WRITE_RESYNC_DELAY: Duration = Duration::from_millis(500);
+// The folder list itself is shared with the remote MCP server.
+use ax_memory::vault_folders::save;
+pub use ax_memory::vault_folders::{find, load, validate, VaultFolder};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VaultFolder {
-    pub name: String,
-    pub path: PathBuf,
-    #[serde(default)]
-    pub index: bool,
-}
+pub const FOLDERS_DIR: &str = "folders";
+const WRITE_RESYNC_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,67 +36,8 @@ type FolderKey = (PathBuf, String);
 static LAST_SYNC: Mutex<BTreeMap<FolderKey, LastSync>> = Mutex::new(BTreeMap::new());
 static PENDING: Mutex<Option<HashSet<FolderKey>>> = Mutex::new(None);
 
-fn config_path(project_root: &Path) -> PathBuf {
-    project_root.join(".ax").join(CONFIG_FILE)
-}
-
-/// The configured folders. A missing or unreadable file is an empty list.
-pub fn load(project_root: &Path) -> Vec<VaultFolder> {
-    std::fs::read(config_path(project_root))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
-}
-
-pub fn find(project_root: &Path, name: &str) -> Option<VaultFolder> {
-    load(project_root).into_iter().find(|f| f.name == name)
-}
-
-/// Check names and paths; paths come back canonical.
-pub fn validate(list: Vec<VaultFolder>) -> Result<Vec<VaultFolder>, String> {
-    if list.len() > MAX_FOLDERS {
-        return Err(format!("at most {MAX_FOLDERS} vault folders"));
-    }
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for mut folder in list {
-        folder.name = folder.name.trim().to_string();
-        if !crate::dav::mount::valid_name(&folder.name) {
-            return Err(format!(
-                "\"{}\": a name is 1-32 letters, digits, spaces, '-' or '_'",
-                folder.name
-            ));
-        }
-        if !seen.insert(folder.name.to_lowercase()) {
-            return Err(format!("\"{}\" is used twice", folder.name));
-        }
-        if !folder.path.is_absolute() {
-            return Err(format!(
-                "{}: the path must be absolute",
-                folder.path.display()
-            ));
-        }
-        let canonical = folder
-            .path
-            .canonicalize()
-            .map_err(|_| format!("{}: the folder does not exist", folder.path.display()))?;
-        if !canonical.is_dir() {
-            return Err(format!("{}: not a folder", folder.path.display()));
-        }
-        folder.path = canonical;
-        out.push(folder);
-    }
-    Ok(out)
-}
-
-fn save(project_root: &Path, list: &[VaultFolder]) -> std::io::Result<()> {
-    let path = config_path(project_root);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let text = serde_json::to_string_pretty(list).map_err(std::io::Error::other)?;
-    std::fs::write(path, text)
-}
+/// Serializes read-modify-write of the folder list (PUT and DELETE).
+static CONFIG_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -115,16 +50,28 @@ async fn project_root(hub: &WebHub) -> PathBuf {
     hub.read().await.policy.store.project_root().to_path_buf()
 }
 
+/// The served project's root and graph pool, read under one guard so they
+/// always belong to the same project.
+async fn project(hub: &WebHub) -> (PathBuf, sqlx::SqlitePool) {
+    let ws = hub.read().await;
+    (
+        ws.policy.store.project_root().to_path_buf(),
+        ws.graph_pool.clone(),
+    )
+}
+
 /// Import one folder into memory and remember the result for the Settings list.
-pub async fn sync_one(hub: &WebHub, folder: &VaultFolder) -> Result<FolderSyncReport, String> {
-    let root = project_root(hub).await;
-    let pool = hub.read().await.graph_pool.clone();
-    let report = ax_memory::sync_folder(&pool, &folder.name, &folder.path)
+async fn sync_into(
+    root: &Path,
+    pool: &sqlx::SqlitePool,
+    folder: &VaultFolder,
+) -> Result<FolderSyncReport, String> {
+    let report = ax_memory::sync_folder(pool, &folder.name, &folder.path)
         .await
         .map_err(|e| e.to_string())?;
     if let Ok(mut map) = LAST_SYNC.lock() {
         map.insert(
-            (root, folder.name.clone()),
+            (root.to_path_buf(), folder.name.clone()),
             LastSync {
                 at_ms: now_ms(),
                 report,
@@ -136,9 +83,9 @@ pub async fn sync_one(hub: &WebHub, folder: &VaultFolder) -> Result<FolderSyncRe
 
 /// Sync every folder with indexing on. Used when `ax web` starts.
 pub async fn sync_indexed(hub: &WebHub) {
-    let root = project_root(hub).await;
+    let (root, pool) = project(hub).await;
     for folder in load(&root).into_iter().filter(|f| f.index) {
-        if let Err(e) = sync_one(hub, &folder).await {
+        if let Err(e) = sync_into(&root, &pool, &folder).await {
             tracing::warn!("vault folder {} sync failed: {e}", folder.name);
         }
     }
@@ -162,8 +109,14 @@ pub fn schedule_resync(hub: WebHub, root: PathBuf, name: String) {
                 set.remove(&key);
             }
         }
+        // The hub may serve another project by now; its database is not
+        // the one this folder belongs to.
+        let (current, pool) = project(&hub).await;
+        if current != root {
+            return;
+        }
         if let Some(folder) = find(&root, &name).filter(|f| f.index) {
-            if let Err(e) = sync_one(&hub, &folder).await {
+            if let Err(e) = sync_into(&root, &pool, &folder).await {
                 tracing::warn!(folder = %folder.name, "vault folder resync failed: {e}");
             }
         }
@@ -219,12 +172,12 @@ async fn put_folders(
         Ok(l) => l,
         Err(e) => return error(StatusCode::BAD_REQUEST, &e),
     };
-    let root = project_root(&hub).await;
+    let _write = CONFIG_WRITE.lock().await;
+    let (root, pool) = project(&hub).await;
     let before = load(&root);
     if let Err(e) = save(&root, &list) {
         return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
-    let pool = hub.read().await.graph_pool.clone();
     for old in before.iter().filter(|f| f.index) {
         if !list.iter().any(|f| f.name == old.name && f.index) {
             if let Err(e) = ax_memory::remove_folder_memories(&pool, &old.name).await {
@@ -238,7 +191,7 @@ async fn put_folders(
             .any(|o| o.index && o.name == f.name && o.path == f.path)
     };
     for folder in list.iter().filter(|f| f.index && !unchanged(f)) {
-        if let Err(e) = sync_one(&hub, folder).await {
+        if let Err(e) = sync_into(&root, &pool, folder).await {
             return error(StatusCode::INTERNAL_SERVER_ERROR, &e);
         }
     }
@@ -253,11 +206,17 @@ async fn post_sync(
     if let Some(r) = refuse(&hub, &headers, true) {
         return r;
     }
-    let root = project_root(&hub).await;
+    let (root, pool) = project(&hub).await;
     let Some(folder) = find(&root, &name) else {
         return error(StatusCode::NOT_FOUND, "no such folder");
     };
-    match sync_one(&hub, &folder).await {
+    if !folder.index {
+        return error(
+            StatusCode::CONFLICT,
+            "indexing is off for this folder; turn it on to sync it",
+        );
+    }
+    match sync_into(&root, &pool, &folder).await {
         Ok(report) => Json(json!({ "report": report })).into_response(),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
@@ -271,7 +230,8 @@ async fn delete_folder(
     if let Some(r) = refuse(&hub, &headers, true) {
         return r;
     }
-    let root = project_root(&hub).await;
+    let _write = CONFIG_WRITE.lock().await;
+    let (root, pool) = project(&hub).await;
     let mut list = load(&root);
     let before = list.len();
     list.retain(|f| f.name != name);
@@ -281,7 +241,6 @@ async fn delete_folder(
     if let Err(e) = save(&root, &list) {
         return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
-    let pool = hub.read().await.graph_pool.clone();
     if let Err(e) = ax_memory::remove_folder_memories(&pool, &name).await {
         return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }

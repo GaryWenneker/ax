@@ -158,6 +158,33 @@ pub fn catalog_with_status(project_root: &Path) -> Result<Vec<AgentTargetStatus>
     agent_status(project_root)
 }
 
+/// One agent's ax MCP entry, read from its config files only.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct McpConfigStatus {
+    pub id: String,
+    /// The config has an ax MCP server that runs the ax agents resolve to.
+    pub configured: bool,
+    pub config_paths: Vec<String>,
+}
+
+/// Which agents have an ax MCP server configured. Reads config files only: no agent
+/// CLI is started and nothing is written (`doctor --capabilities`).
+pub fn mcp_config_status(project_root: &Path) -> Vec<McpConfigStatus> {
+    TARGETS
+        .iter()
+        .filter(|id| **id != "jetbrains")
+        .filter_map(|id| {
+            is_ax_configured(id, project_root)
+                .ok()
+                .map(|(configured, config_paths)| McpConfigStatus {
+                    id: (*id).to_string(),
+                    configured,
+                    config_paths,
+                })
+        })
+        .collect()
+}
+
 pub fn install_targets(project_root: &Path, selected: &[String]) -> Result<InstallSummary, String> {
     let mut reports = Vec::new();
     for target in selected {
@@ -539,10 +566,10 @@ fn write_json_action(path: &Path, value: &Value) -> Result<FileAction, String> {
     if existed && read_json_lenient(path).is_ok_and(|before| json_equal(&before, value)) {
         return Ok(FileAction::Unchanged);
     }
-    let body = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     if existed {
-        backup_if_comments_lost(path)?;
+        refuse_jsonc_rewrite(path)?;
     }
+    let body = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     ax_utils::atomic_write(path, body.as_bytes())
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(if existed {
@@ -552,9 +579,10 @@ fn write_json_action(path: &Path, value: &Value) -> Result<FileAction, String> {
     })
 }
 
-/// Rewriting a JSONC file as JSON drops its comments. Before that happens the
-/// original is copied to `<file>.ax-backup`, so nothing the user wrote is lost.
-fn backup_if_comments_lost(path: &Path) -> Result<(), String> {
+/// Rewriting a JSONC file as JSON would drop its comments, so a file that is
+/// only valid as JSONC (comments or trailing commas) is left byte-for-byte
+/// unchanged, with an error naming it.
+fn refuse_jsonc_rewrite(path: &Path) -> Result<(), String> {
     let Ok(raw) = fs::read_to_string(path) else {
         return Ok(());
     };
@@ -562,11 +590,11 @@ fn backup_if_comments_lost(path: &Path) -> Result<(), String> {
     if text.trim().is_empty() || serde_json::from_str::<Value>(text).is_ok() {
         return Ok(());
     }
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".ax-backup");
-    let backup = path.with_file_name(name);
-    ax_utils::atomic_write(&backup, raw.as_bytes())
-        .map_err(|e| format!("cannot write {}: {e}", backup.display()))
+    Err(format!(
+        "{} has comments or trailing commas, which a rewrite would drop; left unchanged. \
+         Add the ax entry by hand, or remove them and run ax install again.",
+        path.display()
+    ))
 }
 
 fn upsert_mcp_servers(path: &Path, target: &str) -> Result<FileAction, String> {
@@ -612,12 +640,7 @@ fn install_cursor_mcp(_project_root: &Path) -> Result<TargetReport, String> {
     let path = home_dir()?.join(".cursor").join("mcp.json");
     let action = upsert_mcp_servers(&path, "cursor")?;
     report.push_file(path, action);
-    let cursor_hooks = home_dir()?.join(".cursor").join("hooks.json");
-    install_read_guard(&mut report, cursor_hooks.clone(), GuardIde::Cursor);
-    match hooks::install_cursor_turn_hooks_file(&cursor_hooks, &ax_bin()) {
-        Ok(action) => report.push_file(cursor_hooks, action),
-        Err(e) => report.note(format!("Turn memory hooks not installed: {e}")),
-    }
+    install_cursor_agent_hooks(&mut report, home_dir()?.join(".cursor").join("hooks.json"));
     report.note("Restart Cursor for MCP changes to take effect.");
     Ok(report)
 }
@@ -645,14 +668,33 @@ fn install_claude_mcp(project_root: &Path) -> Result<TargetReport, String> {
     report.push_file(global.clone(), upsert_mcp_servers(&global, "claude")?);
     let local = project_root.join(".mcp.json");
     report.push_file(local.clone(), upsert_mcp_servers(&local, "claude")?);
-    let settings = home.join(".claude").join("settings.json");
+    install_claude_agent_hooks(&mut report, &home.join(".claude").join("settings.json"))?;
+    Ok(report)
+}
+
+/// The Claude Code hooks every install gets, MCP or CLI-only: prompt hook, turn
+/// memory (`turn-hook start`, `stop-hook`) and the read guard, in `settings`.
+pub(crate) fn install_claude_agent_hooks(
+    report: &mut TargetReport,
+    settings: &Path,
+) -> Result<(), String> {
     for (event, hook_subcommand) in CLAUDE_HOOKS {
-        if let Some((path, action)) = install_claude_hook(&settings, event, hook_subcommand)? {
+        if let Some((path, action)) = install_claude_hook(settings, event, hook_subcommand)? {
             report.push_file(path, action);
         }
     }
-    install_read_guard(&mut report, settings, GuardIde::Claude);
-    Ok(report)
+    install_read_guard(report, settings.to_path_buf(), GuardIde::Claude);
+    Ok(())
+}
+
+/// The Cursor hooks every install gets, MCP or CLI-only: read guard and turn
+/// memory (`turn-hook start|response|end`), in `hooks_file`.
+pub(crate) fn install_cursor_agent_hooks(report: &mut TargetReport, hooks_file: PathBuf) {
+    install_read_guard(report, hooks_file.clone(), GuardIde::Cursor);
+    match hooks::install_cursor_turn_hooks_file(&hooks_file, &ax_bin()) {
+        Ok(action) => report.push_file(hooks_file, action),
+        Err(e) => report.note(format!("Turn memory hooks not installed: {e}")),
+    }
 }
 
 fn uninstall_claude_mcp(project_root: &Path) -> Result<TargetReport, String> {
@@ -1886,20 +1928,19 @@ mod unparsable_config_tests {
     }
 
     #[test]
-    fn vscode_jsonc_with_trailing_commas_keeps_other_servers() {
+    fn a_commented_vscode_config_is_left_byte_for_byte() {
         let dir = scratch("vscode");
         let vscode = dir.join(".vscode");
         fs::create_dir_all(&vscode).unwrap();
         let path = vscode.join("mcp.json");
-        fs::write(
-            &path,
-            "{\n  // mine\n  \"servers\": {\n    \"other\": { \"command\": \"caf\u{e9}\" },\n  },\n}\n",
-        )
-        .unwrap();
-        install_vscode_lineage_mcp("vscode", &dir, "note").unwrap();
-        let v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(v["servers"]["other"]["command"], "caf\u{e9}");
-        assert!(v["servers"]["ax"].is_object());
+        let original =
+            "{\n  // mine\n  \"servers\": {\n    \"other\": { \"command\": \"caf\u{e9}\" },\n  },\n}\n";
+        fs::write(&path, original).unwrap();
+        let err = install_vscode_lineage_mcp("vscode", &dir, "note").unwrap_err();
+        assert!(err.contains("left unchanged"), "{err}");
+        assert!(err.contains("mcp.json"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(!vscode.join("mcp.json.ax-backup").exists());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -2028,7 +2069,7 @@ mod jsonc_rewrite_tests {
     use super::*;
 
     #[test]
-    fn rewriting_a_commented_settings_file_keeps_text_and_a_backup_of_the_comments() {
+    fn a_commented_settings_file_is_never_rewritten() {
         let dir = std::env::temp_dir().join(format!(
             "ax-installer-jsonc-{}-{}",
             std::process::id(),
@@ -2038,31 +2079,32 @@ mod jsonc_rewrite_tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        let original = "// Zed settings\n{\n  \"buffer_font_family\": \"Zed Mono \u{2014} Nerd\", // font\n  \"theme\": \"Caf\u{e9} \u{1f600}\",\n}\n";
-        fs::write(&path, original).unwrap();
+        // Zed settings and an OpenCode .jsonc file, each with comments and a
+        // trailing comma: a rewrite would drop the comments.
+        for name in ["settings.json", "opencode.jsonc"] {
+            let path = dir.join(name);
+            let original = "// my settings\n{\n  \"buffer_font_family\": \"Zed Mono \u{2014} Nerd\", // font\n  \"theme\": \"Caf\u{e9} \u{1f600}\",\n}\n";
+            fs::write(&path, original).unwrap();
+            let mut config = read_json_lenient(&path).unwrap();
+            object_entry(&mut config, "context_servers", &path)
+                .unwrap()
+                .insert("ax".into(), zed_context_server_entry());
+            let err = write_json_action(&path, &config).unwrap_err();
+            assert!(err.contains("left unchanged"), "{name}: {err}");
+            assert!(err.contains(name), "{name}: {err}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), original, "{name}");
+            assert!(!dir.join(format!("{name}.ax-backup")).exists(), "{name}");
+        }
 
-        let mut config = read_json_lenient(&path).unwrap();
-        object_entry(&mut config, "context_servers", &path)
-            .unwrap()
-            .insert("ax".into(), zed_context_server_entry());
-        assert_eq!(
-            write_json_action(&path, &config).unwrap(),
-            FileAction::Updated
-        );
-
-        let v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(v["buffer_font_family"], "Zed Mono \u{2014} Nerd");
-        assert_eq!(v["theme"], "Caf\u{e9} \u{1f600}");
-        assert!(v["context_servers"]["ax"].is_object());
-        let backup = dir.join("settings.json.ax-backup");
-        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
-
-        // A plain JSON file gets no backup.
+        // A plain JSON file is still updated.
         let plain = dir.join("plain.json");
         fs::write(&plain, "{\"a\": 1}").unwrap();
-        write_json_action(&plain, &serde_json::json!({"a": 2})).unwrap();
-        assert!(!dir.join("plain.json.ax-backup").exists());
+        assert_eq!(
+            write_json_action(&plain, &serde_json::json!({"a": 2})).unwrap(),
+            FileAction::Updated
+        );
+        let v: Value = serde_json::from_str(&fs::read_to_string(&plain).unwrap()).unwrap();
+        assert_eq!(v["a"], 2);
         let _ = fs::remove_dir_all(dir);
     }
 }

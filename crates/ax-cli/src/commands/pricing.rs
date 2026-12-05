@@ -127,10 +127,28 @@ pub async fn run_history(
     Ok(())
 }
 
+/// At most `max` characters; a longer value keeps `max - 1` and ends in `…`.
+/// Counts characters, so a multi-byte character is never cut.
 fn truncate(s: &str, max: usize) -> String {
-    if s.len() <= max {
+    if s.chars().count() <= max {
         s.to_string()
     } else {
-        format!("{}…", &s[..max.saturating_sub(1)])
+        ax_utils::truncate_chars(s, max.saturating_sub(1), "…")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate;
+
+    #[test]
+    fn truncation_keeps_the_column_width_and_whole_characters() {
+        assert_eq!(truncate("short", 36), "short");
+        assert_eq!(truncate("abcdef", 4), "abc…");
+        // A multi-byte character right at the cut point.
+        let id = format!("{}é-model", "a".repeat(34));
+        let cut = truncate(&id, 36);
+        assert_eq!(cut.chars().count(), 36);
+        assert!(cut.ends_with('…'));
     }
 }

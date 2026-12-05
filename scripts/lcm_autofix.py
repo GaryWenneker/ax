@@ -12,6 +12,7 @@ SEVERITIES = ("critical", "high", "moderate", "low", "info")
 PROJECTS = (
     "site", "telemetry-worker", "crates/ax-web/web-ui",
     "crates/ax-admin/web-ui", "ide/vscode", "obsidian/getax",
+    "deploy", "deploy/pulumi/kubernetes",
 )
 
 

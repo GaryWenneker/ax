@@ -1,0 +1,32 @@
+---
+id: rebuild-headless-and-admin-after-feature
+level: CRITICAL
+alwaysApply: false
+globs: ["crates/ax-admin/**","crates/ax-mcp/**","crates/ax-cli/**","crates/ax-remote-client/**"]
+triggers: ["headless","ax-admin","admin","remote","build","rebuild","test","testen","finish","klaar","merge"]
+tags: ["captured","workflow","ax-admin","testing"]
+priority: 80
+enabled: true
+status: approved
+scope: project
+---
+
+# Rebuild the headless ax and ax-admin right after a feature
+
+Captured from the owner on 2026-11-29: "maak er ook een rule van dat als functionaliteit gebouwd is voor de headless versie van ax en de nieuwe admin, dat het gelijk gerebuild gaat worden zodat ik het kan testen."
+
+## Rules
+
+1. When work adds or changes functionality of the headless ax or of ax-admin, propose the rebuild of both as soon as the work is finished, without being asked. Start it only after the owner's yes, and clean up afterwards: see [[slim-ax-only]].
+2. Build both into `target-slim`:
+   - headless ax: `slim/build.sh native` (`ax-cli` with `--no-default-features --features "minimal-grammars mimalloc replication"`, profile `release-slim`); it writes `slim/dist/ax-darwin-arm64`;
+   - ax-admin: `CARGO_TARGET_DIR=target-slim cargo build --locked --release -p ax-admin`.
+3. Install both in `~/.local/bin` (`ax`, `ax-admin`) as new files: copy beside the old one, remove the old one, rename. Then sign both with `slim/sign-local.sh ~/.local/bin/ax ~/.local/bin/ax-admin`: the identity "ax local signing" in the login keychain keeps the signature the same across builds, so the keychain does not ask again for ax-admin's connection keys. `slim/build.sh native` already signs the ax it writes. Check that `ax version` ends in `(headless)`. Then delete `target-slim` and `slim/dist`.
+4. Restart on the new build, after the owner's OK: the remote server with `launchctl kickstart -k gui/$(id -u)/dev.ax.remote-local` (port 7081), and the owner's ax-admin on port 58784, as [[test-admin-fixed-port]] describes. A replication service that is running keeps the old program until it is stopped and started again (ax-admin, Settings, Replication); say so when one runs.
+5. Tell the owner the versions of both binaries and what to test.
+6. A change that does not reach the headless ax or ax-admin (docs only, the Command Center only) needs no rebuild; say so.
+
+## Related
+
+- [[test-admin-fixed-port]]: the owner's admin always runs on port 58784
+- [[local-build-before-commit]]: test on a local build before committing

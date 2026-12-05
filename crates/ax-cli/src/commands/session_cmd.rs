@@ -26,15 +26,27 @@ pub struct SessionArgs {
     pub path: Option<String>,
     pub input_stdin: bool,
     pub json: bool,
+    /// What `ax session start` records about the session (optional).
+    pub meta: SessionMeta,
+}
+
+/// Optional facts about a session, recorded in the session registry when it starts.
+#[derive(Debug, Clone, Default)]
+pub struct SessionMeta {
+    pub agent: Option<String>,
+    pub external_chat_id: Option<String>,
+    pub title: Option<String>,
+    pub parent_session_id: Option<String>,
 }
 
 pub async fn run(args: SessionArgs) -> Result<(), String> {
     let root = resolve_project_root(args.path);
     let session = match (&args.action, &args.session) {
         (SessionAction::Start, None) => mint_session_id(),
-        (SessionAction::Start, Some(id)) => id.clone(),
         (_, Some(id)) => id.clone(),
-        _ => return Err("--session is required (except for start without an id)".into()),
+        // Without --session: the CLI session this project is working in
+        // (AX_SESSION, the hook's turn, or the current CLI session).
+        (_, None) => ax_usage::cli_session::resolve(&root, None).await.session_id,
     };
 
     let mut params = if args.input_stdin {
@@ -42,18 +54,36 @@ pub async fn run(args: SessionArgs) -> Result<(), String> {
     } else {
         json!({})
     };
-    if let Some(obj) = params.as_object_mut() {
-        obj.insert("session".into(), json!(session));
-        let action = match args.action {
-            SessionAction::Start | SessionAction::Get | SessionAction::Resume => "get",
-            SessionAction::Add => "add",
-            SessionAction::Update => "update",
-            SessionAction::Compact => "compact",
-            SessionAction::Fork => "fork",
-            SessionAction::Handoff => "handoff",
-            SessionAction::End => "clear",
-        };
-        obj.entry("action").or_insert(json!(action));
+    apply_action(&args.action, &session, &mut params)?;
+
+    // Register first, from the CLI: the session is listed and found from now on,
+    // with or without an objective, notes or turns. End and resume go through the
+    // registry's lifecycle (ax_session end|resume) and never delete notes.
+    ax_usage::checked_session_id(&session)?;
+    ax_usage::register_session(
+        &root,
+        ax_usage::RegisterSession {
+            session_id: session.clone(),
+            source: "cli".into(),
+            agent: args.meta.agent.clone().or_else(ax_usage::detect_cli_agent),
+            external_chat_id: args.meta.external_chat_id.clone(),
+            title: args.meta.title.clone(),
+            parent_session_id: args.meta.parent_session_id.clone(),
+            ..ax_usage::RegisterSession::default()
+        },
+    )
+    .await?;
+
+    // From now on this is the project's current CLI session: later commands
+    // without --session (`ax preflight`, `ax explore`, ...) log under it. An
+    // ended session is forgotten, so the next command starts a new one.
+    match args.action {
+        SessionAction::End => {
+            // A turn still open in the ending session is finished, so its memory exists.
+            crate::commands::turn_cmd::finish_open_cli_turn(&root, &session).await;
+            ax_usage::cli_session::forget(&root, &session)
+        }
+        _ => ax_usage::cli_session::bind(&root, &session, "flag"),
     }
 
     // Ensure durable scope exists for this session.
@@ -108,6 +138,28 @@ fn uuid_lite() -> String {
     format!("{:016x}{:016x}", h.finish(), h.finish().rotate_left(7))
 }
 
+/// Put the session id and the typed subcommand's action into the request.
+fn apply_action(action: &SessionAction, session: &str, params: &mut Value) -> Result<(), String> {
+    let Some(obj) = params.as_object_mut() else {
+        return Err("stdin JSON must be an object".into());
+    };
+    obj.insert("session".into(), json!(session));
+    let action = match action {
+        SessionAction::Start | SessionAction::Get => "get",
+        SessionAction::Resume => "resume",
+        SessionAction::Add => "add",
+        SessionAction::Update => "update",
+        SessionAction::Compact => "compact",
+        SessionAction::Fork => "fork",
+        SessionAction::Handoff => "handoff",
+        // Ending completes the session; it keeps notes, turns and memories.
+        SessionAction::End => "end",
+    };
+    // An `action` key from stdin never replaces the typed subcommand.
+    obj.insert("action".into(), json!(action));
+    Ok(())
+}
+
 fn parse_stdin_json() -> Result<Value, String> {
     let mut buf = String::new();
     std::io::stdin()
@@ -122,7 +174,7 @@ fn parse_stdin_json() -> Result<Value, String> {
 /// Command-line form of `ax session`, mapped onto [`SessionArgs`].
 #[derive(clap::Subcommand)]
 pub enum SessionCliAction {
-    /// Create or print a session id
+    /// Create a session and register it (an objective is optional), or print an existing one
     Start {
         #[arg(long)]
         session: Option<String>,
@@ -130,10 +182,22 @@ pub enum SessionCliAction {
         path: Option<String>,
         #[arg(long)]
         json: bool,
+        /// The agent that owns the session (claude, cursor, codex, ...)
+        #[arg(long)]
+        agent: Option<String>,
+        /// The agent's own chat id, kept beside the ax session id
+        #[arg(long = "external-chat")]
+        external_chat: Option<String>,
+        /// A title; without one, the first turn's prompt becomes the title
+        #[arg(long)]
+        title: Option<String>,
+        /// The session this one continues
+        #[arg(long)]
+        parent: Option<String>,
     },
     Get {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long)]
@@ -141,7 +205,7 @@ pub enum SessionCliAction {
     },
     Add {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "input-stdin", action = clap::ArgAction::SetTrue)]
@@ -151,7 +215,7 @@ pub enum SessionCliAction {
     },
     Update {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "input-stdin", action = clap::ArgAction::SetTrue)]
@@ -161,7 +225,7 @@ pub enum SessionCliAction {
     },
     Compact {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "input-stdin", action = clap::ArgAction::SetTrue)]
@@ -171,7 +235,7 @@ pub enum SessionCliAction {
     },
     Fork {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long)]
@@ -179,7 +243,7 @@ pub enum SessionCliAction {
     },
     Handoff {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "input-stdin", action = clap::ArgAction::SetTrue)]
@@ -189,7 +253,7 @@ pub enum SessionCliAction {
     },
     Resume {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long)]
@@ -197,7 +261,7 @@ pub enum SessionCliAction {
     },
     End {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long)]
@@ -212,12 +276,22 @@ impl From<SessionCliAction> for SessionArgs {
                 session,
                 path,
                 json,
+                agent,
+                external_chat,
+                title,
+                parent,
             } => SessionArgs {
                 action: SessionAction::Start,
                 session,
                 path,
                 input_stdin: false,
                 json,
+                meta: SessionMeta {
+                    agent,
+                    external_chat_id: external_chat,
+                    title,
+                    parent_session_id: parent,
+                },
             },
             SessionCliAction::Get {
                 session,
@@ -225,10 +299,11 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Get,
-                session: Some(session),
+                session,
                 path,
                 input_stdin: false,
                 json,
+                meta: SessionMeta::default(),
             },
             SessionCliAction::Add {
                 session,
@@ -237,10 +312,11 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Add,
-                session: Some(session),
+                session,
                 path,
                 input_stdin,
                 json,
+                meta: SessionMeta::default(),
             },
             SessionCliAction::Update {
                 session,
@@ -249,10 +325,11 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Update,
-                session: Some(session),
+                session,
                 path,
                 input_stdin,
                 json,
+                meta: SessionMeta::default(),
             },
             SessionCliAction::Compact {
                 session,
@@ -261,10 +338,11 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Compact,
-                session: Some(session),
+                session,
                 path,
                 input_stdin,
                 json,
+                meta: SessionMeta::default(),
             },
             SessionCliAction::Fork {
                 session,
@@ -272,10 +350,11 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Fork,
-                session: Some(session),
+                session,
                 path,
                 input_stdin: false,
                 json,
+                meta: SessionMeta::default(),
             },
             SessionCliAction::Handoff {
                 session,
@@ -284,10 +363,11 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Handoff,
-                session: Some(session),
+                session,
                 path,
                 input_stdin,
                 json,
+                meta: SessionMeta::default(),
             },
             SessionCliAction::Resume {
                 session,
@@ -295,10 +375,11 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::Resume,
-                session: Some(session),
+                session,
                 path,
                 input_stdin: false,
                 json,
+                meta: SessionMeta::default(),
             },
             SessionCliAction::End {
                 session,
@@ -306,11 +387,41 @@ impl From<SessionCliAction> for SessionArgs {
                 json,
             } => SessionArgs {
                 action: SessionAction::End,
-                session: Some(session),
+                session,
                 path,
                 input_stdin: false,
                 json,
+                meta: SessionMeta::default(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    #[test]
+    fn get_never_turns_into_clear_from_stdin() {
+        let mut params = json!({"action": "clear", "note": "kept"});
+        apply_action(&SessionAction::Get, "s1", &mut params).unwrap();
+        assert_eq!(params["action"], json!("get"));
+        assert_eq!(params["session"], json!("s1"));
+        assert_eq!(params["note"], json!("kept"));
+    }
+
+    #[test]
+    fn end_completes_and_never_clears_the_notes() {
+        let mut params = json!({});
+        apply_action(&SessionAction::End, "s1", &mut params).unwrap();
+        assert_eq!(params["action"], json!("end"));
+        apply_action(&SessionAction::Resume, "s1", &mut params).unwrap();
+        assert_eq!(params["action"], json!("resume"));
+    }
+
+    #[test]
+    fn a_stdin_payload_that_is_not_an_object_is_refused() {
+        let mut params = json!(["clear"]);
+        assert!(apply_action(&SessionAction::Get, "s1", &mut params).is_err());
     }
 }

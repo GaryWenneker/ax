@@ -39,6 +39,9 @@ pub struct BudgetSettings {
     pub context_budget_tokens: Option<u32>,
     /// Preflight tokens kept for the memories block. `None` uses the default reserve.
     pub context_memory_tokens: Option<u32>,
+    /// Unix milliseconds of the last budget reset (`budget.resetAt`). Spend before
+    /// it is not compared with the budget. A reset from an earlier month has no effect.
+    pub reset_at_ms: Option<i64>,
 }
 
 impl Default for BudgetSettings {
@@ -58,6 +61,7 @@ impl Default for BudgetSettings {
             standard_max_input_per_mtok: 5.0,
             context_budget_tokens: None,
             context_memory_tokens: None,
+            reset_at_ms: None,
         }
     }
 }
@@ -100,6 +104,10 @@ pub struct BudgetSnapshot {
     pub decision: BudgetDecision,
     /// False when the budget is in EUR and `usdPerEur` is missing.
     pub fx_known: bool,
+    /// The reset that applies to this month, in Unix milliseconds.
+    pub reset_at_ms: Option<i64>,
+    /// Spend of this month from before the reset. It is not in `current_spend_usd`.
+    pub spend_before_reset_usd: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -220,6 +228,25 @@ fn whole_field(
             "{path}.{key} = {v} is not a whole number in [0, {max}]; ignored"
         ));
         None
+    }
+}
+
+/// `budget.resetAt`: Unix milliseconds as a whole, non-negative JSON number.
+fn reset_field(budget: &Value, diags: &mut Vec<String>) -> Option<i64> {
+    /// Largest whole number an `f64` holds exactly.
+    const MAX_EXACT: f64 = 9_007_199_254_740_992.0;
+    let raw = budget.get("resetAt")?;
+    if raw.is_null() {
+        return None;
+    }
+    match raw.as_f64() {
+        Some(v) if v.fract() == 0.0 && (0.0..=MAX_EXACT).contains(&v) => Some(v as i64),
+        _ => {
+            diags.push(format!(
+                "budget.resetAt is not a whole number of milliseconds ({raw}); ignored"
+            ));
+            None
+        }
     }
 }
 
@@ -353,6 +380,9 @@ fn apply_json(
         if let Some(v) = ranged_field(budget, "hoursPerDay", p, (0.0, true, 24.0), diags) {
             settings.hours_per_day = v;
         }
+        if let Some(v) = reset_field(budget, diags) {
+            settings.reset_at_ms = Some(v);
+        }
     }
     if let Some(agent) = file.get("agent").filter(|v| v.is_object()) {
         let p = "agent";
@@ -479,6 +509,117 @@ where
     result.map(|_| ()).map_err(|e| format!("{shown}: {e}"))
 }
 
+/// Refuse a budget change that would store an unusable value. Shared by
+/// `ax budget set` and the `ax_budget` tool so both accept the same input.
+pub fn validate_budget_patch(patch: &BudgetSectionPatch) -> Result<(), String> {
+    let positive = |name: &str, v: Option<f64>| match v {
+        Some(v) if !(v.is_finite() && v > 0.0) => Err(format!("{name} must be a positive number")),
+        _ => Ok(()),
+    };
+    positive("monthly", patch.monthly)?;
+    positive("usdPerEur", patch.usd_per_eur)?;
+    positive("hoursPerDay", patch.hours_per_day)?;
+    if patch.hours_per_day.is_some_and(|h| h > 24.0) {
+        return Err("hoursPerDay must be at most 24".into());
+    }
+    if let Some(raw) = patch.currency.as_deref() {
+        if parse_currency(raw).is_none() {
+            return Err(format!("unknown currency {raw:?}: use USD or EUR"));
+        }
+    }
+    if patch.working_days.is_some_and(|d| d == 0 || d > 23) {
+        return Err("workingDays must be between 1 and 23".into());
+    }
+    for (name, v) in [
+        ("warningPercent", patch.warning_percent),
+        ("criticalPercent", patch.critical_percent),
+        ("hardLimitPercent", patch.hard_limit_percent),
+    ] {
+        positive(name, v)?;
+    }
+    if let Some(raw) = patch.mode.as_deref() {
+        if parse_mode(raw).is_none() {
+            return Err(format!(
+                "unknown mode {raw:?}: use cheap, balanced or quality"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Store or clear `budget.resetAt` in the project's `ax.json`. No other key changes.
+pub fn save_project_budget_reset(
+    project_root: &std::path::Path,
+    reset_at_ms: Option<i64>,
+) -> Result<std::path::PathBuf, String> {
+    save_budget_reset_to(&project_root.join("ax.json"), reset_at_ms)
+}
+
+/// Store or clear `budget.resetAt` in `~/.ax/config.json`. No other key changes.
+pub fn save_global_budget_reset(reset_at_ms: Option<i64>) -> Result<std::path::PathBuf, String> {
+    let path = global_config_path().ok_or_else(|| "home directory is not available".to_string())?;
+    save_budget_reset_to(&path, reset_at_ms)
+}
+
+fn save_budget_reset_to(
+    path: &std::path::Path,
+    reset_at_ms: Option<i64>,
+) -> Result<std::path::PathBuf, String> {
+    edit_json_file(path, |obj| {
+        match reset_at_ms {
+            Some(ms) => {
+                let budget = obj
+                    .entry("budget")
+                    .or_insert_with(|| Value::Object(Default::default()));
+                let budget = budget
+                    .as_object_mut()
+                    .ok_or_else(|| "budget is not an object".to_string())?;
+                budget.insert("resetAt".into(), serde_json::json!(ms));
+            }
+            None => {
+                if let Some(budget) = obj.get_mut("budget").and_then(Value::as_object_mut) {
+                    budget.remove("resetAt");
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(path.to_path_buf())
+}
+
+/// The moment a reset made now is stored with, in Unix milliseconds.
+pub fn budget_reset_now_ms() -> i64 {
+    chrono::Local::now().timestamp_millis()
+}
+
+/// What a reset (`Some`) or its undo (`None`) stored in `path` tells the user.
+pub fn budget_reset_message(reset_at_ms: Option<i64>, path: &str) -> String {
+    match reset_at_ms.and_then(chrono::DateTime::from_timestamp_millis) {
+        Some(at) => format!(
+            "Budget counting restarted at {} in {path}. Spend before that is not counted against this month's budget. No usage was deleted.",
+            at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+        ),
+        None => format!(
+            "Budget reset removed in {path}. The whole month counts against the budget again."
+        ),
+    }
+}
+
+/// The reset that applies to the month starting at `month_from_ms`: one from an
+/// earlier month is over and has no effect.
+pub fn effective_reset(reset_at_ms: Option<i64>, month_from_ms: i64) -> Option<i64> {
+    reset_at_ms.filter(|ms| *ms >= month_from_ms)
+}
+
+/// Write budget fields into the project's `ax.json` without dropping other keys.
+/// Project settings override `~/.ax/config.json` for this project only.
+pub fn save_project_budget(
+    project_root: &std::path::Path,
+    patch: &BudgetSectionPatch,
+) -> Result<std::path::PathBuf, String> {
+    save_budget_to(&project_root.join("ax.json"), patch)
+}
+
 fn apply_budget_patch(
     obj: &mut serde_json::Map<String, Value>,
     patch: &BudgetSectionPatch,
@@ -514,7 +655,7 @@ fn apply_budget_patch(
         if let Some(v) = patch.hard_limit_percent {
             budget.insert("hardLimitPercent".into(), serde_json::json!(v));
         }
-        budget.insert("enabled".into(), Value::Bool(true));
+        budget.insert("enabled".into(), Value::Bool(patch.enabled.unwrap_or(true)));
         check_threshold_order(budget)?;
     }
     if let Some(v) = patch.mode.clone() {
@@ -580,6 +721,8 @@ pub fn save_project_context_budget(
 
 #[derive(Debug, Clone, Default)]
 pub struct BudgetSectionPatch {
+    /// `None` keeps the old behaviour: saving a budget switches it on.
+    pub enabled: Option<bool>,
     pub monthly: Option<f64>,
     pub currency: Option<String>,
     pub usd_per_eur: Option<f64>,
@@ -644,17 +787,39 @@ pub fn project_budget(
     today: NaiveDate,
     spend: &[DaySpend],
 ) -> BudgetSnapshot {
+    project_budget_since(settings, month, today, spend, None)
+}
+
+/// [`project_budget`] for a budget that was reset on `count_from`: `spend` holds
+/// only what was spent since the reset, and the projection uses the working
+/// days from that day on. `None` is a month without a reset.
+pub fn project_budget_since(
+    settings: &BudgetSettings,
+    month: NaiveDate,
+    today: NaiveDate,
+    spend: &[DaySpend],
+    count_from: Option<NaiveDate>,
+) -> BudgetSnapshot {
     let schedule = working_schedule(month, settings.working_days);
     let elapsed: Vec<NaiveDate> = schedule.iter().copied().filter(|d| *d <= today).collect();
     let elapsed_n = elapsed.len() as u32;
+    // Working days the counted spend was made on: all elapsed ones, or those since the reset.
+    let counted: Vec<NaiveDate> = elapsed
+        .iter()
+        .copied()
+        .filter(|d| count_from.is_none_or(|from| *d >= from))
+        .collect();
+    let counted_n = counted.len() as u32;
     let remaining_n = (schedule.len() as u32).saturating_sub(elapsed_n);
     let month_end = last_day(month);
+    // An empty float sum is -0.0; adding 0.0 makes "nothing spent" a plain zero.
     let current = spend
         .iter()
         .filter(|d| d.date >= month && d.date <= today.min(month_end))
         .map(|d| d.usd)
-        .sum();
-    let trail: Vec<NaiveDate> = elapsed.iter().rev().take(5).copied().collect();
+        .sum::<f64>()
+        + 0.0;
+    let trail: Vec<NaiveDate> = counted.iter().rev().take(5).copied().collect();
     let trail_avg = if trail.is_empty() {
         0.0
     } else {
@@ -662,10 +827,10 @@ pub fn project_budget(
     };
     let projected = if elapsed_n == 0 {
         0.0
-    } else if remaining_n == 0 {
+    } else if remaining_n == 0 || counted_n == 0 {
         current
     } else {
-        let run_rate = current / f64::from(elapsed_n) * schedule.len() as f64;
+        let run_rate = current / f64::from(counted_n) * f64::from(counted_n + remaining_n);
         let trail_month = current + trail_avg * f64::from(remaining_n);
         0.5 * run_rate + 0.5 * trail_month
     };
@@ -704,7 +869,26 @@ pub fn project_budget(
         level,
         decision,
         fx_known: known,
+        reset_at_ms: None,
+        spend_before_reset_usd: 0.0,
     }
+}
+
+/// The month-to-date numbers of a snapshot as `ax_budget` reports them, in USD.
+pub fn budget_month_json(snapshot: &BudgetSnapshot) -> Value {
+    serde_json::json!({
+        "spentUsd": snapshot.current_spend_usd,
+        "projectedUsd": snapshot.projected_spend_usd,
+        "budgetUsd": snapshot.monthly_budget_usd,
+        "remainingUsd": snapshot.remaining_budget_usd,
+        "recommendedDailyUsd": snapshot.recommended_daily_usd,
+        "usagePercent": snapshot.usage_percent,
+        "workingDays": snapshot.working_days,
+        "elapsedWorkingDays": snapshot.elapsed_working_days,
+        "fxKnown": snapshot.fx_known,
+        "resetAt": snapshot.reset_at_ms,
+        "spentBeforeResetUsd": snapshot.spend_before_reset_usd,
+    })
 }
 
 fn spend_on(spend: &[DaySpend], date: NaiveDate) -> f64 {
@@ -882,6 +1066,315 @@ pub fn banner(snapshot: &BudgetSnapshot, settings: &BudgetSettings) -> Option<St
             "AX BUDGET HARD LIMIT\n\n{pct:.0}% of monthly budget consumed.\nBudget: {budget}\n\nAx has not blocked a provider call. An integration that asks ax_budget receives deny."
         )),
         BudgetLevel::Ok => None,
+    }
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+
+    fn day(d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, d).unwrap()
+    }
+
+    fn usd(monthly: f64) -> BudgetSettings {
+        BudgetSettings {
+            enabled: true,
+            monthly,
+            ..BudgetSettings::default()
+        }
+    }
+
+    #[test]
+    fn reset_at_is_read_from_the_budget_section() {
+        let (settings, diags) =
+            parse_settings_with_diagnostics(None, Some(r#"{"budget":{"resetAt":1795000000000}}"#));
+        assert_eq!(settings.reset_at_ms, Some(1_795_000_000_000));
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn a_reset_at_that_is_not_a_whole_non_negative_number_is_ignored_and_named() {
+        for bad in ["-5", "1.5", "\"soon\"", "true"] {
+            let json = format!(r#"{{"budget":{{"resetAt":{bad},"monthly":60}}}}"#);
+            let (settings, diags) = parse_settings_with_diagnostics(None, Some(&json));
+            assert_eq!(settings.reset_at_ms, None, "{bad}");
+            assert_eq!(
+                settings.monthly, 60.0,
+                "{bad}: the rest of the file is kept"
+            );
+            assert!(
+                diags.iter().any(|d| d.contains("budget.resetAt")),
+                "{bad}: {diags:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_null_reset_at_is_no_reset_and_no_complaint() {
+        let (settings, diags) =
+            parse_settings_with_diagnostics(None, Some(r#"{"budget":{"resetAt":null}}"#));
+        assert_eq!(settings.reset_at_ms, None);
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+
+    #[test]
+    fn a_reset_into_a_file_without_a_budget_section_adds_only_reset_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ax.json");
+        std::fs::write(&path, r#"{"policy":{"x":1}}"#).unwrap();
+        save_project_budget_reset(dir.path(), Some(42)).unwrap();
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            after,
+            serde_json::json!({"policy": {"x": 1}, "budget": {"resetAt": 42}})
+        );
+        // No `enabled` was written, so a reset alone does not switch a budget on.
+        assert!(!parse_settings(None, Some(&after.to_string())).enabled);
+    }
+
+    #[test]
+    fn a_reset_is_refused_when_budget_is_not_an_object_and_the_file_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ax.json");
+        std::fs::write(&path, r#"{"budget":"sixty"}"#).unwrap();
+        let err = save_project_budget_reset(dir.path(), Some(42)).unwrap_err();
+        assert!(err.contains("budget is not an object"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"budget":"sixty"}"#
+        );
+        // Undo has nothing to remove there and leaves the file alone.
+        save_project_budget_reset(dir.path(), None).unwrap();
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(kept, serde_json::json!({"budget": "sixty"}));
+    }
+
+    #[test]
+    fn the_project_reset_overrides_the_global_one() {
+        let settings = parse_settings(
+            Some(r#"{"budget":{"resetAt":100}}"#),
+            Some(r#"{"budget":{"resetAt":200}}"#),
+        );
+        assert_eq!(settings.reset_at_ms, Some(200));
+    }
+
+    #[test]
+    fn saving_a_reset_writes_only_reset_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ax.json");
+        std::fs::write(
+            &path,
+            r#"{"budget":{"enabled":false,"monthly":180.0,"currency":"EUR"},"policy":{"x":1}}"#,
+        )
+        .unwrap();
+        let saved = save_project_budget_reset(dir.path(), Some(1_795_000_000_000)).unwrap();
+        assert_eq!(saved, path);
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            after,
+            serde_json::json!({
+                "budget": {"enabled": false, "monthly": 180.0, "currency": "EUR", "resetAt": 1_795_000_000_000i64},
+                "policy": {"x": 1}
+            })
+        );
+    }
+
+    #[test]
+    fn undoing_a_reset_removes_reset_at_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ax.json");
+        std::fs::write(
+            &path,
+            r#"{"budget":{"monthly":180.0,"resetAt":5},"policy":{"x":1}}"#,
+        )
+        .unwrap();
+        save_project_budget_reset(dir.path(), None).unwrap();
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            after,
+            serde_json::json!({"budget": {"monthly": 180.0}, "policy": {"x": 1}})
+        );
+    }
+
+    #[test]
+    fn undoing_without_a_reset_succeeds_and_adds_no_budget_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ax.json");
+        std::fs::write(&path, r#"{"policy":{"x":1}}"#).unwrap();
+        save_project_budget_reset(dir.path(), None).unwrap();
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after, serde_json::json!({"policy": {"x": 1}}));
+    }
+
+    #[test]
+    fn a_reset_into_a_file_that_is_not_json_is_refused_and_the_file_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ax.json");
+        std::fs::write(&path, "{not json").unwrap();
+        let err = save_project_budget_reset(dir.path(), Some(7)).unwrap_err();
+        assert!(err.contains("not valid JSON"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{not json");
+    }
+
+    #[test]
+    fn the_reset_message_gives_the_local_time_and_the_undo_message_says_what_counts() {
+        use chrono::TimeZone;
+        let at = chrono::Local
+            .with_ymd_and_hms(2026, 11, 29, 14, 5, 0)
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(
+            budget_reset_message(Some(at), "/p/ax.json"),
+            "Budget counting restarted at 2026-11-29 14:05 in /p/ax.json. Spend before that is not counted against this month's budget. No usage was deleted."
+        );
+        assert_eq!(
+            budget_reset_message(None, "/p/ax.json"),
+            "Budget reset removed in /p/ax.json. The whole month counts against the budget again."
+        );
+        let before = chrono::Local::now().timestamp_millis();
+        let now = budget_reset_now_ms();
+        assert!((before..=before + 60_000).contains(&now), "{before} {now}");
+    }
+
+    #[test]
+    fn a_reset_from_an_earlier_month_has_no_effect() {
+        assert_eq!(effective_reset(Some(999), 1_000), None);
+        assert_eq!(effective_reset(Some(1_000), 1_000), Some(1_000));
+        assert_eq!(effective_reset(Some(1_001), 1_000), Some(1_001));
+        assert_eq!(effective_reset(None, 1_000), None);
+    }
+
+    /// November 2026 starts on a Sunday; with 22 working days the schedule is
+    /// 2..=6, 9..=13, 16..=20, 23..=27, 30 (21 weekdays in the month).
+    #[test]
+    fn the_projection_after_a_reset_uses_the_working_days_since_the_reset() {
+        // Reset on Thursday 19th, today Friday 20th: 2 working days since, $2 each.
+        let spend = [
+            DaySpend {
+                date: day(19),
+                usd: 2.0,
+            },
+            DaySpend {
+                date: day(20),
+                usd: 2.0,
+            },
+        ];
+        let snap = project_budget_since(&usd(100.0), day(1), day(20), &spend, Some(day(19)));
+        assert_eq!(snap.elapsed_working_days, 15);
+        assert_eq!(snap.remaining_working_days, 6);
+        assert_eq!(snap.current_spend_usd, 4.0);
+        // run rate: 4 + 4/2 * 6 = 16; trailing: 4 + 2 * 6 = 16.
+        assert!(
+            (snap.projected_spend_usd - 16.0).abs() < 1e-9,
+            "{}",
+            snap.projected_spend_usd
+        );
+        assert_eq!(snap.usage_percent, Some(4.0));
+    }
+
+    #[test]
+    fn the_trailing_average_does_not_reach_back_before_the_reset() {
+        // One working day since the reset, $6 on it; 6 working days remain.
+        let spend = [DaySpend {
+            date: day(20),
+            usd: 6.0,
+        }];
+        let snap = project_budget_since(&usd(100.0), day(1), day(20), &spend, Some(day(20)));
+        // run rate: 6 + 6/1 * 6 = 42; trailing over the 1 day since: 6 + 6 * 6 = 42.
+        assert!(
+            (snap.projected_spend_usd - 42.0).abs() < 1e-9,
+            "{}",
+            snap.projected_spend_usd
+        );
+    }
+
+    #[test]
+    fn a_reset_on_a_day_with_no_working_day_since_projects_the_counted_spend() {
+        // Reset on Saturday 21st, today Sunday 22nd.
+        let spend = [DaySpend {
+            date: day(21),
+            usd: 3.0,
+        }];
+        let snap = project_budget_since(&usd(100.0), day(1), day(22), &spend, Some(day(21)));
+        assert_eq!(snap.current_spend_usd, 3.0);
+        assert_eq!(snap.projected_spend_usd, 3.0);
+    }
+
+    #[test]
+    fn the_month_json_reports_the_reset_and_the_spend_before_it() {
+        let mut snapshot = project_budget(
+            &usd(100.0),
+            day(1),
+            day(20),
+            &[DaySpend {
+                date: day(20),
+                usd: 4.0,
+            }],
+        );
+        let plain = budget_month_json(&snapshot);
+        assert_eq!(plain["spentUsd"], serde_json::json!(4.0));
+        assert_eq!(plain["budgetUsd"], serde_json::json!(100.0));
+        assert_eq!(plain["remainingUsd"], serde_json::json!(96.0));
+        assert_eq!(plain["usagePercent"], serde_json::json!(4.0));
+        assert_eq!(plain["workingDays"], serde_json::json!(21));
+        assert_eq!(plain["elapsedWorkingDays"], serde_json::json!(15));
+        assert_eq!(plain["fxKnown"], serde_json::json!(true));
+        assert!(plain["projectedUsd"].is_number() && plain["recommendedDailyUsd"].is_number());
+        assert_eq!(plain["resetAt"], Value::Null);
+        assert_eq!(plain["spentBeforeResetUsd"], serde_json::json!(0.0));
+        assert!(plain.as_object().unwrap().contains_key("resetAt"));
+        snapshot.reset_at_ms = Some(1_795_000_000_000);
+        snapshot.spend_before_reset_usd = 10.0;
+        let reset = budget_month_json(&snapshot);
+        assert_eq!(reset["resetAt"], serde_json::json!(1_795_000_000_000i64));
+        assert_eq!(reset["spentBeforeResetUsd"], serde_json::json!(10.0));
+    }
+
+    #[test]
+    fn nothing_spent_is_zero_and_not_negative_zero() {
+        // An empty sum of floats is -0.0, which prints as "-0.00".
+        for snap in [
+            project_budget(&usd(100.0), day(1), day(20), &[]),
+            project_budget_since(&usd(100.0), day(1), day(20), &[], Some(day(20))),
+            project_budget_since(&usd(100.0), day(1), day(22), &[], Some(day(21))),
+        ] {
+            assert!(snap.current_spend_usd.is_sign_positive(), "{snap:?}");
+            assert!(snap.projected_spend_usd.is_sign_positive(), "{snap:?}");
+            assert_eq!(format!("{:.2}", snap.current_spend_usd), "0.00");
+            assert_eq!(format!("{:.2}", snap.projected_spend_usd), "0.00");
+            assert_eq!(
+                snap.usage_percent.map(|p| format!("{p:.0}")),
+                Some("0".into())
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_reset_the_projection_is_what_project_budget_gives() {
+        let spend = [
+            DaySpend {
+                date: day(3),
+                usd: 7.0,
+            },
+            DaySpend {
+                date: day(12),
+                usd: 1.5,
+            },
+            DaySpend {
+                date: day(20),
+                usd: 2.25,
+            },
+        ];
+        let plain = project_budget(&usd(100.0), day(1), day(20), &spend);
+        let since = project_budget_since(&usd(100.0), day(1), day(20), &spend, None);
+        assert_eq!(plain, since);
+        // Run rate 10.75 / 15 * 21 = 15.05; trailing 10.75 + (2.25 / 5) * 6 = 13.45.
+        assert!(
+            (plain.projected_spend_usd - 14.25).abs() < 1e-9,
+            "{}",
+            plain.projected_spend_usd
+        );
     }
 }
 
@@ -1279,5 +1772,40 @@ mod tests {
         assert!(!settings.enabled);
         assert!(text.contains("\"name\": \"keep\"") || text.contains("\"name\":\"keep\""));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn project_budget_save_keeps_other_keys_and_can_switch_off() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"name":"keep","budget":{"warningPercent":60},"context":{"budgetTokens":900}}"#,
+        )
+        .unwrap();
+        let patch = BudgetSectionPatch {
+            monthly: Some(120.0),
+            currency: Some("EUR".into()),
+            usd_per_eur: Some(1.1),
+            ..Default::default()
+        };
+        save_project_budget(dir.path(), &patch).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
+        let settings = parse_settings(None, Some(&text));
+        assert!(settings.enabled);
+        assert_eq!(settings.monthly, 120.0);
+        assert_eq!(settings.currency, Currency::Eur);
+        assert_eq!(settings.warning_percent, 60.0);
+        assert_eq!(settings.context_budget_tokens, Some(900));
+        assert!(text.contains("\"keep\""));
+
+        let off = BudgetSectionPatch {
+            enabled: Some(false),
+            ..Default::default()
+        };
+        save_project_budget(dir.path(), &off).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("ax.json")).unwrap();
+        let settings = parse_settings(None, Some(&text));
+        assert!(!settings.enabled);
+        assert_eq!(settings.monthly, 120.0);
     }
 }

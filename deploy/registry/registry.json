@@ -1,0 +1,4554 @@
+{
+  "$schema": "./schema.json",
+  "schemaVersion": 1,
+  "axVersion": "2026.3.0",
+  "minimumAxVersion": "10.1.2",
+  "image": {
+    "repository": "ghcr.io/garywenneker/ax-slim",
+    "variants": {
+      "server": {
+        "suffix": "-server",
+        "description": "Hosted remote MCP server: clones AX_REPO_URL, indexes it and serves it over authenticated HTTP (ax-serve-repo)."
+      },
+      "ubuntu": {
+        "suffix": "-ubuntu",
+        "description": "Headless ax with a shell and git, for jobs that index a repository (ax-index-repo)."
+      },
+      "cli": {
+        "suffix": "",
+        "description": "Distroless headless ax: the CLI and MCP over stdio, for an agent that starts ax itself."
+      }
+    },
+    "architectures": [
+      "amd64",
+      "arm64"
+    ]
+  },
+  "defaults": {
+    "port": 8080,
+    "healthPath": "/health",
+    "mcpPath": "/projects/{project}/mcp",
+    "dataPath": "/home/ax",
+    "resources": {
+      "cpu": 0.5,
+      "memoryMiB": 1024,
+      "storageGiB": 5
+    },
+    "environment": [
+      {
+        "name": "AX_REPO_URL",
+        "description": "Git URL of the repository to serve. A private repository needs a token in the URL.",
+        "required": true,
+        "secret": true
+      },
+      {
+        "name": "AX_API_KEY",
+        "description": "Bearer key clients send; at least 32 characters of letters, digits and ._~+/=-. Only its SHA-256 is kept.",
+        "required": true,
+        "secret": true
+      },
+      {
+        "name": "AX_PUBLIC_URL",
+        "description": "Public HTTPS origin of the server. Detected on Render, Koyeb, Railway and Azure Container Apps.",
+        "required": false
+      },
+      {
+        "name": "AX_API_KEY_WRITE",
+        "description": "1 lets the key write memories and policy; read-only otherwise.",
+        "required": false,
+        "default": "0"
+      },
+      {
+        "name": "AX_PROJECT_ID",
+        "description": "Project id in the MCP address.",
+        "required": false,
+        "default": "project"
+      },
+      {
+        "name": "AX_REPO_REF",
+        "description": "Branch or tag to check out.",
+        "required": false
+      },
+      {
+        "name": "AX_WORKDIR",
+        "description": "Checkout directory. On a volume: /home/ax/project.",
+        "required": false,
+        "default": "/tmp/project"
+      },
+      {
+        "name": "PORT",
+        "description": "Listen port inside the container.",
+        "required": false,
+        "default": "8080"
+      }
+    ]
+  },
+  "profiles": [
+    {
+      "id": "minimal",
+      "name": "Minimal",
+      "summary": "One server without a volume, for evaluation. The checkout and index are rebuilt at every start.",
+      "status": "available"
+    },
+    {
+      "id": "standard",
+      "name": "Standard",
+      "summary": "One server with a volume, HTTPS, automatic restart and a health check.",
+      "status": "available"
+    },
+    {
+      "id": "server",
+      "name": "Server",
+      "summary": "Standard, with write access for agents and connection from the ax-admin desktop app.",
+      "status": "available"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "summary": "Standard on a private network, with the platform's secret store and central logs. No replication.",
+      "status": "available"
+    },
+    {
+      "id": "replica",
+      "name": "Replica",
+      "summary": "Connect to an existing Ax server and synchronise.",
+      "status": "unsupported",
+      "reason": "Replication lives in the full ax (ax server), which is being phased out and has no published image. The headless image cannot be a replica."
+    },
+    {
+      "id": "high-availability",
+      "name": "High availability",
+      "summary": "Several instances behind one address.",
+      "status": "unsupported",
+      "reason": "Ax keeps its index in SQLite with one writer per project on a local disk. Several instances cannot share it."
+    }
+  ],
+  "categories": [
+    {
+      "id": "local",
+      "name": "Local installation"
+    },
+    {
+      "id": "containers",
+      "name": "Containers"
+    },
+    {
+      "id": "cloud",
+      "name": "Cloud providers"
+    },
+    {
+      "id": "kubernetes",
+      "name": "Kubernetes"
+    },
+    {
+      "id": "virtual-machines",
+      "name": "Virtual machines"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise"
+    },
+    {
+      "id": "nas",
+      "name": "NAS and home servers"
+    },
+    {
+      "id": "iac",
+      "name": "Infrastructure as Code"
+    }
+  ],
+  "entries": [
+    {
+      "image": "none",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [],
+      "id": "native-linux-macos",
+      "provider": "Ax",
+      "name": "Native install (Linux, WSL2, macOS)",
+      "category": "local",
+      "logo": "ax",
+      "description": "One static binary from install-slim.sh for Linux and WSL2 (macOS from v10.1.3). Agents start ax over stdio; no server, no container.",
+      "profiles": [
+        "minimal"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "resources": {
+        "cpu": 0.5,
+        "memoryMiB": 512,
+        "storageGiB": 1
+      },
+      "templates": [
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy install command"
+      },
+      "commands": [
+        {
+          "label": "Install",
+          "shell": "bash",
+          "run": "curl -fsSL https://getax.wenneker.io/install-slim.sh | sh"
+        },
+        {
+          "label": "Index a project",
+          "shell": "bash",
+          "run": "cd your-project && ax init ."
+        }
+      ],
+      "status": "verified",
+      "statusReason": "The installer and the Linux binaries are tested in CI for every release (scripts/test-install-slim.sh); the published v10.1.2 has Linux x64 and arm64.",
+      "complexity": "low",
+      "storage": {
+        "persistent": true,
+        "kind": "local disk",
+        "summary": "The index lives in <project>/.ax on the local disk."
+      },
+      "networking": {
+        "https": "none",
+        "private": true,
+        "summary": "No network service; agents talk to ax over stdio."
+      },
+      "authentication": {
+        "methods": [
+          "none-local"
+        ],
+        "secretStore": "none needed"
+      },
+      "limitations": [
+        "Serves agents on the same machine only. For remote agents use a server entry.",
+        "macOS binaries are published from v10.1.3 on; v10.1.2 is Linux only (use Docker or Podman on a Mac until then)."
+      ],
+      "validation": {
+        "methods": [
+          "scripts/test-install-slim.sh in CI"
+        ],
+        "lastValidated": "2026-11-28",
+        "evidence": "slim/README.md, Release workflow build-slim jobs"
+      },
+      "docs": "/deploy/#native-linux-macos"
+    },
+    {
+      "image": "none",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [],
+      "id": "native-windows",
+      "provider": "Ax",
+      "name": "Native install (Windows)",
+      "category": "local",
+      "logo": "windows",
+      "description": "ax.exe from install-slim.ps1 for Windows x64 and arm64. Agents start ax over stdio.",
+      "profiles": [
+        "minimal"
+      ],
+      "platforms": {
+        "os": [
+          "windows"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "resources": {
+        "cpu": 0.5,
+        "memoryMiB": 512,
+        "storageGiB": 1
+      },
+      "templates": [
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy install command"
+      },
+      "commands": [
+        {
+          "label": "Install",
+          "shell": "powershell",
+          "run": "irm https://getax.wenneker.io/install-slim.ps1 | iex"
+        }
+      ],
+      "status": "verified",
+      "statusReason": "The PowerShell installer is tested in CI under PowerShell 7 (scripts/test-install-slim-ps1.sh).",
+      "complexity": "low",
+      "storage": {
+        "persistent": true,
+        "kind": "local disk",
+        "summary": "The index lives in <project>\\.ax on the local disk."
+      },
+      "networking": {
+        "https": "none",
+        "private": true,
+        "summary": "No network service; agents talk to ax over stdio."
+      },
+      "authentication": {
+        "methods": [
+          "none-local"
+        ],
+        "secretStore": "none needed"
+      },
+      "limitations": [
+        "Serves agents on the same machine only.",
+        "The Windows binaries are published from v10.1.3 on; for 10.1.2 use WSL2."
+      ],
+      "validation": {
+        "methods": [
+          "scripts/test-install-slim-ps1.sh in CI"
+        ],
+        "lastValidated": "2026-11-28",
+        "evidence": "slim/README.md"
+      },
+      "docs": "/deploy/#native-windows"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "docker",
+      "provider": "Docker",
+      "name": "Docker",
+      "category": "containers",
+      "logo": "docker",
+      "description": "docker run with a named volume. Put an HTTPS proxy in front, or use the Compose entry, which brings Caddy.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux",
+          "macos",
+          "windows"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/docker/run.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        },
+        {
+          "path": "deploy/docker/ax.env.example",
+          "kind": "environment file",
+          "validator": "registry check"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy docker run"
+      },
+      "status": "verified",
+      "statusReason": "The pinned server image passed the start-up test on Docker Engine (amd64 and arm64 runners): health, 401 without and with a wrong key, MCP initialize, SIGTERM stop and a restart that keeps the checkout and index on the volume.",
+      "complexity": "low",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the Docker host disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the Docker host disk; kept across restarts."
+      },
+      "networking": {
+        "https": "none",
+        "private": true,
+        "summary": "Publishes 127.0.0.1:8080 only; add an HTTPS proxy for remote agents."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "env file with mode 600"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "container start-up test on Docker Engine (deploy/tests/smoke.sh docker)"
+        ],
+        "lastValidated": "2026-11-28",
+        "evidence": "docs/specs/universal-deployment/EVIDENCE.md#docker-engine-ci"
+      },
+      "docs": "/deploy/#docker"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "docker-compose",
+      "provider": "Docker",
+      "name": "Docker Compose",
+      "category": "containers",
+      "logo": "docker",
+      "description": "Ax plus Caddy with automatic HTTPS, a named volume, restart and health checks.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux",
+          "macos",
+          "windows"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/docker/compose.yaml",
+          "kind": "Docker Compose",
+          "validator": "docker compose config"
+        },
+        {
+          "path": "deploy/docker/Caddyfile",
+          "kind": "Caddy",
+          "validator": "caddy validate"
+        },
+        {
+          "path": "deploy/docker/ax.env.example",
+          "kind": "environment file",
+          "validator": "registry check"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download Compose package"
+      },
+      "commands": [
+        {
+          "label": "Start",
+          "shell": "bash",
+          "run": "docker compose up -d"
+        }
+      ],
+      "status": "validated",
+      "statusReason": "docker compose config passes, and in CI the stack starts on Docker Engine (amd64 and arm64), ax becomes healthy and /health answers through Caddy over HTTPS (local certificate). A public certificate needs a real DNS name and was not tested.",
+      "complexity": "low",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the Docker host disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the Docker host disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Caddy on 80/443 gets a certificate for AX_DOMAIN and forwards to ax; ax itself is not published."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "env file with mode 600"
+      },
+      "limitations": [
+        "Needs a DNS name pointing at the host and ports 80/443 open.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue."
+      ],
+      "validation": {
+        "methods": [
+          "docker compose config",
+          "container start-up test"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#docker-compose"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "podman",
+      "provider": "Podman",
+      "name": "Podman",
+      "category": "containers",
+      "logo": "podman",
+      "description": "podman run rootless with a named volume. Same image and settings as Docker.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux",
+          "macos",
+          "windows"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/docker/run.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        },
+        {
+          "path": "deploy/docker/ax.env.example",
+          "kind": "environment file",
+          "validator": "registry check"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy podman run"
+      },
+      "status": "verified",
+      "statusReason": "Started on Podman 5 (applehv machine, arm64) on 2026-11-28: health, key check, MCP initialize, SIGTERM stop in 1 s, restart with the checkout kept.",
+      "complexity": "low",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the host disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the host disk; kept across restarts."
+      },
+      "networking": {
+        "https": "none",
+        "private": true,
+        "summary": "Publishes 127.0.0.1:8080 only; add an HTTPS proxy for remote agents."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "env file with mode 600"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "On a macOS Podman machine, publish without 127.0.0.1 (the VM forwards the port to the Mac)."
+      ],
+      "validation": {
+        "methods": [
+          "manual run on Podman 5.x",
+          "container start-up test (deploy/tests/smoke.sh)"
+        ],
+        "lastValidated": "2026-11-28",
+        "evidence": "docs/specs/universal-deployment/EVIDENCE.md#podman"
+      },
+      "docs": "/deploy/#podman"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "podman-compose",
+      "provider": "Podman",
+      "name": "Podman Compose",
+      "category": "containers",
+      "logo": "podman",
+      "description": "The Compose package with podman compose: Ax plus Caddy with automatic HTTPS.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux",
+          "macos",
+          "windows"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/docker/compose.yaml",
+          "kind": "Docker Compose",
+          "validator": "docker compose config"
+        },
+        {
+          "path": "deploy/docker/Caddyfile",
+          "kind": "Caddy",
+          "validator": "caddy validate"
+        },
+        {
+          "path": "deploy/docker/ax.env.example",
+          "kind": "environment file",
+          "validator": "registry check"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download Compose package"
+      },
+      "commands": [
+        {
+          "label": "Start",
+          "shell": "bash",
+          "run": "podman compose up -d"
+        }
+      ],
+      "status": "validated",
+      "statusReason": "The Compose file is validated; podman compose uses the same file.",
+      "complexity": "low",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the host disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the host disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Caddy on 80/443 gets a certificate and forwards to ax."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "env file with mode 600"
+      },
+      "limitations": [
+        "Needs a DNS name pointing at the host and ports 80/443 open.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue."
+      ],
+      "validation": {
+        "methods": [
+          "docker compose config"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#podman-compose"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "podman-quadlet",
+      "provider": "Podman",
+      "name": "Podman Quadlet (systemd)",
+      "category": "containers",
+      "also": [
+        "virtual-machines"
+      ],
+      "logo": "podman",
+      "description": "systemd units through Quadlet: ax and Caddy start at boot, restart on failure and update with podman auto-update off.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/podman/quadlet/ax-mcp.container",
+          "kind": "Quadlet",
+          "validator": "podman-system-generator --dryrun"
+        },
+        {
+          "path": "deploy/podman/quadlet/ax-caddy.container",
+          "kind": "Quadlet",
+          "validator": "podman-system-generator --dryrun"
+        },
+        {
+          "path": "deploy/podman/quadlet/ax-mcp.network",
+          "kind": "Quadlet",
+          "validator": "podman-system-generator --dryrun"
+        },
+        {
+          "path": "deploy/podman/quadlet/ax-data.volume",
+          "kind": "Quadlet",
+          "validator": "podman-system-generator --dryrun"
+        },
+        {
+          "path": "deploy/docker/Caddyfile",
+          "kind": "Caddy",
+          "validator": "caddy validate"
+        },
+        {
+          "path": "deploy/docker/ax.env.example",
+          "kind": "environment file",
+          "validator": "registry check"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download Quadlet files"
+      },
+      "commands": [
+        {
+          "label": "Install the units",
+          "shell": "bash",
+          "run": "sudo cp ax-mcp.container ax-caddy.container ax-mcp.network ax-data.volume /etc/containers/systemd/ && sudo systemctl daemon-reload && sudo systemctl start ax-caddy"
+        }
+      ],
+      "status": "validated",
+      "statusReason": "The Quadlet generator accepts the units (dry run); not booted on a host with a public DNS name.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the host disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the host disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Caddy on 80/443; ax only on the private Podman network."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env with mode 600"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "podman-system-generator --dryrun"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#podman-quadlet"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "portainer",
+      "provider": "Portainer",
+      "name": "Portainer stack",
+      "category": "containers",
+      "also": [
+        "nas"
+      ],
+      "logo": "portainer",
+      "description": "Add the Compose file as a stack, or import the Ax app template into Portainer.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/portainer/compose.yaml",
+          "kind": "Docker Compose (Portainer stack)",
+          "validator": "docker compose config"
+        },
+        {
+          "path": "deploy/portainer/templates.json",
+          "kind": "Portainer app template v3",
+          "validator": "JSON check"
+        },
+        {
+          "path": "deploy/portainer/README.md",
+          "kind": "instructions",
+          "validator": "markdown"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download stack"
+      },
+      "status": "validated",
+      "statusReason": "The stack is the validated Compose file; the app template is checked against the v3 format.",
+      "complexity": "low",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the Docker host disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the Docker host disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Caddy in the same stack terminates TLS (caddy reverse-proxy, no Caddyfile needed)."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "stack environment variables"
+      },
+      "limitations": [
+        "Set the variables in the stack editor; Portainer shows them to its users.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue."
+      ],
+      "validation": {
+        "methods": [
+          "docker compose config",
+          "JSON check"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#portainer"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "linux-server",
+      "provider": "Linux",
+      "name": "Linux server or bare metal",
+      "category": "virtual-machines",
+      "logo": "linux",
+      "description": "One script installs Podman, the Quadlet units and Caddy, and starts Ax as a systemd service.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        },
+        {
+          "path": "deploy/podman/quadlet/ax-mcp.container",
+          "kind": "Quadlet",
+          "validator": "podman-system-generator --dryrun"
+        },
+        {
+          "path": "deploy/podman/quadlet/ax-caddy.container",
+          "kind": "Quadlet",
+          "validator": "podman-system-generator --dryrun"
+        },
+        {
+          "path": "deploy/podman/quadlet/ax-mcp.network",
+          "kind": "Quadlet",
+          "validator": "podman-system-generator --dryrun"
+        },
+        {
+          "path": "deploy/podman/quadlet/ax-data.volume",
+          "kind": "Quadlet",
+          "validator": "podman-system-generator --dryrun"
+        },
+        {
+          "path": "deploy/docker/Caddyfile",
+          "kind": "Caddy",
+          "validator": "caddy validate"
+        },
+        {
+          "path": "deploy/docker/ax.env.example",
+          "kind": "environment file",
+          "validator": "registry check"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy install command"
+      },
+      "status": "validated",
+      "statusReason": "shellcheck and the Quadlet dry run pass; the script was not run on a fresh host with a public DNS name.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the host disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the host disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Caddy on 80/443; ax only on the private Podman network."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env with mode 600"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "Tested for Debian, Ubuntu, Fedora and RHEL families (Podman 4.4 or newer for Quadlet)."
+      ],
+      "validation": {
+        "methods": [
+          "shellcheck",
+          "podman-system-generator --dryrun"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#linux-server"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "linux-vm",
+      "provider": "Linux",
+      "name": "Linux virtual machine (cloud-init)",
+      "category": "virtual-machines",
+      "logo": "linux",
+      "description": "cloud-init user data for any VM: installs Podman and Caddy and starts Ax. Works on every provider that accepts cloud-init.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download user data"
+      },
+      "status": "validated",
+      "statusReason": "cloud-init schema validation passes; generated from the same script as the server install.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the VM disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the VM disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Caddy on 80/443; ax only on the private Podman network."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env with mode 600 written by cloud-init"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "User data is readable by anyone with access to the VM metadata service; rotate the key after first boot if that matters."
+      ],
+      "validation": {
+        "methods": [
+          "cloud-init schema"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#linux-vm"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "proxmox",
+      "provider": "Proxmox VE",
+      "name": "Proxmox virtual machine",
+      "category": "virtual-machines",
+      "also": [
+        "nas"
+      ],
+      "logo": "proxmox",
+      "description": "A cloud-init enabled Debian or Ubuntu VM with the Ax user data as a snippet.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download user data"
+      },
+      "commands": [
+        {
+          "label": "Attach the user data",
+          "shell": "bash",
+          "run": "qm set <vmid> --cicustom \"user=local:snippets/ax-user-data.yaml\""
+        }
+      ],
+      "status": "validated",
+      "statusReason": "Uses the validated cloud-init user data; not booted on Proxmox.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the VM disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the VM disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Caddy on 80/443 inside the VM."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env with mode 600"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "Upload the user data to a storage that allows snippets."
+      ],
+      "validation": {
+        "methods": [
+          "cloud-init schema"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#proxmox"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "synology",
+      "provider": "Synology",
+      "name": "Synology Container Manager",
+      "category": "nas",
+      "logo": "synology",
+      "description": "Create a project in Container Manager from the Compose package (DSM 7.2 or newer).",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/docker/compose.yaml",
+          "kind": "Docker Compose",
+          "validator": "docker compose config"
+        },
+        {
+          "path": "deploy/docker/Caddyfile",
+          "kind": "Caddy",
+          "validator": "caddy validate"
+        },
+        {
+          "path": "deploy/docker/ax.env.example",
+          "kind": "environment file",
+          "validator": "registry check"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download Compose package"
+      },
+      "status": "validated",
+      "statusReason": "Container Manager projects run Compose files; the file is validated. Not run on a Synology.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the NAS disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the NAS disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Caddy needs ports 80/443; DSM uses them itself unless you move DSM or use the reverse proxy in DSM instead."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "project environment file"
+      },
+      "limitations": [
+        "DSM occupies 80/443: use DSM Login Portal > Reverse Proxy to forward to port 8080 instead of Caddy.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue."
+      ],
+      "validation": {
+        "methods": [
+          "docker compose config"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#synology"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "qnap",
+      "provider": "QNAP",
+      "name": "QNAP Container Station",
+      "category": "nas",
+      "logo": "qnap",
+      "description": "Create an application in Container Station from the Compose package.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/docker/compose.yaml",
+          "kind": "Docker Compose",
+          "validator": "docker compose config"
+        },
+        {
+          "path": "deploy/docker/Caddyfile",
+          "kind": "Caddy",
+          "validator": "caddy validate"
+        },
+        {
+          "path": "deploy/docker/ax.env.example",
+          "kind": "environment file",
+          "validator": "registry check"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download Compose package"
+      },
+      "status": "validated",
+      "statusReason": "Container Station applications are Compose files; the file is validated. Not run on a QNAP.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the NAS disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the NAS disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Caddy needs ports 80/443; move the QTS web ports or use the QTS reverse proxy."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "application environment"
+      },
+      "limitations": [
+        "QTS may occupy 80/443.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue."
+      ],
+      "validation": {
+        "methods": [
+          "docker compose config"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#qnap"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "unraid",
+      "provider": "Unraid",
+      "name": "Unraid Docker template",
+      "category": "nas",
+      "logo": "unraid",
+      "description": "A Docker template for the Unraid web UI with the volume on appdata.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/nas/unraid/ax-mcp.xml",
+          "kind": "Unraid template",
+          "validator": "XML well-formed check"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download template"
+      },
+      "status": "experimental",
+      "statusReason": "Unraid has no published template schema to validate against; checked for well-formed XML only.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "appdata share on the cache pool",
+        "summary": "Checkout, index and user state on a appdata share on the cache pool mounted at /home/ax; kept across restarts."
+      },
+      "networking": {
+        "https": "none",
+        "private": true,
+        "summary": "Publishes 8080 on the server; put the Unraid reverse proxy of your choice in front for HTTPS."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "template variables (masked)"
+      },
+      "limitations": [
+        "Keep appdata on a cache pool or disk, not on a share that is exported over SMB/NFS to the container.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue."
+      ],
+      "validation": {
+        "methods": [
+          "xmllint --noout"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#unraid"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "truenas",
+      "provider": "TrueNAS",
+      "name": "TrueNAS SCALE custom app",
+      "category": "nas",
+      "logo": "truenas",
+      "description": "Install a custom app from YAML with the Compose package (TrueNAS SCALE 24.10 or newer).",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/docker/compose.yaml",
+          "kind": "Docker Compose",
+          "validator": "docker compose config"
+        },
+        {
+          "path": "deploy/docker/Caddyfile",
+          "kind": "Caddy",
+          "validator": "caddy validate"
+        },
+        {
+          "path": "deploy/docker/ax.env.example",
+          "kind": "environment file",
+          "validator": "registry check"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download Compose package"
+      },
+      "status": "validated",
+      "statusReason": "Custom apps in 24.10+ are Compose files; the file is validated. Not run on TrueNAS.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the pool dataset",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the pool dataset; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Caddy needs ports 80/443; move the TrueNAS web UI ports first."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "app environment"
+      },
+      "limitations": [
+        "The TrueNAS web UI uses 80/443 by default.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue."
+      ],
+      "validation": {
+        "methods": [
+          "docker compose config"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#truenas"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "azure-container-apps",
+      "provider": "Microsoft Azure",
+      "name": "Azure Container Apps",
+      "category": "cloud",
+      "also": [
+        "enterprise"
+      ],
+      "logo": "azure",
+      "description": "A Container App with HTTPS ingress, the key as a secret and one replica. Optional internal-only environment.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/azure/container-apps/main.bicep",
+          "kind": "Bicep",
+          "validator": "az bicep build"
+        },
+        {
+          "path": "deploy/azure/container-apps/azuredeploy.json",
+          "kind": "ARM",
+          "validator": "az bicep build (generated)",
+          "generated": true
+        },
+        {
+          "path": "deploy/azure/container-apps/main.parameters.json",
+          "kind": "ARM parameters",
+          "validator": "JSON check"
+        }
+      ],
+      "deploy": {
+        "kind": "one-click",
+        "label": "Deploy to Azure",
+        "url": "https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgetax.wenneker.io%2Fdeploy%2Fazure%2Fcontainer-apps%2Fazuredeploy.json"
+      },
+      "commands": [
+        {
+          "label": "Deploy with the Azure CLI",
+          "shell": "bash",
+          "run": "az deployment group create --resource-group <rg> --template-file main.bicep --parameters repoUrl=<git url> apiKey=<key>"
+        }
+      ],
+      "status": "validated",
+      "statusReason": "Bicep builds and the ARM template is generated from it; not deployed to a subscription.",
+      "complexity": "low",
+      "storage": {
+        "persistent": false,
+        "kind": "container disk",
+        "summary": "No safe persistent storage: Container Apps volumes are Azure Files (SMB/NFS), where SQLite WAL is not safe. The checkout and index are rebuilt at every start; memories written by clients are lost on restart."
+      },
+      "networking": {
+        "https": "platform",
+        "private": true,
+        "summary": "Managed HTTPS ingress; set internalOnly to keep it inside a VNet."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Container Apps secret"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "Consumption plan: the app is kept at one replica, minimum one, so it never scales to zero and loses its index."
+      ],
+      "validation": {
+        "methods": [
+          "az bicep build",
+          "az deployment group validate (not run)"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#azure-container-apps",
+      "featured": true,
+      "homeLabel": "Azure"
+    },
+    {
+      "id": "azure-container-apps-job",
+      "provider": "Microsoft Azure",
+      "name": "Azure Container Apps job (index once)",
+      "category": "cloud",
+      "logo": "azure",
+      "image": "ubuntu",
+      "description": "A manual Container Apps job that clones a repository, indexes it with ax and runs one ax command. No server; nothing listens.",
+      "profiles": [
+        "minimal"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "requiredConfig": [
+        "AX_REPO_URL"
+      ],
+      "templates": [
+        {
+          "path": "slim/azure/azuredeploy.json",
+          "kind": "ARM",
+          "validator": "JSON check"
+        },
+        {
+          "path": "slim/azure/create-job.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        }
+      ],
+      "deploy": {
+        "kind": "one-click",
+        "label": "Deploy to Azure",
+        "url": "https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgetax.wenneker.io%2Fdeploy%2Fazure-slim.json"
+      },
+      "commands": [
+        {
+          "label": "Create the job",
+          "shell": "bash",
+          "run": "az deployment group create --resource-group <rg> --template-file slim/azure/azuredeploy.json --parameters repoUrl=<git url>"
+        }
+      ],
+      "status": "validated",
+      "statusReason": "The ARM template is published with the newest release as default and checked by the site tests; not run in a subscription in this change.",
+      "complexity": "low",
+      "storage": {
+        "persistent": false,
+        "kind": "job container disk",
+        "summary": "Each run clones and indexes from scratch; the result is in the job's logs."
+      },
+      "networking": {
+        "https": "none",
+        "private": true,
+        "summary": "No network service."
+      },
+      "authentication": {
+        "methods": [
+          "none-local"
+        ],
+        "secretStore": "Container Apps job secret (repository URL)"
+      },
+      "limitations": [
+        "Indexes once per run; for agents that connect remotely use Azure Container Apps."
+      ],
+      "validation": {
+        "methods": [
+          "site tests (tests/azure-deploy.test.ts)"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#azure-container-apps-job",
+      "axVersions": ">=10.1.1",
+      "featured": false,
+      "homeLabel": "Azure job"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "azure-container-instances",
+      "provider": "Microsoft Azure",
+      "name": "Azure Container Instances",
+      "category": "cloud",
+      "logo": "azure",
+      "description": "A container group with Ax and Caddy; Caddy gets a certificate for the Azure DNS name.",
+      "profiles": [
+        "minimal",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/azure/container-instances/main.bicep",
+          "kind": "Bicep",
+          "validator": "az bicep build"
+        },
+        {
+          "path": "deploy/azure/container-instances/azuredeploy.json",
+          "kind": "ARM",
+          "validator": "az bicep build (generated)",
+          "generated": true
+        }
+      ],
+      "deploy": {
+        "kind": "one-click",
+        "label": "Deploy to Azure",
+        "url": "https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgetax.wenneker.io%2Fdeploy%2Fazure%2Fcontainer-instances%2Fazuredeploy.json"
+      },
+      "status": "experimental",
+      "statusReason": "Bicep builds; Caddy issuing a certificate for an azurecontainer.io name was not tested.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": false,
+        "kind": "container disk",
+        "summary": "No safe persistent storage: Container Instances volumes are Azure Files, where SQLite WAL is not safe. The checkout and index are rebuilt at every start; memories written by clients are lost on restart."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Public IP with a DNS label; Caddy in the same group terminates TLS."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "secure environment variable"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "Certificates are requested again after every restart (Let’s Encrypt rate limits apply)."
+      ],
+      "validation": {
+        "methods": [
+          "az bicep build"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#azure-container-instances"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "azure-app-service",
+      "provider": "Microsoft Azure",
+      "name": "Azure App Service for Containers",
+      "category": "cloud",
+      "logo": "azure",
+      "description": "A Linux Web App running the server image with HTTPS only and the key as an app setting.",
+      "profiles": [
+        "minimal",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/azure/app-service/main.bicep",
+          "kind": "Bicep",
+          "validator": "az bicep build"
+        },
+        {
+          "path": "deploy/azure/app-service/azuredeploy.json",
+          "kind": "ARM",
+          "validator": "az bicep build (generated)",
+          "generated": true
+        }
+      ],
+      "deploy": {
+        "kind": "one-click",
+        "label": "Deploy to Azure",
+        "url": "https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgetax.wenneker.io%2Fdeploy%2Fazure%2Fapp-service%2Fazuredeploy.json"
+      },
+      "status": "validated",
+      "statusReason": "Bicep builds; not deployed to a subscription.",
+      "complexity": "low",
+      "storage": {
+        "persistent": false,
+        "kind": "container disk",
+        "summary": "No safe persistent storage: App Service persistent storage (/home) is an SMB share, where SQLite WAL is not safe; it is switched off. The checkout and index are rebuilt at every start; memories written by clients are lost on restart."
+      },
+      "networking": {
+        "https": "platform",
+        "private": false,
+        "summary": "Built-in HTTPS on <name>.azurewebsites.net; httpsOnly is on."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "app setting (use a Key Vault reference for production)"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "Needs at least a B1 plan; Free and Shared plans do not run containers."
+      ],
+      "validation": {
+        "methods": [
+          "az bicep build"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#azure-app-service"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "azure-kubernetes-service",
+      "provider": "Microsoft Azure",
+      "name": "Azure Kubernetes Service",
+      "category": "kubernetes",
+      "also": [
+        "cloud",
+        "enterprise"
+      ],
+      "logo": "azure",
+      "description": "The Helm chart on an existing AKS cluster, with an Azure Disk volume.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/helm/ax-mcp",
+          "kind": "Helm chart",
+          "validator": "helm lint + kubeconform"
+        },
+        {
+          "path": "deploy/helm/values/aks.yaml",
+          "kind": "Helm values",
+          "validator": "helm template + kubeconform"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy helm install"
+      },
+      "status": "validated",
+      "statusReason": "helm lint and kubeconform pass for the AKS values; not installed on a cluster.",
+      "complexity": "high",
+      "storage": {
+        "persistent": true,
+        "kind": "Azure Disk (managed-csi, ReadWriteOnce)",
+        "summary": "Checkout, index and user state on a Azure Disk (managed-csi, ReadWriteOnce) mounted at /home/ax; kept across restarts."
+      },
+      "networking": {
+        "https": "ingress",
+        "private": true,
+        "summary": "ClusterIP by default; an ingress with TLS when enabled."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Kubernetes Secret (or the Key Vault CSI driver)"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "The cluster itself is not created by this template."
+      ],
+      "validation": {
+        "methods": [
+          "helm lint",
+          "helm template | kubeconform"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#azure-kubernetes-service"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "azure-vm",
+      "provider": "Microsoft Azure",
+      "name": "Azure Virtual Machine",
+      "category": "virtual-machines",
+      "also": [
+        "cloud"
+      ],
+      "logo": "azure",
+      "description": "An Ubuntu VM with cloud-init that installs Podman, Caddy and Ax, and a DNS name for HTTPS.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/azure/virtual-machine/main.bicep",
+          "kind": "Bicep",
+          "validator": "az bicep build"
+        },
+        {
+          "path": "deploy/azure/virtual-machine/azuredeploy.json",
+          "kind": "ARM",
+          "validator": "az bicep build (generated)",
+          "generated": true
+        },
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        }
+      ],
+      "deploy": {
+        "kind": "one-click",
+        "label": "Deploy to Azure",
+        "url": "https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fgetax.wenneker.io%2Fdeploy%2Fazure%2Fvirtual-machine%2Fazuredeploy.json"
+      },
+      "status": "validated",
+      "statusReason": "Bicep builds and the cloud-init user data validates; not deployed.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the managed OS disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the managed OS disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Public IP with a DNS label; the network security group opens 80 and 443 only (SSH from one address you choose)."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env written by cloud-init (custom data)"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "az bicep build",
+          "cloud-init schema"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#azure-vm"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "aws-ecs-fargate",
+      "provider": "Amazon Web Services",
+      "name": "Amazon ECS on AWS Fargate",
+      "category": "cloud",
+      "logo": "aws",
+      "description": "An ECS service on Fargate behind an Application Load Balancer with your ACM certificate; the key in Secrets Manager.",
+      "profiles": [
+        "minimal",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/aws/ecs-fargate/template.yaml",
+          "kind": "CloudFormation",
+          "validator": "cfn-lint"
+        }
+      ],
+      "deploy": {
+        "kind": "console",
+        "label": "Open CloudFormation console",
+        "url": "https://console.aws.amazon.com/cloudformation/home#/stacks/create"
+      },
+      "commands": [
+        {
+          "label": "Deploy with the AWS CLI",
+          "shell": "bash",
+          "run": "aws cloudformation deploy --template-file template.yaml --stack-name ax-mcp --capabilities CAPABILITY_IAM --parameter-overrides VpcId=<vpc> SubnetIds=<subnet-a>,<subnet-b> CertificateArn=<acm arn> DomainName=<ax.example.com> RepoUrlSecretArn=<secret arn> ApiKeySecretArn=<secret arn>"
+        }
+      ],
+      "status": "validated",
+      "statusReason": "cfn-lint passes; not deployed to an account. No Launch Stack button: AWS only accepts templates hosted on S3.",
+      "complexity": "high",
+      "storage": {
+        "persistent": false,
+        "kind": "container disk",
+        "summary": "No safe persistent storage: Fargate offers EFS (NFS) for persistence, where SQLite WAL is not safe. The checkout and index are rebuilt at every start; memories written by clients are lost on restart."
+      },
+      "networking": {
+        "https": "load-balancer",
+        "private": true,
+        "summary": "ALB with HTTPS on 443 (your certificate); tasks only accept traffic from the ALB."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "AWS Secrets Manager"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "Needs an ACM certificate and a DNS name you point at the load balancer."
+      ],
+      "validation": {
+        "methods": [
+          "cfn-lint"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#aws-ecs-fargate"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "aws-ecs",
+      "provider": "Amazon Web Services",
+      "name": "Amazon ECS",
+      "category": "cloud",
+      "logo": "aws",
+      "description": "ECS runs Ax on Fargate capacity with the same template. ECS on EC2 capacity with EBS is not templated.",
+      "profiles": [
+        "minimal",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/aws/ecs-fargate/template.yaml",
+          "kind": "CloudFormation",
+          "validator": "cfn-lint"
+        }
+      ],
+      "deploy": {
+        "kind": "console",
+        "label": "Open CloudFormation console",
+        "url": "https://console.aws.amazon.com/cloudformation/home#/stacks/create"
+      },
+      "status": "validated",
+      "statusReason": "Same template as ECS on Fargate; cfn-lint passes.",
+      "complexity": "high",
+      "storage": {
+        "persistent": false,
+        "kind": "container disk",
+        "summary": "No safe persistent storage: only EFS is templated, where SQLite WAL is not safe. The checkout and index are rebuilt at every start; memories written by clients are lost on restart."
+      },
+      "networking": {
+        "https": "load-balancer",
+        "private": true,
+        "summary": "ALB with HTTPS on 443."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "AWS Secrets Manager"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "Persistent EBS volumes need EC2 capacity providers, which this template does not create."
+      ],
+      "validation": {
+        "methods": [
+          "cfn-lint"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#aws-ecs"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "aws-ec2",
+      "provider": "Amazon Web Services",
+      "name": "Amazon EC2",
+      "category": "virtual-machines",
+      "also": [
+        "cloud"
+      ],
+      "logo": "aws",
+      "description": "An EC2 instance with an encrypted EBS disk and cloud-init that installs Podman, Caddy and Ax.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/aws/ec2/template.yaml",
+          "kind": "CloudFormation",
+          "validator": "cfn-lint"
+        },
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        }
+      ],
+      "deploy": {
+        "kind": "console",
+        "label": "Open CloudFormation console",
+        "url": "https://console.aws.amazon.com/cloudformation/home#/stacks/create"
+      },
+      "commands": [
+        {
+          "label": "Deploy with the AWS CLI",
+          "shell": "bash",
+          "run": "aws cloudformation deploy --template-file template.yaml --stack-name ax-mcp --capabilities CAPABILITY_IAM --parameter-overrides VpcId=<vpc> SubnetId=<subnet> DomainName=<ax.example.com> RepoUrl=<git url> ApiKey=<key>"
+        }
+      ],
+      "status": "validated",
+      "statusReason": "cfn-lint passes and the user data validates; not deployed.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the encrypted EBS root volume",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the encrypted EBS root volume; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Security group opens 80 and 443; Caddy terminates TLS. SSH is not opened (use Session Manager)."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env written by cloud-init"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "cfn-lint",
+          "cloud-init schema"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#aws-ec2"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "aws-eks",
+      "provider": "Amazon Web Services",
+      "name": "Amazon EKS",
+      "category": "kubernetes",
+      "also": [
+        "cloud",
+        "enterprise"
+      ],
+      "logo": "aws",
+      "description": "The Helm chart on an existing EKS cluster with a gp3 EBS volume.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/helm/ax-mcp",
+          "kind": "Helm chart",
+          "validator": "helm lint + kubeconform"
+        },
+        {
+          "path": "deploy/helm/values/eks.yaml",
+          "kind": "Helm values",
+          "validator": "helm template + kubeconform"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy helm install"
+      },
+      "status": "validated",
+      "statusReason": "helm lint and kubeconform pass for the EKS values; not installed on a cluster.",
+      "complexity": "high",
+      "storage": {
+        "persistent": true,
+        "kind": "EBS gp3 (ReadWriteOnce, EBS CSI driver)",
+        "summary": "Checkout, index and user state in the Podman volume ax-data (mounted at /home/ax in the container) on the EBS gp3 (ReadWriteOnce, EBS CSI driver); kept across restarts."
+      },
+      "networking": {
+        "https": "ingress",
+        "private": true,
+        "summary": "ClusterIP by default; an ALB ingress with TLS when enabled."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Kubernetes Secret"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "Needs the EBS CSI driver add-on; the cluster is not created here."
+      ],
+      "validation": {
+        "methods": [
+          "helm lint",
+          "helm template | kubeconform"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#aws-eks"
+    },
+    {
+      "id": "aws-app-runner",
+      "provider": "Amazon Web Services",
+      "name": "AWS App Runner",
+      "category": "cloud",
+      "logo": "aws",
+      "image": "server",
+      "description": "App Runner pulls images only from Amazon ECR and ECR Public, and has no persistent storage.",
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "statusReason": "The Ax image is published on GHCR, which App Runner cannot pull from. Mirroring to your own ECR would work but is not provided.",
+      "storage": {
+        "persistent": false,
+        "kind": "container disk",
+        "summary": "No safe persistent storage: App Runner has no volumes. The checkout and index are rebuilt at every start; memories written by clients are lost on restart."
+      },
+      "networking": {
+        "https": "platform",
+        "private": false,
+        "summary": "Managed HTTPS."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "none provided"
+      },
+      "limitations": [
+        "Image source must be ECR or ECR Public."
+      ],
+      "profiles": [],
+      "status": "unsupported",
+      "complexity": "high",
+      "validation": {
+        "methods": [
+          "analysis"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#aws-app-runner"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "gcp-cloud-run",
+      "provider": "Google Cloud",
+      "name": "Google Cloud Run",
+      "category": "cloud",
+      "logo": "gcp",
+      "description": "A Cloud Run service pulled through an Artifact Registry remote repository for GHCR, kept at one instance, with the key in Secret Manager.",
+      "profiles": [
+        "minimal",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/terraform/gcp-cloud-run",
+          "kind": "Terraform",
+          "validator": "terraform validate"
+        },
+        {
+          "path": "deploy/gcp/cloud-run/service.yaml",
+          "kind": "Cloud Run service YAML",
+          "validator": "kubeconform (Knative schema skipped)"
+        }
+      ],
+      "deploy": {
+        "kind": "console",
+        "label": "Open Cloud Console",
+        "url": "https://console.cloud.google.com/run/create"
+      },
+      "commands": [
+        {
+          "label": "Deploy with Terraform",
+          "shell": "bash",
+          "run": "terraform init && terraform apply -var project=<gcp project> -var region=europe-west1 -var repo_url=<git url>"
+        }
+      ],
+      "status": "experimental",
+      "statusReason": "terraform validate passes. Cloud Run cannot pull from GHCR directly; the Artifact Registry remote repository that fixes this was not tested.",
+      "complexity": "high",
+      "storage": {
+        "persistent": false,
+        "kind": "container disk",
+        "summary": "No safe persistent storage: Cloud Run volumes are in-memory, Cloud Storage FUSE or NFS. The checkout and index are rebuilt at every start; memories written by clients are lost on restart."
+      },
+      "networking": {
+        "https": "platform",
+        "private": true,
+        "summary": "Managed HTTPS; set ingress to internal for private access."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Secret Manager"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "CPU is always allocated and the minimum is one instance, so the index survives between requests (billed while idle)."
+      ],
+      "validation": {
+        "methods": [
+          "terraform validate",
+          "tofu validate"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#gcp-cloud-run"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "gcp-compute-engine",
+      "provider": "Google Cloud",
+      "name": "Google Compute Engine",
+      "category": "virtual-machines",
+      "also": [
+        "cloud"
+      ],
+      "logo": "gcp",
+      "description": "A VM with a persistent disk and the Ax cloud-init user data, created with Terraform.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/terraform/gcp-compute",
+          "kind": "Terraform",
+          "validator": "terraform validate"
+        },
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        },
+        {
+          "path": "deploy/terraform/modules/user-data",
+          "kind": "Terraform module",
+          "validator": "terraform validate"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy terraform apply"
+      },
+      "commands": [
+        {
+          "label": "Deploy with Terraform",
+          "shell": "bash",
+          "run": "terraform init && terraform apply -var project=<gcp project> -var zone=europe-west1-b -var domain=<ax.example.com> -var repo_url=<git url>"
+        }
+      ],
+      "status": "validated",
+      "statusReason": "terraform validate and tofu validate pass; not applied.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the persistent disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the persistent disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Firewall opens 80 and 443 to the VM tag."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env written by cloud-init"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "terraform validate",
+          "tofu validate",
+          "cloud-init schema"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#gcp-compute-engine"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "gcp-gke",
+      "provider": "Google Cloud",
+      "name": "Google Kubernetes Engine",
+      "category": "kubernetes",
+      "also": [
+        "cloud",
+        "enterprise"
+      ],
+      "logo": "gcp",
+      "description": "The Helm chart on an existing GKE cluster with a standard-rwo persistent disk.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/helm/ax-mcp",
+          "kind": "Helm chart",
+          "validator": "helm lint + kubeconform"
+        },
+        {
+          "path": "deploy/helm/values/gke.yaml",
+          "kind": "Helm values",
+          "validator": "helm template + kubeconform"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy helm install"
+      },
+      "status": "validated",
+      "statusReason": "helm lint and kubeconform pass for the GKE values; not installed on a cluster.",
+      "complexity": "high",
+      "storage": {
+        "persistent": true,
+        "kind": "persistent disk (standard-rwo, ReadWriteOnce)",
+        "summary": "Checkout, index and user state in the Podman volume ax-data (mounted at /home/ax in the container) on the persistent disk (standard-rwo, ReadWriteOnce); kept across restarts."
+      },
+      "networking": {
+        "https": "ingress",
+        "private": true,
+        "summary": "ClusterIP by default; an ingress with a managed certificate when enabled."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Kubernetes Secret"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "GKE Autopilot works; the cluster is not created here."
+      ],
+      "validation": {
+        "methods": [
+          "helm lint",
+          "helm template | kubeconform"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#gcp-gke"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "digitalocean-app-platform",
+      "provider": "DigitalOcean",
+      "name": "DigitalOcean App Platform",
+      "category": "cloud",
+      "logo": "digitalocean",
+      "description": "An App Platform service from the GHCR image with managed HTTPS.",
+      "profiles": [
+        "minimal",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": ".do/deploy.template.yaml",
+          "kind": "App Platform spec",
+          "validator": "YAML check"
+        },
+        {
+          "path": "deploy/digitalocean/app.yaml",
+          "kind": "App Platform spec",
+          "validator": "YAML check"
+        }
+      ],
+      "deploy": {
+        "kind": "one-click",
+        "label": "Deploy to DigitalOcean",
+        "url": "https://cloud.digitalocean.com/apps/new?repo=https://github.com/GaryWenneker/ax/tree/main"
+      },
+      "status": "experimental",
+      "statusReason": "The app spec is checked as YAML only (doctl was not used); the Deploy button reads .do/deploy.template.yaml from the repository.",
+      "complexity": "low",
+      "storage": {
+        "persistent": false,
+        "kind": "container disk",
+        "summary": "No safe persistent storage: App Platform has no volumes. The checkout and index are rebuilt at every start; memories written by clients are lost on restart."
+      },
+      "networking": {
+        "https": "platform",
+        "private": false,
+        "summary": "Managed HTTPS on ondigitalocean.app."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "encrypted app-level environment variable"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "Set AX_PUBLIC_URL after the first deploy to the app’s URL."
+      ],
+      "validation": {
+        "methods": [
+          "yamllint"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#digitalocean-app-platform"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "digitalocean-droplet",
+      "provider": "DigitalOcean",
+      "name": "DigitalOcean Droplet",
+      "category": "virtual-machines",
+      "also": [
+        "cloud"
+      ],
+      "logo": "digitalocean",
+      "description": "A Droplet with the Ax cloud-init user data, created with Terraform or the control panel.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/terraform/digitalocean",
+          "kind": "Terraform",
+          "validator": "terraform validate"
+        },
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        },
+        {
+          "path": "deploy/terraform/modules/user-data",
+          "kind": "Terraform module",
+          "validator": "terraform validate"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download user data"
+      },
+      "status": "validated",
+      "statusReason": "terraform validate and the user data validate; not applied.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the Droplet disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the Droplet disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "A cloud firewall opens 80 and 443."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env written by cloud-init"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "terraform validate",
+          "tofu validate",
+          "cloud-init schema"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#digitalocean-droplet"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "hetzner-cloud",
+      "provider": "Hetzner",
+      "name": "Hetzner Cloud",
+      "category": "virtual-machines",
+      "also": [
+        "cloud"
+      ],
+      "logo": "hetzner",
+      "description": "A Hetzner Cloud server with the Ax cloud-init user data and a firewall, created with Terraform.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/terraform/hetzner",
+          "kind": "Terraform",
+          "validator": "terraform validate"
+        },
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        },
+        {
+          "path": "deploy/terraform/modules/user-data",
+          "kind": "Terraform module",
+          "validator": "terraform validate"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy terraform apply"
+      },
+      "status": "validated",
+      "statusReason": "terraform validate and the user data validate; not applied.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the server disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the server disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "A Hetzner firewall opens 80 and 443."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env written by cloud-init"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "terraform validate",
+          "tofu validate",
+          "cloud-init schema"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#hetzner-cloud"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "oracle-cloud",
+      "provider": "Oracle Cloud Infrastructure",
+      "name": "Oracle Cloud Infrastructure compute",
+      "category": "virtual-machines",
+      "also": [
+        "cloud"
+      ],
+      "logo": "oracle",
+      "description": "A VM with the Ax cloud-init user data. Add the user data under Advanced options when you create an instance (Ampere arm64 works).",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download user data"
+      },
+      "status": "validated",
+      "statusReason": "Uses the validated cloud-init user data; not booted on this provider.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the boot volume",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the boot volume; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Open 80 and 443 in the provider’s firewall or security list."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env written by cloud-init"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "cloud-init schema"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#oracle-cloud"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "scaleway",
+      "provider": "Scaleway",
+      "name": "Scaleway Instances",
+      "category": "virtual-machines",
+      "also": [
+        "cloud"
+      ],
+      "logo": "scaleway",
+      "description": "A VM with the Ax cloud-init user data. Add the user data as cloud-init when you create an Instance.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download user data"
+      },
+      "status": "validated",
+      "statusReason": "Uses the validated cloud-init user data; not booted on this provider.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the instance disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the instance disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Open 80 and 443 in the provider’s firewall or security list."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env written by cloud-init"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "cloud-init schema"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#scaleway"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "ovhcloud",
+      "provider": "OVHcloud",
+      "name": "OVHcloud Public Cloud instance",
+      "category": "virtual-machines",
+      "also": [
+        "cloud"
+      ],
+      "logo": "ovh",
+      "description": "A VM with the Ax cloud-init user data. Add the user data as post-installation script (cloud-init) when you create the instance.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download user data"
+      },
+      "status": "validated",
+      "statusReason": "Uses the validated cloud-init user data; not booted on this provider.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the instance disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the instance disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Open 80 and 443 in the provider’s firewall or security list."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env written by cloud-init"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "cloud-init schema"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#ovhcloud"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "vultr",
+      "provider": "Vultr",
+      "name": "Vultr Cloud Compute",
+      "category": "virtual-machines",
+      "also": [
+        "cloud"
+      ],
+      "logo": "vultr",
+      "description": "A VM with the Ax cloud-init user data. Paste the user data under Additional features when you deploy an instance.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download user data"
+      },
+      "status": "validated",
+      "statusReason": "Uses the validated cloud-init user data; not booted on this provider.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the instance disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the instance disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Open 80 and 443 in the provider’s firewall or security list."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env written by cloud-init"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "cloud-init schema"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#vultr"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "railway",
+      "provider": "Railway",
+      "name": "Railway",
+      "category": "cloud",
+      "logo": "railway",
+      "description": "A Railway service from the GHCR image; ax-serve-repo detects the Railway domain.",
+      "profiles": [
+        "minimal",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/railway/README.md",
+          "kind": "instructions",
+          "validator": "markdown"
+        }
+      ],
+      "deploy": {
+        "kind": "console",
+        "label": "Open Railway",
+        "url": "https://railway.com/new"
+      },
+      "status": "experimental",
+      "statusReason": "Railway templates are created in a Railway account and cannot be published from this repository; the steps were not run.",
+      "complexity": "low",
+      "storage": {
+        "persistent": false,
+        "kind": "container disk",
+        "summary": "No safe persistent storage: a Railway volume is mounted as root, which the non-root image cannot write without changes. The checkout and index are rebuilt at every start; memories written by clients are lost on restart."
+      },
+      "networking": {
+        "https": "platform",
+        "private": false,
+        "summary": "Managed HTTPS on up.railway.app."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Railway variables (sealed)"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "manual review"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#railway"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "render",
+      "provider": "Render",
+      "name": "Render",
+      "category": "cloud",
+      "logo": "render",
+      "description": "The Render Blueprint in the repository: a web service from the server image with a generated key.",
+      "profiles": [
+        "minimal",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "render.yaml",
+          "kind": "Render Blueprint",
+          "validator": "YAML check + pinned tag check"
+        }
+      ],
+      "deploy": {
+        "kind": "one-click",
+        "label": "Deploy to Render",
+        "url": "https://render.com/deploy?repo=https://github.com/GaryWenneker/ax"
+      },
+      "status": "validated",
+      "statusReason": "The Blueprint is checked; the Render button reads it from the repository. Not deployed in this change.",
+      "complexity": "low",
+      "storage": {
+        "persistent": false,
+        "kind": "container disk",
+        "summary": "No safe persistent storage: a Render disk is not mounted, to keep the Starter plan and the button simple. The checkout and index are rebuilt at every start; memories written by clients are lost on restart."
+      },
+      "networking": {
+        "https": "platform",
+        "private": false,
+        "summary": "Managed HTTPS on onrender.com."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Render environment (generated value)"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "Starter plan or higher; free instances sleep and lose the index."
+      ],
+      "validation": {
+        "methods": [
+          "yamllint"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#render",
+      "featured": true,
+      "homeLabel": "Render"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "koyeb",
+      "provider": "Koyeb",
+      "name": "Koyeb",
+      "category": "cloud",
+      "logo": "koyeb",
+      "description": "A Koyeb web service from the server image, created from a deploy link.",
+      "profiles": [
+        "minimal",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/koyeb/README.md",
+          "kind": "instructions",
+          "validator": "deploy link check"
+        }
+      ],
+      "deploy": {
+        "kind": "one-click",
+        "label": "Deploy to Koyeb",
+        "url": "https://app.koyeb.com/deploy?type=docker&name=ax-mcp&image=ghcr.io%2Fgarywenneker%2Fax-slim%3A2026.3.0-server&ports=8080%3Bhttp%3B%2F&env%5BPORT%5D=8080&env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&env%5BAX_API_KEY%5D=CHANGE_ME&env%5BAX_PROJECT_ID%5D=project"
+      },
+      "status": "validated",
+      "statusReason": "The deploy link is in the registry and checked for an answer and the pinned image; not deployed in this change.",
+      "complexity": "low",
+      "storage": {
+        "persistent": false,
+        "kind": "container disk",
+        "summary": "No safe persistent storage: Koyeb volumes are not used by this link. The checkout and index are rebuilt at every start; memories written by clients are lost on restart."
+      },
+      "networking": {
+        "https": "platform",
+        "private": false,
+        "summary": "Managed HTTPS on koyeb.app."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Koyeb secret"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "Replace AX_API_KEY and AX_REPO_URL before you deploy; the service refuses to start until you do."
+      ],
+      "validation": {
+        "methods": [
+          "deploy link check (check-registry --online)"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#koyeb",
+      "featured": true,
+      "homeLabel": "Koyeb"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "fly-io",
+      "provider": "Fly.io",
+      "name": "Fly.io",
+      "category": "cloud",
+      "logo": "fly",
+      "description": "A Fly Machine from the GHCR image with fly.toml, one machine, HTTPS by Fly.",
+      "profiles": [
+        "minimal",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/fly/fly.toml",
+          "kind": "fly.toml",
+          "validator": "TOML check"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy fly launch"
+      },
+      "commands": [
+        {
+          "label": "Deploy",
+          "shell": "bash",
+          "run": "fly launch --copy-config --no-deploy && fly secrets set AX_REPO_URL=<git url> AX_API_KEY=<key> && fly deploy"
+        }
+      ],
+      "status": "experimental",
+      "statusReason": "fly.toml is checked as TOML only; flyctl was not run.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": false,
+        "kind": "container disk",
+        "summary": "No safe persistent storage: a Fly volume is mounted as root, which the non-root image cannot write without changes. The checkout and index are rebuilt at every start; memories written by clients are lost on restart."
+      },
+      "networking": {
+        "https": "platform",
+        "private": false,
+        "summary": "Managed HTTPS on fly.dev."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Fly secrets"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "auto_stop_machines is off so the index stays in memory and on disk while it runs."
+      ],
+      "validation": {
+        "methods": [
+          "TOML check"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#fly-io"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "kubernetes",
+      "provider": "Kubernetes",
+      "name": "Kubernetes manifests",
+      "category": "kubernetes",
+      "also": [
+        "enterprise"
+      ],
+      "logo": "kubernetes",
+      "description": "Plain manifests: Deployment (one replica, Recreate), PVC, Secret, Service, NetworkPolicy, probes and a non-root security context.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/kubernetes/ax-mcp.yaml",
+          "kind": "Kubernetes manifests",
+          "validator": "kubeconform -strict"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy kubectl apply"
+      },
+      "commands": [
+        {
+          "label": "Apply",
+          "shell": "bash",
+          "run": "kubectl create namespace ax && kubectl -n ax create secret generic ax-mcp --from-literal=AX_REPO_URL=<git url> --from-literal=AX_API_KEY=<key> && kubectl -n ax apply -f ax-mcp.yaml"
+        }
+      ],
+      "status": "validated",
+      "statusReason": "kubeconform -strict passes against Kubernetes 1.31; not applied to a cluster.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "PersistentVolumeClaim (ReadWriteOnce, block storage class)",
+        "summary": "Checkout, index and user state on a PersistentVolumeClaim (ReadWriteOnce, block storage class) mounted at /home/ax; kept across restarts."
+      },
+      "networking": {
+        "https": "ingress",
+        "private": true,
+        "summary": "ClusterIP service; a NetworkPolicy admits only the ingress namespace."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Kubernetes Secret"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "Use a block storage class; NFS-backed classes are not safe for the index."
+      ],
+      "validation": {
+        "methods": [
+          "kubeconform -strict"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#kubernetes"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "helm",
+      "provider": "Helm",
+      "name": "Helm chart",
+      "category": "kubernetes",
+      "also": [
+        "enterprise"
+      ],
+      "logo": "helm",
+      "description": "A Helm chart with values for storage, ingress, network policy, resources and an existing secret.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/helm/ax-mcp",
+          "kind": "Helm chart",
+          "validator": "helm lint + kubeconform"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy helm install"
+      },
+      "commands": [
+        {
+          "label": "Create the secret",
+          "shell": "bash",
+          "run": "kubectl create namespace ax && kubectl -n ax create secret generic ax-mcp --from-literal=AX_REPO_URL=<git url> --from-literal=AX_API_KEY=<key>"
+        },
+        {
+          "label": "Install",
+          "shell": "bash",
+          "run": "helm install ax-mcp ./ax-mcp --namespace ax --set publicUrl=https://<ax.example.com>"
+        }
+      ],
+      "status": "validated",
+      "statusReason": "helm lint and helm template | kubeconform pass; not installed on a cluster.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "PersistentVolumeClaim (ReadWriteOnce)",
+        "summary": "Checkout, index and user state on a PersistentVolumeClaim (ReadWriteOnce) mounted at /home/ax; kept across restarts."
+      },
+      "networking": {
+        "https": "ingress",
+        "private": true,
+        "summary": "ClusterIP; optional ingress with TLS; optional NetworkPolicy."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Kubernetes Secret (existingSecret)"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "helm lint",
+          "kubeconform"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#helm"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "kustomize",
+      "provider": "Kustomize",
+      "name": "Kustomize",
+      "category": "kubernetes",
+      "logo": "kubernetes",
+      "description": "A base and an enterprise overlay (internal ingress, stricter network policy) built from the same manifests.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/kustomize/base",
+          "kind": "Kustomize",
+          "validator": "kustomize build | kubeconform"
+        },
+        {
+          "path": "deploy/kustomize/overlays/enterprise",
+          "kind": "Kustomize",
+          "validator": "kustomize build | kubeconform"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy kubectl apply -k"
+      },
+      "status": "validated",
+      "statusReason": "kustomize build | kubeconform passes for the base and the overlay.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "PersistentVolumeClaim (ReadWriteOnce)",
+        "summary": "Checkout, index and user state on a PersistentVolumeClaim (ReadWriteOnce) mounted at /home/ax; kept across restarts."
+      },
+      "networking": {
+        "https": "ingress",
+        "private": true,
+        "summary": "ClusterIP; the overlay adds an internal ingress."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Kubernetes Secret"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "kustomize build",
+          "kubeconform"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#kustomize"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "k3s",
+      "provider": "K3s",
+      "name": "K3s",
+      "category": "kubernetes",
+      "logo": "k3s",
+      "description": "The Helm chart or the manifests on K3s, with local-path storage.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/helm/ax-mcp",
+          "kind": "Helm chart",
+          "validator": "helm lint + kubeconform"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy helm install"
+      },
+      "status": "validated",
+      "statusReason": "Uses the validated chart (conformant Kubernetes); not installed on K3s.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "PersistentVolumeClaim on local-path",
+        "summary": "Checkout, index and user state on a PersistentVolumeClaim on local-path mounted at /home/ax; kept across restarts."
+      },
+      "networking": {
+        "https": "ingress",
+        "private": true,
+        "summary": "ClusterIP; use the cluster’s ingress controller for TLS."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Kubernetes Secret"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "helm lint",
+          "kubeconform"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#k3s"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "microk8s",
+      "provider": "Canonical",
+      "name": "MicroK8s",
+      "category": "kubernetes",
+      "logo": "microk8s",
+      "description": "The Helm chart or the manifests on MicroK8s, with microk8s-hostpath storage.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/helm/ax-mcp",
+          "kind": "Helm chart",
+          "validator": "helm lint + kubeconform"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy helm install"
+      },
+      "status": "validated",
+      "statusReason": "Uses the validated chart (conformant Kubernetes); not installed on MicroK8s.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "PersistentVolumeClaim on microk8s-hostpath",
+        "summary": "Checkout, index and user state on a PersistentVolumeClaim on microk8s-hostpath mounted at /home/ax; kept across restarts."
+      },
+      "networking": {
+        "https": "ingress",
+        "private": true,
+        "summary": "ClusterIP; use the cluster’s ingress controller for TLS."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Kubernetes Secret"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "helm lint",
+          "kubeconform"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#microk8s"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "rancher",
+      "provider": "SUSE Rancher",
+      "name": "Rancher (RKE2)",
+      "category": "kubernetes",
+      "logo": "rancher",
+      "description": "The Helm chart or the manifests on Rancher (RKE2), with your block storage class storage.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/helm/ax-mcp",
+          "kind": "Helm chart",
+          "validator": "helm lint + kubeconform"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy helm install"
+      },
+      "status": "validated",
+      "statusReason": "Uses the validated chart (conformant Kubernetes); not installed on Rancher (RKE2).",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "PersistentVolumeClaim on your block storage class",
+        "summary": "Checkout, index and user state on a PersistentVolumeClaim on your block storage class mounted at /home/ax; kept across restarts."
+      },
+      "networking": {
+        "https": "ingress",
+        "private": true,
+        "summary": "ClusterIP; use the cluster’s ingress controller for TLS."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Kubernetes Secret"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "helm lint",
+          "kubeconform"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#rancher"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "openshift",
+      "provider": "Red Hat",
+      "name": "Red Hat OpenShift",
+      "category": "kubernetes",
+      "also": [
+        "enterprise"
+      ],
+      "logo": "openshift",
+      "description": "A Kustomize overlay with a Route (edge TLS) that runs under the restricted-v2 security context constraint.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/openshift",
+          "kind": "Kustomize overlay",
+          "validator": "kustomize build | kubeconform"
+        },
+        {
+          "path": "deploy/kustomize/base",
+          "kind": "Kustomize base",
+          "validator": "kustomize build | kubeconform"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy oc apply -k"
+      },
+      "status": "experimental",
+      "statusReason": "The overlay builds and validates. OpenShift runs the container with a random user id; the overlay moves HOME to the volume for that, which was not tested on OpenShift.",
+      "complexity": "high",
+      "storage": {
+        "persistent": true,
+        "kind": "PersistentVolumeClaim (ReadWriteOnce)",
+        "summary": "Checkout, index and user state on a PersistentVolumeClaim (ReadWriteOnce) mounted at /home/ax; kept across restarts."
+      },
+      "networking": {
+        "https": "ingress",
+        "private": true,
+        "summary": "Route with edge TLS."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Kubernetes Secret"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "Random user ids: the image’s /home/ax is not writable, so HOME and AX_WORKDIR point into the volume."
+      ],
+      "validation": {
+        "methods": [
+          "kustomize build",
+          "kubeconform"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#openshift"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "nomad",
+      "provider": "HashiCorp",
+      "name": "Nomad",
+      "category": "kubernetes",
+      "also": [
+        "enterprise"
+      ],
+      "logo": "nomad",
+      "description": "A Nomad job with the Docker driver, a host volume, a health check and the key from Nomad Variables.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/nomad/ax-mcp.nomad.hcl",
+          "kind": "Nomad job",
+          "validator": "nomad job validate"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy nomad job run"
+      },
+      "status": "validated",
+      "statusReason": "nomad job validate passes; not run on a cluster.",
+      "complexity": "high",
+      "storage": {
+        "persistent": true,
+        "kind": "Nomad host volume",
+        "summary": "Checkout, index and user state on a Nomad host volume mounted at /home/ax; kept across restarts."
+      },
+      "networking": {
+        "https": "ingress",
+        "private": true,
+        "summary": "Register with your ingress (Traefik, Fabio) for TLS."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Nomad Variables"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither.",
+        "The host volume must be declared in the client configuration."
+      ],
+      "validation": {
+        "methods": [
+          "nomad fmt -check",
+          "nomad job validate"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#nomad",
+      "commands": [
+        {
+          "label": "Store the secrets",
+          "shell": "bash",
+          "run": "nomad var put nomad/jobs/ax-mcp AX_REPO_URL=<git url> AX_API_KEY=<key>"
+        },
+        {
+          "label": "Run",
+          "shell": "bash",
+          "run": "nomad job run -var public_url=https://<ax.example.com> ax-mcp.nomad.hcl"
+        }
+      ]
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "terraform",
+      "provider": "HashiCorp",
+      "name": "Terraform",
+      "category": "iac",
+      "logo": "terraform",
+      "description": "Modules for Hetzner Cloud, DigitalOcean, Google Compute Engine and Cloud Run, all using the shared cloud-init user data.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/terraform/hetzner",
+          "kind": "Terraform",
+          "validator": "terraform validate"
+        },
+        {
+          "path": "deploy/terraform/digitalocean",
+          "kind": "Terraform",
+          "validator": "terraform validate"
+        },
+        {
+          "path": "deploy/terraform/gcp-compute",
+          "kind": "Terraform",
+          "validator": "terraform validate"
+        },
+        {
+          "path": "deploy/terraform/gcp-cloud-run",
+          "kind": "Terraform",
+          "validator": "terraform validate"
+        },
+        {
+          "path": "deploy/terraform/modules/user-data",
+          "kind": "Terraform module",
+          "validator": "terraform validate"
+        },
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download modules"
+      },
+      "status": "validated",
+      "statusReason": "terraform validate passes for every module; nothing applied.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the VM disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the VM disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Per module: firewall on 80/443 and Caddy."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Terraform variable marked sensitive"
+      },
+      "limitations": [
+        "State holds the API key; keep state in an encrypted backend.",
+        "One instance per project: never scale above one replica."
+      ],
+      "validation": {
+        "methods": [
+          "terraform validate"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#terraform"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "opentofu",
+      "provider": "OpenTofu",
+      "name": "OpenTofu",
+      "category": "iac",
+      "logo": "opentofu",
+      "description": "The same modules with OpenTofu.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/terraform/hetzner",
+          "kind": "Terraform",
+          "validator": "tofu validate"
+        },
+        {
+          "path": "deploy/terraform/digitalocean",
+          "kind": "Terraform",
+          "validator": "tofu validate"
+        },
+        {
+          "path": "deploy/terraform/gcp-compute",
+          "kind": "Terraform",
+          "validator": "tofu validate"
+        },
+        {
+          "path": "deploy/terraform/gcp-cloud-run",
+          "kind": "Terraform",
+          "validator": "tofu validate"
+        },
+        {
+          "path": "deploy/terraform/modules/user-data",
+          "kind": "Terraform module",
+          "validator": "tofu validate"
+        },
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download modules"
+      },
+      "status": "validated",
+      "statusReason": "tofu validate passes for every module; nothing applied.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the VM disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the VM disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Per module."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "variable marked sensitive"
+      },
+      "limitations": [
+        "State holds the API key; use state encryption.",
+        "One instance per project: never scale above one replica."
+      ],
+      "validation": {
+        "methods": [
+          "tofu validate"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#opentofu"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "pulumi",
+      "provider": "Pulumi",
+      "name": "Pulumi (Kubernetes)",
+      "category": "iac",
+      "also": [
+        "kubernetes"
+      ],
+      "logo": "pulumi",
+      "description": "A TypeScript Pulumi program that installs the Helm chart with a Secret on the current Kubernetes context.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server",
+        "enterprise"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/pulumi/kubernetes",
+          "kind": "Pulumi TypeScript",
+          "validator": "tsc --noEmit"
+        },
+        {
+          "path": "deploy/helm/ax-mcp",
+          "kind": "Helm chart",
+          "validator": "helm lint + kubeconform"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy pulumi up"
+      },
+      "status": "experimental",
+      "statusReason": "Type-checks with tsc; pulumi preview was not run (no Pulumi CLI in CI).",
+      "complexity": "high",
+      "storage": {
+        "persistent": true,
+        "kind": "PersistentVolumeClaim",
+        "summary": "Checkout, index and user state on a PersistentVolumeClaim mounted at /home/ax; kept across restarts."
+      },
+      "networking": {
+        "https": "ingress",
+        "private": true,
+        "summary": "As the Helm chart."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "Pulumi secret config"
+      },
+      "limitations": [
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue."
+      ],
+      "validation": {
+        "methods": [
+          "tsc --noEmit"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#pulumi"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "ansible",
+      "provider": "Red Hat",
+      "name": "Ansible",
+      "category": "iac",
+      "also": [
+        "virtual-machines"
+      ],
+      "logo": "ansible",
+      "description": "A playbook that installs Podman, the Quadlet units, Caddy and the env file on Linux hosts.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/ansible/playbook.yml",
+          "kind": "Ansible playbook",
+          "validator": "ansible-lint + syntax-check"
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        },
+        {
+          "path": "deploy/podman/quadlet",
+          "kind": "Quadlet units",
+          "validator": "podman-system-generator --dryrun"
+        },
+        {
+          "path": "deploy/docker/Caddyfile",
+          "kind": "Caddy",
+          "validator": "caddy validate"
+        },
+        {
+          "path": "deploy/ansible/inventory.example.ini",
+          "kind": "inventory",
+          "validator": "ansible-lint"
+        }
+      ],
+      "deploy": {
+        "kind": "command",
+        "label": "Copy ansible-playbook"
+      },
+      "commands": [
+        {
+          "label": "Run",
+          "shell": "bash",
+          "run": "ansible-playbook -i <inventory> playbook.yml -e ax_domain=<ax.example.com> -e ax_repo_url=<git url> -e ax_api_key=<key>"
+        }
+      ],
+      "status": "validated",
+      "statusReason": "ansible-lint and ansible-playbook --syntax-check pass; not run against a host.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the host disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the host disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Caddy on 80/443."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env with mode 600 (use Ansible Vault for the key)"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "ansible-lint",
+          "ansible-playbook --syntax-check"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#ansible"
+    },
+    {
+      "image": "server",
+      "axVersions": ">=10.1.2",
+      "requiredConfig": [
+        "AX_REPO_URL",
+        "AX_API_KEY",
+        "AX_PUBLIC_URL"
+      ],
+      "id": "cloud-init",
+      "provider": "cloud-init",
+      "name": "cloud-init user data",
+      "category": "iac",
+      "also": [
+        "virtual-machines"
+      ],
+      "logo": "cloud-init",
+      "description": "One user-data file for any cloud or hypervisor that runs cloud-init.",
+      "profiles": [
+        "minimal",
+        "standard",
+        "server"
+      ],
+      "platforms": {
+        "os": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ]
+      },
+      "templates": [
+        {
+          "path": "deploy/cloud-init/user-data.yaml",
+          "kind": "cloud-init",
+          "validator": "cloud-init schema",
+          "generated": true
+        },
+        {
+          "path": "deploy/scripts/install-host.sh",
+          "kind": "shell",
+          "validator": "shellcheck"
+        }
+      ],
+      "deploy": {
+        "kind": "download",
+        "label": "Download user data"
+      },
+      "status": "validated",
+      "statusReason": "cloud-init schema validation passes.",
+      "complexity": "medium",
+      "storage": {
+        "persistent": true,
+        "kind": "container volume on the VM disk",
+        "summary": "Checkout, index and user state in a container volume mounted at /home/ax, on the VM disk; kept across restarts."
+      },
+      "networking": {
+        "https": "caddy",
+        "private": false,
+        "summary": "Caddy on 80/443."
+      },
+      "authentication": {
+        "methods": [
+          "api-key"
+        ],
+        "secretStore": "/etc/ax-mcp/ax.env written by cloud-init"
+      },
+      "limitations": [
+        "You open ports 80 and 443 and point a DNS name at the machine; Caddy then gets a certificate.",
+        "One instance per project: never scale above one replica.",
+        "ax-admin connects to the endpoint, but its management pages need an API key with the admin grant, which ax-serve-repo in 10.1.2 cannot issue.",
+        "No UDP discovery or replication: the headless image has neither."
+      ],
+      "validation": {
+        "methods": [
+          "cloud-init schema"
+        ],
+        "lastValidated": "2026-11-28"
+      },
+      "docs": "/deploy/#cloud-init"
+    }
+  ]
+}

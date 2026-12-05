@@ -372,6 +372,25 @@ pub async fn turn_begin(
         dirty_at_begin,
     };
     create_snapshot(root, &snap)?;
+    // The snapshot is written first and stays the source of truth; the registry row
+    // makes the turn visible to every session query.
+    if let Err(error) = crate::session_registry::record_turn_start(
+        root,
+        crate::session_registry::TurnStart {
+            session_id: session_id.to_string(),
+            turn_id: turn_id.clone(),
+            prompt: snap.prompt.clone(),
+            agent: agent.map(str::to_owned),
+            agent_turn_id: None,
+            source: "cli".into(),
+            started_at_ms: snap.started_at_ms,
+            origin: None,
+        },
+    )
+    .await
+    {
+        tracing::warn!("session registry: turn {turn_id} not recorded ({error}); run ax sessions repair");
+    }
     let _ = record_activity(
         root,
         ActivityRecord {
@@ -533,6 +552,8 @@ pub async fn turn_finish(
 ) -> Result<TurnFinishReceipt, String> {
     let mut snap = read_snapshot(root, session_id, turn_id)?;
     if snap.state == TurnState::Finished {
+        // A retry after a crash between the snapshot and the registry write heals it.
+        sync_registry(root, &snap).await;
         if let Some(receipt) = snap.finish_receipt.clone() {
             let mut parsed: TurnFinishReceipt =
                 serde_json::from_value(receipt).map_err(|e| e.to_string())?;
@@ -648,6 +669,7 @@ pub async fn turn_finish(
         receipt = Some(made);
         Ok(())
     })?;
+    sync_registry(root, &snap).await;
     let Some(receipt) = receipt else {
         let mut parsed: TurnFinishReceipt = match already {
             Some(value) => serde_json::from_value(value).map_err(|e| e.to_string())?,
@@ -757,12 +779,10 @@ async fn note_working_context(
     if (input.decisions.is_empty() && input.open_questions.is_empty()) || !crate::reuse_enabled() {
         return Ok(());
     }
-    let rows: Vec<(String, String)> = sqlx::query_as("SELECT path, content_hash FROM files")
-        .fetch_all(pool)
+    let index = crate::IndexView::of_project(pool)
         .await
         .map_err(|e| format!("index unavailable ({e}); retry after ax_sync"))?;
-    let index: crate::IndexHashes = rows.into_iter().collect();
-    let fingerprint = crate::index_fingerprint(&index);
+    let fingerprint = index.fingerprint();
     crate::working_context_apply(
         root,
         session_id,
@@ -771,7 +791,7 @@ async fn note_working_context(
             "decisions": input.decisions,
             "open_questions": input.open_questions,
         }),
-        &fingerprint,
+        fingerprint,
     )
     .await
     .map(|_| ())
@@ -846,14 +866,17 @@ async fn save_cli_turn_memory(
     );
     let files_json = serde_json::to_string(&snap.files).unwrap_or_else(|_| "[]".into());
     let now = now_ms();
+    // The session id ties the turn memory to its session, so `ax sessions get` and the
+    // Vault find it.
     let sql = if overwrite {
-        r#"INSERT INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled)
-           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1)
+        r#"INSERT INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id)
+           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1, ?)
            ON CONFLICT(id) DO UPDATE SET title = excluded.title, body = excluded.body,
-               files = excluded.files, updated_at = excluded.updated_at"#
+               files = excluded.files, updated_at = excluded.updated_at,
+               session_id = excluded.session_id"#
     } else {
-        r#"INSERT OR IGNORE INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled)
-           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1)"#
+        r#"INSERT OR IGNORE INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id)
+           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1, ?)"#
     };
     sqlx::query(sql)
         .bind(&id)
@@ -863,6 +886,7 @@ async fn save_cli_turn_memory(
         .bind(TURN_SOURCE_CLI)
         .bind(now)
         .bind(now)
+        .bind(&snap.session_id)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -911,6 +935,63 @@ async fn save_semantic_memory(
     Ok((id, result.rows_affected() > 0))
 }
 
+/// Mirror a finished or failed snapshot into the session registry. The snapshot is
+/// authoritative: a registry write that fails is logged, and a retried finish or
+/// `ax sessions repair` reconciles it. A turn whose begin never reached the registry
+/// is added here as recovered, without reopening its session.
+async fn sync_registry(root: &Path, snap: &TurnSnapshot) {
+    let state = match snap.state {
+        TurnState::Open => return,
+        TurnState::Finished => "finished",
+        TurnState::Failed => "failed",
+    };
+    let ended = now_ms();
+    let result = async {
+        let row = crate::session_registry::record_turn_end(
+            root,
+            &snap.session_id,
+            &snap.turn_id,
+            state,
+            snap.memory_id.as_deref(),
+            ended,
+        )
+        .await?;
+        if row.is_none() {
+            crate::session_registry::record_turn_start(
+                root,
+                crate::session_registry::TurnStart {
+                    session_id: snap.session_id.clone(),
+                    turn_id: snap.turn_id.clone(),
+                    prompt: snap.prompt.clone(),
+                    agent: None,
+                    agent_turn_id: None,
+                    source: "cli".into(),
+                    started_at_ms: snap.started_at_ms,
+                    origin: Some("recovered".into()),
+                },
+            )
+            .await?;
+            crate::session_registry::record_turn_end(
+                root,
+                &snap.session_id,
+                &snap.turn_id,
+                state,
+                snap.memory_id.as_deref(),
+                ended,
+            )
+            .await?;
+        }
+        Ok::<(), String>(())
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(
+            "session registry: turn {} not updated ({error}); run ax sessions repair",
+            snap.turn_id
+        );
+    }
+}
+
 /// Mark a turn failed without writing a successful memory.
 pub async fn turn_fail(
     root: &Path,
@@ -926,6 +1007,7 @@ pub async fn turn_fail(
         snap.outcome = Some(clip(&crate::redact::redact_text(reason), 4_000));
         Ok(())
     })?;
+    sync_registry(root, &snap).await;
     let _ = record_activity(
         root,
         ActivityRecord {
@@ -1025,7 +1107,8 @@ mod tests {
             "CREATE TABLE memories (
                 id TEXT PRIMARY KEY, kind TEXT, title TEXT, body TEXT, tags TEXT,
                 files TEXT, confidence REAL, source TEXT, created_at INTEGER,
-                updated_at INTEGER, embedding BLOB, enabled INTEGER)",
+                updated_at INTEGER, embedding BLOB, enabled INTEGER,
+                session_id TEXT NOT NULL DEFAULT '')",
         )
         .execute(&pool)
         .await
@@ -1068,6 +1151,13 @@ mod tests {
         .unwrap();
         assert!(receipt.memory_id.is_some());
         assert!(receipt.files.is_empty());
+        // The turn memory belongs to its session, so the session list and Vault find it.
+        let session: String = sqlx::query_scalar("SELECT session_id FROM memories WHERE id = ?")
+            .bind(receipt.memory_id.as_deref().unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(session, "sess-a");
         let again = turn_finish(
             &root,
             &pool,
@@ -1130,6 +1220,17 @@ mod tests {
             .await
             .unwrap();
         sqlx::query("INSERT INTO files (path, content_hash) VALUES ('src/a.rs', 'h1')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The index generation row that ax-db's schema v47 keeps.
+        sqlx::query(
+            "CREATE TABLE index_state (id INTEGER PRIMARY KEY, epoch TEXT, generation INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO index_state VALUES (1, 'e', 1)")
             .execute(&pool)
             .await
             .unwrap();

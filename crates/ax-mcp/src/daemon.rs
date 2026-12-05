@@ -836,7 +836,7 @@ async fn serve_requests(
                 error: Some(crate::transport::JsonRpcError {
                     code: outcome.error_code,
                     message: msg,
-                    data: None,
+                    data: outcome.error_data,
                 }),
             },
         };
@@ -847,8 +847,10 @@ async fn serve_requests(
         if !outcome.verbose_lines.is_empty() {
             crate::verbose::append_verbose_log_file(&outcome.verbose_lines, Some(project_root));
             for text in &outcome.verbose_lines {
-                let notif = crate::verbose::format_mcp_log_notification(text);
-                write_or_close(session, notif.as_bytes()).await?;
+                if outcome.emit_log_notifications {
+                    let notif = crate::verbose::format_mcp_log_notification(text);
+                    write_or_close(session, notif.as_bytes()).await?;
+                }
                 let log_line = crate::verbose::format_ax_log_line(text);
                 write_or_close(session, log_line.as_bytes()).await?;
             }

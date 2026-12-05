@@ -98,10 +98,11 @@ pub async fn run_simulate(
         to: None,
     };
     let (report, _, _) = collect_report(&query, project).await?;
-    let mode = strategy
-        .as_deref()
-        .and_then(parse_mode)
-        .unwrap_or(settings.mode);
+    let mode = match strategy.as_deref() {
+        None => settings.mode,
+        Some(value) => parse_mode(value)
+            .ok_or_else(|| format!("unknown strategy '{value}'; use cheap, balanced or quality"))?,
+    };
     let stats = if cost_per_cycle.is_some() {
         None
     } else {
@@ -215,9 +216,32 @@ fn filter_cycles(
         .collect()
 }
 
-pub fn run_set(patch: BudgetSectionPatch) -> Result<(), String> {
-    let path = save_global_budget(&patch)?;
+pub fn run_set(project: bool, patch: BudgetSectionPatch) -> Result<(), String> {
+    ax_usage::validate_budget_patch(&patch)?;
+    let path = if project {
+        let root = crate::commands::neural::project_root(None)?;
+        ax_usage::save_project_budget(&root, &patch)?
+    } else {
+        save_global_budget(&patch)?
+    };
     println!("Saved budget settings in {}", path.display());
+    Ok(())
+}
+
+/// `ax budget reset`: store the moment budget counting restarts, or remove it.
+/// No usage is deleted; only the comparison with the budget starts later.
+pub fn run_reset(project: bool, undo: bool) -> Result<(), String> {
+    let reset_at = (!undo).then(ax_usage::budget_reset_now_ms);
+    let path = if project {
+        let root = crate::commands::neural::project_root(None)?;
+        ax_usage::save_project_budget_reset(&root, reset_at)?
+    } else {
+        ax_usage::save_global_budget_reset(reset_at)?
+    };
+    println!(
+        "{}",
+        ax_usage::budget_reset_message(reset_at, &path.display().to_string())
+    );
     Ok(())
 }
 

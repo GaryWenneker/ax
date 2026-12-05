@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use owo_colors::OwoColorize;
+use super::paint::Paint;
 
 use ax_types::{IndexPhase, IndexProgress};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
@@ -22,7 +22,7 @@ pub fn index_progress_bar(quiet: bool) -> Option<Arc<Mutex<ProgressState>>> {
     let progress_chars = format!("{}{}", g.bar_filled, g.bar_empty);
 
     let mut style = ProgressStyle::with_template(
-        "{spinner:.green} [{bar:40.cyan/blue}] {percent:>3}% {pos}/{len} {elapsed_precise} {msg:.dim}",
+        "{spinner:.green} {prefix:.bold}… [{bar:40.green/black}] {percent:>3}% {pos}/{len} {elapsed_precise} {msg:.dim}",
     )
     .unwrap()
     .progress_chars(&progress_chars);
@@ -30,7 +30,9 @@ pub fn index_progress_bar(quiet: bool) -> Option<Arc<Mutex<ProgressState>>> {
         style = style.tick_strings(&tick_refs);
     }
     pb.set_style(style);
+    pb.set_prefix(super::spinner::random_verb());
     pb.enable_steady_tick(std::time::Duration::from_millis(80));
+    super::spinner::rotate_verbs(pb.clone());
 
     Some(Arc::new(Mutex::new(ProgressState {
         pb,

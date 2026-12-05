@@ -1,0 +1,70 @@
+# Watches the MCP specification for a dated revision ax does not speak yet.
+# Opens (or updates) one tracking issue; it never fails a build.
+# Spec: specs/2026-12-04-mcp-dual-era/SPEC.md (Behavior 15).
+name: MCP Spec Monitor
+
+on:
+  schedule:
+    - cron: "43 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-spec-monitor
+  cancel-in-progress: false
+
+jobs:
+  latest-spec:
+    name: latest-mcp-spec
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Compare the newest MCP spec revision with mcp_versions::SUPPORTED
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api repos/modelcontextprotocol/modelcontextprotocol/contents/schema \
+            --jq '[.[] | select(.type == "dir") | .name
+                   | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))] | sort | last' || true)
+          if [ -z "${latest}" ] || [ "${latest}" = "null" ]; then
+            echo "::warning::Could not list MCP spec revisions; nothing compared."
+            exit 0
+          fi
+          supported=$(grep -oE 'id: "[0-9]{4}-[0-9]{2}-[0-9]{2}"' crates/ax-remote-client/src/mcp_versions.rs \
+            | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}')
+          echo "Newest MCP spec revision: ${latest}"
+          echo "Supported by ax: $(echo ${supported})"
+          if echo "${supported}" | grep -qx "${latest}"; then
+            echo "ax supports the newest MCP specification."
+            exit 0
+          fi
+
+          title="MCP spec ${latest} is not supported by ax"
+          body=$(cat <<EOF
+          The MCP specification has a dated revision that \`crates/ax-remote-client/src/mcp_versions.rs\` does not list: **${latest}**.
+
+          - Supported today: $(echo ${supported} | sed 's/ /, /g')
+          - Changelog: https://modelcontextprotocol.io/specification/${latest}/changelog
+
+          A new revision may still be a release candidate. Check its status, then write a spec under \`specs/\` before adding it to \`mcp_versions::SUPPORTED\`.
+
+          _Opened by the MCP Spec Monitor workflow (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})._
+          EOF
+          )
+          existing=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open \
+            --search "\"${title}\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "${existing}" ]; then
+            gh issue comment "${existing}" --repo "${GITHUB_REPOSITORY}" \
+              --body "Still unsupported as of $(date -u +%Y-%m-%d)."
+            echo "::notice::Updated issue #${existing}: ${title}"
+          else
+            gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body "${body}"
+            echo "::notice::Opened issue: ${title}"
+          fi

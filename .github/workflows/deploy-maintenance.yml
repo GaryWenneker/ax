@@ -1,0 +1,81 @@
+name: Deployment maintenance
+
+# Weekly health check of the deployment centre (https://getax.wenneker.io/deploy/):
+# - pinned images exist for every architecture, deploy links answer, every validator passes;
+# - a newer ax release with published images moves the templates in a pull request
+#   (set-version.mjs, safe and non-breaking);
+# - anything else that fails opens or updates one issue for a person to decide.
+# The health report is kept as an artifact.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install the registry check
+        working-directory: deploy
+        run: npm ci
+      - name: Images and links
+        id: online
+        continue-on-error: true
+        run: node deploy/scripts/check-registry.mjs --online --report deploy-health.json
+      - name: Newer release with published images
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)"
+          pinned="$(node -p 'require("./deploy/registry/registry.json").axVersion')"
+          echo "latest=${latest#v}" >> "$GITHUB_OUTPUT"
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+      - name: Move the templates to the newer release
+        if: steps.release.outputs.latest != steps.release.outputs.pinned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT: ${{ steps.release.outputs.latest }}
+        run: |
+          branch="deploy/templates-v${NEXT}"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then echo "pull request branch exists"; exit 0; fi
+          az bicep install
+          # Refuses when the images of that release are missing; then the issue below reports it.
+          node deploy/scripts/set-version.mjs "$NEXT"
+          bash deploy/tests/smoke.sh docker
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add -A deploy render.yaml .do
+          git commit -m "Move the deployment templates to v${NEXT}" -m "Found by the weekly deployment maintenance: the v${NEXT} images exist and the start-up test passed."
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "Move the deployment templates to v${NEXT}" \
+            --body "The weekly deployment maintenance found release v${NEXT}. Images checked on GHCR, templates moved with deploy/scripts/set-version.mjs, start-up test passed."
+      - name: Report problems in one issue
+        if: steps.online.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Deployment centre health check failed"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="$(RUN_URL="$run_url" node -e '
+            const h = require("./deploy-health.json");
+            const fence = "```";
+            console.log(["The weekly check of the deployment registry failed. Errors:", "", fence, ...h.errors, fence, "", "Run: " + process.env.RUN_URL].join("\n"));')"
+          number="$(gh issue list --state open --search "in:title \"$title\"" --json number -q '.[0].number')"
+          if [ -n "$number" ]; then gh issue comment "$number" --body "$body"; else gh issue create --title "$title" --body "$body"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: deploy-health
+          path: deploy-health.json
+          if-no-files-found: ignore

@@ -49,7 +49,26 @@ MCP brands those lines `[ax-mcp]`. CLI brands the same body with `[ax]` so prove
 
 Domain lines (`cli`, `policy`, `memory`) still appear for the same runs. A CLI-only session can therefore write all three directions after a single `ax explore` or `ax policy match`.
 
-If the log holds no inbound or outbound lines and only domain lines while you use the CLI, the build is older than **ax 8.4.4**. Older builds wrote domain/activity lines only. Install a current build: the headless build is upgraded by running its installer again (see [Headless Linux build](/guides/headless-linux/#install)).
+If the log holds no inbound or outbound lines and only domain lines while you use the CLI, the build is older than **ax 8.4.4**. Older builds wrote domain/activity lines only. Install a current build: headless ax is upgraded by running its installer again (see [Headless ax](/guides/headless-ax/#install)).
+
+## Context per call
+
+Open a row on the Command Center **Logging** page to see what that call put into the model's context. The **Context** block shows a total, one stacked bar, and a row per part with its tokens and its share:
+
+| Part | Read from |
+|------|-----------|
+| **Arguments** | the size of `args=…` on the inbound line, including bytes the logger cut off |
+| **Policy inject** | `inject_chars` on the internal line, never more than the returned text |
+| **Result text** | `text_chars` on the outbound line, minus the policy inject |
+| **Structured content** | `structured_chars` on the outbound line |
+
+Tokens are an estimate of 4 characters per token. The block covers one call: it does not show how full the agent's context window is, because ax only sees what its own calls received and returned.
+
+The outbound row of each call also shows the call total, for example `≈ 3.1K tokens`, so heavy calls stand out in the list.
+
+An outbound line written before `structured_chars` existed shows **Structured content** as unknown when it had structured content, and the total then counts the known parts only.
+
+New rows that arrive while the page is open are tinted in the color of their record type and fade back in a few seconds. With reduced motion enabled in the operating system, the tint stays still and does not animate. Rows loaded from history are not tinted.
 
 ## Domain events
 
@@ -96,7 +115,7 @@ When a Cursor session id is known, lines include `session=<uuid>` for tighter co
 
 CLI tool lines (`[ax] inbound`, `outbound preview`, `error`) are redacted before they are written: string arguments under keys such as `password`, `token`, `secret` or `api_key` become `[redacted]`, and `key=value` secrets, the value after `password:`, `token:`, `api-key:`, `Authorization:` or `Bearer`, `sk-…` and `AKIA…` keys and long key-like runs inside text are replaced the same way. UUIDs and 40- or 64-digit hex commit ids are kept, and so are plain numbers after a marker (`tokens: 1200`). Activity summaries and turn prompts and outcomes use the same rules.
 
-The audit reads only the dated files that can overlap what it checks: for a rolling window, the files from the day before the window start onward; for `--session`, the files from the day before the transcript's first timed event (all files when the transcript has no timestamps). Older files stay on disk and are not pruned automatically; remove them by hand if you do not want to keep the prompts they contain.
+The audit reads only the dated files that can overlap what it checks: for a rolling window, the files from the day before the window start onward; for `--session`, the files from the day before the transcript's first timed event (all files when the transcript has no timestamps). Older files stay on disk by default. To delete them automatically, set `verbose_log_days` or `verbose_log_max_bytes` under `[retention]` in `.ax/ship.toml` (see [History retention](/guides/command-center/#history-retention-retention)); otherwise remove them by hand if you do not want to keep the prompts they contain.
 
 ## 2. Logging page in ax-admin
 
@@ -106,11 +125,14 @@ The **Logging** page in [ax-admin](/guides/remote-admin/) lists the MCP calls th
 
 Logging is a management page. It appears only when the connection has the admin grant; see [Give a key the admin grant](/guides/remote-admin/#give-a-key-the-admin-grant).
 
-The page reads the `ax_logs` MCP tool, which a credential with the admin grant can also call directly. `limit` (default 100, maximum 500), `before` (the previous page's `nextBefore`), and `tool` (only that tool) are optional:
+The page reads the `ax_logs` MCP tool, which a credential with the admin grant can also call directly. `limit` (default 100, maximum 500), `before` (the previous page's `nextBefore`), `tool` (only that tool), and `fromSession` (only the calls of that session) are optional:
 
 ```text
 ax_logs({ "limit": 50, "tool": "ax_explore" })
+ax_logs({ "fromSession": "axs_4f2a9c" })
 ```
+
+Each row carries `sessionId`, the session (chat) the call belongs to. A CLI call takes the session of the turn that is open in the project. A call outside a session, and a call recorded before ax kept the session, has no `sessionId`. On the page a call names its session; click it to see only that session's calls, or open the call to jump to the session or to the memories it left in the Vault.
 
 For the full lines, with arguments, previews, and domain events, read the dated log file on the machine that runs ax:
 
@@ -118,7 +140,7 @@ For the full lines, with arguments, previews, and domain events, read the dated 
 grep "inbound tool=ax_explore" .ax/mcp-verbose-*.log
 ```
 
-The full ax, which is being phased out, also has a live Logging page with kind filters, a Call Inspector, and a Quality slide-out in its Command Center; see [Command Center](/guides/command-center/).
+The full ax, which is no longer released, also has a live Logging page with kind filters, a Call Inspector, and a Quality slide-out in its Command Center; see [Command Center](/guides/command-center/).
 
 ## 3. Audit with `ax mcp audit`
 

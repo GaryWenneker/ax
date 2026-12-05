@@ -71,6 +71,9 @@ struct RuleSeed {
     id: &'static str,
     level: &'static str,
     always_apply: bool,
+    /// Words that make preflight hand the rule to an agent. A rule that is not
+    /// always applied needs at least one, or the policy loader rejects it.
+    triggers: &'static [&'static str],
     description: &'static str,
     body: &'static str,
     package: &'static str,
@@ -310,9 +313,12 @@ fn write_package_files(
     project_rules: &[ProjectRule],
     dry_run: bool,
 ) -> Result<(usize, usize), String> {
+    // The seed's rules and skills are optional content: only the ones the
+    // project's seeding selection enables are written (see `seeding`).
+    let enabled = crate::seeding::enabled_keys(project);
     let mut rule_count = 0;
     for rule in rules() {
-        if rule.package != package {
+        if rule.package != package || !enabled.contains(&format!("rule:{}", rule.id)) {
             continue;
         }
         if write_rule(project, &rule, dry_run)? {
@@ -329,7 +335,7 @@ fn write_package_files(
     }
     let mut skill_count = 0;
     for skill in skills() {
-        if skill.package != package {
+        if skill.package != package || !enabled.contains(&format!("skill:{}", skill.id)) {
             continue;
         }
         if write_skill(project, &skill, dry_run)? {
@@ -347,19 +353,62 @@ fn write_rule(project: &Path, rule: &RuleSeed, dry_run: bool) -> Result<bool, St
 
 fn write_project_rule(project: &Path, rule: &ProjectRule, dry_run: bool) -> Result<bool, String> {
     let path = agents_rules(project).join(format!("{}.mdc", rule.id));
-    let body = format!(
-        "---\nid: {}\nlevel: INFO\nalwaysApply: false\n---\n\n{}\n\n{SEED_MARKER}\nseedVersion: {AX_SEED_VERSION}\n",
-        rule.id, rule.description
-    );
-    write_if_changed(&path, &body, dry_run)
+    write_if_changed(&path, &render_project_rule(rule), dry_run)
+}
+
+fn render_project_rule(rule: &ProjectRule) -> String {
+    format!(
+        "---\nid: {}\nlevel: INFO\nalwaysApply: false\n{}---\n\n{}\n\n{SEED_MARKER}\nseedVersion: {AX_SEED_VERSION}\n",
+        rule.id,
+        triggers_line(&project_rule_triggers(&rule.id)),
+        rule.description
+    )
+}
+
+fn render_skill(skill: &SkillSeed) -> String {
+    format!(
+        "---\nname: {}\ndescription: {}\n---\n\n{}\n\n{SEED_MARKER}\nseedVersion: {AX_SEED_VERSION}\n",
+        skill.id, skill.description, skill.body
+    )
+}
+
+/// One rule or skill the architecture seed can write, for the seeding catalog.
+pub(crate) struct SeededPolicyFile {
+    pub(crate) kind: &'static str,
+    pub(crate) id: &'static str,
+    pub(crate) description: &'static str,
+    /// Path under the policy folder: `rules/<id>.mdc` or `skills/<id>/SKILL.md`.
+    pub(crate) rel: String,
+    pub(crate) body: String,
+}
+
+/// The rules and skills of the architecture seed, rendered as written.
+pub(crate) fn seeded_policy_files() -> Vec<SeededPolicyFile> {
+    let mut out = Vec::new();
+    for rule in rules() {
+        out.push(SeededPolicyFile {
+            kind: "rule",
+            id: rule.id,
+            description: rule.description,
+            rel: format!("rules/{}.mdc", rule.id),
+            body: render_rule(&rule),
+        });
+    }
+    for skill in skills() {
+        out.push(SeededPolicyFile {
+            kind: "skill",
+            id: skill.id,
+            description: skill.description,
+            rel: format!("skills/{}/SKILL.md", skill.id),
+            body: render_skill(&skill),
+        });
+    }
+    out
 }
 
 fn write_skill(project: &Path, skill: &SkillSeed, dry_run: bool) -> Result<bool, String> {
     let path = agents_skills(project).join(skill.id).join("SKILL.md");
-    let body = format!(
-        "---\nname: {}\ndescription: {}\n---\n\n{}\n\n{SEED_MARKER}\nseedVersion: {AX_SEED_VERSION}\n",
-        skill.id, skill.description, skill.body
-    );
+    let body = render_skill(skill);
     write_if_changed(&path, &body, dry_run)
 }
 
@@ -383,10 +432,44 @@ fn write_if_changed(path: &Path, body: &str, dry_run: bool) -> Result<bool, Stri
 }
 
 fn render_rule(rule: &RuleSeed) -> String {
+    let triggers: Vec<String> = rule.triggers.iter().map(|t| (*t).to_string()).collect();
     format!(
-        "---\nid: {}\nlevel: {}\nalwaysApply: {}\ndescription: {}\n---\n\n{}\n\n{SEED_MARKER}\nseedVersion: {AX_SEED_VERSION}\n",
-        rule.id, rule.level, rule.always_apply, rule.description, rule.body
+        "---\nid: {}\nlevel: {}\nalwaysApply: {}\n{}description: {}\n---\n\n{}\n\n{SEED_MARKER}\nseedVersion: {AX_SEED_VERSION}\n",
+        rule.id,
+        rule.level,
+        rule.always_apply,
+        triggers_line(&triggers),
+        rule.description,
+        rule.body
     )
+}
+
+/// `triggers: ["a", "b"]\n`, or nothing for an empty list.
+fn triggers_line(triggers: &[String]) -> String {
+    if triggers.is_empty() {
+        return String::new();
+    }
+    let quoted: Vec<String> = triggers
+        .iter()
+        .map(|t| serde_json::to_string(t).unwrap_or_default())
+        .collect();
+    format!("triggers: [{}]\n", quoted.join(", "))
+}
+
+/// Triggers for a project seed rule, which only has an id and a description:
+/// the meaningful words of its id (four letters or more), or the id itself.
+fn project_rule_triggers(id: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for word in id.split(['-', '_', '.']) {
+        let word = word.to_ascii_lowercase();
+        if word.chars().count() >= 4 && !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    if words.is_empty() {
+        words.push(id.to_string());
+    }
+    words
 }
 
 /// Check the domain graph. Problems with seed entities (ids from
@@ -438,6 +521,7 @@ fn verify_graph(graph: &DomainFile) -> Result<Vec<String>, String> {
 }
 
 fn verify_required(graph: &DomainFile, project: &Path) -> Result<(), String> {
+    let enabled = crate::seeding::enabled_keys(project);
     for id in [
         "ax",
         "pi",
@@ -478,6 +562,10 @@ fn verify_required(graph: &DomainFile, project: &Path) -> Result<(), String> {
             "Do not automatically replace a tool",
         ),
     ] {
+        // A seed rule the user did not enable is optional content, not a defect.
+        if !enabled.contains(&format!("rule:{id}")) {
+            continue;
+        }
         let path = agents_rules(project).join(format!("{id}.mdc"));
         let body = fs::read_to_string(&path).unwrap_or_default();
         if !body.contains(needle) {
@@ -489,6 +577,9 @@ fn verify_required(graph: &DomainFile, project: &Path) -> Result<(), String> {
         "ax-context-optimization",
         "tool-economics",
     ] {
+        if !enabled.contains(&format!("skill:{id}")) {
+            continue;
+        }
         let path = agents_skills(project).join(id).join("SKILL.md");
         let body = fs::read_to_string(&path).unwrap_or_default();
         if !body.contains("purpose:") {
@@ -1409,6 +1500,7 @@ fn rules() -> Vec<RuleSeed> {
             id: "pi-owns-runtime",
             level: "CRITICAL",
             always_apply: true,
+            triggers: &[],
             description: "Pi is authoritative for agent execution.",
             body: "Pi is authoritative for agent execution. Ax must not start a second agent loop.",
             package: "rules",
@@ -1417,6 +1509,7 @@ fn rules() -> Vec<RuleSeed> {
             id: "ax-owns-intelligence",
             level: "CRITICAL",
             always_apply: true,
+            triggers: &[],
             description: "Ax provides contextual intelligence around the runtime.",
             body: "Ax provides contextual intelligence around the runtime: graph, memory, rules, skills, context, and cost.",
             package: "rules",
@@ -1425,6 +1518,7 @@ fn rules() -> Vec<RuleSeed> {
             id: "no-duplicate-persistence",
             level: "CRITICAL",
             always_apply: true,
+            triggers: &[],
             description: "Do not create an Ax copy of the canonical Pi conversation.",
             body: "Do not create an Ax copy of the canonical Pi conversation.",
             package: "rules",
@@ -1433,6 +1527,7 @@ fn rules() -> Vec<RuleSeed> {
             id: "fail-open",
             level: "CRITICAL",
             always_apply: true,
+            triggers: &[],
             description: "Ax integration failure must not terminate Pi execution.",
             body: "Ax integration failure must not terminate Pi execution unless a future strict mode is explicitly enabled.",
             package: "rules",
@@ -1441,6 +1536,7 @@ fn rules() -> Vec<RuleSeed> {
             id: "measure-before-optimize",
             level: "WARNING",
             always_apply: false,
+            triggers: &["optimize", "optimization", "replace tool", "benchmark", "performance"],
             description: "Do not automatically replace a tool until measurements exist.",
             body: "Do not automatically replace a tool until sufficient measurements exist. A recommendation is not a replacement.",
             package: "optimization",
@@ -1449,6 +1545,7 @@ fn rules() -> Vec<RuleSeed> {
             id: "preserve-existing-behavior",
             level: "WARNING",
             always_apply: false,
+            triggers: &["optimization", "backward compatible", "enable", "default mode", "observe"],
             description: "Optimization stays off until it is explicitly enabled.",
             body: "New optimization features must remain backward compatible unless explicitly enabled. The default mode is observe.",
             package: "optimization",
@@ -1457,6 +1554,7 @@ fn rules() -> Vec<RuleSeed> {
             id: "context-priorities",
             level: "INFO",
             always_apply: false,
+            triggers: &["context", "context budget", "priority", "inject"],
             description: "Context selection order.",
             body: "Context priority: 1 mandatory rules, 2 explicit user or project constraints, 3 required skills, 4 directly relevant graph entities, 5 relevant memory, 6 relevant source, 7 previous tool results, 8 background information. Do not drop mandatory rules to meet the budget.",
             package: "context",
@@ -1465,6 +1563,7 @@ fn rules() -> Vec<RuleSeed> {
             id: "memory-retrieval",
             level: "INFO",
             always_apply: false,
+            triggers: &["memory", "memories", "recall", "remember"],
             description: "Retrieve relevant memories only.",
             body: "Memory belongs to Ax. Pi owns conversation state. Retrieve only relevant high-confidence memories that fit the context budget. Do not inject the entire memory store and do not copy the Pi conversation into memory.",
             package: "memory",
@@ -1473,6 +1572,7 @@ fn rules() -> Vec<RuleSeed> {
             id: "search-optimization",
             level: "INFO",
             always_apply: false,
+            triggers: &["search", "grep", "ax_explore", "find symbol"],
             description: "Known-entity search may propose ax_explore.",
             body: "If a search targets a known graph entity and the entity resolves confidently, ax_explore may be proposed. Do not always replace search with ax_explore.",
             package: "optimization",
@@ -1481,6 +1581,7 @@ fn rules() -> Vec<RuleSeed> {
             id: "read-optimization",
             level: "INFO",
             always_apply: false,
+            triggers: &["read file", "source", "read the", "structure"],
             description: "Indexed source may propose graph retrieval.",
             body: "If requested source is indexed and only structural information is required, graph-backed retrieval may be proposed. A recommendation is not an automatic replacement.",
             package: "optimization",
@@ -1489,6 +1590,7 @@ fn rules() -> Vec<RuleSeed> {
             id: "cache-invalidation",
             level: "INFO",
             always_apply: false,
+            triggers: &["cache", "invalidate", "invalidation", "stale"],
             description: "Invalidate only the context a change affects.",
             body: "If source affecting context changes, invalidate that context. If unrelated source changes, retain the rest. Policy, skill, and graph-version changes invalidate only the context that depends on them.",
             package: "optimization",
@@ -1497,6 +1599,7 @@ fn rules() -> Vec<RuleSeed> {
             id: "tool-output-cost",
             level: "INFO",
             always_apply: false,
+            triggers: &["tool output", "token cost", "tokens", "large output", "grep"],
             description: "Large tool output can increase model context cost.",
             body: "Large search output can increase model context cost when that output is delivered to a model. The tool process itself is not a model token cost. Do not record grep as universally expensive.",
             package: "economics",
@@ -1555,10 +1658,83 @@ fn skills() -> Vec<SkillSeed> {
 mod tests {
     use super::*;
 
+    /// The seed's rules and skills are optional; tests that read them
+    /// select every component first.
+    fn select_full(dir: &Path) {
+        crate::seeding::select_profile(
+            &crate::seeding::Target::project(dir),
+            crate::seeding::Profile::Full,
+        )
+        .unwrap();
+    }
+
+    /// A project seeded before triggers existed gets the fixed rule on the next
+    /// apply; a rule the user edited (seed marker removed) stays as it is.
+    #[test]
+    fn an_old_seeded_rule_is_repaired_and_an_edited_one_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let rules_dir = agents_rules(&dir);
+        fs::create_dir_all(&rules_dir).unwrap();
+        let old = format!(
+            "---\nid: cache-invalidation\nlevel: INFO\nalwaysApply: false\ndescription: Invalidate only the context a change affects.\n---\n\nold body\n\n{SEED_MARKER}\nseedVersion: {AX_SEED_VERSION}\n"
+        );
+        fs::write(rules_dir.join("cache-invalidation.mdc"), &old).unwrap();
+        let edited =
+            "---\nid: memory-retrieval\nlevel: INFO\nalwaysApply: true\n---\n\nOur own wording.\n";
+        fs::write(rules_dir.join("memory-retrieval.mdc"), edited).unwrap();
+        select_full(&dir);
+
+        apply(&dir, false).unwrap();
+
+        let repaired = fs::read_to_string(rules_dir.join("cache-invalidation.mdc")).unwrap();
+        assert!(repaired.contains("triggers: ["), "{repaired}");
+        crate::parse::parse_rule_file(Path::new("cache-invalidation.mdc"), &repaired)
+            .expect("the repaired rule validates");
+        assert_eq!(
+            fs::read_to_string(rules_dir.join("memory-retrieval.mdc")).unwrap(),
+            edited
+        );
+    }
+
+    /// Every rule the bootstrap writes must pass the same validation the policy
+    /// loader applies; otherwise it is skipped on every load and never applied.
+    #[test]
+    fn every_seeded_rule_passes_policy_validation() {
+        let mut failures = Vec::new();
+        for rule in rules() {
+            let raw = render_rule(&rule);
+            if let Err(e) = crate::parse::parse_rule_file(Path::new("seed.mdc"), &raw) {
+                failures.push(format!("{}: {} {:?}", rule.id, e.error, e.fields));
+            }
+        }
+        for rule in [
+            ProjectRule {
+                id: "use-postgres-for-billing".into(),
+                description: "Billing data lives in Postgres.".into(),
+            },
+            ProjectRule {
+                id: "a-b".into(),
+                description: "Short words only.".into(),
+            },
+        ] {
+            let raw = render_project_rule(&rule);
+            if let Err(e) = crate::parse::parse_rule_file(Path::new("seed.mdc"), &raw) {
+                failures.push(format!("project {}: {} {:?}", rule.id, e.error, e.fields));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "seeded rules rejected by validation:\n{}",
+            failures.join("\n")
+        );
+    }
+
     #[test]
     fn fresh_install_seeds_required_facts() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_path_buf();
+        select_full(&dir);
         let report = apply(&dir, false).unwrap();
         assert_eq!(report.seed_version, "2.0.0");
         assert!(report.entities_created > 0);
@@ -1586,6 +1762,27 @@ mod tests {
         assert!(answer(&dir, "Can Ax failure terminate Pi?")
             .unwrap()
             .contains("No"));
+    }
+
+    #[test]
+    fn a_clean_project_gets_the_graph_but_no_seed_rules_or_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let report = apply(&dir, false).unwrap();
+        assert!(report.entities_created > 0);
+        verify(&dir).unwrap();
+        assert_eq!(
+            answer(&dir, "What owns the agent execution loop?").unwrap(),
+            "Pi"
+        );
+        let rules = fs::read_dir(agents_rules(&dir))
+            .map(|d| d.count())
+            .unwrap_or(0);
+        assert_eq!(rules, 0, "a clean project got seed rules");
+        assert_eq!(
+            answer(&dir, "Can Ax failure terminate Pi?").unwrap(),
+            "unresolved"
+        );
     }
 
     #[test]

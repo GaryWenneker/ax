@@ -1,10 +1,9 @@
 //! Pull shared policy pack from a GitHub git repository.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::config::GithubShareConfig;
-use crate::providers::PullResult;
+use crate::providers::{cancel, git_command, run_timed, PullResult, GIT_TIMEOUT};
 use crate::status::copy_dir_recursive;
 
 pub fn pull_github(config: &GithubShareConfig, dest_root: &Path) -> Result<PullResult, String> {
@@ -37,12 +36,14 @@ pub fn pull_github(config: &GithubShareConfig, dest_root: &Path) -> Result<PullR
     args.push(url.to_string());
     args.push(clone_dir.to_string_lossy().to_string());
 
-    let status = Command::new("git")
-        .args(&args)
-        .status()
-        .map_err(|e| format!("failed to run git: {e}"))?;
-    if !status.success() {
-        return Err(format!("git clone failed for {url}"));
+    let mut clone = git_command();
+    clone.args(&args);
+    let out = run_timed(clone, GIT_TIMEOUT)?;
+    if !out.status.success() {
+        return Err(format!(
+            "git clone failed for {url}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
 
     let pack_src = share_path(&clone_dir, &config.subpath, "policy/shared")?;
@@ -173,6 +174,7 @@ pub fn push_github(
     config: &GithubShareConfig,
     pack_dir: &Path,
     memory_file: Option<&Path>,
+    work_root: &Path,
 ) -> Result<usize, String> {
     let url = config.repo_url.trim();
     if url.is_empty() {
@@ -181,7 +183,9 @@ pub fn push_github(
     validate_repo_url(url)?;
     let branch = checked_branch(&config.branch)?;
 
-    let cache_root = crate::paths::share_cache_dir().join("push-git");
+    // `work_root` belongs to this sync run only, so a concurrent sync of
+    // another project (or process) never shares or wipes this clone.
+    let cache_root = work_root.join("push-git");
     std::fs::create_dir_all(&cache_root).map_err(|e| e.to_string())?;
     let cache_key = blake3::hash(url.as_bytes()).to_hex()[..16].to_string();
     let clone_dir = cache_root.join(&cache_key);
@@ -191,15 +195,19 @@ pub fn push_github(
 
     // Full (non-shallow) clone: pushing needs real history for the rebase
     // retry below, unlike the shallow read-only pull above.
-    let status = Command::new("git")
-        .args(["clone", "--quiet", "--", url, &clone_dir.to_string_lossy()])
-        .status()
-        .map_err(|e| format!("failed to run git: {e}"))?;
-    if !status.success() {
-        return Err(format!("git clone failed for {url}"));
+    let mut clone = git_command();
+    clone.args(["clone", "--quiet", "--", url, &clone_dir.to_string_lossy()]);
+    let out = run_timed(clone, GIT_TIMEOUT)?;
+    if !out.status.success() {
+        return Err(format!(
+            "git clone failed for {url}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
 
     if run_git(&clone_dir, &["checkout", branch]).is_err() {
+        // A cancel kills the running command; that is not a missing branch.
+        cancel::check()?;
         run_git(&clone_dir, &["checkout", "-b", branch])?;
     }
 
@@ -250,6 +258,8 @@ pub fn push_github(
     )?;
 
     if push_head(&clone_dir, branch).is_err() {
+        // A push stopped by a cancel is not retried.
+        cancel::check()?;
         run_git(&clone_dir, &["pull", "--rebase", "origin", branch])?;
         push_head(&clone_dir, branch)?;
     }
@@ -258,23 +268,13 @@ pub fn push_github(
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let status = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .status()
-        .map_err(|e| format!("failed to run git {args:?}: {e}"))?;
-    if !status.success() {
-        return Err(format!("git {args:?} failed"));
-    }
-    Ok(())
+    git_output(dir, args).map(|_| ())
 }
 
 fn git_output(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .map_err(|e| format!("failed to run git {args:?}: {e}"))?;
+    let mut command = git_command();
+    command.current_dir(dir).args(args);
+    let out = run_timed(command, GIT_TIMEOUT).map_err(|e| format!("git {args:?}: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "git {args:?} failed: {}",
@@ -291,6 +291,7 @@ fn push_head(dir: &Path, branch: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use tempfile::TempDir;
 
     fn init_bare_remote() -> TempDir {
@@ -334,7 +335,13 @@ mod tests {
             "---\nid: example\n---\n# Example\n",
         );
 
-        let uploaded = push_github(&config, pack_src.path(), None).expect("push should succeed");
+        let uploaded = push_github(
+            &config,
+            pack_src.path(),
+            None,
+            TempDir::new().unwrap().path(),
+        )
+        .expect("push should succeed");
         assert_eq!(uploaded, 2);
 
         let dest = TempDir::new().unwrap();
@@ -362,11 +369,22 @@ mod tests {
             r#"{"version":1,"rules":[],"skills":[]}"#,
         );
 
-        let first = push_github(&config, pack_src.path(), None).expect("first push should succeed");
+        let first = push_github(
+            &config,
+            pack_src.path(),
+            None,
+            TempDir::new().unwrap().path(),
+        )
+        .expect("first push should succeed");
         assert_eq!(first, 1);
 
-        let second =
-            push_github(&config, pack_src.path(), None).expect("second push should succeed");
+        let second = push_github(
+            &config,
+            pack_src.path(),
+            None,
+            TempDir::new().unwrap().path(),
+        )
+        .expect("second push should succeed");
         assert_eq!(second, 0);
     }
 
@@ -380,7 +398,13 @@ mod tests {
             ..Default::default()
         };
         let pack_src = TempDir::new().unwrap();
-        let err = push_github(&config, pack_src.path(), None).unwrap_err();
+        let err = push_github(
+            &config,
+            pack_src.path(),
+            None,
+            TempDir::new().unwrap().path(),
+        )
+        .unwrap_err();
         assert!(err.contains("not configured"));
     }
 
@@ -399,7 +423,13 @@ mod tests {
         let pack_src = TempDir::new().unwrap();
         write_file(&pack_src.path().join("manifest.json"), "{}");
         let url = remote.path().to_string_lossy().to_string();
-        push_github(&config_for(&url, ".ax"), pack_src.path(), None).unwrap();
+        push_github(
+            &config_for(&url, ".ax"),
+            pack_src.path(),
+            None,
+            TempDir::new().unwrap().path(),
+        )
+        .unwrap();
 
         let dest = TempDir::new().unwrap();
         // dest/github/<key>/../../outside == dest/outside
@@ -419,7 +449,8 @@ mod tests {
     fn push_refuses_a_subpath_that_would_delete_outside_the_clone() {
         let remote = init_bare_remote();
         let url = remote.path().to_string_lossy().to_string();
-        let cache_root = crate::paths::share_cache_dir().join("push-git");
+        let work = TempDir::new().unwrap();
+        let cache_root = work.path().join("push-git");
         let victim_name = format!("victim-{}", blake3::hash(url.as_bytes()).to_hex());
         let victim = cache_root.join(&victim_name).join("policy/shared/keep.txt");
         write_file(&victim, "keep");
@@ -430,9 +461,9 @@ mod tests {
             &config_for(&url, &format!("../{victim_name}")),
             pack_src.path(),
             None,
+            work.path(),
         );
         let kept = victim.is_file();
-        let _ = std::fs::remove_dir_all(cache_root.join(&victim_name));
         assert!(kept, "push deleted a folder outside its clone");
         assert!(res.unwrap_err().contains("subpath"));
     }
@@ -449,7 +480,8 @@ mod tests {
             let cfg = config_for(url, ".ax");
             let err = pull_github(&cfg, dest.path()).unwrap_err();
             assert!(err.contains("repo URL"), "{url}: {err}");
-            let err = push_github(&cfg, pack_src.path(), None).unwrap_err();
+            let err = push_github(&cfg, pack_src.path(), None, TempDir::new().unwrap().path())
+                .unwrap_err();
             assert!(err.contains("repo URL"), "{url}: {err}");
         }
         let mut cfg = config_for("https://example.com/team/policy.git", ".ax");
@@ -457,9 +489,11 @@ mod tests {
         assert!(pull_github(&cfg, dest.path())
             .unwrap_err()
             .contains("branch"));
-        assert!(push_github(&cfg, pack_src.path(), None)
-            .unwrap_err()
-            .contains("branch"));
+        assert!(
+            push_github(&cfg, pack_src.path(), None, TempDir::new().unwrap().path())
+                .unwrap_err()
+                .contains("branch")
+        );
     }
 
     #[test]

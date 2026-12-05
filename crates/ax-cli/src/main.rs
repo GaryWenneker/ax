@@ -2,28 +2,35 @@
 
 const _AX_SHIP_MARKER: &str = "ax-ship-marker-v1";
 
+/// What `ax version` adds after the number. Installers and the build rules
+/// read `(headless)` to tell this build from the full ax.
+#[cfg(not(feature = "web"))]
+const BUILD_SUFFIX: &str = " (headless)";
+#[cfg(feature = "web")]
+const BUILD_SUFFIX: &str = "";
+
 mod commands;
 mod help_text;
 mod installer;
-#[cfg(feature = "web")]
-use ax_web::server_config;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
+use ax_replication_setup::server_config;
+#[cfg(feature = "replication")]
 mod server_apply;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 mod server_cli;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 mod server_data;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 mod server_exchange;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 mod server_http;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 mod server_replica;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 mod server_snapshot;
-#[cfg(feature = "web")]
-use ax_web::server_discovery;
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
+use ax_replication_setup::server_discovery;
+#[cfg(feature = "replication")]
 mod server_push;
 #[cfg(test)]
 mod test_env;
@@ -75,7 +82,7 @@ enum Commands {
             value_name = "MODE",
             value_enum,
             ignore_case = true,
-            help = "Install mode: full (default) or cli-only (no MCP/plugin/hooks)"
+            help = "Install mode: full (default) or cli-only (instruction files and agent hooks, no MCP server)"
         )]
         mode: Option<commands::install::InstallMode>,
         #[arg(
@@ -99,6 +106,20 @@ enum Commands {
             help = "Find projects under the home directory and initialize each one, without prompts"
         )]
         all: bool,
+        #[command(flatten)]
+        seeding: commands::seeding_cmd::InitSeeding,
+    },
+    /// Choose which optional skills and rules a project (or --machine) uses
+    Configure(commands::seeding_cmd::ConfigureArgs),
+    /// Optional bundled skills: list, enable, disable
+    Skills {
+        #[command(subcommand)]
+        action: commands::seeding_cmd::ItemCommands,
+    },
+    /// Optional bundled rules: list, enable, disable
+    Rules {
+        #[command(subcommand)]
+        action: commands::seeding_cmd::ItemCommands,
     },
     /// Remove .ax directory
     #[command(long_about = help_text::UNINIT_LONG)]
@@ -116,8 +137,6 @@ enum Commands {
         force: bool,
         #[arg(long)]
         quiet: bool,
-        #[arg(long)]
-        verbose: bool,
         #[arg(long = "all", help = "Index every workspace member from ax.json")]
         all_members: bool,
     },
@@ -196,6 +215,11 @@ enum Commands {
             help = "Prospective trigger (file:glob | symbol:name | error:pat | command:pat). Stored as a when: tag."
         )]
         when: Option<String>,
+        #[arg(
+            long = "operation-id",
+            help = "Idempotency key, also the memory id. A retry with the same id stores nothing new; an offline event with this event_id is recognised as already imported. Same as ax_remember operationId."
+        )]
+        operation_id: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -349,8 +373,6 @@ enum Commands {
     #[command(long_about = help_text::FILES_LONG)]
     Files {
         #[arg(long)]
-        format: Option<String>,
-        #[arg(long)]
         json: bool,
     },
     /// Build task context
@@ -377,10 +399,27 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Call any ax MCP tool through the MCP server's own pipeline (`ax tool --list`)
+    Tool(commands::tool_cmd::ToolCli),
     /// Working context session (same engine as ax_session MCP)
     Session {
         #[command(subcommand)]
         action: commands::session_cmd::SessionCliAction,
+    },
+    /// All agent sessions of this project (same engine as ax_sessions MCP)
+    Sessions {
+        #[command(subcommand)]
+        action: SessionsCommands,
+    },
+    /// Specs and plans of this project: list, read, save a draft, approve (same engine as ax_specs MCP)
+    Specs {
+        #[command(subcommand)]
+        action: SpecsCommands,
+    },
+    /// Project and machine settings, optional modules included (same engine as ax_settings MCP)
+    Settings {
+        #[command(subcommand)]
+        action: SettingsCommands,
     },
     /// Durable transcript and tasks (same engine as ax_durable MCP)
     Durable {
@@ -405,6 +444,10 @@ enum Commands {
         path: Option<String>,
         #[arg(long)]
         json: bool,
+        /// Report transport (MCP), executable and feature availability separately;
+        /// read-only. Mode is `full` when the CLI works, also with MCP down.
+        #[arg(long)]
+        capabilities: bool,
     },
     /// Check or repair a SQLite database
     Db {
@@ -646,15 +689,51 @@ enum Commands {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
+    /// Offline event spool: status, list, inspect, validate, sync, retry, doctor, conflicts, resolve, prune
+    Offline {
+        #[command(subcommand)]
+        action: commands::offline::OfflineCommand,
+    },
     /// Local monthly budget plan, simulation, and thresholds
     Budget {
         #[command(subcommand)]
         action: Option<BudgetAction>,
     },
-    /// Pi agent economics and optimization advice
+    /// Agent definitions, sync and runs; Pi agent economics and optimization advice
     Agent {
         #[command(subcommand)]
         action: AgentAction,
+    },
+    /// Schedules: when an agent runs
+    Schedule {
+        #[command(subcommand)]
+        action: commands::orch::ScheduleCommand,
+    },
+    /// Events that can start schedules: record one, or list them
+    Event {
+        #[command(subcommand)]
+        action: commands::orch::EventCommand,
+    },
+    /// Workflows: several agents in a validated graph
+    Workflow {
+        #[command(subcommand)]
+        action: commands::orch::WorkflowCommand,
+    },
+    /// Runs of agents: list, inspect, logs, cancel, retry, kill switch
+    #[command(name = "run")]
+    AgentRuns {
+        #[command(subcommand)]
+        action: commands::orch::RunCommand,
+    },
+    /// Vendors and what ax can do with each
+    Vendor {
+        #[command(subcommand)]
+        action: commands::orch::VendorCommand,
+    },
+    /// Workers that execute runs
+    Worker {
+        #[command(subcommand)]
+        action: commands::orch::WorkerCommand,
     },
     /// Apply the versioned Ax and Pi architecture seed
     Bootstrap {
@@ -748,7 +827,7 @@ enum Commands {
         action: PluginsAction,
     },
     /// Configure and inspect a standalone Ax node
-    #[cfg(feature = "web")]
+    #[cfg(feature = "replication")]
     Server {
         #[command(subcommand)]
         action: ServerAction,
@@ -861,7 +940,7 @@ enum DocsCatalogAction {
     },
 }
 
-#[cfg(feature = "web")]
+#[cfg(feature = "replication")]
 #[derive(Subcommand)]
 enum ServerAction {
     /// Create a standalone node configuration (will never overwrite)
@@ -918,6 +997,11 @@ enum ServerAction {
         port: u16,
         #[arg(long, default_value_t = 5)]
         seconds: u64,
+    },
+    /// Pair a replica with its primary and store this node's own credential
+    Enroll {
+        #[arg(long)]
+        config: std::path::PathBuf,
     },
     /// Exchange local knowledge and stage a verified cluster snapshot
     Sync {
@@ -1021,8 +1105,18 @@ enum BudgetAction {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// Store budget fields in ~/.ax/config.json
+    /// Store budget fields in ~/.ax/config.json (or the project's ax.json with --project)
     Set {
+        #[arg(
+            long,
+            help = "Write to this project's ax.json instead of ~/.ax/config.json"
+        )]
+        project: bool,
+        #[arg(
+            long,
+            help = "true | false: check spend against the budget (saving switches it on)"
+        )]
+        enabled: Option<bool>,
         #[arg(long)]
         monthly: Option<f64>,
         #[arg(long)]
@@ -1044,10 +1138,22 @@ enum BudgetAction {
         #[arg(long, help = "Optional context token budget")]
         context_tokens: Option<u32>,
     },
+    /// Restart budget counting from now; earlier spend this month is no longer compared with the budget
+    Reset {
+        #[arg(
+            long,
+            help = "Write to this project's ax.json instead of ~/.ax/config.json"
+        )]
+        project: bool,
+        #[arg(long, help = "Remove the reset, so the whole month counts again")]
+        undo: bool,
+    },
 }
 
 #[derive(Subcommand)]
 enum AgentAction {
+    #[command(flatten)]
+    Registry(commands::orch::AgentCommand),
     /// Session, turn, model, and tool token economics
     Economics {
         path: Option<String>,
@@ -1127,6 +1233,53 @@ enum McpAction {
 
 #[derive(Subcommand)]
 enum RemoteMcpAction {
+    /// Write a new configuration for a project, with the built-in sign-in and an API key (printed once)
+    Init {
+        #[arg(
+            long,
+            help = "Configuration file to create; an existing file is never replaced"
+        )]
+        config: std::path::PathBuf,
+        #[arg(
+            long,
+            default_value = ".",
+            help = "Project folder; it needs `ax init` first"
+        )]
+        path: std::path::PathBuf,
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "Project ID in the MCP address (default: made from the folder name)"
+        )]
+        project: Option<String>,
+        #[arg(
+            long,
+            value_name = "URL",
+            help = "HTTPS origin of a tunnel or proxy in front of the server (default: https://localhost, for this computer)"
+        )]
+        public_url: Option<String>,
+        #[arg(
+            long = "key-id",
+            default_value = "admin",
+            help = "Name of the API key in the configuration"
+        )]
+        key_id: String,
+        #[arg(
+            long,
+            default_value = "admin",
+            value_parser = ["read", "write", "admin"],
+            help = "read: context; write: also memory and policy; admin: also the admin tools ax-admin uses"
+        )]
+        grant: String,
+        #[arg(
+            long,
+            default_value = "7081",
+            help = "Port to suggest for `ax mcp remote serve` in the output"
+        )]
+        port: u16,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
     /// Register public project export metadata without starting a server or signing in
     Register {
         #[arg(long)]
@@ -1158,6 +1311,35 @@ enum RemoteMcpAction {
         bind: std::net::IpAddr,
         #[arg(long, help = "Optional stable Unix socket upstream for Cloudflare")]
         socket: Option<std::path::PathBuf>,
+    },
+    /// Create an API key: print the token once and its SHA-256, and add the hash to a configuration
+    Key {
+        #[arg(
+            long,
+            help = "Remote MCP configuration to add the key to; without it the key is only printed"
+        )]
+        config: Option<std::path::PathBuf>,
+        #[arg(
+            long,
+            default_value = "admin",
+            help = "Name of the key in the configuration"
+        )]
+        id: String,
+        #[arg(
+            long,
+            default_value = "admin",
+            value_parser = ["read", "write", "admin"],
+            help = "read: context; write: also memory and policy; admin: also the admin tools ax-admin uses"
+        )]
+        grant: String,
+        #[arg(
+            long = "project",
+            value_name = "ID",
+            help = "Project the key may use; repeat for more (default: every project in the configuration)"
+        )]
+        projects: Vec<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
     },
     /// Connect using the system browser (Authorization Code + PKCE)
     Login {
@@ -1265,6 +1447,182 @@ enum MemoryCommands {
             help = "Delete the matched memories. Without it, only report what would go."
         )]
         apply: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List memories, newest first (same as ax_memory_manage list)
+    List {
+        #[arg(long, help = "Only this kind, e.g. decision, fix, convention, note")]
+        kind: Option<String>,
+        #[arg(long, help = "Only memories whose title, text or tags contain this")]
+        text: Option<String>,
+        #[arg(long = "from-session", help = "Only memories stored by this session")]
+        from_session: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "off",
+            help = "Only memories that are switched on"
+        )]
+        on: bool,
+        #[arg(long, help = "Only memories that are switched off")]
+        off: bool,
+        #[arg(
+            long,
+            value_parser = ["kept", "automatic", "all"],
+            help = "kept: memories kept on purpose; automatic: records ax writes by itself (turns, graph changes); all: both (default)"
+        )]
+        scope: Option<String>,
+        #[arg(long, help = "At most this many (default 50, at most 100)")]
+        limit: Option<u32>,
+        #[arg(long, help = "Skip this many (paging)")]
+        offset: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one memory with its full text (same as ax_memory_manage get)
+    Get {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change a memory's title, text, kind or tags (same as ax_memory_manage update)
+    Edit {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, conflicts_with = "body_stdin")]
+        body: Option<String>,
+        #[arg(long = "body-stdin", help = "Read the new text from standard input")]
+        body_stdin: bool,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long, help = "Comma-separated; replaces the tags")]
+        tags: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Switch a memory on again, so agents recall it
+    Enable {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Switch a memory off: kept, but agents no longer recall it
+    Disable {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a memory for every agent; cannot be undone (needs --yes)
+    Forget {
+        id: String,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionsCommands {
+    /// Agent sessions of this project, newest first, completed ones included (same as ax_sessions list)
+    List {
+        #[arg(long, help = "At most this many (default 50, at most 100)")]
+        limit: Option<u32>,
+        #[arg(long, help = "Skip this many (paging)")]
+        offset: Option<u32>,
+        #[arg(long, help = "Only sessions in this state: active, completed, interrupted or abandoned")]
+        status: Option<String>,
+        #[arg(long, help = "Only sessions of this agent")]
+        agent: Option<String>,
+        #[arg(long, help = "Only sessions registered from cli, mcp, api, hook or recovered")]
+        source: Option<String>,
+        #[arg(long, help = "Only sessions linked to this spec id")]
+        spec: Option<String>,
+        #[arg(long, help = "Only sessions linked to this plan id")]
+        plan: Option<String>,
+        #[arg(long, help = "Only sessions active at or after this time: YYYY-MM-DD or Unix milliseconds")]
+        since: Option<String>,
+        #[arg(long, help = "Only sessions created at or before this time: YYYY-MM-DD or Unix milliseconds")]
+        until: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// One session: status, turns, memories, notes and warnings (same as ax_sessions get)
+    Get {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Find sessions and turns that older records hold but the session registry does not. Read only
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Register what doctor finds, after a backup. Running it again changes nothing
+    Repair {
+        #[arg(long = "dry-run", help = "Show what would change without writing")]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SettingsCommands {
+    /// Every setting with its value; machine settings are marked
+    Get {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change settings: KEY=VALUE pairs, e.g. orchestration.enabled=true. Nothing is saved when one value is refused
+    Set {
+        #[arg(required = true)]
+        values: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SpecsCommands {
+    /// Registered specs, newest first (same as ax_specs list)
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Every revision of one spec (same as ax_specs get)
+    Get {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Every revision of one plan (same as ax_specs plan)
+    Plan {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Save a Markdown file as a new draft revision (same as ax_specs save)
+    Save {
+        id: String,
+        #[arg(long, help = "The version the edit starts from")]
+        based_on: i64,
+        #[arg(long, help = "Markdown file with the full new text")]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Register the finished plans in this project's agent plan folders (same as ax_specs import)
+    Import {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Approve one revision as a person (same as ax_specs approve)
+    Approve {
+        id: String,
+        #[arg(long)]
+        version: i64,
         #[arg(long)]
         json: bool,
     },
@@ -1474,8 +1832,9 @@ enum NeuralCommands {
         #[arg(long, help = "File to write")]
         out: std::path::PathBuf,
     },
-    /// Promote a registered model. Requires --explicit and bake-off evidence
-    /// registered with the version (metrics.bakeoff.families) that beats hash-v1.
+    /// Promote a registered model. Requires --explicit. Only the installed ONNX
+    /// model (onnx-minilm-l6-v2) can be promoted: ax runs it through the bake-off
+    /// and its file must have the registered checksum. Any other model is refused.
     Promote {
         model_id: String,
         version: String,
@@ -1723,6 +2082,12 @@ enum PolicyCommands {
         #[arg(long)]
         json: bool,
     },
+    /// List agent definitions (policy, next to rules and skills)
+    Agents {
+        path: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show one skill body
     Skill { name: String, path: Option<String> },
     /// Audit one rule and store the report. The rule stays enabled.
@@ -1811,15 +2176,15 @@ enum PolicyCommands {
         #[command(subcommand)]
         action: PolicyShareCommands,
     },
-    /// Enable a rule or skill (matcher/preflight include it)
+    /// Enable a rule, skill or agent (matcher/preflight include a rule or skill; an agent is written to the IDE folder)
     Enable {
-        /// Rule id or skill name
+        /// Rule id, skill name or agent name (`agent:<name>` when a rule or skill shares it)
         id: String,
         path: Option<String>,
     },
-    /// Disable a rule or skill (kept on disk/DB, skipped by matcher)
+    /// Disable a rule, skill or agent (kept on disk/DB; a rule or skill is skipped by the matcher, an agent's IDE file is removed)
     Disable {
-        /// Rule id or skill name
+        /// Rule id, skill name or agent name (`agent:<name>` when a rule or skill shares it)
         id: String,
         path: Option<String>,
     },
@@ -2188,34 +2553,54 @@ async fn async_main() {
     let cmd_name = cli_command_name(&cli.command);
     let should_check_update = should_notify_update(&cli.command);
     let started = std::time::Instant::now();
-    let result = match cli.command {
-        None | Some(Commands::Install { .. }) => {
-            let (yes, all, targets, mode, path) = match &cli.command {
-                Some(Commands::Install {
-                    yes,
-                    all,
-                    target,
-                    mode,
-                    path,
-                }) => (*yes, *all, target.clone(), *mode, path.clone()),
-                _ => (false, false, Vec::new(), None, None),
-            };
-            commands::install::run(yes, all, targets, mode, path)
+    let busy_notice = spawn_busy_notice(&cli.command);
+    // Bind agent-facing commands to a registered session before they run, so the
+    // verbose log, activity, call log and session events all carry the same chat
+    // as an MCP call would. `ax session` and `ax turn` bind themselves.
+    if cmd_name.as_deref().is_some_and(binds_cli_session) {
+        let root = commands::resolve_project_root(None);
+        if root.join(".ax").is_dir() {
+            let explicit = session_flag_from_argv(std::env::args());
+            if cmd_name
+                .as_deref()
+                .is_some_and(|n| matches!(n, "index" | "sync" | "status"))
+            {
+                ax_usage::cli_session::resolve_existing(&root, explicit.as_deref()).await;
+            } else {
+                ax_usage::cli_session::resolve(&root, explicit.as_deref()).await;
+            }
         }
+    }
+    let result = match cli.command {
+        None => commands::welcome::run(),
+        Some(Commands::Install {
+            yes,
+            all,
+            target,
+            mode,
+            path,
+        }) => commands::install::run(yes, all, target, mode, path),
         Some(Commands::Uninstall) => commands::uninstall::run(),
         Some(Commands::Init {
             path,
             workspace,
             all,
-        }) => commands::init::run(path, workspace, all).await,
+            seeding,
+        }) => commands::init::run(path, workspace, all, seeding).await,
+        Some(Commands::Configure(args)) => commands::seeding_cmd::run_configure(args).await,
+        Some(Commands::Skills { action }) => {
+            commands::seeding_cmd::run_items(ax_policy::seeding::ComponentKind::Skill, action).await
+        }
+        Some(Commands::Rules { action }) => {
+            commands::seeding_cmd::run_items(ax_policy::seeding::ComponentKind::Rule, action).await
+        }
         Some(Commands::Uninit { path, yes }) => commands::uninit::run(path, yes).await,
         Some(Commands::Index {
             path,
             force,
             quiet,
-            verbose,
             all_members,
-        }) => commands::index::run(path, force, quiet, verbose, all_members).await,
+        }) => commands::index::run(path, force, quiet, all_members).await,
         Some(Commands::Sync {
             path,
             quiet,
@@ -2243,6 +2628,7 @@ async fn async_main() {
             confirm,
             purge,
             when,
+            operation_id,
             json,
         }) => {
             commands::memory::run_remember(commands::memory::RememberArgs {
@@ -2255,6 +2641,7 @@ async fn async_main() {
                 confirm,
                 purge,
                 when,
+                operation_id,
                 json,
             })
             .await
@@ -2320,6 +2707,118 @@ async fn async_main() {
             MemoryCommands::PruneFileChanges { apply, json } => {
                 commands::memory::run_prune_file_changes(apply, json).await
             }
+            MemoryCommands::List {
+                kind,
+                text,
+                from_session,
+                on,
+                off,
+                scope,
+                limit,
+                offset,
+                json,
+            } => {
+                let enabled = if on { Some(true) } else if off { Some(false) } else { None };
+                commands::memory_manage::run_list(
+                    commands::memory_manage::ListArgs {
+                        kind,
+                        text,
+                        from_session,
+                        enabled,
+                        scope,
+                        limit,
+                        offset,
+                    },
+                    json,
+                )
+                .await
+            }
+            MemoryCommands::Get { id, json } => commands::memory_manage::run_get(id, json).await,
+            MemoryCommands::Edit {
+                id,
+                title,
+                body,
+                body_stdin,
+                kind,
+                tags,
+                json,
+            } => {
+                commands::memory_manage::run_edit(
+                    commands::memory_manage::EditArgs {
+                        id,
+                        title,
+                        body,
+                        body_stdin,
+                        kind,
+                        tags,
+                    },
+                    json,
+                )
+                .await
+            }
+            MemoryCommands::Enable { id, json } => {
+                commands::memory_manage::run_set_enabled(id, true, json).await
+            }
+            MemoryCommands::Disable { id, json } => {
+                commands::memory_manage::run_set_enabled(id, false, json).await
+            }
+            MemoryCommands::Forget { id, yes, json } => {
+                commands::memory_manage::run_forget(id, yes, json).await
+            }
+        },
+        Some(Commands::Settings { action }) => match action {
+            SettingsCommands::Get { json } => commands::settings_cmd::run_get(json),
+            SettingsCommands::Set { values, json } => commands::settings_cmd::run_set(&values, json),
+        },
+        Some(Commands::Specs { action }) => match action {
+            SpecsCommands::List { json } => commands::memory_manage::run_specs(serde_json::json!({"action": "list"}), json).await,
+            SpecsCommands::Get { id, json } => commands::memory_manage::run_specs(serde_json::json!({"action": "get", "id": id}), json).await,
+            SpecsCommands::Plan { id, json } => commands::memory_manage::run_specs(serde_json::json!({"action": "plan", "id": id}), json).await,
+            SpecsCommands::Save { id, based_on, file, json } => match std::fs::read_to_string(&file) {
+                Ok(body) => commands::memory_manage::run_specs(serde_json::json!({"action": "save", "id": id, "basedOn": based_on, "body": body}), json).await,
+                Err(error) => Err(format!("cannot read {}: {error}", file.display())),
+            },
+            SpecsCommands::Import { json } => commands::memory_manage::run_specs(serde_json::json!({"action": "import"}), json).await,
+            SpecsCommands::Approve { id, version, json } => commands::memory_manage::run_specs(serde_json::json!({"action": "approve", "id": id, "version": version}), json).await,
+        },
+        Some(Commands::Sessions { action }) => match action {
+            SessionsCommands::List {
+                limit,
+                offset,
+                status,
+                agent,
+                source,
+                spec,
+                plan,
+                since,
+                until,
+                json,
+            } => {
+                commands::memory_manage::run_sessions_list(
+                    limit,
+                    offset,
+                    commands::memory_manage::SessionListFilter {
+                        status,
+                        agent,
+                        source,
+                        spec,
+                        plan,
+                        since,
+                        until,
+                    },
+                    json,
+                )
+                .await
+            }
+            SessionsCommands::Get { id, json } => {
+                commands::memory_manage::run_sessions_get(id, json).await
+            }
+            SessionsCommands::Doctor { json } => {
+                commands::memory_manage::run_sessions_recovery("doctor", false, json).await
+            }
+            SessionsCommands::Repair { dry_run, json } => {
+                commands::memory_manage::run_sessions_recovery("repair", dry_run, json).await
+            }
         },
         Some(Commands::Node { name }) => commands::node::run(name).await,
         Some(Commands::Spec { spec }) => commands::spec::show(spec).await,
@@ -2346,7 +2845,7 @@ async fn async_main() {
         Some(Commands::ReplayStatus { run_id }) => commands::replay::status(run_id).await,
         Some(Commands::ReplayPilotPrepare { dir }) => commands::replay::pilot_prepare(dir),
         Some(Commands::ReplayPilotScore { dir }) => commands::replay::pilot_score(dir),
-        Some(Commands::Files { format, json }) => commands::files::run(format, json).await,
+        Some(Commands::Files { json }) => commands::files::run(json).await,
         Some(Commands::Context { task }) => commands::context::run(task).await,
         Some(Commands::Preflight {
             path,
@@ -2372,12 +2871,22 @@ async fn async_main() {
             })
             .await
         }
+        Some(Commands::Tool(tool)) => commands::tool_cmd::run(tool.into()).await,
         Some(Commands::Session { action }) => commands::session_cmd::run(action.into()).await,
         Some(Commands::Durable { action }) => commands::durable_cmd::run(action.into()).await,
         Some(Commands::Turn { action }) => commands::turn_cmd::run(action.into()).await,
         Some(Commands::Cache { action }) => commands::cache_cmd::run(action.into()).await,
-        Some(Commands::Doctor { mode, path, json }) => {
-            commands::doctor::run(mode, path, json).await
+        Some(Commands::Doctor {
+            mode,
+            path,
+            json,
+            capabilities,
+        }) => {
+            if capabilities {
+                commands::doctor::run_capabilities(path, json).await
+            } else {
+                commands::doctor::run(mode, path, json).await
+            }
         },
         Some(Commands::Db { action }) => match action {
             DbCommands::Check { path, db, quick, json } => {
@@ -2603,6 +3112,7 @@ async fn async_main() {
             } => commands::policy::run_dedup(path, dry_run, json).await,
             PolicyCommands::Rules { path, json } => commands::policy::run_rules(path, json).await,
             PolicyCommands::Skills { path, json } => commands::policy::run_skills(path, json).await,
+            PolicyCommands::Agents { path, json } => commands::policy::run_agents(path, json).await,
             PolicyCommands::Skill { name, path } => commands::policy::run_skill(path, name).await,
             PolicyCommands::Quality {
                 id,
@@ -2803,7 +3313,10 @@ async fn async_main() {
             dest,
         }) => commands::upgrade::run_upgrade_apply(parent_pid, staging, dest),
         Some(Commands::Version) => {
-            println!("{} {}", ui::accent("ax"), env!("CARGO_PKG_VERSION"));
+            let version = format!("{}{}", env!("CARGO_PKG_VERSION"), BUILD_SUFFIX);
+            if !ui::print_banner(&version) {
+                println!("{} {version}", ui::accent("ax"));
+            }
             Ok(())
         }
         Some(Commands::Upgrade {
@@ -2868,7 +3381,14 @@ async fn async_main() {
             verify,
             json,
         }) => commands::bootstrap::run(path, dry_run, verify, json),
+        Some(Commands::Schedule { action }) => commands::orch::run_schedule(action).await,
+        Some(Commands::AgentRuns { action }) => commands::orch::run_run(action).await,
+        Some(Commands::Event { action }) => commands::orch::run_event(action).await,
+        Some(Commands::Workflow { action }) => commands::orch::run_workflow(action).await,
+        Some(Commands::Vendor { action }) => commands::orch::run_vendor(action).await,
+        Some(Commands::Worker { action }) => commands::orch::run_worker(action).await,
         Some(Commands::Agent { action }) => match action {
+            AgentAction::Registry(command) => commands::orch::run_agent(command).await,
             AgentAction::Economics {
                 path,
                 session,
@@ -2880,6 +3400,7 @@ async fn async_main() {
                 json,
             } => commands::agent::run_optimize(path, json).await,
         },
+        Some(Commands::Offline { action }) => commands::offline::run(action).await,
         Some(Commands::Budget { action }) => match action {
             Some(BudgetAction::Plan { json }) => commands::budget_cmd::run_plan(json, None).await,
             None => commands::budget_cmd::run_plan(false, None).await,
@@ -2903,6 +3424,8 @@ async fn async_main() {
                 .await
             }
             Some(BudgetAction::Set {
+                project,
+                enabled,
                 monthly,
                 currency,
                 usd_per_eur,
@@ -2913,18 +3436,25 @@ async fn async_main() {
                 hard,
                 mode,
                 context_tokens,
-            }) => commands::budget_cmd::run_set(ax_usage::BudgetSectionPatch {
-                monthly,
-                currency,
-                usd_per_eur,
-                working_days,
-                hours_per_day: hours,
-                warning_percent: warning,
-                critical_percent: critical,
-                hard_limit_percent: hard,
-                mode,
-                context_budget_tokens: context_tokens,
-            }),
+            }) => commands::budget_cmd::run_set(
+                project,
+                ax_usage::BudgetSectionPatch {
+                    enabled,
+                    monthly,
+                    currency,
+                    usd_per_eur,
+                    working_days,
+                    hours_per_day: hours,
+                    warning_percent: warning,
+                    critical_percent: critical,
+                    hard_limit_percent: hard,
+                    mode,
+                    context_budget_tokens: context_tokens,
+                },
+            ),
+            Some(BudgetAction::Reset { project, undo }) => {
+                commands::budget_cmd::run_reset(project, undo)
+            }
         },
         Some(Commands::DocsCatalog { action }) => match action {
             DocsCatalogAction::Sync {
@@ -2942,7 +3472,7 @@ async fn async_main() {
                 commands::plugins_cmd::run_trust(path, names, true)
             }
         },
-        #[cfg(feature = "web")]
+        #[cfg(feature = "replication")]
         Some(Commands::Server { action }) => match action {
             ServerAction::Init {
                 config,
@@ -2973,6 +3503,7 @@ async fn async_main() {
                     Ok(config) => server_discovery::discover(&config, port, seconds).await,
                     Err(error) => Err(error),
                 },
+            ServerAction::Enroll { config } => server_cli::enroll(&config).await,
             ServerAction::Sync { config } => server_replica::sync(&config).await,
             ServerAction::Apply { config } => server_replica::sync_with_apply(&config, true).await,
         },
@@ -2996,17 +3527,20 @@ async fn async_main() {
                         Err(error) => Err(error),
                     }
                 }
-                RemoteMcpAction::Serve { config, port, bind, socket } => {
-                    match ax_mcp::remote::RemoteConfig::load(&config) {
+                RemoteMcpAction::Serve { config: config_path, port, bind, socket } => {
+                    let config_path = ax_mcp::remote::config::resolve_config_path(&config_path);
+                    match ax_mcp::remote::RemoteConfig::load(&config_path) {
                         Ok(config) => {
                             for project in &config.projects {
                                 start_replication(&project.root).await;
                             }
-                            ax_mcp::remote::serve_on(config, bind, port, socket).await
+                            ax_mcp::remote::serve_from_file(config, &config_path, bind, port, socket).await
                         }
                         Err(error) => Err(error),
                     }
                 }
+                RemoteMcpAction::Init { config, path, project, public_url, key_id, grant, port, json } => commands::mcp::run_remote_init(config, path, project, public_url, key_id, grant, port, json),
+                RemoteMcpAction::Key { config, id, grant, projects, json } => commands::mcp::run_remote_key(config, id, grant, projects, json),
                 RemoteMcpAction::Login { url, client_id, write } => ax_mcp::remote::client::login(url, client_id, write).await,
                 RemoteMcpAction::Status => ax_mcp::remote::credentials::connections().map(|connections| {
                     let rows: Vec<_> = connections.into_iter().map(|c| serde_json::json!({"url":c.url,"issuer":c.issuer,"expires_at":c.expires_at,"state":if c.expires_at > ax_mcp::remote::credentials::now() { "stored" } else { "expired" }})).collect();
@@ -3061,6 +3595,10 @@ async fn async_main() {
         Some(Commands::Serve { .. }) => Err("use ax serve --mcp".to_string()),
     };
 
+    if let Some(notice) = busy_notice {
+        notice.abort();
+    }
+
     if result.is_ok() && should_check_update {
         version_check::maybe_notify_update().await;
     }
@@ -3073,11 +3611,14 @@ async fn async_main() {
             }
             ax_telemetry::flush_global(ax_telemetry::DEFAULT_FLUSH_TIMEOUT_MS).await;
             // Transport-agnostic activity: one central recorder for every CLI command.
-            // Skips hooks (cmd_name is None for those). Session from AX_SESSION when set.
+            // Skips hooks (cmd_name is None for those). The session is the CLI
+            // binding (`--session`, AX_SESSION, current CLI session), else AX_SESSION.
             let root = commands::resolve_project_root(None);
-            let session = std::env::var("AX_SESSION")
-                .ok()
-                .filter(|s| !s.trim().is_empty());
+            let session = ax_usage::process_session().or_else(|| {
+                std::env::var("AX_SESSION")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            });
             let summary = format!(
                 "cli cmd={name} status={}",
                 if result.is_ok() { "ok" } else { "fail" }
@@ -3088,7 +3629,7 @@ async fn async_main() {
                 &name,
                 session.as_deref(),
                 result.is_ok(),
-                None,
+                Some(started.elapsed().as_millis() as i64),
                 &summary,
             )
             .await;
@@ -3106,19 +3647,93 @@ async fn async_main() {
     }
 
     if let Err(e) = result {
-        eprintln!("{}", ui::err_line(e));
+        let root = commands::resolve_project_root(None);
+        let holder =
+            ax_utils::file_lock::live_lock_holder(&ax_context::directory::get_ax_dir(&root));
+        eprintln!("{}", ui::err_line(explain_busy_error(&e, holder)));
         std::process::exit(1);
+    }
+    let status = commands::pending_exit_status();
+    if status != 0 {
+        std::process::exit(status);
     }
 }
 
-/// Start configured knowledge replication for a project. Replication lives in
-/// ax-web, so headless builds without the `web` feature skip it.
+/// How long a command may run silently before a person is told that another
+/// ax process holds the index.
+const BUSY_NOTICE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Tell a person at the terminal when this command is still running while
+/// another ax process updates the index. Hooks, servers and `--quiet` runs
+/// stay silent, and so does any run whose stderr is not a terminal.
+fn spawn_busy_notice(cmd: &Option<Commands>) -> Option<tokio::task::JoinHandle<()>> {
+    use std::io::IsTerminal;
+    if !wants_busy_notice(cmd) || !std::io::stderr().is_terminal() {
+        return None;
+    }
+    let ax_dir = ax_context::directory::get_ax_dir(&commands::resolve_project_root(None));
+    Some(tokio::spawn(async move {
+        tokio::time::sleep(BUSY_NOTICE_AFTER).await;
+        let me = std::process::id();
+        if let Some(pid) = ax_utils::file_lock::live_lock_holder(&ax_dir).filter(|p| *p != me) {
+            eprintln!("{}", ui::dim(busy_notice_text(pid)));
+        }
+    }))
+}
+
+fn wants_busy_notice(cmd: &Option<Commands>) -> bool {
+    cmd.is_some()
+        && !is_hidden_helper(cmd)
+        && !matches!(
+            cmd,
+            Some(Commands::Serve { .. })
+                | Some(Commands::Web { .. })
+                | Some(Commands::Desktop { .. })
+                | Some(Commands::Daemon { .. })
+                | Some(Commands::Unlock { .. })
+                | Some(Commands::Version)
+                | Some(Commands::Install { .. })
+                | Some(Commands::Uninstall)
+                | Some(Commands::Upgrade { .. })
+                | Some(Commands::Index { quiet: true, .. })
+                | Some(Commands::Sync { quiet: true, .. })
+                | Some(Commands::Watch { .. })
+        )
+}
+
+fn busy_notice_text(pid: u32) -> String {
+    format!(
+        "Another ax process (PID {pid}) is updating the index; this command may wait for it. Ctrl-C stops waiting."
+    )
+}
+
+/// A SQLite "database is locked" error says nothing a person can act on. Name
+/// the process that holds the index instead; any other error passes through.
+fn explain_busy_error(error: &str, holder: Option<u32>) -> String {
+    if !(error.contains("database is locked") || error.contains("SQLITE_BUSY")) {
+        return error.to_string();
+    }
+    match holder.filter(|pid| *pid != std::process::id()) {
+        Some(pid) => format!(
+            "The index is busy: another ax process (PID {pid}) is writing to it. Try again when it finishes, or run `ax daemon restart` if it is stuck."
+        ),
+        None => "The index is busy: another process is writing to it. Try again in a moment, or run `ax daemon restart` if this keeps happening.".to_string(),
+    }
+}
+
+/// Start configured knowledge replication for a project. The full build also
+/// brings the Command Center's remote host back; a build without the
+/// `replication` feature skips it.
 async fn start_replication(root: &std::path::Path) {
     #[cfg(feature = "web")]
-    if let Err(error) = ax_web::replication_setup::auto_start(root).await {
+    let started = ax_web::replication_setup::auto_start(root).await;
+    #[cfg(all(feature = "replication", not(feature = "web")))]
+    let started = ax_replication_setup::setup::auto_start(root).await;
+    #[cfg(feature = "replication")]
+    if let Err(error) = started {
         tracing::warn!("replication automatic startup failed: {error}");
     }
-    #[cfg(not(feature = "web"))]
+    #[cfg(not(feature = "replication"))]
     let _ = root;
 }
 
@@ -3126,7 +3741,9 @@ async fn start_replication(root: &std::path::Path) {
 /// current project. Hidden hook and helper commands run on every agent tool
 /// call and stay side-effect free; uninstall and uninit remove those files.
 fn should_refresh_ide_files(cmd: &Option<Commands>) -> bool {
-    !is_hidden_helper(cmd)
+    // Bare `ax` only prints the welcome screen.
+    cmd.is_some()
+        && !is_hidden_helper(cmd)
         && !matches!(
             cmd,
             Some(Commands::Version) | Some(Commands::Uninstall) | Some(Commands::Uninit { .. })
@@ -3157,12 +3774,50 @@ fn is_hidden_helper(cmd: &Option<Commands>) -> bool {
 
 /// Telemetry name of a command, or `None` for a hidden hook or helper. The
 /// match is exhaustive, so every new command must decide here.
+/// Commands an agent runs as the CLI twin of an MCP tool. They are bound to a
+/// session before they run (see `ax_usage::cli_session`).
+fn binds_cli_session(name: &str) -> bool {
+    if matches!(name, "session" | "turn" | "tool") {
+        return false;
+    }
+    ax_usage::cli_mcp_tool(name).is_some()
+        || matches!(
+            name,
+            "policy"
+                | "durable"
+                | "history"
+                | "memory"
+                | "spec"
+                | "insights"
+                | "report"
+                | "cycles"
+                | "test-impact"
+        )
+}
+
+/// The value of `--session` / `--session=<id>` on the command line, if any.
+fn session_flag_from_argv(args: impl IntoIterator<Item = String>) -> Option<String> {
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--session" {
+            return args.next().filter(|v| !v.starts_with("--"));
+        }
+        if let Some(value) = arg.strip_prefix("--session=") {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
 fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
     match cmd {
-        None => Some("install".into()),
+        None => Some("welcome".into()),
         Some(Commands::Install { .. }) => Some("install".into()),
         Some(Commands::Uninstall) => Some("uninstall".into()),
         Some(Commands::Init { .. }) => Some("init".into()),
+        Some(Commands::Configure(_)) => Some("configure".into()),
+        Some(Commands::Skills { .. }) => Some("skills".into()),
+        Some(Commands::Rules { .. }) => Some("rules".into()),
         Some(Commands::Uninit { .. }) => Some("uninit".into()),
         Some(Commands::Index { .. }) => Some("index".into()),
         Some(Commands::Sync { .. }) => Some("sync".into()),
@@ -3201,7 +3856,11 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Files { .. }) => Some("files".into()),
         Some(Commands::Context { .. }) => Some("context".into()),
         Some(Commands::Preflight { .. }) => Some("preflight".into()),
+        Some(Commands::Tool(_)) => Some("tool".into()),
         Some(Commands::Session { .. }) => Some("session".into()),
+        Some(Commands::Sessions { .. }) => Some("sessions".into()),
+        Some(Commands::Specs { .. }) => Some("specs".into()),
+        Some(Commands::Settings { .. }) => Some("settings".into()),
         Some(Commands::Durable { .. }) => Some("durable".into()),
         Some(Commands::Turn { .. }) => Some("turn".into()),
         Some(Commands::Cache { .. }) => Some("cache".into()),
@@ -3229,12 +3888,19 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Savings { .. }) => Some("savings".into()),
         Some(Commands::Pricing { .. }) => Some("pricing".into()),
         Some(Commands::Costs { .. }) => Some("costs".into()),
+        Some(Commands::Offline { .. }) => Some("offline".into()),
         Some(Commands::Budget { .. }) => Some("budget".into()),
         Some(Commands::Agent { .. }) => Some("agent".into()),
+        Some(Commands::Schedule { .. }) => Some("schedule".into()),
+        Some(Commands::AgentRuns { .. }) => Some("run".into()),
+        Some(Commands::Event { .. }) => Some("event".into()),
+        Some(Commands::Workflow { .. }) => Some("workflow".into()),
+        Some(Commands::Vendor { .. }) => Some("vendor".into()),
+        Some(Commands::Worker { .. }) => Some("worker".into()),
         Some(Commands::Bootstrap { .. }) => Some("bootstrap".into()),
         Some(Commands::DocsCatalog { .. }) => Some("docs-catalog".into()),
         Some(Commands::Plugins { .. }) => Some("plugins".into()),
-        #[cfg(feature = "web")]
+        #[cfg(feature = "replication")]
         Some(Commands::Server { .. }) => Some("server".into()),
         Some(Commands::Global { .. }) => Some("global".into()),
         Some(Commands::Mcp { .. }) => Some("mcp".into()),
@@ -3346,6 +4012,27 @@ mod option_value_tests {
             .unwrap()
             .join()
             .unwrap()
+    }
+
+    /// Options that did nothing are gone, so clap refuses them instead of
+    /// letting the user believe they were applied.
+    #[test]
+    fn options_that_were_ignored_are_refused() {
+        assert!(parses(&["ax", "files", "--json"]));
+        assert!(!parses(&["ax", "files", "--format", "tree"]));
+        assert!(parses(&["ax", "index", "--quiet"]));
+        assert!(!parses(&["ax", "index", "--verbose"]));
+    }
+
+    #[test]
+    fn memory_list_scope_accepts_its_three_names_only() {
+        assert!(parses(&["ax", "memory", "list"]));
+        assert!(parses(&["ax", "memory", "list", "--scope", "kept"]));
+        assert!(parses(&["ax", "memory", "list", "--scope", "automatic"]));
+        assert!(parses(&["ax", "memory", "list", "--scope", "all"]));
+        assert!(!parses(&["ax", "memory", "list", "--scope", "everything"]));
+        assert!(!parses(&["ax", "memory", "list", "--scope", "Kept"]));
+        assert!(!parses(&["ax", "memory", "list", "--scope"]));
     }
 
     #[test]
@@ -3551,21 +4238,94 @@ mod neural_request_tests {
             .await
             .unwrap();
         let metrics = r#"{"precision":0.8,"bakeoff":{"families":{"named_trigger":{"scored":1,"hits":1},"paraphrase":{"scored":1,"hits":1},"abstention":{"scored":1,"hits":1},"delivery_budget":{"scored":1,"hits":1}}}}"#;
-        let flags = ["--explicit"];
         for (version, checksum) in [("1", "aaa"), ("2", "bbb")] {
             let words = ["register", "m", version, checksum, "--metrics", metrics];
             send(root, &db, &words).await;
         }
-        send(root, &db, &[&["promote", "m", "1"][..], &flags].concat()).await;
-        send(root, &db, &[&["promote", "m", "2"][..], &flags].concat()).await;
+        // Registered metrics are claims: a model ax cannot run is never promoted.
+        let (name, args) = request(&["promote", "m", "2", "--explicit"]).unwrap();
+        let error = ax_neural::dispatch::handle(root, name, &args, Some(db.pool()))
+            .await
+            .unwrap_err();
+        assert!(error.contains("cannot be run by ax"), "{error}");
         let status = send(root, &db, &["model-status", "m"]).await;
-        assert_eq!(status["promotedChecksum"], "bbb");
-
-        let back = send(root, &db, &["rollback", "m"]).await;
-        assert_eq!(back["rolledBackTo"], "1");
-        let status = send(root, &db, &["model-status", "m"]).await;
-        assert_eq!(status["promotedChecksum"], "aaa");
+        assert_eq!(status["promotedChecksum"], Value::Null);
+        let (name, args) = request(&["rollback", "m"]).unwrap();
+        let error = ax_neural::dispatch::handle(root, name, &args, Some(db.pool()))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "no promoted model to roll back");
         let models = send(root, &db, &["models"]).await;
-        assert_eq!(models["models"].as_array().unwrap().len(), 2);
+        let models = models["models"].as_array().unwrap();
+        assert_eq!(models.len(), 2);
+        assert!(models.iter().all(|model| model["promoted"] == false));
+    }
+}
+
+#[cfg(test)]
+mod busy_tests {
+    use super::{explain_busy_error, wants_busy_notice, Cli};
+    use clap::Parser;
+
+    /// Parse on a roomy stack, like `ax` itself does: the command enum is large.
+    fn with_command<T: Send + 'static>(
+        argv: &'static [&'static str],
+        check: impl FnOnce(&Option<super::Commands>) -> T + Send + 'static,
+    ) -> T {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || check(&Cli::try_parse_from(argv).unwrap().command))
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn locked_database_error_names_the_holder() {
+        let raw =
+            "database error: (code: 5) database is locked: INSERT OR IGNORE INTO schema_versions";
+        let text = explain_busy_error(raw, Some(u32::MAX));
+        assert!(text.contains(&format!("PID {}", u32::MAX)), "{text}");
+        assert!(!text.contains("INSERT"), "{text}");
+        let unknown = explain_busy_error(raw, None);
+        assert!(unknown.starts_with("The index is busy"), "{unknown}");
+    }
+
+    #[test]
+    fn own_pid_is_not_reported_as_the_holder() {
+        let text = explain_busy_error("database is locked", Some(std::process::id()));
+        assert!(!text.contains("PID"), "{text}");
+    }
+
+    #[test]
+    fn other_errors_pass_through_unchanged() {
+        assert_eq!(
+            explain_busy_error("project not initialized - run ax init", Some(1)),
+            "project not initialized - run ax init"
+        );
+    }
+
+    #[test]
+    fn quiet_and_helper_commands_get_no_busy_notice() {
+        assert!(with_command(&["ax", "status"], wants_busy_notice));
+        assert!(with_command(&["ax", "sync"], wants_busy_notice));
+        assert!(!with_command(&["ax", "sync", "--quiet"], wants_busy_notice));
+        assert!(!with_command(
+            &["ax", "turn-hook", "end"],
+            wants_busy_notice
+        ));
+        assert!(!with_command(&["ax"], wants_busy_notice));
+    }
+
+    #[test]
+    fn bare_ax_is_the_welcome_screen_and_refreshes_nothing() {
+        let (name, refreshes) = with_command(&["ax"], |cmd| {
+            (
+                super::cli_command_name(cmd),
+                super::should_refresh_ide_files(cmd),
+            )
+        });
+        assert_eq!(name.as_deref(), Some("welcome"));
+        assert!(!refreshes);
     }
 }

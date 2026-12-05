@@ -46,68 +46,7 @@ pub async fn run(args: DurableArgs) -> Result<(), String> {
         json!({})
     };
 
-    let action_name = match &args.action {
-        DurableAction::Append { kind } => {
-            if let Some(obj) = request.as_object_mut() {
-                obj.insert("kind".into(), json!(kind));
-                obj.entry("action").or_insert(json!("append"));
-            }
-            "append"
-        }
-        DurableAction::Read => {
-            merge_action(&mut request, "read");
-            "read"
-        }
-        DurableAction::Search { query } => {
-            if let Some(obj) = request.as_object_mut() {
-                obj.insert("action".into(), json!("search"));
-                obj.insert("query".into(), json!(query));
-            }
-            "search"
-        }
-        DurableAction::Compact => {
-            merge_action(&mut request, "compact");
-            "compact"
-        }
-        DurableAction::Fork => {
-            merge_action(&mut request, "fork");
-            "fork"
-        }
-        DurableAction::Handoff => {
-            merge_action(&mut request, "handoff");
-            "handoff"
-        }
-        DurableAction::DocPut { kind } => {
-            if let Some(obj) = request.as_object_mut() {
-                obj.insert("action".into(), json!("doc_put"));
-                obj.insert("kind".into(), json!(kind));
-            }
-            "doc_put"
-        }
-        DurableAction::DocGet { kind } => {
-            if let Some(obj) = request.as_object_mut() {
-                obj.insert("action".into(), json!("doc_get"));
-                obj.insert("kind".into(), json!(kind));
-            }
-            "doc_get"
-        }
-        DurableAction::TaskStart => {
-            merge_action(&mut request, "task_start");
-            "task_start"
-        }
-        DurableAction::TaskCheckpoint => {
-            merge_action(&mut request, "task_checkpoint");
-            "task_checkpoint"
-        }
-        DurableAction::TaskResume => {
-            merge_action(&mut request, "task_resume");
-            "task_resume"
-        }
-        DurableAction::TaskFinish => {
-            merge_action(&mut request, "task_finish");
-            "task_finish"
-        }
-    };
+    let action_name = apply_action(&args.action, &mut request)?;
 
     let text = ax_usage::durable_project_apply(&root, &args.session, &request).await?;
     let _ = ax_usage::record_activity(
@@ -144,9 +83,81 @@ pub async fn run(args: DurableArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// Put the typed subcommand's action (and its arguments) into the request.
+fn apply_action(action: &DurableAction, request: &mut Value) -> Result<&'static str, String> {
+    if !request.is_object() {
+        return Err("stdin JSON must be an object".into());
+    }
+    let action_name = match action {
+        DurableAction::Append { kind } => {
+            if let Some(obj) = request.as_object_mut() {
+                obj.insert("kind".into(), json!(kind));
+                obj.insert("action".into(), json!("append"));
+            }
+            "append"
+        }
+        DurableAction::Read => {
+            merge_action(request, "read");
+            "read"
+        }
+        DurableAction::Search { query } => {
+            if let Some(obj) = request.as_object_mut() {
+                obj.insert("action".into(), json!("search"));
+                obj.insert("query".into(), json!(query));
+            }
+            "search"
+        }
+        DurableAction::Compact => {
+            merge_action(request, "compact");
+            "compact"
+        }
+        DurableAction::Fork => {
+            merge_action(request, "fork");
+            "fork"
+        }
+        DurableAction::Handoff => {
+            merge_action(request, "handoff");
+            "handoff"
+        }
+        DurableAction::DocPut { kind } => {
+            if let Some(obj) = request.as_object_mut() {
+                obj.insert("action".into(), json!("doc_put"));
+                obj.insert("kind".into(), json!(kind));
+            }
+            "doc_put"
+        }
+        DurableAction::DocGet { kind } => {
+            if let Some(obj) = request.as_object_mut() {
+                obj.insert("action".into(), json!("doc_get"));
+                obj.insert("kind".into(), json!(kind));
+            }
+            "doc_get"
+        }
+        DurableAction::TaskStart => {
+            merge_action(request, "task_start");
+            "task_start"
+        }
+        DurableAction::TaskCheckpoint => {
+            merge_action(request, "task_checkpoint");
+            "task_checkpoint"
+        }
+        DurableAction::TaskResume => {
+            merge_action(request, "task_resume");
+            "task_resume"
+        }
+        DurableAction::TaskFinish => {
+            merge_action(request, "task_finish");
+            "task_finish"
+        }
+    };
+
+    Ok(action_name)
+}
+
+/// Set the action; an `action` key from stdin never replaces the typed one.
 fn merge_action(request: &mut Value, action: &str) {
     if let Some(obj) = request.as_object_mut() {
-        obj.entry("action").or_insert(json!(action));
+        obj.insert("action".into(), json!(action));
     }
 }
 
@@ -455,6 +466,48 @@ impl From<DurableCliAction> for DurableArgs {
                 input_stdin: false,
                 json,
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_typed_subcommand_wins_over_an_action_in_stdin() {
+        let actions = [
+            DurableAction::Append {
+                kind: "user".into(),
+            },
+            DurableAction::Read,
+            DurableAction::Compact,
+            DurableAction::Fork,
+            DurableAction::Handoff,
+            DurableAction::TaskStart,
+            DurableAction::TaskCheckpoint,
+            DurableAction::TaskResume,
+            DurableAction::TaskFinish,
+        ];
+        for action in actions {
+            let mut request = json!({"action": "compact", "body": "kept"});
+            if matches!(action, DurableAction::Compact) {
+                request["action"] = json!("read");
+            }
+            let name = apply_action(&action, &mut request).unwrap();
+            assert_eq!(request["action"], json!(name), "{action:?}");
+            assert_eq!(request["body"], json!("kept"));
+        }
+    }
+
+    #[test]
+    fn a_stdin_payload_that_is_not_an_object_is_refused() {
+        for payload in [json!([1, 2]), json!("text"), json!(3)] {
+            let mut request = payload.clone();
+            assert!(
+                apply_action(&DurableAction::Read, &mut request).is_err(),
+                "{payload}"
+            );
         }
     }
 }

@@ -1,0 +1,104 @@
+name: Deployment templates
+
+# Validates the deployment registry and every template in deploy/ (deploy/README.md), runs
+# the container start-up test on amd64 and arm64, and checks that the pinned images and the
+# deploy links exist. Nothing is deployed to a cloud account.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/**"
+      - "render.yaml"
+      - ".do/**"
+      - "slim/ax-serve-repo.sh"
+      - ".github/workflows/deploy-templates.yml"
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "render.yaml"
+      - ".do/**"
+      - "slim/ax-serve-repo.sh"
+      - ".github/workflows/deploy-templates.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-templates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install the registry check
+        working-directory: deploy
+        run: npm ci
+      - name: Install validators
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxml2-utils cloud-init >/dev/null
+          pipx install yamllint
+          pipx install cfn-lint
+          pipx install --include-deps ansible-lint
+          pipx inject ansible-lint ansible-core
+          az bicep install
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | sudo tar -xz -C /usr/local/bin kubeconform
+          curl -fsSL https://releases.hashicorp.com/nomad/1.9.7/nomad_1.9.7_linux_amd64.zip -o /tmp/nomad.zip && sudo unzip -o -q /tmp/nomad.zip -d /usr/local/bin
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+        with:
+          terraform_wrapper: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+        with:
+          tofu_wrapper: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+      - name: Validate every template
+        env:
+          AX_VALIDATE_REQUIRE_ALL: "1"
+        run: bash deploy/scripts/validate.sh
+      - name: cloud-init schema
+        run: cloud-init schema --config-file deploy/cloud-init/user-data.yaml
+      - name: Images and deploy links exist
+        run: node deploy/scripts/check-registry.mjs --online --report deploy-health.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: deploy-health
+          path: deploy-health.json
+          if-no-files-found: ignore
+
+  start-up:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Start-up test on Docker Engine
+        run: bash deploy/tests/smoke.sh docker
+      - name: Compose starts and becomes healthy
+        run: |
+          work="$(mktemp -d)"
+          cp deploy/docker/compose.yaml deploy/docker/Caddyfile "$work/"
+          sed -e "s#^AX_API_KEY=#AX_API_KEY=$(openssl rand -hex 32)#" \
+              -e 's#OWNER/REPO#octocat/Hello-World#' \
+              -e 's#https://ax.example.com#https://localhost#' deploy/docker/ax.env.example > "$work/ax.env"
+          cd "$work"
+          docker compose up -d
+          for _ in $(seq 1 100); do
+            [ "$(docker inspect ax-mcp-ax-1 --format '{{.State.Health.Status}}')" = healthy ] && break
+            sleep 3
+          done
+          docker inspect ax-mcp-ax-1 --format '{{.State.Health.Status}}' | grep -qx healthy
+          # Caddy serves https://localhost with its local certificate and forwards to ax.
+          curl -fsSk --resolve localhost:443:127.0.0.1 https://localhost/health | grep -q '"ready":true'
+          docker compose down -v

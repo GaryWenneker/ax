@@ -11,7 +11,7 @@ const site = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (...parts: string[]) => readFileSync(path.join(site, ...parts), 'utf8');
 const config = read('astro.config.mjs');
 const css = read('src/styles/theme.css');
-const guide = read('src/content/docs/guides/headless-linux.md');
+const guide = read('src/content/docs/guides/headless-ax.md');
 const installation = read('src/content/docs/getting-started/installation.md');
 
 /** Runs the head script that installs the image zoom and returns its document click handler. */
@@ -56,7 +56,7 @@ test('linked images look like buttons, not zoomable screenshots', () => {
 });
 
 test('deploy buttons are one uniform button with the provider logo, outside table cells', () => {
-  for (const [name, text] of [['headless-linux', guide], ['installation', installation]] as const) {
+  for (const [name, text] of [['headless-ax', guide], ['installation', installation]] as const) {
     const buttons = text.split('\n').filter(line => line.includes('class="ax-deploy"'));
     assert.ok(buttons.length > 0, `${name} has deploy buttons`);
     for (const line of buttons) {
@@ -74,6 +74,4 @@ test('deploy buttons are one uniform button with the provider logo, outside tabl
     assert.match(css, new RegExp(`\\.ax-deploy\\[data-provider="${provider}"\\] \\{ --ax-deploy-logo: url\\("/logos/${provider}\\.svg"\\); \\}`));
     assert.ok(read('public', 'logos', `${provider}.svg`).startsWith('<svg'), `${provider} logo`);
   }
-  const home = read('src/components/CloudDeploy.astro');
-  assert.match(home, /class="ax-deploy"[^>]*data-provider=\{d\.provider\}/);
 });

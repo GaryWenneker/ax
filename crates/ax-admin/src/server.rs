@@ -76,6 +76,15 @@ pub struct App {
     leftovers: Mutex<std::collections::HashSet<String>>,
     csrf: String,
     port: u16,
+    /// Where local remote MCP servers announce themselves (see `discover`).
+    runtime_dir: Option<PathBuf>,
+    /// Output of servers started from here (`<home>/logs`).
+    log_dir: PathBuf,
+    /// One start at a time: a second click waits and then finds it running.
+    starting: Mutex<()>,
+    /// Set by Disconnect, cleared when a connection is chosen or saved. Kept in
+    /// memory only: the next start opens the connection that was active last.
+    disconnected: std::sync::atomic::AtomicBool,
 }
 
 impl App {
@@ -113,6 +122,9 @@ impl App {
         sign_in_poll: Duration,
     ) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
+            log_dir: home.join("logs"),
+            starting: Mutex::new(()),
+            disconnected: std::sync::atomic::AtomicBool::new(false),
             store: Arc::new(std::sync::Mutex::new(Store::open(&home)?)),
             secrets,
             logins,
@@ -127,7 +139,22 @@ impl App {
                 uuid::Uuid::new_v4().simple()
             ),
             port,
+            runtime_dir: ax_utils::paths::remote_runtime_dir(),
         }))
+    }
+
+    fn is_disconnected(&self) -> bool {
+        self.disconnected.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn set_disconnected(&self, value: bool) {
+        self.disconnected
+            .store(value, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The active connection as the page sees it: none after Disconnect.
+    fn shown_active(&self, active: Option<String>) -> Option<String> {
+        active.filter(|_| !self.is_disconnected())
     }
 
     fn allowed_hosts(&self) -> [String; 3] {
@@ -173,8 +200,9 @@ impl From<McpError> for ApiError {
 }
 
 /// A local failure that leaves something behind. Never contains a secret.
+/// It goes to ax-admin's own diagnostic log (`diagnostics`), never to AX.
 fn warn(what: &str, error: &str) {
-    eprintln!("ax-admin: {what}: {error}");
+    tracing::warn!("{what}: {error}");
 }
 
 fn bad_request(message: impl Into<String>) -> ApiError {
@@ -267,10 +295,14 @@ pub fn router(app: Arc<App>) -> Router {
             "/connections/{id}",
             put(update_connection).delete(remove_connection),
         )
+        .route("/connections/disconnect", post(disconnect_connection))
         .route("/connections/{id}/activate", post(activate_connection))
         .route("/login", post(start_login))
         .route("/login/{id}", get(login_status).delete(cancel_login))
         .route("/login/{id}/complete", post(complete_login))
+        .route("/discover", get(discover_local))
+        .route("/discover/{server}/start", post(start_local))
+        .route("/discover/{server}/restart", post(restart_local))
         .route("/remote/info", get(remote_info))
         .route("/remote/tools/{name}", post(call_tool))
         .fallback(|| async {
@@ -307,6 +339,7 @@ async fn static_file(request: Request) -> Response {
         Some("css") => "text/css; charset=utf-8",
         Some("svg") => "image/svg+xml",
         Some("json") => "application/json; charset=utf-8",
+        Some("webmanifest") => "application/manifest+json",
         Some("woff2") => "font/woff2",
         Some("ttf") => "font/ttf",
         Some("png") => "image/png",
@@ -335,10 +368,118 @@ fn connection_json(connection: &SavedConnection, active: Option<&str>) -> Value 
     })
 }
 
+/// Remote MCP servers running on this computer, for the connection form.
+/// `saved` marks an address that already has a saved connection.
+async fn discover_local(State(app): State<Arc<App>>) -> Api {
+    let found = crate::discover::discover_in(app.runtime_dir.as_deref()).await;
+    let saved: Vec<String> = app
+        .store(|store| store.list().iter().map(|c| c.url.clone()).collect())
+        .await?;
+    ok(json!({
+        "servers": found.iter().map(|d| json!({
+            "serverId": d.server_id,
+            "running": d.running,
+            "name": d.name,
+            "url": d.url,
+            "publicUrl": d.public_url,
+            "projectId": d.project_id,
+            "saved": saved.iter().any(|url| same_address(url, &d.url)),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Starts a stopped local server with the configuration it last ran with,
+/// then answers with the refreshed list.
+async fn start_local(State(app): State<Arc<App>>, Path(server): Path<String>) -> Api {
+    use crate::discover::{start_in, StartError};
+    let Some(dir) = app.runtime_dir.clone() else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "unknown_server",
+            StartError::Unknown.message(),
+        ));
+    };
+    {
+        let _one = app.starting.lock().await;
+        match start_in(&dir, &server, &app.log_dir).await {
+            Ok(()) => {}
+            Err(e @ StartError::Unknown) => {
+                return Err(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "unknown_server",
+                    e.message(),
+                ))
+            }
+            Err(e @ StartError::NotStartable(_)) => {
+                return Err(ApiError(StatusCode::CONFLICT, "not_startable", e.message()))
+            }
+            Err(e @ StartError::Failed(_)) => {
+                return Err(ApiError(
+                    StatusCode::BAD_GATEWAY,
+                    "start_failed",
+                    e.message(),
+                ))
+            }
+        }
+    }
+    discover_local(State(app)).await
+}
+
+/// Restarts a running local server on the `ax` program now on disk, then
+/// answers with the refreshed list.
+async fn restart_local(State(app): State<Arc<App>>, Path(server): Path<String>) -> Api {
+    use crate::discover::{restart_in, StartError};
+    let Some(dir) = app.runtime_dir.clone() else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "unknown_server",
+            StartError::Unknown.message(),
+        ));
+    };
+    {
+        let _one = app.starting.lock().await;
+        match restart_in(&dir, &server, &app.log_dir).await {
+            Ok(()) => {}
+            Err(e @ StartError::Unknown) => {
+                return Err(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "unknown_server",
+                    e.message(),
+                ))
+            }
+            Err(e @ StartError::NotStartable(_)) => {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "not_restartable",
+                    e.message(),
+                ))
+            }
+            Err(e @ StartError::Failed(_)) => {
+                return Err(ApiError(
+                    StatusCode::BAD_GATEWAY,
+                    "restart_failed",
+                    e.message(),
+                ))
+            }
+        }
+    }
+    // Every client of this environment talks to a new process now.
+    app.remotes.lock().await.clients.clear();
+    discover_local(State(app)).await
+}
+
+fn same_address(a: &str, b: &str) -> bool {
+    match (project_url(a), project_url(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
 async fn list_connections(State(app): State<Arc<App>>) -> Api {
     let (connections, active) = app
         .store(|store| (store.list().to_vec(), store.active_id().map(str::to_owned)))
         .await?;
+    let active = app.shown_active(active);
     ok(json!({
         "csrf": app.csrf,
         "activeId": active,
@@ -473,6 +614,7 @@ impl App {
             let connection = self
                 .store(|store| store.active().cloned())
                 .await?
+                .filter(|_| !self.is_disconnected())
                 .ok_or_else(|| {
                     ApiError(
                         StatusCode::CONFLICT,
@@ -661,11 +803,14 @@ async fn create_connection(State(app): State<Arc<App>>, body: axum::body::Bytes)
     let id = connection.id.clone();
     blocking(move || secrets.set(&id, &key)).await?;
     let saved = connection.clone();
-    if let Err(e) = app
+    let result = app
         .store(move |store| store.upsert(saved, true))
         .await
-        .and_then(|r| r.map_err(internal))
-    {
+        .and_then(|r| r.map_err(internal));
+    if result.is_ok() {
+        app.set_disconnected(false);
+    }
+    if let Err(e) = result {
         // Without its entry the key would be unreachable: take it out again.
         let secrets = app.secrets.clone();
         let id = connection.id.clone();
@@ -759,7 +904,7 @@ async fn update_connection(
         .and_then(|r| r.map_err(internal))
         .and_then(|r| r.ok_or_else(unknown_connection));
     let (updated, active) = match result {
-        Ok(saved) => saved,
+        Ok((updated, active)) => (updated, app.shown_active(active)),
         Err(e) => {
             if let Some(previous) = previous_key {
                 // The entry still names the old address: put its key back. A
@@ -812,6 +957,7 @@ async fn remove_connection(State(app): State<Arc<App>>, Path(id): Path<String>) 
         })
         .await?
         .map_err(internal)?;
+    let active = app.shown_active(active);
     app.remotes.lock().await.invalidate(&id);
     ok(json!({"removed": id, "activeId": active}))
 }
@@ -828,7 +974,17 @@ async fn activate_connection(State(app): State<Arc<App>>, Path(id): Path<String>
     if !found {
         return Err(unknown_connection());
     }
+    app.set_disconnected(false);
     ok(json!({"activeId": id}))
+}
+
+/// Stops using the active connection until ax-admin stops; nothing is
+/// removed or written. The page shows the connect screen with the saved
+/// connections until one is chosen again. The next start reconnects to the
+/// connection that was active last.
+async fn disconnect_connection(State(app): State<Arc<App>>) -> Api {
+    app.set_disconnected(true);
+    ok(json!({"activeId": null}))
 }
 
 #[derive(Deserialize)]
@@ -951,6 +1107,7 @@ async fn complete_login(State(app): State<Arc<App>>, Path(id): Path<String>) -> 
         app.drop_unused_sign_in(&connection.url).await;
         return Err(e);
     }
+    app.set_disconnected(false);
     app.remotes
         .lock()
         .await
@@ -1017,7 +1174,18 @@ async fn call_tool(
             ),
         ));
     }
-    let result = remote.call_tool(&name, arguments).await?;
+    // Diagnostics name the tool and the outcome, never arguments or answers.
+    let started = std::time::Instant::now();
+    let result = match remote.call_tool(&name, arguments).await {
+        Ok(result) => {
+            tracing::debug!(tool = %name, ms = started.elapsed().as_millis() as u64, "tool call");
+            result
+        }
+        Err(e) => {
+            tracing::warn!(tool = %name, code = e.code(), "tool call failed");
+            return Err(e.into());
+        }
+    };
     let text = result
         .get("content")
         .and_then(Value::as_array)

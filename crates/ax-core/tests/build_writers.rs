@@ -3,8 +3,19 @@ use std::time::Duration;
 use ax_core::Ax;
 use ax_db::builds::{register_build, BuildStamp};
 
+/// Keep these tests off the developer's real `~/.ax/global.db`: every Ax
+/// opened in this binary uses a per-process path that does not exist.
+fn isolate_global_db() -> std::path::PathBuf {
+    let path = std::env::temp_dir()
+        .join(format!("ax-core-tests-{}", std::process::id()))
+        .join("global.db");
+    ax_core::override_global_db_path(Some(path.clone()));
+    path
+}
+
 #[tokio::test]
 async fn background_watch_returns_when_a_newer_build_is_registered() {
+    isolate_global_db();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let ax = Ax::init(&root).await.unwrap();

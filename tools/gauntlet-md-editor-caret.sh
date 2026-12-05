@@ -15,6 +15,8 @@ AX_BIN="${AX_BIN:-$ROOT/target-dev/debug/ax}"
 PORT="${AX_WEB_PORT:-$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')}"
 URL="http://127.0.0.1:${PORT}"
 export AX_WEB_URL="$URL"
+# The caret specs run against a live server (e2e/backends.ts tags them live).
+export AX_E2E_BACKEND=live
 
 echo "== tsc =="
 (cd "$WEB_UI" && npx tsc --noEmit)

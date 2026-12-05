@@ -17,7 +17,10 @@ pub use extraction_version::EXTRACTION_VERSION;
 pub use function_ref::{CaptureMode, FnRefCandidate};
 pub use grammars::{extension_map, is_language_supported, language_for_extension};
 pub use index_rules::{retain_indexed_paths, IndexPathFilter};
-pub use orchestrator::{reindex_damaged_files, ExtractionOrchestrator, IndexOptions};
+pub use orchestrator::{
+    builtin_skip_dirs, ignore_report, indexed_dot_dirs, reindex_damaged_files,
+    ExtractionOrchestrator, IgnoreFileReport, IgnoreReport, IndexOptions,
+};
 pub use parse_pool::ParsePool;
 pub use ts_grammars::{has_ts_grammar, ts_language_for};
 

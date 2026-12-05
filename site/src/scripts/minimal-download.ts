@@ -1,59 +1,63 @@
 import {
-  detectInstallOS, INSTALL_ADMIN_UNIX, INSTALL_ADMIN_WINDOWS, INSTALL_SLIM, INSTALL_UNIX, INSTALL_WINDOWS,
+  detectInstallOS, INSTALL_ADMIN_UNIX, INSTALL_ADMIN_WINDOWS, INSTALL_SLIM, INSTALL_SLIM_WINDOWS,
   type InstallOS,
 } from '../lib/install-command.ts';
 
 export type Arch = 'arm64' | 'x64';
 const release = 'https://github.com/GaryWenneker/ax/releases/latest/download/';
-export const releaseAssets: Record<InstallOS, Record<Arch, string>> = {
-  macos: { arm64: 'ax-darwin-arm64.tar.gz', x64: 'ax-darwin-x64.tar.gz' },
-  linux: { arm64: 'ax-linux-arm64.tar.gz', x64: 'ax-linux-x64.tar.gz' },
-  wsl2: { arm64: 'ax-linux-arm64.tar.gz', x64: 'ax-linux-x64.tar.gz' },
-  windows: { arm64: 'ax-win32-arm64.zip', x64: 'ax-win32-x64.zip' },
+/** Release archives of a product per platform. WSL2 runs the Linux archive. */
+const archives = (prefix: string): Record<InstallOS, Record<Arch, string>> => ({
+  macos: { arm64: `${prefix}-darwin-arm64.tar.gz`, x64: `${prefix}-darwin-x64.tar.gz` },
+  linux: { arm64: `${prefix}-linux-arm64.tar.gz`, x64: `${prefix}-linux-x64.tar.gz` },
+  wsl2: { arm64: `${prefix}-linux-arm64.tar.gz`, x64: `${prefix}-linux-x64.tar.gz` },
+  windows: { arm64: `${prefix}-win32-arm64.zip`, x64: `${prefix}-win32-x64.zip` },
+});
+/** Headless ax and ax-admin are the only programs a release ships. */
+export const releaseAssets: Record<Product, Record<InstallOS, Record<Arch, string>>> = {
+  slim: archives('ax-slim'),
+  admin: archives('ax-admin'),
 };
-export const getReleaseAsset = (os: InstallOS, arch: Arch) => release + releaseAssets[os][arch];
+export const getReleaseAsset = (os: InstallOS, arch: Arch, product: Product = 'slim') => release + releaseAssets[product][os][arch];
 export const getDefaultArch = (os: InstallOS): Arch => os === 'macos' ? 'arm64' : 'x64';
 
 const osLabel: Record<InstallOS, string> = { macos: 'macOS', linux: 'Linux', windows: 'Windows', wsl2: 'WSL2' };
 
-export type Product = 'ax' | 'slim' | 'admin';
-/** What the homepage installer offers; platforms are in menu order. */
-export const installProducts: Record<Product, { platforms: InstallOS[]; guide: string; help: string }> = {
-  ax: {
+/** `slim` is ax, the headless build; `admin` is ax-admin. The full ax is not distributed. */
+export type Product = 'slim' | 'admin';
+/** What the installer offers first: ax, the headless build. */
+export const defaultProduct: Product = 'slim';
+/** What the homepage installer offers, in menu order; platforms are in menu order too. */
+export const installProducts: Record<Product, { label: string; platforms: InstallOS[]; guide: string; help: string }> = {
+  slim: {
+    label: 'Headless ax',
     platforms: ['macos', 'linux', 'windows', 'wsl2'],
     guide: '/getting-started/installation/',
-    help: 'The installer selects the correct CPU architecture.',
-  },
-  slim: {
-    platforms: ['linux'],
-    guide: '/guides/headless-linux/',
-    help: 'Static headless build for Linux servers, containers and sandboxes; x64 and arm64.',
+    help: 'Ax, the CLI and MCP server, for macOS, Linux, Windows and WSL2. The installer selects the correct CPU architecture.',
   },
   admin: {
+    label: 'Admin app',
     platforms: ['macos', 'linux', 'windows'],
     guide: '/guides/remote-admin/',
-    help: 'Separate admin application that manages a remote Ax over its remote MCP server.',
+    help: 'Separate admin application, the visual interface. It manages a remote Ax over its remote MCP server.',
   },
 };
 const commands: Record<Product, Partial<Record<InstallOS, string>>> = {
-  ax: { macos: INSTALL_UNIX, linux: INSTALL_UNIX, wsl2: INSTALL_UNIX, windows: INSTALL_WINDOWS },
-  slim: { linux: INSTALL_SLIM },
+  slim: { macos: INSTALL_SLIM, linux: INSTALL_SLIM, wsl2: INSTALL_SLIM, windows: INSTALL_SLIM_WINDOWS },
   admin: { macos: INSTALL_ADMIN_UNIX, linux: INSTALL_ADMIN_UNIX, windows: INSTALL_ADMIN_WINDOWS },
 };
 /** The install command for a product on a platform it supports. */
-export const installerCommand = (os: InstallOS, product: Product = 'ax'): string =>
+export const installerCommand = (os: InstallOS, product: Product = defaultProduct): string =>
   commands[product][os] ?? commands[product][installProducts[product].platforms[0]]!;
 /** Keeps the platform when the product supports it; otherwise the nearest one it does. */
 export function platformFor(product: Product, os: InstallOS | null): InstallOS | null {
   const supported = installProducts[product].platforms;
   if (os && supported.includes(os)) return os;
   if (os === 'wsl2' && supported.includes('linux')) return 'linux';
-  if (os === null) return product === 'ax' ? null : supported.includes('linux') ? 'linux' : supported[0];
+  if (os === null) return product === defaultProduct ? null : supported.includes('linux') ? 'linux' : supported[0];
   return supported[0];
 }
 const productTitle = (product: Product, os: InstallOS): string =>
-  product === 'ax' ? `Copy ${osLabel[os]} install command`
-  : product === 'slim' ? 'Copy headless Linux install command'
+  product === 'slim' ? `Copy ${osLabel[os]} install command`
   : `Copy ax-admin ${osLabel[os]} install command`;
 export const installerShell = (os: InstallOS): string => os === 'windows' ? 'PowerShell' : os === 'wsl2' ? 'your WSL2 Linux terminal' : os === 'macos' ? 'Terminal' : 'your Linux shell';
 
@@ -64,8 +68,6 @@ export function mountMinimalDownload(): void {
   const title = root.querySelector<HTMLElement>('[data-ax-download-label]');
   const icon = root.querySelector<HTMLElement>('[data-ax-main-icon]');
   const summary = root.querySelector<HTMLElement>('[data-ax-platform-label]');
-  const toggle = root.querySelector<HTMLButtonElement>('[data-ax-platform-toggle]');
-  const panel = root.querySelector<HTMLElement>('[data-ax-platform-panel]');
   const help = root.querySelector<HTMLElement>('[data-ax-platform-help]');
   const install = root.querySelector<HTMLElement>('[data-ax-install-panel]');
   const code = root.querySelector<HTMLElement>('[data-ax-install-code]');
@@ -73,12 +75,12 @@ export function mountMinimalDownload(): void {
   const copy = root.querySelector<HTMLButtonElement>('[data-ax-install-copy]');
   const status = root.querySelector<HTMLElement>('[data-ax-install-status]');
   const guide = root.querySelector<HTMLAnchorElement>('[data-ax-guide]');
-  if (!main || !title || !icon || !summary || !toggle || !panel || !help || !install || !code || !instruction || !copy || !status) return;
+  if (!main || !title || !icon || !summary || !help || !install || !code || !instruction || !copy || !status) return;
   root.dataset.ready = 'true';
   /** The Astro base ('' or e.g. '/ax'), so rewritten links work on the mirror too. */
   const siteBase = (root.dataset.axBase ?? '').replace(/\/$/, '');
   let os: InstallOS | null = null;
-  let product: Product = 'ax';
+  let product: Product = defaultProduct;
   const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-ax-os]')];
   const productButtons = [...root.querySelectorAll<HTMLButtonElement>('[data-ax-product]')];
   const icons = new Map(buttons.map(button => [button.dataset.axOs, button.querySelector('.ax-os-icon')?.innerHTML || '']));
@@ -107,12 +109,6 @@ export function mountMinimalDownload(): void {
     install.hidden = false;
     dismissTimer = window.setTimeout(() => concealInstall(false), 1500);
   }
-  function openPanel(open: boolean): void {
-    if (!panel || !toggle) return;
-    panel.hidden = !open;
-    toggle.setAttribute('aria-expanded', String(open));
-    if (open) concealInstall(true);
-  }
   function render(): void {
     if (!title || !summary || !main || !icon || !code || !instruction || !status) return;
     const supported = installProducts[product].platforms;
@@ -125,6 +121,8 @@ export function mountMinimalDownload(): void {
     if (guide) guide.href = siteBase + installProducts[product].guide;
     status.textContent = '';
     title.textContent = os ? productTitle(product, os) : 'Choose your platform';
+    // Without a platform the main button points at the platform choice instead of copying.
+    main.dataset.axAction = os ? 'copy' : 'choose';
     summary.textContent = os ? `${osLabel[os]} · ${installerShell(os)}` : 'Select your development computer';
     icon.innerHTML = os ? icons.get(os) || '' : '';
     code.textContent = os ? installerCommand(os, product) : '';
@@ -135,17 +133,18 @@ export function mountMinimalDownload(): void {
     if (selected !== 'macos' && selected !== 'linux' && selected !== 'windows' && selected !== 'wsl2') return;
     os = selected;
     render();
-    openPanel(false);
     copyCommand(selected);
+    // Choosing a platform copies its command; the copy light runs on the main button,
+    // where "Copied" appears.
+    main.dispatchEvent(new CustomEvent('ax:sheen', { bubbles: true }));
   }));
   productButtons.forEach(button => button.addEventListener('click', () => {
     const selected = button.dataset.axProduct;
-    if (selected !== 'ax' && selected !== 'slim' && selected !== 'admin') return;
+    if (selected !== 'slim' && selected !== 'admin') return;
     product = selected;
     os = platformFor(product, os);
     render();
   }));
-  toggle.addEventListener('click', () => openPanel(panel.hidden));
   function copyCommand(selected: InstallOS): void {
     revealInstall();
     const chosen = product;
@@ -169,7 +168,7 @@ export function mountMinimalDownload(): void {
     if (!navigator.clipboard) status.textContent = 'Select and copy the command above.';
   }
   main.addEventListener('click', () => {
-    if (!os) { openPanel(true); return; }
+    if (!os) { buttons.find(button => !button.hidden)?.focus(); return; }
     copyCommand(os);
   });
   copy.addEventListener('click', () => {
@@ -178,12 +177,10 @@ export function mountMinimalDownload(): void {
   });
   document.addEventListener('pointerdown', event => {
     if (!(event.target instanceof Node) || root.contains(event.target)) return;
-    openPanel(false);
     concealInstall(true);
   });
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
-    openPanel(false);
     concealInstall(true);
   });
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } };

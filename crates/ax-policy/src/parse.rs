@@ -498,13 +498,13 @@ pub fn serialize_skill(fm: &SkillFrontmatter, body: &str) -> String {
 /// A YAML double-quoted scalar for free text. JSON string syntax is valid YAML
 /// and escapes backslashes, quotes and control characters, so the value reads
 /// back exactly, newlines and leading spaces included.
-fn yaml_string(s: &str) -> String {
+pub(crate) fn yaml_string(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
 /// `s` as a plain YAML scalar when it reads back as the same string, and
 /// quoted otherwise (`#perf`, `review: api`, `true`, `123`, …).
-fn yaml_scalar(s: &str) -> String {
+pub(crate) fn yaml_scalar(s: &str) -> String {
     let plain_ok = !s.is_empty()
         && !s.contains(['\n', '\r', '\t'])
         && matches!(

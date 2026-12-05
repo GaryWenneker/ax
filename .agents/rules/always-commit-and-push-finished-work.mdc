@@ -1,0 +1,32 @@
+---
+id: always-commit-and-push-finished-work
+level: CRITICAL
+alwaysApply: true
+globs: []
+triggers: ["commit","push","finished","done","merge","pull request","PR"]
+tags: ["captured","git"]
+priority: 90
+enabled: true
+status: approved
+scope: project
+---
+
+# Always commit, push and merge finished work
+
+After each finished task, commit the changes and push the branch to origin.
+
+- Commit only the files of the finished task; never commit secrets or local-only files.
+- If the push is rejected because the remote moved, merge or rebase, then push.
+- Report the commit and the push in the reply.
+
+## Merge the pull request
+
+Added by the owner on 2026-12-03: "ALWAYS merge PR", and "mag enkel altijd gemerged worden als er geen buildconflicten zijn."
+
+1. A pull request for finished work is always merged into its base branch, without asking the owner.
+2. Merge only when both hold:
+   - GitHub reports it mergeable: no merge conflicts;
+   - the build is clean: no check failed, and checks still running have finished.
+3. When CI does not build the changed code, the clean build is a local check build, asked for first as `slim-ax-only` requires.
+4. A merge conflict or a failing build blocks the merge: fix it and try again, or report what blocks it. Never merge over a conflict or a failed build.
+5. Report the merge commit in the reply.

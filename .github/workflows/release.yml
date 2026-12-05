@@ -42,8 +42,23 @@ jobs:
         run: |
           set -euo pipefail
           SHA=$(git rev-parse HEAD)
-          CI=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$SHA" --limit 20 --json status,conclusion --jq '[.[] | select(.status=="completed" and .conclusion=="success")] | length')
-          [ "$CI" -ge 1 ] || { echo "::error::main CI must pass before release"; exit 1; }
+          if [ -n "$VALIDATED_SHA" ] && [ "$VALIDATED_SHA" != "$SHA" ]; then
+            echo "A newer main commit exists; its CI will handle the release."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # CI must have passed on this commit, or on a commit with the same source tree:
+          # a pull request branch that was up to date with main has the tree of its merge
+          # commit, so its green CI run counts and main needs no second run.
+          TREE=$(git rev-parse "$SHA^{tree}")
+          VERIFIED=""
+          for c in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --status success --limit 100 --json headSha --jq '.[].headSha' | awk '!seen[$0]++'); do
+            if [ "$c" = "$SHA" ]; then VERIFIED="$c"; break; fi
+            t=$(gh api "repos/$GITHUB_REPOSITORY/commits/$c" --jq '.commit.tree.sha' 2>/dev/null || true)
+            if [ "$t" = "$TREE" ]; then VERIFIED="$c"; break; fi
+          done
+          [ -n "$VERIFIED" ] || { echo "::error::CI must pass on main HEAD, or on a commit with the same source tree ($TREE), before release"; exit 1; }
+          echo "CI passed on $VERIFIED (source tree $TREE)"
           VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/ax-cli/Cargo.toml | head -1)
           TAG="v$VERSION"
           [ -z "$REQUESTED_TAG" ] || [ "$REQUESTED_TAG" = "$TAG" ] || { echo "::error::Requested tag differs from main version"; exit 1; }
@@ -55,7 +70,7 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' > /tmp/release-draft 2>/dev/null; then
             if [ "$(cat /tmp/release-draft)" = false ]; then
               gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > /tmp/release-assets
-              for asset in ax-win32-x64.zip ax-win32-arm64.zip ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz SHA256SUMS; do
+              for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz ax-win32-x64.zip ax-win32-arm64.zip SHA256SUMS; do
                 grep -Fxq "$asset" /tmp/release-assets || { echo "::error::Published release is incomplete: $asset"; exit 1; }
               done
               echo "Release $TAG is already published; published releases are immutable."
@@ -70,80 +85,6 @@ jobs:
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "publish=true" >> "$GITHUB_OUTPUT"
-
-  build:
-    needs: prepare
-    if: needs.prepare.outputs.publish == 'true'
-    name: build-${{ matrix.bundle }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            bundle: win32-x64
-            target: x86_64-pc-windows-msvc
-          - os: windows-latest
-            bundle: win32-arm64
-            target: aarch64-pc-windows-msvc
-          - os: ubuntu-latest
-            bundle: linux-x64
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-latest
-            bundle: linux-arm64
-            target: aarch64-unknown-linux-gnu
-          - os: macos-latest
-            bundle: darwin-arm64
-            target: aarch64-apple-darwin
-          - os: macos-latest
-            bundle: darwin-x64
-            target: x86_64-apple-darwin
-
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ needs.prepare.outputs.sha }}
-
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: .
-
-      - name: Build ax web UI
-        run: |
-          cd crates/ax-web/web-ui
-          npm ci
-          npm run build
-
-      - name: Install Linux cross toolchain (arm64)
-        if: matrix.bundle == 'linux-arm64'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
-
-      - name: Build ax
-        run: |
-          cargo clean -p ax-cli
-          cargo build --release --locked -p ax-cli --target ${{ matrix.target }}
-
-      - name: Package archive
-        if: runner.os != 'Windows'
-        shell: bash
-        run: bash scripts/package-release.sh ${{ matrix.bundle }} ${{ matrix.target }}
-
-      - name: Package archive (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/package-release.ps1 -Bundle ${{ matrix.bundle }} -RustTarget ${{ matrix.target }}
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ax-${{ matrix.bundle }}
-          path: dist/ax-${{ matrix.bundle }}.*
 
   build-slim:
     needs: prepare
@@ -170,18 +111,158 @@ jobs:
           docker rm "$cid"
           file ./ax-slim | grep -q static
           ./ax-slim version
+      - name: Installer test with this binary
+        run: bash scripts/test-install-slim.sh ./ax-slim
       - name: Package archive
-        run: bash scripts/package-slim-release.sh ${{ matrix.arch }} ./ax-slim
+        run: bash scripts/package-slim-release.sh linux-${{ matrix.arch }} ./ax-slim
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ax-slim-linux-${{ matrix.arch }}
           path: dist/ax-slim-linux-${{ matrix.arch }}.tar.gz
+
+  build-slim-macos:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    name: build-slim-darwin-${{ matrix.arch }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+            cpu: arm64
+          - arch: x64
+            target: x86_64-apple-darwin
+            cpu: x86_64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+          key: slim
+      - name: Build headless binary (same features and profile as slim/Dockerfile)
+        run: |
+          cargo build --locked -p ax-cli \
+            --no-default-features --features "minimal-grammars mimalloc replication" \
+            --profile release-slim --target ${{ matrix.target }}
+      - name: Take the built program
+        run: |
+          bin="target-dev/${{ matrix.target }}/release-slim/ax"
+          [ -f "$bin" ] || bin="target/${{ matrix.target }}/release-slim/ax"
+          cp "$bin" ./ax-slim
+      - name: Code-sign (Developer ID and notarization; ad-hoc until set up)
+        uses: ./.github/actions/sign-macos
+        with:
+          file: ax-slim
+          identity: ${{ vars.MACOS_SIGNING_IDENTITY }}
+          certificate-p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          apple-id: ${{ secrets.APPLE_ID }}
+          team-id: ${{ secrets.APPLE_TEAM_ID }}
+          app-password: ${{ secrets.APPLE_APP_PASSWORD }}
+          require: ${{ vars.AX_REQUIRE_SIGNING || 'false' }}
+      - name: Check the binary
+        run: |
+          file ./ax-slim
+          [ "$(lipo -archs ./ax-slim)" = "${{ matrix.cpu }}" ]
+          codesign --verify --strict ./ax-slim
+          if [ "${{ matrix.cpu }}" = arm64 ]; then
+            ./ax-slim version
+          elif arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 ./ax-slim version
+          fi
+      - name: Installer test with this binary
+        if: matrix.cpu == 'arm64'
+        run: bash scripts/test-install-slim.sh ./ax-slim
+      - name: Package archive
+        run: bash scripts/package-slim-release.sh darwin-${{ matrix.arch }} ./ax-slim
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ax-slim-darwin-${{ matrix.arch }}
+          path: dist/ax-slim-darwin-${{ matrix.arch }}.tar.gz
+
+  build-slim-windows:
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    name: build-slim-win32-${{ matrix.arch }}
+    runs-on: windows-latest
+    # Link the C runtime into the Windows programs, so they start on a clean Windows
+    # without the VC++ Redistributable (Chocolatey's test machine is one). Applies to
+    # the --target build only, not to build scripts and proc macros.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+          key: slim
+      - name: Build headless binary (same features and profile as slim/Dockerfile)
+        shell: bash
+        run: |
+          cargo build --locked -p ax-cli \
+            --no-default-features --features "minimal-grammars mimalloc replication" \
+            --profile release-slim --target ${{ matrix.target }}
+      - name: Take the built program
+        shell: bash
+        run: |
+          bin="target-dev/${{ matrix.target }}/release-slim/ax.exe"
+          [ -f "$bin" ] || bin="target/${{ matrix.target }}/release-slim/ax.exe"
+          cp "$bin" ./ax-slim.exe
+      - name: Code-sign (Azure Trusted Signing)
+        uses: ./.github/actions/sign-windows
+        with:
+          file: ax-slim.exe
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          account: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          profile: ${{ vars.AZURE_SIGNING_PROFILE }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          require: ${{ vars.AX_REQUIRE_SIGNING || 'false' }}
+      - name: Check and package
+        shell: bash
+        run: |
+          # The x64 runner cannot run the arm64 program.
+          if [ "${{ matrix.arch }}" = x64 ]; then ./ax-slim.exe version; fi
+          bash scripts/check-windows-crt.sh ./ax-slim.exe
+          bash scripts/package-slim-release.sh win32-${{ matrix.arch }} ./ax-slim.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ax-slim-win32-${{ matrix.arch }}
+          path: dist/ax-slim-win32-${{ matrix.arch }}.zip
 
   build-admin:
     needs: prepare
     if: needs.prepare.outputs.publish == 'true'
     name: build-admin-${{ matrix.bundle }}
     runs-on: ${{ matrix.os }}
+    # Link the C runtime into the Windows programs, so they start on a clean Windows
+    # without the VC++ Redistributable (Chocolatey's test machine is one). Applies to
+    # the --target build only, not to build scripts and proc macros.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
     strategy:
       fail-fast: false
       matrix:
@@ -192,10 +273,14 @@ jobs:
           - os: windows-latest
             bundle: win32-arm64
             target: aarch64-pc-windows-msvc
-          - os: ubuntu-latest
+          # Linux binaries link the build machine's glibc and need at least that
+          # version to run. Ubuntu 22.04 (glibc 2.35) keeps them running on Ubuntu
+          # 22.04 and later, Debian 12 and later and the default WSL distributions;
+          # ubuntu-latest made them need glibc 2.43. Both CPUs build natively.
+          - os: ubuntu-22.04
             bundle: linux-x64
             target: x86_64-unknown-linux-gnu
-          - os: ubuntu-latest
+          - os: ubuntu-22.04-arm
             bundle: linux-arm64
             target: aarch64-unknown-linux-gnu
           - os: macos-latest
@@ -215,13 +300,16 @@ jobs:
         with:
           workspaces: .
           key: admin
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
       - name: Build ax-admin UI
         run: |
           cd crates/ax-admin/web-ui
           npm ci
           npm run build
       - name: Install Linux cross toolchain (arm64)
-        if: matrix.bundle == 'linux-arm64'
+        if: matrix.bundle == 'linux-arm64' && runner.arch == 'X64'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq gcc-aarch64-linux-gnu
@@ -231,13 +319,46 @@ jobs:
         env:
           AX_SKIP_WEB_BUILD: "1"
         run: cargo build --release --locked -p ax-admin --target ${{ matrix.target }}
-      - name: Package archive
+      - name: Take the built program
         shell: bash
         run: |
           bin="target-dev/${{ matrix.target }}/release/ax-admin"
           [ -f "$bin" ] || bin="target/${{ matrix.target }}/release/ax-admin"
           [ -f "$bin" ] || bin="$bin.exe"
           [ -f "$bin" ] || bin="target-dev/${{ matrix.target }}/release/ax-admin.exe"
+          mkdir -p staged
+          case "$bin" in *.exe) cp "$bin" staged/ax-admin.exe ;; *) cp "$bin" staged/ax-admin ;; esac
+      - name: Code-sign (Azure Trusted Signing)
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/sign-windows
+        with:
+          file: staged/ax-admin.exe
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          account: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          profile: ${{ vars.AZURE_SIGNING_PROFILE }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          require: ${{ vars.AX_REQUIRE_SIGNING || 'false' }}
+      - name: Code-sign (Developer ID and notarization; ad-hoc until set up)
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/sign-macos
+        with:
+          file: staged/ax-admin
+          identity: ${{ vars.MACOS_SIGNING_IDENTITY }}
+          certificate-p12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          apple-id: ${{ secrets.APPLE_ID }}
+          team-id: ${{ secrets.APPLE_TEAM_ID }}
+          app-password: ${{ secrets.APPLE_APP_PASSWORD }}
+          require: ${{ vars.AX_REQUIRE_SIGNING || 'false' }}
+      - name: Package archive
+        shell: bash
+        run: |
+          bin=staged/ax-admin
+          [ -f "$bin" ] || bin=staged/ax-admin.exe
+          if [ "${{ runner.os }}" = Linux ]; then bash scripts/check-glibc.sh "$bin" 2.35; fi
+          if [ "${{ runner.os }}" = Windows ]; then bash scripts/check-windows-crt.sh "$bin"; fi
           bash scripts/package-admin-release.sh ${{ matrix.bundle }} "$bin"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -245,10 +366,14 @@ jobs:
           path: dist/ax-admin-${{ matrix.bundle }}.*
 
   release:
-    needs: [prepare, build, build-slim, build-admin]
+    needs: [prepare, build-slim, build-slim-macos, build-slim-windows, build-admin]
     runs-on: ubuntu-latest
+    # Publishes the release; provenance attestation and keyless cosign signing need the
+    # OIDC token and the attestations grant.
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -258,17 +383,52 @@ jobs:
           path: dist
           pattern: ax-*
           merge-multiple: true
-      - name: Verify all six platform assets and checksums
+      - name: Test the release scripts
+        run: bash scripts/test-release-scripts.sh
+      - name: Migration bundles, so ax upgrade on a full ax installs the headless ax
+        run: bash scripts/package-migration-bundles.sh dist
+      - name: Verify every headless ax, ax-admin and migration asset, and write checksums
         run: |
           bash scripts/verify-release-assets.sh dist
-          for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz; do
-            [ -f "dist/$asset" ] || { echo "::error::Missing headless asset: $asset"; exit 1; }
-          done
-          for asset in ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz; do
-            [ -f "dist/$asset" ] || { echo "::error::Missing ax-admin asset: $asset"; exit 1; }
-          done
           cd dist
           sha256sum ax-* > SHA256SUMS
+      - name: Attest build provenance of every archive
+        # Signed SLSA provenance (Sigstore) that ties each archive to this workflow run and
+        # main commit. Check one with: gh attestation verify <archive> --repo GaryWenneker/ax
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: |
+            dist/ax-*.tar.gz
+            dist/ax-*.zip
+            dist/SHA256SUMS
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: Sign every archive and SHA256SUMS with Sigstore (keyless)
+        # Free signatures for every platform, tied to this workflow's GitHub identity. Each
+        # archive and SHA256SUMS gets <file>.sigstore.json. The installers check
+        # SHA256SUMS.sigstore.json, which with the checksum check covers the archive (docs:
+        # reference/code-signing).
+        run: |
+          cd dist
+          for f in ax-*.tar.gz ax-*.zip SHA256SUMS; do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f" >/dev/null
+          done
+          find . -maxdepth 1 -name '*.sigstore.json' | wc -l
+      - name: Check every signature and attestation before upload
+        # The same checks users and the installers run; a broken signature stops the release
+        # here instead of reaching users.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          for f in ax-*.tar.gz ax-*.zip SHA256SUMS; do
+            cosign verify-blob "$f" --bundle "$f.sigstore.json" \
+              --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+          done
+          for f in ax-slim-linux-x64.tar.gz ax-admin-win32-x64.zip SHA256SUMS; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" >/dev/null
+          done
+          echo "all signatures and attestations verify"
       - name: Stage complete release from validated main commit
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
@@ -279,35 +439,73 @@ jobs:
           fail_on_unmatched_files: true
           body: |
             Ax built from main commit ${{ needs.prepare.outputs.sha }} after successful workspace CI.
-            Native binaries for Windows x64/arm64, Linux and WSL2 x64/arm64, and macOS Intel/Apple Silicon.
-            Headless Linux builds (ax-slim-linux-x64/arm64) for sandboxes and containers: install-slim.sh.
-            ax-admin, the standalone admin application for a remote Ax: install-admin.sh / install-admin.ps1.
+            ax, headless (CLI and MCP server): ax-slim-linux-x64/arm64 for Linux, WSL2, sandboxes and containers; ax-slim-darwin-x64/arm64 for macOS; ax-slim-win32-x64/arm64 for Windows. Install with install-slim.sh / install-slim.ps1.
+            ax-admin, the visual interface for a remote Ax, for Windows, macOS and Linux on x64 and arm64: install-admin.sh / install-admin.ps1.
+            ax-linux-*, ax-darwin-* and ax-win32-* are migration bundles: they hold the same headless ax, under the names the retired full ax upgrades from, so `ax upgrade` on a full ax installs the headless ax.
           files: |
-            dist/ax-darwin-arm64.tar.gz
-            dist/ax-darwin-x64.tar.gz
-            dist/ax-linux-arm64.tar.gz
-            dist/ax-linux-x64.tar.gz
-            dist/ax-win32-arm64.zip
-            dist/ax-win32-x64.zip
             dist/ax-slim-linux-x64.tar.gz
             dist/ax-slim-linux-arm64.tar.gz
+            dist/ax-slim-darwin-x64.tar.gz
+            dist/ax-slim-darwin-arm64.tar.gz
+            dist/ax-slim-win32-x64.zip
+            dist/ax-slim-win32-arm64.zip
             dist/ax-admin-darwin-arm64.tar.gz
             dist/ax-admin-darwin-x64.tar.gz
             dist/ax-admin-linux-arm64.tar.gz
             dist/ax-admin-linux-x64.tar.gz
             dist/ax-admin-win32-arm64.zip
             dist/ax-admin-win32-x64.zip
+            dist/ax-linux-x64.tar.gz
+            dist/ax-linux-arm64.tar.gz
+            dist/ax-darwin-x64.tar.gz
+            dist/ax-darwin-arm64.tar.gz
+            dist/ax-win32-x64.zip
+            dist/ax-win32-arm64.zip
             dist/SHA256SUMS
+            dist/*.sigstore.json
       - name: Verify uploaded assets before publishing
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > /tmp/release-assets
-          for asset in ax-win32-x64.zip ax-win32-arm64.zip ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz SHA256SUMS; do
+          for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz ax-win32-x64.zip ax-win32-arm64.zip SHA256SUMS; do
             grep -Fxq "$asset" /tmp/release-assets || { echo "::error::Missing uploaded asset: $asset"; exit 1; }
+            grep -Fxq "$asset.sigstore.json" /tmp/release-assets || { echo "::error::Missing signature: $asset.sigstore.json"; exit 1; }
           done
+          # What users download: the uploaded SHA256SUMS, its signature and one archive,
+          # checked the way the installers check them.
+          mkdir -p /tmp/uploaded
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir /tmp/uploaded \
+            --pattern SHA256SUMS --pattern SHA256SUMS.sigstore.json --pattern ax-slim-linux-x64.tar.gz
+          cosign verify-blob /tmp/uploaded/SHA256SUMS --bundle /tmp/uploaded/SHA256SUMS.sigstore.json \
+            --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          (cd /tmp/uploaded && grep ' ax-slim-linux-x64.tar.gz$' SHA256SUMS | sha256sum -c -)
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+
+  # Packs ax-agent (headless ax) and ax-admin for Chocolatey from the published
+  # release, installs both on a Windows runner and pushes them to the Community
+  # repository for moderation.
+  chocolatey:
+    needs: [prepare, release]
+    uses: ./.github/workflows/chocolatey.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      ref: ${{ needs.prepare.outputs.sha }}
+      push: true
+    secrets: inherit
+
+  # Writes the Homebrew formulas of ax (headless) and ax-admin from the published
+  # release, installs both on macOS and Linux runners and commits them to the
+  # tap GaryWenneker/homebrew-ax.
+  homebrew:
+    needs: [prepare, release]
+    uses: ./.github/workflows/homebrew.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+      push: true
+    secrets: inherit
 
   publish-slim-image:
     needs: [prepare, release]
@@ -315,6 +513,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -343,13 +542,14 @@ jobs:
           echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Push distroless image
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        id: distroless
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: image
           target: runtime
@@ -363,7 +563,8 @@ jobs:
             org.opencontainers.image.description=Headless ax (CLI + MCP server) for Linux containers
             org.opencontainers.image.version=${{ steps.image.outputs.version }}
       - name: Push Ubuntu image (shell and git)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        id: ubuntu
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: image
           target: ubuntu
@@ -377,7 +578,8 @@ jobs:
             org.opencontainers.image.description=Headless ax (CLI + MCP server) with git, for Linux containers
             org.opencontainers.image.version=${{ steps.image.outputs.version }}
       - name: Push server image (ax-serve-repo entry point)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        id: server
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: image
           target: server
@@ -390,13 +592,85 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.description=Headless ax as a hosted remote MCP server for one repository
             org.opencontainers.image.version=${{ steps.image.outputs.version }}
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: Sign the images with Sigstore (keyless) and check the signatures
+        # Signs each pushed image by digest, so every tag that points at it is covered. Users
+        # check one with cosign verify (docs: reference/code-signing).
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGESTS: >-
+            ${{ steps.distroless.outputs.digest }}
+            ${{ steps.ubuntu.outputs.digest }}
+            ${{ steps.server.outputs.digest }}
+        run: |
+          signed=0
+          for digest in $DIGESTS; do
+            signed=$((signed + 1))
+            cosign sign --yes "$IMAGE@$digest"
+            cosign verify "$IMAGE@$digest" \
+              --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null
+          done
+          [ "$signed" -eq 3 ] || { echo "::error::expected 3 image digests, got $signed"; exit 1; }
+          echo "signed and checked: $signed images"
+
+  # Moves the deployment registry and every template to the images just published, checks
+  # them (start-up test on the new image) and opens a pull request, which the Deployment
+  # templates workflow validates. Pinned versions only move here, after the images exist
+  # (deploy/scripts/set-version.mjs refuses otherwise).
+  deployment-templates:
+    needs: [prepare, publish-slim-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install the registry check
+        working-directory: deploy
+        run: npm ci
+      - name: Move the templates to the new release
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          az bicep install
+          node deploy/scripts/set-version.mjs "${RELEASE_TAG#v}"
+      - name: Start-up test on the new image
+        run: bash deploy/tests/smoke.sh docker
+      - name: Open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          if git diff --quiet; then echo "templates already on ${RELEASE_TAG}"; exit 0; fi
+          branch="deploy/templates-${RELEASE_TAG}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add -A deploy render.yaml .do
+          git commit -m "Move the deployment templates to ${RELEASE_TAG}" -m "The ax-slim images of ${RELEASE_TAG} exist for amd64 and arm64; set-version.mjs moved the registry and every template, and the start-up test passed on the new server image."
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "Move the deployment templates to ${RELEASE_TAG}" \
+            --body "Automated after the ${RELEASE_TAG} release: images checked on GHCR, templates moved with deploy/scripts/set-version.mjs, start-up test passed. The Deployment templates workflow validates every template on this pull request."
 
   build-docs:
-    needs: [prepare, release]
+    # After the images: the deployment templates are moved to the release only once its
+    # images exist (deploy/scripts/set-version.mjs checks GHCR).
+    needs: [prepare, release, publish-slim-image]
     if: >-
       always() && needs.prepare.result == 'success' && needs.prepare.outputs.tag != '' &&
-      (needs.release.result == 'success' || needs.prepare.outputs.publish == 'false')
+      ((needs.release.result == 'success' && needs.publish-slim-image.result == 'success') ||
+       needs.prepare.outputs.publish == 'false')
     runs-on: ubuntu-latest
+    # Pushes the release-pointer branch and opens its pull request.
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -406,12 +680,28 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           echo "$RELEASE_TAG" > site/public/releases/latest.txt
-          cp install.sh install.ps1 install-slim.sh install-admin.sh install-admin.ps1 site/public/
+          cp install.sh install.ps1 install-slim.sh install-slim.ps1 install-admin.sh install-admin.ps1 site/public/
+          sed -i "s|^Current Command Center release: \*\*v[0-9.]*\*\*\.|Current Command Center release: **$RELEASE_TAG**.|" .cursor/rules/ax-release-install.mdc
+          # The docs write the Koyeb button with the pinned server image, like the registry.
+          sed -i -E "s/ax-slim%3A[0-9]+\.[0-9]+\.[0-9]+-server/ax-slim%3A${RELEASE_TAG#v}-server/g" \
+            $(grep -rlE "ax-slim%3A[0-9]+\.[0-9]+\.[0-9]+-server" site/src)
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: site/package-lock.json
+      - name: Install the registry check
+        working-directory: deploy
+        run: npm ci
+      - name: Pin the deployment templates to the release
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        # The site's Docker, Podman and cloud downloads are generated from deploy/, and its
+        # tests require them to pin the release that latest.txt names. Only for this build:
+        # the deployment-templates job proposes the same move for main.
+        run: |
+          az bicep install
+          node deploy/scripts/set-version.mjs "${RELEASE_TAG#v}"
       - name: Install zsh for PATH persistence tests
         run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh
       - name: Build and test released documentation
@@ -427,6 +717,28 @@ jobs:
           name: released-docs-site
           path: site/dist
           if-no-files-found: error
+      - name: Propose the release pointer for main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -eu
+          branch="release/pointer-$RELEASE_TAG"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "$branch already exists"; exit 0
+          fi
+          git checkout -b "$branch"
+          # Only the pointer: the deployment-templates job proposes the template move.
+          git add site/public/releases/latest.txt site/public/install*.sh site/public/install*.ps1 \
+            .cursor/rules/ax-release-install.mdc site/src
+          if git diff --cached --quiet; then echo "nothing to point"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Point the release pointer at $RELEASE_TAG after all assets published."
+          git push origin "$branch"
+          gh api "repos/$GITHUB_REPOSITORY/pulls" -f title="Point the release pointer at $RELEASE_TAG" \
+            -f head="$branch" -f base=main \
+            -f body="Moves latest.txt and the served installers to $RELEASE_TAG, now that every asset and image of the release is published. Merge it together with the deployment-templates pull request of the same release. Generated by the Release workflow." \
+            --jq .html_url
       - name: Rebuild documentation for the GitHub Pages mirror
         working-directory: site
         env:
@@ -439,7 +751,9 @@ jobs:
 
   deploy-pages:
     needs: [prepare, build-docs]
-    if: needs.build-docs.result == 'success'
+    # always(): on a docs-only run (the release already published) the build jobs are
+    # skipped, and without it GitHub skips this job too although the docs built.
+    if: always() && needs.build-docs.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read

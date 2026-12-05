@@ -298,6 +298,9 @@ pub async fn record_activity(
     .map_err(|e| e.to_string())?;
 
     let inserted = result.rows_affected() > 0;
+    if inserted {
+        crate::retention::maybe_prune_activity(&pool, root, &project_id, &event.event_id).await;
+    }
     let stored = load_by_idempotency(&pool, &project_id, &event.idempotency_key)
         .await?
         .ok_or_else(|| {
@@ -394,6 +397,98 @@ fn dual_write_verbose(root: &Path, event: &ActivityEvent) {
     log_domain_event(Some(root), domain, msg);
 }
 
+/// A session that ran turns through the CLI (`ax turn begin` / `ax turn finish`) in a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliSession {
+    pub session_id: String,
+    /// Unix milliseconds of the session's newest turn event.
+    pub last_at_ms: i64,
+    /// Turns it began.
+    pub turns: usize,
+}
+
+/// One CLI turn of a session, from the activity log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliTurn {
+    pub turn_id: String,
+    pub started_at_ms: i64,
+    /// When it was finished or failed; `None` while it is open.
+    pub ended_at_ms: Option<i64>,
+    pub failed: bool,
+    /// The start of the prompt, as `ax turn begin` recorded it.
+    pub summary: String,
+}
+
+/// Sessions with CLI turns in this project, newest activity first. Agents that use ax
+/// through the CLI leave no MCP events, so this is how their sessions are found.
+pub async fn project_cli_sessions(root: &Path, limit: usize) -> Result<Vec<CliSession>, String> {
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT session_id, MAX(timestamp_ms),
+                COUNT(DISTINCT CASE WHEN operation = 'turn.started' THEN turn_id END)
+         FROM ax_activity_event
+         WHERE project_id = ?1 AND session_id IS NOT NULL AND session_id <> ''
+           AND turn_id IS NOT NULL AND operation LIKE 'turn.%'
+         GROUP BY session_id
+         HAVING COUNT(DISTINCT CASE WHEN operation = 'turn.started' THEN turn_id END) > 0
+         ORDER BY MAX(timestamp_ms) DESC
+         LIMIT ?2",
+    )
+    .bind(project_scope(root))
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|(session_id, last_at_ms, turns)| CliSession {
+            session_id,
+            last_at_ms,
+            turns: usize::try_from(turns).unwrap_or(0),
+        })
+        .collect())
+}
+
+/// The CLI turns of one session in this project, newest first.
+pub async fn session_cli_turns(root: &Path, session_id: &str) -> Result<Vec<CliTurn>, String> {
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let rows: Vec<(String, String, i64, String)> = sqlx::query_as(
+        "SELECT turn_id, operation, timestamp_ms, summary
+         FROM ax_activity_event
+         WHERE project_id = ?1 AND session_id = ?2 AND turn_id IS NOT NULL
+           AND operation IN ('turn.started', 'turn.completed', 'turn.failed')
+         -- A turn can start and end within one millisecond: its start comes first.
+         ORDER BY timestamp_ms, operation <> 'turn.started'",
+    )
+    .bind(project_scope(root))
+    .bind(session_id)
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut turns: Vec<CliTurn> = Vec::new();
+    for (turn_id, operation, at, summary) in rows {
+        if operation == "turn.started" {
+            if !turns.iter().any(|t| t.turn_id == turn_id) {
+                turns.push(CliTurn {
+                    turn_id,
+                    started_at_ms: at,
+                    ended_at_ms: None,
+                    failed: false,
+                    summary: summary
+                        .strip_prefix("turn begin: ")
+                        .unwrap_or(&summary)
+                        .to_string(),
+                });
+            }
+        } else if let Some(turn) = turns.iter_mut().find(|t| t.turn_id == turn_id) {
+            turn.ended_at_ms = Some(at);
+            turn.failed = operation == "turn.failed";
+        }
+    }
+    turns.reverse();
+    Ok(turns)
+}
+
 /// List recent activity for a project (newest first).
 pub async fn list_activity(
     root: &Path,
@@ -484,6 +579,10 @@ pub async fn record_cli_command(
     summary: &str,
 ) -> Result<ActivityEvent, String> {
     let key = format!("cli:{}:{}:{}", command, session_id.unwrap_or("-"), now_ms());
+    // The CLI turn open in this command's session, as MCP-side events carry it.
+    let turn_id = crate::cli_session::process_binding()
+        .filter(|b| Some(b.session_id.as_str()) == session_id)
+        .and_then(|b| b.turn_id);
     record_activity(
         root,
         ActivityRecord {
@@ -498,6 +597,8 @@ pub async fn record_cli_command(
             duration_ms,
             summary: summary.to_string(),
             session_id: session_id.map(str::to_owned),
+            turn_id,
+            agent: crate::cli_session::detect_cli_agent(),
             ..ActivityRecord::default()
         },
     )
@@ -564,7 +665,15 @@ mod tests {
 
     impl Drop for TempRoot {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            // A closed pool's SQLite worker thread can hold the database file a
+            // moment longer, and Windows refuses to remove an open file, so try
+            // again for up to two seconds.
+            for _ in 0..100 {
+                if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
         }
     }
 
@@ -581,6 +690,87 @@ mod tests {
         // while one of them still holds the database file open.
         open_pool_at(&db).await.unwrap().close().await;
         (TempRoot(dir), guard)
+    }
+
+    async fn turn(root: &Path, session: &str, turn: &str, operation: &str, summary: &str) {
+        record_activity(
+            root,
+            ActivityRecord {
+                idempotency_key: format!("{operation}:{session}:{turn}"),
+                operation: operation.into(),
+                summary: summary.into(),
+                source: Some(ActivitySource::Cli),
+                session_id: Some(session.into()),
+                turn_id: Some(turn.into()),
+                ..ActivityRecord::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cli_sessions_and_their_turns_come_from_turn_events() {
+        let (root, _guard) = tmp_root().await;
+        turn(
+            &root,
+            "axs_a",
+            "t1",
+            "turn.started",
+            "turn begin: fix the login",
+        )
+        .await;
+        turn(&root, "axs_a", "t1", "turn.completed", "done").await;
+        turn(
+            &root,
+            "axs_a",
+            "t2",
+            "turn.started",
+            "turn begin: add a test",
+        )
+        .await;
+        turn(&root, "axs_b", "t3", "turn.started", "turn begin: other").await;
+        turn(&root, "axs_b", "t3", "turn.failed", "broke").await;
+        // Not a turn: a session with only other activity is not a CLI session.
+        record_activity(
+            &root,
+            ActivityRecord {
+                idempotency_key: "explore".into(),
+                operation: "graph.explore".into(),
+                source: Some(ActivitySource::Cli),
+                session_id: Some("axs_c".into()),
+                ..ActivityRecord::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let sessions = project_cli_sessions(&root, 10).await.unwrap();
+        let ids: Vec<(&str, usize)> = sessions
+            .iter()
+            .map(|s| (s.session_id.as_str(), s.turns))
+            .collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(
+            ids.contains(&("axs_a", 2)) && ids.contains(&("axs_b", 1)),
+            "{ids:?}"
+        );
+
+        let a = session_cli_turns(&root, "axs_a").await.unwrap();
+        assert_eq!(
+            a.iter().map(|t| t.turn_id.as_str()).collect::<Vec<_>>(),
+            ["t2", "t1"]
+        );
+        assert_eq!(a[1].summary, "fix the login");
+        assert!(a[1].ended_at_ms.is_some() && !a[1].failed);
+        assert!(a[0].ended_at_ms.is_none(), "t2 is still open");
+        let b = session_cli_turns(&root, "axs_b").await.unwrap();
+        assert!(b[0].failed);
+
+        // Another project sees none of them.
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(project_cli_sessions(&other, 10).await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -810,5 +1000,79 @@ mod tests {
         assert!(path.is_dir());
         drop(root);
         assert!(!path.exists());
+    }
+
+    async fn insert_old_event(root: &Path, id: &str) {
+        let pool = open_pool().await.unwrap();
+        sqlx::query(
+            "INSERT INTO ax_activity_event (event_id, idempotency_key, timestamp_ms, source,
+               project_id, operation, status, summary)
+             VALUES (?, ?, 0, 'cli', ?, 'old.op', 'success', 'old')",
+        )
+        .bind(id)
+        .bind(id)
+        .bind(project_scope(root))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    fn record(key: &str) -> ActivityRecord {
+        ActivityRecord {
+            idempotency_key: key.into(),
+            operation: "graph.explore".into(),
+            summary: "now".into(),
+            source: Some(ActivitySource::Cli),
+            ..ActivityRecord::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn activity_is_kept_without_a_retention_setting() {
+        let (root, _guard) = tmp_root().await;
+        insert_old_event(&root, "ancient").await;
+        record_activity(&root, record("fresh")).await.unwrap();
+        let listed = list_activity(&root, None, None, 10).await.unwrap();
+        assert_eq!(listed.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn activity_retention_from_ship_toml_prunes_old_events_on_write() {
+        let (root, _guard) = tmp_root().await;
+        std::fs::create_dir_all(root.join(".ax")).unwrap();
+        std::fs::write(
+            root.join(".ax/ship.toml"),
+            "[retention]\nactivity_days = 90\n",
+        )
+        .unwrap();
+        insert_old_event(&root, "ancient").await;
+        record_activity(&root, record("fresh")).await.unwrap();
+        let listed = list_activity(&root, None, None, 10).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].idempotency_key, "fresh");
+    }
+
+    #[tokio::test]
+    async fn an_event_alone_over_the_byte_cap_is_still_stored() {
+        let (root, _guard) = tmp_root().await;
+        std::fs::create_dir_all(root.join(".ax")).unwrap();
+        std::fs::write(
+            root.join(".ax/ship.toml"),
+            "[retention]\nactivity_max_bytes = 50\n",
+        )
+        .unwrap();
+        insert_old_event(&root, "ancient").await;
+        let mut big = record("big");
+        big.summary = "word ".repeat(60);
+        let stored = record_activity(&root, big).await.unwrap();
+        assert_eq!(stored.idempotency_key, "big");
+        let listed = list_activity(&root, None, None, 10).await.unwrap();
+        let keys: Vec<_> = listed.iter().map(|e| e.idempotency_key.as_str()).collect();
+        assert_eq!(keys, ["big"]);
+        // A retry finds the stored row instead of inserting a second one.
+        let mut again = record("big");
+        again.summary = "word ".repeat(60);
+        let retried = record_activity(&root, again).await.unwrap();
+        assert_eq!(retried.event_id, stored.event_id);
     }
 }

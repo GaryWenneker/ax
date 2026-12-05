@@ -28,6 +28,26 @@ fn ax(exe: &Path, home: &Path) -> Command {
     cmd
 }
 
+/// Starts `cmd`, retrying while Linux reports "Text file busy". These tests copy the
+/// ax binary and start the copy right away; a child that another test forks in that
+/// moment inherits the still-open write handle until it execs, and an exec of the copy
+/// then fails with ETXTBSY. The handle goes away within milliseconds.
+fn spawn(cmd: &mut Command) -> Child {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match cmd.spawn() {
+            Ok(child) => return child,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => panic!("start {:?}: {e}", cmd.get_program()),
+        }
+    }
+}
+
 fn project() -> Project {
     let dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
@@ -103,17 +123,15 @@ fn e5_the_daemon_stops_when_its_binary_is_replaced() {
     let exe = bin_dir.path().join("ax");
     std::fs::copy(env!("CARGO_BIN_EXE_ax"), &exe).unwrap();
 
-    let mut daemon = KillOnDrop(
+    let mut daemon = KillOnDrop(spawn(
         ax(&exe, p.home.path())
             .args(["serve", "--mcp", "--daemon", "--path"])
             .arg(&p.root)
             .env("AX_DAEMON_EXE_CHECK_MS", "200")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
+            .stderr(Stdio::null()),
+    ));
     let info = wait_until("daemon.json", Duration::from_secs(20), || {
         daemon_info(&p.root)
     });
@@ -193,17 +211,15 @@ impl Client {
 
 /// An `ax serve --mcp` proxy on `exe`, with the MCP handshake done.
 fn start_proxy(exe: &Path, p: &Project) -> (KillOnDrop, Client) {
-    let mut proxy = KillOnDrop(
+    let mut proxy = KillOnDrop(spawn(
         ax(exe, p.home.path())
             .args(["serve", "--mcp", "--path"])
             .arg(&p.root)
             .current_dir(&p.root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(std::fs::File::create(p.home.path().join("proxy.stderr")).unwrap())
-            .spawn()
-            .unwrap(),
-    );
+            .stderr(std::fs::File::create(p.home.path().join("proxy.stderr")).unwrap()),
+    ));
     let mut client = Client {
         stdin: proxy.0.stdin.take().unwrap(),
         lines: Client::start(proxy.0.stdout.take().unwrap()),
@@ -213,7 +229,14 @@ fn start_proxy(exe: &Path, p: &Project) -> (KillOnDrop, Client) {
         "protocolVersion":"2024-11-05","capabilities":{},
         "clientInfo":{"name":"daemon-lifecycle-test","version":"0"}}}),
     );
-    assert!(client.reply(1).get("result").is_some(), "initialize");
+    let init = client.reply(1);
+    // 2024-11-05 is no longer offered: the server answers with the newest legacy version.
+    assert_eq!(
+        init.pointer("/result/protocolVersion")
+            .and_then(|v| v.as_str()),
+        Some("2025-11-25"),
+        "initialize: {init}"
+    );
     client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     (proxy, client)
 }
@@ -223,16 +246,14 @@ fn proxy_stderr(p: &Project) -> String {
 }
 
 fn start_daemon(exe: &Path, p: &Project) -> KillOnDrop {
-    KillOnDrop(
+    KillOnDrop(spawn(
         ax(exe, p.home.path())
             .args(["serve", "--mcp", "--daemon", "--path"])
             .arg(&p.root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    )
+            .stderr(Stdio::null()),
+    ))
 }
 
 /// Two copies of the ax binary; the second has the later modification time.

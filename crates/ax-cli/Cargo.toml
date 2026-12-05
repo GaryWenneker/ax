@@ -1,6 +1,7 @@
 [package]
 name = "ax-cli"
-version = "10.1.2"
+version = "2026.3.0"
+license = "MIT"
 edition = "2021"
 
 [[bin]]
@@ -10,8 +11,11 @@ path = "src/main.rs"
 [features]
 ## The full distribution. A headless build (see `slim/`) uses `--no-default-features`.
 default = ["web", "desktop", "self-update"]
-## `ax web`, `ax share`, `ax ship --watch`, `ax server` and replication start-up (embedded Command Center).
-web = ["dep:ax-web"]
+## `ax web`, `ax share`, `ax ship --watch` (embedded Command Center). Brings replication with it.
+web = ["dep:ax-web", "replication"]
+## `ax server` and the `ax_replication` tool: this Ax as a replication Primary or Replica.
+## On in the headless build (see `slim/`); `web` switches it on for the full one.
+replication = ["dep:ax-replication-setup", "ax-mcp/replication"]
 ## `ax desktop` native Command Center (wgpu/egui).
 desktop = ["web", "dep:ax-desktop-client"]
 ## `ax upgrade` and the post-command update notice.
@@ -33,6 +37,7 @@ ax-context = { workspace = true }
 ax-sync = { workspace = true }
 ax-mcp = { workspace = true }
 ax-web = { workspace = true, optional = true }
+ax-replication-setup = { workspace = true, optional = true }
 ax-desktop-client = { workspace = true, optional = true }
 ax-graph = { workspace = true }
 ax-telemetry = { workspace = true }
@@ -43,12 +48,15 @@ ax-policy = { workspace = true }
 ax-skill-catalog = { workspace = true }
 ax-share = { workspace = true }
 ax-memory = { workspace = true }
+ax-offline = { workspace = true }
 ax-git = { workspace = true }
 ax-tia = { workspace = true }
 ax-ship = { workspace = true }
 ax-installer = { workspace = true }
 ax-agent = { workspace = true }
 ax-pi = { workspace = true }
+ax-orchestrator = { workspace = true }
+serde_yaml = { workspace = true }
 ax-lsp = { workspace = true }
 ax-docs-catalog = { workspace = true }
 ax-global-db = { workspace = true }
@@ -64,7 +72,6 @@ blake3 = { workspace = true }
 sqlx = { workspace = true }
 console = { workspace = true }
 indicatif = { workspace = true }
-owo-colors = { version = "4", features = ["supports-colors"] }
 dialoguer = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

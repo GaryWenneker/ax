@@ -9,7 +9,12 @@
 #   .\install-admin.ps1 -Uninstall
 #
 # Environment: AX_VERSION, AX_ADMIN_INSTALL_DIR (default %LOCALAPPDATA%\ax-admin),
-# AX_GITHUB_REPO, AX_ADMIN_DOWNLOAD_BASE, AX_GITHUB_API.
+# AX_VERIFY (auto, require or off), AX_GITHUB_REPO, AX_ADMIN_DOWNLOAD_BASE, AX_GITHUB_API.
+#
+# Every download is checked against the release's SHA256SUMS. AX_VERIFY=auto (the
+# default) also checks the Sigstore signature of SHA256SUMS when cosign is on PATH, or
+# the archive's GitHub attestation when gh is signed in; require refuses a release it
+# cannot check that way, off skips the signature check.
 #
 # Installs %LOCALAPPDATA%\ax-admin\bin\ax-admin.exe and adds that folder to the
 # user PATH. Saved connections (%USERPROFILE%\.ax-admin) and keys (Windows
@@ -30,6 +35,14 @@ $binDir = Join-Path $installDir 'bin'
 $exe = Join-Path $binDir 'ax-admin.exe'
 
 function Say([string]$message) { Write-Host "ax-admin: $message" }
+
+# Runs a native program and returns its exit code and output. Local 'Continue': Windows
+# PowerShell 5.1 turns a native program's stderr into errors, which 'Stop' would throw.
+function Invoke-Native([string]$file, [string[]]$arguments) {
+  $ErrorActionPreference = 'Continue'
+  $out = & $file @arguments 2>&1 | Out-String
+  return @{ Code = $LASTEXITCODE; Out = $out.Trim() }
+}
 
 # The user PATH is read and written unexpanded, so entries such as
 # %USERPROFILE%\bin stay as they are.
@@ -82,7 +95,7 @@ if ($Uninstall) {
     Say "nothing to remove at $exe"
   }
   if ($onWindows) {
-    $entries = Get-UserPathEntries
+    $entries = @(Get-UserPathEntries)
     $kept = @($entries | Where-Object { $_.TrimEnd('\') -ne $binDir.TrimEnd('\') })
     if ($kept.Count -ne $entries.Count) {
       Set-UserPathEntries $kept
@@ -105,6 +118,25 @@ function Get-ReleaseTagsWithAsset($releases) {
   }
 }
 
+# Without the GitHub API (a proxy blocks it, or a shared company connection used up its
+# limit per address): the version the website points at, then GitHub's latest-release page.
+$latestUrl = if ($env:AX_LATEST_URL) { $env:AX_LATEST_URL } else { 'https://getax.wenneker.io/releases/latest.txt' }
+function Resolve-TagWithoutApi {
+  try {
+    $text = (Invoke-WebRequest -Uri $latestUrl -Headers $headers -UseBasicParsing).Content
+    if ($text -is [byte[]]) { $text = [Text.Encoding]::UTF8.GetString($text) }
+    $tag = "$text".Trim()
+    if ($tag -match '^v\d+\.\d+\.\d+$') { return $tag }
+  } catch { }
+  try {
+    $page = ($downloadBase -replace '/download$', '') + '/latest'
+    $response = Invoke-WebRequest -Uri $page -Headers $headers -UseBasicParsing
+    $final = if ($response.BaseResponse.ResponseUri) { $response.BaseResponse.ResponseUri.AbsoluteUri } else { $response.BaseResponse.RequestMessage.RequestUri.AbsoluteUri }
+    if ($final -match '/releases/tag/(v\d+\.\d+\.\d+)$') { return $Matches[1] }
+  } catch { }
+  return $null
+}
+
 function Resolve-Tag {
   if ($Version) {
     if ($Version -notmatch '^v') { $script:Version = "v$Version" }
@@ -120,7 +152,13 @@ function Resolve-Tag {
       Select-Object -First 1
     if ($tag) { return $tag }
   } catch {
-    throw "Cannot reach the GitHub API to find the newest release. Pass -Version vX.Y.Z. ($($_.Exception.Message))"
+    $apiError = $_.Exception.Message
+    $tag = Resolve-TagWithoutApi
+    if ($tag) {
+      Say "the GitHub API is not reachable ($apiError); installing $tag, the newest release the website names"
+      return $tag
+    }
+    throw "Cannot find the newest release: the GitHub API refused ($apiError) and $latestUrl could not be read. Set AX_VERSION to a release, for example `$env:AX_VERSION = 'v2026.1.0', and run the installer again."
   }
   throw "No published release of $repo contains $asset yet."
 }
@@ -128,6 +166,7 @@ function Resolve-Tag {
 $tag = Resolve-Tag
 Say "installing ax-admin $tag (win32-$arch) to $exe"
 
+$stagingDir = $null
 $temp = Join-Path ([IO.Path]::GetTempPath()) ("ax-admin-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp -Force | Out-Null
 try {
@@ -145,20 +184,73 @@ try {
   $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($actual -ne $expected) { throw "checksum mismatch for $asset (expected $expected, got $actual)" }
 
+  # Signature check, set with AX_VERIFY: auto (default), require or off. Releases sign
+  # SHA256SUMS with Sigstore (SHA256SUMS.sigstore.json); with the checksum check above, a
+  # valid signature on SHA256SUMS covers the archive. Without cosign, a signed-in gh
+  # checks the archive's GitHub attestation instead. Releases from before signing have no
+  # SHA256SUMS.sigstore.json; auto installs those on the checksum alone, require refuses.
+  $verify = if ($env:AX_VERIFY) { $env:AX_VERIFY.ToLowerInvariant() } else { 'auto' }
+  if ($verify -notin @('auto', 'require', 'off')) { throw "AX_VERIFY must be auto, require or off (got $verify)" }
+  if ($verify -ne 'off') {
+    $bundle = Join-Path $temp 'SHA256SUMS.sigstore.json'
+    $signed = $true
+    try {
+      Invoke-WebRequest -Uri "$downloadBase/$tag/SHA256SUMS.sigstore.json" -OutFile $bundle -Headers $headers -UseBasicParsing
+    } catch { $signed = $false }
+    $cosign = Get-Command cosign -ErrorAction SilentlyContinue
+    $gh = Get-Command gh -ErrorAction SilentlyContinue
+    if ($gh -and ((Invoke-Native $gh.Source @('auth', 'status')).Code -ne 0 -or
+                  (Invoke-Native $gh.Source @('attestation', 'verify', '--help')).Code -ne 0)) { $gh = $null }
+    if (-not $signed) {
+      if ($verify -eq 'require') { throw "$tag has no signature (SHA256SUMS.sigstore.json); AX_VERIFY=require refuses it" }
+      Say "$tag has no signature to check; the checksum was checked"
+    } elseif ($cosign) {
+      $r = Invoke-Native $cosign.Source @('verify-blob', $sums, '--bundle', $bundle,
+        '--certificate-identity-regexp', "^https://github.com/$repo/.github/workflows/release.yml@",
+        '--certificate-oidc-issuer', 'https://token.actions.githubusercontent.com')
+      if ($r.Code -ne 0) { throw "the Sigstore signature of SHA256SUMS in $tag does not verify; nothing was installed ($($r.Out))" }
+      Say "Sigstore signature of $tag checked with cosign"
+    } elseif ($gh) {
+      $r = Invoke-Native $gh.Source @('attestation', 'verify', $zip, '--repo', $repo)
+      if ($r.Code -ne 0) { throw "the GitHub attestation of $asset does not verify; nothing was installed ($($r.Out))" }
+      Say "GitHub attestation of $asset checked with gh"
+    } elseif ($verify -eq 'require') {
+      throw 'AX_VERIFY=require needs cosign, or gh signed in, on PATH'
+    } else {
+      Say 'install cosign (or sign in to gh) to have the signature checked; the checksum was checked'
+    }
+  }
+
   Expand-Archive -LiteralPath $zip -DestinationPath $temp -Force
   $source = Join-Path (Join-Path $temp $name) 'ax-admin.exe'
   if (-not (Test-Path -LiteralPath $source)) { throw "archive $asset does not contain $name\ax-admin.exe" }
 
+  # The new program is tried in the install folder, not in %TEMP%: device policy
+  # (AppLocker, App Control, attack surface reduction, antivirus) often blocks
+  # programs in the temp folder while it allows them under %LOCALAPPDATA%.
+  New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+  $stagingDir = Join-Path $installDir ('staging-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+  $staged = Join-Path $stagingDir 'ax-admin.exe'
+  Copy-Item -LiteralPath $source -Destination $staged -Force
+
   # The working program is replaced only by one that runs on this computer.
-  $installed = & $source version
+  $installed = $null
+  try {
+    $installed = & $staged version
+  } catch {
+    throw "Windows did not allow ax-admin to run from $stagingDir ($($_.Exception.Message)). A device policy (AppLocker, App Control, attack surface reduction or antivirus) probably blocks programs there; ask your IT department to allow ax-admin, or set AX_ADMIN_INSTALL_DIR to a folder where programs may run. $exe was left as it was."
+  }
   if ($LASTEXITCODE -ne 0) { throw "the downloaded ax-admin does not run on this computer; $exe was left as it was" }
 
-  New-Item -ItemType Directory -Path $binDir -Force | Out-Null
-  $staged = "$exe.new"
-  Copy-Item -LiteralPath $source -Destination $staged -Force
-  Move-Item -LiteralPath $staged -Destination $exe -Force
+  try {
+    Move-Item -LiteralPath $staged -Destination $exe -Force
+  } catch {
+    throw "cannot replace $exe; close ax-admin and run this again. ($($_.Exception.Message))"
+  }
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+  if ($stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Say "installed $installed"
 
@@ -166,10 +258,18 @@ if (-not $onWindows) {
   Say "run it as: $exe"
   return
 }
-$entries = Get-UserPathEntries
+# @(): PowerShell unrolls a returned array, so a user PATH with one entry came back
+# as a string and `string + string` glued the new folder onto it without a ';'.
+$entries = @(Get-UserPathEntries)
 if (-not ($entries | Where-Object { $_.TrimEnd('\') -eq $binDir.TrimEnd('\') })) {
-  Set-UserPathEntries ($entries + $binDir)
-  Say "added $binDir to the user PATH; open a new terminal, then run: ax-admin"
-} else {
-  Say 'start it with: ax-admin'
+  try {
+    Set-UserPathEntries ($entries + $binDir)
+    Say "added $binDir to the user PATH (new terminals see it)"
+  } catch {
+    Say "the user PATH could not be changed ($($_.Exception.Message)); run ax-admin by its full path: $exe"
+  }
 }
+if (-not (@($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -eq $binDir.TrimEnd('\') })) {
+  $env:Path = $binDir + ';' + $env:Path
+}
+Say 'start it with: ax-admin'

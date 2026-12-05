@@ -56,6 +56,39 @@ pub(crate) fn revision(snapshot: &Snapshot) -> Result<String, String> {
     Ok(blake3::hash(&bytes).to_hex().to_string())
 }
 
+fn mib(bytes: usize) -> String {
+    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+/// The snapshot size error: every file with its size, and the way out.
+fn too_large(parts: &[(&str, usize)]) -> String {
+    let total: usize = parts.iter().map(|(_, size)| size).sum();
+    let largest = parts
+        .iter()
+        .max_by_key(|(_, size)| *size)
+        .map(|(name, _)| *name)
+        .unwrap_or("records");
+    let sizes = parts
+        .iter()
+        .map(|(name, size)| format!("{name} {}", mib(*size)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "snapshot exceeds size limit: {} ({sizes}) is more than the {} a replication snapshot may hold. Remove or shorten {largest} in this project to synchronize it again",
+        mib(total),
+        mib(MAX_SNAPSHOT_BYTES)
+    )
+}
+
+fn file_label(path: &str) -> &str {
+    match path {
+        MEMORY_PATH => "memories",
+        RULE_PATH => "rules",
+        SKILL_PATH => "skills",
+        _ => "dataset manifest",
+    }
+}
+
 fn serialize<T: Serialize>(records: &[T]) -> Result<String, String> {
     serde_json::to_string(records).map_err(|e| e.to_string())
 }
@@ -108,7 +141,12 @@ pub fn validate(
             .checked_add(body.len())
             .ok_or("snapshot size overflow")?;
         if total > MAX_SNAPSHOT_BYTES {
-            return Err("snapshot exceeds size limit".into());
+            let parts: Vec<_> = snapshot
+                .files
+                .iter()
+                .map(|(path, body)| (file_label(path), body.len()))
+                .collect();
+            return Err(too_large(&parts));
         }
     }
     if snapshot.revision != revision(snapshot)? {
@@ -188,7 +226,9 @@ pub async fn export_native(config: &ServerConfig, project_id: &str) -> Result<Sn
         .await
         .map_err(|e| e.to_string())?;
     if count > MAX_RECORDS_PER_KIND as i64 {
-        return Err("too many memories for one snapshot".into());
+        return Err(format!(
+            "too many memories for one snapshot: {count}, the limit is {MAX_RECORDS_PER_KIND}. Remove memories in this project to synchronize it again"
+        ));
     }
     let memory_ledger: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ax_replica_memory_ledger')").fetch_one(pool).await.map_err(|e| e.to_string())?;
     if memory_ledger {
@@ -222,7 +262,11 @@ pub async fn export_native(config: &ServerConfig, project_id: &str) -> Result<Sn
         .await
         .map_err(|e| e.to_string())?;
     if rules.len() > MAX_RECORDS_PER_KIND || skills.len() > MAX_RECORDS_PER_KIND {
-        return Err("too many policy records for one snapshot".into());
+        return Err(format!(
+            "too many policy records for one snapshot: {} rules and {} skills, the limit is {MAX_RECORDS_PER_KIND} of each. Remove rules or skills in this project to synchronize it again",
+            rules.len(),
+            skills.len()
+        ));
     }
     let policy_ledger: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='ax_replica_policy_imports')").fetch_one(pool).await.map_err(|e| e.to_string())?;
     if policy_ledger {
@@ -264,6 +308,20 @@ pub async fn export_native(config: &ServerConfig, project_id: &str) -> Result<Sn
         item.storage_is_override = false;
     }
 
+    // Refuse an oversized snapshot before the log migration and the dataset
+    // export and pin, which would otherwise run again on every attempt.
+    let memory_file = serialize(&memories)?;
+    let rule_file = serialize(&rules)?;
+    let skill_file = serialize(&skills)?;
+    let knowledge = [
+        ("memories", memory_file.len()),
+        ("rules", rule_file.len()),
+        ("skills", skill_file.len()),
+    ];
+    if knowledge.iter().map(|(_, size)| size).sum::<usize>() > MAX_SNAPSHOT_BYTES {
+        return Err(too_large(&knowledge));
+    }
+
     // The migration reads and rewrites log files; keep it off the async workers.
     let log_root = project.path.clone();
     tokio::task::spawn_blocking(move || ax_usage::migrate_legacy_log(Some(&log_root)))
@@ -285,9 +343,9 @@ pub async fn export_native(config: &ServerConfig, project_id: &str) -> Result<Sn
     dataset.history_rows = history.rows;
     ax_db::replication::pin(&project.path, &dataset).map_err(|e| e.to_string())?;
     let files = BTreeMap::from([
-        (MEMORY_PATH.to_string(), serialize(&memories)?),
-        (RULE_PATH.to_string(), serialize(&rules)?),
-        (SKILL_PATH.to_string(), serialize(&skills)?),
+        (MEMORY_PATH.to_string(), memory_file),
+        (RULE_PATH.to_string(), rule_file),
+        (SKILL_PATH.to_string(), skill_file),
         (
             ax_db::replication::DATA_PATH.into(),
             serde_json::to_string(&vec![dataset]).map_err(|e| e.to_string())?,
@@ -433,5 +491,46 @@ mod tests {
         let decoded: Vec<MemoryRow> = decode(&item, MEMORY_PATH).unwrap();
         assert!(!decoded[0].enabled);
         assert!(decoded[0].tags.contains(&"noshare".to_owned()));
+    }
+
+    /// A project whose knowledge is above the snapshot limit gets an error that
+    /// names the kind and its size, before any dataset is exported or pinned.
+    #[tokio::test]
+    async fn oversized_knowledge_is_named_before_any_dataset_work() {
+        use crate::server_config::ProjectRegistration;
+        let dir = tempfile::tempdir().unwrap();
+        let ax = ax_core::Ax::init(dir.path()).await.unwrap();
+        let body = "x".repeat(512 * 1024);
+        for n in 0..17 {
+            ax_memory::store::remember(
+                ax.db_pool(),
+                ax_memory::types::RememberInput {
+                    title: format!("large {n}"),
+                    body: body.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let config = ServerConfig {
+            schema_version: 1,
+            cluster_id: "team".into(),
+            node_id: "node".into(),
+            role: NodeRole::Primary,
+            primary_url: None,
+            projects: vec![ProjectRegistration {
+                id: "project".into(),
+                path: dir.path().into(),
+                token_env: "AX_TEST_UNUSED_OVERSIZED".into(),
+            }],
+        };
+        let error = export_native(&config, "project").await.unwrap_err();
+        assert!(error.contains("memories"), "{error}");
+        assert!(error.contains("MiB"), "{error}");
+        assert!(
+            !dir.path().join(".ax/server/datasets/node.json").exists(),
+            "no dataset may be pinned for a snapshot that cannot be sent"
+        );
     }
 }

@@ -1,0 +1,57 @@
+# Google Kubernetes Engine values for the ax-mcp Helm chart (ax headless remote MCP server):
+# a standard-rwo persistent disk and the GKE (gce) ingress with a Google-managed certificate.
+# Deployment Center: https://getax.wenneker.io/deploy/
+#
+#   kubectl create namespace ax
+#   kubectl -n ax create secret generic ax-mcp \
+#     --from-literal=AX_REPO_URL=<git url> --from-literal=AX_API_KEY=<key of 32+ characters>
+#   helm install ax-mcp deploy/helm/ax-mcp -n ax -f deploy/helm/values/gke.yaml \
+#     --set publicUrl=https://ax.example.com --set ingress.host=ax.example.com
+#
+# ManagedCertificate: the annotation below names a ManagedCertificate you create yourself
+# (it is a GKE custom resource, not part of this chart), for example:
+#
+#   apiVersion: networking.gke.io/v1
+#   kind: ManagedCertificate
+#   metadata: { name: ax-mcp-cert, namespace: ax }
+#   spec: { domains: [ax.example.com] }
+#
+# Point the host's DNS at the ingress address; the certificate is issued after that.
+# Never use Filestore for this volume: SQLite WAL is not safe on NFS.
+
+persistence:
+  enabled: true
+  size: 5Gi
+  # Balanced persistent disk (ReadWriteOnce).
+  storageClass: standard-rwo
+
+service:
+  type: ClusterIP
+  annotations:
+    # Container-native load balancing: the load balancer reaches the pod directly.
+    cloud.google.com/neg: '{"ingress": true}'
+    # A BackendConfig can raise the default 30 s backend timeout for long MCP streams.
+
+ingress:
+  enabled: true
+  # The GKE ingress controller is selected with the annotation, not ingressClassName.
+  className: ""
+  annotations:
+    kubernetes.io/ingress.class: gce
+    networking.gke.io/managed-certificates: ax-mcp-cert
+    kubernetes.io/ingress.allow-http: "false"
+  host: ax.example.com
+  tls:
+    # TLS comes from the ManagedCertificate, not from a Secret.
+    enabled: false
+    secretName: ""
+
+networkPolicy:
+  enabled: true
+  # Google Front End and health-check ranges reach the pod directly through the NEG.
+  # Enforced only with Dataplane V2 or network policy enforcement enabled.
+  ingressFrom:
+    - ipBlock:
+        cidr: 130.211.0.0/22
+    - ipBlock:
+        cidr: 35.191.0.0/16

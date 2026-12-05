@@ -5,10 +5,15 @@ on:
 
 permissions:
   contents: read
+  # The change detection reads earlier CI runs to find the last tested commit.
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # File and line numbers in backtraces, without full debug info: much faster
+  # linking (Windows most of all) and a smaller cache.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -21,6 +26,7 @@ jobs:
     outputs:
       backend: ${{ steps.paths.outputs.backend }}
       frontend: ${{ steps.paths.outputs.frontend }}
+      installers: ${{ steps.paths.outputs.installers }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -92,8 +98,13 @@ jobs:
         env:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: python scripts/ci-changes.py
 
+  # Tests the shipped programs: headless ax (with replication, all grammars) and
+  # ax-admin, plus every library crate. The old full ax (ax-web, ax-desktop-client and
+  # ax-cli's web/desktop/self-update code) is frozen; clippy below still compiles it,
+  # tests included, so a shared crate that breaks it fails CI.
   test:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
@@ -108,22 +119,28 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2
+        with:
+          tool: cargo-nextest
+
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Release builds use a separate cache; CI only compiles dev profile.
-          shared-key: ci-test
+          shared-key: ci-test-slim
 
-      - name: Build workspace
-        run: cargo build --workspace --locked
-
-      - name: Run tests
+      # The default shell (PowerShell on Windows): under Git Bash, Git's own Perl comes
+      # first on PATH and cannot configure the vendored OpenSSL build.
+      - name: Run tests (nextest, test binaries in parallel)
         env:
           AX_TEST_UNIX_SOCKETS: "1"
-        shell: bash
+        run: cargo nextest run --locked --workspace --profile ci --exclude ax-web --exclude ax-desktop-client --no-default-features --features ax-cli/replication
+
+      - name: Doc tests
+        if: matrix.os == 'ubuntu-latest'
         run: |
-          # Cases in one binary share a database file. Parallel runs lock it and return
-          # "Database unavailable", on Windows every time and on Linux often enough to fail CI.
-          cargo test --workspace --locked --no-fail-fast -- --test-threads=1
+          cargo test --doc --locked --workspace \
+            --exclude ax-web --exclude ax-desktop-client \
+            --no-default-features --features ax-cli/replication
 
   lint:
     needs: changes
@@ -135,17 +152,64 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-lint
+
+      - name: Formatting
+        run: cargo fmt --all --check
 
       - name: Home dir goes through ax_utils
         run: ./scripts/check-home-dir.sh
 
       - name: Clippy (deny warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  installers:
+    needs: changes
+    if: needs.changes.outputs.installers == 'true'
+    name: install-slim-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Headless installer on Linux, WSL and macOS identities (no build, no network)
+        run: |
+          bash scripts/test-install-slim.sh
+          cmp install-slim.sh site/public/install-slim.sh
+      - name: Windows headless installer under PowerShell 7
+        run: |
+          bash scripts/test-install-slim-ps1.sh
+          cmp install-slim.ps1 site/public/install-slim.ps1
+      - name: Installer signature check (cosign, gh attestation, AX_VERIFY), all four installers
+        run: bash scripts/test-install-signature.sh
+      - name: Installers find the release when the GitHub API refuses (all four installers)
+        run: bash scripts/test-install-latest.sh
+
+  headless-build:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    name: headless-check-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-headless
+      - name: The headless feature set compiles on this system
+        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication"
+      - name: It also compiles without replication
+        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc"
 
   admin-ui:
     name: ax-admin-interface
@@ -191,11 +255,14 @@ jobs:
         run: npm run build
       - name: Unit tests
         run: npm test
-      # Specs that mock every API call they make, run against the built UI. Specs that
-      # need a running ax web server or live project data are not listed here.
+      # Specs that mock every API call they make (the `mocked` entries in
+      # e2e/backends.ts, the default AX_E2E_BACKEND), run against the built UI.
+      # Specs that need a running ax web server or live project data are `live`.
       - name: Test pages against mocked APIs
         env:
           AX_WEB_URL: http://127.0.0.1:5190
+          # API calls a spec does not mock fail on a closed port.
+          AX_VITE_API_TARGET: http://127.0.0.1:9
         run: |
           npm run preview -- --host 127.0.0.1 --port 5190 --strictPort > /tmp/ui-preview.log 2>&1 &
           PREVIEW_PID=$!
@@ -204,17 +271,4 @@ jobs:
             if curl --fail --silent "$AX_WEB_URL/settings" > /dev/null; then break; fi
             sleep 1
           done
-          npm run test:e2e -- --project=desktop-chrome \
-            access-settings.spec.ts access-workflows.spec.ts admin-brand-home.spec.ts \
-            auth-gate-transient.spec.ts azure-portal.spec.ts column-accessibility.spec.ts \
-            column-filter-listeners.spec.ts command-center-auth.spec.ts continuity-draft.spec.ts \
-            continuity-panel.spec.ts control-spacing.spec.ts file-preview-race.spec.ts \
-            file-tree-filter-expansion.spec.ts graph-obsidian.spec.ts graph-selection-idle.spec.ts \
-            graph-stale-load.spec.ts label-filter-keyboard.spec.ts logging-history-failure.spec.ts \
-            logging-layout.spec.ts logging-trace-cap.spec.ts policy-comma-values.spec.ts \
-            policy-graph-unsaved.spec.ts policy-graph.spec.ts policy-property-name.spec.ts \
-            policy-restore-diff-race.spec.ts project-browser-browse.spec.ts \
-            project-switch-failure.spec.ts project-switch-trash.spec.ts remote-mcp-login-poll.spec.ts \
-            remote-mcp-publish.spec.ts remote-mcp.spec.ts replication-setup.spec.ts \
-            ship-config-load.spec.ts specs-page.spec.ts specs-unsaved.spec.ts \
-            workspace-request-failures.spec.ts
+          npm run test:e2e -- --project=desktop-chrome

@@ -113,6 +113,8 @@ NPM_LOCKFILES = (
     "crates/ax-admin/web-ui/package-lock.json",
     "ide/vscode/package-lock.json",
     "obsidian/getax/package-lock.json",
+    "deploy/package-lock.json",
+    "deploy/pulumi/kubernetes/package-lock.json",
 )
 CARGO_LOCKFILE = "Cargo.lock"
 USER_AGENT = "ax-dependency-lifecycle/1.0 (https://github.com/GaryWenneker/ax)"

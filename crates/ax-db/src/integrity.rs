@@ -483,8 +483,19 @@ fn worth_checking_again(findings: &[Finding]) -> bool {
         .iter()
         .any(|item| matches!(item.code.as_str(), "integrity" | "not_a_database"));
     findings.iter().any(|item| item.code == "writers_active")
-        || findings.iter().all(|item| is_transient(&item.code))
+        || findings
+            .iter()
+            .all(|item| is_transient(&item.code) || pruned_by_sync(&item.code))
         || (!damaged && findings.iter().any(|item| item.code == "io"))
+}
+
+/// Leftovers that a running sync makes and removes itself: it clears a changed
+/// file's row before indexing it again, and prunes the contents without a file row
+/// at the end. A check that lands mid-sync sees them; recording an incident for
+/// that switched the watcher off until `ax db repair`. `ax db check` still reports
+/// them.
+fn pruned_by_sync(code: &str) -> bool {
+    code == "orphan_file_contents"
 }
 
 /// Findings that describe a busy or not yet checkpointed database, not damage.
@@ -854,14 +865,14 @@ fn step_finding(err: String) -> Finding {
     }
 }
 
-async fn pragma_rows(pool: &SqlitePool, sql: &str) -> Result<Vec<String>, String> {
+async fn pragma_rows(pool: &SqlitePool, sql: &'static str) -> Result<Vec<String>, String> {
     sqlx::query_scalar::<_, String>(sql)
         .fetch_all(pool)
         .await
         .map_err(|err| err.to_string())
 }
 
-async fn count(pool: &SqlitePool, sql: &str) -> Result<i64, String> {
+async fn count(pool: &SqlitePool, sql: &'static str) -> Result<i64, String> {
     sqlx::query_scalar::<_, i64>(sql)
         .fetch_one(pool)
         .await
@@ -908,8 +919,9 @@ async fn push_fts(pool: &SqlitePool, findings: &mut Vec<Finding>) -> Result<(), 
     for name in names {
         // rank 1 compares the index with the content table. Without it, a deleted
         // index row is invisible to the check.
+        // Safe: `fts_tables` keeps only `safe_ident` names ([A-Za-z0-9_]).
         let sql = format!("INSERT INTO \"{name}\"(\"{name}\", rank) VALUES ('integrity-check', 1)");
-        if let Err(err) = sqlx::query(&sql).execute(pool).await {
+        if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await {
             let detail = err.to_string();
             if is_locked(&detail) {
                 findings.push(finding("writers_active", &name, detail));
@@ -1081,16 +1093,16 @@ async fn push_embedding_dimension(
     if column == 0 {
         return Ok(());
     }
-    let n = count(
-        pool,
-        &format!(
-            "SELECT COUNT(*) FROM memories
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM memories
              WHERE embedding IS NOT NULL
                AND length(embedding) > 0
-               AND length(embedding) != {EMBED_BYTES}"
-        ),
+               AND length(embedding) != ?1",
     )
-    .await?;
+    .bind(EMBED_BYTES)
+    .fetch_one(pool)
+    .await
+    .map_err(|err| err.to_string())?;
     if n > 0 {
         findings.push(finding(
             "embedding_dimension",
@@ -1197,7 +1209,7 @@ async fn apply(
                 .iter()
                 .find(|(name, _, _)| *name == finding.subject)
             {
-                sqlx::query(sql)
+                sqlx::query(*sql)
                     .execute(pool)
                     .await
                     .map_err(|err| err.to_string())?;
@@ -1206,8 +1218,9 @@ async fn apply(
         }
         if finding.code == "fts" && safe_ident(&finding.subject) {
             let name = &finding.subject;
+            // Safe: guarded by `safe_ident` above.
             let sql = format!("INSERT INTO \"{name}\"(\"{name}\") VALUES ('rebuild')");
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql))
                 .execute(pool)
                 .await
                 .map_err(|err| err.to_string())?;
@@ -1285,18 +1298,49 @@ async fn apply(
     Ok(())
 }
 
+/// How many repair backups `.ax/backups/db` keeps; each is a full copy of
+/// the database, so older ones are deleted after a new one is written.
+pub const KEPT_BACKUPS: usize = 5;
+
 async fn backup_database(path: &Path, backup_dir: &Path) -> Result<PathBuf, String> {
-    match vacuum_into(path, backup_dir).await {
-        Ok(dest) => Ok(dest),
-        Err(_) => copy_bytes(path, backup_dir),
+    let dest = match vacuum_into(path, backup_dir).await {
+        Ok(dest) => dest,
+        Err(_) => copy_bytes(path, backup_dir)?,
+    };
+    prune_backups(backup_dir, KEPT_BACKUPS);
+    Ok(dest)
+}
+
+/// Delete all but the newest `keep` backups (`ax-<nanos>-<seq>.db`) and
+/// their `-wal`, `-shm` and `.blake3` files. Other files are left alone.
+fn prune_backups(backup_dir: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(backup_dir) else {
+        return;
+    };
+    let mut backups: Vec<((u128, u64), PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let stem = name.strip_prefix("ax-")?.strip_suffix(".db")?;
+            let (nanos, seq) = stem.split_once('-')?;
+            Some(((nanos.parse().ok()?, seq.parse().ok()?), e.path()))
+        })
+        .collect();
+    backups.sort_by_key(|b| std::cmp::Reverse(b.0));
+    for (_, db) in backups.into_iter().skip(keep) {
+        for suffix in ["-wal", "-shm", ".blake3"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+        }
+        let _ = std::fs::remove_file(&db);
     }
 }
 
 async fn vacuum_into(path: &Path, backup_dir: &Path) -> Result<PathBuf, String> {
     let dest = backup_destination(backup_dir)?;
-    let quoted = dest.display().to_string().replace('\'', "''");
+    let target = dest.display().to_string();
     let pool = open_pool(path, true).await.map_err(|err| err.detail)?;
-    let written = sqlx::query(&format!("VACUUM INTO '{quoted}'"))
+    let written = sqlx::query("VACUUM INTO ?1")
+        .bind(target)
         .execute(&pool)
         .await;
     pool.close().await;
@@ -1342,9 +1386,13 @@ fn backup_destination(backup_dir: &Path) -> Result<PathBuf, String> {
     Ok(backup_dir.join(format!("ax-{nanos}-{seq}.db")))
 }
 
+/// Write `<dest>.blake3`, hashing the file as a stream so a multi-GB
+/// database is never held in memory.
 fn write_blake3(dest: &Path) -> Result<(), String> {
-    let bytes = std::fs::read(dest).map_err(|err| err.to_string())?;
-    let hash = blake3::hash(&bytes);
+    let mut file = std::fs::File::open(dest).map_err(|err| err.to_string())?;
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut file, &mut hasher).map_err(|err| err.to_string())?;
+    let hash = hasher.finalize();
     let sidecar = PathBuf::from(format!("{}.blake3", dest.display()));
     std::fs::write(&sidecar, hash.to_hex().as_bytes()).map_err(|err| err.to_string())
 }
@@ -1365,10 +1413,7 @@ fn copy_bytes(source: &Path, backup_dir: &Path) -> Result<PathBuf, String> {
             std::fs::copy(&from, &to).map_err(|err| err.to_string())?;
         }
     }
-    let bytes = std::fs::read(&dest).map_err(|err| err.to_string())?;
-    let hash = blake3::hash(&bytes);
-    let sidecar = PathBuf::from(format!("{}.blake3", dest.display()));
-    std::fs::write(&sidecar, hash.to_hex().as_bytes()).map_err(|err| err.to_string())?;
+    write_blake3(&dest)?;
     Ok(dest)
 }
 
@@ -1430,5 +1475,66 @@ mod tests {
             "integrity"
         ])));
         assert!(worth_checking_again(&findings(&["wal_uncheckpointed"])));
+    }
+
+    #[test]
+    fn file_contents_left_by_a_running_sync_are_checked_again() {
+        assert!(worth_checking_again(&findings(&[
+            "orphan_file_contents",
+            "wal_uncheckpointed"
+        ])));
+        assert!(worth_checking_again(&findings(&["orphan_file_contents"])));
+        assert!(!worth_checking_again(&findings(&[
+            "orphan_file_contents",
+            "orphan_edges"
+        ])));
+        assert!(!worth_checking_again(&findings(&[
+            "orphan_file_contents",
+            "integrity"
+        ])));
+    }
+
+    #[test]
+    fn only_the_newest_backups_are_kept_with_their_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 1..=8u64 {
+            let db = dir.path().join(format!("ax-{n}-0.db"));
+            std::fs::write(&db, b"x").unwrap();
+            std::fs::write(format!("{}.blake3", db.display()), b"h").unwrap();
+            std::fs::write(format!("{}-wal", db.display()), b"w").unwrap();
+        }
+        std::fs::write(dir.path().join("keep-me.txt"), b"other").unwrap();
+        prune_backups(dir.path(), 3);
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![
+                "ax-6-0.db",
+                "ax-6-0.db-wal",
+                "ax-6-0.db.blake3",
+                "ax-7-0.db",
+                "ax-7-0.db-wal",
+                "ax-7-0.db.blake3",
+                "ax-8-0.db",
+                "ax-8-0.db-wal",
+                "ax-8-0.db.blake3",
+                "keep-me.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_streamed_checksum_equals_the_whole_file_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ax-1-0.db");
+        let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&file, &bytes).unwrap();
+        write_blake3(&file).unwrap();
+        let sidecar = std::fs::read_to_string(format!("{}.blake3", file.display())).unwrap();
+        assert_eq!(sidecar, blake3::hash(&bytes).to_hex().to_string());
     }
 }

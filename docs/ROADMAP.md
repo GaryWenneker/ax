@@ -24,7 +24,7 @@ UI, Logging/Quality, and deepen thin MVPs:
 - [x] Unresolved → LSP enrich (ModalShell + `/api/lsp/enrich`)
 - [x] Embed status reports the hash model (`hash-v1`)
 - [x] Plugins list API + Settings note
-- [x] Reusable `.github/workflows/ax-ship.yml`
+- [x] Reusable `.github/workflows/ax-ship.yml` (removed 2026-11-30: never run)
 - [x] Verbose domain lines + Logging kind filters + Quality checks (plugin/lsp/ship-ci/…)
 - [x] Site docs updated for harden surface
 

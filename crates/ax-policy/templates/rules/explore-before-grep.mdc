@@ -62,7 +62,7 @@ Where the graph covers the code, do not Read or Grep the file to fill the gap. `
 - Opening a file path the user explicitly named
 - Reading a file right before you edit it (the editor needs exact current text)
 - Files the graph does not index: config, lockfiles, docs, generated output, logs
-- MCP unreachable (Mode: DEGRADED) — then Grep/Read is fallback; say so
+- Mode: DEGRADED (the ax CLI fails too, not just MCP) — then Grep/Read is fallback; say so. With `Mode: CLI` use `ax explore` / `ax node` first
 
 ## Forbidden
 

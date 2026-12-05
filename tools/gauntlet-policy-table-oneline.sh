@@ -12,8 +12,8 @@ CSS="$ROOT/crates/ax-web/web-ui/src/styles/21-calm-lists.css"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-echo "== unit =="
-(cd crates/ax-web/web-ui && node --experimental-strip-types --test src/tagOneline.test.ts)
+# compactTagItems was removed by 6be86bb1; the wiring check below keeps the helper
+# out, and src/tagOneline.test.ts fails when it comes back (the mutant checks that).
 
 echo "== wiring =="
 grep -q 'compactTagItems' crates/ax-web/web-ui/src/components/ui/policyListUtils.ts \

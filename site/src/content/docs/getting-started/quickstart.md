@@ -3,31 +3,27 @@ title: Get Started
 description: Install ax, index a project, connect an agent over MCP and optionally connect ax-admin.
 ---
 
-Install `ax`, connect your agent over MCP, and run `ax init` in your project. `ax` is headless: the knowledge graph, memory vault, policy engine and Logging / Quality (MCP and CLI) run in one binary, and you reach them through the CLI and the MCP server. The visual interface is a separate application, [`ax-admin`](/guides/remote-admin/). Building from source is a separate path at the bottom of [Installation](/getting-started/installation/#build-from-main).
+Install `ax`, connect your agent over MCP, and run `ax init` in your project. `ax` is headless: the knowledge graph, memory vault, policy engine and Logging / Quality (MCP and CLI) run in one binary, and you reach them through the CLI and the MCP server. The visual interface is a separate application, [`ax-admin`](/guides/remote-admin/). Building from source is a separate path at the bottom of [Installation](/getting-started/installation/#build-ax-yourself).
 
 ## 1. Install the CLI
 
 No Node.js required. Pick the line for your system.
 
-**Linux** — the headless build (x86_64 and arm64):
+**Linux, macOS and WSL2** — headless ax (x64 and arm64):
 
 ```bash
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
 ```
 
-**macOS and Windows** — there is no released headless build for these systems yet, so you install the full ax. Its CLI and MCP server are the same commands. The full ax, with its built-in Command Center, is being phased out; see [Headless ax and ax-admin](/guides/phase-out/).
+**Windows** — headless ax, in PowerShell:
 
-```bash
-# macOS
-curl -fsSL https://getax.wenneker.io/install.sh | sh
-
-# Windows (PowerShell)
-irm https://getax.wenneker.io/install.ps1 | iex
+```powershell
+irm https://getax.wenneker.io/install-slim.ps1 | iex
 ```
 
-Have Node? `npx @garywenneker/ax` downloads the native binary of the full ax for your platform. Open a **new terminal** after install so `PATH` updates.
+Open a **new terminal** after install so `PATH` updates. The visual interface, `ax-admin`, has its own installer; see [step 2 of Installation](/getting-started/installation/#ax-admin-separate-application).
 
-**WSL2:** run the Linux installer inside WSL (not PowerShell). See [Installation](/getting-started/installation/#supported-platforms).
+**WSL2:** to run ax inside WSL, use the shell installer there and keep your projects on the Linux filesystem. See [WSL2 on Windows](/guides/headless-ax/#wsl2-on-windows).
 
 ## 2. Connect your agent over MCP
 

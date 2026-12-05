@@ -1,0 +1,6 @@
+# Files left out of the packaged ax-mcp Helm chart. https://getax.wenneker.io/deploy/
+.git/
+.DS_Store
+*.swp
+*.bak
+*.tmp

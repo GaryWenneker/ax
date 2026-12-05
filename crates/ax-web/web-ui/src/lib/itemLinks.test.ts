@@ -25,7 +25,10 @@ test('inline workspaces refetch links after a save', () => {
   assert.match(hook, /return visibleLinks\(links, loadedFor, key\);/);
   for (const [file, kind] of [['PolicyRuleInlineWorkspace', 'rule'], ['PolicySkillInlineWorkspace', 'skill']]) {
     const source = readFileSync(new URL(`../components/${file}.tsx`, import.meta.url), 'utf8');
-    assert.match(source, new RegExp(`useItemLinks\\('${kind}', \\w+, origin, body, savedTick\\)`), file);
-    assert.match(source, /setSavedTick\(\(t\) => t \+ 1\)/, file);
+    assert.match(source, new RegExp(`useItemLinks\\('${kind}', \\w+, origin, body, doc\\.savedTick\\)`), file);
+    assert.match(source, /usePolicyDoc\(/, file);
   }
+  // The shared hook bumps the tick after a save and after a restored revision loads.
+  const docHook = readFileSync(new URL('../hooks/usePolicyDoc.ts', import.meta.url), 'utf8');
+  assert.equal(docHook.match(/setSavedTick\(\(t\) => t \+ 1\)/g)?.length, 2);
 });

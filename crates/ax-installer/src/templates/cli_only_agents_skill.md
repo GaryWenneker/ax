@@ -9,23 +9,38 @@ triggers: ["ax cli", "cli-only", "no mcp", "turn begin", "preflight", "policy gu
 ## Required loop
 
 ```text
-ax session start --json
-printf '%s' "$PROMPT" | ax turn begin --session $SID --prompt-stdin --json
-# or: printf '%s' "$PROMPT" | ax preflight --prompt-stdin --session $SID --json
+printf '%s' "$PROMPT" | ax turn begin --prompt-stdin --json   # or: ax preflight --prompt-stdin --json
 # graph: ax explore / ax query / ax node
 # before writes: ax policy guard <path>
 # after edits: ax sync ; durable notes: ax remember / ax recall
-printf '%s' '{"outcome":"..."}' | ax turn finish --session $SID --turn $TID --outcome-stdin --json
+printf '%s' '{"outcome":"..."}' | ax turn finish --outcome-stdin --json
 ```
+
+## Session binding
+
+Every CLI call is bound to a registered session, exactly like an MCP chat, so the
+call log, verbose log, activity, session events and turns are filled:
+
+- `--session <id>` on the command, else `AX_SESSION`, else the turn a hook opened,
+  else the project's current CLI session (`.ax/cli-session.json`, reused while it was
+  used in the last 4 hours, `AX_CLI_SESSION_IDLE_MINUTES`), else a new session.
+- The id is printed in `<ax_chat session=…>` and by `ax turn begin`. Pass it with
+  `--session` (or `export AX_SESSION=<id>`) when several chats share one project.
+- `ax turn finish|fail|event|checkpoint` use the open turn when `--turn` is omitted.
+  `AX_CLI_AUTO_TURN=0` stops `ax preflight` from opening and closing turns. `ax session start` makes its session current; `ax session end`
+  closes it, and the next command starts a new one.
+- `AX_AGENT=<name>` records the agent (Claude Code, Cursor, Codex and Gemini are detected).
 
 ## Rules
 
-- Research-only turns (no file changes) must still call `ax turn finish`.
+- `ax preflight` is the turn boundary: it finishes the turn still open (writing its memory, also for research-only turns) and opens the next one. `ax turn finish --outcome-stdin` records the outcome; call it when you can.
 - Prefer `ax explore` over Grep/Read for structural questions.
 - Call `ax policy guard <path>` before Write/Delete when CRITICAL rules exist.
 - Durable directives: `ax policy capture` then `--yes` only after confirm; load skills with `ax policy skill <name>`.
 - Never invent token or cost numbers; use measured or mark unknown.
 - `ax doctor --mode cli --json` diagnoses CLI-only health.
-- Optional hooks may call the same CLI commands but are not required.
+- Long actions show a spinner on a terminal (never in pipes); `AX_NO_SPINNER=1` hides it.
+- Claude Code and Cursor get the same agent hooks as an MCP install (turn memory, prompt hook, read guard); other agents rely on `ax preflight` as the turn boundary.
+- Any MCP tool without its own command: `ax tool <name> --args '<json>'` (`ax tool --list`). Same pipeline, replies and records as an MCP call.
 
 **Memory:** Working notes for this chat stay in `ax session`. They do not go into the vault. A durable decision, fix, or convention is `ax remember --trigger <name>`. Before re-deriving, fetch that name with `ax recall --cue <name>`. If the user names a trigger, that fetch comes before explore. Free-text recall is the fallback. Questions about old graph changes, logs, or past turns use `--depth archive` on `ax recall` and `ax history`. Preflight will not contain those hits. A candidate long-term memory is confirmed with `ax remember --confirm <id>`. The old engram stays.

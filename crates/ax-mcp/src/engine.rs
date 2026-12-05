@@ -7,6 +7,7 @@ use std::sync::Arc;
 use ax_context::directory::find_nearest_ax_root;
 use ax_core::Ax;
 use ax_extraction::orchestrator::IndexOptions;
+use ax_offline::Spool;
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
@@ -128,8 +129,95 @@ fn waits_for_catch_up(tool: &str) -> bool {
     matches!(tool, "ax_sync" | "ax_index")
 }
 
+/// How a tool depends on the stored policy. The one place that classifies
+/// tools for the stdio server, the remote server and in-process calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyNeed {
+    /// Does not read policy, or only reports it (`ax_status`): no refresh.
+    None,
+    /// Matches policy for an agent: refresh, waiting at most the budget.
+    Fresh,
+    /// Enforces or changes policy (`ax_guard`, `ax_policy_capture`): wait for
+    /// the refresh up to [`policy_exact_budget`]; past it the reply says the
+    /// policy is still refreshing, so outdated rules are never used silently.
+    Exact,
+}
+
+/// The policy need of `tool` (see [`PolicyNeed`]).
+pub fn policy_need(tool: &str) -> PolicyNeed {
+    match tool {
+        "ax_guard" | "ax_policy_capture" => PolicyNeed::Exact,
+        "ax_preflight" | "ax_rules" | "ax_skill" => PolicyNeed::Fresh,
+        _ => PolicyNeed::None,
+    }
+}
+
+/// How long an interactive policy tool waits for a policy refresh before it
+/// answers from the last verified policy. `AX_POLICY_REFRESH_BUDGET_MS`
+/// overrides it (50 to 30000, default 750).
+pub fn policy_refresh_budget() -> std::time::Duration {
+    let ms = std::env::var("AX_POLICY_REFRESH_BUDGET_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(750)
+        .clamp(50, 30_000);
+    std::time::Duration::from_millis(ms)
+}
+
+/// How long a guard or policy capture waits for a policy refresh. Longer than
+/// [`policy_refresh_budget`], since these enforce or change policy, but still
+/// bounded. `AX_POLICY_EXACT_BUDGET_MS` overrides it (100 to 120000, default 10000).
+pub fn policy_exact_budget() -> std::time::Duration {
+    let ms = std::env::var("AX_POLICY_EXACT_BUDGET_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(10_000)
+        .clamp(100, 120_000);
+    std::time::Duration::from_millis(ms)
+}
+
+/// Outcome of [`McpEngine::refresh_policy`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyRefresh {
+    NotNeeded,
+    /// The policy is verified against its sources.
+    Done(ax_policy::PolicyFreshness),
+    /// The refresh is still running in the background; the call answers from
+    /// the policy as last verified.
+    Pending {
+        budget_ms: u64,
+    },
+}
+
+impl PolicyRefresh {
+    /// Adds `policyFreshness` to an object reply when the policy could not be
+    /// verified within the budget, so the agent knows. A verified policy adds
+    /// nothing.
+    pub fn annotate(&self, mut value: serde_json::Value) -> serde_json::Value {
+        let PolicyRefresh::Pending { budget_ms } = self else {
+            return value;
+        };
+        let Some(obj) = value.as_object_mut() else {
+            return value;
+        };
+        obj.insert(
+            "policyFreshness".into(),
+            serde_json::json!({"state": "refreshing", "budgetMs": budget_ms}),
+        );
+        if let Some(text) = obj.get("text").and_then(|t| t.as_str()) {
+            let text = format!(
+                "{text}\n### Policy refresh: in progress\nA policy change is still being imported (over {budget_ms} ms). Rules above are the last verified policy; call again to get the update.\n"
+            );
+            obj.insert("text".into(), serde_json::Value::String(text));
+        }
+        value
+    }
+}
+
 pub struct McpEngine {
     remote: bool,
+    /// Who causes the calls on this engine; an observer's reads are not recorded.
+    event_source: crate::event_source::EventSource,
     ax: Arc<Mutex<Option<Ax>>>,
     project_root: Option<PathBuf>,
     catch_up_started: Arc<AtomicBool>,
@@ -140,6 +228,80 @@ pub struct McpEngine {
     turns: TurnCounter,
     /// How many times this engine opened an `Ax` handle.
     opens: u64,
+    /// How calls on this engine reach ax, as the call log records it: `mcp`
+    /// (default) or `cli` for `ax tool`, which runs the same pipeline in-process.
+    transport: &'static str,
+}
+
+/// True when the project's spool holds events waiting for import. Cheap: it
+/// stops at the first directory entry and creates nothing.
+fn offline_work_waiting(root: &Path) -> bool {
+    let spool = Spool::root_for(root);
+    let has_entry = |dir: &str| {
+        std::fs::read_dir(spool.join(dir))
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(false)
+    };
+    has_entry("pending") || has_entry("processing")
+}
+
+/// Offline spool triggers of a local MCP server (resilient memory, SPEC.md
+/// section 5.2): once when the server opens the project, which is also what
+/// an agent's reconnect is (a new stdio server), then every
+/// `sync_interval_seconds` while it runs. `ax.json` `"offline"` decides; it
+/// is read again every round, so a change needs no restart. One worker per
+/// project root per process.
+///
+/// The worker starts after the connect-time index catch-up and runs only
+/// when events wait: it never creates the spool or writes a snapshot on its
+/// own (preflight does), so an idle project costs a directory read per round
+/// and the catch-up never competes with an import.
+fn start_offline_worker(root: PathBuf, pool: sqlx::SqlitePool, catch_up: Option<Arc<AtomicBool>>) {
+    use ax_offline::Trigger;
+    static STARTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    let first = STARTED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(root.clone());
+    if !first {
+        return;
+    }
+    tokio::spawn(async move {
+        if let Some(running) = catch_up {
+            while running.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        }
+        let config = ax_offline::config::load(&root).config;
+        let trigger = if config.trigger_allowed(Trigger::Startup) {
+            Trigger::Startup
+        } else {
+            Trigger::Reconnect
+        };
+        if offline_work_waiting(&root) {
+            let _ = ax_usage::offline::sync_for(&root, &pool, trigger).await;
+        }
+        loop {
+            let config = ax_offline::config::load(&root).config;
+            let wait = if config.trigger_allowed(Trigger::Periodic) {
+                config.sync_interval_seconds
+            } else {
+                60
+            };
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            if !offline_work_waiting(&root) {
+                continue;
+            }
+            if let Some(result) = ax_usage::offline::sync_for(&root, &pool, Trigger::Periodic).await
+            {
+                if let ax_memory::offline::SyncOutcome::Ran(report) = &result.outcome {
+                    crate::verbose::push_line(format!("offline periodic sync {report:?}"));
+                }
+            }
+        }
+    });
 }
 
 impl Default for McpEngine {
@@ -152,6 +314,7 @@ impl McpEngine {
     pub fn new() -> Self {
         Self {
             remote: false,
+            event_source: crate::event_source::EventSource::Agent,
             ax: Arc::new(Mutex::new(None)),
             project_root: None,
             catch_up_started: Arc::new(AtomicBool::new(false)),
@@ -160,12 +323,14 @@ impl McpEngine {
             policy_sessions: PolicySessions::default(),
             turns: TurnCounter::default(),
             opens: 0,
+            transport: "mcp",
         }
     }
 
     pub fn with_project_root(project_root: PathBuf) -> Self {
         Self {
             remote: false,
+            event_source: crate::event_source::EventSource::Agent,
             ax: Arc::new(Mutex::new(None)),
             project_root: Some(project_root),
             catch_up_started: Arc::new(AtomicBool::new(false)),
@@ -174,6 +339,7 @@ impl McpEngine {
             policy_sessions: PolicySessions::default(),
             turns: TurnCounter::default(),
             opens: 0,
+            transport: "mcp",
         }
     }
 
@@ -184,6 +350,7 @@ impl McpEngine {
             "mcp",
         ));
         ax_usage::spawn_ensure_daily_pricing_sync();
+        ax_usage::warm_tokenizer();
     }
 
     pub fn policy_sessions(&mut self) -> &mut PolicySessions {
@@ -206,6 +373,52 @@ impl McpEngine {
         self.remote
     }
 
+    /// Who causes the calls on this engine (see `event_source`).
+    pub fn event_source(&self) -> crate::event_source::EventSource {
+        self.event_source
+    }
+
+    /// Set per request by the remote server from the request's
+    /// `x-ax-event-source` header.
+    pub fn set_event_source(&mut self, source: crate::event_source::EventSource) {
+        self.event_source = source;
+    }
+
+    /// What this engine knows about `chat` that a later process needs to answer
+    /// like the same MCP connection: rule and skill bodies already delivered, the
+    /// graph reuse namespace and the preflight turns since the last session write.
+    pub fn export_chat_state(&self, chat: &str) -> serde_json::Value {
+        serde_json::json!({
+            "connection": self.policy_sessions.snapshot(),
+            "turns": self.turns.count(chat),
+        })
+    }
+
+    /// Restore what [`Self::export_chat_state`] saved. Unknown or broken state is ignored.
+    pub fn import_chat_state(&mut self, chat: &str, state: &serde_json::Value) {
+        if let Some(connection) = state
+            .get("connection")
+            .cloned()
+            .and_then(|c| serde_json::from_value(c).ok())
+        {
+            self.policy_sessions.restore(connection);
+        }
+        if let Some(turns) = state.get("turns").and_then(serde_json::Value::as_u64) {
+            self.turns
+                .set_count(chat, turns.min(u64::from(u32::MAX)) as u32);
+        }
+    }
+
+    /// The transport the call log records for this engine's calls.
+    pub fn transport(&self) -> &'static str {
+        self.transport
+    }
+
+    /// Record this engine's calls under `transport` (`cli` for `ax tool`).
+    pub fn set_transport(&mut self, transport: &'static str) {
+        self.transport = transport;
+    }
+
     /// Preflight turns per chat since its last `ax_session` write.
     pub fn turns(&mut self) -> &mut TurnCounter {
         &mut self.turns
@@ -223,8 +436,13 @@ impl McpEngine {
         };
         self.project_root = Some(root.clone());
         let ax = self.open_handle(&root).await?;
+        let pool = ax.db_pool().clone();
         *self.ax.lock().await = Some(ax);
-        self.start_catch_up(root);
+        self.start_catch_up(root.clone());
+        if !self.remote {
+            let catch_up = self.catch_up.as_ref().map(|c| c.running.clone());
+            start_offline_worker(root, pool, catch_up);
+        }
         Ok(())
     }
 
@@ -310,11 +528,30 @@ impl McpEngine {
         value
     }
 
-    /// Policy sync on the engine's one Ax handle.
+    /// Brings the stored policy up to date and waits for it, however long it
+    /// takes. See [`Self::refresh_policy`].
+    pub async fn ensure_policy_fresh(&mut self) -> Result<(), String> {
+        self.refresh_policy(PolicyNeed::Exact).await.map(|_| ())
+    }
+
+    /// Policy freshness on the engine's one Ax handle.
     ///
     /// Opens the handle when there is none yet and reopens it only when the
-    /// database file was replaced on disk; every call re-checks `.agents/` policy.
-    pub async fn ensure_policy_fresh(&mut self) -> Result<(), String> {
+    /// database file was replaced on disk. The refresh itself
+    /// ([`ax_policy::ensure_policy_fresh`]) runs without the engine lock, so
+    /// other calls on this engine are not held up behind a policy scan or a
+    /// busy database; it runs only when a policy source or a stored row changed.
+    ///
+    /// [`PolicyNeed::Fresh`] waits at most [`policy_refresh_budget`],
+    /// [`PolicyNeed::Exact`] at most [`policy_exact_budget`]; a refresh that
+    /// takes longer keeps running in the background and the call returns
+    /// [`PolicyRefresh::Pending`], which the reply reports.
+    pub async fn refresh_policy(&mut self, need: PolicyNeed) -> Result<PolicyRefresh, String> {
+        if need == PolicyNeed::None {
+            self.ensure_initialized().await?;
+            self.reopen_if_replaced().await?;
+            return Ok(PolicyRefresh::NotNeeded);
+        }
         let root = if let Some(r) = &self.project_root {
             r.clone()
         } else {
@@ -325,14 +562,57 @@ impl McpEngine {
         if self.ax.lock().await.is_none() {
             let ax = self.open_handle(&root).await?;
             *self.ax.lock().await = Some(ax);
-            self.start_catch_up(root);
+            self.start_catch_up(root.clone());
         } else {
             self.reopen_if_replaced().await?;
         }
-        let guard = self.ax.lock().await;
-        let ax = guard.as_ref().ok_or("ax not initialized")?;
-        ax.ensure_policy_ready().await.map_err(|e| e.to_string())?;
-        Ok(())
+        let waited = std::time::Instant::now();
+        let pool = {
+            let guard = self.ax.lock().await;
+            guard
+                .as_ref()
+                .ok_or("ax not initialized")?
+                .db_pool()
+                .clone()
+        };
+        crate::perf::record_since("engine_lock_wait", waited);
+        // Every wait is bounded. The stored rows are the policy as last
+        // imported (by this or an earlier process), so a refresh stuck behind a
+        // long writer (a catch-up sync after a restart) never stalls a call: it
+        // finishes in the background and the reply says so.
+        let started = std::time::Instant::now();
+        // A task of its own: a refresh cut off by the budget finishes instead of
+        // being dropped part way, and never leaves a transaction open.
+        let mut refresh =
+            tokio::spawn(async move { ax_policy::ensure_policy_fresh(&pool, &root).await });
+        let budget = match need {
+            PolicyNeed::None | PolicyNeed::Fresh => policy_refresh_budget(),
+            PolicyNeed::Exact => policy_exact_budget(),
+        };
+        let joined = match tokio::time::timeout(budget, &mut refresh).await {
+            Ok(joined) => joined,
+            Err(_) => {
+                crate::perf::record_since("policy_refresh_pending", started);
+                crate::perf::warn_repeated(
+                    "policy_refresh_pending",
+                    &format!(
+                        "policy refresh still running after {} ms (a writer holds the database); the call uses the stored policy",
+                        budget.as_millis()
+                    ),
+                );
+                return Ok(PolicyRefresh::Pending {
+                    budget_ms: budget.as_millis() as u64,
+                });
+            }
+        };
+        let freshness = joined
+            .map_err(|e| format!("policy refresh task failed: {e}"))?
+            .map_err(|e| e.to_string())?;
+        crate::perf::record_since("policy_freshness", started);
+        if freshness.refreshed {
+            crate::perf::record("policy_refresh", freshness.refresh_ms as f64);
+        }
+        Ok(PolicyRefresh::Done(freshness))
     }
 
     async fn open_handle(&mut self, root: &Path) -> Result<Ax, String> {
@@ -584,6 +864,178 @@ mod tests {
         // A vault that holds memories is left alone.
         seed_project_memories(root).await;
         assert_eq!(memories(ax.db_pool().clone()).await, seeded);
+    }
+
+    #[test]
+    fn status_is_read_only_and_guards_wait_for_the_policy() {
+        assert_eq!(policy_need("ax_status"), PolicyNeed::None);
+        assert_eq!(policy_need("ax_search"), PolicyNeed::None);
+        assert_eq!(policy_need("ax_preflight"), PolicyNeed::Fresh);
+        assert_eq!(policy_need("ax_rules"), PolicyNeed::Fresh);
+        assert_eq!(policy_need("ax_skill"), PolicyNeed::Fresh);
+        assert_eq!(policy_need("ax_guard"), PolicyNeed::Exact);
+        assert_eq!(policy_need("ax_policy_capture"), PolicyNeed::Exact);
+    }
+
+    fn warnings_of(key: &str) -> u64 {
+        crate::perf::snapshot()["warnings"][key]["count"]
+            .as_u64()
+            .unwrap_or(0)
+    }
+
+    /// The production report: every ~30 s `ensure_policy_fresh failed (tool
+    /// ax_status continues): database is locked`. Status runs no policy refresh
+    /// now, so a writer holding the lock neither fails nor slows it.
+    #[tokio::test]
+    async fn status_answers_at_once_while_another_connection_writes() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, root) = project().await;
+        let mut engine = McpEngine::with_project_root(root.clone());
+        engine.catch_up_runner = no_catch_up();
+        engine.ensure_initialized().await.expect("initialized");
+        let other = Ax::open(&root).await.expect("second handle");
+        let mut writer = other.db_pool().acquire().await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        let before = warnings_of("ensure_policy_fresh");
+        for _ in 0..5 {
+            let status = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                crate::invoke::call_tool(&mut engine, "ax_status", serde_json::json!({})),
+            )
+            .await
+            .expect("ax_status waited for the writer")
+            .expect("ax_status");
+            assert!(status["text"].as_str().unwrap_or("").contains("Status"));
+        }
+        assert_eq!(warnings_of("ensure_policy_fresh"), before);
+        sqlx::query("ROLLBACK").execute(&mut *writer).await.unwrap();
+    }
+
+    /// Admin polling and agent sessions side by side, while another connection
+    /// writes in short transactions: no call fails and no refresh warning is logged.
+    #[tokio::test]
+    async fn concurrent_status_and_rules_calls_under_a_writer_loop() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, root) = project().await;
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let root = root.clone();
+            let stop = Arc::clone(&stop);
+            tokio::spawn(async move {
+                let ax = Ax::open(&root).await.expect("writer handle");
+                let pool = ax.db_pool().clone();
+                sqlx::query("CREATE TABLE IF NOT EXISTS contention_probe (n INTEGER)")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                let mut writes = 0u64;
+                while !stop.load(Ordering::SeqCst) {
+                    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+                    sqlx::query("INSERT INTO contention_probe (n) VALUES (1)")
+                        .execute(&mut *tx)
+                        .await
+                        .unwrap();
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    tx.commit().await.unwrap();
+                    writes += 1;
+                }
+                writes
+            })
+        };
+        let before = warnings_of("ensure_policy_fresh");
+        let clients = (0..8).map(|i| {
+            let root = root.clone();
+            tokio::spawn(async move {
+                let mut engine = McpEngine::with_project_root(root);
+                engine.catch_up_runner = no_catch_up();
+                let tool = if i % 2 == 0 { "ax_status" } else { "ax_rules" };
+                for _ in 0..15 {
+                    crate::invoke::call_tool(&mut engine, tool, serde_json::json!({}))
+                        .await
+                        .unwrap_or_else(|e| panic!("{tool} failed: {e}"));
+                }
+            })
+        });
+        for client in clients.collect::<Vec<_>>() {
+            client.await.expect("client panicked");
+        }
+        stop.store(true, Ordering::SeqCst);
+        assert!(writer.await.unwrap() > 0, "the writer never wrote");
+        assert_eq!(warnings_of("ensure_policy_fresh"), before);
+    }
+
+    #[tokio::test]
+    async fn a_policy_change_is_visible_to_the_next_rules_call() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, root) = project().await;
+        let mut engine = McpEngine::with_project_root(root.clone());
+        engine.catch_up_runner = no_catch_up();
+        crate::invoke::call_tool(&mut engine, "ax_rules", serde_json::json!({}))
+            .await
+            .expect("first rules call");
+        let dir = ax_policy::agents_share::agents_dir(&root).join(ax_policy::paths::RULES_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("edited-on-disk.mdc"),
+            "---\nid: edited-on-disk\nlevel: CRITICAL\nalwaysApply: true\n---\nWritten by an editor.\n",
+        )
+        .unwrap();
+        // A refresh over the budget answers "refreshing"; the documented
+        // remedy is to call again.
+        let mut listed = serde_json::Value::Null;
+        for _ in 0..50 {
+            listed = crate::invoke::call_tool(&mut engine, "ax_rules", serde_json::json!({}))
+                .await
+                .expect("second rules call");
+            if listed.get("policyFreshness").is_none() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(listed.to_string().contains("edited-on-disk"), "{listed}");
+    }
+
+    /// The 2026-12-02 hang: a preflight waited 356 s for a policy import stuck
+    /// behind the daemon's catch-up sync. Every policy wait is bounded now.
+    #[tokio::test]
+    async fn a_policy_refresh_behind_a_long_writer_never_stalls_the_call() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, root) = project().await;
+        let mut engine = McpEngine::with_project_root(root.clone());
+        engine.catch_up_runner = no_catch_up();
+        // A changed policy, so the refresh has to write.
+        let dir = ax_policy::agents_share::agents_dir(&root).join(ax_policy::paths::RULES_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("needs-a-write.mdc"),
+            "---\nid: needs-a-write\nlevel: CRITICAL\nalwaysApply: true\n---\nBody.\n",
+        )
+        .unwrap();
+        let other = Ax::open(&root).await.expect("second handle");
+        let mut writer = other.db_pool().acquire().await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        let refresh = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            engine.refresh_policy(PolicyNeed::Fresh),
+        )
+        .await
+        .expect("the first preflight refresh waited for the writer")
+        .expect("refresh");
+        assert!(
+            matches!(refresh, PolicyRefresh::Pending { .. }),
+            "{refresh:?}"
+        );
+        assert!(started.elapsed() < policy_refresh_budget() + std::time::Duration::from_secs(2));
+        let noted = refresh.annotate(serde_json::json!({"text": "rules"}));
+        assert_eq!(noted["policyFreshness"]["state"], "refreshing");
+        sqlx::query("ROLLBACK").execute(&mut *writer).await.unwrap();
     }
 
     #[tokio::test]

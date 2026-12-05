@@ -9,7 +9,7 @@ use ax_types::{Language, Node, NodeKind, ReferenceKind, UnresolvedReference};
 use crate::strip_comments::strip_comments_for_regex;
 use crate::types::UnresolvedRef;
 
-use super::extract::{now_ms, stable_node_id, FrameworkExtractResult};
+use super::extract::{now_ms, stable_node_id, static_regex, FrameworkExtractResult, LineIndex};
 
 pub fn detect(project_root: &Path) -> bool {
     project_root.join("artisan").exists() || project_root.join("app/Http/Kernel.php").exists()
@@ -31,13 +31,14 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
     }
 
     let safe = strip_comments_for_regex(content, Language::Php);
+
+    let safe_lines = LineIndex::new(&safe);
     let mut out = FrameworkExtractResult::default();
     let now = now_ms();
 
-    let route_re = regex::Regex::new(
-        r#"Route::(get|post|put|patch|delete|options|any)\s*\(\s*['"]([^'"]+)['"]\s*,\s*([^)]+)\)"#,
-    )
-    .expect("route re");
+    let route_re = static_regex!(
+        r#"Route::(get|post|put|patch|delete|options|any)\s*\(\s*['"]([^'"]+)['"]\s*,\s*([^)]+)\)"#
+    );
     for cap in route_re.captures_iter(&safe) {
         let method = cap
             .get(1)
@@ -47,7 +48,7 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
         let route_path = cap.get(2).map(|m| m.as_str()).unwrap_or("");
         let handler_expr = cap.get(3).map(|m| m.as_str()).unwrap_or("");
         let match_start = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let line = safe[..match_start].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(match_start);
         let qualified = format!("{}::route:{}:{}", file_path, method, route_path);
         let route_id = stable_node_id(file_path, &qualified);
 
@@ -86,15 +87,14 @@ pub fn extract_file(file_path: &str, content: &str) -> FrameworkExtractResult {
         }
     }
 
-    let resource_re = regex::Regex::new(
-        r#"Route::(resource|apiResource)\s*\(\s*['"]([^'"]+)['"]\s*(?:,\s*([^)]+))?\)"#,
-    )
-    .expect("resource re");
+    let resource_re = static_regex!(
+        r#"Route::(resource|apiResource)\s*\(\s*['"]([^'"]+)['"]\s*(?:,\s*([^)]+))?\)"#
+    );
     for cap in resource_re.captures_iter(&safe) {
         let resource_name = cap.get(2).map(|m| m.as_str()).unwrap_or("");
         let handler_expr = cap.get(3).map(|m| m.as_str());
         let match_start = cap.get(0).map(|m| m.start()).unwrap_or(0);
-        let line = safe[..match_start].matches('\n').count() as i32 + 1;
+        let line = safe_lines.line_of(match_start);
         let qualified = format!("{}::route:RESOURCE:{}", file_path, resource_name);
         let route_id = stable_node_id(file_path, &qualified);
 
@@ -250,22 +250,21 @@ fn short_name(s: &str) -> &str {
 fn extract_laravel_handler(expr: &str) -> Option<String> {
     let trimmed = expr.trim();
     let tuple_re =
-        regex::Regex::new(r#"^\[\s*([A-Za-z_\\][\w\\]*)::class\s*,\s*['"]([^'"]+)['"]\s*\]"#)
-            .expect("tuple");
+        static_regex!(r#"^\[\s*([A-Za-z_\\][\w\\]*)::class\s*,\s*['"]([^'"]+)['"]\s*\]"#);
     if let Some(cap) = tuple_re.captures(trimmed) {
         let class = short_name(cap.get(1)?.as_str());
         let method = cap.get(2)?.as_str();
         return Some(format!("{}@{}", class, method));
     }
 
-    let at_re = regex::Regex::new(r#"^['"]([^'"]+)@([^'"]+)['"]$"#).expect("at");
+    let at_re = static_regex!(r#"^['"]([^'"]+)@([^'"]+)['"]$"#);
     if let Some(cap) = at_re.captures(trimmed) {
         let controller = short_name(cap.get(1)?.as_str());
         let method = cap.get(2)?.as_str();
         return Some(format!("{}@{}", controller, method));
     }
 
-    let class_re = regex::Regex::new(r"^([A-Za-z_\\][\w\\]*)::class").expect("class");
+    let class_re = static_regex!(r"^([A-Za-z_\\][\w\\]*)::class");
     if let Some(cap) = class_re.captures(trimmed) {
         return Some(short_name(cap.get(1)?.as_str()).to_string());
     }

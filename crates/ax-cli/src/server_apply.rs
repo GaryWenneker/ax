@@ -317,6 +317,14 @@ fn stage_policies(
         {
             continue;
         }
+        // A bundled rule this project switched off stays off (SPEC D9).
+        if ax_policy::seeding::blocks_replica_item(
+            project_root,
+            ax_policy::seeding::ComponentKind::Rule,
+            &rule.id,
+        ) {
+            continue;
+        }
         let item_key = format!("rule:{}", rule.id);
         let id = format!(
             "replica-{}",
@@ -364,6 +372,13 @@ fn stage_policies(
             .and_then(|v| v.as_str())
             == Some(config.node_id.as_str())
         {
+            continue;
+        }
+        if ax_policy::seeding::blocks_replica_item(
+            project_root,
+            ax_policy::seeding::ComponentKind::Skill,
+            &skill.name,
+        ) {
             continue;
         }
         let item_key = format!("skill:{}", skill.name);
@@ -568,5 +583,32 @@ mod tests {
         let own = snapshot(serde_json::json!([rule("r", "body", Some("replica-node"))]));
         assert_eq!(stage_policies(&config, &own, dir.path()).unwrap(), (0, 0));
         assert!(pending_files(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_replica_does_not_stage_a_bundled_rule_the_project_switched_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".ax")).unwrap();
+        let target = ax_policy::seeding::Target::project(root);
+        let on: std::collections::BTreeSet<String> = ["rule:utf8-no-bom".to_string()].into();
+        let plan = ax_policy::seeding::plan(&target, &on, "custom", Default::default()).unwrap();
+        ax_policy::seeding::apply(&target, &plan).unwrap();
+        let off =
+            ax_policy::seeding::plan(&target, &Default::default(), "clean", Default::default())
+                .unwrap();
+        ax_policy::seeding::apply(&target, &off).unwrap();
+
+        let config = config();
+        let incoming = snapshot(serde_json::json!([
+            rule("utf8-no-bom", "peer copy", None),
+            rule("team-own", "peer rule", None)
+        ]));
+        assert_eq!(stage_policies(&config, &incoming, root).unwrap(), (1, 0));
+        assert_eq!(
+            pending_files(root).len(),
+            1,
+            "only the team's own rule is staged"
+        );
     }
 }

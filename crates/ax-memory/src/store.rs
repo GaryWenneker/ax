@@ -26,6 +26,10 @@ pub(crate) fn db_err_pub(pool: &SqlitePool, e: impl std::fmt::Display) -> AxErro
     db_err(pool, e)
 }
 
+pub(crate) fn now_ms_pub() -> i64 {
+    now_ms()
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -35,7 +39,7 @@ fn now_ms() -> i64 {
 
 /// Retry a locked database, and the one-shot SQLITE_SCHEMA error SQLite
 /// returns after an FTS rebuild. The next statement on that connection works.
-async fn retry_locked<T, F, Fut>(mut op: F) -> Result<T, sqlx::Error>
+pub(crate) async fn retry_locked<T, F, Fut>(mut op: F) -> Result<T, sqlx::Error>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, sqlx::Error>>,
@@ -110,6 +114,8 @@ fn row_from_db(
     }
 }
 
+// A constant prefix: queries built from it append only literal clauses and `?`
+// placeholders, so wrapping them in `AssertSqlSafe` is safe.
 const MEMORY_SELECT: &str = r#"SELECT id, kind, title, body, tags, files, confidence, source, created_at, updated_at, enabled, COALESCE(tier, 't2')
            FROM memories"#;
 
@@ -119,9 +125,9 @@ pub(crate) async fn expired_turn_rows(
     pool: &SqlitePool,
     before: i64,
 ) -> Result<Vec<MemoryRow>, AxError> {
-    let rows = sqlx::query_as::<_, MemoryDbRow>(&format!(
+    let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
         "{MEMORY_SELECT} WHERE kind IN (?, ?) AND created_at < ? AND COALESCE(tier, 't1') != 't3' ORDER BY created_at, id LIMIT 10000"
-    ))
+    )))
     .bind(crate::turns::TURN_KIND)
     .bind(crate::turns::FILE_CHANGE_KIND)
     .bind(before)
@@ -137,13 +143,14 @@ pub(crate) async fn turn_rows_by_id(
 ) -> Result<Vec<MemoryRow>, AxError> {
     let mut out = Vec::new();
     for id in ids {
-        let row =
-            sqlx::query_as::<_, MemoryDbRow>(&format!("{MEMORY_SELECT} WHERE id = ? AND kind = ?"))
-                .bind(id)
-                .bind(crate::turns::TURN_KIND)
-                .fetch_optional(pool)
-                .await
-                .map_err(|e| db_err(pool, e))?;
+        let row = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
+            "{MEMORY_SELECT} WHERE id = ? AND kind = ?"
+        )))
+        .bind(id)
+        .bind(crate::turns::TURN_KIND)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| db_err(pool, e))?;
         out.extend(row.map(row_from_db));
     }
     Ok(out)
@@ -151,9 +158,9 @@ pub(crate) async fn turn_rows_by_id(
 
 /// Every `turn` memory, oldest first.
 pub async fn turn_rows(pool: &SqlitePool) -> Result<Vec<MemoryRow>, AxError> {
-    let rows = sqlx::query_as::<_, MemoryDbRow>(&format!(
+    let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
         "{MEMORY_SELECT} WHERE kind = ? ORDER BY created_at, id"
-    ))
+    )))
     .bind(crate::turns::TURN_KIND)
     .fetch_all(pool)
     .await
@@ -182,14 +189,14 @@ pub(crate) async fn matching_turn_rows(
 ) -> Result<Vec<MemoryRow>, AxError> {
     let as_json = |v: &[String]| serde_json::to_string(v).unwrap_or_else(|_| "[]".into());
     let suffix_like = suffix.map(path_suffix_pattern);
-    let rows = sqlx::query_as::<_, MemoryDbRow>(&format!(
+    let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
         "{MEMORY_SELECT} WHERE kind = ? AND enabled = 1 AND COALESCE(tier, 't1') != 't3' AND created_at >= ? \
          AND (id IN (SELECT value FROM json_each(?)) \
               OR EXISTS (SELECT 1 FROM json_each(memories.files) AS f \
                          WHERE f.value IN (SELECT value FROM json_each(?)) \
                             OR f.value LIKE ? ESCAPE '\\')) \
          ORDER BY created_at DESC, id LIMIT ?"
-    ))
+    )))
     .bind(crate::turns::TURN_KIND)
     .bind(since.unwrap_or(i64::MIN))
     .bind(as_json(ids))
@@ -207,9 +214,9 @@ pub(crate) async fn recent_turn_rows(
     pool: &SqlitePool,
     limit: usize,
 ) -> Result<Vec<MemoryRow>, AxError> {
-    let rows = sqlx::query_as::<_, MemoryDbRow>(&format!(
+    let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
         "{MEMORY_SELECT} WHERE kind = ? AND enabled = 1 AND COALESCE(tier, 't1') != 't3' ORDER BY created_at DESC, id LIMIT ?"
-    ))
+    )))
     .bind(crate::turns::TURN_KIND)
     .bind(i64::try_from(limit).unwrap_or(i64::MAX))
     .fetch_all(pool)
@@ -227,10 +234,10 @@ pub(crate) async fn turn_by_request_id(
     if id.is_empty() || id.contains(['%', '_', '\n', '\r']) {
         return Ok(None);
     }
-    let rows = sqlx::query_as::<_, MemoryDbRow>(&format!(
+    let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
         "{MEMORY_SELECT} WHERE kind = ? AND enabled = 1 AND body LIKE ? \
          ORDER BY created_at DESC LIMIT 20"
-    ))
+    )))
     .bind(crate::turns::TURN_KIND)
     .bind(format!("%\nRequest: {id}%"))
     .fetch_all(pool)
@@ -422,7 +429,7 @@ where
 }
 
 /// `foreign` when the memory points outside the project, else `active`.
-fn content_status(row: &MemoryRow) -> &'static str {
+pub(crate) fn content_status(row: &MemoryRow) -> &'static str {
     if crate::brain::memory_is_foreign(&row.source, &row.tags, &row.files) {
         "foreign"
     } else {
@@ -496,7 +503,9 @@ pub(crate) async fn remember_with_id(
     })
     .await
     .map_err(|e| db_err(pool, e))?;
-    write_derived_columns(pool, &row)
+    // The follow-up UPDATE touches memories_fts through its triggers, so it
+    // can hit the same transient lock or code 17 as the INSERT above.
+    retry_locked(|| write_derived_columns(pool, &row))
         .await
         .map_err(|e| db_err(pool, e))?;
     stamp_current_turn(pool, &row.id).await?;
@@ -715,17 +724,150 @@ async fn retain_filtered(
     Ok(())
 }
 
-async fn hot_memory_count(pool: &SqlitePool) -> Result<i64, AxError> {
+/// Above this many hot memories recall expands the query with PMI terms.
+const PMI_MIN_HOT: i64 = 64;
+
+/// The number of active hot memories, counted up to `cap` (enough to compare
+/// with a threshold). Counting all of them read every hot row: 40k rows and
+/// 25 ms per recall at 428k memories, to answer "more than 64?".
+async fn hot_memory_count(pool: &SqlitePool, cap: i64) -> Result<i64, AxError> {
     // `tier IN (...)` keeps idx_memories_tier usable; COALESCE(tier, …) != 't3' does not.
     sqlx::query_scalar(
-        "SELECT COUNT(*) FROM memories
-         WHERE enabled = 1
-           AND tier IN ('t1', 't2')
-           AND COALESCE(status, 'active') = 'active'",
+        "SELECT COUNT(*) FROM (
+             SELECT 1 FROM memories
+             WHERE enabled = 1
+               AND tier IN ('t1', 't2')
+               AND COALESCE(status, 'active') = 'active'
+             LIMIT ?
+         )",
     )
+    .bind(cap)
     .fetch_one(pool)
     .await
     .map_err(|e| db_err(pool, e))
+}
+
+/// Keeps turns, graph diffs, file changes, docs and candidates out of
+/// preflight's hot set.
+const RECALL_ONLY_KIND_GATE: &str = concat!(
+    "AND kind NOT IN ",
+    crate::types::recall_only_kinds_sql!(),
+    " AND title NOT LIKE 'Candidate:%'"
+);
+
+/// Turns only, for the turn history block.
+const TURN_KIND_GATE: &str = "AND kind = 'turn' AND title NOT LIKE 'Candidate:%'";
+/// [`TURN_KIND_GATE`] for a query that names the memories table `m`.
+const TURN_KIND_GATE_M: &str = "AND m.kind = 'turn' AND m.title NOT LIKE 'Candidate:%'";
+
+/// Which hot rows a recall ranks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HotSet {
+    /// What preflight may inject: no turns, change records, docs or candidates.
+    Injectable,
+    /// Explicit recall: every kind except candidates.
+    All,
+    /// Turns only (turn history).
+    Turns,
+}
+
+impl HotSet {
+    /// The gate for the hot rows, or `None` for [`HotSet::All`].
+    fn narrow_gate(self) -> Option<&'static str> {
+        match self {
+            HotSet::Injectable => Some(RECALL_ONLY_KIND_GATE),
+            HotSet::Turns => Some(TURN_KIND_GATE),
+            HotSet::All => None,
+        }
+    }
+}
+
+/// `columns` of the enabled hot rows (t1, t2; active or foreign) that pass
+/// `gate`, one subquery per tier so each uses `idx_memories_tier`. With
+/// `tier IN ('t1', 't2')` SQLite scanned the whole table instead (0.25 s at
+/// 428k rows, 0.03 s per tier).
+fn hot_rows_sql(columns: &str, gate: &str) -> String {
+    ["t1", "t2"]
+        .iter()
+        .map(|tier| {
+            format!(
+                "SELECT {columns} FROM memories
+                 WHERE tier = '{tier}' AND enabled = 1
+                   AND COALESCE(status, 'active') IN ('active', 'foreign')
+                   {gate}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ")
+}
+
+/// A query term found in more than this share of all memories is left out of
+/// preflight's injectable search, once the store is big enough for that share to mean
+/// "nearly everywhere" ([`COMMON_TERM_MIN_DOCS`]).
+const COMMON_TERM_SHARE: f64 = 0.05;
+/// Below this many matching memories a term is never dropped.
+const COMMON_TERM_MIN_DOCS: i64 = 2000;
+
+/// The terms of `terms` (each with how many memories contain it) that stay in
+/// preflight's injectable search over a store of `total` memories, in their
+/// original order. Very common terms carry almost no BM25 weight, but that
+/// search looks each candidate up in FTS5 and pays for the whole posting list
+/// of every term: on the 428k-memory store "changed" (133k memories, nearly
+/// all change records) made a search 1.1 s instead of 0.3 s. When every term is
+/// common, the rarest one stays so the search still has something to match.
+fn informative_terms(terms: &[(String, i64)], total: i64) -> Vec<String> {
+    let cutoff = ((total as f64 * COMMON_TERM_SHARE) as i64).max(COMMON_TERM_MIN_DOCS);
+    let kept: Vec<String> = terms
+        .iter()
+        .filter(|(_, docs)| *docs <= cutoff)
+        .map(|(term, _)| term.clone())
+        .collect();
+    if !kept.is_empty() {
+        return kept;
+    }
+    terms
+        .iter()
+        .min_by_key(|(_, docs)| *docs)
+        .map(|(term, _)| vec![term.clone()])
+        .unwrap_or_default()
+}
+
+/// `fts_query` (quoted terms joined by OR) without its very common terms; see
+/// [`informative_terms`]. Counting stops past the cutoff, so a common term
+/// costs about a millisecond. Any error keeps the query as it was.
+async fn drop_common_terms(pool: &SqlitePool, fts_query: &str) -> String {
+    let terms: Vec<&str> = fts_query.split(" OR ").collect();
+    if terms.len() < 2 {
+        return fts_query.to_string();
+    }
+    let Ok(total) = sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(rowid) FROM memories")
+        .fetch_one(pool)
+        .await
+    else {
+        return fts_query.to_string();
+    };
+    let total = total.unwrap_or(0);
+    let cutoff = ((total as f64 * COMMON_TERM_SHARE) as i64).max(COMMON_TERM_MIN_DOCS);
+    if total <= COMMON_TERM_MIN_DOCS {
+        return fts_query.to_string();
+    }
+    let mut counted = Vec::with_capacity(terms.len());
+    for term in terms {
+        let Ok(docs) = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM (
+                 SELECT 1 FROM memories_fts WHERE memories_fts MATCH ? LIMIT ?
+             )",
+        )
+        .bind(term)
+        .bind(cutoff + 1)
+        .fetch_one(pool)
+        .await
+        else {
+            return fts_query.to_string();
+        };
+        counted.push((term.to_string(), docs));
+    }
+    informative_terms(&counted, total).join(" OR ")
 }
 
 async fn fts_ranking(
@@ -733,20 +875,17 @@ async fn fts_ranking(
     query: &str,
     overfetch: usize,
     archive: bool,
-    include_recall_only: bool,
+    set: HotSet,
 ) -> Result<Vec<String>, AxError> {
     let Some(fts_query) = fts_query_from_text_mode(query, archive) else {
         return Ok(Vec::new());
     };
-    // Preflight keeps recall-only kinds out of its LIMIT. Explicit recall includes them.
-    let kind_gate = if include_recall_only {
-        "AND m.title NOT LIKE 'Candidate:%'"
+    // Turns have an index of their own (`memories_turns_fts`), where a term
+    // is only as common as it is among turns, so nothing is dropped there.
+    let fts_query = if !archive && set == HotSet::Injectable {
+        drop_common_terms(pool, &fts_query).await
     } else {
-        concat!(
-            "AND m.kind NOT IN ",
-            crate::types::recall_only_kinds_sql!(),
-            " AND m.title NOT LIKE 'Candidate:%'"
-        )
+        fts_query
     };
     // Archive recall ranks only t3 rows. Hot recall constrains FTS5 to hot
     // rowids through a subquery, so MATCH skips archive postings, and the SQL
@@ -762,9 +901,41 @@ async fn fts_ranking(
            ORDER BY bm25(memories_fts, 0.0, 3.0, 1.0, 1.5, 2.0), m.id
            LIMIT ?"#
             .to_string()
-    } else {
+    } else if set == HotSet::Turns {
+        // Turn history: the turn-only index. Looking each hot turn up in
+        // memories_fts paid for the posting lists of every memory (0.44 s
+        // in SQLite, 1.3 s in preflight, at 428k memories); this is ~1 ms.
+        // The join re-checks the kind, so a stale index row never surfaces.
         format!(
             r#"SELECT m.id
+           FROM memories_turns_fts
+           JOIN memories m ON m.rowid = memories_turns_fts.rowid
+           WHERE memories_turns_fts MATCH ?
+             AND m.tier IN ('t1', 't2') AND m.enabled = 1
+             AND COALESCE(m.status, 'active') IN ('active', 'foreign')
+             {TURN_KIND_GATE_M}
+           ORDER BY bm25(memories_turns_fts, 0.0, 3.0, 1.0, 1.5, 2.0), m.id
+           LIMIT ?"#
+        )
+    } else if let Some(gate) = set.narrow_gate() {
+        // Preflight and turn history: start from the few hot rows they may
+        // use and look each one up in FTS5. Starting from MATCH instead scores every
+        // matching row first, archived graph diffs and file changes included:
+        // with 428k memories a three-term query took 2.8 s that way, 0.12 s
+        // this way, same rows in the same order.
+        format!(
+            r#"SELECT m.id
+           FROM ({hot}) m
+           CROSS JOIN memories_fts ON memories_fts.rowid = m.r
+           WHERE memories_fts MATCH ?
+           ORDER BY bm25(memories_fts, 0.0, 3.0, 1.0, 1.5, 2.0), m.id
+           LIMIT ?"#,
+            hot = hot_rows_sql("rowid AS r, id", gate)
+        )
+    } else {
+        // Explicit recall over every hot kind. Its hot set is large (all
+        // file changes), so it keeps starting from MATCH.
+        r#"SELECT m.id
            FROM memories_fts
            JOIN memories m ON m.rowid = memories_fts.rowid
            WHERE memories_fts MATCH ?
@@ -775,12 +946,12 @@ async fn fts_ranking(
                    AND COALESCE(status, 'active') IN ('active', 'foreign')
              )
              AND m.enabled = 1
-             {kind_gate}
+             AND m.title NOT LIKE 'Candidate:%'
            ORDER BY bm25(memories_fts, 0.0, 3.0, 1.0, 1.5, 2.0), m.id
            LIMIT ?"#
-        )
+            .to_string()
     };
-    sqlx::query_scalar::<_, String>(&sql)
+    sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
         .bind(&fts_query)
         .bind(overfetch as i64)
         .fetch_all(pool)
@@ -793,7 +964,7 @@ async fn vector_ranking(
     query: &str,
     overfetch: usize,
     archive: bool,
-    include_recall_only: bool,
+    set: HotSet,
 ) -> Result<Vec<String>, AxError> {
     if archive {
         return crate::brain::knn(pool, query, overfetch).await;
@@ -801,21 +972,12 @@ async fn vector_ranking(
     let (query_embedding, _) = crate::embed::embed_labeled(query);
     // Match FTS: foreign rows stay searchable for explicit recall; preflight
     // still gates inject via `is_injectable` (active only).
-    let kind_gate = if include_recall_only {
-        "AND title NOT LIKE 'Candidate:%'"
-    } else {
-        concat!(
-            "AND kind NOT IN ",
-            crate::types::recall_only_kinds_sql!(),
-            " AND title NOT LIKE 'Candidate:%'"
-        )
-    };
-    let sql = format!(
-        "SELECT id, embedding FROM memories
-         WHERE embedding IS NOT NULL AND enabled = 1
-           AND tier IN ('t1', 't2')
-           AND COALESCE(status, 'active') IN ('active', 'foreign')
-           {kind_gate}"
+    let kind_gate = set
+        .narrow_gate()
+        .unwrap_or("AND title NOT LIKE 'Candidate:%'");
+    let sql = hot_rows_sql(
+        "id, embedding",
+        &format!("AND embedding IS NOT NULL {kind_gate}"),
     );
     let best = top_by_cosine(pool, &sql, &query_embedding, overfetch, |_, sim| {
         sim > crate::embed::MIN_VECTOR_SIMILARITY
@@ -844,7 +1006,8 @@ async fn top_by_cosine(
 
     let flush_at = keep.saturating_mul(2).max(64);
     let mut best: Vec<(String, f32)> = Vec::new();
-    let mut rows = sqlx::query_as::<_, (String, Vec<u8>)>(sql).fetch(pool);
+    // Safe: callers pass a literal or a query assembled from static fragments only.
+    let mut rows = sqlx::query_as::<_, (String, Vec<u8>)>(sqlx::AssertSqlSafe(sql)).fetch(pool);
     while let Some((id, blob)) = rows.try_next().await.map_err(|e| db_err(pool, e))? {
         let Some(embedding) = crate::embed::blob_to_embedding(&blob) else {
             continue;
@@ -872,6 +1035,33 @@ pub(crate) async fn recall_scoped(
     archive: bool,
     include_recall_only: bool,
 ) -> Result<Vec<MemoryMatch>, AxError> {
+    let set = if include_recall_only {
+        HotSet::All
+    } else {
+        HotSet::Injectable
+    };
+    recall_scoped_in(pool, query, limit, files, archive, set).await
+}
+
+/// Hot recall over turns only. The turn history block used to run explicit
+/// recall over every hot kind and keep the turns: with 40k hot file-change
+/// rows that took 30 s. Its full-text side reads `memories_turns_fts`.
+pub(crate) async fn recall_turns(
+    pool: &SqlitePool,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<MemoryMatch>, AxError> {
+    recall_scoped_in(pool, query, limit, &[], false, HotSet::Turns).await
+}
+
+async fn recall_scoped_in(
+    pool: &SqlitePool,
+    query: &str,
+    limit: usize,
+    files: &[String],
+    archive: bool,
+    set: HotSet,
+) -> Result<Vec<MemoryMatch>, AxError> {
     use std::collections::HashMap;
 
     let overfetch = (limit * 4).max(20);
@@ -881,8 +1071,8 @@ pub(crate) async fn recall_scoped(
         query.to_string()
     } else {
         // PMI samples up to 2000 durable rows; skip it when the hot set is already tiny.
-        let hot = hot_memory_count(pool).await.unwrap_or(0);
-        if hot <= 64 {
+        let hot = hot_memory_count(pool, PMI_MIN_HOT + 1).await.unwrap_or(0);
+        if hot <= PMI_MIN_HOT {
             query.to_string()
         } else {
             let pmi_extra = crate::pmi::expand_with_pmi(pool, query, 3)
@@ -900,21 +1090,21 @@ pub(crate) async fn recall_scoped(
     // finds nothing — full-corpus vec0 MATCH is linear in archive size.
     let t1 = std::time::Instant::now();
     let (fts_ranked, vector_ranked) = if archive {
-        let fts = fts_ranking(pool, &expanded, overfetch, true, include_recall_only).await?;
+        let fts = fts_ranking(pool, &expanded, overfetch, true, set).await?;
         let vec = if fts.is_empty() {
-            vector_ranking(pool, query, overfetch, true, include_recall_only).await?
+            vector_ranking(pool, query, overfetch, true, set).await?
         } else {
             Vec::new()
         };
         (fts, vec)
     } else if std::env::var_os("AX_MEMORY_BENCH_FTS_ONLY").is_some() {
         // Public-set evidence compare: FTS/BM25F only, no vector RRF dilution.
-        let fts = fts_ranking(pool, &expanded, overfetch, false, include_recall_only).await?;
+        let fts = fts_ranking(pool, &expanded, overfetch, false, set).await?;
         (fts, Vec::new())
     } else {
         tokio::try_join!(
-            fts_ranking(pool, &expanded, overfetch, false, include_recall_only),
-            vector_ranking(pool, query, overfetch, false, include_recall_only),
+            fts_ranking(pool, &expanded, overfetch, false, set),
+            vector_ranking(pool, query, overfetch, false, set),
         )?
     };
     let t_rank = t1.elapsed();
@@ -1390,12 +1580,12 @@ pub(crate) async fn enabled_with_tag(
     pool: &SqlitePool,
     tag: &str,
 ) -> Result<Vec<MemoryRow>, AxError> {
-    let rows = sqlx::query_as::<_, MemoryDbRow>(&format!(
+    let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
         "{MEMORY_SELECT} WHERE enabled = 1 AND EXISTS (
              SELECT 1 FROM json_each(CASE WHEN json_valid(memories.tags) THEN memories.tags ELSE '[]' END) t
              WHERE lower(t.value) = lower(?))
          ORDER BY id"
-    ))
+    )))
     .bind(tag)
     .fetch_all(pool)
     .await
@@ -1412,9 +1602,9 @@ pub async fn list(
         .fetch_one(pool)
         .await
         .map_err(|e| db_err(pool, e))?;
-    let rows = sqlx::query_as::<_, MemoryDbRow>(&format!(
+    let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
         "{MEMORY_SELECT} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?"
-    ))
+    )))
     .bind(limit as i64)
     .bind(offset as i64)
     .fetch_all(pool)
@@ -1443,7 +1633,7 @@ pub(crate) async fn backup_page(
         sql.push_str(" AND updated_at > ?");
     }
     sql.push_str(" ORDER BY updated_at DESC, id DESC LIMIT ?");
-    let mut query = sqlx::query_as::<_, MemoryDbRow>(&sql);
+    let mut query = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(sql));
     if let Some((updated_at, id)) = after {
         query = query.bind(updated_at).bind(updated_at).bind(id.to_string());
     }
@@ -1470,15 +1660,156 @@ pub async fn list_for_session(
         .fetch_one(pool)
         .await
         .map_err(|e| db_err(pool, e))?;
-    let rows = sqlx::query_as::<_, MemoryDbRow>(&format!(
+    let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
         "{MEMORY_SELECT} WHERE session_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?"
-    ))
+    )))
     .bind(session)
     .bind(limit as i64)
     .bind(offset as i64)
     .fetch_all(pool)
     .await
     .map_err(|e| db_err(pool, e))?;
+    Ok((rows.into_iter().map(row_from_db).collect(), total))
+}
+
+/// Filters for [`list_filtered`]. Every field that is set must match.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryListFilter {
+    /// Exact kind, for example `decision`.
+    pub kind: Option<String>,
+    /// Case-insensitive substring of the title, the body or the tags.
+    pub text: Option<String>,
+    /// Session id stored on the memory.
+    pub session: Option<String>,
+    /// Only enabled (`true`) or only disabled (`false`) memories.
+    pub enabled: Option<bool>,
+    /// Kept memories, automatic records, or both.
+    pub scope: MemoryScope,
+}
+
+/// Which memories a list covers. "Automatic" kinds are
+/// [`RECALL_ONLY_KINDS`](crate::types::RECALL_ONLY_KINDS): records ax writes by
+/// itself. Every other kind was kept on purpose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MemoryScope {
+    /// Every memory.
+    #[default]
+    All,
+    /// Only kinds that are not automatic.
+    Kept,
+    /// Only automatic kinds.
+    Automatic,
+}
+
+impl MemoryScope {
+    /// The scope named `kept`, `automatic` or `all`; `None` for anything else.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "all" => Some(Self::All),
+            "kept" => Some(Self::Kept),
+            "automatic" => Some(Self::Automatic),
+            _ => None,
+        }
+    }
+}
+
+/// `LIKE … ESCAPE '\'` pattern for a lower-cased substring.
+fn contains_pattern(text: &str) -> String {
+    let escaped = text
+        .to_lowercase()
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
+/// The `WHERE` clause of `filter` and the values it binds, in order. `kind`
+/// is left out when `with_kind` is false. Every clause is a fixed string with
+/// `?` placeholders.
+fn list_condition(filter: &MemoryListFilter, with_kind: bool) -> (String, Vec<String>) {
+    let mut clauses: Vec<&str> = Vec::new();
+    let mut binds: Vec<String> = Vec::new();
+    if let Some(kind) = filter.kind.as_deref().filter(|_| with_kind) {
+        clauses.push("kind = ?");
+        binds.push(kind.to_string());
+    }
+    match filter.scope {
+        MemoryScope::All => {}
+        MemoryScope::Kept => clauses.push(concat!(
+            "kind NOT IN ",
+            crate::types::recall_only_kinds_sql!()
+        )),
+        MemoryScope::Automatic => {
+            clauses.push(concat!("kind IN ", crate::types::recall_only_kinds_sql!()))
+        }
+    }
+    if let Some(session) = filter.session.as_deref() {
+        clauses.push("session_id = ?");
+        binds.push(session.to_string());
+    }
+    match filter.enabled {
+        Some(true) => clauses.push("enabled = 1"),
+        Some(false) => clauses.push("enabled = 0"),
+        None => {}
+    }
+    if let Some(text) = filter.text.as_deref().filter(|t| !t.is_empty()) {
+        clauses.push(
+            "(lower(title) LIKE ? ESCAPE '\\' OR lower(body) LIKE ? ESCAPE '\\' \
+             OR lower(tags) LIKE ? ESCAPE '\\')",
+        );
+        let pattern = contains_pattern(text);
+        binds.extend(std::iter::repeat_n(pattern, 3));
+    }
+    let condition = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    (condition, binds)
+}
+
+/// How many memories of each kind match `filter`, sorted by kind. The `kind`
+/// of the filter is ignored, so the counts still name the other kinds while one
+/// is selected. A kind without matches is absent.
+pub async fn kind_counts(
+    pool: &SqlitePool,
+    filter: &MemoryListFilter,
+) -> Result<Vec<(String, i64)>, AxError> {
+    let (condition, binds) = list_condition(filter, false);
+    let sql = format!("SELECT kind, COUNT(*) FROM memories{condition} GROUP BY kind ORDER BY kind");
+    let mut query = sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(sql));
+    for value in &binds {
+        query = query.bind(value);
+    }
+    query.fetch_all(pool).await.map_err(|e| db_err(pool, e))
+}
+
+/// Memories matching `filter`, newest first, with the number of matches.
+pub async fn list_filtered(
+    pool: &SqlitePool,
+    filter: &MemoryListFilter,
+    limit: usize,
+    offset: usize,
+) -> Result<(Vec<MemoryRow>, i64), AxError> {
+    let (condition, binds) = list_condition(filter, true);
+    let count_sql = format!("SELECT COUNT(*) FROM memories{condition}");
+    let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql));
+    for value in &binds {
+        count = count.bind(value);
+    }
+    let total = count.fetch_one(pool).await.map_err(|e| db_err(pool, e))?;
+    let rows_sql =
+        format!("{MEMORY_SELECT}{condition} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?");
+    let mut rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(rows_sql));
+    for value in &binds {
+        rows = rows.bind(value);
+    }
+    let rows = rows
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| db_err(pool, e))?;
     Ok((rows.into_iter().map(row_from_db).collect(), total))
 }
 
@@ -1495,7 +1826,7 @@ pub async fn session_ids(
         let marks = vec!["?"; chunk.len()].join(", ");
         let sql =
             format!("SELECT id, COALESCE(session_id, '') FROM memories WHERE id IN ({marks})");
-        let mut query = sqlx::query_as::<_, (String, String)>(&sql);
+        let mut query = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql));
         for id in chunk {
             query = query.bind(id);
         }
@@ -1510,8 +1841,16 @@ pub async fn session_ids(
 /// Lightweight title catalog for stable wiki-link disambiguation. Bodies, tags
 /// and file lists are fetched by ID only for selected targets.
 pub async fn link_catalog(pool: &SqlitePool) -> Result<Vec<MemoryRow>, AxError> {
+    // Automatic change records (`file_change`, `graph_diff`) are never link
+    // targets but can be nearly every row: at 428k memories loading them took
+    // 3.2 s of each preflight. The three ranges skip exactly those two kinds
+    // and let SQLite use idx_memories_kind, where `NOT IN` scans the table.
     let rows: Vec<(String, String, String, i64, i64, i64, String)> = sqlx::query_as(
-        "SELECT id, kind, title, created_at, updated_at, enabled, COALESCE(tier, 't2') FROM memories ORDER BY created_at, id"
+        "SELECT id, kind, title, created_at, updated_at, enabled, COALESCE(tier, 't2') FROM memories
+         WHERE kind < 'file_change'
+            OR (kind > 'file_change' AND kind < 'graph_diff')
+            OR kind > 'graph_diff'
+         ORDER BY created_at, id"
     ).fetch_all(pool).await.map_err(|e| db_err(pool, e))?;
     Ok(rows
         .into_iter()
@@ -1535,11 +1874,13 @@ pub async fn link_catalog(pool: &SqlitePool) -> Result<Vec<MemoryRow>, AxError> 
 }
 
 pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<MemoryRow>, AxError> {
-    let row = sqlx::query_as::<_, MemoryDbRow>(&format!("{MEMORY_SELECT} WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| db_err(pool, e))?;
+    let row = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
+        "{MEMORY_SELECT} WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| db_err(pool, e))?;
     Ok(row.map(row_from_db))
 }
 
@@ -1552,9 +1893,9 @@ pub(crate) async fn get_many(
         return Ok(std::collections::HashMap::new());
     }
     let ids = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
-    let rows = sqlx::query_as::<_, MemoryDbRow>(&format!(
+    let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
         "{MEMORY_SELECT} WHERE id IN (SELECT value FROM json_each(?))"
-    ))
+    )))
     .bind(ids)
     .fetch_all(pool)
     .await
@@ -1888,6 +2229,29 @@ pub async fn reindex_memory_fts(pool: &SqlitePool) -> Result<u64, AxError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn very_common_terms_leave_the_hot_search() {
+        let terms = vec![
+            ("\"changed\"".to_string(), 133_000),
+            ("\"preflight\"".to_string(), 3_146),
+            ("\"memory\"".to_string(), 30_000),
+        ];
+        // 428k memories: the cutoff is 5% = 21,400.
+        assert_eq!(
+            super::informative_terms(&terms, 428_000),
+            vec!["\"preflight\"".to_string()]
+        );
+        // A small store keeps every term (the floor is 2000 memories).
+        let small = vec![("\"a1\"".to_string(), 1_500), ("\"b2\"".to_string(), 10)];
+        assert_eq!(super::informative_terms(&small, 3_000).len(), 2);
+        // All common: the rarest stays.
+        let all = vec![("\"x\"".to_string(), 90_000), ("\"y\"".to_string(), 50_000)];
+        assert_eq!(
+            super::informative_terms(&all, 428_000),
+            vec!["\"y\"".to_string()]
+        );
+    }
+
     use super::*;
 
     #[test]

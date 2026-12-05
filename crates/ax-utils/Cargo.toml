@@ -1,6 +1,7 @@
 [package]
 name = "ax-utils"
-version = "10.1.2"
+version = "2026.3.0"
+license = "MIT"
 edition = "2021"
 
 [dependencies]
@@ -10,8 +11,10 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 fs2 = { workspace = true }
+blake3 = { workspace = true }
 dirs = { workspace = true }
 tempfile = "3"
+serde_json = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

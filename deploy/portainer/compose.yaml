@@ -1,0 +1,66 @@
+# ax headless remote MCP server for one repository, with automatic HTTPS (Caddy), as a
+# Portainer stack. Same services as deploy/docker/compose.yaml, but self-contained: a stack
+# deployed from git has no ax.env file and cannot bind-mount ./Caddyfile from the
+# repository, so the settings come from the stack's environment variables (Portainer
+# substitutes them below) and Caddy gets its site from the command line.
+# Set AX_PUBLIC_URL, AX_REPO_URL and AX_API_KEY in the stack editor. Agents connect to
+# <AX_PUBLIC_URL>/projects/<AX_PROJECT_ID>/mcp with "Authorization: Bearer <AX_API_KEY>".
+# Deployment Center: https://getax.wenneker.io/deploy/
+name: ax-mcp
+
+services:
+  ax:
+    # The ax release this file was published with (deploy/scripts/set-version.mjs).
+    image: ghcr.io/garywenneker/ax-slim:2026.3.0-server
+    environment:
+      AX_PUBLIC_URL: ${AX_PUBLIC_URL:?set AX_PUBLIC_URL to https://<your domain>}
+      AX_REPO_URL: ${AX_REPO_URL:?set AX_REPO_URL to the git URL of the repository to serve}
+      AX_API_KEY: ${AX_API_KEY:?set AX_API_KEY to a random key of at least 32 characters}
+      AX_API_KEY_WRITE: ${AX_API_KEY_WRITE:-0}
+      AX_PROJECT_ID: ${AX_PROJECT_ID:-project}
+      # The checkout, the index and user state live on the ax-data volume.
+      AX_WORKDIR: /home/ax/project
+    volumes:
+      - ax-data:/home/ax
+    # Not published: only Caddy reaches ax, on the private network of this stack.
+    restart: unless-stopped
+    stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      # The image has perl but no curl; ask /health on the server port. The script
+      # has no spaces: Podman splits a CMD healthcheck on spaces.
+      test: ["CMD", "perl", "-MIO::Socket::INET", "-e", "$$s=IO::Socket::INET->new(PeerAddr=>q(127.0.0.1),PeerPort=>$$ENV{PORT}||8080,Timeout=>3)||exit(1);$$s->print(qq(GET\\x20/health\\x20HTTP/1.0\\r\\nHost:localhost\\r\\n\\r\\n));exit(join(q(),<$$s>)=~/\"ready\":true/?0:1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # The first start clones and indexes the repository.
+      start_period: 15m
+
+  caddy:
+    image: docker.io/library/caddy:2.10.2
+    # Equivalent of deploy/docker/Caddyfile: HTTPS for AX_PUBLIC_URL, proxied to ax:8080.
+    command: ["caddy", "reverse-proxy", "--from", "${AX_PUBLIC_URL}", "--to", "ax:8080"]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - ax
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  ax-data:
+  caddy-data:
+  caddy-config:

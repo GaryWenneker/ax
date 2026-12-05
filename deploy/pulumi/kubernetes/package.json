@@ -1,0 +1,19 @@
+{
+  "name": "ax-mcp-kubernetes",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pulumi program that installs the ax headless remote MCP server with the ax-mcp Helm chart. https://getax.wenneker.io/deploy/",
+  "main": "index.ts",
+  "license": "MIT",
+  "scripts": {
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@pulumi/kubernetes": "4.35.1",
+    "@pulumi/pulumi": "3.274.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.9.3"
+  }
+}

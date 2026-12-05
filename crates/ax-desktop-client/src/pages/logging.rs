@@ -320,10 +320,11 @@ fn parse_trace_line(raw: &str, id: u64) -> TraceEntry {
     TraceEntry {
         id: format!("t{id}"),
         raw: raw.to_string(),
-        time: if time.len() > 19 {
-            time[11..19].to_string()
-        } else {
-            time
+        // `2026-11-28T12:34:56.789Z` shows as `12:34:56`; anything else
+        // (also text with multibyte characters) is shown as it is.
+        time: match time.get(11..19) {
+            Some(clock) if time.len() > 19 => clock.to_string(),
+            _ => time,
         },
         kind,
         tool,
@@ -347,5 +348,24 @@ fn truncate(s: &str, n: usize) -> String {
         s.to_string()
     } else {
         format!("{}…", s.chars().take(n).collect::<String>())
+    }
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::parse_trace_line;
+
+    #[test]
+    fn a_multibyte_first_token_does_not_panic() {
+        let entry = parse_trace_line("2026-11-28é12:34:56.789Z inbound ax_explore", 1);
+        assert!(!entry.time.is_empty());
+        let entry = parse_trace_line("ééééééééééééééé inbound", 2);
+        assert!(!entry.time.is_empty());
+    }
+
+    #[test]
+    fn an_iso_timestamp_shows_the_clock_time() {
+        let entry = parse_trace_line("2026-11-28T12:34:56.789Z inbound ax_explore", 1);
+        assert_eq!(entry.time, "12:34:56");
     }
 }

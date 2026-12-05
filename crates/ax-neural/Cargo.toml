@@ -1,6 +1,7 @@
 [package]
 name = "ax-neural"
-version = "10.1.2"
+version = "2026.3.0"
+license = "MIT"
 edition = "2021"
 description = "Required Ax Neural Intelligence. Stays on without ax.json. Does not link an ML runtime by default."
 

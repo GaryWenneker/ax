@@ -1,0 +1,29 @@
+# Enterprise overlay for the ax headless remote MCP server (ax-mcp): the base plus a
+# private Ingress with TLS (class "internal", host ax.internal.example.com, TLS Secret
+# ax-mcp-tls) and a stricter NetworkPolicy (egress only to DNS in kube-system and HTTPS).
+# Deployment Center: https://getax.wenneker.io/deploy/
+#
+# Before applying: create the Secret "ax-mcp" (AX_REPO_URL, AX_API_KEY) and the TLS Secret
+# "ax-mcp-tls" yourself, change the host and ingress class below to yours, then:
+#
+#   kubectl -n ax apply -k deploy/kustomize/overlays/enterprise
+#
+# Git clone over SSH (port 22) is blocked here: use an HTTPS repository URL.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+  - ingress.yaml
+
+patches:
+  # The public origin is the private ingress host.
+  - target:
+      kind: ConfigMap
+      name: ax-mcp-config
+    patch: |-
+      - op: replace
+        path: /data/AX_PUBLIC_URL
+        value: https://ax.internal.example.com
+  # Replace the base NetworkPolicy rules with the stricter ones.
+  - path: networkpolicy.yaml

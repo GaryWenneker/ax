@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::api::client::SharedClient;
+use std::sync::mpsc::Receiver;
+
+use crate::api::client::{spawn_fetch, SharedClient};
 use crate::api::ApiClient;
 use crate::pages::{self, Page, PageCtx};
 use crate::server::EmbeddedServer;
@@ -36,6 +38,14 @@ pub struct DesktopApp {
     memory: pages::memory::MemoryPage,
     policy: pages::policy::PolicyPage,
     agent: pages::agent::AgentPage,
+    bootstrap_pending: Option<Receiver<Result<Bootstrap, String>>>,
+}
+
+/// The first answers the window needs: version, stats and UI settings.
+struct Bootstrap {
+    version: Option<String>,
+    stats: Option<crate::api::Stats>,
+    ship_config: Option<crate::api::ShipConfigResponse>,
 }
 
 impl DesktopApp {
@@ -65,17 +75,47 @@ impl DesktopApp {
             memory: pages::memory::MemoryPage::default(),
             policy: pages::policy::PolicyPage::default(),
             agent: pages::agent::AgentPage::default(),
+            bootstrap_pending: None,
         };
         app.bootstrap();
         app
     }
 
+    /// Starts the first fetches in the background; `apply_bootstrap` takes
+    /// the answers in `update()`, so the window never waits on HTTP.
     fn bootstrap(&mut self) {
         let c = self.client.clone();
-        if let Ok(v) = c.version() {
-            self.version = v.version;
+        self.bootstrap_pending = Some(spawn_fetch(move || {
+            Ok(Bootstrap {
+                version: c.version().ok().map(|v| v.version),
+                stats: c.stats().ok(),
+                ship_config: c.ship_config().ok(),
+            })
+        }));
+    }
+
+    fn apply_bootstrap(&mut self) {
+        let Some(rx) = &self.bootstrap_pending else {
+            return;
+        };
+        let boot = match rx.try_recv() {
+            Ok(Ok(boot)) => boot,
+            Ok(Err(e)) => {
+                self.status_msg = format!("Embedded server: {e}");
+                self.bootstrap_pending = None;
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.bootstrap_pending = None;
+                return;
+            }
+        };
+        self.bootstrap_pending = None;
+        if let Some(v) = boot.version {
+            self.version = v;
         }
-        if let Ok(s) = c.stats() {
+        if let Some(s) = boot.stats {
             self.project_name = s.project_name.clone();
             self.status_msg = format!(
                 "{} · {} nodes · {} edges",
@@ -85,7 +125,7 @@ impl DesktopApp {
         } else {
             self.status_msg = "Waiting for embedded server…".into();
         }
-        if let Ok(cfg) = c.ship_config() {
+        if let Some(cfg) = boot.ship_config {
             self.show_savings = cfg.config.ui.show_savings;
             self.show_agent = cfg.config.ui.show_agent_terminal;
             self.settings.seed(cfg.config);
@@ -119,11 +159,13 @@ impl DesktopApp {
 }
 
 impl eframe::App for DesktopApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.apply_bootstrap();
         // Keep UI alive while SSE streams deliver.
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
 
-        egui::TopBottomPanel::top("titlebar").show(ctx, |ui| {
+        egui::Panel::top("titlebar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(egui::RichText::new("ax").color(theme::ACCENT).strong());
                 ui.label(egui::RichText::new("/ graph + policy").weak());
@@ -137,7 +179,7 @@ impl eframe::App for DesktopApp {
             });
         });
 
-        egui::TopBottomPanel::bottom("statusbar").show(ctx, |ui| {
+        egui::Panel::bottom("statusbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(&self.status_msg);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -150,10 +192,10 @@ impl eframe::App for DesktopApp {
             });
         });
 
-        egui::SidePanel::left("sidebar")
-            .default_width(200.0)
+        egui::Panel::left("sidebar")
+            .default_size(200.0)
             .resizable(true)
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("Browse").small().weak());
                 ui.separator();
@@ -170,7 +212,7 @@ impl eframe::App for DesktopApp {
                 }
             });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             let mut pctx = PageCtx {
                 client: self.client.clone(),
                 status_msg: &mut self.status_msg,

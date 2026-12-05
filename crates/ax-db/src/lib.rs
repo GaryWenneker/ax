@@ -3,6 +3,7 @@
 pub mod builds;
 pub mod graph_history;
 pub mod hook_turns;
+pub mod index_state;
 pub mod integrity;
 pub mod migrations;
 pub mod queries;
@@ -113,6 +114,23 @@ where
     unreachable!("loop exits via return")
 }
 
+/// Fingerprint of `schema.sql` and the migration list, stored in
+/// `PRAGMA user_version` once both have run. FNV-1a, so it is stable across
+/// builds; a change to either gives a new value and the DDL runs again.
+fn schema_fingerprint() -> i32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes.iter().copied().chain(std::iter::once(0)) {
+            hash ^= u32::from(byte);
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+    };
+    feed(include_str!("schema.sql").as_bytes());
+    migrations::feed_fingerprint(&mut feed);
+    // Keep it positive and non-zero: 0 is a database that was never stamped.
+    ((hash & 0x7fff_ffff) | 1) as i32
+}
+
 /// `journal_size_limit` for `ax.db`: the WAL file is cut back to this size
 /// after a checkpoint resets it.
 pub const WAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
@@ -123,24 +141,24 @@ pub const WAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 /// writer are active, SQLite falls back to a PASSIVE checkpoint instead of
 /// waiting for them, so MCP readers are never stalled. A plain TRUNCATE would
 /// wait up to the full busy timeout.
+///
+/// The connection is detached from the pool and closed afterwards, so a
+/// cancelled or failed call can never hand a connection with a zero busy
+/// timeout back to the pool (`after_connect` does not run again on reuse).
 pub async fn checkpoint_truncate_nowait(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    let mut conn = pool.acquire().await?;
+    use sqlx::Connection;
+    let mut conn = pool.acquire().await?.detach();
     sqlx::query("PRAGMA busy_timeout = 0")
-        .execute(&mut *conn)
+        .execute(&mut conn)
         .await?;
     let checkpoint = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-        .execute(&mut *conn)
+        .execute(&mut conn)
         .await;
-    let restore = sqlx::query(&format!(
-        "PRAGMA busy_timeout = {}",
-        busy_timeout().as_millis()
-    ))
-    .execute(&mut *conn)
-    .await;
+    let _ = conn.close().await;
     match checkpoint {
-        Ok(_) => restore.map(|_| ()),
         // Busy only means the checkpoint stopped early (PASSIVE result).
-        Err(e) if is_sqlite_busy(&e) => restore.map(|_| ()),
+        Ok(_) => Ok(()),
+        Err(e) if is_sqlite_busy(&e) => Ok(()),
         Err(e) => Err(e),
     }
 }
@@ -170,18 +188,22 @@ impl Database {
                         Box::pin(async move {
                             // Belt-and-suspenders: connect options set busy_timeout, but
                             // re-apply on every pooled connection (Windows / sqlx quirks).
-                            sqlx::query(&format!("PRAGMA busy_timeout = {timeout_ms}"))
-                                .execute(&mut *conn)
-                                .await?;
+                            // Safe: integer milliseconds computed above.
+                            sqlx::query(sqlx::AssertSqlSafe(format!(
+                                "PRAGMA busy_timeout = {timeout_ms}"
+                            )))
+                            .execute(&mut *conn)
+                            .await?;
                             sqlx::query("PRAGMA wal_autocheckpoint = 1000")
                                 .execute(&mut *conn)
                                 .await?;
                             // Shrink the -wal file back to this size after a
                             // checkpoint; a full index otherwise leaves a WAL
                             // larger than the database itself.
-                            sqlx::query(&format!(
+                            // Safe: integer constant.
+                            sqlx::query(sqlx::AssertSqlSafe(format!(
                                 "PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES}"
-                            ))
+                            )))
                             .execute(&mut *conn)
                             .await?;
                             Ok(())
@@ -208,10 +230,43 @@ impl Database {
     }
 
     async fn initialize(&self) -> Result<(), AxError> {
+        // An up-to-date database needs no DDL. Skipping it keeps `open` to two
+        // reads, so a command that only reads (`ax status`, `ax query`) does
+        // not queue behind a running sync for the whole busy timeout.
+        let fingerprint = schema_fingerprint();
+        if self.schema_is_current(fingerprint).await {
+            return Ok(());
+        }
         schema::apply_initial_schema(&self.pool).await?;
         let current = migrations::get_current_version(&self.pool).await?;
         migrations::run_migrations(&self.pool, current).await?;
+        // Safe: `fingerprint` is an `i32` hash.
+        with_busy_retry(|| async {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA user_version = {fingerprint}"
+            )))
+            .execute(&self.pool)
+            .await
+        })
+        .await
+        .map_err(|e| AxError::Database(DatabaseError::new(format!("schema stamp: {e}"))))?;
         Ok(())
+    }
+
+    /// True when this build's schema and every migration already ran on this
+    /// file. Reads only. Any error counts as "not current", and the normal
+    /// path then runs and reports it.
+    async fn schema_is_current(&self, fingerprint: i32) -> bool {
+        let stamped: Result<(i32,), _> = sqlx::query_as("PRAGMA user_version")
+            .fetch_one(&self.pool)
+            .await;
+        if !matches!(stamped, Ok((v,)) if v == fingerprint) {
+            return false;
+        }
+        matches!(
+            migrations::get_current_version(&self.pool).await,
+            Ok(v) if v == migrations::CURRENT_SCHEMA_VERSION
+        )
     }
 
     pub fn pool(&self) -> &SqlitePool {
@@ -287,6 +342,51 @@ fn stat_inode(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reopen_does_not_wait_for_a_running_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILENAME);
+        let first = Database::open(&path).await.unwrap();
+
+        // A sync in another process: a write transaction that stays open.
+        let mut writer = first.pool().acquire().await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        let second = Database::open(&path).await.unwrap();
+        let version = migrations::get_current_version(second.pool())
+            .await
+            .unwrap();
+        assert_eq!(version, migrations::CURRENT_SCHEMA_VERSION);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "open waited {:?} behind the writer",
+            started.elapsed()
+        );
+
+        sqlx::query("ROLLBACK").execute(&mut *writer).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rewound_schema_version_runs_migrations_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILENAME);
+        let db = Database::open(&path).await.unwrap();
+        sqlx::query("DELETE FROM schema_versions WHERE version = ?")
+            .bind(migrations::CURRENT_SCHEMA_VERSION)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        drop(db);
+
+        let db = Database::open(&path).await.unwrap();
+        let version = migrations::get_current_version(db.pool()).await.unwrap();
+        assert_eq!(version, migrations::CURRENT_SCHEMA_VERSION);
+    }
 
     #[tokio::test]
     async fn busy_retry_stops_at_its_time_budget() {

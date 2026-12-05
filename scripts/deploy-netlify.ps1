@@ -71,17 +71,18 @@ if (-not $Preview) {
     $mainSha = (& git -C $root rev-parse origin/main).Trim()
     if ($headSha -ne $mainSha) { throw 'Local main must equal origin/main.' }
     Require-Command 'gh'
-    $ci = & gh run list --repo GaryWenneker/ax --workflow ci.yml --commit $headSha --limit 20 --json status,conclusion
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot verify main CI.' }
-    $runs = @($ci | ConvertFrom-Json)
-    $green = @($runs | Where-Object { $_.status -eq 'completed' -and $_.conclusion -eq 'success' })
-    if ($green.Count -lt 1) {
-        throw 'Production requires successful main workspace CI.'
-    }
+    # The website does not wait for workspace CI: a site change is no application change.
+    # The site's own build and tests below are its check.
     $published = & gh release view --repo GaryWenneker/ax --json tagName,assets
     if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve published downloads.' }
     $release = $published | ConvertFrom-Json
-    foreach ($asset in @('ax-win32-x64.zip', 'ax-win32-arm64.zip', 'ax-linux-x64.tar.gz', 'ax-linux-arm64.tar.gz', 'ax-darwin-x64.tar.gz', 'ax-darwin-arm64.tar.gz')) {
+    # The release ships headless ax (ax-slim-*) and ax-admin for every platform; the full ax is not released.
+    $required = foreach ($program in @('ax-slim', 'ax-admin')) {
+        foreach ($platform in @('win32-x64.zip', 'win32-arm64.zip', 'linux-x64.tar.gz', 'linux-arm64.tar.gz', 'darwin-x64.tar.gz', 'darwin-arm64.tar.gz')) {
+            "$program-$platform"
+        }
+    }
+    foreach ($asset in $required) {
         if ($asset -notin $release.assets.name) { throw "Published release is missing $asset." }
     }
     [System.IO.File]::WriteAllText((Join-Path $siteDir 'public/releases/latest.txt'), "$($release.tagName)`n", (New-Object System.Text.UTF8Encoding $false))
