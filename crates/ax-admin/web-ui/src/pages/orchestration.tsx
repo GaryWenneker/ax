@@ -9,7 +9,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
   CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, lastFireOf, mergeLogs, nextRunCall, nextUpcoming, runRows,
-  scheduleStatusWithFire, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
+  restoredAsLoading, scheduleStatusWithFire, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
   type Cell, type LogLine, type Row, type UpcomingTime,
 } from '../orchestrationModel';
 import { auditRows, limitsBody, limitsForm, overviewFacts, runsFilterOf, type LimitsForm } from '../orchestrationPagesModel';
@@ -167,7 +167,9 @@ export function useUpcoming(): { query: Query; now: number } {
     document.addEventListener('visibilitychange', shown);
     return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', shown); };
   }, [nav.active, refetch]);
-  return { query, now };
+  // A restored answer whose times have all passed is loading until this read returns (review 09-3).
+  const zone = viewerZone();
+  return { query: restoredAsLoading(query, (data) => upcomingInWeek(upcomingOf(data).entries, now, zone).length === 0), now };
 }
 
 /**
@@ -248,7 +250,7 @@ export function useTruthfulSchedules() {
   // SPEC-09 U7: a schedule that would fire but whose last fire was refused says why.
   return (rows: readonly Row[]): Row[] => rows.map((row) => ({
     ...row, enabled: row.status ?? null,
-    status: scheduleStatusWithFire(row.status === 'active', ctx, lastFireOf(row.lastOutcome ? { at: row.lastFireAt, outcome: row.lastOutcome, reason: row.lastReason, runId: row.lastRunId } : null)),
+    status: scheduleStatusWithFire(row.status === 'active', ctx, lastFireOf(row.lastOutcome ? { at: row.lastFireAt, outcome: row.lastOutcome, reason: row.lastReason, runId: row.lastRunId, notFiring: row.lastNotFiring } : null)),
   }));
 }
 

@@ -251,7 +251,8 @@ CREATE TABLE IF NOT EXISTS orch_events (
     dedupe_key TEXT UNIQUE,
     payload TEXT NOT NULL DEFAULT '{}',
     processed_at INTEGER,
-    external INTEGER NOT NULL DEFAULT 0
+    external INTEGER NOT NULL DEFAULT 0,
+    claimed_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS orch_event_outcomes (
     event_id TEXT NOT NULL,
@@ -298,8 +299,14 @@ CREATE TABLE IF NOT EXISTS orch_write_marks (
 ///   keys had their own namespace to `external:<key>` (review 09 M3), so a
 ///   redelivery finds its event and the old key no longer blocks an event of
 ///   ax. An old key whose prefixed form a later delivery already stored is
-///   dropped: that later event holds the key.
-pub const SCHEMA_VERSION: i64 = 9;
+///   dropped: that later event holds the key. The prefix test is
+///   case-sensitive, so a caller's own key that starts with `EXTERNAL:` moves
+///   as well.
+/// - Step 10 adds the claim lease of an event (`orch_events.claimed_at`,
+///   SPEC-09 U9): a pass that takes an event sets it, and `processed_at` is
+///   set only once the event is handled, so an event whose pass died is
+///   taken again when the lease ends. Old events have no claim.
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -438,7 +445,7 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
         sqlx::query(
             "UPDATE orch_events SET dedupe_key = NULL
              WHERE external = 1 AND dedupe_key IS NOT NULL
-             AND dedupe_key NOT LIKE 'external:%'
+             AND substr(dedupe_key, 1, 9) != 'external:'
              AND EXISTS (SELECT 1 FROM orch_events AS later
                          WHERE later.dedupe_key = 'external:' || orch_events.dedupe_key)",
         )
@@ -447,11 +454,17 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
         sqlx::query(
             "UPDATE orch_events SET dedupe_key = 'external:' || dedupe_key
              WHERE external = 1 AND dedupe_key IS NOT NULL
-             AND dedupe_key NOT LIKE 'external:%'",
+             AND substr(dedupe_key, 1, 9) != 'external:'",
         )
         .execute(&mut *tx)
         .await?;
         record(&mut tx, 9, now).await?;
+    }
+    if done < 10 {
+        // The claim lease of an event (SPEC-09 U9). A store made by step 1
+        // of this version already has it.
+        repair(&mut tx, &reference).await?;
+        record(&mut tx, 10, now).await?;
     }
     tx.commit().await?;
     Ok(())

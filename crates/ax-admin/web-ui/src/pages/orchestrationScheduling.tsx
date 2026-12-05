@@ -10,7 +10,7 @@ import { Frame } from '../components/cards';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, heldBack, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingDays, upcomingInWeek, upcomingOf, LAST_FIRE_REFUSED, viewerZone, weekDays, when, eventTypesOf,
+  agentRows, heldBack, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingDays, upcomingInWeek, upcomingOf, NOT_FIRING, viewerZone, weekDays, when, eventTypesOf,
   type LastFire, type Row,
 } from '../orchestrationModel';
 import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, type EventFilters } from '../orchestrationPagesModel';
@@ -22,7 +22,7 @@ import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
 import { failureOf } from '../viewState';
 import { Act, Listing, short, State, time, UpcomingItem, useAction, useHostDegraded, useTruthfulSchedules, useUpcoming } from './orchestration';
-import { Facts, ScheduleEditor } from './orchestrationEditors';
+import { Facts, FireTime, ScheduleEditor } from './orchestrationEditors';
 
 const TOOL = 'ax_orchestration';
 
@@ -32,21 +32,21 @@ export function RunLink({ id }: { id: string }) {
 }
 
 const lastFireOfRow = (row: Row): LastFire | null => (row.lastOutcome
-  ? { at: typeof row.lastFireAt === 'number' ? row.lastFireAt : null, outcome: String(row.lastOutcome), reason: String(row.lastReason ?? ''), runId: row.lastRunId ? String(row.lastRunId) : null }
+  ? { at: typeof row.lastFireAt === 'number' ? row.lastFireAt : null, outcome: String(row.lastOutcome), reason: String(row.lastReason ?? ''), runId: row.lastRunId ? String(row.lastRunId) : null, notFiring: row.lastNotFiring ? String(row.lastNotFiring) : null }
   : null);
 
 /**
- * A schedule's status: "Last fire refused" is said in words with a warning mark, not by colour alone,
- * with its time and reason on a second line; the status value stays "Last fire refused", so the
- * Status column filters on it (review 09-2 finding 6).
+ * A schedule's status: "Not firing" is said in words with a warning mark, not by colour alone, with
+ * the server's sentence on a second line; the status value stays "Not firing", so the Status column
+ * filters on it (SPEC-09 U7; reviews 09-2 finding 6, 09-3).
  */
 export function ScheduleStatus({ row }: { row: Row }) {
-  if (row.status === LAST_FIRE_REFUSED) {
+  if (row.status === NOT_FIRING) {
     const refused = refusedFire(lastFireOfRow(row));
     return (
       <span className="orch-status-refused">
-        <Badge icon="warning" label={LAST_FIRE_REFUSED} tone="danger" />
-        {refused && <span className="hint" data-field="refused-detail">{refused.detail}</span>}
+        <Badge icon="warning" label={NOT_FIRING} tone="danger" />
+        {refused && <span className="hint" data-field="refused-detail">{refused.sentence}</span>}
       </span>
     );
   }
@@ -66,7 +66,7 @@ export function NextTimes({ id, kind, endAt = null }: { id: string; kind: string
         empty={<p className="hint">{noFireTimeText(kind, endAt)}</p>}>
         {(data) => (
           <ol className="orch-times">
-            {nextTimesOf(data).map((entry) => <li key={entry.at}>{when(entry.at)} <span className="hint">your time</span>{entry.local && <> · <span className="mono">{entry.local}</span></>}</li>)}
+            {nextTimesOf(data).map((entry) => <FireTime key={entry.at} at={entry.at} local={entry.local} />)}
           </ol>
         )}
       </QueryView>
@@ -174,7 +174,8 @@ function LastFireFacts({ row }: { row: Row }) {
       {refused && row.enabled === 'active' && (
         <div className="orch-error" role="status">
           <strong>{refused.sentence}</strong>
-          <p>{refused.advice}</p>
+          {fire.at !== null && fire.at > 0 && <p data-field="refused-at">Refused at {when(fire.at)}.</p>}
+          {refused.advice && <p>{refused.advice}</p>}
         </div>
       )}
       {held && <p className="hint" role="status" data-field="held-back">{held}</p>}
@@ -402,8 +403,8 @@ function EventSources() {
   );
 }
 
-function FilterField({ label, children }: { label: string; children: ReactNode }) {
-  return <label className="admin-field"><span className="admin-field-label">{label}</span>{children}</label>;
+function FilterField({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return <label className="admin-field"><span className="admin-field-label">{label}</span>{children}{hint && <span className="admin-field-hint">{hint}</span>}</label>;
 }
 
 /** The event log: newest first, filtered by the server, each with what its schedules did. */
@@ -425,8 +426,8 @@ export function EventsPage() {
               {EVENT_OUTCOMES.map((outcome) => <option key={outcome} value={outcome}>{outcome.replace(/_/g, ' ')}</option>)}
             </select>
           </FilterField>
-          <FilterField label="Correlation"><input className="settings-input mono" value={draft.correlation} onChange={change('correlation')} /></FilterField>
-          <FilterField label="From run"><input className="settings-input mono" value={draft.fromRun} onChange={change('fromRun')} /></FilterField>
+          <FilterField label="Correlation" hint="A full id or its first 8 characters."><input className="settings-input mono" value={draft.correlation} onChange={change('correlation')} /></FilterField>
+          <FilterField label="From run" hint="A full run id or its first 8 characters."><input className="settings-input mono" value={draft.fromRun} onChange={change('fromRun')} /></FilterField>
           <div className="admin-actions">
             <button type="submit" className="btn btn-sm">Apply filters</button>
             {filtered && <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setDraft(NO_FILTERS); setApplied(NO_FILTERS); }}>Clear filters</button>}

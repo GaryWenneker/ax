@@ -845,7 +845,7 @@ async fn events_are_emitted_filtered_detailed_and_typed() {
         .await;
     assert_eq!(started["events"].as_array().map(Vec::len), Some(1));
     let none = p
-        .ok(json!({"action": "events", "correlation": "nothing", "fromRun": "r-ev"}))
+        .ok(json!({"action": "events", "correlation": "nothing-at-all", "fromRun": "r-ev-unknown"}))
         .await;
     assert_eq!(none["events"].as_array().map(Vec::len), Some(0));
 
@@ -1062,4 +1062,106 @@ async fn a_blocked_scheduled_run_states_its_reason_in_schedule_show() {
     let run = shown["lastFire"]["runId"].as_str().unwrap();
     let run = p.ok(json!({"action": "run", "id": run})).await;
     assert!(run.to_string().contains("budget_exceeded"), "{run}");
+}
+
+/// Review 09 round 3, findings 4, 6, U7: `scheduleShow` and `schedules`
+/// print the last fire on the schedule's clock with its zone, as `ax schedule
+/// show` does, and a refused one with the `Not firing: …` sentence, which
+/// `lastFire.notFiring` carries; `schedulePreview` lists 60 times, within
+/// the 1 to 100 that `ax schedule preview --count` takes.
+#[tokio::test]
+async fn a_refused_last_fire_is_shown_on_the_schedules_clock_with_not_firing() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "button", "agent": "helper",
+        "trigger": {"kind": "manual"}, "timezone": "Europe/Amsterdam"}}),
+    )
+    .await;
+    p.refused(json!({"action": "scheduleTrigger", "id": "button"}))
+        .await;
+    let shown = p
+        .ok(json!({"action": "scheduleShow", "id": "button"}))
+        .await;
+    let at = shown["lastFire"]["at"].as_i64().unwrap();
+    let text = shown["text"].as_str().unwrap();
+    let local = ax_orchestrator::describe::wall_time(at, "Europe/Amsterdam");
+    assert!(text.contains(&local), "{text}");
+    assert!(!text.contains(&at.to_string()), "no raw epoch: {text}");
+    let sentence = "Not firing: agent `helper` is disabled — enable it or pause this schedule";
+    assert_eq!(shown["lastFire"]["notFiring"], json!(sentence), "{shown}");
+    assert!(text.contains(sentence), "{text}");
+    let listed = p.ok(json!({"action": "schedules"})).await;
+    assert_eq!(
+        listed["schedules"][0]["lastFire"]["notFiring"],
+        json!(sentence),
+        "{listed}"
+    );
+    assert!(
+        listed["text"].as_str().unwrap().contains(sentence),
+        "{listed}"
+    );
+    let history = p
+        .ok(json!({"action": "scheduleHistory", "id": "button"}))
+        .await;
+    assert_eq!(
+        history["lastFire"]["notFiring"],
+        json!(sentence),
+        "{history}"
+    );
+
+    // `schedulePreview` lists 60 fire times, within the 1 to 100 that `ax
+    // schedule preview --count` takes; a count is not an argument of it.
+    let draft = json!({"id": "draft", "agent": "helper",
+        "trigger": {"kind": "interval", "everySecs": 3600}});
+    let preview = p
+        .ok(json!({"action": "schedulePreview", "body": draft}))
+        .await;
+    assert_eq!(
+        preview["times"].as_array().map(Vec::len),
+        Some(60),
+        "{preview}"
+    );
+}
+
+/// U5 (review 09 round 3): `events` takes a run id or correlation id prefix
+/// of 8 characters or more, as the admin shows them; a shorter one is
+/// refused.
+#[tokio::test]
+async fn events_take_a_run_and_correlation_prefix_of_eight_or_more() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    p.run("0123456789abcdef", "helper", "completed", None, 1)
+        .await;
+    let caused = ax_orchestrator::events::emit(
+        p.db.pool(),
+        ax_orchestrator::events::NewEvent {
+            r#type: "custom.done".into(),
+            source: "ax".into(),
+            payload: json!({}),
+            dedupe_key: None,
+            causation_run: Some("0123456789abcdef".into()),
+        },
+    )
+    .await
+    .unwrap();
+    p.ok(json!({"action": "eventEmit", "type": "custom.other"}))
+        .await;
+    for from_run in ["0123456789abcdef", "01234567"] {
+        let found = p.ok(json!({"action": "events", "fromRun": from_run})).await;
+        let found = found["events"].as_array().unwrap();
+        assert_eq!(found.len(), 1, "{from_run}: {found:?}");
+        assert_eq!(found[0]["id"], json!(caused.id));
+    }
+    let short = &caused.correlation_id[..8];
+    let found = p
+        .ok(json!({"action": "events", "correlation": short}))
+        .await;
+    assert_eq!(found["events"][0]["id"], json!(caused.id), "{found}");
+    for (argument, value) in [("fromRun", "0123456"), ("correlation", "abc")] {
+        let refused = p
+            .refused(json!({"action": "events", argument: value}))
+            .await;
+        assert!(refused.contains("at least 8"), "{argument}: {refused}");
+    }
 }

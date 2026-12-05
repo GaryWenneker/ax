@@ -6,7 +6,7 @@ import { ErrorState } from '../components/QueryView';
 import {
   calendar, CRON_PRESETS, CUSTOM_EVENT, describeCron, editedSchedule, EMPTY_SCHEDULE, eventTypeChoice, eventTypeFromChoice, eventTypesOf, KNOWN_EVENT_TYPES,
   parseSource, saveArgs, saveRefusal, scheduleBody, scheduleForm, scheduleProblems, show, when, workflowGraph, type ScheduleForm,
-  keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, previewKeyOf, zonedToUtc, type HeldSchedulePreview,
+  keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, previewKeyOf, previewTimesOf, zonedToUtc, zoneOptions, type HeldSchedulePreview,
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -160,6 +160,11 @@ const ZONES: readonly string[] = (() => {
   const zones = supported ? supported('timeZone') : [];
   return zones.includes('UTC') ? zones : ['UTC', ...zones];
 })();
+
+/** One fire time: your time, then the schedule's own clock beside it (SPEC-09 G8): the drawer's and the editor's lists. */
+export function FireTime({ at, local }: { at: number; local: string }) {
+  return <li>{when(at)} <span className="hint">your time</span>{local && <> · <span className="mono">{local}</span></>}</li>;
+}
 
 /** What an open schedule form holds that is not saved, and whether its save is in flight. */
 export interface ScheduleFormState { changed: boolean; busy: boolean }
@@ -391,7 +396,7 @@ function ScheduleFields({ form, setForm, agents, editId, preview: held, setPrevi
         {form.kind === 'once' && <label className="admin-field"><span className="admin-field-label">At</span><input className="settings-input" type="datetime-local" value={form.at} onChange={(e) => set('at', e.target.value)} /><span className="admin-field-hint">On the clock of the timezone below ({form.timezone}).</span></label>}
         {form.kind === 'event' && <EventFields form={form} set={set} />}
         <label className="admin-field"><span className="admin-field-label">Timezone</span>
-          <select className="settings-input" value={form.timezone} onChange={(e) => set('timezone', e.target.value)}>{ZONES.map((zone) => <option key={zone}>{zone}</option>)}</select>
+          <select className="settings-input" value={form.timezone} onChange={(e) => set('timezone', e.target.value)}>{zoneOptions(ZONES, form.timezone).map((zone) => <option key={zone}>{zone}</option>)}</select>
         </label>
         <label className="admin-field"><span className="admin-field-label">While the previous run is going</span>
           <select className="settings-input" value={form.overlap} onChange={(e) => set('overlap', e.target.value)}><option value="skip">skip this one</option><option value="queue">queue it</option><option value="replace">replace the previous run</option><option value="parallel">run in parallel</option></select>
@@ -418,9 +423,12 @@ function ScheduleFields({ form, setForm, agents, editId, preview: held, setPrevi
           <h3>Next ten</h3>
           {preview.times.length === 0 ? <p className="hint">{noFireTimeText(form.kind, form.endAt.trim() ? zonedToUtc(form.endAt, form.timezone) : null)}</p> : (
             <>
-              <ol className="orch-times">{preview.times.slice(0, 10).map((time) => <li key={time}>{when(time)}</li>)}</ol>
+              <ol className="orch-times">{previewTimesOf(preview.times.slice(0, 10), form.timezone).map((time) => <FireTime key={time.at} at={time.at} local={time.local} />)}</ol>
               <h3>Calendar</h3>
-              <ul className="orch-calendar">{calendar(preview.times).map((day) => <li key={day.day}><strong>{day.day}</strong><span>{day.times.join('  ')}</span></li>)}</ul>
+              <p className="hint">Days on the clock of {form.timezone}; each time is yours, then the schedule's.</p>
+              <ul className="orch-calendar">{calendar(preview.times, form.timezone).map((day) => (
+                <li key={day.key}><strong>{day.day}</strong><span>{day.times.map((time, i) => <span key={time.at}>{i > 0 && ', '}{time.yours} <span className="mono">({time.wall})</span></span>)}</span></li>
+              ))}</ul>
             </>
           )}
         </section>

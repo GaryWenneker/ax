@@ -196,6 +196,91 @@ pub struct LastFire {
     pub outcome: String,
     pub reason: String,
     pub run_id: Option<String>,
+    /// For a `refused` fire, the one sentence every surface shows (SPEC-09
+    /// U7): `Not firing: <reason> — <what to do>`; see [`not_firing`].
+    /// `None` for any other outcome.
+    pub not_firing: Option<String>,
+}
+
+/// The sentence a schedule whose last fire was refused shows on the
+/// Schedules page, in `ax schedule show` and in `scheduleShow`/`schedules`
+/// (SPEC-09 U7): `Not firing: <reason> — <advice>`, for `agent` the
+/// schedule's agent. Only `refused` means the schedule cannot fire as it
+/// is: `skipped`, `cooldown`, `rate_limited`, `missed` and `expired` hold
+/// one fire back and the next one goes ahead, and `started` fired. Each
+/// cause run creation names has its own advice:
+///
+/// - the agent is disabled: enable it or pause this schedule;
+/// - the agent is archived: unarchive it or pause this schedule;
+/// - the agent does not exist: create it or point the schedule elsewhere;
+/// - the agent is a template: point the schedule at an agent made from it;
+/// - no runtime for the vendor: install it here or give the agent another;
+/// - the kill switch is on: turn it off;
+/// - over budget: raise the period limit or wait for the next period;
+/// - a runtime that cannot enforce a restriction: loosen it or pick a
+///   vendor that enforces it;
+/// - anything else: fix the cause or pause this schedule.
+pub fn not_firing(outcome: &str, reason: &str, agent: &str) -> Option<String> {
+    if outcome != "refused" {
+        return None;
+    }
+    // The error's own prefix says which error it was; the sentence starts
+    // with what happened.
+    let what = ["invalid definition: ", "failed: ", "orchestration is off: "]
+        .iter()
+        .find_map(|prefix| reason.strip_prefix(prefix))
+        .unwrap_or(reason)
+        .trim();
+    let named = format!("agent {agent} ");
+    let (what, advice) = if what == format!("{named}is disabled") {
+        (
+            format!("agent `{agent}` is disabled"),
+            "enable it or pause this schedule".to_string(),
+        )
+    } else if what == format!("{named}is archived") {
+        (
+            format!("agent `{agent}` is archived"),
+            "unarchive it or pause this schedule".to_string(),
+        )
+    } else if what == format!("{named}was not found") || what == format!("{named}does not exist") {
+        (
+            format!("agent `{agent}` does not exist"),
+            "create it or point this schedule at another agent".to_string(),
+        )
+    } else if what == "a template cannot run" {
+        (
+            format!("agent `{agent}` is a template, which cannot run"),
+            "point this schedule at an agent made from it".to_string(),
+        )
+    } else if what.starts_with("no runtime") {
+        (
+            what.to_string(),
+            format!(
+                "install that vendor's command on this machine or give agent `{agent}` another vendor"
+            ),
+        )
+    } else if what == "the kill switch is on" {
+        (
+            what.to_string(),
+            "turn it off to let schedules fire again".to_string(),
+        )
+    } else if what.starts_with("over budget") {
+        (
+            what.to_string(),
+            "raise the period limit or wait for the next period".to_string(),
+        )
+    } else if what.starts_with("blocked: this runtime cannot enforce") {
+        (
+            what.to_string(),
+            "loosen the agent's restrictions or give it a vendor that enforces them".to_string(),
+        )
+    } else {
+        (
+            what.to_string(),
+            "fix the cause or pause this schedule".to_string(),
+        )
+    };
+    Some(format!("Not firing: {what} — {advice}"))
 }
 
 /// A schedule with its stored state.
@@ -542,25 +627,32 @@ fn project(registry: &Registry) -> Result<&SqlitePool> {
 
 fn record(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduleRecord> {
     let body: String = row.try_get("body")?;
+    let schedule: Schedule =
+        serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?;
     Ok(ScheduleRecord {
-        schedule: serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?,
         version: row.try_get("version")?,
         enabled: row.try_get::<i64, _>("enabled")? != 0,
         next_run_at: row.try_get("next_run_at")?,
         last_run_at: row.try_get("last_run_at")?,
         last_fire: match row.try_get::<Option<i64>, _>("last_fire_at")? {
-            Some(at) => Some(LastFire {
-                at,
-                outcome: row
+            Some(at) => {
+                let outcome: String = row
                     .try_get::<Option<String>, _>("last_fire_outcome")?
-                    .unwrap_or_default(),
-                reason: row
+                    .unwrap_or_default();
+                let reason: String = row
                     .try_get::<Option<String>, _>("last_fire_reason")?
-                    .unwrap_or_default(),
-                run_id: row.try_get("last_fire_run")?,
-            }),
+                    .unwrap_or_default();
+                Some(LastFire {
+                    at,
+                    not_firing: not_firing(&outcome, &reason, &schedule.agent),
+                    outcome,
+                    reason,
+                    run_id: row.try_get("last_fire_run")?,
+                })
+            }
             None => None,
         },
+        schedule,
     })
 }
 
@@ -682,6 +774,9 @@ pub async fn save_as(
     .bind(now)
     .execute(&mut *tx)
     .await?;
+    // A waiting debounced fire belongs to the schedule as it was: the change
+    // drops it, and its event says why (review 09 round 3).
+    crate::events::drop_pending(&mut tx, &schedule.id, crate::events::Dropped::Changed).await?;
     tx.commit().await?;
     runs::audit(
         pool,
@@ -735,6 +830,7 @@ pub async fn set_enabled(
     // last fire and its next time, and pausing a paused one changes nothing
     // (review 09 round 2). The state is compared in the statement itself, so
     // of two calls that race only one changes it.
+    let mut tx = pool.begin().await?;
     let changed = sqlx::query(
         "UPDATE orch_schedules SET enabled = ?1, next_run_at = ?2, updated_at = ?3,
             last_fire_at = CASE WHEN ?1 THEN NULL ELSE last_fire_at END,
@@ -747,12 +843,19 @@ pub async fn set_enabled(
     .bind(next)
     .bind(now_ms())
     .bind(id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if changed == 0 {
+        tx.rollback().await?;
         return get(pool, id).await;
     }
+    // A pause drops a waiting debounced fire, and its event says why
+    // (review 09 round 3); resuming does not bring it back.
+    if !enabled {
+        crate::events::drop_pending(&mut tx, id, crate::events::Dropped::Paused).await?;
+    }
+    tx.commit().await?;
     runs::audit(
         pool,
         actor,
@@ -786,6 +889,9 @@ pub async fn delete(registry: &Registry, id: &str, actor: &str) -> Result<()> {
     ] {
         sqlx::query(statement).bind(id).execute(&mut *tx).await?;
     }
+    // The outcome row of a waiting debounced fire stays, with why, so the
+    // event's detail says what became of it (review 09 round 3).
+    crate::events::drop_pending(&mut tx, id, crate::events::Dropped::Deleted).await?;
     tx.commit().await?;
     runs::audit(pool, actor, "schedule.delete", id, "").await
 }
@@ -816,7 +922,7 @@ pub async fn duplicate(
 }
 
 /// Store the last fire attempt of a schedule (SPEC-09 C7).
-async fn record_fire(
+pub(crate) async fn record_fire(
     pool: &SqlitePool,
     id: &str,
     at: i64,

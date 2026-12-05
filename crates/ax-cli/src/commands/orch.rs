@@ -460,9 +460,15 @@ pub enum EventCommand {
             help = "Only events with this outcome for a schedule (started, pending, cooldown, ...)"
         )]
         outcome: Option<String>,
-        #[arg(long, help = "Only events with this correlation id")]
+        #[arg(
+            long,
+            help = "Only events with this correlation id, or the first 8 or more characters of it"
+        )]
         correlation: Option<String>,
-        #[arg(long, help = "Only events caused by this run")]
+        #[arg(
+            long,
+            help = "Only events caused by this run: its id, or the first 8 or more characters of it"
+        )]
         from_run: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: i64,
@@ -1680,17 +1686,24 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
     }
 }
 
-/// The last fire attempt of a schedule, in words (SPEC-09 C7).
+/// The last fire attempt of a schedule, in words (SPEC-09 C7), and for a
+/// refused one the `Not firing: …` sentence the admin and `scheduleShow`
+/// show (U7).
 fn print_last_fire(record: &schedule::ScheduleRecord) {
     match &record.last_fire {
         None => println!("Last fire: none yet"),
-        Some(fire) => println!(
-            "Last fire: {} at {}{}{}",
-            fire.outcome,
-            describe::wall_time(fire.at, &record.schedule.timezone),
-            if fire.reason.is_empty() { "" } else { ": " },
-            fire.reason
-        ),
+        Some(fire) => {
+            println!(
+                "Last fire: {} at {}{}{}",
+                fire.outcome,
+                describe::wall_time(fire.at, &record.schedule.timezone),
+                if fire.reason.is_empty() { "" } else { ": " },
+                fire.reason
+            );
+            if let Some(sentence) = &fire.not_firing {
+                println!("{sentence}");
+            }
+        }
     }
 }
 
@@ -1871,7 +1884,11 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             Ok(())
         }
         ScheduleCommand::Preview { file, count, json } => {
-            // The twin of `schedulePreview`: the checks of a save, nothing stored.
+            // The twin of `schedulePreview`: the checks of a save, nothing
+            // stored. The same bound as `next` and `scheduleNext {count}`.
+            if !(1..=100).contains(&count) {
+                return Err(format!("--count is 1 to 100, not {count}"));
+            }
             let draft: Schedule = parse(&file)?;
             schedule::validate(&draft).map_err(err)?;
             let times = schedule::next_times(&draft, runs::now_ms(), count).map_err(err)?;
@@ -1901,7 +1918,10 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
                 .await
                 .map_err(err)?;
             if json {
-                return print_json(&found);
+                // The shape of `scheduleHistory`.
+                return print_json(&serde_json::json!({
+                    "id": id, "runs": found, "lastFire": record.last_fire,
+                }));
             }
             print_last_fire(&record);
             for run in found {

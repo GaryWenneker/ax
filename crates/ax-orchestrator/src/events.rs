@@ -126,14 +126,21 @@ pub async fn list(pool: &SqlitePool, limit: i64) -> Result<Vec<Event>> {
         .collect()
 }
 
+/// The shortest start of an id that the `correlation` and `fromRun`
+/// filters take: the admin shows ids cut to 8 characters (SPEC-09 U5).
+pub const MIN_ID_PREFIX: usize = 8;
+
 /// What [`query`] keeps: every field that is set must match (SPEC-09 U5).
 #[derive(Debug, Clone, Default)]
 pub struct EventQuery {
     pub r#type: Option<String>,
     /// Events with this outcome for at least one schedule.
     pub outcome: Option<String>,
+    /// Events with this correlation id, or one that starts with it (at
+    /// least [`MIN_ID_PREFIX`] characters).
     pub correlation: Option<String>,
-    /// Events caused by this run.
+    /// Events caused by this run, given as its id or the start of it (at
+    /// least [`MIN_ID_PREFIX`] characters).
     pub from_run: Option<String>,
     pub limit: i64,
 }
@@ -199,13 +206,28 @@ pub struct EventTypes {
 /// Events that match `query`, newest first, each with its outcomes. The
 /// filters are applied by the database, so `limit` counts matching events.
 pub async fn query(pool: &SqlitePool, query: &EventQuery) -> Result<Vec<EventSummary>> {
+    for (name, value) in [
+        ("correlation", &query.correlation),
+        ("fromRun", &query.from_run),
+    ] {
+        if let Some(value) = value {
+            if value.chars().count() < MIN_ID_PREFIX {
+                return Err(Error::Invalid(format!(
+                    "{name} is an id or the start of one with at least {MIN_ID_PREFIX} \
+                     characters, not {value:?}"
+                )));
+            }
+        }
+    }
     ensure_schema(pool).await?;
+    // An id or its start: compared with `substr`, so `%` and `_` in the
+    // value are characters, not a pattern.
     let found: Vec<Event> = sqlx::query(
         "SELECT * FROM orch_events
          WHERE (?1 IS NULL OR type = ?1)
            AND (?2 IS NULL OR id IN (SELECT event_id FROM orch_event_outcomes WHERE outcome = ?2))
-           AND (?3 IS NULL OR correlation_id = ?3)
-           AND (?4 IS NULL OR causation_run = ?4)
+           AND (?3 IS NULL OR substr(correlation_id, 1, length(?3)) = ?3)
+           AND (?4 IS NULL OR substr(causation_run, 1, length(?4)) = ?4)
          ORDER BY at DESC, rowid DESC LIMIT ?5",
     )
     .bind(&query.r#type)
@@ -697,6 +719,13 @@ pub fn event_prompt(base: &str, event: &Event) -> String {
     prompt
 }
 
+/// How long a pass's claim on an event holds (SPEC-09 U9): 5 minutes. A
+/// pass handles an event in well under a second; a claim older than this
+/// belongs to a pass that died, and the next pass takes the event again.
+/// The handling is idempotent, so a slow pass whose claim ran out and the
+/// pass that took over still create one run per schedule.
+pub const CLAIM_LEASE_MS: i64 = 5 * 60_000;
+
 /// Match every unprocessed event to the enabled schedules with an event
 /// trigger, and create their runs; see [`process_at`].
 pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
@@ -706,19 +735,21 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
 /// One pass of the events engine at time `now` (milliseconds since the
 /// epoch; tests pass their own clock).
 ///
-/// Each event is claimed first: one statement marks it processed only when
-/// no other pass did, so two schedulers on one database never both handle
-/// it (SPEC-09 U9). When handling the event returns an error (a database
-/// error, or the module switched off mid-pass), the claim is released and the
-/// pass stops, so the next pass handles the event again (review 09 M5, M6).
-/// The retry skips the schedules that already have an outcome for the
-/// event, so it neither overwrites nor reports again what the failed pass
-/// handled; a run made before its outcome was stored is found again by its
-/// run key, and reported once, by the retry (the failed pass reported
-/// nothing). A process that
-/// dies between the claim and the end of the handling leaves the event
-/// claimed without outcomes for the schedules it did not reach: that case
-/// stays at most once, never twice (a deviation from U9's at-least-once).
+/// Each event is claimed with a lease first (SPEC-09 U9): one statement sets
+/// its `claimed_at` only when no pass handled it and no other pass holds a
+/// claim younger than [`CLAIM_LEASE_MS`], so two schedulers on one database
+/// never both handle it. Once every schedule has handled the event, the pass
+/// marks it processed and drops the claim. When handling returns an error (a
+/// database error, or the module switched off mid-pass), the claim is
+/// dropped at once and the pass stops, so the next pass handles the event
+/// again (review 09 M5, M6). A process that dies while it handles an event
+/// leaves the claim behind; once the lease has run out, the next pass takes
+/// the event again. Either way the event is handled at least once, and a
+/// retry does no work twice: it skips the schedules that already have an
+/// outcome for the event, so it neither overwrites nor reports again what
+/// the earlier pass stored, and a run made before its outcome was stored is
+/// found again by its run key (`event:<schedule>:<event>`) and reported
+/// once, by the retry.
 ///
 /// Per listening schedule, in order: an event older than `maxAgeSecs` is
 /// `expired`; one caused by the schedule's own agent is `self_trigger`
@@ -727,10 +758,13 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
 /// waits as the schedule's pending fire: a later event replaces it (the
 /// replaced one is `debounced`), and the fire happens once no event came for
 /// `debounceSecs`, or `maxWaitSecs` after the first, with the last payload
-/// (SPEC-09 C3). Every fire goes through the schedule's one fire path
-/// (overlap, cooldown from the last started run, `maxRunsPerHour`; SPEC-09
-/// C8, C6), and its outcome is stored per event and as the schedule's last
-/// fire.
+/// (SPEC-09 C3). A pending fire that comes due more than `maxAgeSecs`
+/// after its deadline (the module was off, the kill switch on) is
+/// `expired` instead, per event and as the last fire. Changing, pausing or
+/// deleting the schedule drops its pending fire as `refused`. Every fire
+/// goes through the schedule's one fire path (overlap, cooldown from the
+/// last started run, `maxRunsPerHour`; SPEC-09 C8, C6), and its outcome is
+/// stored per event and as the schedule's last fire.
 pub async fn process_at(registry: &Registry, now: i64) -> Result<Vec<Run>> {
     registry.require(crate::settings::Access::Execute)?;
     let pool = registry
@@ -746,18 +780,27 @@ pub async fn process_at(registry: &Registry, now: i64) -> Result<Vec<Run>> {
         .filter(|record| record.enabled && matches!(record.schedule.trigger, Trigger::Event { .. }))
         .collect();
     let mut created = Vec::new();
+    // The lease is measured on the real clock: it is about whether the
+    // process that took the event still lives, not about the event's time.
     let pending = sqlx::query(
-        "SELECT * FROM orch_events WHERE processed_at IS NULL ORDER BY at, rowid LIMIT 200",
+        "SELECT * FROM orch_events
+         WHERE processed_at IS NULL AND (claimed_at IS NULL OR claimed_at < ?1)
+         ORDER BY at, rowid LIMIT 200",
     )
+    .bind(now_ms().saturating_sub(CLAIM_LEASE_MS))
     .fetch_all(pool)
     .await?;
     for row in &pending {
         let event = event_from(row)?;
+        let claim = now_ms();
         let claimed = sqlx::query(
-            "UPDATE orch_events SET processed_at = ?1 WHERE id = ?2 AND processed_at IS NULL",
+            "UPDATE orch_events SET claimed_at = ?1
+             WHERE id = ?2 AND processed_at IS NULL
+               AND (claimed_at IS NULL OR claimed_at < ?3)",
         )
-        .bind(now_ms())
+        .bind(claim)
         .bind(&event.id)
+        .bind(claim.saturating_sub(CLAIM_LEASE_MS))
         .execute(pool)
         .await?
         .rows_affected();
@@ -766,12 +809,20 @@ pub async fn process_at(registry: &Registry, now: i64) -> Result<Vec<Run>> {
         }
         if let Err(error) = handle_all(registry, pool, &schedules, &event, now, &mut created).await
         {
-            sqlx::query("UPDATE orch_events SET processed_at = NULL WHERE id = ?1")
-                .bind(&event.id)
-                .execute(pool)
-                .await?;
+            sqlx::query(
+                "UPDATE orch_events SET claimed_at = NULL WHERE id = ?1 AND claimed_at = ?2",
+            )
+            .bind(&event.id)
+            .bind(claim)
+            .execute(pool)
+            .await?;
             return Err(error);
         }
+        sqlx::query("UPDATE orch_events SET processed_at = ?1, claimed_at = NULL WHERE id = ?2")
+            .bind(now_ms())
+            .bind(&event.id)
+            .execute(pool)
+            .await?;
     }
     fire_due(registry, pool, now, &mut created).await?;
     Ok(created)
@@ -931,7 +982,7 @@ async fn handle(
             .trigger
             .max_wait_secs()
             .unwrap_or(*debounce_secs);
-        return fold(pool, &record.schedule.id, event, *debounce_secs, wait).await;
+        return fold(pool, record, event, *debounce_secs, wait).await;
     }
     fire_event(registry, pool, record, event, now, created).await
 }
@@ -941,11 +992,12 @@ async fn handle(
 /// write lock first, so two passes cannot both keep a different event.
 async fn fold(
     pool: &SqlitePool,
-    schedule_id: &str,
+    record: &ScheduleRecord,
     event: &Event,
     debounce_secs: u64,
     max_wait_secs: u64,
 ) -> Result<()> {
+    let schedule_id = record.schedule.id.as_str();
     let debounce = (debounce_secs as i64).saturating_mul(1000);
     let wait = (max_wait_secs as i64).saturating_mul(1000);
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -955,10 +1007,12 @@ async fn fold(
     .bind(schedule_id)
     .fetch_optional(&mut *tx)
     .await?;
+    // The latest fire time on the schedule's clock, as a schedule's other
+    // times are shown: `2026-03-29 03:00 +02:00 Europe/Amsterdam`.
     let waiting = |first: i64| {
         format!(
             "waiting for {debounce_secs} seconds without a matching event; it fires by {} at the latest",
-            first.saturating_add(wait)
+            crate::describe::wall_time(first.saturating_add(wait), &record.schedule.timezone)
         )
     };
     let outcome = |event_id: &str, outcome: &str, reason: String| EventOutcome {
@@ -1060,19 +1114,52 @@ async fn fire_pending(
     if claimed == 0 {
         return Ok(());
     }
-    let (Ok(event), Ok(record)) = (
-        get(pool, &event_id).await,
-        schedule::get(pool, &schedule_id).await,
-    ) else {
+    let Ok(event) = get(pool, &event_id).await else {
         return Ok(());
     };
     let fired = async {
-        if !record.enabled || !matches!(record.schedule.trigger, Trigger::Event { .. }) {
-            let reason = "the schedule was paused or changed before its quiet period ended";
-            return ignore(pool, &record, &event, "refused", reason.to_string()).await;
+        let record = match schedule::get(pool, &schedule_id).await {
+            Ok(record) => record,
+            // Deleted after this pass took the row; the outcome row stays,
+            // so the event's detail says what became of it.
+            Err(Error::NotFound(_)) => {
+                let reason = DELETED.to_string();
+                return note(pool, &event_id, &schedule_id, None, "refused", reason).await;
+            }
+            Err(error) => return Err(error),
+        };
+        // A save, pause or delete drops the pending fire itself; this check
+        // catches one that landed after this pass took the row: the event
+        // must still be one the schedule listens to as it is now.
+        let listens = match &record.schedule.trigger {
+            Trigger::Event {
+                event_type, filter, ..
+            } => event_type == &event.r#type && matches(filter, &event.payload),
+            _ => false,
+        };
+        if !record.enabled {
+            return ignore(pool, &record, &event, "refused", PAUSED.to_string()).await;
+        }
+        if !listens {
+            return ignore(pool, &record, &event, "refused", CHANGED.to_string()).await;
+        }
+        // The deadline itself is exempt from maxAgeSecs: the event was young
+        // enough when it entered, so a quiet period as long as the max age
+        // still fires (review 09 M1). A fire that comes due long after its
+        // deadline (the module was off, the kill switch on, ax not running)
+        // is checked against it from the deadline (review 09 round 3).
+        if let Trigger::Event { max_age_secs, .. } = &record.schedule.trigger {
+            let late = now.saturating_sub(deadline);
+            if late > (*max_age_secs as i64).saturating_mul(1000) {
+                let reason = format!(
+                    "the pending fire came due {} seconds ago; maxAgeSecs is {max_age_secs}",
+                    late / 1000
+                );
+                return refuse_fire(pool, &record, &event, now, "expired", reason).await;
+            }
         }
         if let Some((outcome, reason)) = refusal(&record, &event, now, Age::Skip) {
-            return ignore(pool, &record, &event, outcome, reason).await;
+            return refuse_fire(pool, &record, &event, now, outcome, reason).await;
         }
         fire_event(registry, pool, &record, &event, now, created).await
     }
@@ -1093,6 +1180,71 @@ async fn fire_pending(
         .await?;
     }
     fired
+}
+
+/// The refusal of a pending fire whose schedule was paused, changed or
+/// deleted before it fired (review 09 round 3).
+const PAUSED: &str = "the schedule was paused before it fired";
+const CHANGED: &str = "the schedule was changed before it fired";
+const DELETED: &str = "the schedule was deleted before it fired";
+
+/// Why a schedule's pending fire is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dropped {
+    Changed,
+    Deleted,
+    Paused,
+}
+
+/// Drop the pending debounced fire of `schedule_id`, if it has one, and
+/// store its event's outcome as `refused` with why (review 09 round 3). Runs
+/// inside the transaction of the save, delete or pause, so the change and
+/// the drop are one.
+pub(crate) async fn drop_pending(
+    conn: &mut sqlx::SqliteConnection,
+    schedule_id: &str,
+    why: Dropped,
+) -> Result<()> {
+    let event: Option<String> = sqlx::query_scalar(
+        "DELETE FROM orch_event_pending WHERE schedule_id = ?1 RETURNING event_id",
+    )
+    .bind(schedule_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(event_id) = event else {
+        return Ok(());
+    };
+    let reason = match why {
+        Dropped::Changed => CHANGED,
+        Dropped::Deleted => DELETED,
+        Dropped::Paused => PAUSED,
+    };
+    record_outcome_with(
+        &mut *conn,
+        &EventOutcome {
+            event_id,
+            schedule_id: schedule_id.to_string(),
+            run_id: None,
+            outcome: "refused".to_string(),
+            reason: reason.to_string(),
+            at: now_ms(),
+        },
+    )
+    .await
+}
+
+/// A due pending fire that does not fire: its outcome per event and as the
+/// schedule's last fire, as a fire attempt.
+async fn refuse_fire(
+    pool: &SqlitePool,
+    record: &ScheduleRecord,
+    event: &Event,
+    now: i64,
+    outcome: &str,
+    reason: String,
+) -> Result<()> {
+    schedule::record_fire(pool, &record.schedule.id, now, outcome, &reason, None).await?;
+    ignore(pool, record, event, outcome, reason).await
 }
 
 /// Fire `record` for `event` through the schedule's fire path, and store

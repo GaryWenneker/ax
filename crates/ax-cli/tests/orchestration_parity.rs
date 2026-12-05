@@ -532,8 +532,8 @@ fn schedule_and_event_reads_have_cli_twins() {
     assert_eq!(found[0]["outcomeSummary"], "waiting to be handled");
     for filter in [
         ["--outcome", "started"],
-        ["--correlation", "nothing"],
-        ["--from-run", "nothing"],
+        ["--correlation", "nothing-at-all"],
+        ["--from-run", "nothing-at-all"],
     ] {
         let none = ok(root, &["event", "list", filter[0], filter[1], "--json"]);
         assert_eq!(none.trim(), "[]", "{filter:?}: {none}");
@@ -748,4 +748,98 @@ fn event_emit_checks_its_source_and_type_as_in_mcp() {
     );
     let listed = ok(root, &["event", "list", "--json"]);
     assert!(!listed.contains("SYSTEM"), "{listed}");
+}
+
+/// Review 09 round 3, `cli-mcp-parity`: `ax schedule history --json` has the
+/// shape of `scheduleHistory` (`{id, runs, lastFire}`); `ax schedule show`
+/// prints the `Not firing: …` sentence that `lastFire.notFiring` carries, as
+/// `scheduleShow` does; `ax schedule preview --count` takes 1 to 100 as
+/// `schedulePreview {count}` does; `ax event list --from-run/--correlation`
+/// take a prefix of 8 characters or more, as `events` does.
+#[test]
+fn history_json_not_firing_preview_count_and_event_prefixes_match_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    ok(
+        root,
+        &[
+            "agent",
+            "create",
+            &write(
+                "agent.json",
+                r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+            ),
+        ],
+    );
+    let body = write(
+        "s.json",
+        r#"{"id": "button", "agent": "helper", "trigger": {"kind": "manual"}, "timezone": "Europe/Amsterdam"}"#,
+    );
+    ok(root, &["schedule", "create", &body]);
+    let history: serde_json::Value =
+        serde_json::from_str(&ok(root, &["schedule", "history", "button", "--json"])).unwrap();
+    assert_eq!(history["id"], "button", "{history}");
+    assert_eq!(history["runs"], serde_json::json!([]), "{history}");
+    assert_eq!(history["lastFire"], serde_json::Value::Null, "{history}");
+
+    // The agent is disabled: the trigger is refused.
+    refused(root, &["schedule", "trigger", "button"]);
+    let sentence = "Not firing: agent `helper` is disabled — enable it or pause this schedule";
+    let text = ok(root, &["schedule", "show", "button"]);
+    assert!(text.contains(sentence), "{text}");
+    assert!(text.contains("Europe/Amsterdam"), "{text}");
+    let shown: serde_json::Value =
+        serde_json::from_str(&ok(root, &["schedule", "show", "button", "--json"])).unwrap();
+    assert_eq!(shown["lastFire"]["notFiring"], sentence, "{shown}");
+    let history: serde_json::Value =
+        serde_json::from_str(&ok(root, &["schedule", "history", "button", "--json"])).unwrap();
+    assert_eq!(history["lastFire"]["outcome"], "refused", "{history}");
+    assert_eq!(history["lastFire"]["notFiring"], sentence, "{history}");
+    let listed = ok(root, &["schedule", "list", "--json"]);
+    assert!(listed.contains("notFiring"), "{listed}");
+
+    let draft = write(
+        "draft.json",
+        r#"{"id": "draft", "agent": "helper", "trigger": {"kind": "interval", "everySecs": 3600}}"#,
+    );
+    for count in ["0", "101"] {
+        let refused = refused(root, &["schedule", "preview", &draft, "--count", count]);
+        assert!(
+            refused.contains("--count is 1 to 100") && refused.contains(count),
+            "{count}: {refused}"
+        );
+    }
+    let hundred: serde_json::Value = serde_json::from_str(&ok(
+        root,
+        &["schedule", "preview", &draft, "--count", "100", "--json"],
+    ))
+    .unwrap();
+    assert_eq!(hundred["times"].as_array().map(Vec::len), Some(100));
+
+    for flag in ["--from-run", "--correlation"] {
+        let short = refused(root, &["event", "list", flag, "0123456"]);
+        assert!(short.contains("at least 8"), "{flag}: {short}");
+    }
+    let emitted: serde_json::Value =
+        serde_json::from_str(&ok(root, &["event", "emit", "custom.deploy", "--json"])).unwrap();
+    let correlation = emitted["correlationId"].as_str().unwrap();
+    let found: serde_json::Value = serde_json::from_str(&ok(
+        root,
+        &[
+            "event",
+            "list",
+            "--correlation",
+            &correlation[..8],
+            "--json",
+        ],
+    ))
+    .unwrap();
+    assert_eq!(found[0]["id"], emitted["id"], "{found}");
 }

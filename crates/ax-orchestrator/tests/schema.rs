@@ -303,6 +303,8 @@ async fn s8_step_nine_moves_outside_dedupe_keys_to_their_namespace() {
              VALUES ('mine', 'git.commit', 'ax', 4, 'mine', 'git.commit:abc', 0);
          INSERT INTO orch_events (id, type, source, at, correlation_id, external)
              VALUES ('unkeyed', 'custom.x', 'ci', 5, 'unkeyed', 1);
+         INSERT INTO orch_events (id, type, source, at, correlation_id, dedupe_key, external)
+             VALUES ('upper', 'custom.x', 'ci', 6, 'upper', 'EXTERNAL:deploy-9', 1);
          DELETE FROM orch_schema_version WHERE step >= 9",
     )
     .await;
@@ -332,6 +334,13 @@ async fn s8_step_nine_moves_outside_dedupe_keys_to_their_namespace() {
         "ax's own stay"
     );
     assert_eq!(key("unkeyed"), None);
+    // The prefix test is case-sensitive (review 09 round 3): a caller's key
+    // that starts with `EXTERNAL:` is a raw key like any other.
+    assert_eq!(
+        key("upper").as_deref(),
+        Some("external:EXTERNAL:deploy-9"),
+        "{keys:?}"
+    );
     // A redelivery is the stored event; ax's own key is free again.
     use ax_orchestrator::events::{self, NewEvent};
     let event = |r#type: &str, source: &str| NewEvent {
@@ -349,4 +358,44 @@ async fn s8_step_nine_moves_outside_dedupe_keys_to_their_namespace() {
         .await
         .unwrap();
     assert_ne!(real.id, "old");
+}
+
+/// SPEC-09 U9 (review 09 round 3): step 10 adds the claim lease of an event
+/// (`orch_events.claimed_at`) to a store that recorded step 9. Old events
+/// have no claim: a handled one stays handled, a waiting one is taken by the
+/// next pass.
+#[tokio::test]
+async fn s9_step_ten_adds_the_claim_lease_of_an_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("a.db"), false).await;
+    ensure_schema(&pool).await.unwrap();
+    // A store as step 9 left it.
+    script(
+        &pool,
+        "ALTER TABLE orch_events DROP COLUMN claimed_at;
+         INSERT INTO orch_events (id, type, source, at, correlation_id, processed_at)
+             VALUES ('handled', 'custom.x', 'ci', 1, 'handled', 2);
+         INSERT INTO orch_events (id, type, source, at, correlation_id)
+             VALUES ('waiting', 'custom.x', 'ci', 3, 'waiting');
+         DELETE FROM orch_schema_version WHERE step >= 10",
+    )
+    .await;
+    assert_eq!(schema_version(&pool).await.unwrap(), 9);
+    ensure_schema(&pool).await.unwrap();
+    assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
+    const { assert!(SCHEMA_VERSION >= 10) };
+    let have = columns(&pool, "orch_events").await;
+    assert!(have.iter().any(|c| c == "claimed_at"), "{have:?}");
+    let rows: Vec<(String, Option<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT id, processed_at, claimed_at FROM orch_events ORDER BY at")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("handled".to_string(), Some(2), None),
+            ("waiting".to_string(), None, None)
+        ]
+    );
 }

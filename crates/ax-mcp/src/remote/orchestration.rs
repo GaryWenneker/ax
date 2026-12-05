@@ -75,7 +75,7 @@ const ACTIONS: &[&str] = &[
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules (each with lastFire {at, outcome, reason, runId}: the last fire attempt since the schedule was last changed or resumed, started (the reason says when the run waits for approval), skipped, refused (also a run stopped by the period limits: over budget), rate_limited, cooldown or missed, and description: the trigger, overlap and missed policies and clock changes in words), scheduleShow (id: one schedule with its lastFire and description), scheduleUpcoming (from?, to?: milliseconds, default now to 7 days later; ids?: the fire times of every enabled cron, interval and once schedule in the window, ordered, at most 500 (capped says when more fall in it); each with at, atUtc, local (on the schedule's clock with offset and zone), dstShift (its offset differs from the schedule's previous entry), trigger, overlap and missed in words), scheduleNext (id, count?: 1 to 100, default 10; times and entries with atUtc and local), scheduleHistory (id, limit?: the schedule's runs, newest first, and its lastFire), schedulePreview, runs (id?: agent; event?: the event that started them; correlation?), run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events (type?, outcome?, correlation?, fromRun?, limit: filtered by the server, newest first; each with sourceLabel, outcomeCounts per outcome and outcomeSummary), event (id: the event with its redacted payload and rows: one per schedule outcome (scheduleId, outcome, reason, runId) and one per listening schedule without one (paused, waiting, not_matched)), eventTypes (the event types ax records, with their source, and the custom.* rule), workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDuplicate (id, newId: a copy with every other field, stored paused; refused with exists when newId is taken), scheduleDelete, schedulePause, scheduleResume, scheduleTrigger (requestId?: a repeated request is the first run), runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel, eventEmit (type, payload?, source?, key?: record a custom.<name> event from outside ax, as `ax event emit`; run.*, git.*, spec.*, plan.* and memory.* are reserved for ax and refused, and any other type is refused because no trigger can listen to it; source is 1 to 64 of A-Z, a-z, 0-9 and . _ : @ / - and is shown as external: <source>; a repeated key is the first event, and a key never matches an event ax records itself). agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules (each with lastFire {at, outcome, reason, runId, notFiring}: the last fire attempt since the schedule was last changed or resumed, started (the reason says when the run waits for approval), skipped, refused (also a run stopped by the period limits: over budget), rate_limited, cooldown, missed or expired (a debounced fire that came due more than maxAgeSecs after its quiet period ended); notFiring is set for a refused one only: \"Not firing: <reason> — <what to do>\", the sentence the admin shows; and description: the trigger, overlap and missed policies and clock changes in words), scheduleShow (id: one schedule with its lastFire and description), scheduleUpcoming (from?, to?: milliseconds, default now to 7 days later; ids?: the fire times of every enabled cron, interval and once schedule in the window, ordered, at most 500 (capped says when more fall in it); each with at, atUtc, local (on the schedule's clock with offset and zone), dstShift (its offset differs from the schedule's previous entry), trigger, overlap and missed in words), scheduleNext (id, count?: 1 to 100, default 10; times and entries with atUtc and local), scheduleHistory (id, limit?: {id, runs, lastFire}: the schedule's runs, newest first, and its lastFire), schedulePreview (body: the checks of a save and the next 60 fire times, nothing stored), runs (id?: agent; event?: the event that started them; correlation?), run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events (type?, outcome?, correlation?, fromRun?, limit: filtered by the server; correlation and fromRun take an id or its first 8 or more characters, a shorter value is refused; newest first; each with sourceLabel, outcomeCounts per outcome and outcomeSummary), event (id: the event with its redacted payload and rows: one per schedule outcome (scheduleId, outcome, reason, runId) and one per listening schedule without one (paused, waiting, not_matched)), eventTypes (the event types ax records, with their source, and the custom.* rule), workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDuplicate (id, newId: a copy with every other field, stored paused; refused with exists when newId is taken), scheduleDelete, schedulePause, scheduleResume, scheduleTrigger (requestId?: a repeated request is the first run), runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart, workflowApprove, workflowCancel, eventEmit (type, payload?, source?, key?: record a custom.<name> event from outside ax, as `ax event emit`; run.*, git.*, spec.*, plan.* and memory.* are reserved for ax and refused, and any other type is refused because no trigger can listen to it; source is 1 to 64 of A-Z, a-z, 0-9 and . _ : @ / - and is shown as external: <source>; a repeated key is the first event, and a key never matches an event ax records itself). agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -247,19 +247,28 @@ fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
     ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root)).shared()
 }
 
-/// One schedule in words, with its last fire attempt (SPEC-09 C7).
+/// One schedule in words, with its last fire attempt (SPEC-09 C7): the time
+/// on the schedule's clock with its offset and zone, as `ax schedule show`
+/// prints it, and for a refused fire the `Not firing: …` sentence (U7).
 fn schedule_text(record: &schedule::ScheduleRecord) -> String {
     let state = if record.enabled { "active" } else { "paused" };
     match &record.last_fire {
         None => format!("{} is {state}; it has not fired yet", record.schedule.id),
-        Some(fire) if fire.reason.is_empty() => format!(
-            "{} is {state}; last fire at {}: {}",
-            record.schedule.id, fire.at, fire.outcome
-        ),
-        Some(fire) => format!(
-            "{} is {state}; last fire at {}: {} ({})",
-            record.schedule.id, fire.at, fire.outcome, fire.reason
-        ),
+        Some(fire) => {
+            let mut text = format!(
+                "{} is {state}; last fire at {}: {}",
+                record.schedule.id,
+                describe::wall_time(fire.at, &record.schedule.timezone),
+                fire.outcome
+            );
+            if !fire.reason.is_empty() {
+                text.push_str(&format!(" ({})", fire.reason));
+            }
+            if let Some(sentence) = &fire.not_firing {
+                text.push_str(&format!(". {sentence}"));
+            }
+            text
+        }
     }
 }
 
@@ -833,10 +842,15 @@ async fn tool_as(
         "schedules" => {
             let schedules = schedule::list(&pool).await.map_err(err)?;
             let described: Vec<_> = schedules.iter().map(describe::described).collect();
-            (
-                format!("{} schedules", schedules.len()),
-                json!({ "schedules": value(&described)? }),
-            )
+            // Each schedule that cannot fire says so, as on the Schedules page
+            // and in `ax schedule show` (SPEC-09 U7).
+            let mut text = format!("{} schedules", schedules.len());
+            for record in &schedules {
+                if let Some(sentence) = record.last_fire.as_ref().and_then(|f| f.not_firing.as_ref()) {
+                    text.push_str(&format!("\n{}: {sentence}", record.schedule.id));
+                }
+            }
+            (text, json!({ "schedules": value(&described)? }))
         }
         "scheduleSave" => {
             let parsed: schedule::Schedule = serde_json::from_value(body()?).map_err(err)?;
@@ -1108,7 +1122,9 @@ async fn tool_as(
             )
         }
         "schedulePreview" => {
-            // Checks a schedule that is not stored yet and says when it would fire.
+            // Checks a schedule that is not stored yet and says when it would
+            // fire: 60 times, within the 1 to 100 that `ax schedule preview
+            // --count` and `scheduleNext` take.
             let parsed: schedule::Schedule = serde_json::from_value(body()?).map_err(err)?;
             schedule::validate(&parsed).map_err(err)?;
             let times = schedule::next_times(&parsed, runs::now_ms(), 60).map_err(err)?;

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, refusedFire, policyWords, scheduleBody, scheduleForm,
   scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT, nextTimesOf, nextUpcoming,
-  upcomingWeekEnd, upcomingInWeek, LAST_FIRE_REFUSED, noFireTimeText, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when,
+  upcomingWeekEnd, upcomingInWeek, NOT_FIRING, noFireTimeText, calendar, previewTimesOf, lastFireOf, restoredAsLoading, zoneOptions, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when,
 } from './orchestrationModel.ts';
 import { eventDetailOf, eventQuery, eventRows, runsFilterOf, EVENT_OUTCOMES } from './orchestrationPagesModel.ts';
 
@@ -123,14 +123,11 @@ test('U4: the table shows the server description; tokens only as a fallback', ()
   assert.equal(policyWords('An event older than 1 hour when ax handles it is not acted on.'), 'An event older than 1 hour when ax handles it is not acted on.');
 });
 
-test('U7, G20: a refused last fire reads "Last fire refused" with what to do, never "active"', () => {
+test('U7, G20: a refused last fire reads "Not firing" with what to do, never "active"', () => {
   const ctx = { module: true, killSwitch: false, host: 'running' as const };
-  const refused = { at: 5, outcome: 'refused', reason: 'agent e2e-x is disabled', runId: null };
-  assert.deepEqual(refusedFire(refused), {
-    status: 'Last fire refused', detail: `at ${when(5)}: agent e2e-x is disabled`,
-    sentence: `Last fire refused at ${when(5)}: agent e2e-x is disabled`, advice: 'Enable the agent, or pause this schedule.',
-  });
-  assert.equal(scheduleStatusWithFire(true, ctx, refused), 'Last fire refused');
+  const refused = { at: 5, outcome: 'refused', reason: 'agent e2e-x is disabled', runId: null, notFiring: null };
+  assert.deepEqual(refusedFire(refused), { status: 'Not firing', sentence: 'Not firing: agent e2e-x is disabled', advice: 'Enable the agent, or pause this schedule.' });
+  assert.equal(scheduleStatusWithFire(true, ctx, refused), 'Not firing');
   assert.equal(scheduleStatusWithFire(false, ctx, refused), 'paused');
   assert.equal(scheduleStatusWithFire(true, { ...ctx, killSwitch: true }, refused), 'not running: kill switch');
   assert.equal(scheduleStatusWithFire(true, ctx, { ...refused, outcome: 'started', reason: 'run r is queued', runId: 'r' }), 'active');
@@ -265,16 +262,14 @@ test('U5: the runs page reads a run, an event or a correlation from its address'
 
 // ---- Review 09 round 1 ----
 
-test('review 09-1 finding 2: a refused last fire is said as the past, with its time and what to do; no last fire says nothing', () => {
+test('review 09-1 finding 2, review 09-3 U7: a refused last fire is "Not firing" with the server\'s sentence; no last fire says nothing', () => {
   const ctx = { module: true, killSwitch: false, host: 'running' as const };
-  const refused = { at: Date.UTC(2026, 11, 4, 9, 30), outcome: 'refused', reason: 'agent e2e-x is disabled', runId: null };
-  const sentence = `Last fire refused at ${when(refused.at)}: agent e2e-x is disabled`;
-  assert.deepEqual(refusedFire(refused), { status: 'Last fire refused', detail: `at ${when(refused.at)}: agent e2e-x is disabled`, sentence, advice: 'Enable the agent, or pause this schedule.' });
-  assert.equal(scheduleStatusWithFire(true, ctx, refused), 'Last fire refused');
-  assert.doesNotMatch(scheduleStatusWithFire(true, ctx, refused), /Not firing/);
-  // Without a time the past is still said.
-  assert.equal(refusedFire({ ...refused, at: null })?.sentence, 'Last fire refused: agent e2e-x is disabled');
-  assert.equal(refusedFire({ ...refused, at: null })?.detail, 'agent e2e-x is disabled');
+  const notFiring = 'Not firing: agent e2e-x is disabled — enable it or pause this schedule';
+  const refused = { at: Date.UTC(2026, 11, 4, 9, 30), outcome: 'refused', reason: 'agent e2e-x is disabled', runId: null, notFiring };
+  assert.deepEqual(refusedFire(refused), { status: 'Not firing', sentence: notFiring, advice: null });
+  assert.equal(scheduleStatusWithFire(true, ctx, refused), 'Not firing');
+  // Without a time the sentence is the same: the drawer says the time beside it.
+  assert.equal(refusedFire({ ...refused, at: null })?.sentence, notFiring);
   // Precedence: paused, module off, kill switch and no host come first.
   assert.equal(scheduleStatusWithFire(false, ctx, refused), 'paused');
   assert.equal(scheduleStatusWithFire(true, { ...ctx, module: false }, refused), 'not running: module off');
@@ -356,14 +351,14 @@ test('review 09-1 finding 5, review 09-2 finding 5: no next fire time is said by
   assert.equal(rows[1]?.endAt, now - 1);
 });
 
-test('review 09-2 finding 6: the status a filter groups on is "Last fire refused"; the time and reason are its detail', () => {
+test('review 09-2 finding 6, review 09-3 U7: the status a filter groups on is "Not firing"; the server\'s sentence is its detail', () => {
   const ctx = { module: true, killSwitch: false, host: 'running' as const };
-  const a = { at: Date.UTC(2026, 11, 4, 9, 30), outcome: 'refused', reason: 'agent a is disabled', runId: null };
-  const b = { at: Date.UTC(2026, 11, 3, 8, 0), outcome: 'refused', reason: 'over budget: the daily limit is reached', runId: null };
-  assert.equal(LAST_FIRE_REFUSED, 'Last fire refused');
+  const a = { at: Date.UTC(2026, 11, 4, 9, 30), outcome: 'refused', reason: 'agent a is disabled', runId: null, notFiring: 'Not firing: agent a is disabled — enable it or pause this schedule' };
+  const b = { at: Date.UTC(2026, 11, 3, 8, 0), outcome: 'refused', reason: 'over budget: the daily limit is reached', runId: null, notFiring: null };
+  assert.equal(NOT_FIRING, 'Not firing');
   assert.equal(scheduleStatusWithFire(true, ctx, a), scheduleStatusWithFire(true, ctx, b));
-  assert.equal(refusedFire(a)?.status, LAST_FIRE_REFUSED);
-  assert.equal(refusedFire(b)?.detail, `at ${when(b.at)}: over budget: the daily limit is reached`);
+  assert.equal(refusedFire(a)?.status, NOT_FIRING);
+  assert.equal(refusedFire(b)?.sentence, 'Not firing: over budget: the daily limit is reached');
   assert.match(refusedFire(b)?.advice ?? '', /Budgets/);
   // Precedence stays: paused and the kill switch come first.
   assert.equal(scheduleStatusWithFire(false, ctx, a), 'paused');
@@ -413,4 +408,60 @@ test('review 09-1 finding 8: a preview asked for an earlier version of the form 
   assert.equal(currentPreview(held, { ...form, expression: '0 7 * * *' }), null);
   assert.equal(currentPreview(held, { ...form, prompt: 'changed' }), null);
   assert.equal(currentPreview(null, form), null);
+});
+
+// ---- Review 09 round 3 ----
+
+test('review 09-3 G8/U3: the editor preview shows each time in your zone and on the schedule\'s clock, the calendar by the schedule\'s date', () => {
+  // 23:30 UTC on 4 Dec 2026 is 08:30 on 5 Dec in Tokyo; 01:00 UTC on 5 Dec is 10:00 on 5 Dec in Tokyo.
+  const late = Date.UTC(2026, 11, 4, 23, 30);
+  const early = Date.UTC(2026, 11, 5, 1, 0);
+  const next = Date.UTC(2026, 11, 6, 0, 0);
+  assert.deepEqual(previewTimesOf([late, early], 'Asia/Tokyo'), [
+    { at: late, local: '2026-12-05 08:30 +09:00 Asia/Tokyo' }, { at: early, local: '2026-12-05 10:00 +09:00 Asia/Tokyo' },
+  ]);
+  assert.deepEqual(previewTimesOf([late], 'Europe/Amsterdam'), [{ at: late, local: '2026-12-05 00:30 +01:00 Europe/Amsterdam' }]);
+  assert.deepEqual(previewTimesOf([late], 'Not/AZone'), [{ at: late, local: '' }]);
+  // Grouped by the schedule's date, not the viewer's: in UTC the first time is on 4 Dec, in Tokyo on 5 Dec.
+  const days = calendar([late, early, next], 'Asia/Tokyo', 'UTC');
+  assert.deepEqual(days.map((day) => day.day), ['Sat 5 Dec', 'Sun 6 Dec']);
+  assert.deepEqual(days[0]?.times, [{ at: late, yours: '23:30', wall: '08:30' }, { at: early, yours: '01:00', wall: '10:00' }]);
+  assert.deepEqual(days[1]?.times, [{ at: next, yours: '00:00', wall: '09:00' }]);
+});
+
+test('review 09-3 U7: a refused last fire is "Not firing", with the server\'s sentence; a sentence from the reason only without one', () => {
+  const ctx = { module: true, killSwitch: false, host: 'running' as const };
+  const notFiring = 'Not firing: agent e2e-x is disabled — enable it or pause this schedule';
+  const refused = { at: 5, outcome: 'refused', reason: 'agent e2e-x is disabled', runId: null, notFiring };
+  assert.equal(NOT_FIRING, 'Not firing');
+  assert.deepEqual(refusedFire(refused), { status: 'Not firing', sentence: notFiring, advice: null });
+  assert.equal(scheduleStatusWithFire(true, ctx, refused), 'Not firing');
+  // An older server sends no sentence: the reason makes one, and the advice is the admin's.
+  assert.deepEqual(refusedFire({ ...refused, notFiring: null }), { status: 'Not firing', sentence: 'Not firing: agent e2e-x is disabled', advice: 'Enable the agent, or pause this schedule.' });
+  assert.equal(lastFireOf({ at: 5, outcome: 'refused', reason: 'r', notFiring })?.notFiring, notFiring);
+  assert.equal(lastFireOf({ at: 5, outcome: 'refused', reason: 'r' })?.notFiring, null);
+  const rows = scheduleRows({ schedules: [{ schedule: { id: 's', agent: 'a', trigger: { kind: 'manual' } }, enabled: true, version: 1, lastFire: { at: 9, outcome: 'refused', reason: 'agent a is disabled', runId: null, notFiring } }] });
+  assert.equal(rows[0]?.lastNotFiring, notFiring);
+});
+
+test('review 09-3: a restored upcoming answer with nothing left to show is loading until the read returns; a failed read stays a failure', () => {
+  const result = { text: '', structuredContent: { entries: [] }, isError: false };
+  const empty = () => true;
+  const restored = { result, error: null, loading: false, refreshing: true, at: 0 };
+  assert.deepEqual(restoredAsLoading(restored, empty), { ...restored, result: null, loading: true, refreshing: false });
+  // An answer read now is what it says, empty included.
+  assert.equal(restoredAsLoading({ ...restored, at: 7 }, empty).result, result);
+  // A restored answer that still has times shows them while the read runs.
+  assert.equal(restoredAsLoading(restored, () => false).result, result);
+  // A failed read is the failure, never an empty result or a skeleton.
+  assert.equal(restoredAsLoading({ ...restored, error: 'offline' }, empty).error, 'offline');
+  assert.equal(restoredAsLoading({ ...restored, error: 'offline' }, empty).result, result);
+});
+
+test('review 09-3: the timezone list holds the stored zone even when the browser does not list it', () => {
+  const zones = ['Asia/Calcutta', 'Europe/Amsterdam'];
+  assert.deepEqual(zoneOptions(zones, 'Asia/Kolkata'), ['UTC', 'Asia/Kolkata', 'Asia/Calcutta', 'Europe/Amsterdam']);
+  assert.deepEqual(zoneOptions(zones, 'Europe/Amsterdam'), ['UTC', 'Asia/Calcutta', 'Europe/Amsterdam']);
+  assert.deepEqual(zoneOptions(['UTC', ...zones], 'US/Eastern'), ['UTC', 'US/Eastern', 'Asia/Calcutta', 'Europe/Amsterdam']);
+  assert.deepEqual(zoneOptions(zones, ''), ['UTC', 'Asia/Calcutta', 'Europe/Amsterdam']);
 });

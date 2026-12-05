@@ -2019,7 +2019,7 @@ test('09-3: the Events page lists an event with its correlation, source and outc
   }
 });
 
-test('09-4: a refused fire reads "Last fire refused" with its time, the reason and what to do, not "active"', async ({ page }) => {
+test('09-4: a refused fire reads "Not firing" with the reason and what to do, its time in the drawer, not "active"', async ({ page }) => {
   test.setTimeout(90_000);
   dropSchedule('e2e-idle-manual');
   if (!ax('agent', 'list').includes('e2e-idle')) {
@@ -2034,23 +2034,23 @@ test('09-4: a refused fire reads "Last fire refused" with its time, the reason a
     const row = scheduleRow(page, 'e2e-idle-manual');
     await expect(row).toContainText('active');
     await row.getByRole('button', { name: 'Run now e2e-idle-manual' }).click();
-    // Review 09-1 finding 2: the status says the past, not the present. Review 09-2 finding 6: the status is
-    // "Last fire refused", what the Status filter groups on; its time and reason are a second line.
-    await expect(row.getByText('Last fire refused', { exact: true })).toBeVisible();
-    await expect(row.locator('[data-field="refused-detail"]')).toHaveText(/^at .+: .*e2e-idle.*disabled/);
-    await expect(row).not.toContainText('Not firing');
+    // SPEC-09 U7, review 09-3: the status is "Not firing", what the Status filter groups on; the server's
+    // sentence "Not firing: <reason> — <advice>" is a second line.
+    await expect(row.getByText('Not firing', { exact: true })).toBeVisible();
+    await expect(row.locator('[data-field="refused-detail"]')).toHaveText(/^Not firing: .*e2e-idle.*disabled.* — \S/);
+    await expect(row).not.toContainText('Last fire refused');
     await expect(row).not.toContainText('active');
     const statusFilter = page.getByRole('combobox', { name: 'Filter schedules by status' });
-    await expect(statusFilter.locator('option', { hasText: /^Last fire refused$/ })).toHaveCount(1);
+    await expect(statusFilter.locator('option', { hasText: /^Not firing$/ })).toHaveCount(1);
     await expect(statusFilter.locator('option', { hasText: 'disabled' })).toHaveCount(0);
-    await statusFilter.selectOption('Last fire refused');
+    await statusFilter.selectOption('Not firing');
     await expect(row).toBeVisible();
     await statusFilter.selectOption('');
     await row.getByRole('button', { name: 'Open e2e-idle-manual' }).click();
     const drawer = page.getByRole('dialog', { name: 'e2e-idle-manual' });
     const last = drawer.getByRole('region', { name: 'Last fire of e2e-idle-manual' });
-    await expect(last.locator('strong')).toHaveText(/^Last fire refused at .+: .*e2e-idle.*disabled/);
-    await expect(last).toContainText('Enable the agent, or pause this schedule.');
+    await expect(last.locator('strong')).toHaveText(/^Not firing: .*e2e-idle.*disabled.* — \S/);
+    await expect(last.locator('[data-field="refused-at"]')).toHaveText(/^Refused at .+\.$/);
     await expect(last).toContainText('refused');
     await expect(last).toContainText('none was started');
     await axeClean(page, 'refused fire drawer at 1280');
@@ -2125,7 +2125,7 @@ const idleAgent = () => {
 test.describe('09-E in Tokyo', () => {
   test.use({ timezoneId: 'Asia/Tokyo' });
 
-  test('09-6: the agent editor\'s Scheduling section shows "Last fire refused" after a refused fire, the server\'s description and the next fire in your time and the schedule\'s clock', async ({ page }) => {
+  test('09-6: the agent editor\'s Scheduling section shows "Not firing" after a refused fire, the server\'s description and the next fire in your time and the schedule\'s clock', async ({ page }) => {
     test.setTimeout(150_000);
     const ids = ['e2e-idle-manual', 'e2e-idle-cron'];
     for (const id of ids) dropSchedule(id);
@@ -2141,17 +2141,17 @@ test.describe('09-E in Tokyo', () => {
       await page.goto('/#/agents/schedules');
       const row = scheduleRow(page, 'e2e-idle-manual');
       await row.getByRole('button', { name: 'Run now e2e-idle-manual' }).click();
-      await expect(row.getByText('Last fire refused', { exact: true })).toBeVisible();
-      await expect(row.locator('[data-field="refused-detail"]')).toHaveText(/^at .+: .*e2e-idle.*disabled/);
+      await expect(row.getByText('Not firing', { exact: true })).toBeVisible();
+      await expect(row.locator('[data-field="refused-detail"]')).toHaveText(/^Not firing: .*e2e-idle.*disabled.* — \S/);
       const editor = await openEditor(page, 'e2e-idle');
       await sectionOf(editor, 'Scheduling').click();
       const list = editor.getByRole('list', { name: 'Schedules of e2e-idle' });
       const manual = list.locator('[data-schedule="e2e-idle-manual"]');
       const cron = list.locator('[data-schedule="e2e-idle-cron"]');
       // The status the Schedules page shows, not "active".
-      await expect(manual.getByText('Last fire refused', { exact: true })).toBeVisible();
-      await expect(manual.locator('[data-field="refused-detail"]')).toHaveText(/^at .+: .*e2e-idle.*disabled/);
-      await expect(manual).not.toContainText('Not firing');
+      await expect(manual.getByText('Not firing', { exact: true })).toBeVisible();
+      await expect(manual.locator('[data-field="refused-detail"]')).toHaveText(/^Not firing: .*e2e-idle.*disabled.* — \S/);
+      await expect(manual).not.toContainText('Last fire refused');
       await expect(manual.getByText('active', { exact: true })).toHaveCount(0);
       // The server's description in words.
       const described = shownSchedule('e2e-idle-cron') as unknown as { description?: { text?: string } };

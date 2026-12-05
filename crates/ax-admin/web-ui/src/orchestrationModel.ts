@@ -71,12 +71,16 @@ export function policyWords(sentence: string): string {
   return m ? m[1]! : sentence.trim();
 }
 
-export interface LastFire { at: number | null; outcome: string; reason: string; runId: string | null }
+/**
+ * `notFiring` is the server's sentence for a refused fire, "Not firing: <reason> — <advice>" (SPEC-09
+ * U7, review 09-3); null from an older server or for any other outcome.
+ */
+export interface LastFire { at: number | null; outcome: string; reason: string; runId: string | null; notFiring?: string | null }
 
 /** The `lastFire` of a schedule record, or null before its first fire. */
 export function lastFireOf(raw: unknown): LastFire | null {
   if (!isRecord(raw) || !text(raw.outcome)) return null;
-  return { at: num(raw.at), outcome: text(raw.outcome), reason: text(raw.reason), runId: text(raw.runId) || null };
+  return { at: num(raw.at), outcome: text(raw.outcome), reason: text(raw.reason), runId: text(raw.runId) || null, notFiring: text(raw.notFiring).trim() || null };
 }
 
 const OVERLAP_TOKENS: Readonly<Record<string, string>> = { skip: 'skip this one', queue: 'queue this one', replace: 'replace the previous run', parallel: 'run in parallel' };
@@ -104,6 +108,7 @@ export function scheduleRows(raw: unknown): Row[] {
       description: text(d.text) || null,
       nextRun: num(record.nextRunAt), lastRun: num(record.lastRunAt), version: num(record.version),
       lastFireAt: fire?.at ?? null, lastOutcome: fire?.outcome ?? null, lastReason: fire?.reason ?? null, lastRunId: fire?.runId ?? null,
+      lastNotFiring: fire?.notFiring ?? null,
     };
   });
 }
@@ -124,22 +129,22 @@ function advice(reason: string): string {
   return 'Fix the cause named here, or pause this schedule.';
 }
 
-/** The status of a schedule that would fire but whose last fire was refused: the value the Status column filters on. */
-export const LAST_FIRE_REFUSED = 'Last fire refused';
+/** The status of a schedule that would fire but whose last fire was refused: the value the Status column filters on (SPEC-09 U7). */
+export const NOT_FIRING = 'Not firing';
 
 /**
- * A refused last fire (review 09-1 finding 2, review 09-2 finding 6): `status` is only "Last fire
- * refused", so the Status column groups it; `detail` is "at <time>: <reason>" (or the reason alone
- * without a time) for the cell's second line; `sentence` says both for the drawer; `advice` is what
- * to do. Null when the last fire was not refused. It says the past: the last fire changes only on the
- * next fire, and the server clears it when a schedule is saved or resumed.
+ * A refused last fire (SPEC-09 U7; reviews 09-1 finding 2, 09-2 finding 6, 09-3): `status` is only
+ * "Not firing", so the Status column groups it; `sentence` is the server's `notFiring` ("Not firing:
+ * <reason> — <advice>"), for the cell's second line and the drawer. An older server sends none: the
+ * sentence is then built from the reason, and `advice` says what to do (null when the server's
+ * sentence holds it). Null when the last fire was not refused. The server clears the last fire when a
+ * schedule is saved or resumed.
  */
-export function refusedFire(lastFire: LastFire | null | undefined): { status: string; detail: string; sentence: string; advice: string } | null {
+export function refusedFire(lastFire: LastFire | null | undefined): { status: string; sentence: string; advice: string | null } | null {
   if (!lastFire || !BLOCKING_OUTCOMES.includes(lastFire.outcome)) return null;
   const reason = lastFire.reason || 'no reason was stored';
-  const detail = typeof lastFire.at === 'number' && lastFire.at > 0 ? `at ${when(lastFire.at)}: ${reason}` : reason;
-  const sentence = detail === reason ? `${LAST_FIRE_REFUSED}: ${reason}` : `${LAST_FIRE_REFUSED} ${detail}`;
-  return { status: LAST_FIRE_REFUSED, detail, sentence, advice: advice(reason) };
+  if (lastFire.notFiring) return { status: NOT_FIRING, sentence: lastFire.notFiring, advice: null };
+  return { status: NOT_FIRING, sentence: `${NOT_FIRING}: ${reason}`, advice: advice(reason) };
 }
 
 /** The limit that holds a fire back, by outcome. */
@@ -155,7 +160,7 @@ export function heldBack(lastFire: LastFire | null | undefined): string | null {
   return `Last fire held back by ${by}: ${lastFire.reason || lastFire.outcome.replace(/_/g, ' ')}`;
 }
 
-/** `scheduleStatus`, and "Last fire refused" when it would fire but its last fire was refused. */
+/** `scheduleStatus`, and "Not firing" when it would fire but its last fire was refused. */
 export function scheduleStatusWithFire(enabled: boolean, ctx: Parameters<typeof scheduleStatus>[1], lastFire: LastFire | null | undefined): string {
   const status = scheduleStatus(enabled, ctx);
   if (status !== 'active' && status !== 'enabled; host not reported') return status;
@@ -451,17 +456,44 @@ export function scheduleProblems(form: ScheduleForm): string[] {
   return problems;
 }
 
-/** Fire times grouped per local calendar day, in order: the calendar view. */
-export function calendar(times: readonly number[]): { day: string; times: string[] }[] {
-  const days = new Map<string, string[]>();
-  for (const time of times) {
-    const date = new Date(time);
-    const day = date.toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
-    const list = days.get(day) ?? [];
-    list.push(date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
-    days.set(day, list);
+/**
+ * Fire times grouped per day of the schedule's `zone`, in order: the editor's calendar (review 09-3
+ * G8/U3). Each time is said in the viewer's zone (`yours`) and on the schedule's clock (`wall`).
+ */
+export function calendar(times: readonly number[], zone: string = viewerZone(), viewer: string = viewerZone()): { key: string; day: string; times: { at: number; yours: string; wall: string }[] }[] {
+  const days = new Map<string, { key: string; day: string; times: { at: number; yours: string; wall: string }[] }>();
+  const clock = (ms: number, z: string) => { const p = partsIn(ms, z) ?? partsIn(ms, 'UTC')!; return `${pad(p.h)}:${pad(p.mi)}`; };
+  for (const at of [...times].sort((a, b) => a - b)) {
+    const { key, label } = dayOf(at, zone);
+    const found = days.get(key) ?? { key, day: label, times: [] };
+    found.times.push({ at, yours: clock(at, viewer), wall: clock(at, zone) });
+    days.set(key, found);
   }
-  return [...days].map(([day, list]) => ({ day, times: list }));
+  return [...days.values()];
+}
+
+/**
+ * The editor preview's times with the schedule's clock, as `scheduleNext` entries say it:
+ * "YYYY-MM-DD HH:MM +HH:MM <zone>" (review 09-3 G8). '' for a zone this browser does not know.
+ */
+export function previewTimesOf(times: readonly number[], zone: string): { at: number; local: string }[] {
+  return times.map((at) => {
+    const wall = wallTimeIn(at, zone);
+    const offset = wall ? offsetAt(at, zone) : null;
+    if (!wall || offset === null) return { at, local: '' };
+    const minutes = Math.round(Math.abs(offset) / MINUTE);
+    return { at, local: `${wall.replace('T', ' ')} ${offset < 0 ? '-' : '+'}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)} ${zone}` };
+  });
+}
+
+/**
+ * The zones the timezone select offers: UTC, the stored zone when the browser does not list it (an
+ * alias such as Asia/Kolkata or US/Eastern, review 09-3), then the browser's zones.
+ */
+export function zoneOptions(zones: readonly string[], stored: string): string[] {
+  const rest = zones.filter((zone) => zone !== 'UTC');
+  const extra = stored && stored !== 'UTC' && !rest.includes(stored) ? [stored] : [];
+  return ['UTC', ...extra, ...rest];
 }
 
 export interface GraphNode { id: string; kind: string; label: string; needs: string[]; column: number; row: number }
@@ -887,4 +919,14 @@ export function nextTimesOf(raw: unknown): { at: number; local: string }[] {
   if (!isRecord(raw)) return [];
   if (Array.isArray(raw.entries)) return list(raw.entries).filter((e) => num(e.at) !== null).map((e) => ({ at: num(e.at)!, local: text(e.local) }));
   return Array.isArray(raw.times) ? raw.times.filter((t): t is number => num(t) !== null).map((at) => ({ at, local: '' })) : [];
+}
+
+/**
+ * A restored (persisted) answer is old until the read returns (`at` is 0). When it has nothing left to
+ * show, its times having passed, it is loading, not "nothing fires" (review 09-3). A failed read stays
+ * the failure: `error` is kept and shown first.
+ */
+export function restoredAsLoading<Q extends { result: { structuredContent: unknown; isError: boolean } | null; error: string | null; loading: boolean; refreshing?: boolean; at: number }>(query: Q, isEmpty: (data: unknown) => boolean): Q {
+  if (query.at !== 0 || query.error || !query.result || query.result.isError || !isEmpty(query.result.structuredContent ?? null)) return query;
+  return { ...query, result: null, loading: true, refreshing: false };
 }
