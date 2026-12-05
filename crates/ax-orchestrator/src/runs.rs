@@ -1389,15 +1389,26 @@ pub async fn approve(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
 }
 
 /// Cancel a run: at once when no worker holds it, otherwise ask the worker.
+///
+/// The state is read inside the write transaction that moves the run (review
+/// 09-17): a worker that starts the run between a read outside it and the
+/// move would otherwise turn `Cancelled` into a refused `Running -> Cancelled`.
 pub async fn cancel(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
-    let run = get_run(pool, id).await?;
-    let to = match run.state {
+    let mut tx = pool.begin().await?;
+    // The first statement writes, so the worker's move waits for this one.
+    sqlx::query("UPDATE orch_runs SET state = state WHERE id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let row = get_one(&mut *tx, id).await?;
+    let to = match RunState::parse(&row.try_get::<String, _>("state")?)? {
         Running => Cancelling,
         _ => Cancelled,
     };
-    let run = transition_by_person(pool, id, to, &format!("cancelled by {actor}")).await?;
+    move_run(&mut tx, id, to, &format!("cancelled by {actor}"), true).await?;
+    tx.commit().await?;
     audit(pool, actor, "run.cancel", id, "").await?;
-    Ok(run)
+    get_run(pool, id).await
 }
 
 /// Queue a failed, timed-out or interrupted run again as its next attempt.
