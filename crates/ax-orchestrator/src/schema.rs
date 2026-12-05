@@ -294,7 +294,12 @@ CREATE TABLE IF NOT EXISTS orch_write_marks (
 ///   waiting fire per schedule), whether an event came from outside
 ///   (`orch_events.external`), and the writes a run made
 ///   (`orch_write_marks`, SPEC-09 C3, U6, C5). Old events count as ax's own.
-pub const SCHEMA_VERSION: i64 = 8;
+/// - Step 9 moves the dedupe keys of outside events stored before outside
+///   keys had their own namespace to `external:<key>` (review 09 M3), so a
+///   redelivery finds its event and the old key no longer blocks an event of
+///   ax. An old key whose prefixed form a later delivery already stored is
+///   dropped: that later event holds the key.
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -427,6 +432,26 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
         }
         repair(&mut tx, &reference).await?;
         record(&mut tx, 8, now).await?;
+    }
+    if done < 9 {
+        // Outside dedupe keys into their namespace (review 09 M3).
+        sqlx::query(
+            "UPDATE orch_events SET dedupe_key = NULL
+             WHERE external = 1 AND dedupe_key IS NOT NULL
+             AND dedupe_key NOT LIKE 'external:%'
+             AND EXISTS (SELECT 1 FROM orch_events AS later
+                         WHERE later.dedupe_key = 'external:' || orch_events.dedupe_key)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE orch_events SET dedupe_key = 'external:' || dedupe_key
+             WHERE external = 1 AND dedupe_key IS NOT NULL
+             AND dedupe_key NOT LIKE 'external:%'",
+        )
+        .execute(&mut *tx)
+        .await?;
+        record(&mut tx, 9, now).await?;
     }
     tx.commit().await?;
     Ok(())

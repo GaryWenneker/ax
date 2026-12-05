@@ -10,7 +10,7 @@ import { Frame } from '../components/cards';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, heldBack, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingDays, upcomingFrom, upcomingOf, viewerZone, weekDays, when, eventTypesOf,
+  agentRows, heldBack, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingDays, upcomingInWeek, upcomingOf, LAST_FIRE_REFUSED, viewerZone, weekDays, when, eventTypesOf,
   type LastFire, type Row,
 } from '../orchestrationModel';
 import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, type EventFilters } from '../orchestrationPagesModel';
@@ -21,7 +21,7 @@ import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
 import { failureOf } from '../viewState';
-import { Act, Listing, short, State, time, UpcomingItem, useAction, useHostDegraded, useTruthfulSchedules, useUpcoming, useUpcomingWindow } from './orchestration';
+import { Act, Listing, short, State, time, UpcomingItem, useAction, useHostDegraded, useTruthfulSchedules, useUpcoming } from './orchestration';
 import { Facts, ScheduleEditor } from './orchestrationEditors';
 
 const TOOL = 'ax_orchestration';
@@ -35,10 +35,21 @@ const lastFireOfRow = (row: Row): LastFire | null => (row.lastOutcome
   ? { at: typeof row.lastFireAt === 'number' ? row.lastFireAt : null, outcome: String(row.lastOutcome), reason: String(row.lastReason ?? ''), runId: row.lastRunId ? String(row.lastRunId) : null }
   : null);
 
-/** A schedule's status: "Last fire refused …" is said in words with a warning mark, not by colour alone. */
+/**
+ * A schedule's status: "Last fire refused" is said in words with a warning mark, not by colour alone,
+ * with its time and reason on a second line; the status value stays "Last fire refused", so the
+ * Status column filters on it (review 09-2 finding 6).
+ */
 export function ScheduleStatus({ row }: { row: Row }) {
-  const status = String(row.status ?? '');
-  if (status.startsWith('Last fire refused')) return <Badge icon="warning" label={status} tone="danger" />;
+  if (row.status === LAST_FIRE_REFUSED) {
+    const refused = refusedFire(lastFireOfRow(row));
+    return (
+      <span className="orch-status-refused">
+        <Badge icon="warning" label={LAST_FIRE_REFUSED} tone="danger" />
+        {refused && <span className="hint" data-field="refused-detail">{refused.detail}</span>}
+      </span>
+    );
+  }
   return <State value={row.status} />;
 }
 
@@ -46,13 +57,13 @@ export function ScheduleStatus({ row }: { row: Row }) {
  * The next fire times of one schedule: the viewer's time and the schedule's own clock (SPEC-09 G8).
  * None is said by its trigger `kind` (review 09-1 finding 5).
  */
-export function NextTimes({ id, kind }: { id: string; kind: string }) {
+export function NextTimes({ id, kind, endAt = null }: { id: string; kind: string; endAt?: number | null }) {
   const query = useQuery(TOOL, { action: 'scheduleNext', id });
   return (
     <section aria-label={`Next fire times of ${id}`}>
       <h3>Next fire times</h3>
       <QueryView query={query} what="the fire times" lines={3} options={{ isEmpty: (data) => nextTimesOf(data).length === 0 }}
-        empty={<p className="hint">{noFireTimeText(kind)}</p>}>
+        empty={<p className="hint">{noFireTimeText(kind, endAt)}</p>}>
         {(data) => (
           <ol className="orch-times">
             {nextTimesOf(data).map((entry) => <li key={entry.at}>{when(entry.at)} <span className="hint">your time</span>{entry.local && <> · <span className="mono">{entry.local}</span></>}</li>)}
@@ -74,7 +85,7 @@ export function NextFire({ row }: { row: Row }) {
   return (
     <div data-field="next-fire">
       <QueryView query={query} what={`the next fire of ${row.id}`} lines={1} options={{ isEmpty: (data) => nextTimesOf(data).length === 0 }}
-        empty={<p className="hint">{noFireTimeText(String(row.kind ?? ''))}</p>}>
+        empty={<p className="hint">{noFireTimeText(String(row.kind ?? ''), typeof row.endAt === 'number' ? row.endAt : null)}</p>}>
         {(data) => {
           const next = nextTimesOf(data)[0]!;
           return <p>Next fire: {when(next.at)} <span className="hint">your time</span>{next.local && <> · <span className="mono">{next.local}</span></>}</p>;
@@ -162,7 +173,7 @@ function LastFireFacts({ row }: { row: Row }) {
     <>
       {refused && row.enabled === 'active' && (
         <div className="orch-error" role="status">
-          <strong>{refused.status}</strong>
+          <strong>{refused.sentence}</strong>
           <p>{refused.advice}</p>
         </div>
       )}
@@ -208,7 +219,7 @@ export function ScheduleDetail({ row }: { row: Row }) {
         <h3>Last fire</h3>
         <LastFireFacts row={row} />
       </section>
-      <NextTimes id={row.id} kind={String(row.kind ?? '')} />
+      <NextTimes id={row.id} kind={String(row.kind ?? '')} endAt={typeof row.endAt === 'number' ? row.endAt : null} />
       <ScheduleHistory id={row.id} />
       <div className="orch-facts">
         <button type="button" className="btn btn-subtle btn-sm" onClick={() => setDuplicating(true)}>Duplicate</button>
@@ -231,19 +242,19 @@ export const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
 
 /** SPEC-09 U3: the fire times of every enabled schedule for a week, as a list and as a calendar. */
 export function UpcomingCard() {
-  // From now to the end of the seventh day, taken again each minute and when the page is shown (review 09-1).
-  const span = useUpcomingWindow();
-  const query = useUpcoming(span);
+  // One read; its times trimmed to now until the end of the seventh day, so the list and the week agree (review 09-2).
+  const { query, now } = useUpcoming();
   const [view, setView] = useState<'List' | 'Week'>('List');
   const zone = viewerZone();
+  const shown = (data: unknown) => upcomingInWeek(upcomingOf(data).entries, now, zone);
   return (
     <PageCard title="Upcoming" description={`Every enabled schedule's fire times for the next seven days. Each time is shown in your zone (${zone}) and on the schedule's own clock.`}
       actions={<Segmented label="Upcoming view" value={view} options={['List', 'Week'] as const} onChange={setView} />}>
-      <QueryView query={query} what="the upcoming times" lines={4} options={{ isEmpty: (data) => upcomingFrom(upcomingOf(data).entries, span.from).length === 0 }}
+      <QueryView query={query} what="the upcoming times" lines={4} options={{ isEmpty: (data) => shown(data).length === 0 }}
         empty={<p className="hint">No schedule fires in the next seven days. Paused schedules and event, startup and manual triggers have no fire times.</p>}>
         {(data) => {
           const read = upcomingOf(data);
-          const entries = upcomingFrom(read.entries, span.from);
+          const entries = shown(data);
           return (
             <>
               {read.capped && <p className="orch-degraded" role="status">More times fall in this week; the first {read.cap} are shown.</p>}
@@ -258,7 +269,7 @@ export function UpcomingCard() {
                 </div>
               ) : (
                 <div className="orch-week" role="region" aria-label="Week calendar">
-                  {weekDays(span.from, entries, zone).map((day) => (
+                  {weekDays(now, entries, zone).map((day) => (
                     <section key={day.key} className="orch-week-day" aria-label={day.label}>
                       <h3>{day.label}</h3>
                       {day.times.length === 0 ? <p className="hint">Nothing</p> : <ol className="orch-upcoming">{day.times.map((t) => <UpcomingItem key={t.key} time={t} compact />)}</ol>}

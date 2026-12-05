@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { expect, test, type Page, type Request, type Route } from '@playwright/test';
 
 // Every orchestration page at three widths, in its populated, empty, error,
 // unavailable and module-off states (SPEC-07 scenarios 9, 10, 14; PLAN-07 rows 10, 11, 16).
@@ -2034,14 +2034,22 @@ test('09-4: a refused fire reads "Last fire refused" with its time, the reason a
     const row = scheduleRow(page, 'e2e-idle-manual');
     await expect(row).toContainText('active');
     await row.getByRole('button', { name: 'Run now e2e-idle-manual' }).click();
-    // Review 09-1 finding 2: the status says the past, not the present.
-    await expect(row).toContainText(/Last fire refused at .+: .*e2e-idle.*disabled/);
+    // Review 09-1 finding 2: the status says the past, not the present. Review 09-2 finding 6: the status is
+    // "Last fire refused", what the Status filter groups on; its time and reason are a second line.
+    await expect(row.getByText('Last fire refused', { exact: true })).toBeVisible();
+    await expect(row.locator('[data-field="refused-detail"]')).toHaveText(/^at .+: .*e2e-idle.*disabled/);
     await expect(row).not.toContainText('Not firing');
     await expect(row).not.toContainText('active');
+    const statusFilter = page.getByRole('combobox', { name: 'Filter schedules by status' });
+    await expect(statusFilter.locator('option', { hasText: /^Last fire refused$/ })).toHaveCount(1);
+    await expect(statusFilter.locator('option', { hasText: 'disabled' })).toHaveCount(0);
+    await statusFilter.selectOption('Last fire refused');
+    await expect(row).toBeVisible();
+    await statusFilter.selectOption('');
     await row.getByRole('button', { name: 'Open e2e-idle-manual' }).click();
     const drawer = page.getByRole('dialog', { name: 'e2e-idle-manual' });
     const last = drawer.getByRole('region', { name: 'Last fire of e2e-idle-manual' });
-    await expect(last).toContainText(/Last fire refused at .+: .*e2e-idle.*disabled/);
+    await expect(last.locator('strong')).toHaveText(/^Last fire refused at .+: .*e2e-idle.*disabled/);
     await expect(last).toContainText('Enable the agent, or pause this schedule.');
     await expect(last).toContainText('refused');
     await expect(last).toContainText('none was started');
@@ -2133,14 +2141,16 @@ test.describe('09-E in Tokyo', () => {
       await page.goto('/#/agents/schedules');
       const row = scheduleRow(page, 'e2e-idle-manual');
       await row.getByRole('button', { name: 'Run now e2e-idle-manual' }).click();
-      await expect(row).toContainText(/Last fire refused at .+: .*e2e-idle.*disabled/);
+      await expect(row.getByText('Last fire refused', { exact: true })).toBeVisible();
+      await expect(row.locator('[data-field="refused-detail"]')).toHaveText(/^at .+: .*e2e-idle.*disabled/);
       const editor = await openEditor(page, 'e2e-idle');
       await sectionOf(editor, 'Scheduling').click();
       const list = editor.getByRole('list', { name: 'Schedules of e2e-idle' });
       const manual = list.locator('[data-schedule="e2e-idle-manual"]');
       const cron = list.locator('[data-schedule="e2e-idle-cron"]');
       // The status the Schedules page shows, not "active".
-      await expect(manual).toContainText(/Last fire refused at .+: .*e2e-idle.*disabled/);
+      await expect(manual.getByText('Last fire refused', { exact: true })).toBeVisible();
+      await expect(manual.locator('[data-field="refused-detail"]')).toHaveText(/^at .+: .*e2e-idle.*disabled/);
       await expect(manual).not.toContainText('Not firing');
       await expect(manual.getByText('active', { exact: true })).toHaveCount(0);
       // The server's description in words.
@@ -2224,64 +2234,106 @@ test.describe('09-E in Tokyo', () => {
 
 // ---- Review 09 round 1 ----
 
-/** The `scheduleUpcoming` windows the page asks for, in order. */
+/** The arguments of every `scheduleUpcoming` request the page makes, in order, and how many have ended. */
 const upcomingAsks = (page: Page) => {
-  const asked: { from: number; to: number }[] = [];
+  const asked: Record<string, unknown>[] & { ended: number } = Object.assign([], { ended: 0 });
+  const isUpcoming = (request: Request) => TOOL.test(request.url())
+    && (request.postDataJSON() as { arguments?: { action?: unknown } } | null)?.arguments?.action === 'scheduleUpcoming';
   page.on('request', (request) => {
-    if (!TOOL.test(request.url())) return;
-    const args = (request.postDataJSON() as { arguments?: { action?: unknown; from?: unknown; to?: unknown } } | null)?.arguments;
-    if (args?.action === 'scheduleUpcoming' && typeof args.from === 'number' && typeof args.to === 'number') asked.push({ from: args.from, to: args.to });
+    if (isUpcoming(request)) asked.push((request.postDataJSON() as { arguments: Record<string, unknown> }).arguments);
   });
+  const ended = (request: Request) => { if (isUpcoming(request)) asked.ended += 1; };
+  page.on('requestfinished', ended);
+  page.on('requestfailed', ended);
   return asked;
 };
-const HOUR_MS = 3_600_000;
-/** Midnight in Tokyo (+09:00, no clock changes). */
-const tokyoMidnight = (ms: number) => (ms + 9 * HOUR_MS) % 86_400_000 === 0;
+/** Waits until no `scheduleUpcoming` read is in flight: a read asked while one is in flight shares it. */
+const upcomingSettled = (asked: { length: number; ended: number }) => expect.poll(() => asked.ended === asked.length, { timeout: 10_000 }).toBe(true);
+/** How many `scheduleUpcoming` reads the page's stored cache snapshot holds. */
+const storedUpcomingReads = (page: Page) => page.evaluate(() => {
+  let count = 0;
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i) ?? '';
+      if (!key.startsWith('ax-admin:cache:')) continue;
+      const rows = (JSON.parse(storage.getItem(key) ?? '{}') as { rows?: { args?: { action?: unknown } }[] }).rows ?? [];
+      count += rows.filter((row) => row.args?.action === 'scheduleUpcoming').length;
+    }
+  }
+  return count;
+});
 
-test.describe('review 09-1 in Tokyo', () => {
+test.describe('review 09 in Tokyo', () => {
   test.use({ timezoneId: 'Asia/Tokyo' });
 
-  test('review 09-1 finding 1 and 4: the Upcoming window starts now on each refresh and when the page is shown again, and ends with the seventh day', async ({ page }) => {
+  test('review 09-2 findings 1 to 4: one upcoming read that the minute refresh, a page shown again and a tab shown again ask again; no passed time; the list and the week agree, a midnight fire included', async ({ page }) => {
     test.setTimeout(120_000);
-    dropSchedule('e2e-window');
-    storeSchedule({ id: 'e2e-window', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '*/30 * * * *' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'window' }, true);
+    const ids = ['e2e-window', 'e2e-midnight'];
+    for (const id of ids) dropSchedule(id);
+    storeSchedule({ id: 'e2e-window', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 * * * *' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'window' }, true);
+    // Midnight in your zone: the fire at the end of the seventh day (the midnight that starts the eighth) is in neither view.
+    storeSchedule({ id: 'e2e-midnight', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 0 * * *' }, timezone: 'Asia/Tokyo', overlap: 'skip', missed: 'skip', prompt: 'midnight' }, true);
     try {
       await page.clock.install({ time: Date.now() });
       const asked = upcomingAsks(page);
       await connect(page);
       await page.evaluate(() => { window.location.hash = '#/agents/schedules'; });
       const card = page.getByRole('region', { name: 'Upcoming', exact: true });
-      await expect(card.locator('[data-schedule="e2e-window"]').first()).toBeVisible();
-      const first = asked.at(-1)!;
-      // An hour later, with the page open all along: the minute refresh asks from the new now.
-      await page.clock.fastForward('01:00:00');
-      await expect.poll(() => asked.at(-1)!.from, { timeout: 10_000 }).toBeGreaterThanOrEqual(first.from + HOUR_MS);
-      // Another hour on the Overview (the Schedules page stays mounted, hidden), then back: it asks from the new now.
-      await page.evaluate(() => { window.location.hash = '#/agents/overview'; });
-      await expect(page.getByRole('region', { name: 'Next scheduled runs', exact: true })).toBeVisible();
-      await page.clock.fastForward('01:00:00');
-      await expect.poll(() => asked.at(-1)!.from, { timeout: 10_000 }).toBeGreaterThanOrEqual(first.from + 2 * HOUR_MS);
-      // Back on Schedules: both cards ask the same minute window, so the answer the Overview just
-      // read may serve it without a new request; what counts is that the window asked is the new one
-      // (and, below, that no passed time is listed).
-      await page.evaluate(() => { window.location.hash = '#/agents/schedules'; });
-      await expect.poll(() => asked.some((ask) => ask.from >= first.from + 2 * HOUR_MS && tokyoMidnight(ask.to)), { timeout: 10_000 }).toBe(true);
-      // Finding 4: the list asks up to the end of the seventh day of your zone, the days the week shows.
-      expect(tokyoMidnight(first.to), `to ${new Date(first.to).toISOString()} is midnight in Tokyo`).toBe(true);
-      expect(first.to - first.from).toBeLessThanOrEqual(7 * 86_400_000);
-      expect(first.to - first.from).toBeGreaterThan(6 * 86_400_000);
+      const list = card.getByRole('region', { name: 'Upcoming times' });
+      await expect(list.locator('[data-schedule="e2e-window"]').first()).toBeVisible();
+      // One stable read: the server's default window (now to seven days later), never a window per minute.
+      expect(asked.length).toBeGreaterThan(0);
+      for (const args of asked) expect(args, 'scheduleUpcoming asks without from or to').toEqual({ action: 'scheduleUpcoming' });
+      // The midnight fires of days two to seven; not today's (passed), not the eighth day's.
+      await expect(list.locator('[data-schedule="e2e-midnight"]')).toHaveCount(6);
       // No time before now is listed.
       const now = await page.evaluate(() => Date.now());
-      await expect(card.locator('[data-schedule="e2e-window"]').first()).toBeVisible();
-      const firstShown = await card.getByRole('region', { name: 'Upcoming times' }).locator('[data-schedule="e2e-window"] .mono.hint').first().getAttribute('title');
+      const firstShown = await list.locator('[data-schedule="e2e-window"] .mono.hint').first().getAttribute('title');
       expect(Date.parse(String(firstShown))).toBeGreaterThanOrEqual(now - 60_000);
-      // The week view starts today.
+      // The week: seven days from today, the same midnight fires as the list.
       await card.getByRole('radiogroup', { name: 'Upcoming view' }).getByRole('radio', { name: 'Week' }).click();
+      const week = card.getByRole('region', { name: 'Week calendar' });
+      await expect(week.locator('section')).toHaveCount(7);
+      await expect(week.locator('[data-schedule="e2e-midnight"]')).toHaveCount(6);
       const today = await page.evaluate(() => new Date().toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Tokyo' }));
       const [weekday, day, month] = today.replace(',', '').split(' ');
-      await expect(card.getByRole('region', { name: 'Week calendar' }).locator('section').first().locator('h3')).toHaveText(`${weekday} ${day} ${month}`);
+      await expect(week.locator('section').first().locator('h3')).toHaveText(`${weekday} ${day} ${month}`);
+      await card.getByRole('radiogroup', { name: 'Upcoming view' }).getByRole('radio', { name: 'List' }).click();
+      // The minute refresh asks the same read again; the list stays on screen.
+      await upcomingSettled(asked);
+      let count = asked.length;
+      await page.clock.fastForward('01:00');
+      await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(count);
+      await expect(list.locator('[data-schedule="e2e-window"]').first()).toBeVisible();
+      // The Overview (the Schedules page stays mounted, hidden), then back: shown again, it asks again.
+      await page.evaluate(() => { window.location.hash = '#/agents/overview'; });
+      await expect(page.getByRole('region', { name: 'Next scheduled runs', exact: true }).locator('[data-schedule]').first()).toBeVisible();
+      await upcomingSettled(asked);
+      count = asked.length;
+      await page.evaluate(() => { window.location.hash = '#/agents/schedules'; });
+      await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(count);
+      // The tab shown again asks again.
+      await upcomingSettled(asked);
+      count = asked.length;
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(count);
+      // An hour of refreshes keeps one read in the cache, not one per minute.
+      await upcomingSettled(asked);
+      count = asked.length;
+      await page.clock.fastForward('01:00:00');
+      await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(count);
+      await upcomingSettled(asked);
+      expect(await storedUpcomingReads(page)).toBeLessThanOrEqual(1);
+      for (const args of asked) expect(args).toEqual({ action: 'scheduleUpcoming' });
+      // A failed refresh is said, with Try again; the old list is not shown as current.
+      await page.route(TOOL, async (route) => (actionOf(route) === 'scheduleUpcoming' ? route.abort() : route.continue()));
+      await page.clock.fastForward('01:00');
+      await expect(card.getByRole('alert')).toContainText('could not be reached for the upcoming times');
+      await expect(card.getByRole('alert').getByRole('button', { name: 'Try again' })).toBeVisible();
+      await expect(list).toHaveCount(0);
+      await page.unrouteAll({ behavior: 'wait' });
     } finally {
-      dropSchedule('e2e-window');
+      for (const id of ids) dropSchedule(id);
     }
   });
 });

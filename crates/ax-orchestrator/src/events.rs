@@ -710,8 +710,12 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
 /// no other pass did, so two schedulers on one database never both handle
 /// it (SPEC-09 U9). When handling the event returns an error (a database
 /// error, or the module switched off mid-pass), the claim is released and the
-/// pass stops, so the next pass handles the event again (review 09 M5, M6);
-/// run keys and the outcome upserts make that retry safe. A process that
+/// pass stops, so the next pass handles the event again (review 09 M5, M6).
+/// The retry skips the schedules that already have an outcome for the
+/// event, so it neither overwrites nor reports again what the failed pass
+/// handled; a run made before its outcome was stored is found again by its
+/// run key, and reported once, by the retry (the failed pass reported
+/// nothing). A process that
 /// dies between the claim and the end of the handling leaves the event
 /// claimed without outcomes for the schedules it did not reach: that case
 /// stays at most once, never twice (a deviation from U9's at-least-once).
@@ -887,6 +891,20 @@ async fn handle(
         return Ok(());
     };
     if event_type != &event.r#type || !matches(filter, &event.payload) {
+        return Ok(());
+    }
+    // A pass that stopped on an error left outcomes for the schedules it
+    // handled before. The retry leaves those alone: their run, refusal or
+    // pending fire is already stored, and a fresh check (the event is older
+    // now) must not overwrite it (review 09 round 2).
+    let handled: Option<String> = sqlx::query_scalar(
+        "SELECT outcome FROM orch_event_outcomes WHERE event_id = ?1 AND schedule_id = ?2",
+    )
+    .bind(&event.id)
+    .bind(&record.schedule.id)
+    .fetch_optional(pool)
+    .await?;
+    if handled.is_some() {
         return Ok(());
     }
     if let Some((outcome, reason)) = refusal(record, event, now, Age::Check) {
@@ -1130,6 +1148,10 @@ async fn fire_event(
         {
             return Err(error);
         }
+        // A database error is no refusal: it writes nothing, the pass stops
+        // and the claim is released, so the next pass fires the event, as
+        // the fire time of a time trigger stays due (review 09 round 2).
+        Err(error @ Error::Storage(_)) => return Err(error),
         Err(error) => {
             runs::audit(
                 pool,

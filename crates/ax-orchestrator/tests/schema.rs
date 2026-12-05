@@ -280,3 +280,73 @@ async fn s7_step_six_adds_turns_and_the_vendor_session() {
             .unwrap();
     assert_eq!((turns, session), (None, None), "an old run's are unknown");
 }
+
+/// Review 09 round 2: step 9 moves the dedupe keys of outside events stored
+/// before they had their own namespace to `external:<key>`. A raw key that
+/// a later delivery already stored with the prefix is dropped, so the old
+/// row no longer holds a key of ax's own namespace.
+#[tokio::test]
+async fn s8_step_nine_moves_outside_dedupe_keys_to_their_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("a.db"), false).await;
+    ensure_schema(&pool).await.unwrap();
+    // A store as step 8 left it.
+    script(
+        &pool,
+        "INSERT INTO orch_events (id, type, source, at, correlation_id, dedupe_key, external)
+             VALUES ('old', 'custom.x', 'ci', 1, 'old', 'spec.updated:S:2', 1);
+         INSERT INTO orch_events (id, type, source, at, correlation_id, dedupe_key, external)
+             VALUES ('twice-old', 'custom.x', 'ci', 2, 'twice-old', 'deploy-7', 1);
+         INSERT INTO orch_events (id, type, source, at, correlation_id, dedupe_key, external)
+             VALUES ('twice-new', 'custom.x', 'ci', 3, 'twice-new', 'external:deploy-7', 1);
+         INSERT INTO orch_events (id, type, source, at, correlation_id, dedupe_key, external)
+             VALUES ('mine', 'git.commit', 'ax', 4, 'mine', 'git.commit:abc', 0);
+         INSERT INTO orch_events (id, type, source, at, correlation_id, external)
+             VALUES ('unkeyed', 'custom.x', 'ci', 5, 'unkeyed', 1);
+         DELETE FROM orch_schema_version WHERE step >= 9",
+    )
+    .await;
+    assert_eq!(schema_version(&pool).await.unwrap(), 8);
+    ensure_schema(&pool).await.unwrap();
+    assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
+    let keys: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id, dedupe_key FROM orch_events ORDER BY at")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let key = |id: &str| {
+        keys.iter()
+            .find(|(row, _)| row == id)
+            .and_then(|(_, key)| key.clone())
+    };
+    assert_eq!(
+        key("old").as_deref(),
+        Some("external:spec.updated:S:2"),
+        "{keys:?}"
+    );
+    assert_eq!(key("twice-old"), None, "{keys:?}");
+    assert_eq!(key("twice-new").as_deref(), Some("external:deploy-7"));
+    assert_eq!(
+        key("mine").as_deref(),
+        Some("git.commit:abc"),
+        "ax's own stay"
+    );
+    assert_eq!(key("unkeyed"), None);
+    // A redelivery is the stored event; ax's own key is free again.
+    use ax_orchestrator::events::{self, NewEvent};
+    let event = |r#type: &str, source: &str| NewEvent {
+        r#type: r#type.into(),
+        source: source.into(),
+        payload: serde_json::json!({}),
+        dedupe_key: Some("spec.updated:S:2".into()),
+        causation_run: None,
+    };
+    let again = events::emit_external(&pool, event("custom.x", "ci"))
+        .await
+        .unwrap();
+    assert_eq!(again.id, "old");
+    let real = events::emit(&pool, event("spec.updated", "ax"))
+        .await
+        .unwrap();
+    assert_ne!(real.id, "old");
+}

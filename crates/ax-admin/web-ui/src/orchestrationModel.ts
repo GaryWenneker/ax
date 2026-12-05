@@ -97,6 +97,7 @@ export function scheduleRows(raw: unknown): Row[] {
     return {
       id: text(s.id), agent: text(s.agent), trigger: text(d.trigger) || describeTrigger(s.trigger, text(s.timezone) || 'UTC'),
       kind: isRecord(s.trigger) ? text(s.trigger.kind) : '',
+      endAt: num(s.endAt),
       status: record.enabled === true ? 'active' : 'paused',
       overlap: text(d.overlap) ? policyWords(text(d.overlap)) : OVERLAP_TOKENS[overlap] ?? overlap,
       missed: text(d.missed) ? policyWords(text(d.missed)) : MISSED_TOKENS[missed] ?? missed,
@@ -123,17 +124,22 @@ function advice(reason: string): string {
   return 'Fix the cause named here, or pause this schedule.';
 }
 
+/** The status of a schedule that would fire but whose last fire was refused: the value the Status column filters on. */
+export const LAST_FIRE_REFUSED = 'Last fire refused';
+
 /**
- * "Last fire refused at <time>: <reason>" and what to do, when the last fire was refused; null
- * otherwise (review 09-1 finding 2). It says the past: the last fire changes only on the next fire,
- * so the status does not claim the schedule is not firing now. The server clears the last fire when
- * a schedule is saved or resumed.
+ * A refused last fire (review 09-1 finding 2, review 09-2 finding 6): `status` is only "Last fire
+ * refused", so the Status column groups it; `detail` is "at <time>: <reason>" (or the reason alone
+ * without a time) for the cell's second line; `sentence` says both for the drawer; `advice` is what
+ * to do. Null when the last fire was not refused. It says the past: the last fire changes only on the
+ * next fire, and the server clears it when a schedule is saved or resumed.
  */
-export function refusedFire(lastFire: LastFire | null | undefined): { status: string; advice: string } | null {
+export function refusedFire(lastFire: LastFire | null | undefined): { status: string; detail: string; sentence: string; advice: string } | null {
   if (!lastFire || !BLOCKING_OUTCOMES.includes(lastFire.outcome)) return null;
   const reason = lastFire.reason || 'no reason was stored';
-  const at = typeof lastFire.at === 'number' && lastFire.at > 0 ? ` at ${when(lastFire.at)}` : '';
-  return { status: `Last fire refused${at}: ${reason}`, advice: advice(reason) };
+  const detail = typeof lastFire.at === 'number' && lastFire.at > 0 ? `at ${when(lastFire.at)}: ${reason}` : reason;
+  const sentence = detail === reason ? `${LAST_FIRE_REFUSED}: ${reason}` : `${LAST_FIRE_REFUSED} ${detail}`;
+  return { status: LAST_FIRE_REFUSED, detail, sentence, advice: advice(reason) };
 }
 
 /** The limit that holds a fire back, by outcome. */
@@ -149,7 +155,7 @@ export function heldBack(lastFire: LastFire | null | undefined): string | null {
   return `Last fire held back by ${by}: ${lastFire.reason || lastFire.outcome.replace(/_/g, ' ')}`;
 }
 
-/** `scheduleStatus`, and "Last fire refused …" when it would fire but its last fire was refused. */
+/** `scheduleStatus`, and "Last fire refused" when it would fire but its last fire was refused. */
 export function scheduleStatusWithFire(enabled: boolean, ctx: Parameters<typeof scheduleStatus>[1], lastFire: LastFire | null | undefined): string {
   const status = scheduleStatus(enabled, ctx);
   if (status !== 'active' && status !== 'enabled; host not reported') return status;
@@ -817,33 +823,41 @@ export function weekDays(fromMs: number, entries: readonly UpcomingEntry[], zone
 }
 
 /**
- * The window the Upcoming list and the Overview's next runs ask for at `now` (review 09-1 findings 1
- * and 4): from now, to the minute, to the end of the seventh day of `zone` (the midnight that starts
- * the eighth). The week calendar shows those seven days, so the list and the week hold the same times.
+ * The end of the seventh day of `zone` from `now`: the local midnight that starts the eighth day. It is
+ * exclusive: a fire at that midnight belongs to the eighth day, which the week calendar does not show
+ * (review 09-2 finding 1).
  */
-export function upcomingWindow(now: number, zone: string = viewerZone()): { from: number; to: number } {
-  const from = Math.floor(now / MINUTE) * MINUTE;
-  const today = partsIn(from, zone) ?? partsIn(from, 'UTC')!;
+export function upcomingWeekEnd(now: number, zone: string = viewerZone()): number {
+  const today = partsIn(now, zone) ?? partsIn(now, 'UTC')!;
   // Date.UTC rolls the day over the month; the local midnight is read on the zone's clock.
   const eighth = new Date(Date.UTC(today.y, today.mo - 1, today.d + 7));
   const wall = `${eighth.getUTCFullYear()}-${pad(eighth.getUTCMonth() + 1)}-${pad(eighth.getUTCDate())}T00:00`;
-  const to = zonedToUtc(wall, zone) ?? zonedToUtc(wall, 'UTC')!;
-  return { from, to };
-}
-
-/** Upcoming times from `from` on: a kept answer of an earlier window lists no time that has passed. */
-export function upcomingFrom(entries: readonly UpcomingEntry[], from: number): UpcomingEntry[] {
-  return entries.filter((entry) => entry.at >= from);
+  return zonedToUtc(wall, zone) ?? zonedToUtc(wall, 'UTC')!;
 }
 
 /**
- * What a schedule without a next fire time says, by its trigger kind (review 09-1 finding 5): a
- * time trigger has no time left (a once time that passed, or past its endAt); an event, startup or
- * manual trigger has no fire time of its own.
+ * The upcoming times the list, the week calendar and the Overview's next runs show at `now`: from now
+ * to the end of the seventh day of `zone`, that end excluded, so the list and the week hold the same
+ * times (review 09-2 findings 1 and 2). The read asks the server's default window, now to seven days
+ * later; it holds these days except, in a week whose clock goes back an hour, a fire in the last hour
+ * of the seventh day read in the first hour of today.
  */
-export function noFireTimeText(kind: string): string {
+export function upcomingInWeek(entries: readonly UpcomingEntry[], now: number, zone: string = viewerZone()): UpcomingEntry[] {
+  const end = upcomingWeekEnd(now, zone);
+  return entries.filter((entry) => entry.at >= now && entry.at < end);
+}
+
+/**
+ * What a schedule without a next fire time says (review 09-1 finding 5, review 09-2 finding 5): a once
+ * time that passed; a cron or interval past its end (endAt) when that end has passed, and otherwise
+ * plainly no fire time in the coming period (a cron that never matches, a start far ahead); an event,
+ * startup or manual trigger has no fire time of its own. `endAt` is milliseconds since the epoch.
+ */
+export function noFireTimeText(kind: string, endAt: number | null = null, now: number = Date.now()): string {
   if (kind === 'once') return 'No fire time left: the once time has passed.';
-  if (kind === 'cron' || kind === 'interval') return 'No fire time left: it is after its end (endAt).';
+  if (kind === 'cron' || kind === 'interval') {
+    return endAt !== null && endAt <= now ? 'No fire time left: it is after its end (endAt).' : 'No fire time in the coming period.';
+  }
   return 'No fire time of its own: it runs on an event, at startup or when triggered.';
 }
 

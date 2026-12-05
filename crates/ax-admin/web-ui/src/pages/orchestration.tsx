@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { BulkAction } from '../components/BulkBar';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { callTool } from '../api';
@@ -9,7 +9,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
   CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, lastFireOf, mergeLogs, nextRunCall, nextUpcoming, runRows,
-  scheduleStatusWithFire, sourceLink, stateTone, upcomingFrom, upcomingOf, upcomingWindow, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
+  scheduleStatusWithFire, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
   type Cell, type LogLine, type Row, type UpcomingTime,
 } from '../orchestrationModel';
 import { auditRows, limitsBody, limitsForm, overviewFacts, runsFilterOf, type LimitsForm } from '../orchestrationPagesModel';
@@ -139,36 +139,35 @@ const NEXT_RUNS = 10;
 const MINUTE_MS = 60_000;
 
 /**
- * The `scheduleUpcoming` window of a page (review 09-1 findings 1 and 4): from now to the end of the
- * seventh day of your zone, taken again each minute while the page is shown, when it is shown again
- * (pages stay mounted while hidden) and when the browser tab comes back. A window that is never taken
- * again would list times that have passed as next.
+ * The one upcoming read (review 09-2 findings 2 to 4): `scheduleUpcoming` without from or to, so the
+ * server answers its default window, now to seven days later, and the query key never changes. That
+ * window always holds the seven days shown, except in a week whose clock goes back an hour (see
+ * `upcomingInWeek`). It is asked again each minute while the tab is visible, and when the page or
+ * the tab is shown again (pages stay mounted while hidden).
  */
-export function useUpcomingWindow(): { from: number; to: number } {
+const UPCOMING_ARGS = { action: 'scheduleUpcoming' } as const;
+
+/**
+ * The upcoming read and `now`, the minute clock the times are trimmed with (`upcomingInWeek`). The
+ * clock is state, not part of the query, so a new minute is not a new read. A failed refresh is shown
+ * as the failure (`stateOf`), never as the earlier answer.
+ */
+export function useUpcoming(): { query: Query; now: number } {
   const nav = useNavigation();
+  const query = useQuery(TOOL, UPCOMING_ARGS, { refreshMs: MINUTE_MS });
+  const { refetch } = query;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!nav.active) return undefined;
-    const take = () => { if (document.visibilityState === 'visible') setNow(Date.now()); };
-    take();
-    const timer = window.setInterval(take, MINUTE_MS);
-    document.addEventListener('visibilitychange', take);
-    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', take); };
-  }, [nav.active]);
-  const zone = viewerZone();
-  return useMemo(() => upcomingWindow(now, zone), [now, zone]);
-}
-
-/**
- * The upcoming read of `window`. While a new window loads, the last good answer stays on screen
- * (each minute is a new read), never a skeleton; `upcomingFrom` drops the times of it that passed.
- * A refusal or a failed call of the new window is shown as such.
- */
-export function useUpcoming(span: { from: number; to: number }): Query {
-  const query = useQuery(TOOL, { action: 'scheduleUpcoming', from: span.from, to: span.to }, { refreshMs: MINUTE_MS });
-  const held = useRef<Query | null>(null);
-  if (query.result && !query.result.isError) held.current = query;
-  return query.loading && !query.error && held.current ? { ...held.current, loading: false, refreshing: true } : query;
+    const tick = () => { if (document.visibilityState === 'visible') setNow(Date.now()); };
+    const shown = () => { if (document.visibilityState === 'visible') { setNow(Date.now()); void refetch(); } };
+    // Shown again: a read in flight (the first one included) is shared, not asked twice.
+    shown();
+    const timer = window.setInterval(tick, MINUTE_MS);
+    document.addEventListener('visibilitychange', shown);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', shown); };
+  }, [nav.active, refetch]);
+  return { query, now };
 }
 
 /**
@@ -176,16 +175,16 @@ export function useUpcoming(span: { from: number; to: number }): Query {
  * schedule's own clock with its description words. A failed read is an error with Try again, never empty.
  */
 function NextRuns() {
-  const span = useUpcomingWindow();
-  const query = useUpcoming(span);
+  const { query, now } = useUpcoming();
   const zone = viewerZone();
+  const shown = (data: unknown) => upcomingInWeek(upcomingOf(data).entries, now, zone);
   return (
     <PageCard title="Next scheduled runs" description={`The next fire times of the enabled schedules in the coming seven days, in your zone (${zone}) and on each schedule's own clock.`}>
-      <QueryView query={query} what="the next scheduled runs" lines={3} options={{ isEmpty: (data) => upcomingFrom(upcomingOf(data).entries, span.from).length === 0 }}
+      <QueryView query={query} what="the next scheduled runs" lines={3} options={{ isEmpty: (data) => shown(data).length === 0 }}
         empty={<p className="hint">No enabled schedule fires in the next seven days.</p>}>
         {(data) => (
           <ol className="orch-upcoming" aria-label="Next scheduled runs">
-            {nextUpcoming(upcomingFrom(upcomingOf(data).entries, span.from), NEXT_RUNS, zone).map((t) => <UpcomingItem key={t.key} time={t} day={t.day} />)}
+            {nextUpcoming(shown(data), NEXT_RUNS, zone).map((t) => <UpcomingItem key={t.key} time={t} day={t.day} />)}
           </ol>
         )}
       </QueryView>

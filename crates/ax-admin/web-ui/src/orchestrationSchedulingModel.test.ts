@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, refusedFire, policyWords, scheduleBody, scheduleForm,
   scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT, nextTimesOf, nextUpcoming,
-  upcomingWindow, noFireTimeText, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when,
+  upcomingWeekEnd, upcomingInWeek, LAST_FIRE_REFUSED, noFireTimeText, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when,
 } from './orchestrationModel.ts';
 import { eventDetailOf, eventQuery, eventRows, runsFilterOf, EVENT_OUTCOMES } from './orchestrationPagesModel.ts';
 
@@ -126,8 +126,11 @@ test('U4: the table shows the server description; tokens only as a fallback', ()
 test('U7, G20: a refused last fire reads "Last fire refused" with what to do, never "active"', () => {
   const ctx = { module: true, killSwitch: false, host: 'running' as const };
   const refused = { at: 5, outcome: 'refused', reason: 'agent e2e-x is disabled', runId: null };
-  assert.deepEqual(refusedFire(refused), { status: `Last fire refused at ${when(5)}: agent e2e-x is disabled`, advice: 'Enable the agent, or pause this schedule.' });
-  assert.equal(scheduleStatusWithFire(true, ctx, refused), `Last fire refused at ${when(5)}: agent e2e-x is disabled`);
+  assert.deepEqual(refusedFire(refused), {
+    status: 'Last fire refused', detail: `at ${when(5)}: agent e2e-x is disabled`,
+    sentence: `Last fire refused at ${when(5)}: agent e2e-x is disabled`, advice: 'Enable the agent, or pause this schedule.',
+  });
+  assert.equal(scheduleStatusWithFire(true, ctx, refused), 'Last fire refused');
   assert.equal(scheduleStatusWithFire(false, ctx, refused), 'paused');
   assert.equal(scheduleStatusWithFire(true, { ...ctx, killSwitch: true }, refused), 'not running: kill switch');
   assert.equal(scheduleStatusWithFire(true, ctx, { ...refused, outcome: 'started', reason: 'run r is queued', runId: 'r' }), 'active');
@@ -265,12 +268,13 @@ test('U5: the runs page reads a run, an event or a correlation from its address'
 test('review 09-1 finding 2: a refused last fire is said as the past, with its time and what to do; no last fire says nothing', () => {
   const ctx = { module: true, killSwitch: false, host: 'running' as const };
   const refused = { at: Date.UTC(2026, 11, 4, 9, 30), outcome: 'refused', reason: 'agent e2e-x is disabled', runId: null };
-  const status = `Last fire refused at ${when(refused.at)}: agent e2e-x is disabled`;
-  assert.deepEqual(refusedFire(refused), { status, advice: 'Enable the agent, or pause this schedule.' });
-  assert.equal(scheduleStatusWithFire(true, ctx, refused), status);
+  const sentence = `Last fire refused at ${when(refused.at)}: agent e2e-x is disabled`;
+  assert.deepEqual(refusedFire(refused), { status: 'Last fire refused', detail: `at ${when(refused.at)}: agent e2e-x is disabled`, sentence, advice: 'Enable the agent, or pause this schedule.' });
+  assert.equal(scheduleStatusWithFire(true, ctx, refused), 'Last fire refused');
   assert.doesNotMatch(scheduleStatusWithFire(true, ctx, refused), /Not firing/);
   // Without a time the past is still said.
-  assert.equal(refusedFire({ ...refused, at: null })?.status, 'Last fire refused: agent e2e-x is disabled');
+  assert.equal(refusedFire({ ...refused, at: null })?.sentence, 'Last fire refused: agent e2e-x is disabled');
+  assert.equal(refusedFire({ ...refused, at: null })?.detail, 'agent e2e-x is disabled');
   // Precedence: paused, module off, kill switch and no host come first.
   assert.equal(scheduleStatusWithFire(false, ctx, refused), 'paused');
   assert.equal(scheduleStatusWithFire(true, { ...ctx, module: false }, refused), 'not running: module off');
@@ -294,30 +298,76 @@ test('review 09-1 finding 3: only refused blocks; cooldown and maxRunsPerHour ho
   assert.equal(heldBack(null), null);
 });
 
-test('review 09-1 finding 4: the window ends with the seventh day of your zone, so the list and the week hold the same times', () => {
-  // 19:00 on Fri 4 Dec in Tokyo.
-  const now = Date.UTC(2026, 11, 4, 10, 0, 30);
-  const window = upcomingWindow(now, 'Asia/Tokyo');
-  assert.equal(window.from, Date.UTC(2026, 11, 4, 10, 0));
-  // Midnight that starts Fri 11 Dec in Tokyo: the end of the seventh day.
-  assert.equal(window.to, Date.UTC(2026, 11, 10, 15, 0));
-  const entry = (at: number) => ({ scheduleId: 's', agent: 'a', at, atUtc: '', local: '', timezone: 'UTC', offset: '+00:00', dstShift: false, trigger: '', overlap: '', missed: '' });
-  const inside = [entry(window.from), entry(window.to - 60_000)];
-  const week = weekDays(window.from, inside, 'Asia/Tokyo');
-  assert.equal(week.length, 7);
-  assert.equal(week.reduce((n, day) => n + day.times.length, 0), inside.length, 'every time of the window is in the week');
+test('review 09-1 finding 4: the seventh day of your zone ends at the midnight that starts the eighth', () => {
+  // 19:00 on Fri 4 Dec in Tokyo: midnight that starts Fri 11 Dec in Tokyo.
+  assert.equal(upcomingWeekEnd(Date.UTC(2026, 11, 4, 10, 0, 30), 'Asia/Tokyo'), Date.UTC(2026, 11, 10, 15, 0));
   // Across a clock change the seventh day still ends at local midnight (Amsterdam, 29 Mar 2026).
-  const spring = upcomingWindow(Date.UTC(2026, 2, 25, 12), 'Europe/Amsterdam');
-  assert.equal(spring.to, Date.UTC(2026, 3, 1, 0) - 2 * 3_600_000);
+  assert.equal(upcomingWeekEnd(Date.UTC(2026, 2, 25, 12), 'Europe/Amsterdam'), Date.UTC(2026, 3, 1, 0) - 2 * 3_600_000);
 });
 
-test('review 09-1 finding 5: no next fire time is said by trigger kind', () => {
+const upcomingAt = (at: number) => ({ scheduleId: 's', agent: 'a', at, atUtc: '', local: '', timezone: 'Asia/Tokyo', offset: '+09:00', dstShift: false, trigger: '', overlap: '', missed: '' });
+const timesIn = (days: readonly { times: readonly unknown[] }[]) => days.reduce((n, day) => n + day.times.length, 0);
+
+test('review 09-2 finding 1: a 0 0 * * * fire at the end of the seventh day is in neither the list nor the week', () => {
+  // 19:00:30 on Fri 4 Dec in Tokyo. The server's default window is now to seven days later.
+  const now = Date.UTC(2026, 11, 4, 10, 0, 30);
+  // `0 0 * * *` in Tokyo: each local midnight of the server's window, the last the one that starts the eighth day.
+  const answer = Array.from({ length: 7 }, (_, i) => upcomingAt(Date.UTC(2026, 11, 4, 15) + i * 86_400_000));
+  assert.ok(answer.at(-1)!.at <= now + 7 * 86_400_000);
+  const shown = upcomingInWeek(answer, now, 'Asia/Tokyo');
+  assert.equal(shown.length, 6);
+  assert.ok(shown.every((entry) => entry.at < upcomingWeekEnd(now, 'Asia/Tokyo')));
+  assert.equal(timesIn(upcomingDays(shown, 'Asia/Tokyo')), 6);
+  assert.equal(timesIn(weekDays(now, shown, 'Asia/Tokyo')), 6, 'the week holds every time the list holds');
+});
+
+test('review 09-2 findings 2 and 4: one read serves every minute; a passed time is dropped at render, and the list and the week agree', () => {
+  const read = Date.UTC(2026, 11, 4, 10, 0, 30);
+  const answer = [upcomingAt(read + 30_000), upcomingAt(read + 90_000), upcomingAt(Date.UTC(2026, 11, 10, 14, 59)), upcomingAt(Date.UTC(2026, 11, 10, 15, 0))];
+  // Read at 19:00:30; shown two minutes later: the first two have passed.
+  const later = read + 120_000;
+  const shown = upcomingInWeek(answer, later, 'Asia/Tokyo');
+  assert.deepEqual(shown.map((entry) => entry.at), [Date.UTC(2026, 11, 10, 14, 59)]);
+  assert.equal(timesIn(upcomingDays(shown, 'Asia/Tokyo')), timesIn(weekDays(later, shown, 'Asia/Tokyo')));
+  // A time at now is not passed.
+  assert.equal(upcomingInWeek([upcomingAt(later)], later, 'Asia/Tokyo').length, 1);
+  // The server's default end (now + 7 days) is never before the end of the seventh day in a zone without
+  // a clock change: today's midnight is at or before now.
+  for (const at of [Date.UTC(2026, 11, 4, 15, 0), Date.UTC(2026, 11, 5, 14, 59, 59)]) assert.ok(upcomingWeekEnd(at, 'Asia/Tokyo') <= at + 7 * 86_400_000);
+});
+
+test('review 09-1 finding 5, review 09-2 finding 5: no next fire time is said by trigger kind and by its end', () => {
+  const now = Date.UTC(2026, 11, 4, 10);
   assert.equal(noFireTimeText('once'), 'No fire time left: the once time has passed.');
-  assert.equal(noFireTimeText('cron'), 'No fire time left: it is after its end (endAt).');
-  assert.equal(noFireTimeText('interval'), 'No fire time left: it is after its end (endAt).');
+  // Past its end.
+  assert.equal(noFireTimeText('cron', now - 1, now), 'No fire time left: it is after its end (endAt).');
+  assert.equal(noFireTimeText('interval', now, now), 'No fire time left: it is after its end (endAt).');
+  // No end, or an end still ahead: a cron that never matches (`0 0 30 2 *`) or a start far ahead.
+  assert.equal(noFireTimeText('cron', null, now), 'No fire time in the coming period.');
+  assert.equal(noFireTimeText('cron'), 'No fire time in the coming period.');
+  assert.equal(noFireTimeText('interval', now + 86_400_000, now), 'No fire time in the coming period.');
   for (const kind of ['event', 'startup', 'manual']) assert.equal(noFireTimeText(kind), 'No fire time of its own: it runs on an event, at startup or when triggered.', kind);
-  const rows = scheduleRows({ schedules: [{ schedule: { id: 's', agent: 'a', trigger: { kind: 'once', at: 5 } }, enabled: true, version: 1 }] });
+  const rows = scheduleRows({ schedules: [
+    { schedule: { id: 's', agent: 'a', trigger: { kind: 'once', at: 5 } }, enabled: true, version: 1 },
+    { schedule: { id: 'e', agent: 'a', trigger: { kind: 'cron', expression: '0 0 30 2 *' }, endAt: now - 1 }, enabled: true, version: 1 },
+  ] });
   assert.equal(rows[0]?.kind, 'once');
+  assert.equal(rows[0]?.endAt, null);
+  assert.equal(rows[1]?.endAt, now - 1);
+});
+
+test('review 09-2 finding 6: the status a filter groups on is "Last fire refused"; the time and reason are its detail', () => {
+  const ctx = { module: true, killSwitch: false, host: 'running' as const };
+  const a = { at: Date.UTC(2026, 11, 4, 9, 30), outcome: 'refused', reason: 'agent a is disabled', runId: null };
+  const b = { at: Date.UTC(2026, 11, 3, 8, 0), outcome: 'refused', reason: 'over budget: the daily limit is reached', runId: null };
+  assert.equal(LAST_FIRE_REFUSED, 'Last fire refused');
+  assert.equal(scheduleStatusWithFire(true, ctx, a), scheduleStatusWithFire(true, ctx, b));
+  assert.equal(refusedFire(a)?.status, LAST_FIRE_REFUSED);
+  assert.equal(refusedFire(b)?.detail, `at ${when(b.at)}: over budget: the daily limit is reached`);
+  assert.match(refusedFire(b)?.advice ?? '', /Budgets/);
+  // Precedence stays: paused and the kill switch come first.
+  assert.equal(scheduleStatusWithFire(false, ctx, a), 'paused');
+  assert.equal(scheduleStatusWithFire(true, { ...ctx, killSwitch: true }, a), 'not running: kill switch');
 });
 
 test('review 09-1 finding 6: a field the policy hides is not checked; a new value is not sent, a stored one is kept', () => {

@@ -8,8 +8,8 @@
 //!
 //! - a commit that a run made in its own worktree (recorded when the run
 //!   ends, see [`mark_worktree_commits`]), or else a commit whose message has
-//!   an `Ax-Run: <run id>` trailer naming a run that was active at the
-//!   commit's time;
+//!   an `Ax-Run: <run id>` trailer naming a stored run (a trailer is trusted
+//!   text; see [`commit_cause`]);
 //! - a spec or plan revision, an approval or a memory write made while a
 //!   run's MCP server or `ax` command handled the call: the caller opens a
 //!   [`WriteWindow`] before the write and attributes what appeared after it.
@@ -331,8 +331,8 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
-/// The run an `Ax-Run:` trailer of commit `revision` names, if any.
-fn trailer_run(root: &Path, revision: &str) -> Option<String> {
+/// The runs the `Ax-Run:` trailers of commit `revision` name, in order.
+fn trailer_runs(root: &Path, revision: &str) -> Vec<String> {
     git(
         root,
         &[
@@ -342,41 +342,46 @@ fn trailer_run(root: &Path, revision: &str) -> Option<String> {
             revision,
         ],
     )
-    .and_then(|text| {
+    .map(|text| {
         text.lines()
             .map(str::trim)
-            .find(|line| !line.is_empty())
+            .filter(|line| !line.is_empty())
             .map(str::to_string)
+            .collect()
     })
+    .unwrap_or_default()
 }
 
-/// The committer time of commit `revision`, in seconds since the epoch.
-fn commit_time(root: &Path, revision: &str) -> Option<i64> {
-    git(root, &["show", "-s", "--format=%ct", revision])?
-        .parse()
-        .ok()
-}
-
-/// The run that caused commit `revision` (review 09 H2). The worktree mark
-/// wins: it is recorded by ax for the run that made the commit in its own
-/// worktree, while a trailer is text anyone can write. A trailer counts only
-/// for a commit no run marked, and only when the run it names was active at
-/// the commit's committer time: started, and not ended before it. The
-/// committer time has whole seconds, so the comparison is to the second.
+/// The run that caused commit `revision` (SPEC-09 C5). The worktree mark
+/// wins: ax records it for the run that made the commit in its own worktree.
+/// For a commit no run marked, an `Ax-Run:` trailer that names a stored run
+/// makes that run the cause, whenever the commit was made: a commit a person
+/// rebases, squashes or cherry-picks gets a new hash and a later time, and
+/// its trailer still keeps the run's agent from triggering itself. Of
+/// several named runs (a squash) the one with the greatest event depth is
+/// the cause, the latest started on a tie, so naming a shallow run as well
+/// cannot lower the depth.
+///
+/// A trailer is trusted text: whoever can commit can name any run. That can
+/// only hold a run back (self-trigger, depth) or make the event deeper; it
+/// never starts a run.
 async fn commit_cause(pool: &SqlitePool, root: &Path, revision: &str) -> Result<Option<String>> {
     if let Some(run) = marked(pool, "git", revision).await? {
         return Ok(Some(run));
     }
-    let (Some(named), Some(at)) = (trailer_run(root, revision), commit_time(root, revision)) else {
-        return Ok(None);
-    };
-    let Ok(run) = runs::get_run(pool, &named).await else {
-        return Ok(None);
-    };
-    let second = |ms: i64| ms.div_euclid(1000);
-    let active = run.started_at.is_some_and(|started| second(started) <= at)
-        && run.ended_at.is_none_or(|ended| at <= second(ended));
-    Ok(active.then_some(named))
+    let mut cause: Option<runs::Run> = None;
+    for named in trailer_runs(root, revision) {
+        let run = match runs::get_run(pool, &named).await {
+            Ok(run) => run,
+            Err(crate::Error::NotFound(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        let rank = |run: &runs::Run| (run.event_depth, run.started_at, run.created_at);
+        if cause.as_ref().is_none_or(|best| rank(&run) > rank(best)) {
+            cause = Some(run);
+        }
+    }
+    Ok(cause.map(|run| run.id))
 }
 
 /// The most commits one poll turns into events; a larger jump emits the
@@ -435,9 +440,8 @@ async fn poll_git(pool: &SqlitePool, root: &Path) -> Result<Vec<Event>> {
 /// project's head when the worktree was made. Called when the run ends,
 /// before its worktree is removed. When such a commit later reaches the
 /// project's head (merged with its own hash), its `git.commit` event is
-/// caused by the run. A commit copied with a new hash (rebase, cherry-pick)
-/// is not recognised; its `Ax-Run:` trailer is, when the copy was made while
-/// the run was active.
+/// caused by the run. A commit copied with a new hash (rebase, squash,
+/// cherry-pick) is not recognised by its mark; its `Ax-Run:` trailer is.
 pub async fn mark_worktree_commits(
     pool: &SqlitePool,
     run_id: &str,

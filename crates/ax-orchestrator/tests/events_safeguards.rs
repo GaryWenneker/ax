@@ -354,7 +354,6 @@ async fn a_commit_with_an_ax_run_trailer_is_caused_by_that_run() {
     )
     .await;
     let run = manual_run(&f, "site", 0).await;
-    // A trailer counts for a run that is active at the commit's time.
     sqlx::query("UPDATE orch_runs SET state = 'running', started_at = ?1 WHERE id = ?2")
         .bind(runs::now_ms() - 60_000)
         .bind(&run.id)
@@ -1302,41 +1301,142 @@ async fn the_worktree_mark_wins_over_a_trailer_naming_another_run() {
     );
 }
 
-/// Review 09 H2: a trailer counts only for a run active at the commit's
-/// time. A person's commit naming a run that ended earlier, or one that never
-/// started, has no cause.
-#[tokio::test]
-async fn a_trailer_naming_a_run_that_was_not_active_is_no_cause() {
-    let f = fixture().await;
-    let root = f.dir.path();
-    git(root, &["init", "-q"]);
-    std::fs::write(root.join(".gitignore"), "*.db*\n").unwrap();
-    commit(root, "one.txt", "one");
-    assert!(sources::poll(&f.pool, root).await.unwrap().is_empty());
-    let ended = manual_run(&f, "site", 0).await;
+/// The hash of the project's head.
+fn head_of(root: &std::path::Path) -> String {
+    String::from_utf8(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string()
+}
+
+/// A run of `agent` at `depth` that started two hours ago and ended one
+/// hour ago.
+async fn finished_run(f: &Fixture, agent: &str, depth: i64) -> Run {
+    let run = manual_run(f, agent, depth).await;
     let now = runs::now_ms();
     sqlx::query(
         "UPDATE orch_runs SET state = 'completed', started_at = ?1, ended_at = ?2 WHERE id = ?3",
     )
     .bind(now - 7_200_000)
     .bind(now - 3_600_000)
-    .bind(&ended.id)
+    .bind(&run.id)
     .execute(&f.pool)
     .await
     .unwrap();
-    let queued = manual_run(&f, "site", 0).await;
+    run
+}
+
+/// A repository with one commit whose position the sources already hold,
+/// and a schedule of `site` on every commit.
+async fn watched_repository(f: &Fixture) {
+    let root = f.dir.path();
+    git(root, &["init", "-q"]);
+    std::fs::write(root.join(".gitignore"), "*.db*\n").unwrap();
+    commit(root, "one.txt", "one");
+    assert!(sources::poll(&f.pool, root).await.unwrap().is_empty());
+    listen(
+        f,
+        "on-commit",
+        "site",
+        json!({ "kind": "event", "eventType": "git.commit" }),
+        json!({}),
+    )
+    .await;
+}
+
+/// Review 09 round 2, C5 as approved: a commit a person rebases or
+/// cherry-picks gets a new hash and a later committer time, after its run
+/// ended. Its `Ax-Run:` trailer still names the run as the cause, so the
+/// run's agent is not triggered again by its own work.
+#[tokio::test]
+async fn a_cherry_picked_commit_with_the_trailer_of_a_finished_run_is_caused_by_that_run() {
+    let f = fixture().await;
+    let root = f.dir.path();
+    watched_repository(&f).await;
+    let ended = finished_run(&f, "site", 0).await;
+    git(root, &["checkout", "-q", "-b", "side"]);
     commit(root, "two.txt", &format!("two\n\nAx-Run: {}", ended.id));
+    let original = head_of(root);
+    git(root, &["checkout", "-q", "-"]);
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "cherry-pick",
+            &original,
+        ])
+        .env(
+            "GIT_COMMITTER_DATE",
+            format!("{} +0000", runs::now_ms() / 1000 + 3_600),
+        )
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "cherry-pick");
+    assert_ne!(head_of(root), original, "a copy with a new hash");
+    let found = sources::poll(&f.pool, root).await.unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].causation_run.as_deref(), Some(ended.id.as_str()));
+    assert_eq!(found[0].origin_agent.as_deref(), Some("site"));
+    assert_eq!(found[0].depth, 1);
+    events::process(&f.registry).await.unwrap();
+    assert_eq!(
+        outcome(&f, &found[0].id, "on-commit").await.outcome,
+        "self_trigger"
+    );
+}
+
+/// Review 09 round 2: a squash of the work of several runs carries all
+/// their trailers. The deepest named run is the cause, so naming a shallow
+/// run as well cannot lower the depth.
+#[tokio::test]
+async fn a_squash_naming_two_runs_is_caused_by_the_deeper_one() {
+    let f = fixture().await;
+    let root = f.dir.path();
+    watched_repository(&f).await;
+    let shallow = finished_run(&f, "site", 0).await;
+    let deep = finished_run(&f, "docs", 2).await;
     commit(
         root,
-        "three.txt",
-        &format!("three\n\nAx-Run: {}", queued.id),
+        "two.txt",
+        &format!("two\n\nAx-Run: {}\nAx-Run: {}", shallow.id, deep.id),
     );
     let found = sources::poll(&f.pool, root).await.unwrap();
-    assert_eq!(found.len(), 2, "{found:?}");
-    for event in &found {
-        assert_eq!(event.causation_run, None, "{event:?}");
-        assert_eq!(event.depth, 0);
-    }
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].causation_run.as_deref(), Some(deep.id.as_str()));
+    assert_eq!(found[0].origin_agent.as_deref(), Some("docs"));
+    assert_eq!(found[0].depth, 3);
+}
+
+/// A trailer naming a run that is not stored is no cause.
+#[tokio::test]
+async fn a_trailer_naming_no_stored_run_is_no_cause() {
+    let f = fixture().await;
+    let root = f.dir.path();
+    watched_repository(&f).await;
+    commit(root, "two.txt", "two\n\nAx-Run: 0123456789abcdef");
+    let found = sources::poll(&f.pool, root).await.unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].causation_run, None);
+    assert_eq!(found[0].depth, 0);
+    events::process(&f.registry).await.unwrap();
+    assert_eq!(
+        outcome(&f, &found[0].id, "on-commit").await.outcome,
+        "started"
+    );
 }
 
 /// Review 09 M1: max age is checked when the event is first handled. A
@@ -1725,4 +1825,196 @@ async fn upcoming_refuses_times_out_of_range() {
         assert!(refused.contains(name), "{from} {to}: {refused}");
     }
     schedule::upcoming(&records, 0, 86_400_000, None).unwrap();
+}
+
+async fn exec(f: &Fixture, sql: &str) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
+
+/// Review 09 round 2: a database error while the run is created is no
+/// refusal. The pass stops without an outcome, the claim is released, and
+/// the next pass creates the run.
+#[tokio::test]
+async fn a_database_error_while_creating_the_run_leaves_the_event_for_the_next_pass() {
+    let f = fixture().await;
+    listen(
+        &f,
+        "s",
+        "site",
+        json!({ "kind": "event", "eventType": "custom.x" }),
+        json!({}),
+    )
+    .await;
+    let e = events::emit(&f.pool, custom("custom.x", json!({})))
+        .await
+        .unwrap();
+    exec(
+        &f,
+        "CREATE TRIGGER boom BEFORE INSERT ON orch_runs
+         BEGIN SELECT RAISE(ABORT, 'disk I/O'); END",
+    )
+    .await;
+    let failed = events::process(&f.registry).await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert!(!events::get(&f.pool, &e.id).await.unwrap().processed);
+    assert!(
+        events::outcomes(&f.pool, &e.id).await.unwrap().is_empty(),
+        "no outcome is written"
+    );
+    assert_eq!(
+        schedule::get(&f.pool, "s").await.unwrap().last_fire,
+        None,
+        "nor a last fire"
+    );
+    exec(&f, "DROP TRIGGER boom").await;
+    let created = events::process(&f.registry).await.unwrap();
+    assert_eq!(created.len(), 1, "{created:?}");
+    assert_eq!(outcome(&f, &e.id, "s").await.outcome, "started");
+    assert!(events::get(&f.pool, &e.id).await.unwrap().processed);
+}
+
+/// Two schedules on one event: `a-now` fires at once, `b-deb` waits for its
+/// debounce. The first pass fails at `b-deb` after `a-now` made its run.
+async fn half_handled(f: &Fixture, a_trigger: serde_json::Value) -> (events::Event, Run) {
+    listen(f, "a-now", "site", a_trigger, json!({})).await;
+    listen(
+        f,
+        "b-deb",
+        "docs",
+        json!({ "kind": "event", "eventType": "custom.x", "debounceSecs": 5 }),
+        json!({}),
+    )
+    .await;
+    let e = events::emit(&f.pool, custom("custom.x", json!({})))
+        .await
+        .unwrap();
+    exec(
+        f,
+        "CREATE TRIGGER boom BEFORE INSERT ON orch_event_pending
+         BEGIN SELECT RAISE(ABORT, 'busy'); END",
+    )
+    .await;
+    assert!(events::process_at(&f.registry, e.at + 1_000).await.is_err());
+    let first = outcome(f, &e.id, "a-now").await;
+    assert_eq!(first.outcome, "started", "{first:?}");
+    let runs = runs_of(f, "a-now").await;
+    assert_eq!(runs.len(), 1);
+    exec(f, "DROP TRIGGER boom").await;
+    (e, runs[0].clone())
+}
+
+/// Review 09 round 2: the retry after a released claim leaves a schedule
+/// that already has an outcome for the event alone. Its `started` stays,
+/// even when the event is now past the schedule's max age.
+#[tokio::test]
+async fn the_retry_does_not_turn_a_started_outcome_into_expired() {
+    let f = fixture().await;
+    let (e, run) = half_handled(
+        &f,
+        json!({ "kind": "event", "eventType": "custom.x", "maxAgeSecs": 60 }),
+    )
+    .await;
+    let created = events::process_at(&f.registry, e.at + 120_000)
+        .await
+        .unwrap();
+    let kept = outcome(&f, &e.id, "a-now").await;
+    assert_eq!(kept.outcome, "started", "{kept:?}");
+    assert_eq!(kept.run_id.as_deref(), Some(run.id.as_str()));
+    assert!(created.iter().all(|made| made.id != run.id), "{created:?}");
+    assert_eq!(runs_of(&f, "a-now").await.len(), 1);
+}
+
+/// Review 09 round 2: the retry does not list the run the first pass made
+/// as created again; the debounced schedule it failed at is handled.
+#[tokio::test]
+async fn the_retry_does_not_list_an_existing_run_as_created() {
+    let f = fixture().await;
+    let (e, run) = half_handled(&f, json!({ "kind": "event", "eventType": "custom.x" })).await;
+    let created = events::process_at(&f.registry, e.at + 2_000).await.unwrap();
+    assert!(created.is_empty(), "{created:?}");
+    assert_eq!(outcome(&f, &e.id, "a-now").await.run_id, Some(run.id));
+    assert_eq!(outcome(&f, &e.id, "b-deb").await.outcome, "pending");
+}
+
+/// Review 09 round 2: two `replace` fires that race from two processes
+/// leave exactly one active run, the newest: each cancels only the runs
+/// stored before its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_racing_replace_fires_leave_the_newest_run() {
+    let f = fixture().await;
+    let schedule: Schedule = serde_json::from_value(json!({
+        "id": "man", "agent": "site", "prompt": "go", "overlap": "replace",
+        "trigger": { "kind": "manual" } }))
+    .unwrap();
+    schedule::save(&f.registry, schedule, "gary").await.unwrap();
+    let (_second_pool, second) = registry_on(f.dir.path()).await;
+    for round in 0..40 {
+        let (one, two) = (format!("a{round}"), format!("b{round}"));
+        let (x, y) = tokio::join!(
+            schedule::trigger_with_request(&f.registry, "man", "gary", Some(&one)),
+            schedule::trigger_with_request(&second, "man", "gary", Some(&two)),
+        );
+        x.unwrap();
+        y.unwrap();
+        let active: Vec<String> = runs_of(&f, "man")
+            .await
+            .into_iter()
+            .filter(|run| !run.state.is_finished())
+            .map(|run| run.id)
+            .collect();
+        let newest: String = sqlx::query_scalar(
+            "SELECT id FROM orch_runs WHERE schedule_id = 'man' ORDER BY rowid DESC LIMIT 1",
+        )
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(active, vec![newest], "round {round}");
+    }
+}
+
+/// Review 09 round 2: resuming a schedule that is not paused changes
+/// nothing: its last fire and its next time stay.
+#[tokio::test]
+async fn resuming_a_schedule_that_is_not_paused_changes_nothing() {
+    let f = fixture().await;
+    listen(
+        &f,
+        "s",
+        "site",
+        json!({ "kind": "event", "eventType": "custom.x" }),
+        json!({}),
+    )
+    .await;
+    f.registry.set_enabled("site", false).await.unwrap();
+    events::emit(&f.pool, custom("custom.x", json!({})))
+        .await
+        .unwrap();
+    events::process(&f.registry).await.unwrap();
+    let before = schedule::get(&f.pool, "s").await.unwrap().last_fire;
+    assert!(before.is_some());
+    let resumed = schedule::set_enabled(&f.registry, "s", true, "gary")
+        .await
+        .unwrap();
+    assert_eq!(resumed.last_fire, before, "the last fire stays");
+    let hourly: Schedule = serde_json::from_value(json!({
+        "id": "hourly", "agent": "docs", "prompt": "go",
+        "trigger": { "kind": "cron", "expression": "0 * * * *" } }))
+    .unwrap();
+    schedule::save(&f.registry, hourly, "gary").await.unwrap();
+    schedule::set_enabled(&f.registry, "hourly", true, "gary")
+        .await
+        .unwrap();
+    let planned = runs::now_ms() + 42_000;
+    sqlx::query("UPDATE orch_schedules SET next_run_at = ?1 WHERE id = 'hourly'")
+        .bind(planned)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let again = schedule::set_enabled(&f.registry, "hourly", true, "gary")
+        .await
+        .unwrap();
+    assert_eq!(again.next_run_at, Some(planned), "the next time stays");
 }

@@ -709,8 +709,9 @@ fn resumed_next(schedule: &Schedule, last_run_at: Option<i64>, now: i64) -> Resu
 /// Pause or resume. Resuming computes the next fire time from now; a `once`
 /// schedule resumed after its time that has not fired yet is due at once
 /// (SPEC-09 G5). Resuming also clears the last fire, which described the
-/// schedule before the pause. Pausing stops work, so it is allowed while the
-/// module is off; resuming is not.
+/// schedule before the pause. A schedule that is already in the asked state
+/// is left as it is. Pausing stops work, so it is allowed while the module is
+/// off; resuming is not.
 pub async fn set_enabled(
     registry: &Registry,
     id: &str,
@@ -730,20 +731,28 @@ pub async fn set_enabled(
     } else {
         None
     };
-    sqlx::query(
+    // Only a change of state writes: resuming a schedule that runs keeps its
+    // last fire and its next time, and pausing a paused one changes nothing
+    // (review 09 round 2). The state is compared in the statement itself, so
+    // of two calls that race only one changes it.
+    let changed = sqlx::query(
         "UPDATE orch_schedules SET enabled = ?1, next_run_at = ?2, updated_at = ?3,
             last_fire_at = CASE WHEN ?1 THEN NULL ELSE last_fire_at END,
             last_fire_outcome = CASE WHEN ?1 THEN NULL ELSE last_fire_outcome END,
             last_fire_reason = CASE WHEN ?1 THEN NULL ELSE last_fire_reason END,
             last_fire_run = CASE WHEN ?1 THEN NULL ELSE last_fire_run END
-         WHERE id = ?4",
+         WHERE id = ?4 AND enabled != ?1",
     )
     .bind(i64::from(enabled))
     .bind(next)
     .bind(now_ms())
     .bind(id)
     .execute(pool)
-    .await?;
+    .await?
+    .rows_affected();
+    if changed == 0 {
+        return get(pool, id).await;
+    }
     runs::audit(
         pool,
         actor,
@@ -1007,9 +1016,17 @@ async fn fire_unrecorded(
     // by key (a double click in one bucket, a repeated request id, a fire
     // time fired twice) or one stopped at once by the period limits cancels
     // nothing, so a schedule is never left without its running run.
+    //
+    // It cancels only the runs stored before its own, by rowid: SQLite
+    // stores one row at a time, so of two fires that race (two processes)
+    // the later one sees the earlier one's run and cancels it, and the
+    // earlier one does not see or cancel the later one. The newest run is
+    // the one that stays. A timestamp would not do: a fire can take its
+    // time before another and store its run after it.
     if schedule.overlap == Overlap::Replace && !request.sibling && new && !run.state.is_finished() {
         let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM orch_runs WHERE schedule_id = ?1 AND id != ?2
+            "SELECT id FROM orch_runs WHERE schedule_id = ?1
+             AND rowid < (SELECT rowid FROM orch_runs WHERE id = ?2)
              AND state IN ('pending', 'queued', 'waiting_for_approval', 'running', 'paused')",
         )
         .bind(&schedule.id)

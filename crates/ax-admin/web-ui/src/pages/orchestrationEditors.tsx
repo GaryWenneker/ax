@@ -6,7 +6,7 @@ import { ErrorState } from '../components/QueryView';
 import {
   calendar, CRON_PRESETS, CUSTOM_EVENT, describeCron, editedSchedule, EMPTY_SCHEDULE, eventTypeChoice, eventTypeFromChoice, eventTypesOf, KNOWN_EVENT_TYPES,
   parseSource, saveArgs, saveRefusal, scheduleBody, scheduleForm, scheduleProblems, show, when, workflowGraph, type ScheduleForm,
-  keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, previewKeyOf, type HeldSchedulePreview,
+  keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, previewKeyOf, zonedToUtc, type HeldSchedulePreview,
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -416,7 +416,7 @@ function ScheduleFields({ form, setForm, agents, editId, preview: held, setPrevi
       {preview && !preview.error && (
         <section aria-label="Preview">
           <h3>Next ten</h3>
-          {preview.times.length === 0 ? <p className="hint">{noFireTimeText(form.kind)}</p> : (
+          {preview.times.length === 0 ? <p className="hint">{noFireTimeText(form.kind, form.endAt.trim() ? zonedToUtc(form.endAt, form.timezone) : null)}</p> : (
             <>
               <ol className="orch-times">{preview.times.slice(0, 10).map((time) => <li key={time}>{when(time)}</li>)}</ol>
               <h3>Calendar</h3>
