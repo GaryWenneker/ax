@@ -55,12 +55,16 @@ mkdir -p "$HOME"
 
 # No story may start a paid vendor runtime. A stand-in `claude` comes first on PATH for the
 # servers and the CLI: it reads its input, prints three lines and a result, and fails when
-# the input holds E2E-FAIL-ON-REQUEST. The harness stops when another `claude` would be found.
+# the input holds E2E-FAIL-ON-REQUEST. E2E-FAIL-ONCE fails the first such run only, and
+# E2E-SLOW-ON-REQUEST takes 30 seconds, so a run can be seen running and queued behind it.
+# The harness stops when another `claude` would be found.
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/claude" <<'SH'
 #!/bin/sh
 input=$(cat)
 case "$input" in *E2E-FAIL-ON-REQUEST*) echo "e2e: the stand-in runtime fails on request" >&2; exit 1;; esac
+case "$input" in *E2E-FAIL-ONCE*) [ -e "$0.failed-once" ] || { : > "$0.failed-once"; echo "e2e: the stand-in runtime fails once on request" >&2; exit 1; };; esac
+case "$input" in *E2E-SLOW-ON-REQUEST*) sleep 30;; esac
 echo "e2e stand-in runtime: line one"
 echo "e2e stand-in runtime: line two"
 echo '{"result":"e2e done","total_cost_usd":null}'

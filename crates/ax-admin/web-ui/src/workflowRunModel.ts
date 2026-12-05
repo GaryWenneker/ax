@@ -1,0 +1,126 @@
+// The live run view of a workflow (agent-orchestration-overhaul SPEC-10 U5,
+// scenario 5): each node's state in words and a tone, why it is blocked or
+// failed, what it produced, and which actions its state allows. No React.
+import type { WorkflowDoc } from './workflowDesign';
+
+export type Tone = 'ok' | 'warn' | 'danger' | 'info' | 'dim';
+export type NodeAction = 'approve' | 'reject' | 'retry';
+
+/** The states a person sees (U5), each with its words and tone. */
+export const LIVE_STATES: Readonly<Record<string, { label: string; tone: Tone }>> = {
+  pending: { label: 'Pending', tone: 'dim' },
+  queued: { label: 'Queued', tone: 'info' },
+  running: { label: 'Running', tone: 'info' },
+  'approval-required': { label: 'Approval required', tone: 'warn' },
+  blocked: { label: 'Blocked', tone: 'warn' },
+  completed: { label: 'Completed', tone: 'ok' },
+  failed: { label: 'Failed', tone: 'danger' },
+  skipped: { label: 'Skipped', tone: 'dim' },
+  cancelled: { label: 'Cancelled', tone: 'warn' },
+};
+
+export interface LiveNode {
+  node: string;
+  /** The stored state the engine moves. */
+  state: string;
+  /** The state a person sees, as the server reads it. */
+  liveState: string;
+  message: string;
+  runId: string | null;
+  output?: unknown;
+  attempt: number;
+  retriesUsed: number;
+}
+
+export interface LiveRun {
+  id: string;
+  workflowId: string;
+  version: number | null;
+  /** `running`, `completed`, `failed` or `cancelled`. */
+  state: string;
+  createdAt: number | null;
+  endedAt: number | null;
+  nodes: LiveNode[];
+  /** The definition the run was started with; null from a server that does not send it. */
+  definition: WorkflowDoc | null;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const text = (value: unknown): string => (typeof value === 'string' ? value : '');
+const num = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+
+/** A `workflowRun` answer as a run, or null when it is not one. */
+export function parseLiveRun(raw: unknown): LiveRun | null {
+  if (!isRecord(raw) || !text(raw.id)) return null;
+  const nodes = Array.isArray(raw.nodes) ? raw.nodes.filter(isRecord) : [];
+  return {
+    id: text(raw.id),
+    workflowId: text(raw.workflowId),
+    version: num(raw.workflowVersion),
+    state: text(raw.state),
+    createdAt: num(raw.createdAt),
+    endedAt: num(raw.endedAt),
+    nodes: nodes.map((n) => ({
+      node: text(n.node), state: text(n.state), liveState: text(n.liveState), message: text(n.message),
+      runId: text(n.runId) || null, output: n.output, attempt: num(n.attempt) ?? 1, retriesUsed: num(n.retriesUsed) ?? 0,
+    })),
+    definition: isRecord(raw.workflow) ? raw.workflow : null,
+  };
+}
+
+/** The live state of a node; read from the stored state when the server sends none. */
+export function liveStateOf(node: Pick<LiveNode, 'state' | 'liveState'>): string {
+  if (node.liveState) return node.liveState;
+  return node.state === 'waiting_for_approval' ? 'approval-required' : node.state;
+}
+
+/** The words of a state; one this admin does not know is shown as it is. */
+export function stateLabel(state: string): string {
+  return LIVE_STATES[state]?.label ?? state.replace(/[_-]/g, ' ');
+}
+
+export function stateTone(state: string): Tone {
+  return LIVE_STATES[state]?.tone ?? 'dim';
+}
+
+/** A run goes on, and is read again, while it is `running`. */
+export function isLive(run: Pick<LiveRun, 'state'>): boolean {
+  return run.state === 'running';
+}
+
+export function canCancel(run: Pick<LiveRun, 'state'>): boolean {
+  return run.state === 'running';
+}
+
+/**
+ * What a person can do with a node: Approve and Reject while it waits for a
+ * person (an approval node, or an agent node whose run waits for run
+ * approval) in a run that goes on; Retry when it failed, is blocked or was
+ * cancelled (the server reopens an ended run).
+ */
+export function nodeActions(run: Pick<LiveRun, 'state'>, node: Pick<LiveNode, 'state' | 'liveState'>): NodeAction[] {
+  if (liveStateOf(node) === 'approval-required' && isLive(run)) return ['approve', 'reject'];
+  if (['failed', 'blocked', 'cancelled'].includes(node.state)) return ['retry'];
+  return [];
+}
+
+/** Why a node is where it is: the reason it is blocked, the error it failed with, or its message. */
+export function nodeNote(node: Pick<LiveNode, 'state' | 'liveState' | 'message'>): string | null {
+  const message = node.message.trim();
+  const live = liveStateOf(node);
+  if (live === 'blocked') return `Reason: ${message.replace(/^blocked:\s*/, '') || 'none was recorded'}`;
+  if (live === 'failed') return `Error: ${message || 'no reason was recorded'}`;
+  return message || null;
+}
+
+const SUMMARY_MAX = 80;
+
+/** A node's structured output in one short line, or null when it has none. */
+export function outputSummary(output: unknown): string | null {
+  if (output === undefined || output === null) return null;
+  const line = isRecord(output)
+    ? Object.entries(output).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join(', ')
+    : JSON.stringify(output);
+  if (!line) return null;
+  return line.length > SUMMARY_MAX ? `${line.slice(0, SUMMARY_MAX - 1)}…` : line;
+}

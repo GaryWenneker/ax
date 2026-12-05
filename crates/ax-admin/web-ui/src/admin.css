@@ -296,6 +296,34 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .wf-add-need { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: end; }
 .wf-panel-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .wf-problem { text-decoration: underline; overflow-wrap: anywhere; }
+/* SPEC-10 U5: a workflow run on the canvas. Each node says its state in words
+   (the second line, and its name); the border colour and the badge only add
+   to it. Tone colours are the text colours of the theme, AA on the panels. */
+.wf-run-scroll { flex: 1; min-height: 0; overflow: auto; padding: 4px 20px 16px; }
+.wf-run-head { display: grid; gap: 2px; }
+.wf-run-head p { margin: 0; }
+.wf-run-said { margin: 0; }
+.wf-canvas--run { cursor: grab; }
+.wf-run-node { cursor: pointer; }
+.wf-run-label { font-size: 11px; font-weight: 600; }
+.wf-run-node .wf-node-box { stroke-width: 2.5; }
+.wf-run-node.is-selected .wf-node-box, .wf-run-node:focus-visible .wf-node-box { stroke: var(--text-hi); stroke-width: 3.5; }
+.wf-run-badge { display: inline-block; padding: 0 6px; border: 1px solid currentColor; border-radius: 3px; font-size: var(--fs-xs); font-weight: 600; line-height: 1.5; }
+.wf-tone--ok { color: var(--ok); }
+.wf-tone--warn { color: var(--warn); }
+.wf-tone--danger { color: var(--danger); }
+.wf-tone--info { color: var(--info); }
+.wf-tone--dim { color: var(--text-dim); }
+.wf-run-node.wf-tone--ok .wf-node-box { stroke: var(--ok); }
+.wf-run-node.wf-tone--warn .wf-node-box { stroke: var(--warn); }
+.wf-run-node.wf-tone--danger .wf-node-box { stroke: var(--danger); }
+.wf-run-node.wf-tone--info .wf-node-box { stroke: var(--info); }
+.wf-run-node.wf-tone--dim .wf-node-box { stroke: var(--text-dim); stroke-dasharray: 4 3; }
+.wf-run-node.wf-tone--ok .wf-run-label { fill: var(--ok); }
+.wf-run-node.wf-tone--warn .wf-run-label { fill: var(--warn); }
+.wf-run-node.wf-tone--danger .wf-run-label { fill: var(--danger); }
+.wf-run-node.wf-tone--info .wf-run-label { fill: var(--info); }
+.wf-run-node.wf-tone--dim .wf-run-label { fill: var(--text-dim); }
 .wf-source { display: grid; gap: 6px; margin-top: 12px; min-width: 0; }
 .wf-source-head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
 /* SPEC-07 U6: a global agent row opens as a button. */

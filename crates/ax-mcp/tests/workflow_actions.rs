@@ -394,3 +394,46 @@ fn the_schema_lists_the_workflow_actions_and_arguments() {
         );
     }
 }
+
+/// `workflowRun` carries the definition the run was started with
+/// (`workflow`), so the designer can draw a run on its own graph and stored
+/// layout, also after the workflow was changed (SPEC-10 U5).
+#[tokio::test]
+async fn a_workflow_run_carries_the_definition_it_started_with() {
+    let p = Project::new().await;
+    p.ok(
+        json!({"action": "workflowSave", "body": {"id": "drawn", "nodes": [
+        {"id": "ask", "kind": "approval"},
+        {"id": "after", "kind": "wait", "secs": 60, "needs": ["ask"]}],
+        "layout": {"ask": {"x": 10, "y": 20}, "after": {"x": 300, "y": 20}}}, "create": true}),
+    )
+    .await;
+    let run = p
+        .ok(json!({"action": "workflowStart", "id": "drawn"}))
+        .await;
+    let id = run["id"].as_str().unwrap().to_string();
+    p.ok(
+        json!({"action": "workflowSave", "basedOn": 1, "body": {"id": "drawn", "nodes": [
+        {"id": "ask", "kind": "approval"},
+        {"id": "other", "kind": "wait", "secs": 60, "needs": ["ask"]}]}}),
+    )
+    .await;
+    let read = p.ok(json!({"action": "workflowRun", "id": id})).await;
+    let nodes: Vec<&str> = read["workflow"]["nodes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no workflow: {read}"))
+        .iter()
+        .map(|node| node["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(nodes, ["ask", "after"], "{read}");
+    assert_eq!(
+        read["workflow"]["layout"]["after"]["x"].as_f64(),
+        Some(300.0),
+        "{read}"
+    );
+    assert_eq!(
+        node(&read, "ask")["liveState"],
+        json!("approval-required"),
+        "{read}"
+    );
+}

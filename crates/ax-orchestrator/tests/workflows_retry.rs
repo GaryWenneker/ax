@@ -829,3 +829,67 @@ async fn a_node_cut_off_by_a_restart_retries_or_fails_with_the_reason() {
     assert_eq!(live(&run, "ask"), "approval-required");
     assert_eq!(run.state, "running");
 }
+
+/// An agent node whose run waits for run approval is `approval-required`
+/// (U5), so the node's Approve and Reject answer it too: Approve approves
+/// its run, Reject cancels that run and fails the node with the reason, as
+/// an approval node's reject does. Both are audited on the workflow run.
+#[tokio::test]
+async fn a_node_whose_run_waits_for_approval_is_approved_or_rejected_by_the_node() {
+    let f = fixture().await;
+    save(
+        &f,
+        "asks",
+        json!([
+            { "id": "yes", "kind": "agent", "agent": "careful" },
+            { "id": "no", "kind": "agent", "agent": "careful" },
+            { "id": "after", "kind": "agent", "agent": "worker", "needs": ["no"] },
+            // A join, so no node stands alone (SPEC-10 U4).
+            { "id": "end", "kind": "approval", "needs": ["yes", "after"] }
+        ]),
+    )
+    .await;
+    let run = workflow::start(&f.registry, "asks", "", "gary")
+        .await
+        .unwrap();
+    assert_eq!(live(&run, "yes"), "approval-required");
+    assert_eq!(live(&run, "no"), "approval-required");
+
+    let run = workflow::approve_node(&f.registry, &run.id, "yes", "gary")
+        .await
+        .unwrap();
+    assert_eq!(live(&run, "yes"), "queued", "its run is approved");
+    let approved = runs::get_run(&f.pool, &run_of(&run, "yes")).await.unwrap();
+    assert_eq!(approved.state, RunState::Queued);
+    let again = workflow::approve_node(&f.registry, &run.id, "yes", "gary").await;
+    assert!(
+        again.is_err(),
+        "a run that no longer waits is not approved twice"
+    );
+
+    let rejected_run = run_of(&run, "no");
+    let run = workflow::reject_node(&f.registry, &run.id, "no", "gary", "not this week")
+        .await
+        .unwrap();
+    assert_eq!(state(&run, "no"), "failed");
+    let message = &node(&run, "no").message;
+    assert!(
+        message.contains("rejected by gary") && message.contains("not this week"),
+        "{message}"
+    );
+    assert_eq!(state(&run, "after"), "skipped");
+    let cancelled = runs::get_run(&f.pool, &rejected_run).await.unwrap();
+    assert_eq!(cancelled.state, RunState::Cancelled, "its run never starts");
+    let twice = workflow::reject_node(&f.registry, &run.id, "no", "gary", "again").await;
+    assert!(twice.is_err(), "a failed node is not rejected again");
+
+    // The executor finishes the approved run; the rejected node stays failed.
+    drain(&f, "echo done").await;
+    let run = workflow::advance(&f.registry, &run.id).await.unwrap();
+    assert_eq!(state(&run, "yes"), "completed");
+    assert_eq!(state(&run, "no"), "failed");
+    assert_eq!(audits(&f.pool, "workflow.approve").await.len(), 1);
+    let rejects = audits(&f.pool, "workflow.reject").await;
+    assert_eq!(rejects.len(), 1, "{rejects:?}");
+    assert!(rejects[0].1.contains("not this week"), "{rejects:?}");
+}

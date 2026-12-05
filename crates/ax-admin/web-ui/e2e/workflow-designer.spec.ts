@@ -265,3 +265,344 @@ for (const theme of ['dark', 'light'] as const) {
     });
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Live run states and actions on the canvas (SPEC-10 U5; scenarios 5, 6 and 7). The harness's
+// remote server hosts the orchestration service (one run at a time) and executes the runs with
+// the stand-in runtime: E2E-SLOW-ON-REQUEST takes 30 seconds, E2E-FAIL-ONCE fails the first run.
+
+const TOOL = /\/remote\/tools\/ax_orchestration$/;
+const runCanvas = (page: Page) => page.getByRole('group', { name: 'Workflow run canvas' });
+const runNode = (page: Page, id: string) => runCanvas(page).locator(`[data-node-id="${id}"]`);
+const runPanel = (page: Page) => page.locator('.wf-panel').filter({ has: page.locator('#wf-run-panel-title') });
+type NodeStatus = { node: string; state: string; liveState: string; message: string; attempt: number };
+type RunStatus = { id: string; state: string; nodes: NodeStatus[] };
+
+function storeWorkflow(body: Record<string, unknown>) {
+  const id = String(body.id);
+  try { ax('workflow', 'delete', id); } catch { /* not there yet */ }
+  const file = path.join(ALPHA_DIR, `${id}.json`);
+  fs.writeFileSync(file, JSON.stringify(body));
+  ax('workflow', 'create', file, '--create');
+}
+
+const startRun = (id: string): string => (JSON.parse(ax('workflow', 'run', id, '--json')) as RunStatus).id;
+const runStatus = (id: string): RunStatus => JSON.parse(ax('workflow', 'status', id, '--json')) as RunStatus;
+const nodeOf = (run: RunStatus, id: string): NodeStatus => {
+  const found = run.nodes.find((n) => n.node === id);
+  if (!found) throw new Error(`no node ${id} in ${JSON.stringify(run)}`);
+  return found;
+};
+
+/** How often the audit trail holds `action` on `subject`. */
+const audited = (action: string, subject: string): number =>
+  (JSON.parse(ax('audit', '--limit', '200', '--json')) as { action: string; subject: string }[]).filter((e) => e.action === action && e.subject === subject).length;
+
+/** Waits until the server says so: the stories assert the stored state, not only the screen. */
+async function serverSays(check: () => void, timeout = 60_000) {
+  await expect(async () => check()).toPass({ timeout, intervals: [500, 1_000] });
+}
+
+async function openRun(page: Page, workflow: string, run: string) {
+  // Another run's drawer closes first.
+  const overlay = page.locator('.dialog-overlay');
+  if (await overlay.count()) {
+    await page.keyboard.press('Escape');
+    await expect(overlay).toHaveCount(0);
+  }
+  await page.goto('/#/agents/workflows');
+  const open = page.getByRole('button', { name: `Open ${workflow} run ${run.slice(0, 8)}` });
+  await expect(open).toBeVisible({ timeout: 20_000 });
+  await open.click();
+  await expect(runCanvas(page)).toBeVisible();
+}
+
+async function expectState(page: Page, node: string, state: string, label: string, timeout = 45_000) {
+  await expect(runNode(page, node)).toHaveAttribute('data-state', state, { timeout });
+  await expect(runNode(page, node).locator('.wf-run-label')).toContainText(label);
+}
+
+async function shot(page: Page, name: string) {
+  await runCanvas(page).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(SHOTS, name), fullPage: false, type: 'jpeg', quality: 70 });
+}
+
+test('10-05 scenario 5 and 6: running and queued on the canvas, and Cancel ends the workflow cancelled', async ({ page }) => {
+  test.setTimeout(180_000);
+  storeWorkflow({ id: 'e2e-live-slow', name: 'E2E live slow', nodes: [
+    { id: 'slow-a', kind: 'agent', agent: 'e2e-writer', prompt: 'E2E-SLOW-ON-REQUEST first', retries: 0 },
+    { id: 'slow-b', kind: 'agent', agent: 'e2e-writer', prompt: 'E2E-SLOW-ON-REQUEST second', retries: 0 },
+    { id: 'end', kind: 'approval', needs: ['slow-a', 'slow-b'] },
+  ] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  const id = startRun('e2e-live-slow');
+  await openRun(page, 'e2e-live-slow', id);
+  // One run at a time: one node runs, the other waits in the queue behind it.
+  await expect(async () => {
+    const states = [await runNode(page, 'slow-a').getAttribute('data-state'), await runNode(page, 'slow-b').getAttribute('data-state')].sort();
+    expect(states).toEqual(['queued', 'running']);
+  }).toPass({ timeout: 45_000 });
+  for (const node of ['slow-a', 'slow-b']) {
+    const state = await runNode(page, node).getAttribute('data-state');
+    await expect(runNode(page, node).locator('.wf-run-label')).toContainText(state === 'running' ? 'Running' : 'Queued');
+  }
+  await expectState(page, 'end', 'pending', 'Pending');
+  const live = runStatus(id);
+  expect(live.nodes.map((n) => n.liveState).sort()).toEqual(['pending', 'queued', 'running']);
+  // The list says the same in words.
+  await expect(page.getByRole('region', { name: 'Nodes as a list' })).toContainText(/Running/);
+  await expect(page.getByRole('region', { name: 'Nodes as a list' })).toContainText(/Queued/);
+  await shot(page, 'run-running-queued-1280.jpg');
+
+  // Cancel the run, with the key, after a question; once.
+  await runNode(page, 'slow-a').focus();
+  await page.keyboard.press('x');
+  const ask = page.getByRole('dialog', { name: 'Cancel this run of e2e-live-slow?' });
+  await expect(ask).toBeVisible();
+  await ask.getByRole('button', { name: 'Cancel the run' }).dblclick();
+  await expect(ask).toHaveCount(0);
+  await serverSays(() => {
+    const run = runStatus(id);
+    expect(run.state).toBe('cancelled');
+    expect(nodeOf(run, 'slow-a').state).toBe('cancelled');
+    expect(nodeOf(run, 'slow-b').state).toBe('cancelled');
+  });
+  await expectState(page, 'slow-a', 'cancelled', 'Cancelled');
+  await expectState(page, 'slow-b', 'cancelled', 'Cancelled');
+  await expect(page.locator('.wf-run-state')).toContainText('Cancelled');
+  await expect(page.getByRole('button', { name: 'Cancel run' })).toBeDisabled();
+  await expect(page.getByText('The run ended; it is no longer read again.')).toBeVisible();
+  expect(audited('workflow.cancel', id)).toBe(1);
+  await shot(page, 'run-cancelled-1280.jpg');
+});
+
+test('10-05: an approval node waits (approval-required), a guard not met is skipped, Approve completes and Reject fails with the reason', async ({ page }) => {
+  test.setTimeout(180_000);
+  storeWorkflow({ id: 'e2e-live-gate', name: 'E2E live gate', nodes: [
+    { id: 'write', kind: 'agent', agent: 'e2e-writer', prompt: 'write the notes', retries: 0 },
+    { id: 'gate', kind: 'approval', needs: ['write'] },
+    { id: 'fallback', kind: 'agent', agent: 'e2e-writer', prompt: 'write it again', needs: ['write'], when: { node: 'write', outcome: 'failed' } },
+  ] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  const first = startRun('e2e-live-gate');
+  await openRun(page, 'e2e-live-gate', first);
+  await expectState(page, 'write', 'completed', 'Completed');
+  await expectState(page, 'gate', 'approval-required', 'Approval required');
+  await expectState(page, 'fallback', 'skipped', 'Skipped');
+  // Nothing to do for a completed node; Approve and Reject on the waiting one.
+  await runNode(page, 'write').click();
+  await expect(runPanel(page)).toContainText('Nothing to do for this node in its state.');
+  await runNode(page, 'gate').click();
+  await expect(runPanel(page).getByRole('button', { name: 'Reject gate' })).toBeVisible();
+  await shot(page, 'run-approval-required-1280.jpg');
+  await runPanel(page).getByRole('button', { name: 'Approve gate' }).click();
+  const ask = page.getByRole('dialog', { name: 'Approve gate?' });
+  await ask.getByRole('button', { name: 'Approve' }).click();
+  await serverSays(() => {
+    const run = runStatus(first);
+    expect(run.state).toBe('completed');
+    expect(nodeOf(run, 'gate').state).toBe('completed');
+    expect(nodeOf(run, 'fallback').state).toBe('skipped');
+  });
+  await expectState(page, 'gate', 'completed', 'Completed');
+  await expect(page.locator('.wf-run-state')).toContainText('Completed');
+  await shot(page, 'run-completed-skipped-1280.jpg');
+
+  // A second run: Reject with the key and a reason.
+  const second = startRun('e2e-live-gate');
+  await openRun(page, 'e2e-live-gate', second);
+  await expectState(page, 'gate', 'approval-required', 'Approval required');
+  await runNode(page, 'gate').focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('r');
+  const reject = page.getByRole('dialog', { name: 'Reject gate?' });
+  await reject.getByRole('textbox').fill('not before the release');
+  await reject.getByRole('button', { name: 'Reject', exact: true }).click();
+  await serverSays(() => {
+    const run = runStatus(second);
+    expect(run.state).toBe('failed');
+    expect(nodeOf(run, 'gate').state).toBe('failed');
+    expect(nodeOf(run, 'gate').message).toContain('not before the release');
+  });
+  await expectState(page, 'gate', 'failed', 'Failed');
+  await expect(runPanel(page)).toContainText('Error: rejected by');
+  await expect(runPanel(page)).toContainText('not before the release');
+  await expect(page.getByRole('region', { name: 'Nodes as a list' })).toContainText('not before the release');
+  await shot(page, 'run-rejected-1280.jpg');
+});
+
+test('10-05: an agent node whose run waits for run approval is approved and rejected from the canvas', async ({ page }) => {
+  test.setTimeout(180_000);
+  fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-gated.yaml'), [
+    'id: e2e-gated', 'name: e2e-gated', 'description: Asks before each run', 'vendor: claude',
+    'executionPolicy: { requiresApproval: true }',
+    'grants: { network: unenforced-accepted, filesystem: unenforced-accepted, tools: unenforced-accepted, git: unenforced-accepted, deploy: unenforced-accepted }', '',
+  ].join('\n'));
+  try { ax('agent', 'create', path.join(ALPHA_DIR, 'e2e-gated.yaml')); } catch { /* there already */ }
+  ax('agent', 'enable', 'e2e-gated');
+  storeWorkflow({ id: 'e2e-live-asks', name: 'E2E live asks', nodes: [
+    { id: 'yes', kind: 'agent', agent: 'e2e-gated', prompt: 'say yes', retries: 0 },
+    { id: 'no', kind: 'agent', agent: 'e2e-gated', prompt: 'say no', retries: 0 },
+    { id: 'end', kind: 'approval', needs: ['yes', 'no'] },
+  ] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  const id = startRun('e2e-live-asks');
+  await openRun(page, 'e2e-live-asks', id);
+  await expectState(page, 'yes', 'approval-required', 'Approval required');
+  await expectState(page, 'no', 'approval-required', 'Approval required');
+  expect(nodeOf(runStatus(id), 'yes').state).toBe('running');
+  await runNode(page, 'yes').click();
+  await runPanel(page).getByRole('button', { name: 'Approve yes' }).click();
+  await page.getByRole('dialog', { name: 'Approve yes?' }).getByRole('button', { name: 'Approve' }).click();
+  await serverSays(() => expect(nodeOf(runStatus(id), 'yes').state).toBe('completed'));
+  await expectState(page, 'yes', 'completed', 'Completed');
+
+  await runNode(page, 'no').click();
+  await runPanel(page).getByRole('button', { name: 'Reject no' }).click();
+  const reject = page.getByRole('dialog', { name: 'Reject no?' });
+  await reject.getByRole('textbox').fill('not this week');
+  await reject.getByRole('button', { name: 'Reject', exact: true }).click();
+  await serverSays(() => {
+    const run = runStatus(id);
+    expect(nodeOf(run, 'no').state).toBe('failed');
+    expect(nodeOf(run, 'no').message).toContain('not this week');
+    expect(nodeOf(run, 'end').state).toBe('skipped');
+    expect(run.state).toBe('failed');
+  });
+  await expectState(page, 'no', 'failed', 'Failed');
+  await expectState(page, 'end', 'skipped', 'Skipped');
+});
+
+test('10-05 scenario 7: a failed node shows its error and Retry runs it again', async ({ page }) => {
+  test.setTimeout(180_000);
+  storeWorkflow({ id: 'e2e-live-flaky', name: 'E2E live flaky', nodes: [
+    { id: 'flaky', kind: 'agent', agent: 'e2e-writer', prompt: 'E2E-FAIL-ONCE please', retries: 0 },
+    { id: 'after', kind: 'wait', secs: 1, needs: ['flaky'] },
+  ] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  const id = startRun('e2e-live-flaky');
+  await openRun(page, 'e2e-live-flaky', id);
+  await expectState(page, 'flaky', 'failed', 'Failed');
+  await expectState(page, 'after', 'skipped', 'Skipped');
+  await serverSays(() => expect(runStatus(id).state).toBe('failed'));
+  await runNode(page, 'flaky').click();
+  await expect(runPanel(page)).toContainText('Error:');
+  await expect(page.locator('.wf-run-state')).toContainText('Failed');
+  await shot(page, 'run-failed-1280.jpg');
+  // Retry once, even when pressed twice: one new attempt.
+  await runPanel(page).getByRole('button', { name: 'Retry flaky' }).dblclick();
+  await serverSays(() => {
+    const run = runStatus(id);
+    expect(run.state).toBe('completed');
+    expect(nodeOf(run, 'flaky').attempt).toBe(2);
+    expect(nodeOf(run, 'after').state).toBe('completed');
+  });
+  await expectState(page, 'flaky', 'completed', 'Completed');
+  expect(audited('workflow.retry', id)).toBe(1);
+});
+
+test('10-05: a used-up budget blocks a node with its reason; Cancel, then Retry once the budget allows it', async ({ page }) => {
+  test.setTimeout(180_000);
+  storeWorkflow({ id: 'e2e-live-budget', name: 'E2E live budget', nodes: [
+    { id: 'spend', kind: 'agent', agent: 'e2e-writer', prompt: 'spend', retries: 0 },
+    { id: 'after', kind: 'wait', secs: 1, needs: ['spend'] },
+  ] });
+  // The seeded runs already used up one run per day.
+  ax('run', 'budget', '--max-runs-per-day', '1');
+  try {
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await connect(page);
+    const id = startRun('e2e-live-budget');
+    await serverSays(() => expect(nodeOf(runStatus(id), 'spend').state).toBe('blocked'));
+    await openRun(page, 'e2e-live-budget', id);
+    await expectState(page, 'spend', 'blocked', 'Blocked');
+    await runNode(page, 'spend').click();
+    await expect(runPanel(page)).toContainText('Reason:');
+    await expect(runPanel(page)).toContainText(/budget|limit/i);
+    await expect(runPanel(page).getByRole('button', { name: 'Retry spend' })).toBeVisible();
+    await shot(page, 'run-blocked-1280.jpg');
+    // Scenario 6: cancelling ends the blocked node and the workflow cancelled.
+    await page.getByRole('button', { name: 'Cancel run' }).click();
+    await page.getByRole('dialog', { name: 'Cancel this run of e2e-live-budget?' }).getByRole('button', { name: 'Cancel the run' }).click();
+    await serverSays(() => {
+      const run = runStatus(id);
+      expect(run.state).toBe('cancelled');
+      expect(nodeOf(run, 'spend').state).toBe('cancelled');
+    });
+    await expectState(page, 'spend', 'cancelled', 'Cancelled');
+    // Scenario 7: with the budget raised, Retry (by its key) reopens the run and it completes.
+    ax('run', 'budget', '--clear');
+    await runNode(page, 'spend').focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('t');
+    await serverSays(() => {
+      const run = runStatus(id);
+      expect(run.state).toBe('completed');
+      expect(nodeOf(run, 'spend').state).toBe('completed');
+    });
+    await expectState(page, 'spend', 'completed', 'Completed');
+  } finally {
+    ax('run', 'budget', '--clear');
+  }
+});
+
+test('10-05: a refused read shows its error, never an empty graph; a refused action shows the server text', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-live-refused', name: 'E2E live refused', nodes: [{ id: 'gate', kind: 'approval' }, { id: 'pause', kind: 'wait', secs: 1, needs: ['gate'] }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  const id = startRun('e2e-live-refused');
+  // The read is frozen at its first answer, so the screen still offers Approve after another person answered.
+  let frozen: unknown = null;
+  let refuse = false;
+  await page.route(TOOL, async (route) => {
+    const args = route.request().postDataJSON() as { arguments?: { action?: string }; action?: string };
+    const action = args.arguments?.action ?? args.action;
+    if (action !== 'workflowRun') return route.continue();
+    if (refuse) return route.fulfill({ json: { isError: true, text: 'workflow run read refused by the e2e story', structuredContent: null } });
+    if (frozen) return route.fulfill({ json: frozen });
+    const real = await route.fetch();
+    frozen = await real.json();
+    return route.fulfill({ json: frozen });
+  });
+  await openRun(page, 'e2e-live-refused', id);
+  await expectState(page, 'gate', 'approval-required', 'Approval required');
+  ax('workflow', 'approve', id, 'gate');
+  await runNode(page, 'gate').click();
+  await runPanel(page).getByRole('button', { name: 'Approve gate' }).click();
+  await page.getByRole('dialog', { name: 'Approve gate?' }).getByRole('button', { name: 'Approve' }).click();
+  await expect(page.locator('.wf-run-said').and(page.getByRole('alert'))).toContainText('not waiting for approval');
+  // The next read is refused: its error and Try again, and no graph.
+  refuse = true;
+  await expect(page.getByRole('alert').filter({ hasText: 'workflow run read refused by the e2e story' })).toBeVisible({ timeout: 15_000 });
+  await expect(runCanvas(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await page.unroute(TOOL);
+});
+
+for (const theme of ['dark', 'light'] as const) {
+  for (const size of WIDTHS) {
+    test(`10-05: the run view at ${size.width} px in the ${theme} theme: axe clean, no sideways scroll`, async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.addInitScript((value) => window.localStorage.setItem('ax-admin:theme', value), theme);
+      await page.setViewportSize(size);
+      await connect(page);
+      // The seeded run of e2e-release: write completed, sign-off waits for approval.
+      const seeded = (JSON.parse(ax('workflow', 'runs', 'e2e-release', '--json')) as RunStatus[] | { workflowRuns?: RunStatus[] });
+      const runs = Array.isArray(seeded) ? seeded : seeded.workflowRuns ?? [];
+      const waiting = runs.find((r) => r.state === 'running');
+      expect(waiting, 'the seeded run of e2e-release still waits').toBeTruthy();
+      await openRun(page, 'e2e-release', waiting!.id);
+      await expectState(page, 'sign-off', 'approval-required', 'Approval required');
+      await runNode(page, 'sign-off').click();
+      await expect(runPanel(page).getByRole('button', { name: 'Approve sign-off' })).toBeVisible();
+      await noSidewaysScroll(page, `run view at ${size.width} ${theme}`);
+      await axeClean(page, `run view at ${size.width} ${theme}`);
+      await shot(page, `run-view-${theme}-${size.width}.jpg`);
+    });
+  }
+}

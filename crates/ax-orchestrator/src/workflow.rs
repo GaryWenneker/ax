@@ -1387,6 +1387,19 @@ pub async fn status(pool: &SqlitePool, id: &str) -> Result<WorkflowRun> {
     })
 }
 
+/// The definition workflow run `id` was started with, as it was stored then
+/// (its nodes and layout), whatever the workflow holds now. The designer
+/// draws a run on it (SPEC-10 U5).
+pub async fn run_definition(pool: &SqlitePool, id: &str) -> Result<Value> {
+    ensure_schema(pool).await?;
+    let body: String = sqlx::query_scalar("SELECT body FROM orch_workflow_runs WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| Error::NotFound(format!("workflow run {id}")))?;
+    serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))
+}
+
 /// Workflow runs, newest first.
 pub async fn history(
     pool: &SqlitePool,
@@ -2423,9 +2436,14 @@ pub async fn approve_node(
     )
     .await?
     {
-        return Err(Error::Invalid(format!(
-            "node {node} is not waiting for approval"
-        )));
+        // An agent node whose run waits for run approval is approved by
+        // approving that run (SPEC-10 U5: approval-required).
+        let Some(run) = waiting_run(pool, id, node).await? else {
+            return Err(Error::Invalid(format!(
+                "node {node} is not waiting for approval"
+            )));
+        };
+        runs::approve(pool, &run, actor).await?;
     }
     runs::audit(pool, actor, "workflow.approve", id, node).await?;
     advance(registry, id).await
@@ -2460,6 +2478,7 @@ pub async fn reject_node(
         None,
     )
     .await?
+        && !reject_waiting_run(pool, id, node, actor, &message).await?
     {
         return Err(Error::Invalid(format!(
             "node {node} is not waiting for approval"
@@ -2472,6 +2491,64 @@ pub async fn reject_node(
     };
     runs::audit(pool, actor, "workflow.reject", id, &detail).await?;
     advance(registry, id).await
+}
+
+/// The run of a node that waits for run approval (see [`waiting_run`]).
+const WAITING_RUN: &str = "SELECT run.id FROM orch_workflow_nodes AS node
+       JOIN orch_runs AS run ON run.id = node.run_id
+       JOIN orch_workflow_runs AS flow ON flow.id = node.workflow_run_id
+     WHERE node.workflow_run_id = ?1 AND node.node_id = ?2 AND node.state = 'running'
+       AND run.state = 'waiting_for_approval' AND flow.state = 'running'";
+
+/// The run of agent node `node` when it waits for run approval, in a
+/// workflow run that goes on: the node is then `approval-required` (U5).
+async fn waiting_run(pool: &SqlitePool, id: &str, node: &str) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(WAITING_RUN)
+        .bind(id)
+        .bind(node)
+        .fetch_optional(pool)
+        .await?)
+}
+
+/// Reject an agent node whose run waits for run approval: in one
+/// transaction that takes the write lock first, its run is cancelled (it
+/// never starts) and the node fails with `message`, as a rejected approval
+/// node does. False when the node's run does not wait (any more).
+async fn reject_waiting_run(
+    pool: &SqlitePool,
+    id: &str,
+    node: &str,
+    actor: &str,
+    message: &str,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let run: Option<String> = sqlx::query_scalar(WAITING_RUN)
+        .bind(id)
+        .bind(node)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(run) = run else {
+        return Ok(false);
+    };
+    if !runs::cancel_in(&mut tx, &run, actor).await? {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE orch_workflow_nodes SET state = 'failed', message = ?1
+         WHERE workflow_run_id = ?2 AND node_id = ?3 AND state = 'running'",
+    )
+    .bind(crate::redact(message))
+    .bind(id)
+    .bind(node)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    runs::audit(pool, actor, "run.cancel", &run, "").await?;
+    Ok(true)
 }
 
 /// Cancel a workflow run: its unfinished nodes are cancelled and its agent

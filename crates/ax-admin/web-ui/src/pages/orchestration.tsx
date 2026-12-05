@@ -19,6 +19,7 @@ import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
 import { failureOf, stateOf } from '../viewState';
 import { StartDialog, WorkflowEditor } from './orchestrationEditors';
+import { WorkflowRunView } from './workflowRunView';
 
 const TOOL = 'ax_orchestration';
 
@@ -440,7 +441,6 @@ export function WorkflowsPage() {
     (((flows.result?.structuredContent ?? null) as { workflows?: { workflow?: { id?: string }; version?: unknown }[] } | null)?.workflows ?? [])
       .map((entry) => [String(entry.workflow?.id ?? ''), { source: JSON.stringify(entry.workflow, null, 2), version: typeof entry.version === 'number' ? entry.version : null }]),
   );
-  const runList = workflowRunRows(runs.result?.structuredContent ?? null);
   const runTable = (data: unknown): Row[] => workflowRunRows(data).map((run) => ({
     id: run.id, workflow: run.workflow, state: run.state, created: run.created,
     progress: `${run.nodes.filter((node) => node.state === 'completed').length} of ${run.nodes.length} done`,
@@ -468,25 +468,12 @@ export function WorkflowsPage() {
         <StartDialog title={`Start ${starting}`} label="Start" field="Input" hint="Given to the nodes as {{input}}. Empty is allowed."
           onStart={(input) => act({ action: 'workflowStart', id: starting, input })} onClose={() => setStarting(null)} />
       )}
-      <PageCard title="Workflow runs" description="Open a run to see each node with its recorded state. An approval node waits for a person.">
+      <PageCard title="Workflow runs" description="Open a run to see it on its graph: each node with its live state, read again while the run goes on. Cancel, Approve, Reject and Retry are on the run.">
         <Listing query={runs} what="the workflow runs" degraded={degraded} rows={workflowRunRows} empty="No workflow runs yet.">
           {(data) => (
             <DataTable label="Workflow runs" what="workflow runs" rows={runTable(data)} columns={WORKFLOW_RUN_COLUMNS} initialSort="created" initialDescending limit={30}
               rowName={(row) => `${String(row.workflow)} run ${short(row.id)}`}
-              detail={(row) => {
-                const run = runList.find((entry) => entry.id === row.id);
-                return (
-                  <ol className="orch-nodes" aria-label="Nodes">
-                    {(run?.nodes ?? []).map((node) => (
-                      <li key={node.node}>
-                        <span className="mono">{node.node}</span> <State value={node.state} /> <span className="hint">{node.message}</span>
-                        {node.state === 'waiting_for_approval' && <Act label="Approve" of={node.node} run={() => act({ action: 'workflowApprove', id: row.id, node: node.node })}
-                          confirm={{ title: `Approve ${node.node}?`, message: 'The workflow goes on past this node.', confirmLabel: 'Approve' }} />}
-                      </li>
-                    ))}
-                  </ol>
-                );
-              }}
+              detail={(row) => <WorkflowRunView id={row.id} />}
               actions={(row) => row.state === 'running' ? (
                 <Act label="Cancel" of={`${String(row.workflow)} run ${short(row.id)}`} run={() => act({ action: 'workflowCancel', id: row.id })}
                   confirm={{ title: `Cancel this run of ${String(row.workflow)}?`, message: 'Its running nodes are stopped and no further node starts.', confirmLabel: 'Cancel the run' }} />

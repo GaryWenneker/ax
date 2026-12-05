@@ -556,9 +556,9 @@ pub enum WorkflowCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// Approve an approval node of a workflow run
+    /// Approve an approval node of a workflow run, or an agent node whose run waits for approval
     Approve { run: String, node: String },
-    /// Reject an approval node of a workflow run: it fails with the reason
+    /// Reject an approval node of a workflow run, or an agent node whose run waits for approval: it fails with the reason
     Reject {
         run: String,
         node: String,

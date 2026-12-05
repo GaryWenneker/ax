@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  LIVE_STATES, canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, stateLabel, stateTone,
+} from './workflowRunModel.ts';
+
+const RUN = {
+  id: 'run-1', workflowId: 'flow', workflowVersion: 2, state: 'running', createdAt: 10, endedAt: null,
+  nodes: [
+    { node: 'write', state: 'completed', liveState: 'completed', message: '', runId: 'r1', output: { verdict: 'ship', score: 9 }, attempt: 1, retriesUsed: 0 },
+    { node: 'gate', state: 'waiting_for_approval', liveState: 'approval-required', message: '', runId: null, attempt: 1, retriesUsed: 0 },
+    { node: 'ask', state: 'running', liveState: 'approval-required', message: '', runId: 'r2', attempt: 1, retriesUsed: 0 },
+    { node: 'spend', state: 'blocked', liveState: 'blocked', message: 'blocked: the period budget is used up; tried again on each pass', runId: null, attempt: 1, retriesUsed: 0 },
+    { node: 'broke', state: 'failed', liveState: 'failed', message: 'run r3 ended failed: e2e: the stand-in runtime fails on request', runId: 'r3', attempt: 2, retriesUsed: 1 },
+    { node: 'stop', state: 'cancelled', liveState: 'cancelled', message: 'cancelled by gary', runId: null, attempt: 1, retriesUsed: 0 },
+    { node: 'later', state: 'pending', liveState: 'pending', message: '', runId: null, attempt: 1, retriesUsed: 0 },
+    { node: 'wait', state: 'running', liveState: 'queued', message: '', runId: 'r4', attempt: 1, retriesUsed: 0 },
+    { node: 'skip', state: 'skipped', liveState: 'skipped', message: 'its guard was not met', runId: null, attempt: 1, retriesUsed: 0 },
+  ],
+  workflow: { id: 'flow', nodes: [{ id: 'write', kind: 'agent', agent: 'writer' }], layout: { write: { x: 1, y: 2 } } },
+};
+
+const run = parseLiveRun(RUN)!;
+const node = (id: string) => run.nodes.find((n) => n.node === id)!;
+
+test('a workflow run read is parsed with its nodes and the definition it started with', () => {
+  assert.equal(run.id, 'run-1');
+  assert.equal(run.workflowId, 'flow');
+  assert.equal(run.version, 2);
+  assert.equal(run.state, 'running');
+  assert.equal(run.nodes.length, 9);
+  assert.deepEqual(run.definition, RUN.workflow);
+  assert.equal(node('broke').attempt, 2);
+  assert.equal(parseLiveRun(null), null);
+  assert.equal(parseLiveRun({ nodes: [] }), null, 'a read without an id is not a run');
+  assert.equal(parseLiveRun({ id: 'x', nodes: [] })!.definition, null, 'an older server sends no definition');
+});
+
+test('every live state has a text label and a tone; colour is never the only sign', () => {
+  const states = ['pending', 'queued', 'running', 'approval-required', 'blocked', 'completed', 'failed', 'skipped', 'cancelled'];
+  assert.deepEqual(Object.keys(LIVE_STATES).sort(), [...states].sort());
+  for (const state of states) {
+    assert.ok(stateLabel(state).length > 0, state);
+    assert.ok(stateTone(state), state);
+  }
+  assert.equal(stateLabel('approval-required'), 'Approval required');
+  assert.equal(stateLabel('queued'), 'Queued');
+  assert.equal(stateTone('failed'), 'danger');
+  assert.equal(stateTone('completed'), 'ok');
+  assert.equal(stateTone('blocked'), 'warn');
+  // A state this admin does not know yet is shown in words, not hidden.
+  assert.equal(stateLabel('paused_for_review'), 'paused for review');
+  assert.equal(stateTone('paused_for_review'), 'dim');
+});
+
+test('the live state comes from the server, and from the stored state when an older server sends none', () => {
+  assert.equal(liveStateOf(node('wait')), 'queued');
+  assert.equal(liveStateOf({ state: 'waiting_for_approval', liveState: '' }), 'approval-required');
+  assert.equal(liveStateOf({ state: 'running', liveState: '' }), 'running');
+});
+
+test('Approve and Reject only where a node waits in a run that goes on; Retry only for failed, blocked or cancelled nodes', () => {
+  assert.deepEqual(nodeActions(run, node('gate')), ['approve', 'reject']);
+  assert.deepEqual(nodeActions(run, node('ask')), ['approve', 'reject'], 'an agent node whose run waits for run approval');
+  assert.deepEqual(nodeActions(run, node('spend')), ['retry']);
+  assert.deepEqual(nodeActions(run, node('broke')), ['retry']);
+  assert.deepEqual(nodeActions(run, node('stop')), ['retry']);
+  for (const id of ['write', 'later', 'wait', 'skip']) assert.deepEqual(nodeActions(run, node(id)), [], id);
+  // A run that ended: nothing waits any more, but a failed or cancelled node can still be retried.
+  const ended = { ...run, state: 'cancelled' };
+  assert.deepEqual(nodeActions(ended, node('gate')), []);
+  assert.deepEqual(nodeActions(ended, node('stop')), ['retry']);
+});
+
+test('the run is live and can be cancelled only while it is running', () => {
+  assert.equal(isLive(run), true);
+  assert.equal(canCancel(run), true);
+  for (const state of ['completed', 'failed', 'cancelled']) {
+    assert.equal(isLive({ ...run, state }), false, state);
+    assert.equal(canCancel({ ...run, state }), false, state);
+  }
+});
+
+test('a node says why it is blocked, why it failed, and what it produced', () => {
+  assert.equal(nodeNote(node('spend')), 'Reason: the period budget is used up; tried again on each pass');
+  assert.equal(nodeNote(node('broke')), 'Error: run r3 ended failed: e2e: the stand-in runtime fails on request');
+  assert.equal(nodeNote(node('later')), null);
+  assert.equal(nodeNote(node('stop')), 'cancelled by gary');
+  assert.equal(nodeNote({ ...node('broke'), message: '' }), 'Error: no reason was recorded');
+  assert.equal(outputSummary(node('write').output), 'verdict: "ship", score: 9');
+  assert.equal(outputSummary(undefined), null);
+  assert.equal(outputSummary({}), null);
+  const long = outputSummary({ text: 'x'.repeat(200) })!;
+  assert.ok(long.length <= 80 && long.endsWith('…'), long);
+});
