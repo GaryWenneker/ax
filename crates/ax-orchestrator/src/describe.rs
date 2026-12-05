@@ -195,6 +195,10 @@ pub fn missed(schedule: &Schedule) -> String {
             let what = match schedule.missed {
                 Missed::Skip => "skip the missed times".to_string(),
                 Missed::RunOnce => "run once when back".to_string(),
+                // catchUpLimit 0 keeps none of them (review 09 round 11).
+                Missed::CatchUp if schedule.catch_up_limit == 0 => {
+                    "run none of the missed times".to_string()
+                }
                 Missed::CatchUp => format!(
                     "run the missed times when back, at most the last {}",
                     schedule.catch_up_limit

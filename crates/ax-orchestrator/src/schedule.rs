@@ -1450,8 +1450,10 @@ async fn tick_one(
     let plan = due_plan(schedule, first, now)?;
     if plan.times.is_empty() {
         let reason = format!(
-            "{} fire time(s) passed while ax was off or the schedule was late; the missed \
-             policy {} runs none of them",
+            // Which cause held the fires is not known here: ax or its
+            // scheduler not running, or the kill switch (review 09 round 11).
+            "{} fire time(s) passed without a fire (ax or its scheduler was not running, or \
+             the kill switch was on); the missed policy {} runs none of them",
             plan.passed,
             match schedule.missed {
                 Missed::Skip => "skip".to_string(),

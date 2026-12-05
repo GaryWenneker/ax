@@ -378,3 +378,55 @@ async fn a_late_catch_up_with_limit_zero_names_its_own_policy() {
         last.reason
     );
 }
+
+// ---- Round 11: the missed reason and the catchUpLimit 0 description ----
+
+/// The `missed` reason does not guess why the fire times passed: ax or its
+/// scheduler may not have run, or the kill switch held the fires.
+#[tokio::test]
+async fn a_missed_fire_names_every_cause_without_guessing_one() {
+    let f = fixture().await;
+    active(
+        &f,
+        json!({ "id": "late", "trigger": { "kind": "interval", "everySecs": 3600 },
+            "missed": "skip" }),
+    )
+    .await;
+    let now = runs::now_ms();
+    set_next(&f, "late", now - 2 * HOUR - 30 * MINUTE).await;
+    assert!(schedule::tick(&f.registry, now).await.unwrap().is_empty());
+    let last = schedule::get(&f.pool, "late")
+        .await
+        .unwrap()
+        .last_fire
+        .unwrap();
+    assert_eq!(last.outcome, "missed");
+    assert!(!last.reason.contains("while ax was off"), "{}", last.reason);
+    assert_eq!(
+        last.reason,
+        "3 fire time(s) passed without a fire (ax or its scheduler was not running, or the \
+         kill switch was on); the missed policy skip runs none of them"
+    );
+}
+
+/// `catchUpLimit` 0 reads as running none of the missed times, not as
+/// "at most the last 0"; other limits keep their wording.
+#[test]
+fn a_catch_up_limit_of_zero_reads_as_none_in_words() {
+    let of = |limit: u32| -> Schedule {
+        serde_json::from_value(json!({
+            "id": "s", "agent": "site", "prompt": "react",
+            "trigger": { "kind": "interval", "everySecs": 3600 },
+            "missed": "catchUp", "catchUpLimit": limit,
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        ax_orchestrator::describe::missed(&of(0)),
+        "If ax was off at a fire time: run none of the missed times."
+    );
+    assert_eq!(
+        ax_orchestrator::describe::missed(&of(5)),
+        "If ax was off at a fire time: run the missed times when back, at most the last 5."
+    );
+}
