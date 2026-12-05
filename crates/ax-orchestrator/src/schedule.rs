@@ -614,7 +614,8 @@ pub fn upcoming(
     for (name, value) in [("from", from), ("to", to)] {
         if !(0..=MAX_UPCOMING_TIME_MS).contains(&value) {
             return Err(Error::Invalid(format!(
-                "{name} is milliseconds since the epoch from 0 to {MAX_UPCOMING_TIME_MS}                  (the year 9999), not {value}"
+                "{name} is milliseconds since the epoch from 0 to \
+                 {MAX_UPCOMING_TIME_MS} (the year 9999), not {value}"
             )));
         }
     }

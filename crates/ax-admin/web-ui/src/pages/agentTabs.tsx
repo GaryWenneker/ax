@@ -6,7 +6,7 @@ import { cost, runRows, scheduleRows, when, type Row } from '../orchestrationMod
 import { useQuery } from '../store/hooks';
 import { PageEmpty } from '../ui/Layout';
 import { RunDetail, short, State, time, useTruthfulSchedules } from './orchestration';
-import { ScheduleActions, ScheduleDetail, ScheduleStatus } from './orchestrationScheduling';
+import { NextRunCell, ScheduleActions, ScheduleDetail, ScheduleStatus } from './orchestrationScheduling';
 import { Facts, ScheduleEditor } from './orchestrationEditors';
 import { RunDialog } from './runDialog';
 
@@ -106,7 +106,7 @@ const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'id', label: 'Schedule', search: true },
   { key: 'trigger', label: 'Fires', search: true },
   { key: 'status', label: 'Status', filter: true, render: (row) => <ScheduleStatus row={row} /> },
-  { key: 'nextRun', label: 'Next run', render: time('nextRun') },
+  { key: 'nextRun', label: 'Next run', render: (row) => <NextRunCell row={row} /> },
   { key: 'lastRun', label: 'Last run', render: time('lastRun') },
 ];
 

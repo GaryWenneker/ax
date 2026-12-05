@@ -1716,16 +1716,23 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
     let registry = &session.registry;
     let pool = project(&session)?;
     let who = actor();
+    // The planned next fire, as `schedules` and `scheduleShow` answer it
+    // (`nextFire`, review 09 round 12): an enabled time-based schedule with
+    // none left is finished.
     let show = |record: &schedule::ScheduleRecord| {
+        let next = describe::next_fire(record, runs::now_ms());
         println!(
             "{:<24} {:<8} agent {:<24} next {}",
             record.schedule.id,
-            if record.enabled { "active" } else { "paused" },
+            if describe::finished(record, next) {
+                "finished"
+            } else if record.enabled {
+                "active"
+            } else {
+                "paused"
+            },
             record.schedule.agent,
-            record
-                .next_run_at
-                .map(|at| describe::wall_time(at, &record.schedule.timezone))
-                .unwrap_or_else(|| "-".into())
+            describe::next_fire_text(record, next)
         );
         println!("  {}", describe::trigger(&record.schedule));
     };
@@ -1741,7 +1748,11 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
         ScheduleCommand::List { json } => {
             let schedules = schedule::list(pool).await.map_err(err)?;
             if json {
-                let described: Vec<_> = schedules.iter().map(describe::described).collect();
+                let now = runs::now_ms();
+                let described: Vec<_> = schedules
+                    .iter()
+                    .map(|record| describe::described(record, now))
+                    .collect();
                 return print_json(&described);
             }
             schedules.iter().for_each(show);
@@ -1768,7 +1779,7 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
         ScheduleCommand::Show { id, json } => {
             let record = schedule::get(pool, &id).await.map_err(err)?;
             if json {
-                return print_json(&describe::described(&record));
+                return print_json(&describe::described(&record, runs::now_ms()));
             }
             show(&record);
             let words = describe::schedule(&record.schedule);

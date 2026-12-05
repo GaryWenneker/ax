@@ -616,6 +616,101 @@ fn schedule_next_marks_an_overdue_time_as_in_mcp() {
     assert_eq!(times, vec![at]);
 }
 
+/// Review 09 round 12: `ax schedule list` and `show` report the planned
+/// next fire as `schedules` and `scheduleShow` do (`nextFire`, the first time
+/// `scheduleNext` lists), keep the stored `nextRunAt`, and call an enabled
+/// time-based schedule with no fire time left "finished".
+#[test]
+fn schedule_list_and_show_report_the_planned_next_fire_as_in_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    ok(
+        root,
+        &[
+            "agent",
+            "create",
+            &write(
+                "agent.json",
+                r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+            ),
+        ],
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let at = now - 600_000;
+    let once = write(
+        "once.json",
+        &format!(
+            r#"{{"id": "once", "agent": "helper", "trigger": {{"kind": "once", "at": {at}}}}}"#
+        ),
+    );
+    ok(root, &["schedule", "create", &once]);
+    ok(root, &["schedule", "resume", "once"]);
+    let ended = write(
+        "ended.json",
+        &format!(
+            r#"{{"id": "ended", "agent": "helper", "trigger": {{"kind": "cron", "expression": "0 9 * * *"}}, "endAt": {}}}"#,
+            now - 86_400_000
+        ),
+    );
+    ok(root, &["schedule", "create", &ended]);
+    ok(root, &["schedule", "resume", "ended"]);
+
+    let listed = json_of(&ok(root, &["schedule", "list", "--json"]));
+    let by_id = |id: &str| {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["schedule"]["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} in {listed}"))
+    };
+    let once_listed = by_id("once");
+    assert_eq!(
+        once_listed["nextFire"],
+        serde_json::json!({ "at": at, "overdue": true }),
+        "{once_listed}"
+    );
+    assert_eq!(once_listed["nextRunAt"], serde_json::json!(at));
+    let ended_listed = by_id("ended");
+    assert!(
+        ended_listed.as_object().unwrap().contains_key("nextFire"),
+        "{ended_listed}"
+    );
+    assert_eq!(ended_listed["nextFire"], serde_json::Value::Null);
+    let shown = json_of(&ok(root, &["schedule", "show", "once", "--json"]));
+    assert_eq!(shown["nextFire"], once_listed["nextFire"]);
+
+    let plain = ok(root, &["schedule", "list"]);
+    let once_line = plain.lines().find(|l| l.starts_with("once ")).unwrap();
+    assert!(once_line.contains("active"), "{plain}");
+    assert!(
+        once_line.ends_with(
+            "(overdue: passed without a fire; the scheduler fires it on its next pass once it runs)"
+        ),
+        "{plain}"
+    );
+    let ended_line = plain.lines().find(|l| l.starts_with("ended ")).unwrap();
+    assert!(ended_line.contains("finished"), "{plain}");
+    assert!(ended_line.ends_with("next none left"), "{plain}");
+    let show = ok(root, &["schedule", "show", "ended"]);
+    assert!(show.lines().next().unwrap().contains("finished"), "{show}");
+}
+
+fn json_of(text: &str) -> serde_json::Value {
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
+}
+
 fn json_str(text: &str) -> serde_json::Value {
     serde_json::Value::String(text.to_string())
 }

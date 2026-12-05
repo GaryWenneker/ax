@@ -4,7 +4,9 @@ import {
   editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, refusedFire, policyWords, scheduleBody, scheduleForm,
   OVERDUE_TEXT, scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT, nextTimesOf, nextUpcoming,
   upcomingWeekEnd, upcomingInWeek, upcomingCappedInWeek, scheduleSendBody, NOT_FIRING, noFireTimeText, calendar, previewTimesOf, lastFireOf, restoredAsLoading, upcomingPassed, zoneOptions, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when, zonedToUtc, zoneReadable, CALENDAR_HINT,
+  FINISHED, finishedStatus, nextRunNote,
 } from './orchestrationModel.ts';
+import { filterValues } from './dataTableModel.ts';
 import { eventDetailOf, eventQuery, eventRows, runsFilterOf, EVENT_OUTCOMES } from './orchestrationPagesModel.ts';
 
 // SPEC-09 09-D (admin): the schedule editor per kind (U1, G2), C2, plain language (U4, G9),
@@ -625,4 +627,85 @@ test('review 09-9: an overdue next fire time is marked, and says it fires on the
   const read = nextTimesOf({ times: [1, 9], overdue: 1, entries: [{ at: 1, local: 'a', overdue: true }, { at: 9, local: 'b', overdue: false }] });
   assert.deepEqual(read, [{ at: 1, local: 'a', overdue: true }, { at: 9, local: 'b', overdue: false }]);
   assert.equal(OVERDUE_TEXT, 'overdue: passed without a fire; the scheduler fires it on its next pass once it runs');
+});
+
+// ---- Review 09 round 12 ----
+
+const r12Ctx = { module: true, killSwitch: false, host: 'running' as const };
+const r12Now = Date.UTC(2026, 11, 5, 12, 0);
+const r12Row = (fields: Record<string, unknown>) => scheduleRows({ schedules: [{ enabled: true, version: 1, nextRunAt: null, ...fields }] })[0]!;
+const r12Status = (row: ReturnType<typeof r12Row>, ctx: Parameters<typeof scheduleStatusWithFire>[1] = r12Ctx) =>
+  scheduleStatusWithFire(row.status === 'active', ctx, lastFireOf(row.lastOutcome ? { at: row.lastFireAt, outcome: row.lastOutcome, reason: row.lastReason, runId: row.lastRunId } : null), row.finished === 1);
+
+test('review 09-12 finding 1: an enabled time-based schedule the server plans no fire for is "finished", with the no-fire-time sentence', () => {
+  const once = r12Row({
+    schedule: { id: 'o', agent: 'a', trigger: { kind: 'once', at: r12Now - 3_600_000 }, timezone: 'UTC' },
+    nextFire: null, lastFire: { at: r12Now - 3_600_000, outcome: 'started', reason: 'run r is completed', runId: 'r' },
+  });
+  assert.equal(once.finished, 1);
+  assert.equal(r12Status(once), FINISHED);
+  assert.equal(FINISHED, 'finished');
+  assert.deepEqual(finishedStatus(String(once.kind), null, r12Now), { status: 'finished', sentence: 'No fire time left: the once time has passed.' });
+  const ended = r12Row({
+    schedule: { id: 'c', agent: 'a', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'UTC', endAt: r12Now - 86_400_000 },
+    nextFire: null,
+  });
+  assert.equal(r12Status(ended), 'finished');
+  assert.equal(finishedStatus('cron', ended.endAt as number, r12Now).sentence, noFireTimeText('cron', r12Now - 86_400_000, r12Now));
+  // The interval past its end too.
+  assert.equal(r12Status(r12Row({ schedule: { id: 'i', agent: 'a', trigger: { kind: 'interval', everySecs: 60 } }, nextFire: null })), 'finished');
+});
+
+test('review 09-12 finding 1: event, manual and startup triggers, paused ones and an older answer are never "finished"', () => {
+  for (const kind of ['event', 'manual', 'startup']) {
+    const row = r12Row({ schedule: { id: kind, agent: 'a', trigger: { kind, eventType: 'git.push' } }, nextFire: null });
+    assert.equal(row.finished, 0, kind);
+    assert.equal(r12Status(row), 'active', kind);
+  }
+  const paused = r12Row({ enabled: false, schedule: { id: 'p', agent: 'a', trigger: { kind: 'once', at: 1 } }, nextFire: null });
+  assert.equal(r12Status(paused), 'paused');
+  // An older server sends no nextFire: its stored nextRunAt decides (the scheduler fires only a stored
+  // time, so an enabled time-based schedule without one has none left), never the browser clock.
+  const old = r12Row({ schedule: { id: 'o', agent: 'a', trigger: { kind: 'once', at: 1 } }, nextRunAt: r12Now + 60_000 });
+  assert.equal(old.finished, 0, 'a stored time is still to fire, whatever the once time says');
+  assert.equal(r12Status(old), 'active');
+  assert.equal(r12Row({ schedule: { id: 'o', agent: 'a', trigger: { kind: 'once', at: 1 } } }).finished, 1);
+});
+
+test('review 09-12 finding 1: order is paused, not running, Not firing, finished, then active', () => {
+  const row = r12Row({ schedule: { id: 'o', agent: 'a', trigger: { kind: 'once', at: 1 } }, nextFire: null });
+  const refused = { at: 1, outcome: 'refused', reason: 'agent a is disabled', runId: null };
+  assert.equal(scheduleStatusWithFire(false, r12Ctx, null, true), 'paused');
+  assert.equal(scheduleStatusWithFire(true, { ...r12Ctx, killSwitch: true }, null, true), 'not running: kill switch');
+  assert.equal(scheduleStatusWithFire(true, { ...r12Ctx, host: 'absent' }, null, true), 'not running: no host');
+  assert.equal(scheduleStatusWithFire(true, r12Ctx, refused, true), NOT_FIRING);
+  assert.equal(scheduleStatusWithFire(true, r12Ctx, null, true), 'finished');
+  assert.equal(scheduleStatusWithFire(true, { ...r12Ctx, host: null }, null, true), 'finished');
+  assert.equal(scheduleStatusWithFire(true, r12Ctx, null, false), 'active');
+  assert.equal(scheduleStatusWithFire(true, r12Ctx, null), 'active');
+  // The Status column's filter offers it.
+  const rows = [row, r12Row({ schedule: { id: 'b', agent: 'a', trigger: { kind: 'manual' } }, nextFire: null })].map((r) => ({ ...r, status: r12Status(r) }));
+  assert.deepEqual(filterValues(rows, 'status'), ['active', 'finished']);
+});
+
+test('review 09-12 finding 2: Next run is the server\'s planned next fire, marked when overdue; the stored time is the fallback', () => {
+  const late = r12Row({
+    schedule: { id: 'l', agent: 'a', trigger: { kind: 'cron', expression: '0 * * * *' }, missed: 'skip' },
+    nextRunAt: r12Now - 3_600_000, nextFire: { at: r12Now + 3_600_000, overdue: false },
+  });
+  assert.equal(late.nextRun, r12Now + 3_600_000);
+  assert.equal(late.nextOverdue, 0);
+  const overdue = r12Row({ schedule: { id: 'o', agent: 'a', trigger: { kind: 'once', at: r12Now - 600_000 } }, nextRunAt: r12Now - 600_000, nextFire: { at: r12Now - 600_000, overdue: true } });
+  assert.equal(overdue.nextRun, r12Now - 600_000);
+  assert.equal(overdue.nextOverdue, 1);
+  assert.deepEqual(nextRunNote(overdue), { text: '(overdue)', title: OVERDUE_TEXT });
+  assert.equal(nextRunNote(late), null);
+  // No fire left: no time.
+  assert.equal(r12Row({ schedule: { id: 'f', agent: 'a', trigger: { kind: 'once', at: 1 } }, nextFire: null }).nextRun, null);
+  // A paused schedule has no next run, whatever it would fire if resumed.
+  assert.equal(r12Row({ enabled: false, schedule: { id: 'p', agent: 'a', trigger: { kind: 'cron', expression: '0 * * * *' } }, nextFire: { at: r12Now + 60_000, overdue: false } }).nextRun, null);
+  // An older server: the stored time, never marked.
+  const old = r12Row({ schedule: { id: 'x', agent: 'a', trigger: { kind: 'cron', expression: '0 * * * *' } }, nextRunAt: r12Now - 3_600_000 });
+  assert.equal(old.nextRun, r12Now - 3_600_000);
+  assert.equal(old.nextOverdue, 0);
 });

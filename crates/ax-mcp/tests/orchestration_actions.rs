@@ -639,8 +639,9 @@ async fn schedule_reads_serve_upcoming_times_descriptions_next_and_history() {
     let (year, day) = next_year_spring_forward();
     let upcoming = p
         .ok(
-            json!({"action": "scheduleUpcoming", "from": utc_ms(year, 3, day - 1, 12),
-            "to": utc_ms(year, 3, day + 1, 12), "ids": ["nightly"]}),
+            // A day either side in milliseconds: the last Sunday can be the 31st.
+            json!({"action": "scheduleUpcoming", "from": utc_ms(year, 3, day, 12) - 86_400_000,
+            "to": utc_ms(year, 3, day, 12) + 86_400_000, "ids": ["nightly"]}),
         )
         .await;
     let entries = upcoming["entries"].as_array().unwrap();
@@ -867,6 +868,84 @@ async fn schedule_next_follows_the_stored_fire_time() {
              next pass once it runs"
         ),
         "{late}"
+    );
+}
+
+/// Review 09 round 12: `schedules` and `scheduleShow` serve the planned next
+/// fire (`nextFire`, the first time `scheduleNext` lists) beside the stored
+/// `nextRunAt`: a late time that the missed policy skips is not it, and an
+/// enabled time-based schedule with no fire time left has `nextFire: null`
+/// and is called finished.
+#[tokio::test]
+async fn schedules_serve_the_planned_next_fire() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    let hour = 3_600_000;
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "late", "agent": "helper",
+        "trigger": {"kind": "interval", "everySecs": 3600}, "missed": "skip"}}),
+    )
+    .await;
+    p.ok(json!({"action": "scheduleResume", "id": "late"}))
+        .await;
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "ended", "agent": "helper",
+        "trigger": {"kind": "cron", "expression": "0 9 * * *"}, "endAt": now_ms() - 24 * hour}}),
+    )
+    .await;
+    p.ok(json!({"action": "scheduleResume", "id": "ended"}))
+        .await;
+    let passed = now_ms() - 2 * hour - 30 * 60_000;
+    p.sql(&format!(
+        "UPDATE orch_schedules SET next_run_at = {passed} WHERE id = 'late'"
+    ))
+    .await;
+    let before = now_ms();
+    let listed = p.ok(json!({"action": "schedules"})).await;
+    let after = now_ms();
+    let by_id = |id: &str| {
+        listed["schedules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["schedule"]["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let late = by_id("late");
+    assert_eq!(
+        late["nextRunAt"],
+        json!(passed),
+        "the stored time stays: {late}"
+    );
+    // Skip drops the passed time: the plan, as `scheduleNext` lists it, is
+    // an hour after the read, not the stored time.
+    let at = late["nextFire"]["at"].as_i64().unwrap_or_default();
+    assert!((before + hour..=after + hour).contains(&at), "{late}");
+    assert_eq!(late["nextFire"]["overdue"], json!(false), "{late}");
+    let next = p
+        .ok(json!({"action": "scheduleNext", "id": "late", "count": 1}))
+        .await;
+    assert_eq!(next["entries"][0]["overdue"], json!(false), "{next}");
+    let ended = by_id("ended");
+    assert!(
+        ended.as_object().unwrap().contains_key("nextFire"),
+        "{ended}"
+    );
+    assert_eq!(ended["nextFire"], Value::Null, "{ended}");
+    let shown = p.ok(json!({"action": "scheduleShow", "id": "late"})).await;
+    let again = shown["nextFire"]["at"].as_i64().unwrap_or_default();
+    assert!(
+        (before + hour..=now_ms() + hour).contains(&again),
+        "{shown}"
+    );
+    assert_eq!(shown["nextFire"]["overdue"], json!(false), "{shown}");
+    let shown = p.ok(json!({"action": "scheduleShow", "id": "ended"})).await;
+    assert_eq!(shown["nextFire"], Value::Null, "{shown}");
+    assert_eq!(
+        shown["text"],
+        json!("ended is finished: no fire time left; it has not fired yet"),
+        "{shown}"
     );
 }
 

@@ -254,10 +254,11 @@ export function useTruthfulSchedules() {
     killSwitch: typeof data?.killSwitch === 'boolean' ? data.killSwitch : null,
     host: service === 'running' || service === 'absent' ? service : null,
   } as const;
-  // SPEC-09 U7: a schedule that would fire but whose last fire was refused says why.
+  // SPEC-09 U7: a schedule that would fire but whose last fire was refused says why; one the
+  // server plans no fire time for is finished (review 09-12).
   return (rows: readonly Row[]): Row[] => rows.map((row) => ({
     ...row, enabled: row.status ?? null,
-    status: scheduleStatusWithFire(row.status === 'active', ctx, lastFireOf(row.lastOutcome ? { at: row.lastFireAt, outcome: row.lastOutcome, reason: row.lastReason, runId: row.lastRunId, notFiring: row.lastNotFiring } : null)),
+    status: scheduleStatusWithFire(row.status === 'active', ctx, lastFireOf(row.lastOutcome ? { at: row.lastFireAt, outcome: row.lastOutcome, reason: row.lastReason, runId: row.lastRunId, notFiring: row.lastNotFiring } : null), row.finished === 1),
   }));
 }
 

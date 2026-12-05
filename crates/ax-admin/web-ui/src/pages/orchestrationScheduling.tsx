@@ -10,7 +10,7 @@ import { Frame } from '../components/cards';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, heldBack, OVERDUE_TEXT, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingCappedInWeek, upcomingDays, upcomingInWeek, upcomingOf, NOT_FIRING, viewerZone, weekDays, when, eventTypesOf,
+  agentRows, heldBack, OVERDUE_TEXT, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingCappedInWeek, upcomingDays, upcomingInWeek, upcomingOf, NOT_FIRING, viewerZone, weekDays, when, eventTypesOf, FINISHED, finishedStatus, nextRunNote,
   type LastFire, type Row,
 } from '../orchestrationModel';
 import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, type EventFilters } from '../orchestrationPagesModel';
@@ -50,7 +50,28 @@ export function ScheduleStatus({ row }: { row: Row }) {
       </span>
     );
   }
+  if (row.status === FINISHED) {
+    // Review 09-12: no fire time left, said as the next-fire line says it.
+    const { sentence } = finishedStatus(String(row.kind ?? ''), typeof row.endAt === 'number' ? row.endAt : null);
+    return (
+      <span className="orch-status-finished">
+        <State value={row.status} />
+        <span className="hint" data-field="finished-detail">{sentence}</span>
+      </span>
+    );
+  }
   return <State value={row.status} />;
+}
+
+/** The Next run cell: the server's planned next fire, with "(overdue)" when it passed without a fire (review 09-12). */
+export function NextRunCell({ row }: { row: Row }) {
+  const note = nextRunNote(row);
+  return (
+    <>
+      {when(typeof row.nextRun === 'number' ? row.nextRun : null)}
+      {note && <> <span className="hint" data-field="next-run-overdue" title={note.title} aria-description={note.title}>{note.text}</span></>}
+    </>
+  );
 }
 
 /** How often a schedule's next fire times are read again: a shown time passes within a minute. */
@@ -252,7 +273,7 @@ export const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'agent', label: 'Agent', filter: true, search: true },
   { key: 'trigger', label: 'Fires', search: true },
   { key: 'status', label: 'Status', filter: true, render: (row) => <ScheduleStatus row={row} /> },
-  { key: 'nextRun', label: 'Next run', render: time('nextRun') },
+  { key: 'nextRun', label: 'Next run', render: (row) => <NextRunCell row={row} /> },
   { key: 'lastRun', label: 'Last run', render: time('lastRun') },
   { key: 'overlap', label: 'If a run is still going' },
   { key: 'missed', label: 'If ax was off' },

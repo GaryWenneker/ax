@@ -6,7 +6,7 @@
 //! The cron phrase follows the admin's `describeCron`
 //! (`crates/ax-admin/web-ui/src/orchestrationModel.ts`) word for word.
 
-use crate::schedule::{Missed, Overlap, Schedule, ScheduleRecord, Trigger};
+use crate::schedule::{Missed, NextFire, Overlap, Schedule, ScheduleRecord, Trigger};
 use chrono::{Datelike, Offset, TimeZone, Utc};
 use serde::Serialize;
 
@@ -290,19 +290,74 @@ pub fn schedule(schedule: &Schedule) -> Description {
 }
 
 /// A stored schedule with its description, as `schedules` and `scheduleShow`
-/// serve it: the record's fields and `description`.
+/// serve it: the record's fields, `description` and `nextFire`.
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Described<'a> {
     #[serde(flatten)]
     pub record: &'a ScheduleRecord,
     pub description: Description,
+    /// The planned next fire read at `now`: the first time `scheduleNext`
+    /// lists ([`crate::schedule::next_fires`]), `overdue` when it passed
+    /// without a fire. A stored `nextRunAt` that is more than the grace late
+    /// and that the missed policy skips is not it (review 09 round 12).
+    /// `None` (null) when no fire time is left: a `once` that fired, a cron
+    /// or interval past its end, and an event, startup or manual trigger.
+    /// For a paused schedule it is the time it would fire if resumed now.
+    pub next_fire: Option<NextFire>,
 }
 
-/// `record` with its description.
-pub fn described(record: &ScheduleRecord) -> Described<'_> {
+/// `record` with its description and its planned next fire read at `now`.
+pub fn described(record: &ScheduleRecord, now: i64) -> Described<'_> {
     Described {
         record,
         description: schedule(&record.schedule),
+        next_fire: next_fire(record, now),
+    }
+}
+
+/// The first time [`crate::schedule::next_fires`] lists at `now`, or `None`
+/// when none is left. A stored schedule that cannot be planned (it was saved
+/// before a check that refuses it now) has none: listing the others goes on.
+pub fn next_fire(record: &ScheduleRecord, now: i64) -> Option<NextFire> {
+    crate::schedule::next_fires(record, now, 1)
+        .ok()
+        .and_then(|fires| fires.into_iter().next())
+}
+
+/// Whether an enabled time-based schedule (`once`, `cron`, `interval`) has
+/// no fire time left: a `once` that fired, a cron or interval past its end.
+/// It is "finished" in the admin and in `ax schedule list` (review 09 round
+/// 12). A paused schedule, and an event, startup or manual trigger, never is.
+pub fn finished(record: &ScheduleRecord, next_fire: Option<NextFire>) -> bool {
+    record.enabled
+        && next_fire.is_none()
+        && matches!(
+            record.schedule.trigger,
+            Trigger::Once { .. } | Trigger::Cron { .. } | Trigger::Interval { .. }
+        )
+}
+
+/// The planned next fire in words, as `ax schedule list` / `show` and
+/// `scheduleShow` print it: the time on the schedule's clock, with the
+/// overdue note when it passed without a fire; "none left" for a finished
+/// schedule, "none of its own" for an event, startup or manual trigger.
+pub fn next_fire_text(record: &ScheduleRecord, next_fire: Option<NextFire>) -> String {
+    match next_fire {
+        Some(fire) if fire.overdue => format!(
+            "{} ({})",
+            wall_time(fire.at, &record.schedule.timezone),
+            crate::schedule::OVERDUE_NOTE
+        ),
+        Some(fire) => wall_time(fire.at, &record.schedule.timezone),
+        None if matches!(
+            record.schedule.trigger,
+            Trigger::Once { .. } | Trigger::Cron { .. } | Trigger::Interval { .. }
+        ) =>
+        {
+            "none left".into()
+        }
+        None => "none of its own".into(),
     }
 }
 

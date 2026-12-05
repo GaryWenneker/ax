@@ -250,8 +250,20 @@ fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
 /// One schedule in words, with its last fire attempt (SPEC-09 C7): the time
 /// on the schedule's clock with its offset and zone, as `ax schedule show`
 /// prints it, and for a refused fire the `Not firing: …` sentence (U7).
-fn schedule_text(record: &schedule::ScheduleRecord) -> String {
-    let state = if record.enabled { "active" } else { "paused" };
+fn schedule_text(
+    record: &schedule::ScheduleRecord,
+    next_fire: Option<schedule::NextFire>,
+) -> String {
+    // The planned next fire, as `ax schedule show` prints it (review 09 round 12).
+    let state = if describe::finished(record, next_fire) {
+        "finished: no fire time left".to_string()
+    } else {
+        format!(
+            "{}; next fire {}",
+            if record.enabled { "active" } else { "paused" },
+            describe::next_fire_text(record, next_fire)
+        )
+    };
     match &record.last_fire {
         None => format!("{} is {state}; it has not fired yet", record.schedule.id),
         Some(fire) => {
@@ -841,7 +853,13 @@ async fn tool_as(
         }
         "schedules" => {
             let schedules = schedule::list(&pool).await.map_err(err)?;
-            let described: Vec<_> = schedules.iter().map(describe::described).collect();
+            // Each with its planned next fire, read at now as `scheduleNext`
+            // reads it (review 09 round 12).
+            let now = runs::now_ms();
+            let described: Vec<_> = schedules
+                .iter()
+                .map(|record| describe::described(record, now))
+                .collect();
             // Each schedule that cannot fire says so, as on the Schedules page
             // and in `ax schedule show` (SPEC-09 U7).
             let mut text = format!("{} schedules", schedules.len());
@@ -866,7 +884,11 @@ async fn tool_as(
             let record = schedule::get(&pool, text(args, "id")?)
                 .await
                 .map_err(err)?;
-            (schedule_text(&record), value(&describe::described(&record))?)
+            let described = describe::described(&record, runs::now_ms());
+            (
+                schedule_text(&record, described.next_fire),
+                value(&described)?,
+            )
         }
         "scheduleUpcoming" => {
             // Read at now, as the scheduler fires (review 09 round 10).

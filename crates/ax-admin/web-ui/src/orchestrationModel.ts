@@ -98,15 +98,26 @@ export function scheduleRows(raw: unknown): Row[] {
     const fire = lastFireOf(record.lastFire);
     const overlap = text(s.overlap) || 'skip';
     const missed = text(s.missed) || 'skip';
+    const kind = isRecord(s.trigger) ? text(s.trigger.kind) : '';
+    const enabled = record.enabled === true;
+    // Review 09 round 12: the server's planned next fire (`nextFire`, the first time scheduleNext
+    // lists); an older server sends only the stored time, which the scheduler fires.
+    const planned = 'nextFire' in record;
+    const nextFire = isRecord(record.nextFire) && num(record.nextFire.at) !== null ? record.nextFire : null;
+    const nextAt = planned ? (nextFire ? num(nextFire.at) : null) : num(record.nextRunAt);
     return {
       id: text(s.id), agent: text(s.agent), trigger: text(d.trigger) || describeTrigger(s.trigger, text(s.timezone) || 'UTC'),
-      kind: isRecord(s.trigger) ? text(s.trigger.kind) : '',
+      kind,
       endAt: num(s.endAt),
-      status: record.enabled === true ? 'active' : 'paused',
+      status: enabled ? 'active' : 'paused',
       overlap: text(d.overlap) ? policyWords(text(d.overlap)) : OVERLAP_TOKENS[overlap] ?? overlap,
       missed: text(d.missed) ? policyWords(text(d.missed)) : MISSED_TOKENS[missed] ?? missed,
       description: text(d.text) || null,
-      nextRun: num(record.nextRunAt), lastRun: num(record.lastRunAt), version: num(record.version),
+      // A paused schedule has no next run, whatever it would fire if resumed.
+      nextRun: enabled ? nextAt : null, nextOverdue: enabled && nextFire?.overdue === true ? 1 : 0,
+      // No fire time left, by the server's answer, never the browser clock (`finishedStatus`).
+      finished: enabled && TIME_KINDS.includes(kind) && nextAt === null ? 1 : 0,
+      lastRun: num(record.lastRunAt), version: num(record.version),
       lastFireAt: fire?.at ?? null, lastOutcome: fire?.outcome ?? null, lastReason: fire?.reason ?? null, lastRunId: fire?.runId ?? null,
       lastNotFiring: fire?.notFiring ?? null,
     };
@@ -160,11 +171,37 @@ export function heldBack(lastFire: LastFire | null | undefined): string | null {
   return `Last fire held back by ${by}: ${lastFire.reason || lastFire.outcome.replace(/_/g, ' ')}`;
 }
 
-/** `scheduleStatus`, and "Not firing" when it would fire but its last fire was refused. */
-export function scheduleStatusWithFire(enabled: boolean, ctx: Parameters<typeof scheduleStatus>[1], lastFire: LastFire | null | undefined): string {
+/** The trigger kinds with fire times of their own; only these can run out of them. */
+const TIME_KINDS: readonly string[] = ['once', 'cron', 'interval'];
+
+/** The status of an enabled time-based schedule the server plans no fire for: the value the Status column filters on (review 09-12). */
+export const FINISHED = 'finished';
+
+/**
+ * A finished schedule (review 09-12 finding 1): `status` is "finished"; `sentence` says why, as the
+ * next-fire line does (`noFireTimeText`): a once time that passed, a cron or interval past its end.
+ */
+export function finishedStatus(kind: string, endAt: number | null, now: number = Date.now()): { status: string; sentence: string } {
+  return { status: FINISHED, sentence: noFireTimeText(kind, endAt, now) };
+}
+
+/**
+ * `scheduleStatus`, then "Not firing" when it would fire but its last fire was refused, then
+ * "finished" when the server plans no fire time for it (`finished`, from `scheduleRows`; review 09-12).
+ * Order: paused, not running, Not firing, finished, active (or "enabled; host not reported").
+ */
+export function scheduleStatusWithFire(enabled: boolean, ctx: Parameters<typeof scheduleStatus>[1], lastFire: LastFire | null | undefined, finished: boolean = false): string {
   const status = scheduleStatus(enabled, ctx);
   if (status !== 'active' && status !== 'enabled; host not reported') return status;
-  return refusedFire(lastFire)?.status ?? status;
+  return refusedFire(lastFire)?.status ?? (finished ? FINISHED : status);
+}
+
+/**
+ * The short note after an overdue Next run (review 09-12 finding 2): "(overdue)", with the full
+ * `OVERDUE_TEXT` as its title and description. Null when the time is not overdue.
+ */
+export function nextRunNote(row: Row): { text: string; title: string } | null {
+  return row.nextOverdue === 1 && row.nextRun !== null && row.nextRun !== undefined ? { text: '(overdue)', title: OVERDUE_TEXT } : null;
 }
 
 export function runRows(raw: unknown): Row[] {

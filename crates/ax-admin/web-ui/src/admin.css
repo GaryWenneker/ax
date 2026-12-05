@@ -206,10 +206,10 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .agent-schedules p { margin: 0; }
 .agent-schedule-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .agent-schedule-head .btn { margin-left: auto; }
-/* A status badge wraps inside the agent editor instead of running out of it; a "Not firing" status puts the server's sentence on its own line below the badge (.orch-status-refused). */
+/* A status badge wraps inside the agent editor instead of running out of it; a "Not firing" status puts the server's sentence, and a "finished" one its no-fire-time sentence, on its own line below the badge (.orch-status-refused, .orch-status-finished). */
 .agent-schedule-head .admin-badge { height: auto; min-height: 16px; padding-block: 2px; max-width: 100%; white-space: normal; line-height: 1.3; overflow-wrap: anywhere; }
 .orch-upcoming { list-style: none; margin: 4px 0 10px; padding: 0; display: grid; gap: 6px; }
-.orch-status-refused { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; overflow-wrap: anywhere; }
+.orch-status-refused, .orch-status-finished { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; overflow-wrap: anywhere; }
 .orch-upcoming-item {display: flex; flex-direction: column; gap: 2px; padding: 4px 0 4px 10px; border-left: 2px solid var(--border); overflow-wrap: anywhere; }
 .orch-week { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 .orch-week-day { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }

@@ -2561,6 +2561,43 @@ test('review 09-8: an open schedule drawer and the agent editor read the schedul
   }
 });
 
+test('review 09-12: a schedule with no fire time left is finished, and an overdue next run is marked', async ({ page }) => {
+  test.setTimeout(90_000);
+  dropSchedule('e2e-ended');
+  dropSchedule('e2e-late');
+  storeSchedule({ id: 'e2e-ended', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'ended' }, true);
+  storeSchedule({ id: 'e2e-late', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'UTC', overlap: 'skip', missed: 'runOnce', prompt: 'late' }, true);
+  try {
+    // The server's answer as it is once e2e-ended has no fire time left and e2e-late's time passed without a fire.
+    await page.route(TOOL, async (route) => {
+      if (actionOf(route) !== 'schedules') return route.continue();
+      const response = await route.fetch();
+      const json = await response.json() as { structuredContent?: { schedules?: { schedule?: { id?: string; endAt?: unknown }; nextRunAt?: unknown; nextFire?: unknown }[] } };
+      for (const entry of json.structuredContent?.schedules ?? []) {
+        if (entry.schedule?.id === 'e2e-ended') { entry.nextRunAt = null; entry.nextFire = null; entry.schedule.endAt = Date.now() - 86_400_000; }
+        if (entry.schedule?.id === 'e2e-late') entry.nextFire = { at: Date.now() - 3_600_000, overdue: true };
+      }
+      return route.fulfill({ response, json });
+    });
+    await connect(page);
+    await page.goto('/#/agents/schedules');
+    const ended = scheduleRow(page, 'e2e-ended');
+    await expect(ended.getByText('finished', { exact: true })).toBeVisible();
+    await expect(ended.locator('[data-field="finished-detail"]')).toContainText('No fire time left');
+    await expect(ended).not.toContainText('active');
+    const late = scheduleRow(page, 'e2e-late');
+    await expect(late.getByText('active', { exact: true })).toBeVisible();
+    const mark = late.locator('[data-field="next-run-overdue"]');
+    await expect(mark).toHaveText('(overdue)');
+    await expect(mark).toHaveAttribute('title', 'overdue: passed without a fire; the scheduler fires it on its next pass once it runs');
+    await axeClean(page, 'finished and overdue rows at 1280');
+    await page.unrouteAll({ behavior: 'wait' });
+  } finally {
+    dropSchedule('e2e-ended');
+    dropSchedule('e2e-late');
+  }
+});
+
 // Last: it stops the remote server.
 test('with the server stopped a page says the environment cannot be reached, naming the connection', async ({ page }) => {
   await connect(page);
