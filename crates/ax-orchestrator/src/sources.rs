@@ -6,9 +6,10 @@
 //! A change a run made carries that run as its cause (SPEC-09 C5), so the
 //! self-trigger and depth checks of event triggers apply to it:
 //!
-//! - a commit whose message has an `Ax-Run: <run id>` trailer, or that a run
-//!   made in its own worktree (recorded when the run ends, see
-//!   [`mark_worktree_commits`]);
+//! - a commit that a run made in its own worktree (recorded when the run
+//!   ends, see [`mark_worktree_commits`]), or else a commit whose message has
+//!   an `Ax-Run: <run id>` trailer naming a run that was active at the
+//!   commit's time;
 //! - a spec or plan revision, an approval or a memory write made while a
 //!   run's MCP server or `ax` command handled the call: the caller opens a
 //!   [`WriteWindow`] before the write and attributes what appeared after it.
@@ -121,9 +122,12 @@ async fn marked(pool: &SqlitePool, source: &str, position: &str) -> Result<Optio
 /// Open it before a call made for a run, then [`WriteWindow::attribute`]
 /// what appeared: spec and plan revisions, approvals and memory writes.
 ///
-/// A write by another process between the two is attributed to the run as
-/// well. That errs on the safe side: such an event is held back as the
-/// run's own (self-trigger), it never starts an extra run.
+/// Known limit: the window sees rows, not writers. A write by another
+/// process (a person in ax-admin, another run's server) between open and
+/// attribute is attributed to this run as well. That errs on the safe side:
+/// such an event is held back as the run's own (self-trigger) or counts one
+/// hop deeper; it never starts an extra run. It can keep a person's change in
+/// that window from triggering this run's own agent.
 #[derive(Debug, Clone, Default)]
 pub struct WriteWindow {
     rows: Vec<(&'static str, &'static str, Option<i64>)>,
@@ -346,6 +350,35 @@ fn trailer_run(root: &Path, revision: &str) -> Option<String> {
     })
 }
 
+/// The committer time of commit `revision`, in seconds since the epoch.
+fn commit_time(root: &Path, revision: &str) -> Option<i64> {
+    git(root, &["show", "-s", "--format=%ct", revision])?
+        .parse()
+        .ok()
+}
+
+/// The run that caused commit `revision` (review 09 H2). The worktree mark
+/// wins: it is recorded by ax for the run that made the commit in its own
+/// worktree, while a trailer is text anyone can write. A trailer counts only
+/// for a commit no run marked, and only when the run it names was active at
+/// the commit's committer time: started, and not ended before it. The
+/// committer time has whole seconds, so the comparison is to the second.
+async fn commit_cause(pool: &SqlitePool, root: &Path, revision: &str) -> Result<Option<String>> {
+    if let Some(run) = marked(pool, "git", revision).await? {
+        return Ok(Some(run));
+    }
+    let (Some(named), Some(at)) = (trailer_run(root, revision), commit_time(root, revision)) else {
+        return Ok(None);
+    };
+    let Ok(run) = runs::get_run(pool, &named).await else {
+        return Ok(None);
+    };
+    let second = |ms: i64| ms.div_euclid(1000);
+    let active = run.started_at.is_some_and(|started| second(started) <= at)
+        && run.ended_at.is_none_or(|ended| at <= second(ended));
+    Ok(active.then_some(named))
+}
+
 /// The most commits one poll turns into events; a larger jump emits the
 /// newest ones.
 const GIT_BATCH: usize = 50;
@@ -386,10 +419,7 @@ async fn poll_git(pool: &SqlitePool, root: &Path) -> Result<Vec<Event>> {
             dedupe_key: Some(format!("git.commit:{revision}")),
             causation_run: None,
         };
-        new.causation_run = match trailer_run(root, &revision) {
-            Some(run) if runs::get_run(pool, &run).await.is_ok() => Some(run),
-            _ => marked(pool, "git", &revision).await?,
-        };
+        new.causation_run = commit_cause(pool, root, &revision).await?;
         emitted.push(events::emit(pool, new).await?);
         advance(pool, "git", &revision).await?;
         before = revision;
@@ -406,7 +436,8 @@ async fn poll_git(pool: &SqlitePool, root: &Path) -> Result<Vec<Event>> {
 /// before its worktree is removed. When such a commit later reaches the
 /// project's head (merged with its own hash), its `git.commit` event is
 /// caused by the run. A commit copied with a new hash (rebase, cherry-pick)
-/// is not recognised; the `Ax-Run:` trailer is.
+/// is not recognised; its `Ax-Run:` trailer is, when the copy was made while
+/// the run was active.
 pub async fn mark_worktree_commits(
     pool: &SqlitePool,
     run_id: &str,

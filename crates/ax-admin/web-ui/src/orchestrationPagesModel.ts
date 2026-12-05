@@ -147,8 +147,12 @@ export function eventRows(raw: unknown): EventRow[] {
   });
 }
 
-/** The outcomes an event can have for a schedule, for the outcome filter (SPEC-09 U5, C7). */
-export const EVENT_OUTCOMES: readonly string[] = ['started', 'skipped', 'refused', 'rate_limited', 'cooldown', 'expired', 'outside_window', 'self_trigger', 'too_deep', 'pending'];
+/**
+ * The outcomes an event can have for a schedule, for the outcome filter (SPEC-09 U5, C7): every code
+ * the server stores in orch_event_outcomes (crates/ax-orchestrator/src/events.rs: refusal, ignore,
+ * fire_event, the debounce path, and schedule::fire_outcome).
+ */
+export const EVENT_OUTCOMES: readonly string[] = ['started', 'skipped', 'refused', 'rate_limited', 'cooldown', 'expired', 'outside_window', 'self_trigger', 'too_deep', 'pending', 'debounced'];
 
 export interface EventFilters { type: string; outcome: string; correlation: string; fromRun: string }
 

@@ -50,7 +50,7 @@ const PAGES: readonly { id: string; route: string; action: string; ready: (page:
   },
   {
     id: 'events', route: '/#/agents/events', action: 'events',
-    ready: (page) => page.getByRole('table', { name: 'Events' }).getByRole('row').filter({ hasText: 'e2e.seeded' }),
+    ready: (page) => page.getByRole('table', { name: 'Events' }).getByRole('row').filter({ hasText: 'custom.e2e-seeded' }),
     empty: { data: { events: [] }, text: 'No events yet.' },
   },
   { id: 'workers', route: '/#/agents/workers', action: 'workers', ready: (page) => page.locator('[data-field="host"]') },
@@ -1825,7 +1825,7 @@ test('09-1: an event schedule with a filter and a debounce is checked, stored pa
   await expect(editor.getByRole('textbox', { name: /^Runs per hour/ })).toHaveAttribute('placeholder', '12 (the default for events)');
   await page.screenshot({ path: path.join(SHOTS_09, 'editor-event-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
   await editor.getByRole('button', { name: 'Check and preview' }).click();
-  await expect(editor.getByRole('region', { name: 'Preview' })).toContainText('No fire times of its own');
+  await expect(editor.getByRole('region', { name: 'Preview' })).toContainText('No fire time of its own');
   // A refusal by the server names the field, and the draft stays: the save goes out once with maxDepth 11.
   let tamper = true;
   await page.route(TOOL, async (route) => {
@@ -1968,7 +1968,7 @@ test('09-3: the Events page lists an event with its correlation, source and outc
     await expect(row).toContainText('external: e2e-ci');
     await expect(row).toContainText('1 schedule: 1 started');
     await expect(row).toContainText(event.correlationId.slice(0, 8));
-    await expect(table.getByRole('row').filter({ hasText: 'e2e.seeded' })).toHaveCount(0);
+    await expect(table.getByRole('row').filter({ hasText: 'custom.e2e-seeded' })).toHaveCount(0);
     await row.getByRole('button', { name: /^Open event custom\.e2e-x/ }).click();
     const drawer = page.getByRole('dialog');
     const listening = drawer.getByRole('region', { name: 'Listening schedules' });
@@ -2006,7 +2006,7 @@ test('09-3: the Events page lists an event with its correlation, source and outc
     await filters.getByRole('textbox', { name: 'Correlation' }).fill(event.correlationId);
     await filters.getByRole('button', { name: 'Apply filters' }).click();
     await expect(table.getByRole('row').filter({ hasText: 'custom.e2e-x' })).toHaveCount(1);
-    await expect(table.getByRole('row').filter({ hasText: 'e2e.seeded' })).toHaveCount(0);
+    await expect(table.getByRole('row').filter({ hasText: 'custom.e2e-seeded' })).toHaveCount(0);
     // From run: the run.completed event that the started run caused, once it has ended.
     await expect.poll(() => (JSON.parse(ax('event', 'list', '--from-run', runId, '--json')) as unknown[]).length, { timeout: 90_000 }).toBeGreaterThan(0);
     await filters.getByRole('textbox', { name: 'Correlation' }).fill('');
@@ -2019,7 +2019,7 @@ test('09-3: the Events page lists an event with its correlation, source and outc
   }
 });
 
-test('09-4: a refused fire reads "Not firing" with the reason and what to do, not "active"', async ({ page }) => {
+test('09-4: a refused fire reads "Last fire refused" with its time, the reason and what to do, not "active"', async ({ page }) => {
   test.setTimeout(90_000);
   dropSchedule('e2e-idle-manual');
   if (!ax('agent', 'list').includes('e2e-idle')) {
@@ -2034,15 +2034,18 @@ test('09-4: a refused fire reads "Not firing" with the reason and what to do, no
     const row = scheduleRow(page, 'e2e-idle-manual');
     await expect(row).toContainText('active');
     await row.getByRole('button', { name: 'Run now e2e-idle-manual' }).click();
-    await expect(row).toContainText(/Not firing: .*e2e-idle.*disabled/);
+    // Review 09-1 finding 2: the status says the past, not the present.
+    await expect(row).toContainText(/Last fire refused at .+: .*e2e-idle.*disabled/);
+    await expect(row).not.toContainText('Not firing');
     await expect(row).not.toContainText('active');
     await row.getByRole('button', { name: 'Open e2e-idle-manual' }).click();
     const drawer = page.getByRole('dialog', { name: 'e2e-idle-manual' });
     const last = drawer.getByRole('region', { name: 'Last fire of e2e-idle-manual' });
+    await expect(last).toContainText(/Last fire refused at .+: .*e2e-idle.*disabled/);
     await expect(last).toContainText('Enable the agent, or pause this schedule.');
     await expect(last).toContainText('refused');
     await expect(last).toContainText('none was started');
-    await axeClean(page, 'not firing drawer at 1280');
+    await axeClean(page, 'refused fire drawer at 1280');
     await page.screenshot({ path: path.join(SHOTS_09, 'not-firing-1280.jpg'), type: 'jpeg', quality: 70 });
     // The CLI says the same reason.
     expect(ax('schedule', 'show', 'e2e-idle-manual')).toMatch(/e2e-idle.*disabled/);
@@ -2114,7 +2117,7 @@ const idleAgent = () => {
 test.describe('09-E in Tokyo', () => {
   test.use({ timezoneId: 'Asia/Tokyo' });
 
-  test('09-6: the agent editor\'s Scheduling section shows "Not firing" after a refused fire, the server\'s description and the next fire in your time and the schedule\'s clock', async ({ page }) => {
+  test('09-6: the agent editor\'s Scheduling section shows "Last fire refused" after a refused fire, the server\'s description and the next fire in your time and the schedule\'s clock', async ({ page }) => {
     test.setTimeout(150_000);
     const ids = ['e2e-idle-manual', 'e2e-idle-cron'];
     for (const id of ids) dropSchedule(id);
@@ -2130,14 +2133,15 @@ test.describe('09-E in Tokyo', () => {
       await page.goto('/#/agents/schedules');
       const row = scheduleRow(page, 'e2e-idle-manual');
       await row.getByRole('button', { name: 'Run now e2e-idle-manual' }).click();
-      await expect(row).toContainText(/Not firing: .*e2e-idle.*disabled/);
+      await expect(row).toContainText(/Last fire refused at .+: .*e2e-idle.*disabled/);
       const editor = await openEditor(page, 'e2e-idle');
       await sectionOf(editor, 'Scheduling').click();
       const list = editor.getByRole('list', { name: 'Schedules of e2e-idle' });
       const manual = list.locator('[data-schedule="e2e-idle-manual"]');
       const cron = list.locator('[data-schedule="e2e-idle-cron"]');
       // The status the Schedules page shows, not "active".
-      await expect(manual).toContainText(/Not firing: .*e2e-idle.*disabled/);
+      await expect(manual).toContainText(/Last fire refused at .+: .*e2e-idle.*disabled/);
+      await expect(manual).not.toContainText('Not firing');
       await expect(manual.getByText('active', { exact: true })).toHaveCount(0);
       // The server's description in words.
       const described = shownSchedule('e2e-idle-cron') as unknown as { description?: { text?: string } };
@@ -2216,6 +2220,162 @@ test.describe('09-E in Tokyo', () => {
       dropSchedule('e2e-next');
     }
   });
+});
+
+// ---- Review 09 round 1 ----
+
+/** The `scheduleUpcoming` windows the page asks for, in order. */
+const upcomingAsks = (page: Page) => {
+  const asked: { from: number; to: number }[] = [];
+  page.on('request', (request) => {
+    if (!TOOL.test(request.url())) return;
+    const args = (request.postDataJSON() as { arguments?: { action?: unknown; from?: unknown; to?: unknown } } | null)?.arguments;
+    if (args?.action === 'scheduleUpcoming' && typeof args.from === 'number' && typeof args.to === 'number') asked.push({ from: args.from, to: args.to });
+  });
+  return asked;
+};
+const HOUR_MS = 3_600_000;
+/** Midnight in Tokyo (+09:00, no clock changes). */
+const tokyoMidnight = (ms: number) => (ms + 9 * HOUR_MS) % 86_400_000 === 0;
+
+test.describe('review 09-1 in Tokyo', () => {
+  test.use({ timezoneId: 'Asia/Tokyo' });
+
+  test('review 09-1 finding 1 and 4: the Upcoming window starts now on each refresh and when the page is shown again, and ends with the seventh day', async ({ page }) => {
+    test.setTimeout(120_000);
+    dropSchedule('e2e-window');
+    storeSchedule({ id: 'e2e-window', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '*/30 * * * *' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'window' }, true);
+    try {
+      await page.clock.install({ time: Date.now() });
+      const asked = upcomingAsks(page);
+      await connect(page);
+      await page.evaluate(() => { window.location.hash = '#/agents/schedules'; });
+      const card = page.getByRole('region', { name: 'Upcoming', exact: true });
+      await expect(card.locator('[data-schedule="e2e-window"]').first()).toBeVisible();
+      const first = asked.at(-1)!;
+      // An hour later, with the page open all along: the minute refresh asks from the new now.
+      await page.clock.fastForward('01:00:00');
+      await expect.poll(() => asked.at(-1)!.from, { timeout: 10_000 }).toBeGreaterThanOrEqual(first.from + HOUR_MS);
+      // Another hour on the Overview (the Schedules page stays mounted, hidden), then back: it asks from the new now.
+      await page.evaluate(() => { window.location.hash = '#/agents/overview'; });
+      await expect(page.getByRole('region', { name: 'Next scheduled runs', exact: true })).toBeVisible();
+      await page.clock.fastForward('01:00:00');
+      await expect.poll(() => asked.at(-1)!.from, { timeout: 10_000 }).toBeGreaterThanOrEqual(first.from + 2 * HOUR_MS);
+      // Back on Schedules: both cards ask the same minute window, so the answer the Overview just
+      // read may serve it without a new request; what counts is that the window asked is the new one
+      // (and, below, that no passed time is listed).
+      await page.evaluate(() => { window.location.hash = '#/agents/schedules'; });
+      await expect.poll(() => asked.some((ask) => ask.from >= first.from + 2 * HOUR_MS && tokyoMidnight(ask.to)), { timeout: 10_000 }).toBe(true);
+      // Finding 4: the list asks up to the end of the seventh day of your zone, the days the week shows.
+      expect(tokyoMidnight(first.to), `to ${new Date(first.to).toISOString()} is midnight in Tokyo`).toBe(true);
+      expect(first.to - first.from).toBeLessThanOrEqual(7 * 86_400_000);
+      expect(first.to - first.from).toBeGreaterThan(6 * 86_400_000);
+      // No time before now is listed.
+      const now = await page.evaluate(() => Date.now());
+      await expect(card.locator('[data-schedule="e2e-window"]').first()).toBeVisible();
+      const firstShown = await card.getByRole('region', { name: 'Upcoming times' }).locator('[data-schedule="e2e-window"] .mono.hint').first().getAttribute('title');
+      expect(Date.parse(String(firstShown))).toBeGreaterThanOrEqual(now - 60_000);
+      // The week view starts today.
+      await card.getByRole('radiogroup', { name: 'Upcoming view' }).getByRole('radio', { name: 'Week' }).click();
+      const today = await page.evaluate(() => new Date().toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Tokyo' }));
+      const [weekday, day, month] = today.replace(',', '').split(' ');
+      await expect(card.getByRole('region', { name: 'Week calendar' }).locator('section').first().locator('h3')).toHaveText(`${weekday} ${day} ${month}`);
+    } finally {
+      dropSchedule('e2e-window');
+    }
+  });
+});
+
+test('review 09-1 finding 3: a fire held back by a cooldown is a neutral note in the drawer, and the status stays active', async ({ page }) => {
+  test.setTimeout(90_000);
+  dropSchedule('e2e-held');
+  storeSchedule({ id: 'e2e-held', agent: 'e2e-writer', trigger: { kind: 'manual' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'held' }, true);
+  try {
+    // The answer as the server gives it, with the last fire held back by a cooldown.
+    await page.route(TOOL, async (route) => {
+      if (actionOf(route) !== 'schedules') return route.continue();
+      const response = await route.fetch();
+      const json = await response.json() as { structuredContent?: { schedules?: { schedule?: { id?: string }; lastFire?: unknown }[] } };
+      for (const entry of json.structuredContent?.schedules ?? []) {
+        if (entry.schedule?.id === 'e2e-held') entry.lastFire = { at: Date.now() - 60_000, outcome: 'cooldown', reason: 'inside the cooldown of 600 seconds', runId: null };
+      }
+      return route.fulfill({ response, json });
+    });
+    await connect(page);
+    await page.goto('/#/agents/schedules');
+    const row = scheduleRow(page, 'e2e-held');
+    await expect(row).toContainText('active');
+    await expect(row).not.toContainText('Not firing');
+    await expect(row).not.toContainText('held back');
+    await row.getByRole('button', { name: 'Open e2e-held' }).click();
+    const last = page.getByRole('dialog', { name: 'e2e-held' }).getByRole('region', { name: 'Last fire of e2e-held' });
+    await expect(last).toContainText('Last fire held back by cooldown: inside the cooldown of 600 seconds');
+    await expect(last.locator('.orch-error')).toHaveCount(0);
+    await axeClean(page, 'held back drawer at 1280');
+    await page.unrouteAll({ behavior: 'wait' });
+  } finally {
+    dropSchedule('e2e-held');
+  }
+});
+
+test('review 09-1 finding 6: an event schedule stored with a type that is no longer accepted says so, never custom.<it>', async ({ page }) => {
+  test.setTimeout(90_000);
+  dropSchedule('e2e-legacy');
+  storeSchedule({ id: 'e2e-legacy', agent: 'e2e-writer', trigger: { kind: 'event', eventType: 'custom.deploy' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'legacy' });
+  try {
+    // A record stored before custom.<name> was required: its type is a bare `deploy`.
+    await page.route(TOOL, async (route) => {
+      if (actionOf(route) !== 'schedules') return route.continue();
+      const response = await route.fetch();
+      const json = await response.json() as { structuredContent?: { schedules?: { schedule?: { id?: string; trigger?: Record<string, unknown> } }[] } };
+      for (const entry of json.structuredContent?.schedules ?? []) if (entry.schedule?.id === 'e2e-legacy' && entry.schedule.trigger) entry.schedule.trigger.eventType = 'deploy';
+      return route.fulfill({ response, json });
+    });
+    await connect(page);
+    await page.goto('/#/agents/schedules');
+    await scheduleRow(page, 'e2e-legacy').getByRole('button', { name: 'Edit e2e-legacy' }).click();
+    const editor = page.getByRole('region', { name: 'Edit e2e-legacy' });
+    await expect(editor.getByRole('combobox', { name: 'Event type' })).toHaveValue('deploy');
+    await expect(editor.getByText('The stored type deploy is no longer accepted: change it to one of the types ax records or to custom.<name>.')).toBeVisible();
+    await expect(editor.getByText('The type is custom.deploy')).toHaveCount(0);
+    await expect(editor.getByRole('button', { name: 'Check and preview' })).toBeDisabled();
+    await axeClean(page, 'legacy event type at 1280');
+    await page.unrouteAll({ behavior: 'wait' });
+  } finally {
+    dropSchedule('e2e-legacy');
+  }
+});
+
+test('review 09-1 finding 8: an edit while Check and preview is in flight keeps Save off until the form is checked again', async ({ page }) => {
+  test.setTimeout(90_000);
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let previews = 0;
+  await page.route(TOOL, async (route) => {
+    if (actionOf(route) !== 'schedulePreview') return route.continue();
+    previews += 1;
+    if (previews === 1) await held;
+    return route.continue();
+  });
+  await connect(page);
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'New schedule' }).click();
+  const editor = page.getByRole('region', { name: 'New schedule' });
+  await editor.getByRole('textbox', { name: 'Id' }).fill('e2e-late');
+  await editor.getByRole('combobox', { name: 'Agent' }).selectOption('e2e-writer');
+  await editor.getByRole('button', { name: 'Check and preview' }).click();
+  await expect.poll(() => previews).toBe(1);
+  // The form changes while the check is out; its late answer is for the old form.
+  await editor.getByRole('button', { name: 'Every hour' }).click();
+  release();
+  await expect(editor.getByRole('button', { name: 'Check and preview' })).toBeEnabled();
+  await expect(editor.getByRole('region', { name: 'Preview' })).toHaveCount(0);
+  await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  // Checked again, the form can be saved.
+  await editor.getByRole('button', { name: 'Check and preview' }).click();
+  await expect(editor.getByRole('region', { name: 'Preview' })).toBeVisible();
+  await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+  await page.unrouteAll({ behavior: 'wait' });
 });
 
 test('with the module off no orchestration route or navigation entry is left', async ({ page }) => {

@@ -10,7 +10,7 @@ import { Frame } from '../components/cards';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, keptRead, nextTimesOf, notFiring, runRows, saveRefusal, scheduleRows, upcomingDays, upcomingOf, viewerZone, weekDays, when, eventTypesOf,
+  agentRows, heldBack, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingDays, upcomingFrom, upcomingOf, viewerZone, weekDays, when, eventTypesOf,
   type LastFire, type Row,
 } from '../orchestrationModel';
 import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, type EventFilters } from '../orchestrationPagesModel';
@@ -21,11 +21,10 @@ import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
 import { failureOf } from '../viewState';
-import { Act, Listing, short, State, time, UpcomingItem, useAction, useHostDegraded, useTruthfulSchedules } from './orchestration';
+import { Act, Listing, short, State, time, UpcomingItem, useAction, useHostDegraded, useTruthfulSchedules, useUpcoming, useUpcomingWindow } from './orchestration';
 import { Facts, ScheduleEditor } from './orchestrationEditors';
 
 const TOOL = 'ax_orchestration';
-const DAY_MS = 86_400_000;
 
 /** A link to one run on the Runs page. */
 export function RunLink({ id }: { id: string }) {
@@ -36,21 +35,24 @@ const lastFireOfRow = (row: Row): LastFire | null => (row.lastOutcome
   ? { at: typeof row.lastFireAt === 'number' ? row.lastFireAt : null, outcome: String(row.lastOutcome), reason: String(row.lastReason ?? ''), runId: row.lastRunId ? String(row.lastRunId) : null }
   : null);
 
-/** A schedule's status: "Not firing: …" is said in words with a warning mark, not by colour alone. */
+/** A schedule's status: "Last fire refused …" is said in words with a warning mark, not by colour alone. */
 export function ScheduleStatus({ row }: { row: Row }) {
   const status = String(row.status ?? '');
-  if (status.startsWith('Not firing')) return <Badge icon="warning" label={status} tone="danger" />;
+  if (status.startsWith('Last fire refused')) return <Badge icon="warning" label={status} tone="danger" />;
   return <State value={row.status} />;
 }
 
-/** The next fire times of one schedule: the viewer's time and the schedule's own clock (SPEC-09 G8). */
-export function NextTimes({ id }: { id: string }) {
+/**
+ * The next fire times of one schedule: the viewer's time and the schedule's own clock (SPEC-09 G8).
+ * None is said by its trigger `kind` (review 09-1 finding 5).
+ */
+export function NextTimes({ id, kind }: { id: string; kind: string }) {
   const query = useQuery(TOOL, { action: 'scheduleNext', id });
   return (
     <section aria-label={`Next fire times of ${id}`}>
       <h3>Next fire times</h3>
       <QueryView query={query} what="the fire times" lines={3} options={{ isEmpty: (data) => nextTimesOf(data).length === 0 }}
-        empty={<p className="hint">This schedule has no fire times of its own: it runs on an event, at startup or when triggered.</p>}>
+        empty={<p className="hint">{noFireTimeText(kind)}</p>}>
         {(data) => (
           <ol className="orch-times">
             {nextTimesOf(data).map((entry) => <li key={entry.at}>{when(entry.at)} <span className="hint">your time</span>{entry.local && <> · <span className="mono">{entry.local}</span></>}</li>)}
@@ -72,7 +74,7 @@ export function NextFire({ row }: { row: Row }) {
   return (
     <div data-field="next-fire">
       <QueryView query={query} what={`the next fire of ${row.id}`} lines={1} options={{ isEmpty: (data) => nextTimesOf(data).length === 0 }}
-        empty={<p className="hint">No fire time of its own: it runs on an event, at startup or when triggered.</p>}>
+        empty={<p className="hint">{noFireTimeText(String(row.kind ?? ''))}</p>}>
         {(data) => {
           const next = nextTimesOf(data)[0]!;
           return <p>Next fire: {when(next.at)} <span className="hint">your time</span>{next.local && <> · <span className="mono">{next.local}</span></>}</p>;
@@ -147,19 +149,24 @@ export function ScheduleActions({ row, onEdit }: { row: Row; onEdit: () => void 
   );
 }
 
-/** Why a schedule does not fire, and what to do (SPEC-09 U7, G20). */
+/**
+ * The last fire: a refusal with what to do (SPEC-09 U7, G20), or a neutral note when a cooldown or
+ * maxRunsPerHour held it back (review 09-1 finding 3); then its facts.
+ */
 function LastFireFacts({ row }: { row: Row }) {
   const fire = lastFireOfRow(row);
   if (!fire) return <p className="hint">It has not fired yet.</p>;
-  const blocked = notFiring(fire);
+  const refused = refusedFire(fire);
+  const held = heldBack(fire);
   return (
     <>
-      {blocked && row.enabled === 'active' && (
+      {refused && row.enabled === 'active' && (
         <div className="orch-error" role="status">
-          <strong>{blocked.status}</strong>
-          <p>{blocked.advice}</p>
+          <strong>{refused.status}</strong>
+          <p>{refused.advice}</p>
         </div>
       )}
+      {held && <p className="hint" role="status" data-field="held-back">{held}</p>}
       <dl className="orch-dl">
         <div><dt>When</dt><dd>{when(fire.at)}</dd></div>
         <div><dt>Outcome</dt><dd>{fire.outcome.replace(/_/g, ' ')}</dd></div>
@@ -201,7 +208,7 @@ export function ScheduleDetail({ row }: { row: Row }) {
         <h3>Last fire</h3>
         <LastFireFacts row={row} />
       </section>
-      <NextTimes id={row.id} />
+      <NextTimes id={row.id} kind={String(row.kind ?? '')} />
       <ScheduleHistory id={row.id} />
       <div className="orch-facts">
         <button type="button" className="btn btn-subtle btn-sm" onClick={() => setDuplicating(true)}>Duplicate</button>
@@ -224,24 +231,25 @@ export const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
 
 /** SPEC-09 U3: the fire times of every enabled schedule for a week, as a list and as a calendar. */
 export function UpcomingCard() {
-  // The window is fixed while the page is open: from now (to the minute), seven days.
-  const [from] = useState(() => Math.floor(Date.now() / 60_000) * 60_000);
-  const query = useQuery(TOOL, { action: 'scheduleUpcoming', from, to: from + 7 * DAY_MS }, { refreshMs: 60_000 });
+  // From now to the end of the seventh day, taken again each minute and when the page is shown (review 09-1).
+  const span = useUpcomingWindow();
+  const query = useUpcoming(span);
   const [view, setView] = useState<'List' | 'Week'>('List');
   const zone = viewerZone();
   return (
     <PageCard title="Upcoming" description={`Every enabled schedule's fire times for the next seven days. Each time is shown in your zone (${zone}) and on the schedule's own clock.`}
       actions={<Segmented label="Upcoming view" value={view} options={['List', 'Week'] as const} onChange={setView} />}>
-      <QueryView query={query} what="the upcoming times" lines={4} options={{ isEmpty: (data) => upcomingOf(data).entries.length === 0 }}
+      <QueryView query={query} what="the upcoming times" lines={4} options={{ isEmpty: (data) => upcomingFrom(upcomingOf(data).entries, span.from).length === 0 }}
         empty={<p className="hint">No schedule fires in the next seven days. Paused schedules and event, startup and manual triggers have no fire times.</p>}>
         {(data) => {
           const read = upcomingOf(data);
+          const entries = upcomingFrom(read.entries, span.from);
           return (
             <>
               {read.capped && <p className="orch-degraded" role="status">More times fall in this week; the first {read.cap} are shown.</p>}
               {view === 'List' ? (
                 <div aria-label="Upcoming times" role="region">
-                  {upcomingDays(read.entries, zone).map((day) => (
+                  {upcomingDays(entries, zone).map((day) => (
                     <section key={day.key} aria-label={day.label}>
                       <h3>{day.label}</h3>
                       <ol className="orch-upcoming">{day.times.map((t) => <UpcomingItem key={t.key} time={t} />)}</ol>
@@ -250,7 +258,7 @@ export function UpcomingCard() {
                 </div>
               ) : (
                 <div className="orch-week" role="region" aria-label="Week calendar">
-                  {weekDays(from, read.entries, zone).map((day) => (
+                  {weekDays(span.from, entries, zone).map((day) => (
                     <section key={day.key} className="orch-week-day" aria-label={day.label}>
                       <h3>{day.label}</h3>
                       {day.times.length === 0 ? <p className="hint">Nothing</p> : <ol className="orch-upcoming">{day.times.map((t) => <UpcomingItem key={t.key} time={t} compact />)}</ol>}

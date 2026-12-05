@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, notFiring, policyWords, scheduleBody, scheduleForm,
+  editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, refusedFire, policyWords, scheduleBody, scheduleForm,
   scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT, nextTimesOf, nextUpcoming,
+  upcomingWindow, noFireTimeText, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when,
 } from './orchestrationModel.ts';
 import { eventDetailOf, eventQuery, eventRows, runsFilterOf, EVENT_OUTCOMES } from './orchestrationPagesModel.ts';
 
@@ -58,11 +59,13 @@ test('U1: an edit keeps the fields the form does not show, and a cleared field i
     trigger: { kind: 'event', eventType: 'git.commit', filter: { branch: 'main' }, debounceSecs: 60, cooldownSecs: 30, maxDepth: 2 },
   };
   const form = scheduleForm(stored);
-  // Unchanged, the start keeps its milliseconds (the form shows minutes).
+  // Unchanged, the start keeps its milliseconds (the form shows minutes), and the policy fields
+  // that overlap skip and missed skip hide go back as stored (AOO-07-05).
   assert.deepEqual(editedSchedule(stored, form), stored);
   const cleared = editedSchedule(stored, { ...form, maxRunsPerHour: '', debounceSecs: '', filter: [] }) as Record<string, unknown> & { trigger: Record<string, unknown> };
   assert.ok(!('maxRunsPerHour' in cleared));
   assert.deepEqual(cleared.trigger, { kind: 'event', eventType: 'git.commit', cooldownSecs: 30, maxDepth: 2 });
+  // A field the policy hides is kept as stored: the user cannot see it, so cannot have cleared it.
   assert.equal(cleared.maxConcurrent, 2);
 });
 
@@ -120,22 +123,21 @@ test('U4: the table shows the server description; tokens only as a fallback', ()
   assert.equal(policyWords('An event older than 1 hour when ax handles it is not acted on.'), 'An event older than 1 hour when ax handles it is not acted on.');
 });
 
-test('U7, G20: a refused last fire reads "Not firing" with what to do, never "active"', () => {
+test('U7, G20: a refused last fire reads "Last fire refused" with what to do, never "active"', () => {
   const ctx = { module: true, killSwitch: false, host: 'running' as const };
   const refused = { at: 5, outcome: 'refused', reason: 'agent e2e-x is disabled', runId: null };
-  assert.deepEqual(notFiring(refused), { status: 'Not firing: agent e2e-x is disabled', advice: 'Enable the agent, or pause this schedule.' });
-  assert.equal(scheduleStatusWithFire(true, ctx, refused), 'Not firing: agent e2e-x is disabled');
+  assert.deepEqual(refusedFire(refused), { status: `Last fire refused at ${when(5)}: agent e2e-x is disabled`, advice: 'Enable the agent, or pause this schedule.' });
+  assert.equal(scheduleStatusWithFire(true, ctx, refused), `Last fire refused at ${when(5)}: agent e2e-x is disabled`);
   assert.equal(scheduleStatusWithFire(false, ctx, refused), 'paused');
   assert.equal(scheduleStatusWithFire(true, { ...ctx, killSwitch: true }, refused), 'not running: kill switch');
   assert.equal(scheduleStatusWithFire(true, ctx, { ...refused, outcome: 'started', reason: 'run r is queued', runId: 'r' }), 'active');
   assert.equal(scheduleStatusWithFire(true, ctx, null), 'active');
-  assert.match(notFiring({ ...refused, outcome: 'rate_limited', reason: 'rate limited: 12 runs' })?.advice ?? '', /maxRunsPerHour/);
-  assert.match(notFiring({ ...refused, outcome: 'cooldown', reason: 'inside the cooldown' })?.advice ?? '', /cooldown/);
-  assert.match(notFiring({ ...refused, outcome: 'expired', reason: 'old' })?.advice ?? '', /maxAgeSecs/);
-  assert.match(notFiring({ ...refused, outcome: 'outside_window', reason: 'window' })?.advice ?? '', /startAt/);
-  assert.match(notFiring({ ...refused, reason: 'orchestration is off: kill switch is on' })?.advice ?? '', /kill switch/);
-  assert.match(notFiring({ ...refused, reason: 'something else' })?.advice ?? '', /pause this schedule/);
-  for (const outcome of ['started', 'skipped', 'missed']) assert.equal(notFiring({ ...refused, outcome }), null, outcome);
+  // Review 09-1 finding 3: a throttle is not a refusal; expired and outside_window are never a last fire.
+  for (const outcome of ['rate_limited', 'cooldown', 'expired', 'outside_window']) assert.equal(refusedFire({ ...refused, outcome }), null, outcome);
+  assert.match(refusedFire({ ...refused, reason: 'over budget: the daily limit is reached' })?.advice ?? '', /Budgets/);
+  assert.match(refusedFire({ ...refused, reason: 'orchestration is off: kill switch is on' })?.advice ?? '', /kill switch/);
+  assert.match(refusedFire({ ...refused, reason: 'something else' })?.advice ?? '', /pause this schedule/);
+  for (const outcome of ['started', 'skipped', 'missed']) assert.equal(refusedFire({ ...refused, outcome }), null, outcome);
   const rows = scheduleRows({ schedules: [{ schedule: { id: 's', agent: 'a', trigger: { kind: 'manual' } }, enabled: true, version: 1, lastFire: { at: 9, outcome: 'refused', reason: 'agent a is disabled', runId: null } }] });
   assert.equal(rows[0]?.lastOutcome, 'refused');
   assert.equal(rows[0]?.lastReason, 'agent a is disabled');
@@ -256,4 +258,109 @@ test('U5: the runs page reads a run, an event or a correlation from its address'
   assert.deepEqual(runsFilterOf('run:r1'), { args: {}, label: null, run: 'r1' });
   assert.deepEqual(runsFilterOf(null), { args: {}, label: null, run: null });
   assert.deepEqual(runsFilterOf('nonsense'), { args: {}, label: null, run: null });
+});
+
+// ---- Review 09 round 1 ----
+
+test('review 09-1 finding 2: a refused last fire is said as the past, with its time and what to do; no last fire says nothing', () => {
+  const ctx = { module: true, killSwitch: false, host: 'running' as const };
+  const refused = { at: Date.UTC(2026, 11, 4, 9, 30), outcome: 'refused', reason: 'agent e2e-x is disabled', runId: null };
+  const status = `Last fire refused at ${when(refused.at)}: agent e2e-x is disabled`;
+  assert.deepEqual(refusedFire(refused), { status, advice: 'Enable the agent, or pause this schedule.' });
+  assert.equal(scheduleStatusWithFire(true, ctx, refused), status);
+  assert.doesNotMatch(scheduleStatusWithFire(true, ctx, refused), /Not firing/);
+  // Without a time the past is still said.
+  assert.equal(refusedFire({ ...refused, at: null })?.status, 'Last fire refused: agent e2e-x is disabled');
+  // Precedence: paused, module off, kill switch and no host come first.
+  assert.equal(scheduleStatusWithFire(false, ctx, refused), 'paused');
+  assert.equal(scheduleStatusWithFire(true, { ...ctx, module: false }, refused), 'not running: module off');
+  assert.equal(scheduleStatusWithFire(true, { ...ctx, killSwitch: true }, refused), 'not running: kill switch');
+  assert.equal(scheduleStatusWithFire(true, { ...ctx, host: 'absent' }, refused), 'not running: no host');
+  // The server clears lastFire on a save or resume: no last fire is no blocking status.
+  assert.equal(scheduleStatusWithFire(true, ctx, null), 'active');
+  assert.equal(scheduleStatusWithFire(true, { ...ctx, host: null }, null), 'enabled; host not reported');
+});
+
+test('review 09-1 finding 3: only refused blocks; cooldown and maxRunsPerHour hold a fire back, said as a neutral note', () => {
+  const ctx = { module: true, killSwitch: false, host: 'running' as const };
+  const fire = { at: 5, outcome: 'cooldown', reason: 'inside the cooldown of 600 seconds', runId: null };
+  for (const outcome of ['cooldown', 'rate_limited', 'missed', 'skipped', 'started', 'expired', 'outside_window']) {
+    assert.equal(refusedFire({ ...fire, outcome }), null, outcome);
+    assert.equal(scheduleStatusWithFire(true, ctx, { ...fire, outcome }), 'active', outcome);
+  }
+  assert.equal(heldBack(fire), 'Last fire held back by cooldown: inside the cooldown of 600 seconds');
+  assert.equal(heldBack({ ...fire, outcome: 'rate_limited', reason: '12 runs in the last hour' }), 'Last fire held back by maxRunsPerHour: 12 runs in the last hour');
+  for (const outcome of ['refused', 'started', 'skipped', 'missed']) assert.equal(heldBack({ ...fire, outcome }), null, outcome);
+  assert.equal(heldBack(null), null);
+});
+
+test('review 09-1 finding 4: the window ends with the seventh day of your zone, so the list and the week hold the same times', () => {
+  // 19:00 on Fri 4 Dec in Tokyo.
+  const now = Date.UTC(2026, 11, 4, 10, 0, 30);
+  const window = upcomingWindow(now, 'Asia/Tokyo');
+  assert.equal(window.from, Date.UTC(2026, 11, 4, 10, 0));
+  // Midnight that starts Fri 11 Dec in Tokyo: the end of the seventh day.
+  assert.equal(window.to, Date.UTC(2026, 11, 10, 15, 0));
+  const entry = (at: number) => ({ scheduleId: 's', agent: 'a', at, atUtc: '', local: '', timezone: 'UTC', offset: '+00:00', dstShift: false, trigger: '', overlap: '', missed: '' });
+  const inside = [entry(window.from), entry(window.to - 60_000)];
+  const week = weekDays(window.from, inside, 'Asia/Tokyo');
+  assert.equal(week.length, 7);
+  assert.equal(week.reduce((n, day) => n + day.times.length, 0), inside.length, 'every time of the window is in the week');
+  // Across a clock change the seventh day still ends at local midnight (Amsterdam, 29 Mar 2026).
+  const spring = upcomingWindow(Date.UTC(2026, 2, 25, 12), 'Europe/Amsterdam');
+  assert.equal(spring.to, Date.UTC(2026, 3, 1, 0) - 2 * 3_600_000);
+});
+
+test('review 09-1 finding 5: no next fire time is said by trigger kind', () => {
+  assert.equal(noFireTimeText('once'), 'No fire time left: the once time has passed.');
+  assert.equal(noFireTimeText('cron'), 'No fire time left: it is after its end (endAt).');
+  assert.equal(noFireTimeText('interval'), 'No fire time left: it is after its end (endAt).');
+  for (const kind of ['event', 'startup', 'manual']) assert.equal(noFireTimeText(kind), 'No fire time of its own: it runs on an event, at startup or when triggered.', kind);
+  const rows = scheduleRows({ schedules: [{ schedule: { id: 's', agent: 'a', trigger: { kind: 'once', at: 5 } }, enabled: true, version: 1 }] });
+  assert.equal(rows[0]?.kind, 'once');
+});
+
+test('review 09-1 finding 6: a field the policy hides is not checked; a new value is not sent, a stored one is kept', () => {
+  const hidden = { ...base, overlap: 'skip', maxConcurrent: '0', missed: 'runOnce', catchUpLimit: '99' };
+  assert.deepEqual(scheduleProblems(hidden), []);
+  const body = scheduleBody(hidden);
+  assert.ok(!('maxConcurrent' in body) && !('catchUpLimit' in body));
+  // Shown, they are checked and sent.
+  assert.deepEqual(scheduleProblems({ ...hidden, overlap: 'parallel' }), ['At the same time (maxConcurrent) is a whole number from 1 to 100.']);
+  assert.equal(scheduleBody({ ...hidden, overlap: 'parallel', maxConcurrent: '3' }).maxConcurrent, 3);
+  assert.equal(scheduleBody({ ...hidden, missed: 'catchUp', catchUpLimit: '7' }).catchUpLimit, 7);
+  // An edit keeps a stored value the form hides, unchecked and unchanged, even when the hidden text was edited (AOO-07-05).
+  const stored = { id: 'on-commit', agent: 'a', trigger: { kind: 'cron', expression: '0 6 * * *' }, timezone: 'UTC', overlap: 'queue', missed: 'skip', prompt: 'p', maxConcurrent: 2, catchUpLimit: 5 };
+  const edited = editedSchedule(stored, { ...scheduleForm(stored), maxConcurrent: '0', catchUpLimit: '' });
+  assert.equal(edited.maxConcurrent, 2);
+  assert.equal(edited.catchUpLimit, 5);
+  assert.deepEqual(scheduleProblems({ ...scheduleForm(stored), maxConcurrent: '0' }), []);
+  const shown = editedSchedule({ ...stored, overlap: 'parallel', missed: 'catchUp' }, scheduleForm({ ...stored, overlap: 'parallel', missed: 'catchUp' }));
+  assert.equal(shown.maxConcurrent, 2);
+  assert.equal(shown.catchUpLimit, 5);
+});
+
+test('review 09-1 finding 6: a stored legacy event type is said as no longer accepted, never shown as custom.<it>', () => {
+  assert.deepEqual(eventTypeChoice('deploy'), { choice: 'deploy', customName: '', legacy: true });
+  assert.equal(legacyEventTypeNote('deploy'), 'The stored type deploy is no longer accepted: change it to one of the types ax records or to custom.<name>.');
+  for (const type of ['git.commit', 'custom.deploy', 'custom.']) {
+    assert.equal(legacyEventTypeNote(type), null, type);
+    assert.notEqual(eventTypeChoice(type).legacy, true, type);
+  }
+  assert.ok(scheduleProblems({ ...base, kind: 'event', eventType: 'deploy' }).length > 0, 'it cannot be saved as it is');
+});
+
+test('review 09-1 finding 7: the outcome filter offers every outcome the server stores for an event', () => {
+  // crates/ax-orchestrator/src/events.rs: refusal(), ignore(), fire_event(), the debounce path and fire_outcome().
+  const stored = ['started', 'skipped', 'refused', 'rate_limited', 'cooldown', 'expired', 'outside_window', 'self_trigger', 'too_deep', 'pending', 'debounced'];
+  assert.deepEqual([...EVENT_OUTCOMES].sort(), [...stored].sort());
+});
+
+test('review 09-1 finding 8: a preview asked for an earlier version of the form is not the preview of the form', () => {
+  const form = { ...base, kind: 'cron' as const, expression: '0 6 * * *' };
+  const held = { key: previewKeyOf(form), times: [1, 2], error: null };
+  assert.equal(currentPreview(held, form), held);
+  assert.equal(currentPreview(held, { ...form, expression: '0 7 * * *' }), null);
+  assert.equal(currentPreview(held, { ...form, prompt: 'changed' }), null);
+  assert.equal(currentPreview(null, form), null);
 });

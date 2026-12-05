@@ -261,6 +261,10 @@ pub struct FireGuard {
     pub max_runs_per_hour: Option<u32>,
     /// Refuse (`cooldown`) when the schedule's last started run is less than
     /// `cooldown_ms` before `cooldown_from` (the time of the triggering event).
+    /// Both ends are event times: the last run counts from the event that
+    /// started it, or from its creation when no event did (a manual or time
+    /// run). So a backlog handled late keeps the spacing of its events
+    /// (review 09 L4).
     pub cooldown_ms: i64,
     pub cooldown_from: i64,
     /// Store the run as skipped when this many runs of the schedule are
@@ -280,8 +284,10 @@ async fn throttled(
 ) -> Result<Option<Error>> {
     if guard.cooldown_ms > 0 {
         let last: Option<i64> = sqlx::query_scalar(
-            "SELECT MAX(created_at) FROM orch_runs WHERE schedule_id = ?1 AND id != ?2
-             AND state NOT IN ('skipped', 'budget_exceeded')",
+            "SELECT MAX(COALESCE(e.at, r.created_at)) FROM orch_runs r
+             LEFT JOIN orch_events e ON e.id = r.trigger_ref
+             WHERE r.schedule_id = ?1 AND r.id != ?2
+             AND r.state NOT IN ('skipped', 'budget_exceeded')",
         )
         .bind(schedule)
         .bind(except)
@@ -1092,6 +1098,14 @@ async fn gates(
 /// Create a run. It is queued, or waits for approval when the agent requires
 /// it. With an idempotency key that already exists, the existing run is returned.
 pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
+    create_run_checked(registry, new).await.map(|(run, _)| run)
+}
+
+/// [`create_run`] that also says whether the run is new: `false` when the
+/// idempotency key named a run that existed already (also one another
+/// process stored first). A schedule with overlap `replace` cancels its
+/// other runs only for a new run (review 09 H1).
+pub(crate) async fn create_run_checked(registry: &Registry, new: NewRun) -> Result<(Run, bool)> {
     // Before any table is touched: an off module queues nothing and writes nothing.
     let module = registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
@@ -1103,7 +1117,7 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
                 .fetch_optional(pool)
                 .await?;
         if let Some(id) = existing {
-            return get_run(pool, &id).await;
+            return Ok((get_run(pool, &id).await?, false));
         }
     }
     if kill_switch(pool).await? {
@@ -1201,7 +1215,7 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
                         .bind(key)
                         .fetch_one(pool)
                         .await?;
-                get_run(pool, &existing).await
+                Ok((get_run(pool, &existing).await?, false))
             }
             _ => Err(error.into()),
         };
@@ -1242,7 +1256,7 @@ pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
     .await?;
     add_event(&mut tx, &id, Some(Pending), to, &message).await?;
     tx.commit().await?;
-    get_run(pool, &id).await
+    Ok((get_run(pool, &id).await?, true))
 }
 
 /// What [`stop_for_disable`] did.

@@ -2278,7 +2278,7 @@ ax schedule serve --once
 ax schedule serve --allow-replica
 ```
 
-`show` prints the schedule in words (trigger, overlap, missed, clock changes, window), its last fire attempt (`started`, `skipped`, `refused`, `missed`, `cooldown` or `rate_limited`, with the reason) and the stored body. `history` lists the runs the schedule created and its last fire. `upcoming` takes `--days` (default 7, at most 366) and `--id` (repeat it for more schedules), lists at most 500 times and marks a time where the zone's offset changed. Without `--request-id`, triggers of one schedule in the same 2-second window are one run. New and duplicated schedules start paused; a new schedule's missed policy is `runOnce`. See [Schedule an agent](/guides/agent-orchestration/#schedule-an-agent).
+`show` prints the schedule in words (trigger, overlap, missed, clock changes, window), its last fire attempt since it was last changed or resumed (`started`, `skipped`, `refused`, `missed`, `cooldown` or `rate_limited`, with the reason) and the stored body. `history` lists the runs the schedule created and its last fire. `upcoming` takes `--days` (default 7, at most 366) and `--id` (repeat it for more schedules), lists at most 500 times and marks a time where the zone's offset changed. Without `--request-id`, triggers of one schedule in the same 2-second window are one run. New and duplicated schedules start paused; a new schedule's missed policy is `runOnce`. See [Schedule an agent](/guides/agent-orchestration/#schedule-an-agent).
 
 ### `ax workflow`
 
@@ -2337,7 +2337,7 @@ ax event list --correlation <correlation-id> --from-run <run-id> --json
 ax event show <event-id>
 ```
 
-`emit` records an event from outside ax. `run.*`, `git.*`, `spec.*`, `plan.*` and `memory.*` are reserved for ax and refused. An event trigger can name a type ax records or `custom.<name>`. `--source` (default `cli`) is stored as given and shown as `external: <source>`. A second event with the same `--key` is the first one. `list` prints each event with its source label, depth, correlation id and what came of it per schedule (*2 schedules: 1 started, 1 cooldown*). `--outcome` takes an outcome a schedule recorded: `started`, `skipped`, `pending`, `debounced`, `cooldown`, `rate_limited`, `expired`, `self_trigger`, `too_deep`, `outside_window` or `refused`. `show` prints the payload and one row per listening schedule with its outcome, reason and run. See [Events](/guides/agent-orchestration/#events).
+`emit` records an event of a custom type `custom.<name>` from outside ax. `run.*`, `git.*`, `spec.*`, `plan.*` and `memory.*` are reserved for ax and refused, and so is any other type, since no trigger can name it. `--source` (default `cli`) is 1 to 64 of A-Z, a-z, 0-9 and `. _ : @ / -`, stored as given and shown as `external: <source>`. A second event with the same `--key` is the first one; a key never matches an event ax records itself. `list` prints each event with its source label, depth, correlation id and what came of it per schedule (*2 schedules: 1 started, 1 cooldown*). `--outcome` takes an outcome a schedule recorded: `started`, `skipped`, `pending`, `debounced`, `cooldown`, `rate_limited`, `expired`, `self_trigger`, `too_deep`, `outside_window` or `refused`. `show` prints the payload and one row per listening schedule with its outcome, reason and run. See [Events](/guides/agent-orchestration/#events).
 
 ### `ax vendor` and `ax worker`
 

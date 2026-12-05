@@ -141,6 +141,7 @@ test('AOO-07-05: a stored schedule opens in the form and saves back with every f
   assert.equal(cron.everyMinutes, 15);
   // Unedited fields go back as they were.
   const body = editedSchedule(stored, { ...form, prompt: 'changed' });
+  // Hidden by overlap queue and missed run_once, they are not checked, but the stored values go back as they were.
   assert.equal(body.maxConcurrent, 2);
   assert.equal(body.catchUpLimit, 5);
   assert.equal(body.endAt, 99);

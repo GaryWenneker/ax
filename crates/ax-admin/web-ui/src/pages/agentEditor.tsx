@@ -255,7 +255,7 @@ function SchedulingBody({ name, state, query, onOpen }: { name: string | null; s
 }
 
 /**
- * The agent's schedules with the status the Schedules page shows, "Not firing: ..." included, the
+ * The agent's schedules with the status the Schedules page shows, "Last fire refused ..." included, the
  * server's description and the next fire in your time and on the schedule's clock (SPEC-09 09-E, U4, U7).
  */
 function AgentScheduleList({ name, value, onOpen }: { name: string; value: unknown; onOpen: (open: { editId: string | null }) => void }) {

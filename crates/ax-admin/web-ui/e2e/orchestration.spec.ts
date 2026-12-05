@@ -314,14 +314,14 @@ test('07-11: Budgets checks the form, asks first, stores the limit, and the audi
 });
 
 test('07-11: an emitted event is listed with its source and payload', async ({ page }) => {
-  ax('event', 'emit', 'e2e.story', '--source', 'e2e', '--payload', '{"branch":"e2e-main"}');
+  ax('event', 'emit', 'custom.e2e-story', '--source', 'e2e', '--payload', '{"branch":"e2e-main"}');
   await connectAdmin(page);
   await page.goto('/#/agents/events');
   const table = page.getByRole('table', { name: 'Events' });
-  const row = table.getByRole('row').filter({ hasText: 'e2e.story' }).first();
+  const row = table.getByRole('row').filter({ hasText: 'custom.e2e-story' }).first();
   await expect(row).toBeVisible();
   await expect(row).toContainText('e2e-main');
-  await row.getByRole('button', { name: /^Open event e2e\.story/ }).click();
+  await row.getByRole('button', { name: /^Open event custom\.e2e-story/ }).click();
   await expect(page.getByRole('dialog').getByLabel('Payload')).toContainText('"branch": "e2e-main"');
 });
 

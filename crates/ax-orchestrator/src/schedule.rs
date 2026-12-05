@@ -349,7 +349,11 @@ pub fn next_time(schedule: &Schedule, after_ms: i64) -> Result<Option<i64>> {
         Trigger::Cron { expression } => {
             Cron::parse(expression)?.next_after(cron::zone(&schedule.timezone)?, after)
         }
-        Trigger::Interval { every_secs } => Some(after + (*every_secs as i64) * 1000),
+        Trigger::Interval { every_secs } => after.checked_add(
+            i64::try_from(*every_secs)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1000),
+        ),
         Trigger::Once { at } => (*at > after).then_some(*at),
         Trigger::Startup | Trigger::Manual | Trigger::Event { .. } => None,
     };
@@ -419,6 +423,14 @@ pub fn upcoming(
     to: i64,
     ids: Option<&[String]>,
 ) -> Result<Upcoming> {
+    // Caller input: bounded before any arithmetic on it (review 09 L5).
+    for (name, value) in [("from", from), ("to", to)] {
+        if !(0..=MAX_UPCOMING_TIME_MS).contains(&value) {
+            return Err(Error::Invalid(format!(
+                "{name} is milliseconds since the epoch from 0 to {MAX_UPCOMING_TIME_MS}                  (the year 9999), not {value}"
+            )));
+        }
+    }
     if to <= from {
         return Err(Error::Invalid(
             "the window ends before it starts: to is after from".into(),
@@ -487,6 +499,9 @@ pub fn upcoming(
 /// The longest window [`upcoming`] reads: 366 days.
 const MAX_UPCOMING_WINDOW_MS: i64 = 366 * 86_400_000;
 
+/// The latest `from` or `to` [`upcoming`] accepts: 9999-12-31T23:59:59.999Z.
+pub const MAX_UPCOMING_TIME_MS: i64 = 253_402_300_799_999;
+
 /// The fire times of one enabled schedule from `from` to `to`, at most one
 /// more than [`UPCOMING_CAP`]. A cron follows the clock from `from`; an
 /// interval and a once follow the stored next fire time, which is what the
@@ -496,9 +511,13 @@ fn window_times(record: &ScheduleRecord, from: i64, to: i64) -> Result<Vec<i64>>
     let first = match (&schedule.trigger, record.next_run_at) {
         (Trigger::Cron { .. }, _) => next_time(schedule, from - 1)?,
         (Trigger::Interval { every_secs }, Some(next)) if next < from => {
-            let every = (*every_secs as i64).max(1) * 1000;
-            let steps = (from - next + every - 1) / every;
-            Some(next + steps * every).filter(|at| schedule.end_at.is_none_or(|end| *at <= end))
+            let every = i64::try_from(*every_secs)
+                .unwrap_or(i64::MAX)
+                .max(1)
+                .saturating_mul(1000);
+            let steps = from.saturating_sub(next).saturating_add(every - 1) / every;
+            next.checked_add(steps.saturating_mul(every))
+                .filter(|at| schedule.end_at.is_none_or(|end| *at <= end))
         }
         (Trigger::Interval { .. } | Trigger::Once { .. }, next) => next,
         _ => None,
@@ -590,37 +609,43 @@ pub async fn save_as(
     registry.get(&schedule.agent).await?;
     let body = canonical_json(&schedule)?;
     let now = now_ms();
-    let current: Option<(i64, String, i64)> =
-        sqlx::query_as("SELECT version, body, enabled FROM orch_schedules WHERE id = ?1")
-            .bind(&schedule.id)
-            .fetch_optional(pool)
-            .await?;
+    let current: Option<(i64, String, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT version, body, enabled, last_run_at FROM orch_schedules WHERE id = ?1",
+    )
+    .bind(&schedule.id)
+    .fetch_optional(pool)
+    .await?;
     expect.check(
         "schedule",
         &schedule.id,
-        current.as_ref().map(|(version, _, _)| *version),
+        current.as_ref().map(|(version, _, _, _)| *version),
     )?;
     let version = match &current {
-        Some((_, stored, _)) if stored == &body => return get(pool, &schedule.id).await,
-        Some((version, _, _)) => version + 1,
+        Some((_, stored, _, _)) if stored == &body => return get(pool, &schedule.id).await,
+        Some((version, _, _, _)) => version + 1,
         None => 1,
     };
     let enabled = current
         .as_ref()
-        .is_some_and(|(_, _, enabled)| *enabled != 0);
+        .is_some_and(|(_, _, enabled, _)| *enabled != 0);
     let next = if enabled {
-        next_time(&schedule, now)?
+        let last_run_at = current.as_ref().and_then(|(_, _, _, last)| *last);
+        resumed_next(&schedule, last_run_at, now)?
     } else {
         None
     };
     let mut tx = pool.begin().await?;
     // Another save may have come first: the stored version is checked again
-    // by the write, which then changes no row.
-    let stored_before = current.as_ref().map_or(0, |(version, _, _)| *version);
+    // by the write, which then changes no row. A change clears the last fire:
+    // it described the schedule as it was (its history keeps the runs, the
+    // audit trail the refusal).
+    let stored_before = current.as_ref().map_or(0, |(version, _, _, _)| *version);
     let written = sqlx::query(
         "INSERT INTO orch_schedules (id, body, version, enabled, next_run_at, created_at, updated_at)
          VALUES (?1, ?2, ?3, 0, NULL, ?4, ?4)
-         ON CONFLICT (id) DO UPDATE SET body = ?2, version = ?3, next_run_at = ?5, updated_at = ?4
+         ON CONFLICT (id) DO UPDATE SET body = ?2, version = ?3, next_run_at = ?5, updated_at = ?4,
+            last_fire_at = NULL, last_fire_outcome = NULL, last_fire_reason = NULL,
+            last_fire_run = NULL
          WHERE orch_schedules.version = ?6",
     )
     .bind(&schedule.id)
@@ -669,10 +694,23 @@ pub async fn save_as(
     get(pool, &schedule.id).await
 }
 
+/// The next fire time of an enabled schedule that is resumed or changed at
+/// `now`: from now, except that a `once` schedule whose time passed and that
+/// has not fired yet is due at once (SPEC-09 G5; review 09 L1 for a change).
+fn resumed_next(schedule: &Schedule, last_run_at: Option<i64>, now: i64) -> Result<Option<i64>> {
+    Ok(match &schedule.trigger {
+        Trigger::Once { at } if *at <= now && last_run_at.is_none() => {
+            Some(*at).filter(|at| schedule.end_at.is_none_or(|end| *at <= end))
+        }
+        _ => next_time(schedule, now)?,
+    })
+}
+
 /// Pause or resume. Resuming computes the next fire time from now; a `once`
 /// schedule resumed after its time that has not fired yet is due at once
-/// (SPEC-09 G5). Pausing stops work, so it is allowed while the module is
-/// off; resuming is not.
+/// (SPEC-09 G5). Resuming also clears the last fire, which described the
+/// schedule before the pause. Pausing stops work, so it is allowed while the
+/// module is off; resuming is not.
 pub async fn set_enabled(
     registry: &Registry,
     id: &str,
@@ -687,15 +725,18 @@ pub async fn set_enabled(
     let pool = project(registry)?;
     let current = get(pool, id).await?;
     let now = now_ms();
-    let next = match (&current.schedule.trigger, enabled) {
-        (_, false) => None,
-        (Trigger::Once { at }, true) if *at <= now && current.last_run_at.is_none() => {
-            Some(*at).filter(|at| current.schedule.end_at.is_none_or(|end| *at <= end))
-        }
-        (_, true) => next_time(&current.schedule, now)?,
+    let next = if enabled {
+        resumed_next(&current.schedule, current.last_run_at, now)?
+    } else {
+        None
     };
     sqlx::query(
-        "UPDATE orch_schedules SET enabled = ?1, next_run_at = ?2, updated_at = ?3 WHERE id = ?4",
+        "UPDATE orch_schedules SET enabled = ?1, next_run_at = ?2, updated_at = ?3,
+            last_fire_at = CASE WHEN ?1 THEN NULL ELSE last_fire_at END,
+            last_fire_outcome = CASE WHEN ?1 THEN NULL ELSE last_fire_outcome END,
+            last_fire_reason = CASE WHEN ?1 THEN NULL ELSE last_fire_reason END,
+            last_fire_run = CASE WHEN ?1 THEN NULL ELSE last_fire_run END
+         WHERE id = ?4",
     )
     .bind(i64::from(enabled))
     .bind(next)
@@ -922,19 +963,6 @@ async fn fire_unrecorded(
 ) -> Result<(Run, Option<String>)> {
     let pool = project(registry)?;
     let schedule = &record.schedule;
-    if schedule.overlap == Overlap::Replace && !request.sibling {
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM orch_runs WHERE schedule_id = ?1
-             AND state IN ('pending', 'queued', 'waiting_for_approval', 'running', 'paused')",
-        )
-        .bind(&schedule.id)
-        .fetch_all(pool)
-        .await?;
-        for id in ids {
-            // A run that just finished cannot be cancelled; that is fine.
-            let _ = runs::cancel(pool, &id, "scheduler").await;
-        }
-    }
     // Overlap, cooldown and the hourly limit are checked by `create_run`
     // inside the transaction that stores the run (SPEC-09 U9).
     let (cooldown_ms, cooldown_from) = request
@@ -952,7 +980,7 @@ async fn fire_unrecorded(
             Overlap::Queue | Overlap::Replace => None,
         },
     };
-    let run = runs::create_run(
+    let (run, new) = runs::create_run_checked(
         registry,
         NewRun {
             agent_id: schedule.agent.clone(),
@@ -973,6 +1001,26 @@ async fn fire_unrecorded(
         },
     )
     .await?;
+    // `replace` cancels the other active runs of the schedule only once a
+    // new run exists that will run (review 09 H1). A refused fire (cooldown,
+    // rate limit, kill switch, agent, runtime), one that found its run again
+    // by key (a double click in one bucket, a repeated request id, a fire
+    // time fired twice) or one stopped at once by the period limits cancels
+    // nothing, so a schedule is never left without its running run.
+    if schedule.overlap == Overlap::Replace && !request.sibling && new && !run.state.is_finished() {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM orch_runs WHERE schedule_id = ?1 AND id != ?2
+             AND state IN ('pending', 'queued', 'waiting_for_approval', 'running', 'paused')",
+        )
+        .bind(&schedule.id)
+        .bind(&run.id)
+        .fetch_all(pool)
+        .await?;
+        for id in ids {
+            // A run that just finished cannot be cancelled; that is fine.
+            let _ = runs::cancel(pool, &id, "scheduler").await;
+        }
+    }
     let skipped = if run.state == runs::RunState::Skipped {
         runs::events(pool, &run.id)
             .await?

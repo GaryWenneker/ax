@@ -116,7 +116,7 @@ YAML
   seed_ax schedule create "$WORK/seed-schedule.json" --create
   printf '{"id":"e2e-release","name":"E2E release","nodes":[{"id":"write","kind":"agent","agent":"e2e-writer"},{"id":"sign-off","kind":"approval","needs":["write"]}]}' > "$WORK/seed-workflow.json"
   seed_ax workflow create "$WORK/seed-workflow.json" --create
-  seed_ax event emit e2e.seeded --source e2e --payload '{"branch":"e2e-main"}'
+  seed_ax event emit custom.e2e-seeded --source e2e --payload '{"branch":"e2e-main"}'
   # A completed run, a run that fails, and a run the restriction check blocks (the reviewer has no grants).
   seed_ax agent run e2e-writer --prompt "write the notes" --no-wait
   seed_ax agent run e2e-writer --prompt "E2E-FAIL-ON-REQUEST" --no-wait

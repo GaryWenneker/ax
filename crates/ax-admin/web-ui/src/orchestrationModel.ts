@@ -96,6 +96,7 @@ export function scheduleRows(raw: unknown): Row[] {
     const missed = text(s.missed) || 'skip';
     return {
       id: text(s.id), agent: text(s.agent), trigger: text(d.trigger) || describeTrigger(s.trigger, text(s.timezone) || 'UTC'),
+      kind: isRecord(s.trigger) ? text(s.trigger.kind) : '',
       status: record.enabled === true ? 'active' : 'paused',
       overlap: text(d.overlap) ? policyWords(text(d.overlap)) : OVERLAP_TOKENS[overlap] ?? overlap,
       missed: text(d.missed) ? policyWords(text(d.missed)) : MISSED_TOKENS[missed] ?? missed,
@@ -106,18 +107,15 @@ export function scheduleRows(raw: unknown): Row[] {
   });
 }
 
-/** The last fire outcomes that mean a schedule does not start runs (SPEC-09 U7, G20). */
-export const BLOCKING_OUTCOMES: readonly string[] = ['refused', 'rate_limited', 'cooldown', 'expired', 'outside_window'];
+/**
+ * The last fire outcome that is shown as a problem (SPEC-09 U7, G20; review 09-1 finding 3): only a
+ * refusal. A cooldown or maxRunsPerHour holds a working schedule back (`heldBack`); missed, skipped
+ * and started are not problems. The server stores no other outcome as a schedule's last fire.
+ */
+export const BLOCKING_OUTCOMES: readonly string[] = ['refused'];
 
-/** What to do about a blocking outcome, from its reason. */
-function advice(outcome: string, reason: string): string {
-  switch (outcome) {
-    case 'rate_limited': return 'It fires again when fewer runs fall in the last hour; raise maxRunsPerHour if this many are expected.';
-    case 'cooldown': return 'It fires again after its cooldown; lower cooldownSecs if the cooldown is too long.';
-    case 'expired': return 'Events waited longer than maxAgeSecs: check that the orchestration service runs, or raise maxAgeSecs.';
-    case 'outside_window': return 'Change startAt or endAt, or pause this schedule.';
-    default: break;
-  }
+/** What to do about a refused fire, from its reason. */
+function advice(reason: string): string {
   if (/\bagent\b.*\bdisabled\b/i.test(reason)) return 'Enable the agent, or pause this schedule.';
   if (/kill switch/i.test(reason)) return 'Turn the kill switch off, or pause this schedule.';
   if (/budget|limit/i.test(reason)) return 'Raise the period limit under Budgets, or wait for the next period.';
@@ -125,18 +123,37 @@ function advice(outcome: string, reason: string): string {
   return 'Fix the cause named here, or pause this schedule.';
 }
 
-/** "Not firing: …" and what to do, when the last fire did not start a run; null otherwise. */
-export function notFiring(lastFire: LastFire | null | undefined): { status: string; advice: string } | null {
+/**
+ * "Last fire refused at <time>: <reason>" and what to do, when the last fire was refused; null
+ * otherwise (review 09-1 finding 2). It says the past: the last fire changes only on the next fire,
+ * so the status does not claim the schedule is not firing now. The server clears the last fire when
+ * a schedule is saved or resumed.
+ */
+export function refusedFire(lastFire: LastFire | null | undefined): { status: string; advice: string } | null {
   if (!lastFire || !BLOCKING_OUTCOMES.includes(lastFire.outcome)) return null;
-  const reason = lastFire.reason || lastFire.outcome.replace(/_/g, ' ');
-  return { status: `Not firing: ${reason}`, advice: advice(lastFire.outcome, reason) };
+  const reason = lastFire.reason || 'no reason was stored';
+  const at = typeof lastFire.at === 'number' && lastFire.at > 0 ? ` at ${when(lastFire.at)}` : '';
+  return { status: `Last fire refused${at}: ${reason}`, advice: advice(reason) };
 }
 
-/** `scheduleStatus`, and "Not firing: …" when it would fire but its last fire was refused. */
+/** The limit that holds a fire back, by outcome. */
+const HELD_BY: Readonly<Record<string, string>> = { cooldown: 'cooldown', rate_limited: 'maxRunsPerHour' };
+
+/**
+ * "Last fire held back by <cooldown|maxRunsPerHour>: <reason>", a neutral note for the drawer
+ * when a throttle held the last fire back; null otherwise (review 09-1 finding 3).
+ */
+export function heldBack(lastFire: LastFire | null | undefined): string | null {
+  const by = lastFire ? HELD_BY[lastFire.outcome] : undefined;
+  if (!lastFire || !by) return null;
+  return `Last fire held back by ${by}: ${lastFire.reason || lastFire.outcome.replace(/_/g, ' ')}`;
+}
+
+/** `scheduleStatus`, and "Last fire refused …" when it would fire but its last fire was refused. */
 export function scheduleStatusWithFire(enabled: boolean, ctx: Parameters<typeof scheduleStatus>[1], lastFire: LastFire | null | undefined): string {
   const status = scheduleStatus(enabled, ctx);
   if (status !== 'active' && status !== 'enabled; host not reported') return status;
-  return notFiring(lastFire)?.status ?? status;
+  return refusedFire(lastFire)?.status ?? status;
 }
 
 export function runRows(raw: unknown): Row[] {
@@ -297,10 +314,24 @@ export function isCustomEventType(name: string): boolean {
   return name.length <= 100 && /^custom\.[a-z0-9._-]+$/.test(name);
 }
 
-/** The choice and the custom name the form shows for an event type. */
-export function eventTypeChoice(eventType: string): { choice: string; customName: string } {
+/** A stored type that is neither one ax records nor `custom.<…>` (stored before the rule): the server no longer accepts it. */
+const isLegacyEventType = (eventType: string): boolean => eventType !== '' && !KNOWN_EVENT_TYPES.includes(eventType) && !eventType.startsWith(CUSTOM_PREFIX);
+
+/**
+ * The choice and the custom name the form shows for an event type. A legacy type is its own
+ * choice (`legacy`), so the form shows what it holds instead of `custom.<it>` (review 09-1 finding 6).
+ */
+export function eventTypeChoice(eventType: string): { choice: string; customName: string; legacy?: true } {
   if (KNOWN_EVENT_TYPES.includes(eventType)) return { choice: eventType, customName: '' };
-  return { choice: CUSTOM_EVENT, customName: eventType.startsWith(CUSTOM_PREFIX) ? eventType.slice(CUSTOM_PREFIX.length) : eventType };
+  if (isLegacyEventType(eventType)) return { choice: eventType, customName: '', legacy: true };
+  return { choice: CUSTOM_EVENT, customName: eventType.slice(CUSTOM_PREFIX.length) };
+}
+
+/** What the editor says about a stored legacy type; null otherwise. */
+export function legacyEventTypeNote(eventType: string): string | null {
+  return isLegacyEventType(eventType)
+    ? `The stored type ${eventType} is no longer accepted: change it to one of the types ax records or to custom.<name>.`
+    : null;
 }
 
 /** The event type from the choice and, for a custom one, its name. */
@@ -322,6 +353,18 @@ export function eventTypesOf(raw: unknown): { types: EventTypeInfo[]; custom: st
 const whole = (value: string): number | null => (/^-?\d+$/.test(value.trim()) ? Number(value.trim()) : null);
 const set = (value: string): boolean => value.trim() !== '';
 
+/**
+ * The policy fields the form shows (review 09-1 finding 6): `maxConcurrent` only with overlap
+ * `parallel`, `catchUpLimit` only with missed `catchUp`. The server uses them only then. A hidden
+ * one is not checked, and a value typed in it is not sent; an edit keeps the stored value as it was
+ * (AOO-07-05, `editedSchedule`). The form keeps its text, so choosing the policy again shows it.
+ */
+const POLICY_FIELDS: readonly { key: 'maxConcurrent' | 'catchUpLimit'; shown: (form: ScheduleForm) => boolean }[] = [
+  { key: 'maxConcurrent', shown: (form) => form.overlap === 'parallel' },
+  { key: 'catchUpLimit', shown: (form) => form.missed === 'catchUp' },
+];
+const policyFieldShown = (form: ScheduleForm, key: keyof ScheduleForm): boolean => POLICY_FIELDS.find((field) => field.key === key)?.shown(form) ?? true;
+
 /** The definition the server stores, from the form. Empty optional fields are left out. */
 export function scheduleBody(form: ScheduleForm): Record<string, unknown> {
   let trigger: Record<string, unknown>;
@@ -336,7 +379,7 @@ export function scheduleBody(form: ScheduleForm): Record<string, unknown> {
     if (set(form.maxAgeSecs)) trigger.maxAgeSecs = whole(form.maxAgeSecs) ?? form.maxAgeSecs;
   } else trigger = { kind: form.kind };
   const body: Record<string, unknown> = { id: form.id.trim(), agent: form.agent, trigger, timezone: form.timezone, overlap: form.overlap, missed: form.missed, prompt: form.prompt };
-  for (const key of ['maxRunsPerHour', 'maxConcurrent', 'catchUpLimit', 'priority'] as const) if (set(form[key])) body[key] = whole(form[key]) ?? form[key];
+  for (const key of ['maxRunsPerHour', 'maxConcurrent', 'catchUpLimit', 'priority'] as const) if (set(form[key]) && policyFieldShown(form, key)) body[key] = whole(form[key]) ?? form[key];
   for (const key of ['startAt', 'endAt'] as const) if (set(form[key])) body[key] = zonedToUtc(form[key], form.timezone) ?? form[key];
   return body;
 }
@@ -385,7 +428,7 @@ export function scheduleProblems(form: ScheduleForm): string[] {
     }
   }
   for (const field of NUMBER_FIELDS) {
-    if (field.event && !event) continue;
+    if ((field.event && !event) || !policyFieldShown(form, field.key)) continue;
     const value = String(form[field.key]);
     if (set(value) && !inBounds(value, field.min, field.max)) problems.push(`${field.label} (${field.key}) is a whole number from ${field.min} to ${field.max}.`);
   }
@@ -622,6 +665,12 @@ export function editedSchedule(stored: unknown, form: ScheduleForm): Record<stri
   const body = scheduleBody(form);
   const result: Record<string, unknown> = { ...before, ...body };
   for (const key of ['maxRunsPerHour', 'maxConcurrent', 'catchUpLimit', 'priority', 'startAt', 'endAt']) if (!(key in body)) delete result[key];
+  // A policy field the form hides goes back as stored (AOO-07-05): the user cannot see it, so did not change it.
+  for (const { key, shown } of POLICY_FIELDS) {
+    if (shown(form)) continue;
+    if (key in before) result[key] = before[key];
+    else delete result[key];
+  }
   const sameTime = (value: unknown, wall: string) => num(value) !== null && wall !== '' && wallTimeIn(num(value)!, form.timezone) === wall;
   for (const key of ['startAt', 'endAt'] as const) if (sameTime(before[key], form[key])) result[key] = before[key];
   const storedTrigger = isRecord(before.trigger) ? before.trigger : null;
@@ -765,6 +814,53 @@ export function weekDays(fromMs: number, entries: readonly UpcomingEntry[], zone
     week.push(byDay.get(day.key) ?? { ...day, times: [] });
   }
   return week;
+}
+
+/**
+ * The window the Upcoming list and the Overview's next runs ask for at `now` (review 09-1 findings 1
+ * and 4): from now, to the minute, to the end of the seventh day of `zone` (the midnight that starts
+ * the eighth). The week calendar shows those seven days, so the list and the week hold the same times.
+ */
+export function upcomingWindow(now: number, zone: string = viewerZone()): { from: number; to: number } {
+  const from = Math.floor(now / MINUTE) * MINUTE;
+  const today = partsIn(from, zone) ?? partsIn(from, 'UTC')!;
+  // Date.UTC rolls the day over the month; the local midnight is read on the zone's clock.
+  const eighth = new Date(Date.UTC(today.y, today.mo - 1, today.d + 7));
+  const wall = `${eighth.getUTCFullYear()}-${pad(eighth.getUTCMonth() + 1)}-${pad(eighth.getUTCDate())}T00:00`;
+  const to = zonedToUtc(wall, zone) ?? zonedToUtc(wall, 'UTC')!;
+  return { from, to };
+}
+
+/** Upcoming times from `from` on: a kept answer of an earlier window lists no time that has passed. */
+export function upcomingFrom(entries: readonly UpcomingEntry[], from: number): UpcomingEntry[] {
+  return entries.filter((entry) => entry.at >= from);
+}
+
+/**
+ * What a schedule without a next fire time says, by its trigger kind (review 09-1 finding 5): a
+ * time trigger has no time left (a once time that passed, or past its endAt); an event, startup or
+ * manual trigger has no fire time of its own.
+ */
+export function noFireTimeText(kind: string): string {
+  if (kind === 'once') return 'No fire time left: the once time has passed.';
+  if (kind === 'cron' || kind === 'interval') return 'No fire time left: it is after its end (endAt).';
+  return 'No fire time of its own: it runs on an event, at startup or when triggered.';
+}
+
+/** A Check and preview answer, with the form it was asked for as `key`. */
+export interface HeldSchedulePreview { key: string; times: number[]; error: string | null }
+
+/** The key of the form a preview is asked for. */
+export function previewKeyOf(form: ScheduleForm): string {
+  return JSON.stringify(scheduleBody(form));
+}
+
+/**
+ * The preview that belongs to `form`: an answer asked for another version of it is not one (review
+ * 09-1 finding 8), so a late answer to a check sent before an edit does not enable Save.
+ */
+export function currentPreview(preview: HeldSchedulePreview | null, form: ScheduleForm): HeldSchedulePreview | null {
+  return preview && preview.key === previewKeyOf(form) ? preview : null;
 }
 
 /** The first `count` upcoming times in order, each with its day in the viewer's zone (the Overview's next runs). */

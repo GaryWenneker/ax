@@ -6,7 +6,7 @@ import { ErrorState } from '../components/QueryView';
 import {
   calendar, CRON_PRESETS, CUSTOM_EVENT, describeCron, editedSchedule, EMPTY_SCHEDULE, eventTypeChoice, eventTypeFromChoice, eventTypesOf, KNOWN_EVENT_TYPES,
   parseSource, saveArgs, saveRefusal, scheduleBody, scheduleForm, scheduleProblems, show, when, workflowGraph, type ScheduleForm,
-  keptRead, readSaysOff,
+  keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, previewKeyOf, type HeldSchedulePreview,
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -197,7 +197,7 @@ export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = 
   const [opened, setOpened] = useState<ScheduleForm | null>(form);
   const [base, setBase] = useState<number | null>(null);
   const [comparing, setComparing] = useState(false);
-  const [preview, setPreview] = useState<{ times: number[]; error: string | null } | null>(null);
+  const [preview, setPreview] = useState<HeldSchedulePreview | null>(null);
   const call = useCall();
   const { save, busy, refusal, clearRefusal } = useSave(onClose, { inline: true });
   const reloading = useOnce();
@@ -255,20 +255,25 @@ function EventFields({ form, set }: { form: ScheduleForm; set: SetField }) {
   const known = eventTypesOf(read.result && !read.result.isError ? read.result.structuredContent : null);
   // Until the list is read, or when it cannot be, the types this admin knows (the same eight).
   const types = known.types.length > 0 ? known.types : KNOWN_EVENT_TYPES.map((type) => ({ type, description: '', reserved: true }));
-  const { choice, customName } = eventTypeChoice(form.eventType);
+  const { choice, customName, legacy } = eventTypeChoice(form.eventType);
   const chosen = types.find((t) => t.type === choice);
+  // Review 09-1 finding 6: a stored type that is no longer accepted is shown as it is, and said.
+  const legacyNote = legacyEventTypeNote(form.eventType);
   const rows = form.filter;
   const setRow = (index: number, patch: Partial<{ key: string; value: string }>) => set('filter', rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   return (
     <>
       <label className="admin-field"><span className="admin-field-label">Event type</span>
         <select className="settings-input" value={choice} onChange={(e) => set('eventType', eventTypeFromChoice(e.target.value, customName))}>
+          {legacy && <option value={choice}>{choice} (no longer accepted)</option>}
           {types.map((t) => <option key={t.type} value={t.type}>{t.type}</option>)}
           <option value={CUSTOM_EVENT}>Custom (ax event emit custom.…)</option>
         </select>
-        <span className="admin-field-hint">{choice === CUSTOM_EVENT
-          ? (known.custom || 'A custom type is recorded from outside ax with `ax event emit custom.<name>`; its source is shown as external.')
-          : (chosen?.description || 'Recorded by ax itself.')}</span>
+        {legacyNote ? <span className="orch-error" role="alert">{legacyNote}</span> : (
+          <span className="admin-field-hint">{choice === CUSTOM_EVENT
+            ? (known.custom || 'A custom type is recorded from outside ax with `ax event emit custom.<name>`; its source is shown as external.')
+            : (chosen?.description || 'Recorded by ax itself.')}</span>
+        )}
       </label>
       {failed && <ErrorState title="The event types could not be read" message={`${failed} The list holds the types this admin knows.`} onRetry={read.refetch} />}
       {choice === CUSTOM_EVENT && (
@@ -324,13 +329,14 @@ function CommonFields({ form, set }: { form: ScheduleForm; set: SetField }) {
   );
 }
 
-function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, call, save, busy, onClose, bare, off, notice, refusalPanel, compare, onChange }: {
+function ScheduleFields({ form, setForm, agents, editId, preview: held, setPreview, call, save, busy, onClose, bare, off, notice, refusalPanel, compare, onChange }: {
   form: ScheduleForm;
   setForm: (update: (old: ScheduleForm | null) => ScheduleForm | null) => void;
   agents: readonly string[];
   editId: string | null;
-  preview: { times: number[]; error: string | null } | null;
-  setPreview: (preview: { times: number[]; error: string | null } | null) => void;
+  /** The last Check and preview answer, with the form it was asked for; only the form's own counts. */
+  preview: HeldSchedulePreview | null;
+  setPreview: (preview: HeldSchedulePreview | null) => void;
   call: (args: Fields) => Promise<Fields>;
   save: () => void;
   busy: boolean;
@@ -346,12 +352,16 @@ function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, ca
   const checking = useOnce();
   const set = <K extends keyof ScheduleForm>(key: K, value: ScheduleForm[K]) => { setForm((old) => (old ? { ...old, [key]: value } : old)); setPreview(null); onChange(); };
   const problems = scheduleProblems(form);
+  // Review 09-1 finding 8: an answer is kept with the form it was asked for. An edit while the check is
+  // out makes its late answer one for another form, so it shows nothing and does not enable Save.
+  const preview = currentPreview(held, form);
   const check = () => checking.run(async () => {
+    const key = previewKeyOf(form);
     try {
       const answer = await call({ action: 'schedulePreview', body: scheduleBody(form) });
-      setPreview({ times: Array.isArray(answer.times) ? answer.times.filter((t): t is number => typeof t === 'number') : [], error: null });
+      setPreview({ key, times: Array.isArray(answer.times) ? answer.times.filter((t): t is number => typeof t === 'number') : [], error: null });
     } catch (e) {
-      setPreview({ times: [], error: e instanceof Error ? e.message : 'The schedule was refused' });
+      setPreview({ key, times: [], error: e instanceof Error ? e.message : 'The schedule was refused' });
     }
   });
   const body = (
@@ -406,7 +416,7 @@ function ScheduleFields({ form, setForm, agents, editId, preview, setPreview, ca
       {preview && !preview.error && (
         <section aria-label="Preview">
           <h3>Next ten</h3>
-          {preview.times.length === 0 ? <p className="hint">No fire times of its own: it runs on an event, at startup or when triggered.</p> : (
+          {preview.times.length === 0 ? <p className="hint">{noFireTimeText(form.kind)}</p> : (
             <>
               <ol className="orch-times">{preview.times.slice(0, 10).map((time) => <li key={time}>{when(time)}</li>)}</ol>
               <h3>Calendar</h3>

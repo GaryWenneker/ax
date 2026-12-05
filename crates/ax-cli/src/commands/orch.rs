@@ -426,9 +426,10 @@ pub enum RunCommand {
 pub enum EventCommand {
     /// Record an event; schedules with a matching event trigger start on the next tick
     Emit {
-        /// For example custom.deploy. Event triggers listen for the types ax
-        /// records (run.completed, spec.updated, git.commit, ...) and for
-        /// custom.<name>; another type is recorded but no trigger can name it
+        /// A custom type: custom.<name> (a-z, 0-9, dot, dash, underscore),
+        /// for example custom.deploy. The types ax records itself (run.*,
+        /// git.*, spec.*, plan.*, memory.*) are refused, and so is any other
+        /// type, since no trigger can listen to it
         r#type: String,
         #[arg(
             long,
@@ -439,12 +440,12 @@ pub enum EventCommand {
         #[arg(
             long,
             default_value = "cli",
-            help = "Who sends it; stored as given and shown as external: <source>"
+            help = "Who sends it: 1 to 64 of A-Z, a-z, 0-9 and . _ : @ / -; shown as external: <source>"
         )]
         source: String,
         #[arg(
             long,
-            help = "A second event with this key is ignored (for repeated deliveries)"
+            help = "A second event with this key is ignored (for repeated deliveries); it never matches an event ax records itself"
         )]
         key: Option<String>,
         #[arg(long, help = "JSON output")]
