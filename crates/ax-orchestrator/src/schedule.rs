@@ -459,6 +459,73 @@ pub fn next_times(schedule: &Schedule, from_ms: i64, count: usize) -> Result<Vec
     Ok(times)
 }
 
+/// One coming fire time of a stored schedule (`ax schedule next`,
+/// `scheduleNext`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextFire {
+    /// Milliseconds since the epoch: the fire time the run is made for.
+    pub at: i64,
+    /// The time is before `now`: it passed while the scheduler was not
+    /// running, and the scheduler fires it on its next pass, as the missed
+    /// policy says (SPEC-09 C2).
+    pub overdue: bool,
+}
+
+/// The next `count` fire times of a stored schedule, read at `now`, as the
+/// scheduler fires them (review 09 round 9). An enabled schedule starts from
+/// its stored next fire time, which is the time the scheduler fires and
+/// `scheduleUpcoming` lists, so an interval does not move with the time it
+/// is read. A stored time that already passed is handled as the scheduler's
+/// next pass would handle it at `now`: the times the missed policy still
+/// fires come first, `overdue`, and the times after them follow. A paused
+/// schedule has no stored time: its times count from `now`.
+pub fn next_fires(record: &ScheduleRecord, now: i64, count: usize) -> Result<Vec<NextFire>> {
+    let schedule = &record.schedule;
+    if !record.enabled {
+        return Ok(next_times(schedule, now, count)?
+            .into_iter()
+            .map(|at| NextFire { at, overdue: false })
+            .collect());
+    }
+    // The scheduler fires only a stored time.
+    let Some(stored) = record.next_run_at else {
+        return Ok(Vec::new());
+    };
+    let mut fires = Vec::new();
+    let mut after = stored;
+    if stored >= now {
+        fires.push(NextFire {
+            at: stored,
+            overdue: false,
+        });
+    } else {
+        let plan = due_plan(schedule, stored, now)?;
+        fires.extend(plan.times.iter().map(|&at| NextFire { at, overdue: true }));
+        let Some(next) = plan.next else {
+            fires.truncate(count);
+            return Ok(fires);
+        };
+        fires.push(NextFire {
+            at: next,
+            overdue: next < now,
+        });
+        after = next;
+    }
+    while fires.len() < count {
+        let Some(next) = next_time(schedule, after)? else {
+            break;
+        };
+        fires.push(NextFire {
+            at: next,
+            overdue: next < now,
+        });
+        after = next;
+    }
+    fires.truncate(count);
+    Ok(fires)
+}
+
 /// The most entries [`upcoming`] returns.
 pub const UPCOMING_CAP: usize = 500;
 
@@ -1272,21 +1339,27 @@ pub async fn tick(registry: &Registry, now: i64) -> Result<Vec<Run>> {
     Ok(created)
 }
 
-/// Fire one due schedule and plan its next time.
-async fn tick_one(
-    registry: &Registry,
-    pool: &SqlitePool,
-    row: &sqlx::sqlite::SqliteRow,
-    now: i64,
-    created: &mut Vec<Run>,
-) -> Result<()> {
-    let record = record(row)?;
-    let schedule = &record.schedule;
-    let first = record.next_run_at.unwrap_or(now);
+/// What the scheduler does with a schedule whose stored fire time `first`
+/// is due at `now`.
+struct DuePlan {
+    /// The fire times it fires now, oldest first.
+    times: Vec<i64>,
+    /// How many fire times passed (more than the grace late only).
+    passed: usize,
+    /// The fire time it stores next.
+    next: Option<i64>,
+}
+
+/// The fire times a pass at `now` fires for the due stored time `first`,
+/// by the missed policy when `first` is more than the grace late (SPEC-09
+/// C2), and the time it stores after them. [`tick_one`] fires it;
+/// [`next_fires`] lists it, so the two cannot drift apart.
+fn due_plan(schedule: &Schedule, first: i64, now: i64) -> Result<DuePlan> {
     let late = now - first > GRACE_MS;
     // The fire times this tick answers for, oldest first.
     let mut times = vec![first];
     let mut resume_after = first;
+    let mut passed_count = 0;
     if late {
         let mut passed = vec![first];
         while let Some(next) = next_time(schedule, *passed.last().unwrap_or(&first))? {
@@ -1295,6 +1368,7 @@ async fn tick_one(
             }
             passed.push(next);
         }
+        passed_count = passed.len();
         resume_after = *passed.last().unwrap_or(&first);
         times = match (&schedule.trigger, schedule.missed) {
             // A `once` trigger has one fire time: missed, it fires once.
@@ -1310,22 +1384,45 @@ async fn tick_one(
                 passed.split_off(passed.len().saturating_sub(keep))
             }
         };
-        if times.is_empty() {
-            let reason = format!(
-                "{} fire time(s) passed while ax was off or the schedule was late; the missed \
-                 policy {} runs none of them",
-                passed.len(),
-                if schedule.missed == Missed::Skip {
-                    "skip"
-                } else {
-                    "reschedule"
-                }
-            );
-            record_fire(pool, &schedule.id, now, "missed", &reason, None).await?;
-        }
+    }
+    let next = next_time(
+        schedule,
+        resume_after.max(if late { now - 1 } else { resume_after }),
+    )?;
+    Ok(DuePlan {
+        times,
+        passed: passed_count,
+        next,
+    })
+}
+
+/// Fire one due schedule and plan its next time.
+async fn tick_one(
+    registry: &Registry,
+    pool: &SqlitePool,
+    row: &sqlx::sqlite::SqliteRow,
+    now: i64,
+    created: &mut Vec<Run>,
+) -> Result<()> {
+    let record = record(row)?;
+    let schedule = &record.schedule;
+    let first = record.next_run_at.unwrap_or(now);
+    let plan = due_plan(schedule, first, now)?;
+    if plan.times.is_empty() {
+        let reason = format!(
+            "{} fire time(s) passed while ax was off or the schedule was late; the missed \
+             policy {} runs none of them",
+            plan.passed,
+            if schedule.missed == Missed::Skip {
+                "skip"
+            } else {
+                "reschedule"
+            }
+        );
+        record_fire(pool, &schedule.id, now, "missed", &reason, None).await?;
     }
     let mut fired = false;
-    for (n, time) in times.into_iter().enumerate() {
+    for (n, time) in plan.times.into_iter().enumerate() {
         match fire(registry, &record, time, "schedule", n > 0).await {
             Ok(run) => {
                 fired = true;
@@ -1346,10 +1443,7 @@ async fn tick_one(
             }
         }
     }
-    let next = next_time(
-        schedule,
-        resume_after.max(if late { now - 1 } else { resume_after }),
-    )?;
+    let next = plan.next;
     // By CAS on the time this tick fired: a second scheduler that fired the
     // same time (and got the same run back) changes nothing (SPEC-09 U9).
     sqlx::query(

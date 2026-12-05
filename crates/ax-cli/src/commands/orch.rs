@@ -1833,16 +1833,27 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             if !(1..=100).contains(&count) {
                 return Err(format!("--count is 1 to 100, not {count}"));
             }
+            // From the stored next fire time, as the scheduler fires; one
+            // that passed is marked overdue (the twin of `scheduleNext`).
             let record = schedule::get(pool, &id).await.map_err(err)?;
-            let times =
-                schedule::next_times(&record.schedule, runs::now_ms(), count).map_err(err)?;
+            let fires = schedule::next_fires(&record, runs::now_ms(), count).map_err(err)?;
             if json {
+                // Still the list of milliseconds: an overdue time is the one
+                // before now.
+                let times: Vec<i64> = fires.iter().map(|fire| fire.at).collect();
                 return print_json(&times);
             }
             let zone = &record.schedule.timezone;
-            times
-                .iter()
-                .for_each(|time| println!("{}", both(*time, zone)));
+            for fire in &fires {
+                if fire.overdue {
+                    println!(
+                        "{}  (overdue: passed while the scheduler was not running; fires on its next pass)",
+                        both(fire.at, zone)
+                    );
+                } else {
+                    println!("{}", both(fire.at, zone));
+                }
+            }
             Ok(())
         }
         ScheduleCommand::Upcoming { days, ids, json } => {

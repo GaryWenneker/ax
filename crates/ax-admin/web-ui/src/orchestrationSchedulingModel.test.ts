@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, refusedFire, policyWords, scheduleBody, scheduleForm,
-  scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT, nextTimesOf, nextUpcoming,
+  OVERDUE_TEXT, scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT, nextTimesOf, nextUpcoming,
   upcomingWeekEnd, upcomingInWeek, upcomingCappedInWeek, scheduleSendBody, NOT_FIRING, noFireTimeText, calendar, previewTimesOf, lastFireOf, restoredAsLoading, upcomingPassed, zoneOptions, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when, zonedToUtc, zoneReadable, CALENDAR_HINT,
 } from './orchestrationModel.ts';
 import { eventDetailOf, eventQuery, eventRows, runsFilterOf, EVENT_OUTCOMES } from './orchestrationPagesModel.ts';
@@ -198,9 +198,9 @@ test('U3: the next upcoming times are the first in order, each with its day in y
 // SPEC-09 G8: one schedule's next fire times, with the schedule's own clock when the server gives it.
 test('G8: the next fire times of one schedule read the entries, or the bare times of an older server', () => {
   assert.deepEqual(nextTimesOf({ times: [5, 6], entries: [{ at: 5, local: '2026-03-28 02:30 +01:00 Europe/Amsterdam' }, { at: 'x' }, { at: 6 }] }), [
-    { at: 5, local: '2026-03-28 02:30 +01:00 Europe/Amsterdam' }, { at: 6, local: '' },
+    { at: 5, local: '2026-03-28 02:30 +01:00 Europe/Amsterdam', overdue: false }, { at: 6, local: '', overdue: false },
   ]);
-  assert.deepEqual(nextTimesOf({ times: [5, 'x', 6] }), [{ at: 5, local: '' }, { at: 6, local: '' }]);
+  assert.deepEqual(nextTimesOf({ times: [5, 'x', 6] }), [{ at: 5, local: '', overdue: false }, { at: 6, local: '', overdue: false }]);
   assert.deepEqual(nextTimesOf(null), []);
   assert.deepEqual(nextTimesOf({ entries: 'no' }), []);
 });
@@ -618,4 +618,11 @@ test('review 09-8 F4: the capped note is said only when the cap cut inside the w
   // Not capped, or capped with nothing: no note.
   assert.equal(upcomingCappedInWeek({ entries: inWeek, capped: false, cap: 500 }, now, zone), false);
   assert.equal(upcomingCappedInWeek({ entries: [], capped: true, cap: 500 }, now, zone), false);
+});
+
+// Review 09-9: a time that passed while the scheduler was not running is listed first and marked overdue.
+test('review 09-9: an overdue next fire time is marked, and says it fires on the next pass', () => {
+  const read = nextTimesOf({ times: [1, 9], overdue: 1, entries: [{ at: 1, local: 'a', overdue: true }, { at: 9, local: 'b', overdue: false }] });
+  assert.deepEqual(read, [{ at: 1, local: 'a', overdue: true }, { at: 9, local: 'b', overdue: false }]);
+  assert.equal(OVERDUE_TEXT, 'overdue: passed while the scheduler was not running; fires on its next pass');
 });

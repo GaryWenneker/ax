@@ -979,20 +979,35 @@ async fn tool_as(
             if !(1..=100).contains(&count) {
                 return Err(format!("count is 1 to 100, not {count}"));
             }
+            // From the stored next fire time, as the scheduler fires and
+            // `scheduleUpcoming` lists; one that passed is `overdue` (the
+            // twin of `ax schedule next`, review 09 round 9).
             let record = schedule::get(&pool, text(args, "id")?).await.map_err(err)?;
             let zone = &record.schedule.timezone;
-            let times = schedule::next_times(&record.schedule, runs::now_ms(), count as usize)
+            let fires = schedule::next_fires(&record, runs::now_ms(), count as usize)
                 .map_err(err)?;
-            let entries: Vec<Value> = times
+            let times: Vec<i64> = fires.iter().map(|fire| fire.at).collect();
+            let overdue = fires.iter().filter(|fire| fire.overdue).count();
+            let entries: Vec<Value> = fires
                 .iter()
-                .map(|at| {
-                    json!({ "at": at, "atUtc": describe::utc_iso(*at),
-                        "local": describe::wall_time(*at, zone) })
+                .map(|fire| {
+                    json!({ "at": fire.at, "atUtc": describe::utc_iso(fire.at),
+                        "local": describe::wall_time(fire.at, zone), "overdue": fire.overdue })
                 })
                 .collect();
+            let text = if overdue > 0 {
+                format!(
+                    "{} fire times; {overdue} overdue: passed while the scheduler was not \
+                     running, fired on its next pass",
+                    times.len()
+                )
+            } else {
+                format!("{} fire times", times.len())
+            };
             (
-                format!("{} fire times", times.len()),
-                json!({ "times": times, "entries": entries, "timezone": zone }),
+                text,
+                json!({ "times": times, "entries": entries, "timezone": zone,
+                    "overdue": overdue }),
             )
         }
         "runs" => {

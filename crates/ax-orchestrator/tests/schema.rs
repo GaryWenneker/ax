@@ -282,9 +282,11 @@ async fn s7_step_six_adds_turns_and_the_vendor_session() {
 }
 
 /// Review 09 round 2: step 9 moves the dedupe keys of outside events stored
-/// before they had their own namespace to `external:<key>`. A raw key that
-/// a later delivery already stored with the prefix is dropped, so the old
-/// row no longer holds a key of ax's own namespace.
+/// before they had their own namespace to `external:<key>`. Every one is the
+/// caller's raw key, also one that starts with `external:` (review 09 round
+/// 9), so `deploy-7` and `external:deploy-7` of two callers both move and
+/// both keep their key. A raw key whose moved form an event of ax holds is
+/// dropped.
 #[tokio::test]
 async fn s8_step_nine_moves_outside_dedupe_keys_to_their_namespace() {
     let dir = tempfile::tempdir().unwrap();
@@ -305,6 +307,10 @@ async fn s8_step_nine_moves_outside_dedupe_keys_to_their_namespace() {
              VALUES ('unkeyed', 'custom.x', 'ci', 5, 'unkeyed', 1);
          INSERT INTO orch_events (id, type, source, at, correlation_id, dedupe_key, external)
              VALUES ('upper', 'custom.x', 'ci', 6, 'upper', 'EXTERNAL:deploy-9', 1);
+         INSERT INTO orch_events (id, type, source, at, correlation_id, dedupe_key, external)
+             VALUES ('ax-held', 'custom.x', 'ax', 7, 'ax-held', 'external:clash', 0);
+         INSERT INTO orch_events (id, type, source, at, correlation_id, dedupe_key, external)
+             VALUES ('clash', 'custom.x', 'ci', 8, 'clash', 'clash', 1);
          DELETE FROM orch_schema_version WHERE step >= 9",
     )
     .await;
@@ -326,8 +332,18 @@ async fn s8_step_nine_moves_outside_dedupe_keys_to_their_namespace() {
         Some("external:spec.updated:S:2"),
         "{keys:?}"
     );
-    assert_eq!(key("twice-old"), None, "{keys:?}");
-    assert_eq!(key("twice-new").as_deref(), Some("external:deploy-7"));
+    assert_eq!(
+        key("twice-old").as_deref(),
+        Some("external:deploy-7"),
+        "{keys:?}"
+    );
+    assert_eq!(
+        key("twice-new").as_deref(),
+        Some("external:external:deploy-7"),
+        "{keys:?}"
+    );
+    assert_eq!(key("ax-held").as_deref(), Some("external:clash"));
+    assert_eq!(key("clash"), None, "{keys:?}");
     assert_eq!(
         key("mine").as_deref(),
         Some("git.commit:abc"),

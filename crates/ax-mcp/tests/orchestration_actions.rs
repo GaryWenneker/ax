@@ -766,6 +766,66 @@ async fn schedule_reads_serve_upcoming_times_descriptions_next_and_history() {
     assert!(missing.contains("ghost"), "{missing}");
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+/// Review 09 round 9: `scheduleNext` of an enabled schedule starts from the
+/// stored next fire time, as `scheduleUpcoming` and the scheduler do, so an
+/// interval does not drift with the time it is read. A stored time that
+/// passed is listed with `overdue: true` when the scheduler still fires it.
+#[tokio::test]
+async fn schedule_next_follows_the_stored_fire_time() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    for id in ["every", "late"] {
+        p.ok(
+            json!({"action": "scheduleSave", "body": {"id": id, "agent": "helper",
+            "trigger": {"kind": "interval", "everySecs": 3600}}}),
+        )
+        .await;
+        p.ok(json!({"action": "scheduleResume", "id": id})).await;
+    }
+    let hour = 3_600_000;
+    let stored = now_ms() + 40 * 60_000;
+    p.sql(&format!(
+        "UPDATE orch_schedules SET next_run_at = {stored} WHERE id = 'every'"
+    ))
+    .await;
+    let next = p
+        .ok(json!({"action": "scheduleNext", "id": "every", "count": 3}))
+        .await;
+    assert_eq!(
+        next["times"],
+        json!([stored, stored + hour, stored + 2 * hour]),
+        "{next}"
+    );
+    assert_eq!(next["entries"][0]["overdue"], json!(false), "{next}");
+    assert_eq!(next["overdue"], json!(0), "{next}");
+    // ax was off: the stored time passed 2.5 hours ago. The default missed
+    // policy (run once) fires the last passed time when the scheduler runs.
+    let passed = now_ms() - 2 * hour - 30 * 60_000;
+    p.sql(&format!(
+        "UPDATE orch_schedules SET next_run_at = {passed} WHERE id = 'late'"
+    ))
+    .await;
+    let before = now_ms();
+    let late = p
+        .ok(json!({"action": "scheduleNext", "id": "late", "count": 2}))
+        .await;
+    let after = now_ms();
+    assert_eq!(late["entries"][0]["at"], json!(passed + 2 * hour), "{late}");
+    assert_eq!(late["entries"][0]["overdue"], json!(true), "{late}");
+    assert_eq!(late["entries"][1]["overdue"], json!(false), "{late}");
+    let then = late["entries"][1]["at"].as_i64().unwrap();
+    assert!((before - 1 + hour..=after + hour).contains(&then), "{late}");
+    assert_eq!(late["overdue"], json!(1), "{late}");
+    assert!(late["text"].as_str().unwrap().contains("overdue"), "{late}");
+}
+
 /// SPEC-09 U5, U6, U10, scenario 7: `eventEmit` (reserved types refused,
 /// source shown as external), `events` with server-side filters and an
 /// outcome summary, `event {id}` with a row per schedule, `eventTypes`, and

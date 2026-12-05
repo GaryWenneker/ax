@@ -2079,8 +2079,9 @@ pub struct Pruned {
 }
 
 /// Remove the logs, snapshots and output of finished runs that ended before
-/// `before_ms`, and processed events older than that, except the event a
-/// debounced fire still waits on. The run rows and their state changes stay.
+/// `before_ms`, processed events older than that, except the event a
+/// debounced fire still waits on, and the records of debounced bursts that
+/// fired before it. The run rows and their state changes stay.
 pub async fn prune(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
     ensure_schema(pool).await?;
     let log_lines = sqlx::query(
@@ -2112,6 +2113,12 @@ pub async fn prune(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
     .await?
     .rows_affected();
     tx.commit().await?;
+    // The record of a fired burst is kept as long as an event: an event of
+    // the burst handled after it is measured against it (review 09 round 9).
+    sqlx::query("DELETE FROM orch_event_bursts WHERE fired_at < ?1")
+        .bind(before_ms)
+        .execute(pool)
+        .await?;
     // The event a debounced fire still waits on stays until the fire is made
     // (review 09 round 5).
     let events = sqlx::query(

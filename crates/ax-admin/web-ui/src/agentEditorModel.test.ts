@@ -107,7 +107,7 @@ test("an agent's schedules are read from the answer, and an answer without a lis
 });
 
 // SPEC-09 09-E (U4, U7): the Scheduling section reads its schedules as the Schedules page does, so it has
-// the server's description and the last fire that makes a status "Last fire refused ...".
+// the server's description and the refused last fire that makes a status "Not firing".
 test("an agent's schedules carry the server's description and the last fire, as the Schedules page's rows", () => {
   const answer = { schedules: [{
     schedule: { id: 'idle-manual', agent: 'idle', trigger: { kind: 'manual' }, timezone: 'UTC' }, enabled: true, nextRunAt: null,

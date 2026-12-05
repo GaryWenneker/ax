@@ -7,7 +7,7 @@ import { ErrorState } from '../components/QueryView';
 import {
   calendar, CRON_PRESETS, CUSTOM_EVENT, describeCron, EMPTY_SCHEDULE, eventTypeChoice, eventTypeFromChoice, eventTypesOf, KNOWN_EVENT_TYPES,
   parseSource, saveArgs, saveRefusal, scheduleForm, scheduleProblems, scheduleSendBody, show, when, workflowGraph, type ScheduleForm,
-  keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, previewKeyOf, previewTimesOf, zonedToUtc, zoneOptions, CALENDAR_HINT, type HeldSchedulePreview,
+  keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, OVERDUE_TEXT, previewKeyOf, previewTimesOf, zonedToUtc, zoneOptions, CALENDAR_HINT, type HeldSchedulePreview,
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -163,8 +163,8 @@ const ZONES: readonly string[] = (() => {
 })();
 
 /** One fire time: your time, then the schedule's own clock beside it (SPEC-09 G8): the drawer's and the editor's lists. */
-export function FireTime({ at, local }: { at: number; local: string }) {
-  return <li>{when(at)} <span className="hint">your time</span>{local && <> · <span className="mono">{local}</span></>}</li>;
+export function FireTime({ at, local, overdue = false }: { at: number; local: string; overdue?: boolean }) {
+  return <li>{when(at)} <span className="hint">your time</span>{local && <> · <span className="mono">{local}</span></>}{overdue && <span className="hint" data-field="overdue"> ({OVERDUE_TEXT})</span>}</li>;
 }
 
 /** What an open schedule form holds that is not saved, and whether its save is in flight. */

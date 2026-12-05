@@ -564,6 +564,53 @@ fn schedule_and_event_reads_have_cli_twins() {
     }
 }
 
+/// Review 09 round 9, `cli-mcp-parity`: `ax schedule next` lists what the
+/// scheduler fires, as `scheduleNext` does: a `once` schedule whose time
+/// passed while the scheduler was not running fires once on its next pass,
+/// so it is listed and marked overdue, not left out.
+#[test]
+fn schedule_next_marks_an_overdue_time_as_in_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    ok(
+        root,
+        &[
+            "agent",
+            "create",
+            &write(
+                "agent.json",
+                r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+            ),
+        ],
+    );
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        - 600_000;
+    let once = write(
+        "once.json",
+        &format!(
+            r#"{{"id": "once", "agent": "helper", "trigger": {{"kind": "once", "at": {at}}}}}"#
+        ),
+    );
+    ok(root, &["schedule", "create", &once]);
+    ok(root, &["schedule", "resume", "once"]);
+    let next = ok(root, &["schedule", "next", "once"]);
+    assert_eq!(next.lines().count(), 1, "{next}");
+    assert!(next.contains("overdue"), "{next}");
+    let times: Vec<i64> =
+        serde_json::from_str(&ok(root, &["schedule", "next", "once", "--json"])).unwrap();
+    assert_eq!(times, vec![at]);
+}
+
 fn json_str(text: &str) -> serde_json::Value {
     serde_json::Value::String(text.to_string())
 }

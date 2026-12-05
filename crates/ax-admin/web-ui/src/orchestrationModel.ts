@@ -1004,11 +1004,17 @@ export function nextUpcoming(entries: readonly UpcomingEntry[], count: number, z
   return upcomingDays(entries, zone).flatMap((day) => day.times.map((t) => ({ ...t, day: day.label }))).slice(0, count);
 }
 
-/** A `scheduleNext` answer: each time with the schedule's own clock, or bare times from an older server (G8). */
-export function nextTimesOf(raw: unknown): { at: number; local: string }[] {
+/** What an overdue next fire time says: it passed while no scheduler ran, and the next pass fires it (review 09-9). */
+export const OVERDUE_TEXT = 'overdue: passed while the scheduler was not running; fires on its next pass';
+
+/**
+ * A `scheduleNext` answer: each time with the schedule's own clock, or bare times from an older server (G8).
+ * `overdue` marks a time that passed while the scheduler was not running; the server lists those first (review 09-9).
+ */
+export function nextTimesOf(raw: unknown): { at: number; local: string; overdue: boolean }[] {
   if (!isRecord(raw)) return [];
-  if (Array.isArray(raw.entries)) return list(raw.entries).filter((e) => num(e.at) !== null).map((e) => ({ at: num(e.at)!, local: text(e.local) }));
-  return Array.isArray(raw.times) ? raw.times.filter((t): t is number => num(t) !== null).map((at) => ({ at, local: '' })) : [];
+  if (Array.isArray(raw.entries)) return list(raw.entries).filter((e) => num(e.at) !== null).map((e) => ({ at: num(e.at)!, local: text(e.local), overdue: e.overdue === true }));
+  return Array.isArray(raw.times) ? raw.times.filter((t): t is number => num(t) !== null).map((at) => ({ at, local: '', overdue: false })) : [];
 }
 
 /**

@@ -4,7 +4,7 @@
 use crate::error::Result;
 use sqlx::SqlitePool;
 
-const TABLES: [&str; 24] = [
+const TABLES: [&str; 25] = [
     "orch_agents",
     "orch_agent_revisions",
     "orch_agent_overrides",
@@ -29,6 +29,7 @@ const TABLES: [&str; 24] = [
     "orch_event_outcomes",
     "orch_event_pending",
     "orch_write_marks",
+    "orch_event_bursts",
 ];
 
 const SCHEMA: &str = "
@@ -276,6 +277,14 @@ CREATE TABLE IF NOT EXISTS orch_write_marks (
     run_id TEXT NOT NULL,
     at INTEGER NOT NULL,
     PRIMARY KEY (source, position)
+);
+CREATE TABLE IF NOT EXISTS orch_event_bursts (
+    schedule_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    first_at INTEGER NOT NULL,
+    deadline INTEGER NOT NULL,
+    fired_at INTEGER NOT NULL,
+    PRIMARY KEY (schedule_id, event_id)
 )";
 
 /// The number of schema steps this build knows (SPEC-04 R14).
@@ -298,15 +307,19 @@ CREATE TABLE IF NOT EXISTS orch_write_marks (
 /// - Step 9 moves the dedupe keys of outside events stored before outside
 ///   keys had their own namespace to `external:<key>` (review 09 M3), so a
 ///   redelivery finds its event and the old key no longer blocks an event of
-///   ax. An old key whose prefixed form a later delivery already stored is
-///   dropped: that later event holds the key. The prefix test is
-///   case-sensitive, so a caller's own key that starts with `EXTERNAL:` moves
-///   as well.
+///   ax. Every outside key stored before this step is the caller's raw key,
+///   so each one moves, also one that already starts with `external:` or
+///   `EXTERNAL:` (review 09 round 9). An old key whose moved form an event of
+///   ax already holds is dropped: that event keeps its key.
 /// - Step 10 adds the claim lease of an event (`orch_events.claimed_at`,
 ///   SPEC-09 U9): a pass that takes an event sets it, and `processed_at` is
 ///   set only once the event is handled, so an event whose pass died is
 ///   taken again when the lease ends. Old events have no claim.
-pub const SCHEMA_VERSION: i64 = 10;
+/// - Step 11 adds the debounced bursts that fired (`orch_event_bursts`, review
+///   09 round 9): an event recorded within a burst that fired without it,
+///   because it became visible only after the fire, starts no second run.
+///   Bursts that fired before have no record.
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -441,20 +454,32 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
         record(&mut tx, 8, now).await?;
     }
     if done < 9 {
-        // Outside dedupe keys into their namespace (review 09 M3).
+        // Outside dedupe keys into their namespace (review 09 M3). Every
+        // outside key stored before this step is the caller's raw key, also
+        // one that starts with `external:` (review 09 round 9): each moves.
+        // One whose moved form an event of ax already holds is dropped.
         sqlx::query(
             "UPDATE orch_events SET dedupe_key = NULL
              WHERE external = 1 AND dedupe_key IS NOT NULL
-             AND substr(dedupe_key, 1, 9) != 'external:'
-             AND EXISTS (SELECT 1 FROM orch_events AS later
-                         WHERE later.dedupe_key = 'external:' || orch_events.dedupe_key)",
+             AND EXISTS (SELECT 1 FROM orch_events AS mine
+                         WHERE mine.external = 0
+                           AND mine.dedupe_key = 'external:' || orch_events.dedupe_key)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        // Two moves, so `k` and `external:k` of two callers do not meet
+        // half way through: SQLite checks the unique key per row. The first
+        // marks each moved key with a leading U+0001, which no stored key
+        // starts with; the second takes the mark off.
+        sqlx::query(
+            "UPDATE orch_events SET dedupe_key = char(1) || 'external:' || dedupe_key
+             WHERE external = 1 AND dedupe_key IS NOT NULL",
         )
         .execute(&mut *tx)
         .await?;
         sqlx::query(
-            "UPDATE orch_events SET dedupe_key = 'external:' || dedupe_key
-             WHERE external = 1 AND dedupe_key IS NOT NULL
-             AND substr(dedupe_key, 1, 9) != 'external:'",
+            "UPDATE orch_events SET dedupe_key = substr(dedupe_key, 2)
+             WHERE external = 1 AND substr(dedupe_key, 1, 1) = char(1)",
         )
         .execute(&mut *tx)
         .await?;
@@ -465,6 +490,16 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
         // of this version already has it.
         repair(&mut tx, &reference).await?;
         record(&mut tx, 10, now).await?;
+    }
+    if done < 11 {
+        // The debounced bursts that fired (review 09 round 9). A store made
+        // by step 1 of this version already has the table.
+        for statement in statements().filter(|s| s.starts_with("CREATE TABLE")) {
+            sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+                .execute(&mut *tx)
+                .await?;
+        }
+        record(&mut tx, 11, now).await?;
     }
     tx.commit().await?;
     Ok(())

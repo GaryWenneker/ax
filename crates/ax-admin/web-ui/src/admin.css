@@ -206,7 +206,7 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .agent-schedules p { margin: 0; }
 .agent-schedule-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .agent-schedule-head .btn { margin-left: auto; }
-/* A "Last fire refused ...: <reason>" status is long: it wraps inside the drawer instead of running out of it. */
+/* A status badge wraps inside the agent editor instead of running out of it; a "Not firing" status puts the server's sentence on its own line below the badge (.orch-status-refused). */
 .agent-schedule-head .admin-badge { height: auto; min-height: 16px; padding-block: 2px; max-width: 100%; white-space: normal; line-height: 1.3; overflow-wrap: anywhere; }
 .orch-upcoming { list-style: none; margin: 4px 0 10px; padding: 0; display: grid; gap: 6px; }
 .orch-status-refused { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; overflow-wrap: anywhere; }

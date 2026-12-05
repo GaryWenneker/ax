@@ -10,7 +10,7 @@ import { Frame } from '../components/cards';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, heldBack, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingCappedInWeek, upcomingDays, upcomingInWeek, upcomingOf, NOT_FIRING, viewerZone, weekDays, when, eventTypesOf,
+  agentRows, heldBack, OVERDUE_TEXT, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingCappedInWeek, upcomingDays, upcomingInWeek, upcomingOf, NOT_FIRING, viewerZone, weekDays, when, eventTypesOf,
   type LastFire, type Row,
 } from '../orchestrationModel';
 import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, type EventFilters } from '../orchestrationPagesModel';
@@ -76,7 +76,7 @@ export function NextTimes({ id, kind, endAt = null }: { id: string; kind: string
         empty={<p className="hint">{noFireTimeText(kind, endAt)}</p>}>
         {(data) => (
           <ol className="orch-times">
-            {nextTimesOf(data).map((entry) => <FireTime key={entry.at} at={entry.at} local={entry.local} />)}
+            {nextTimesOf(data).map((entry) => <FireTime key={entry.at} at={entry.at} local={entry.local} overdue={entry.overdue} />)}
           </ol>
         )}
       </QueryView>
@@ -98,7 +98,7 @@ export function NextFire({ row }: { row: Row }) {
         empty={<p className="hint">{noFireTimeText(String(row.kind ?? ''), typeof row.endAt === 'number' ? row.endAt : null)}</p>}>
         {(data) => {
           const next = nextTimesOf(data)[0]!;
-          return <p>Next fire: {when(next.at)} <span className="hint">your time</span>{next.local && <> · <span className="mono">{next.local}</span></>}</p>;
+          return <p>Next fire: {when(next.at)} <span className="hint">your time</span>{next.local && <> · <span className="mono">{next.local}</span></>}{next.overdue && <span className="hint" data-field="overdue"> ({OVERDUE_TEXT})</span>}</p>;
         }}
       </QueryView>
     </div>

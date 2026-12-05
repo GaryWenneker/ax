@@ -1085,6 +1085,36 @@ async fn fold(
     .bind(schedule_id)
     .fetch_optional(&mut *tx)
     .await?;
+    // An event recorded within a burst that already fired: from the burst's
+    // first event up to the deadline it fired at. It became visible only
+    // after that pass fired (its insert stamped `at` and then waited for the
+    // write lock), so the pass's cut could not hold the burst for it. The
+    // burst fired once; this event starts no second run for it (review 09
+    // round 9). Measured against the deadline the burst fired at, so an
+    // event after a fire cut short by maxWait still starts a new burst.
+    let in_fired: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM orch_event_bursts
+         WHERE schedule_id = ?1 AND event_id != ?2 AND first_at <= ?3 AND deadline >= ?3
+         LIMIT 1",
+    )
+    .bind(schedule_id)
+    .bind(&event.id)
+    .bind(event.at)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if in_fired.is_some() {
+        let outcome = EventOutcome {
+            event_id: event.id.clone(),
+            schedule_id: schedule_id.to_string(),
+            run_id: None,
+            outcome: "debounced".to_string(),
+            reason: BURST_FIRED.to_string(),
+            at: now_ms(),
+        };
+        record_outcome_with(&mut *tx, &outcome).await?;
+        tx.commit().await?;
+        return Ok(Folded::Done);
+    }
     // A late handling (a later event was already handled) of an event whose
     // own burst already fired without it: an earlier event of the schedule
     // that came within the debounce before this one, and whose burst is no
@@ -1254,7 +1284,12 @@ async fn fire_pending(
 ) -> Result<()> {
     let (schedule_id, event_id, first_at, last_at, deadline) = pending;
     // The claim also reads the schedule as it is at that moment, so a put
-    // back can tell whether a pause, save or delete landed since.
+    // back can tell whether a pause, save or delete landed since. In the
+    // same transaction the burst is recorded as fired, from its first event
+    // to its deadline, so an event of it that a fold handles from now on is
+    // `debounced` (review 09 round 9). The record goes again when the burst
+    // does not fire after all.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let claimed: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
         "DELETE FROM orch_event_pending WHERE schedule_id = ?1 AND event_id = ?2 AND deadline = ?3
          RETURNING (SELECT updated_at FROM orch_schedules WHERE id = ?1),
@@ -1263,11 +1298,26 @@ async fn fire_pending(
     .bind(&schedule_id)
     .bind(&event_id)
     .bind(deadline)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
     let Some((seen_updated_at, seen_version)) = claimed else {
+        tx.commit().await?;
         return Ok(());
     };
+    sqlx::query(
+        "INSERT OR REPLACE INTO orch_event_bursts
+            (schedule_id, event_id, first_at, deadline, fired_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(&schedule_id)
+    .bind(&event_id)
+    .bind(first_at)
+    .bind(deadline)
+    .bind(now_ms())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let mut reached_fire = false;
     let fired = async {
         // The retention keeps the event of a waiting fire; one removed all
         // the same is said, not dropped in silence (review 09 round 5).
@@ -1304,9 +1354,21 @@ async fn fire_pending(
         if !listens {
             return ignore(pool, &record, &event, "refused", CHANGED.to_string()).await;
         }
+        reached_fire = true;
         fire_waited(registry, pool, &record, &event, deadline, now, created).await
     }
     .await;
+    if fired.is_err() || !reached_fire {
+        // Refused before its fire, or put back below: the burst did not fire.
+        sqlx::query(
+            "DELETE FROM orch_event_bursts WHERE schedule_id = ?1 AND event_id = ?2 AND deadline = ?3",
+        )
+        .bind(&schedule_id)
+        .bind(&event_id)
+        .bind(deadline)
+        .execute(pool)
+        .await?;
+    }
     if let Err(error) = &fired {
         // Put back only while the schedule is as the claim saw it: a pause,
         // save or delete since then found no row to drop, so the put back
@@ -1417,6 +1479,11 @@ pub(crate) async fn drop_pending(
     schedule_id: &str,
     why: Dropped,
 ) -> Result<()> {
+    // The bursts that fired measured events by the schedule as it was.
+    sqlx::query("DELETE FROM orch_event_bursts WHERE schedule_id = ?1")
+        .bind(schedule_id)
+        .execute(&mut *conn)
+        .await?;
     let event: Option<String> = sqlx::query_scalar(
         "DELETE FROM orch_event_pending WHERE schedule_id = ?1 RETURNING event_id",
     )
