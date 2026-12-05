@@ -1148,6 +1148,105 @@ async fn a_retry_waits_until_the_previous_run_stopped() {
     assert_eq!(runs_of_node(&f.pool, &run.id, "work").await.len(), 2);
 }
 
+/// Review round 5, S1: a second cancel of the workflow run leaves the run
+/// that is still stopping as it is. It does not finish it, raise its fence
+/// or clear its lease, so a retry of the node stays refused until the
+/// worker reported the run stopped.
+#[tokio::test]
+async fn a_second_cancel_leaves_a_stopping_run_stopping() {
+    let f = fixture().await;
+    save(
+        &f,
+        "stop2",
+        json!([
+            { "id": "ask", "kind": "approval" },
+            { "id": "work", "kind": "agent", "agent": "worker", "prompt": "work",
+              "needs": ["ask"] }
+        ]),
+    )
+    .await;
+    let run = workflow::start(&f.registry, "stop2", "", "gary")
+        .await
+        .unwrap();
+    let run = workflow::approve_node(&f.registry, &run.id, "ask", "gary")
+        .await
+        .unwrap();
+    let first = run_of(&run, "work");
+    let claimed = runs::claim(&f.pool, &first, "w1", 60_000).await.unwrap();
+    let fence = runs::Fence::of(&claimed).unwrap();
+    runs::transition_fenced(&f.pool, &fence, RunState::Running, "started")
+        .await
+        .unwrap();
+    workflow::cancel(&f.registry, &run.id, "gary")
+        .await
+        .unwrap();
+    assert_eq!(run_state_of(&f.pool, &first).await, "cancelling");
+    let again = workflow::cancel(&f.registry, &run.id, "gary")
+        .await
+        .unwrap();
+    assert_eq!(again.state, "cancelled");
+    assert_eq!(run_state_of(&f.pool, &first).await, "cancelling");
+    assert_eq!(audits(&f.pool, "run.cancel").await.len(), 1);
+
+    let refused = workflow::retry_node(&f.registry, &run.id, "work", "gary").await;
+    let message = refused.expect_err("a second run could start").to_string();
+    assert!(
+        message.contains(&format!("run {first} is still stopping")),
+        "{message}"
+    );
+    assert_eq!(runs_of_node(&f.pool, &run.id, "work").await.len(), 1);
+    // The worker still holds the run: its fence was not raised.
+    runs::transition_fenced(&f.pool, &fence, RunState::Cancelled, "stopped")
+        .await
+        .unwrap();
+    let run = workflow::retry_node(&f.registry, &run.id, "work", "gary")
+        .await
+        .unwrap();
+    assert_eq!(state(&run, "work"), "running");
+}
+
+/// Review round 5, S1: a person's cancel of a run that is already
+/// cancelling (runCancel) leaves it cancelling. The worker finishes it; a
+/// lost worker's lease expires into `unknown_outcome`. A forced
+/// `cancelled` would let a retry start while the old process still runs.
+#[tokio::test]
+async fn a_cancel_of_a_cancelling_run_leaves_it_to_its_worker() {
+    let f = fixture().await;
+    save(
+        &f,
+        "stop3",
+        json!([
+            { "id": "ask", "kind": "approval" },
+            { "id": "work", "kind": "agent", "agent": "worker", "prompt": "work",
+              "needs": ["ask"] }
+        ]),
+    )
+    .await;
+    let run = workflow::start(&f.registry, "stop3", "", "gary")
+        .await
+        .unwrap();
+    let run = workflow::approve_node(&f.registry, &run.id, "ask", "gary")
+        .await
+        .unwrap();
+    let first = run_of(&run, "work");
+    let claimed = runs::claim(&f.pool, &first, "w1", 60_000).await.unwrap();
+    let fence = runs::Fence::of(&claimed).unwrap();
+    runs::transition_fenced(&f.pool, &fence, RunState::Running, "started")
+        .await
+        .unwrap();
+    workflow::cancel(&f.registry, &run.id, "gary")
+        .await
+        .unwrap();
+    let again = runs::cancel(&f.pool, &first, "gary").await.unwrap();
+    assert_eq!(again.state, RunState::Cancelling);
+    assert!(workflow::retry_node(&f.registry, &run.id, "work", "gary")
+        .await
+        .is_err());
+    runs::transition_fenced(&f.pool, &fence, RunState::Cancelled, "stopped")
+        .await
+        .unwrap();
+}
+
 /// Review round 2, S1: "nothing runs twice" holds for the dependants a
 /// retry reopens too. `b` runs because `a` failed; a cancel asks `b`'s run
 /// to stop; a retry of `a` is refused while that run is still stopping, so

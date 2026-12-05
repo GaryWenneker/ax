@@ -1250,3 +1250,102 @@ test('10-R4 finding A4: the Approve question closes when a poll shows the node n
   await expect(page.locator('.wf-run-said')).toContainText('gate is no longer waiting for approval');
   await expect(page.locator('.wf-run-said')).not.toContainText('Refused');
 });
+
+// Review round 5 of SPEC-10: an edit of a stored workflow keeps its id, and a refused Reject keeps
+// its dialog and the typed reason.
+
+test('10-R5 finding A1: an edit keeps the stored id, a changed id holds Save, and the save names the stored id', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r5a', name: 'E2E r5a', nodes: [{ id: 'first', kind: 'wait', secs: 5 }] });
+  storeWorkflow({ id: 'e2e-r5b', name: 'E2E r5b', nodes: [{ id: 'second', kind: 'wait', secs: 6 }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Edit e2e-r5a' }).click();
+  await expect(canvas(page)).toBeVisible();
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+
+  // The panel's id field is read-only, as the schedule form's is, and says why.
+  const idField = panel(page).getByRole('textbox', { name: 'Workflow id' });
+  await expect(idField).toHaveValue('e2e-r5a');
+  await expect(idField).toBeDisabled();
+  await expect(panel(page)).toContainText('A stored workflow keeps its id');
+
+  // The source can still name another id: Save is held with the reason, and nothing is stored.
+  const doc = await definition(page);
+  await source(page).fill(JSON.stringify({ ...doc, id: 'e2e-r5b' }, null, 2));
+  const held = page.getByRole('status').filter({ hasText: 'A stored workflow keeps its id: this one is e2e-r5a' });
+  await expect(held).toBeVisible();
+  await expect(held).toContainText('e2e-r5b');
+  await expect(save).toBeDisabled();
+  expect(storedBody('e2e-r5b').nodes[0]?.id).toBe('second');
+
+  // Back to its own id, the save goes through and names the stored id beside basedOn.
+  const sent: string[] = [];
+  await page.route(TOOL, async (route) => {
+    const body = route.request().postData() ?? '';
+    if (body.includes('"workflowSave"')) sent.push(body);
+    await route.continue();
+  });
+  await source(page).fill(JSON.stringify({ ...doc, name: 'E2E r5a renamed' }, null, 2));
+  await expect(held).toHaveCount(0);
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(canvas(page)).toHaveCount(0, { timeout: 15_000 });
+  await page.unroute(TOOL);
+  expect(sent).toHaveLength(1);
+  const args = JSON.parse(sent[0] ?? '{}') as { arguments?: Record<string, unknown> } & Record<string, unknown>;
+  const call = (args.arguments ?? args) as Record<string, unknown>;
+  expect(call.id).toBe('e2e-r5a');
+  expect(call.basedOn).toBe(1);
+  expect(storedBody('e2e-r5a').nodes[0]?.id).toBe('first');
+  expect(storedBody('e2e-r5b').nodes[0]?.id).toBe('second');
+});
+
+test('10-R5 finding A2: a refused Reject keeps its dialog and the typed reason, says why, and the reason is held to 2000 characters', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r5c', name: 'E2E r5c', nodes: [{ id: 'gate', kind: 'approval' }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  const id = startRun('e2e-r5c');
+  await openRun(page, 'e2e-r5c', id);
+  await expectState(page, 'gate', 'approval-required', 'Approval required');
+  await runNode(page, 'gate').click();
+  await page.keyboard.press('r');
+  const reject = page.getByRole('dialog', { name: 'Reject gate?' });
+  const reason = reject.getByRole('textbox');
+  await expect(reason).toHaveAttribute('maxlength', '2000');
+  await expect(reject).toContainText('0 of 2000 characters.');
+  // More than the limit is cut at it, and the counter says so.
+  await reason.fill('x'.repeat(2100));
+  await expect(reason).toHaveValue('x'.repeat(2000));
+  await expect(reject).toContainText('2000 of 2000 characters: the limit.');
+
+  // The first Reject is refused: the dialog stays open with the reason and says why.
+  let refused = 0;
+  await page.route(TOOL, async (route) => {
+    if ((route.request().postData() ?? '').includes('"workflowReject"') && refused === 0) {
+      refused += 1;
+      await route.fulfill({ json: { text: 'orchestration: e2e refusal of workflowReject', structuredContent: null, isError: true } });
+      return;
+    }
+    await route.continue();
+  });
+  await reason.fill('not before the release');
+  await reject.getByRole('button', { name: 'Reject', exact: true }).click();
+  await expect(reject.getByRole('alert')).toContainText('e2e refusal of workflowReject');
+  await expect(reject).toBeVisible();
+  await expect(reason).toHaveValue('not before the release');
+  expect(nodeOf(runStatus(id), 'gate').state).not.toBe('failed');
+  await axeClean(page, 'refused reject dialog');
+
+  // Sent again, it goes through and the dialog closes.
+  await reject.getByRole('button', { name: 'Reject', exact: true }).click();
+  await expect(reject).toHaveCount(0, { timeout: 15_000 });
+  await page.unroute(TOOL);
+  await serverSays(() => {
+    const run = runStatus(id);
+    expect(nodeOf(run, 'gate').state).toBe('failed');
+    expect(nodeOf(run, 'gate').message).toContain('not before the release');
+  });
+});

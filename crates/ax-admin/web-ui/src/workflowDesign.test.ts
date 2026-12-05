@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   addNode, canonical, connect, designEdges, designNodes, fromSource, guardLabel, moveNode, problemsOf, related, removeEdge, removeNode,
-  renameNode, setGuard, setNodeField, toSource, withLayout, type WorkflowDoc,
+  renameNode, setGuard, setNodeField, toSource, withLayout, workflowIdProblem, workflowSaveArgs, type WorkflowDoc,
 } from './workflowDesign.ts';
 
 const FLOW: WorkflowDoc = {
@@ -186,4 +186,21 @@ test('problems: read from the validate answer, each on its node or edge', () => 
   assert.deepEqual(problems[1], { node: 'gate', edge: { from: 'ghost', to: 'gate' }, field: 'needs', message: 'needs ghost' });
   assert.deepEqual(problems[2], { node: null, edge: null, field: 'id', message: 'bad id' });
   assert.deepEqual(problemsOf({ valid: true }), []);
+});
+
+// Review round 5, A1: an edit of a stored workflow keeps its id. A changed id holds Save with its
+// reason, and the save names the stored id so the server refuses a body with another one.
+test('an edit of a stored workflow whose id changed is held with its reason', () => {
+  assert.equal(workflowIdProblem(null, 'anything'), null);
+  assert.equal(workflowIdProblem('wa', 'wa'), null);
+  const said = workflowIdProblem('wa', 'wb');
+  assert.ok(said !== null && said.includes('wa') && said.includes('wb') && /new workflow/i.test(said), String(said));
+  assert.ok(workflowIdProblem('wa', '') !== null);
+  assert.ok(workflowIdProblem('wa', undefined) !== null);
+});
+
+test('a save of an edit names the stored id; a new workflow is created', () => {
+  const doc: WorkflowDoc = { id: 'wa', name: 'A', nodes: [] };
+  assert.deepEqual(workflowSaveArgs(doc, 'wa', 3), { action: 'workflowSave', body: doc, basedOn: 3, id: 'wa' });
+  assert.deepEqual(workflowSaveArgs(doc, null, null), { action: 'workflowSave', body: doc, create: true });
 });

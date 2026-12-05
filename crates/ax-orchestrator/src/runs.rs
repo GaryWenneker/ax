@@ -1606,6 +1606,7 @@ pub async fn approve(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
 }
 
 /// Cancel a run: at once when no worker holds it, otherwise ask the worker.
+/// A run that is already `cancelling` is returned as it is.
 ///
 /// The state is read inside the write transaction that moves the run (review
 /// 09-17): a worker that starts the run between a read outside it and the
@@ -1620,6 +1621,14 @@ pub async fn cancel(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
     let row = get_one(&mut *tx, id).await?;
     let to = match RunState::parse(&row.try_get::<String, _>("state")?)? {
         Running => Cancelling,
+        // Already asked to stop (review round 5, S1): the worker finishes
+        // the run, or its lease expires into `unknown_outcome`. Finishing
+        // it here would raise the fence while the process may still run,
+        // and a retry could then start a second one beside it.
+        Cancelling => {
+            tx.rollback().await?;
+            return get_run(pool, id).await;
+        }
         _ => Cancelled,
     };
     move_run(&mut tx, id, to, &format!("cancelled by {actor}"), true).await?;
@@ -1630,7 +1639,9 @@ pub async fn cancel(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
 
 /// Cancel a run inside a transaction that already holds the write lock: at
 /// once when no worker holds it, otherwise ask the worker. A run that ended
-/// or is being cancelled is left as it is. True when the run moved.
+/// or is being cancelled is left as it is: a `cancelling` run keeps its
+/// fence and lease until its worker reports it stopped (review round 5,
+/// S1). True when the run moved.
 pub(crate) async fn cancel_in(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: &str,
@@ -1638,6 +1649,9 @@ pub(crate) async fn cancel_in(
 ) -> Result<bool> {
     let row = get_one(&mut **tx, id).await?;
     let from = RunState::parse(&row.try_get::<String, _>("state")?)?;
+    if from == Cancelling {
+        return Ok(false);
+    }
     let to = if from == Running {
         Cancelling
     } else {

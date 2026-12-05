@@ -122,6 +122,23 @@ export function questionGone(run: Pick<LiveRun, 'state' | 'nodes'>, asking: RunQ
   return `${asking.node} is no longer waiting for approval: ${now}.`;
 }
 
+/** The most characters `workflowReject` takes as its reason (the server's MAX_REJECT_REASON). */
+export const REJECT_REASON_MAX = 2000;
+
+/**
+ * The question still open after its action answered (review round 5, A2): a
+ * refused Reject stays open, so the typed reason is kept and the refusal is
+ * said in the dialog. Any other question, and every accepted action, closes.
+ */
+export function questionAfter(asking: RunQuestion | null, ok: boolean): RunQuestion | null {
+  return !ok && asking?.kind === 'reject' ? asking : null;
+}
+
+/** How much of the reason's limit is used, said under the field. */
+export function reasonCount(text: string, max: number = REJECT_REASON_MAX): string {
+  return `${text.length} of ${max} characters${text.length >= max ? ': the limit' : ''}.`;
+}
+
 /** Why a node is where it is: the reason it is blocked, the error it failed with, or its message. */
 export function nodeNote(node: Pick<LiveNode, 'state' | 'liveState' | 'message'>): string | null {
   const message = node.message.trim();

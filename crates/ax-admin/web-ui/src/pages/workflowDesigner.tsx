@@ -39,12 +39,14 @@ interface Drag {
 }
 
 /** The designer: palette and tools, canvas, list view, configuration panel and problems. */
-export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledReason, onDraftProblem }: {
+export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledReason, onDraftProblem, storedId = null }: {
   doc: WorkflowDoc;
   onChange: (doc: WorkflowDoc) => void;
   problems: readonly Problem[];
   disabled: boolean;
   disabledReason?: string | undefined;
+  /** The id of the stored workflow being edited: its id field is read-only, as the schedule form's is (review round 5, A1). Null for a new one. */
+  storedId?: string | null | undefined;
   /** A field of the panel holds text that does not read (not stored), or null: the editor holds Save while it does. */
   onDraftProblem?: ((problem: string | null) => void) | undefined;
 }) {
@@ -445,7 +447,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
         {/* Keyed by what it shows: a draft typed for one node never shows on the next. */}
         <DraftContext.Provider value={reportDraft}>
           <ConfigPanel key={selectedNode ? `node:${selectedNode.id}` : selectedEdge ? `edge:${edgeKey(selectedEdge.from, selectedEdge.to)}` : 'workflow'}
-            doc={doc} node={selectedNode} edge={selectedEdge} disabled={disabled} onChange={onChange}
+            doc={doc} node={selectedNode} edge={selectedEdge} disabled={disabled} storedId={storedId} onChange={onChange}
             onSelect={setSelection} onRemove={removeSelection} onStatus={setStatus} onConnect={link} />
         </DraftContext.Provider>
         <GraphList nodes={nodes} edges={edges} selected={selected} problemsByNode={problemsByNode} onSelect={(s) => { if (s?.type === 'node') activateNode(s.id); else setSelection(s); }} />
@@ -549,7 +551,7 @@ function Field({ label, hint, children }: { label: string; hint?: string | null 
 
 /** A text field that edits as you type; empty removes the key when `optional`. */
 function TextInput({ label, value, hint, disabled, optional = true, multiline = false, onChange }: {
-  label: string; value: unknown; hint?: string; disabled: boolean; optional?: boolean; multiline?: boolean; onChange: (value: string | undefined) => void;
+  label: string; value: unknown; hint?: string | undefined; disabled: boolean; optional?: boolean; multiline?: boolean; onChange: (value: string | undefined) => void;
 }) {
   const text = typeof value === 'string' ? value : '';
   const change = (next: string) => onChange(optional && next === '' ? undefined : next);
@@ -711,11 +713,12 @@ function GuardFields({ node, from, tested, disabled, onChange }: { node: DesignN
 }
 
 /** The configuration of the selected node or connection; with nothing selected, the workflow's id and name. */
-function ConfigPanel({ doc, node, edge, disabled, onChange, onSelect, onRemove, onStatus, onConnect }: {
+function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, onRemove, onStatus, onConnect }: {
   doc: WorkflowDoc;
   node: DesignNode | null;
   edge: ReturnType<typeof designEdges>[number] | null;
   disabled: boolean;
+  storedId: string | null;
   onChange: (doc: WorkflowDoc) => void;
   onSelect: (s: Selection) => void;
   onRemove: () => void;
@@ -747,7 +750,8 @@ function ConfigPanel({ doc, node, edge, disabled, onChange, onSelect, onRemove, 
     return (
       <section className="wf-panel" aria-labelledby="wf-panel-title">
         <h3 id="wf-panel-title" className="wf-panel-title">Workflow</h3>
-        <TextInput label="Workflow id" value={doc.id} disabled={disabled} optional={false} onChange={(value) => onChange({ ...doc, id: value ?? '' })} />
+        <TextInput label="Workflow id" value={doc.id} disabled={disabled || storedId !== null} optional={false} onChange={(value) => onChange({ ...doc, id: value ?? '' })}
+          hint={storedId !== null ? 'A stored workflow keeps its id. To store it under another id, create a new workflow.' : undefined} />
         <TextInput label="Name" value={doc.name} disabled={disabled} onChange={(value) => onChange({ ...doc, name: value ?? '' })} />
         <p className="hint">Select a node or a connection to configure it. Declared inputs are edited in the source.</p>
       </section>

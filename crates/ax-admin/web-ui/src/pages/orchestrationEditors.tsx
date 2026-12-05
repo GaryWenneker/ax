@@ -14,7 +14,7 @@ import { Segmented } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useLatest, useOnce } from '../useOnce';
-import { canonical, designEdges, designNodes, fromSource, problemsOf, problemText, shownWorkflow, toSource, type Problem, type ShownWorkflow, type SourceFormat, type WorkflowDoc } from '../workflowDesign';
+import { canonical, designEdges, designNodes, fromSource, problemsOf, problemText, shownWorkflow, toSource, workflowIdProblem, workflowSaveArgs, type Problem, type ShownWorkflow, type SourceFormat, type WorkflowDoc } from '../workflowDesign';
 import { WorkflowDesigner } from './workflowDesigner';
 import { failureOf } from '../viewState';
 
@@ -123,8 +123,13 @@ function CompareStored({ version, stored, note, onTake, onKeep, disabled = false
  * Run and Start ask first, in a modal form (AOO-07-05): the prompt or input,
  * empty allowed. The call runs once; the dialog closes only when it was not refused.
  */
-export function StartDialog({ title, label, field, hint, onStart, onClose }: {
+export function StartDialog({ title, label, field, hint, maxLength, count, error = null, onStart, onClose }: {
   title: string; label: string; field: string; hint: string;
+  /** The most characters the field takes; `count` says under it how much is used. */
+  maxLength?: number | undefined;
+  count?: ((text: string) => string) | undefined;
+  /** Why the last answer was refused: said in the dialog, which stays open with the text. */
+  error?: string | null | undefined;
   onStart: (prompt: string) => Promise<boolean>;
   onClose: () => void;
 }) {
@@ -141,9 +146,10 @@ export function StartDialog({ title, label, field, hint, onStart, onClose }: {
       <form id="start-form" onSubmit={(e) => { e.preventDefault(); void once.run(async () => { if (await onStart(prompt)) onClose(); }); }}>
         <label className="admin-field">
           <span className="admin-field-label">{field}</span>
-          <textarea className="drawer-textarea" value={prompt} onChange={(e) => setPrompt(e.target.value)} autoFocus />
-          <span className="admin-field-hint">{hint}</span>
+          <textarea className="drawer-textarea" value={prompt} maxLength={maxLength} onChange={(e) => setPrompt(e.target.value)} autoFocus />
+          <span className="admin-field-hint">{hint}{count && <> <span data-field="count">{count(prompt)}</span></>}</span>
         </label>
+        {error && <p className="orch-error" role="alert"><strong>Refused:</strong> {error}</p>}
       </form>
     </Dialog>
   );
@@ -613,7 +619,10 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
-  const store = () => void save(saveArgs('workflowSave', canonical(doc), editing ? base : null), 'The workflow was stored as a new version.');
+  // An edit stores the workflow it opened: a changed id (typed in the source) holds Save with its reason,
+  // and the save names the stored id, so the server refuses another one too (review round 5, A1).
+  const idProblem = workflowIdProblem(editId, doc.id);
+  const store = () => void save(workflowSaveArgs(canonical(doc), editId, base), 'The workflow was stored as a new version.');
   const keysText = unknownKeys.map((p) => p.field || p.message).join(', ');
   return (
     <PageCard title="Workflow" description="Add nodes from the palette, connect them, and configure the selected one. Nodes with the same needs run in parallel; an approval node waits for a person.">
@@ -623,7 +632,7 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
           <ul className="hint">{unknownKeys.map((p, i) => <li key={`${i}-${p.message}`}>{problemText(p)}</li>)}</ul>
         </section>
       )}
-      <WorkflowDesigner doc={doc} onChange={fromCanvas} problems={problems} disabled={!ready || busy} onDraftProblem={setPending}
+      <WorkflowDesigner doc={doc} onChange={fromCanvas} problems={problems} disabled={!ready || busy} onDraftProblem={setPending} storedId={editId}
         disabledReason={busy ? 'Saving… The canvas, its panel and the source can be changed again once the save has answered.'
           : ready ? undefined : 'The source does not read, so the canvas shows the last version that did and cannot be edited. Fix the source to go on.'} />
       <div className="wf-source">
@@ -644,12 +653,13 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
       <OtherRefusal refusal={refusal} what="workflow" advice="The draft is kept. The problems are shown on their nodes and connections and listed below the canvas." />
       <div className="orch-facts">
         <button type="button" className="btn btn-secondary btn-sm" disabled={!ready || busy || checking.busy} aria-busy={checking.busy} onClick={() => void check(doc, 'check')}>{checking.busy ? 'Checking…' : 'Check'}</button>
-        <button type="button" className="btn btn-sm" disabled={off || !ready || busy || pending !== null || (editing && base === null)} aria-busy={busy}
+        <button type="button" className="btn btn-sm" disabled={off || !ready || busy || pending !== null || idProblem !== null || (editing && base === null)} aria-busy={busy}
           onClick={() => (unknownKeys.length > 0 ? setAskDrop(true) : store())}>{busy ? 'Saving…' : 'Save'}</button>
         <button type="button" className="btn btn-subtle btn-sm" disabled={busy} onClick={onCancel ?? onClose}>Close</button>
       </div>
       {busy && <p className="hint" role="status">{SAVE_WAIT}</p>}
       {pending && <p className="hint" role="status">{pending}</p>}
+      {idProblem && <p className="hint" role="status">{idProblem}</p>}
       {askDrop && (
         <ConfirmDialog title="Save without the unknown keys?"
           message={`The stored version has keys this ax does not know: ${keysText}. The new version is stored without them, and they are gone from then on.`}

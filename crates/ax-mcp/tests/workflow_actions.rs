@@ -444,3 +444,38 @@ async fn a_workflow_run_carries_the_definition_it_started_with() {
         "{read}"
     );
 }
+
+/// Review round 5, A1: a save that names the stored workflow it starts
+/// from (`id`) is refused when its body carries another id. Without the
+/// check, an edit of `wa` whose id was changed to `wb` passed `basedOn: 1`
+/// against `wb` v1 and stored `wa`'s nodes as `wb` v2. Nothing is stored
+/// on the refusal; the same save with the matching id goes through.
+#[tokio::test]
+async fn a_save_based_on_one_workflow_cannot_overwrite_another() {
+    let p = Project::new().await;
+    let flow = |id: &str, node: &str| json!({"id": id, "name": id, "nodes": [{"id": node, "kind": "approval"}]});
+    p.ok(json!({"action": "workflowSave", "create": true, "body": flow("wa", "a")}))
+        .await;
+    p.ok(json!({"action": "workflowSave", "create": true, "body": flow("wb", "b")}))
+        .await;
+    let refused = p
+        .refused(
+            json!({"action": "workflowSave", "id": "wa", "basedOn": 1, "body": flow("wb", "a")}),
+        )
+        .await;
+    assert!(
+        refused.contains("wa") && refused.contains("wb") && refused.contains("create"),
+        "{refused}"
+    );
+    let shown = p.ok(json!({"action": "workflowShow", "id": "wb"})).await;
+    assert_eq!(shown["version"], json!(1), "{shown}");
+    assert_eq!(
+        p.scalar(
+            "SELECT CAST(COUNT(*) AS TEXT) FROM orch_workflow_revisions WHERE workflow_id = 'wb'"
+        )
+        .await,
+        "1"
+    );
+    p.ok(json!({"action": "workflowSave", "id": "wa", "basedOn": 1, "body": flow("wa", "a2")}))
+        .await;
+}

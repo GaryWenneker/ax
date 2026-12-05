@@ -15,7 +15,7 @@ import { useOnce } from '../useOnce';
 import { designEdges, designNodes, type DesignNode } from '../workflowDesign';
 import { placeNodes, routeEdge, routePath, type Point } from '../workflowLayout';
 import {
-  canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionGone, stateLabel, stateTone, type LiveNode, type LiveRun, type NodeAction, type RunQuestion,
+  canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionAfter, questionGone, reasonCount, REJECT_REASON_MAX, stateLabel, stateTone, type LiveNode, type LiveRun, type NodeAction, type RunQuestion,
 } from '../workflowRunModel';
 import { StartDialog } from './orchestrationEditors';
 
@@ -59,6 +59,8 @@ function RunCanvas({ run, refetch }: { run: LiveRun; refetch: () => Promise<unkn
   const [selected, setSelected] = useState<string | null>(null);
   const [asking, setAsking] = useState<Asking>(null);
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  // A refused Reject stays open with its reason, and says the refusal in the dialog (review round 5, A2).
+  const [rejectRefused, setRejectRefused] = useState<string | null>(null);
   const [view, setView] = useState<View | null>(null);
   const [width, setWidth] = useState(640);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -113,21 +115,28 @@ function RunCanvas({ run, refetch }: { run: LiveRun; refetch: () => Promise<unkn
   const allowed = focusNode ? nodeActions(run, focusNode) : [];
   const cancellable = canCancel(run);
 
-  /** Runs one change once; the server's refusal is said beside the canvas and in a toast. */
+  /**
+   * Runs one change once; the server's refusal is said beside the canvas and in a toast. The
+   * question closes, except a refused Reject: it stays open with the typed reason (review round 5, A2).
+   */
   const perform = (args: Record<string, unknown>, done: string) => once.run(async () => {
+    let ok = false;
     try {
       const result = await callTool(connection.id, TOOL, args);
       if (result.isError) throw new Error(result.text || 'The environment refused the change');
+      ok = true;
       setSaid({ ok: true, text: done });
+      setRejectRefused(null);
       toast('ok', result.text || done);
       return true;
     } catch (e) {
       const text = e instanceof Error ? e.message : 'The change was refused';
       setSaid({ ok: false, text });
+      setRejectRefused(args.action === 'workflowReject' ? text : null);
       toast('err', text);
       return false;
     } finally {
-      setAsking(null);
+      setAsking((current) => questionAfter(current, ok));
       store.invalidate([TOOL]);
       await refetch();
     }
@@ -149,7 +158,7 @@ function RunCanvas({ run, refetch }: { run: LiveRun; refetch: () => Promise<unkn
     const target = byId.get(node);
     if (!target || !nodeActions(run, target).includes(action)) return;
     if (action === 'approve') setAsking({ kind: 'approve', node });
-    else if (action === 'reject') setAsking({ kind: 'reject', node });
+    else if (action === 'reject') { setRejectRefused(null); setAsking({ kind: 'reject', node }); }
     else void perform({ action: 'workflowRetry', id: run.id, node }, `Retried ${node}: a new attempt starts.`);
   };
 
@@ -270,8 +279,9 @@ function RunCanvas({ run, refetch }: { run: LiveRun; refetch: () => Promise<unkn
       )}
       {asking?.kind === 'reject' && (
         <StartDialog title={`Reject ${asking.node}?`} label="Reject" field="Reason" hint="The node fails with this reason; what needs it is skipped unless it tests that failure."
+          maxLength={REJECT_REASON_MAX} count={reasonCount} error={rejectRefused}
           onStart={async (reason) => Boolean(await perform({ action: 'workflowReject', id: run.id, node: asking.node, reason }, `Rejected ${asking.node}.`))}
-          onClose={() => setAsking(null)} />
+          onClose={() => { setRejectRefused(null); setAsking(null); }} />
       )}
     </div>
   );

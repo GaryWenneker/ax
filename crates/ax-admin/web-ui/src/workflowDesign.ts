@@ -394,3 +394,16 @@ export function shownWorkflow(answer: unknown): ShownWorkflow | null {
     problems: problemsOf({ problems: answer.problems }),
   };
 }
+
+/** Why Save waits: an edit of a stored workflow whose id was changed. Null when the id is the stored one or the workflow is new. */
+export function workflowIdProblem(editId: string | null, id: unknown): string | null {
+  if (editId === null || id === editId) return null;
+  const shown = typeof id === 'string' && id.trim() ? id : '(empty)';
+  return `A stored workflow keeps its id: this one is ${editId}, and the source now says ${shown}. `
+    + `Change the id back to ${editId} to save, or close and create a new workflow to store it under another id.`;
+}
+
+/** The `workflowSave` arguments: a new workflow is created; an edit is based on its stored version and names its id. */
+export function workflowSaveArgs(body: WorkflowDoc, editId: string | null, basedOn: number | null): Record<string, unknown> {
+  return editId === null || basedOn === null ? { action: 'workflowSave', body, create: true } : { action: 'workflowSave', body, basedOn, id: editId };
+}

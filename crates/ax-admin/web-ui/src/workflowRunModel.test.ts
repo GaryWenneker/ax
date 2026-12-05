@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  LIVE_STATES, canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionGone, stateLabel, stateTone,
+  LIVE_STATES, canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionAfter, questionGone, reasonCount, REJECT_REASON_MAX, stateLabel, stateTone,
 } from './workflowRunModel.ts';
 
 const RUN = {
@@ -108,4 +108,22 @@ test('a question asked on a run is gone once a read shows its action is no longe
   const ended = { ...run, state: 'cancelled' };
   assert.equal(questionGone(ended, { kind: 'approve', node: 'gate' }), 'gate is no longer waiting for approval: the run is cancelled.');
   assert.equal(questionGone(ended, { kind: 'cancel' }), 'The run is no longer running: it is cancelled.');
+});
+
+// Review round 5, A2: a refused Reject keeps its dialog open with the typed reason; other questions
+// and every accepted action close. The reason field says how much of the server's limit is used.
+test('a refused reject keeps its question open; everything else closes', () => {
+  const reject = { kind: 'reject', node: 'gate' } as const;
+  assert.deepEqual(questionAfter(reject, false), reject);
+  assert.equal(questionAfter(reject, true), null);
+  assert.equal(questionAfter({ kind: 'approve', node: 'gate' }, false), null);
+  assert.equal(questionAfter({ kind: 'cancel' }, false), null);
+  assert.equal(questionAfter(null, false), null);
+});
+
+test('the reason counter says the length against the limit of 2000', () => {
+  assert.equal(REJECT_REASON_MAX, 2000);
+  assert.equal(reasonCount(''), '0 of 2000 characters.');
+  assert.equal(reasonCount('x'.repeat(2000)), '2000 of 2000 characters: the limit.');
+  assert.equal(reasonCount('abc', 10), '3 of 10 characters.');
 });
