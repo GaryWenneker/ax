@@ -1516,3 +1516,71 @@ async fn events_take_a_run_and_correlation_prefix_of_eight_or_more() {
         assert!(refused.contains("at least 8"), "{argument}: {refused}");
     }
 }
+
+/// Review round 8 F1: `scheduleHistory` of a schedule that starts a workflow
+/// lists the workflow runs it started (`workflowRuns`), read by its id in the
+/// store, so another schedule of the same workflow that fires more often does
+/// not push them out. An agent schedule has none.
+#[tokio::test]
+async fn schedule_history_lists_the_workflow_runs_of_a_workflow_schedule() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    p.ok(json!({"action": "workflowSave", "body": {"id": "review", "nodes": [{"id": "ask", "kind": "approval"}]}}))
+        .await;
+    for id in ["rare", "often"] {
+        p.ok(
+            json!({"action": "scheduleSave", "body": {"id": id, "workflow": "review",
+            "prompt": "check", "trigger": {"kind": "manual"}}}),
+        )
+        .await;
+    }
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "button", "agent": "helper",
+        "trigger": {"kind": "manual"}}}),
+    )
+    .await;
+    let mut rows = vec![
+        "('rare-1', 'review', 1, '{}', 'completed', 'rare', 'manual', 1)".to_string(),
+        "('rare-2', 'review', 1, '{}', 'completed', 'rare', 'manual', 2)".to_string(),
+    ];
+    for i in 0..5 {
+        rows.push(format!(
+            "('often-{i}', 'review', 1, '{{}}', 'completed', 'often', 'manual', {})",
+            100 + i
+        ));
+    }
+    p.sql(&format!(
+        "INSERT INTO orch_workflow_runs
+         (id, workflow_id, workflow_version, body, state, schedule_id, trigger_kind, created_at)
+         VALUES {}",
+        rows.join(", ")
+    ))
+    .await;
+    let history = p
+        .ok(json!({"action": "scheduleHistory", "id": "rare", "limit": 3}))
+        .await;
+    assert_eq!(history["id"], "rare", "{history}");
+    assert_eq!(history["runs"], json!([]), "{history}");
+    let ids: Vec<&str> = history["workflowRuns"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no workflowRuns: {history}"))
+        .iter()
+        .map(|run| run["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["rare-2", "rare-1"], "{history}");
+    assert_eq!(history["workflowRuns"][0]["scheduleId"], "rare");
+    assert_eq!(history["workflowRuns"][0]["workflowId"], "review");
+    let often = p
+        .ok(json!({"action": "scheduleHistory", "id": "often", "limit": 2}))
+        .await;
+    assert_eq!(
+        often["workflowRuns"].as_array().unwrap().len(),
+        2,
+        "{often}"
+    );
+    assert_eq!(often["workflowRuns"][0]["id"], "often-4", "{often}");
+    let agent = p
+        .ok(json!({"action": "scheduleHistory", "id": "button"}))
+        .await;
+    assert_eq!(agent["workflowRuns"], json!([]), "{agent}");
+}

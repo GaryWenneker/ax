@@ -316,7 +316,7 @@ pub enum ScheduleCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// The runs a schedule created, and its last fire attempt
+    /// The runs a schedule created (agent runs and workflow runs), and its last fire attempt
     History {
         id: String,
         #[arg(long, default_value_t = 20)]
@@ -2041,10 +2041,15 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             let found = runs::list_runs(pool, None, Some(&id), limit)
                 .await
                 .map_err(err)?;
+            // The workflow runs it started, read by its id (review round 8 F1).
+            let started = workflow::schedule_history(pool, &id, limit)
+                .await
+                .map_err(err)?;
             if json {
                 // The shape of `scheduleHistory`.
                 return print_json(&serde_json::json!({
-                    "id": id, "runs": found, "lastFire": record.last_fire,
+                    "id": id, "runs": found, "workflowRuns": started,
+                    "lastFire": record.last_fire,
                 }));
             }
             print_last_fire(&record);
@@ -2053,6 +2058,14 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
                     "{} {:<18} {}",
                     run.id,
                     run.state.as_str(),
+                    describe::utc_iso(run.created_at)
+                );
+            }
+            for run in started {
+                println!(
+                    "workflow run {} {:<10} {}",
+                    run.id,
+                    run.state,
                     describe::utc_iso(run.created_at)
                 );
             }

@@ -1453,7 +1453,7 @@ test('10-02: a schedule made in the admin starts a workflow; a required input is
     // The list says what it starts, as a link to the workflow; the drawer too.
     const row = schedulesRow(page, 'e2e-wf-nightly');
     await expect(row.locator('[data-field="target"]')).toHaveText('workflow e2e-targeted');
-    await expect(row.getByRole('link', { name: 'e2e-targeted' })).toHaveAttribute('href', '#/agents/workflows');
+    await expect(row.getByRole('link', { name: 'Open workflow e2e-targeted in the designer' })).toHaveAttribute('href', `#/agents/workflows/${encodeURIComponent('workflow:e2e-targeted')}`);
     await row.getByRole('button', { name: 'Open e2e-wf-nightly' }).click();
     const drawer = page.getByRole('dialog', { name: 'e2e-wf-nightly' });
     await expect(drawer.getByRole('region', { name: 'What e2e-wf-nightly does' })).toContainText('Starts: workflow e2e-targeted');
@@ -1483,7 +1483,7 @@ test('10-02: a schedule made in the admin starts a workflow; a required input is
     const listening = page.getByRole('dialog').getByRole('region', { name: 'Listening schedules' });
     const line = listening.locator('[data-schedule="e2e-wf-on-event"]');
     await expect(line).toContainText('(workflow e2e-targeted)');
-    await expect(line.getByRole('link', { name: /^workflow run .+ of e2e-targeted$/ })).toHaveAttribute('href', '#/agents/workflows');
+    await expect(line.getByRole('link', { name: /^workflow run .+ of e2e-targeted$/ })).toHaveAttribute('href', /^#\/agents\/workflows\/run%3A[0-9a-f]+$/);
     await axeClean(page, 'event detail of a workflow schedule');
     await page.keyboard.press('Escape');
 
@@ -1594,4 +1594,144 @@ test('10-01 zoom and pan: the buttons, the keys, the wheel and a background drag
   await axeClean(page, 'designer zoomed and panned');
   await tools.getByRole('button', { name: /^Fit/ }).click();
   await expect.poll(() => viewOf(page)).toEqual(fitted);
+});
+
+// ---------------------------------------------------------------------------------------------
+// Review 10-R8: a workflow schedule's History is read by its id on the server (F1), "Started by"
+// says the truthful status (F2), and run links open what they name (F3).
+
+const R8_FLOW = 'e2e-r8-flow';
+const R8_SCHEDULES = ['e2e-r8-rare', 'e2e-r8-often', 'e2e-r8-refused', 'e2e-r8-finished', 'e2e-r8-gone'];
+
+function storeSchedule(body: Record<string, unknown>, resume = true) {
+  const id = String(body.id);
+  const file = path.join(ALPHA_DIR, `${id}.json`);
+  fs.writeFileSync(file, JSON.stringify({ timezone: 'UTC', overlap: 'parallel', maxConcurrent: 5, missed: 'skip', prompt: 'r8', workflow: R8_FLOW, ...body }));
+  ax('schedule', 'create', file, '--create');
+  if (resume) ax('schedule', 'resume', id);
+}
+
+test('10-R8: a workflow schedule\'s History is read by its id, Started by is truthful, and run links open what they name', async ({ page }) => {
+  test.setTimeout(240_000);
+  for (const id of R8_SCHEDULES) dropScheduleIfThere(id);
+  storeWorkflow({ id: R8_FLOW, name: 'E2E round 8', nodes: [{ id: 'ask', kind: 'approval' }] });
+  const started: string[] = [];
+  // The server writes to the same store while this story runs: wait for its
+  // write lock instead of failing with "database is locked".
+  const db = () => {
+    const store = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'));
+    store.exec('PRAGMA busy_timeout = 15000');
+    return store;
+  };
+  try {
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await connect(page);
+    storeSchedule({ id: 'e2e-r8-rare', trigger: { kind: 'manual' } });
+    storeSchedule({ id: 'e2e-r8-often', trigger: { kind: 'manual' } });
+    storeSchedule({ id: 'e2e-r8-refused', trigger: { kind: 'manual' } });
+    // A cron whose next time falls after its end: no fire time left, finished.
+    storeSchedule({ id: 'e2e-r8-finished', trigger: { kind: 'cron', expression: '0 3 29 2 *' }, endAt: Date.now() + 86_400_000 });
+
+    // F2: with the kill switch on, a fire is refused and the schedules do not run; "Started by" says so.
+    ax('run', 'kill-switch', 'on');
+    try { ax('schedule', 'trigger', 'e2e-r8-refused'); } catch { /* refused: the kill switch is on */ }
+    await page.goto('/#/agents/workflows');
+    await page.getByRole('button', { name: `Edit ${R8_FLOW}` }).click();
+    let triggers = page.getByRole('region', { name: `What starts ${R8_FLOW}` });
+    await expect(triggers.locator('[data-trigger="e2e-r8-rare"]')).toContainText('not running: kill switch', { timeout: 20_000 });
+    await expect(triggers).not.toContainText(/\bactive\b/);
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    ax('run', 'kill-switch', 'off');
+
+    // With it off: the refused schedule is Not firing with the server's sentence, the cron is finished
+    // with why, and only the schedules that fire read active.
+    await page.reload();
+    await page.getByRole('button', { name: `Edit ${R8_FLOW}` }).click();
+    triggers = page.getByRole('region', { name: `What starts ${R8_FLOW}` });
+    const refusedLine = triggers.locator('[data-trigger="e2e-r8-refused"]');
+    await expect(refusedLine).toContainText('Not firing', { timeout: 20_000 });
+    await expect(refusedLine.locator('[data-field="trigger-why"]')).toContainText('kill switch');
+    await expect(refusedLine).not.toContainText(/\bactive\b/);
+    const finishedLine = triggers.locator('[data-trigger="e2e-r8-finished"]');
+    await expect(finishedLine).toContainText('finished');
+    await expect(finishedLine.locator('[data-field="trigger-why"]')).toContainText('No fire time left');
+    await expect(triggers.locator('[data-trigger="e2e-r8-rare"]')).toContainText('active');
+    await axeClean(page, 'designer with truthful trigger statuses');
+    await page.screenshot({ path: path.join(SHOTS, 'designer-triggers-truthful-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+    // F1: the rare schedule starts one run; the often one has 101 newer runs of the same workflow.
+    const rare = (JSON.parse(ax('schedule', 'trigger', 'e2e-r8-rare', '--json')) as { id: string }).id;
+    started.push(rare);
+    const store = db();
+    try {
+      const insert = store.prepare(`INSERT INTO orch_workflow_runs (id, workflow_id, workflow_version, body, state, schedule_id, trigger_kind, created_at, ended_at)
+        VALUES (?, ?, 1, '{"id":"${R8_FLOW}","nodes":[{"id":"ask","kind":"approval"}]}', 'completed', 'e2e-r8-often', 'manual', ?, ?)`);
+      const now = Date.now();
+      store.exec('BEGIN IMMEDIATE');
+      try {
+        for (let i = 0; i < 101; i += 1) insert.run(`e2e-r8-often-${String(i).padStart(3, '0')}`, R8_FLOW, now + 1_000 + i, now + 1_000 + i);
+        store.exec('COMMIT');
+      } catch (error) {
+        store.exec('ROLLBACK');
+        throw error;
+      }
+    } finally {
+      store.close();
+    }
+    await page.goto('/#/agents/schedules');
+    const row = schedulesRow(page, 'e2e-r8-rare');
+    // The workflow link opens that workflow in the designer.
+    await expect(row.getByRole('link', { name: `Open workflow ${R8_FLOW} in the designer` })).toHaveAttribute('href', `#/agents/workflows/${encodeURIComponent(`workflow:${R8_FLOW}`)}`);
+    await row.getByRole('button', { name: 'Open e2e-r8-rare' }).click();
+    const drawer = page.getByRole('dialog', { name: 'e2e-r8-rare' });
+    const history = drawer.getByRole('region', { name: 'History of e2e-r8-rare' });
+    const runLink = history.getByRole('link', { name: `workflow run ${rare.slice(0, 8)} of ${R8_FLOW}` });
+    await expect(runLink).toBeVisible({ timeout: 20_000 });
+    await expect(history).not.toContainText('This schedule has started no workflow run yet.');
+    await expect(runLink).toHaveAttribute('href', `#/agents/workflows/${encodeURIComponent(`run:${rare}`)}`);
+    await axeClean(page, 'history of a workflow schedule');
+
+    // F3a: the run link opens that run on its graph, though it is not among the newest 30.
+    await runLink.click();
+    const runDrawer = page.getByRole('dialog', { name: `Workflow run ${rare.slice(0, 8)}` });
+    await expect(runDrawer.getByRole('group', { name: 'Workflow run canvas' })).toBeVisible({ timeout: 20_000 });
+    await expect(runDrawer.locator('[data-node-id="ask"]')).toBeVisible();
+    await axeClean(page, 'workflow run opened from its link');
+    await page.keyboard.press('Escape');
+    await expect(runDrawer).toHaveCount(0);
+    // A run that is not there says so, never an empty drawer.
+    await page.goto(`/#/agents/workflows/${encodeURIComponent('run:e2e-r8-missing')}`);
+    const missing = page.getByRole('dialog', { name: 'Workflow run e2e-r8-m' });
+    await expect(missing.getByRole('alert')).toContainText('e2e-r8-missing', { timeout: 20_000 });
+    await page.keyboard.press('Escape');
+
+    // The workflow link opens the designer on that workflow.
+    await page.goto('/#/agents/schedules');
+    await schedulesRow(page, 'e2e-r8-rare').getByRole('link', { name: `Open workflow ${R8_FLOW} in the designer` }).click();
+    await expect(page.getByRole('region', { name: `What starts ${R8_FLOW}` })).toBeVisible({ timeout: 20_000 });
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+    // F3b: an event row whose workflow schedule was deleted names its run without a link.
+    storeSchedule({ id: 'e2e-r8-gone', trigger: { kind: 'event', eventType: 'custom.e2e-r8' } });
+    const event = JSON.parse(ax('event', 'emit', 'custom.e2e-r8', '--source', 'e2e-ci', '--json')) as { id: string };
+    await expect.poll(() => (JSON.parse(ax('event', 'list', '--type', 'custom.e2e-r8', '--json')) as { id: string; outcomeSummary: string }[]).find((e) => e.id === event.id)?.outcomeSummary ?? '', { timeout: 60_000 }).toBe('1 schedule: 1 started');
+    const gone = scheduleShown('e2e-r8-gone').lastFire?.runId ?? '';
+    expect(gone).not.toBe('');
+    started.push(gone);
+    ax('schedule', 'delete', 'e2e-r8-gone');
+    await page.goto('/#/agents/events');
+    await page.getByRole('button', { name: `Open event custom.e2e-r8 ${event.id.slice(0, 8)}` }).click();
+    const line = page.getByRole('dialog').getByRole('region', { name: 'Listening schedules' }).locator('[data-schedule="e2e-r8-gone"]');
+    await expect(line.locator('[data-field="unlinked-run"]')).toHaveText(`run ${gone.slice(0, 8)}`);
+    await expect(line.getByRole('link')).toHaveCount(0);
+    await axeClean(page, 'event detail of a deleted workflow schedule');
+    await page.keyboard.press('Escape');
+  } finally {
+    try { ax('run', 'kill-switch', 'off'); } catch { /* already off */ }
+    for (const run of started) { try { ax('workflow', 'cancel', run); } catch { /* already ended */ } }
+    const store = db();
+    try { store.prepare("DELETE FROM orch_workflow_runs WHERE id LIKE 'e2e-r8-often-%'").run(); } finally { store.close(); }
+    for (const id of R8_SCHEDULES) dropScheduleIfThere(id);
+  }
 });

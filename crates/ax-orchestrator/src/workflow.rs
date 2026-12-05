@@ -1642,6 +1642,30 @@ pub async fn history(
     Ok(found)
 }
 
+/// The workflow runs schedule `schedule` started, newest first (review
+/// round 8 F1). Read by the schedule's id in the store, so the runs of
+/// another schedule of the same workflow do not push them out of `limit`.
+pub async fn schedule_history(
+    pool: &SqlitePool,
+    schedule: &str,
+    limit: i64,
+) -> Result<Vec<WorkflowRun>> {
+    ensure_schema(pool).await?;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM orch_workflow_runs WHERE schedule_id = ?1
+         ORDER BY created_at DESC, id DESC LIMIT ?2",
+    )
+    .bind(schedule)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let mut found = Vec::new();
+    for id in ids {
+        found.push(status(pool, &id).await?);
+    }
+    Ok(found)
+}
+
 /// Start a run of a stored workflow. The definition is copied into the run,
 /// so a later edit does not change a run that is going.
 pub async fn start(

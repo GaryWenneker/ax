@@ -550,3 +550,48 @@ async fn s12_step_fourteen_adds_the_retry_epoch_of_a_workflow_run() {
         .unwrap();
     assert_eq!(epoch, 0);
 }
+
+/// Review round 8 F1: step 15 adds the index that reads a schedule's
+/// workflow runs by schedule id, newest first, to a store that recorded
+/// step 14. The rows stay.
+#[tokio::test]
+async fn s13_step_fifteen_indexes_the_workflow_runs_of_a_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("a.db"), false).await;
+    ensure_schema(&pool).await.unwrap();
+    script(
+        &pool,
+        "DROP INDEX IF EXISTS orch_workflow_runs_schedule;
+         INSERT INTO orch_workflow_runs (id, workflow_id, workflow_version, body, state, schedule_id, created_at)
+             VALUES ('w1', 'ship', 1, '{}', 'running', 'nightly', 1);
+         DELETE FROM orch_schema_version WHERE step >= 15",
+    )
+    .await;
+    assert_eq!(schema_version(&pool).await.unwrap(), 14);
+    ensure_schema(&pool).await.unwrap();
+    assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
+    const { assert!(SCHEMA_VERSION >= 15) };
+    let index: Option<String> = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'orch_workflow_runs_schedule'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    let index = index.expect("the schedule index of the workflow runs");
+    assert!(index.contains("schedule_id"), "{index}");
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM orch_workflow_runs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1);
+    // A new store has it too.
+    let fresh = open(&dir.path().join("b.db"), false).await;
+    ensure_schema(&fresh).await.unwrap();
+    let named: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'orch_workflow_runs_schedule'",
+    )
+    .fetch_one(&fresh)
+    .await
+    .unwrap();
+    assert_eq!(named, 1);
+}

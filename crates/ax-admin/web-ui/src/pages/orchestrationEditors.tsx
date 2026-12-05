@@ -7,7 +7,7 @@ import { ErrorState } from '../components/QueryView';
 import {
   calendar, CRON_PRESETS, CUSTOM_EVENT, describeCron, EMPTY_SCHEDULE, eventTypeChoice, eventTypeFromChoice, eventTypesOf, KNOWN_EVENT_TYPES,
   parseSource, saveArgs, saveRefusal, scheduleForm, scheduleProblems, scheduleSendBody, show, when, type ScheduleForm,
-  keptRead, readSaysOff, currentPreview, workflowChoices, workflowTriggers, type WorkflowChoice, legacyEventTypeNote, noFireTimeText, OVERDUE_TEXT, previewKeyOf, previewTimesOf, zonedToUtc, zoneOptions, CALENDAR_HINT, type HeldSchedulePreview,
+  keptRead, readSaysOff, currentPreview, workflowChoices, workflowTriggers, scheduleContextOf, scheduleStatusBadge, type WorkflowChoice, legacyEventTypeNote, noFireTimeText, OVERDUE_TEXT, previewKeyOf, previewTimesOf, zonedToUtc, zoneOptions, CALENDAR_HINT, type HeldSchedulePreview,
 } from '../orchestrationModel';
 import { LIMIT_NOTICE_CLEAR_MS, limitNotice } from '../workflowRunModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
@@ -531,12 +531,16 @@ const TRIGGER_ICONS: Readonly<Record<string, string>> = { cron: 'calendar', inte
 
 /**
  * The schedules and events that start a stored workflow (SPEC-10 U2: trigger badges): each with its
- * kind, its trigger in words and whether it is active or paused. A failed read is said as such, never
- * as "no triggers"; a refresh that fails keeps the last list and says it is the last one read.
+ * kind, its trigger in words and its status as the Schedules page says it (review 10-R8 F2): paused,
+ * not running, Not firing or finished with why, active only when it fires. A failed read is said as
+ * such, never as "no triggers"; a refresh that fails keeps the last list and says it is the last one read.
  */
 export function WorkflowTriggers({ id }: { id: string }) {
   // Read afresh when a workflow opens: a list read earlier may predate a schedule made since.
   const query = useQuery(TOOL, { action: 'schedules' }, { maxAgeMs: 0, refreshMs: 15_000 });
+  // The kill switch and the host, as the Schedules page reads them; without them nothing reads "active".
+  const overview = useQuery(TOOL, { action: 'overview' }, { refreshMs: 15_000 });
+  const ctx = scheduleContextOf(overview.result && !overview.result.isError ? overview.result.structuredContent : null);
   const good = useRef<unknown>(null);
   good.current = keptRead(good.current, query.result);
   const failed = failureOf(query);
@@ -550,7 +554,7 @@ export function WorkflowTriggers({ id }: { id: string }) {
       </section>
     );
   }
-  const triggers = workflowTriggers(good.current, id);
+  const triggers = workflowTriggers(good.current, id, ctx);
   return (
     <section className="wf-triggers" aria-label={`What starts ${id}`}>
       <h3 className="wf-panel-title">{title}</h3>
@@ -562,7 +566,8 @@ export function WorkflowTriggers({ id }: { id: string }) {
               <Badge icon={TRIGGER_ICONS[t.kind] ?? 'symbol-misc'} label={t.kind} tone={t.kind === 'event' ? 'info' : undefined} />
               <span className="mono">{t.id}</span>
               <span className="hint">{t.description}</span>
-              <Badge icon={t.status === 'active' ? 'pass' : 'debug-pause'} label={t.status} tone={t.status === 'active' ? 'ok' : 'warn'} />
+              <Badge icon={scheduleStatusBadge(t.status).icon} label={t.status} tone={scheduleStatusBadge(t.status).tone} />
+              {t.sentence && <span className="hint wf-trigger-why" data-field="trigger-why">{t.sentence}</span>}
             </li>
           ))}
         </ul>

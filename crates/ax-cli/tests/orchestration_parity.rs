@@ -1347,3 +1347,46 @@ fn workflow_commands_match_the_mcp_workflow_actions() {
     let busy = refused(root, &["workflow", "delete", "my-gate"]);
     assert!(busy.contains("nightly-gate"), "{busy}");
 }
+
+/// Review round 8 F1, `cli-mcp-parity`: `ax schedule history --json` has
+/// the shape of MCP `scheduleHistory`, with `workflowRuns`, the workflow runs
+/// the schedule started, read by its id; the text names each one.
+#[test]
+fn schedule_history_lists_the_workflow_runs_of_a_workflow_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let flow = write(
+        "flow.json",
+        r#"{"id": "review", "nodes": [{"id": "ask", "kind": "approval"}]}"#,
+    );
+    ok(root, &["workflow", "create", &flow, "--create"]);
+    let body = write(
+        "s.json",
+        r#"{"id": "button", "workflow": "review", "prompt": "check", "trigger": {"kind": "manual"}}"#,
+    );
+    ok(root, &["schedule", "create", &body]);
+    ok(root, &["schedule", "resume", "button"]);
+    let started: serde_json::Value =
+        serde_json::from_str(&ok(root, &["schedule", "trigger", "button", "--json"])).unwrap();
+    let run = started["id"].as_str().unwrap().to_string();
+    let history: serde_json::Value =
+        serde_json::from_str(&ok(root, &["schedule", "history", "button", "--json"])).unwrap();
+    assert_eq!(history["runs"], serde_json::json!([]), "{history}");
+    assert_eq!(history["workflowRuns"][0]["id"], run.as_str(), "{history}");
+    assert_eq!(
+        history["workflowRuns"][0]["scheduleId"], "button",
+        "{history}"
+    );
+    let text = ok(root, &["schedule", "history", "button"]);
+    assert!(
+        text.contains(&format!("workflow run {run} running")),
+        "{text}"
+    );
+}

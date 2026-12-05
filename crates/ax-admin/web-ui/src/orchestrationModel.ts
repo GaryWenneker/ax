@@ -280,24 +280,69 @@ export function workflowChoices(raw: unknown): WorkflowChoice[] {
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
-/** A schedule that starts a workflow, as the designer lists it (SPEC-10 U2: trigger badges). */
-export interface WorkflowTrigger { id: string; kind: string; description: string; status: 'active' | 'paused' }
+/**
+ * A schedule that starts a workflow, as the designer lists it (SPEC-10 U2: trigger badges). `status`
+ * is the truthful status the Schedules page shows (review 10-R8 F2): paused, not running (module, kill
+ * switch, host), Not firing, finished, active, or "enabled; host not reported"; `sentence` says why
+ * for Not firing and finished, null otherwise.
+ */
+export interface WorkflowTrigger { id: string; kind: string; description: string; status: string; sentence: string | null }
 
-/** The schedules in a `schedules` answer that start `workflowId`, ordered by id. */
-export function workflowTriggers(raw: unknown, workflowId: string): WorkflowTrigger[] {
-  if (!isRecord(raw)) return [];
-  return list(raw.schedules).flatMap((record) => {
-    const s = isRecord(record.schedule) ? record.schedule : {};
-    if (!workflowId || text(s.workflow) !== workflowId) return [];
-    const d = isRecord(record.description) ? record.description : {};
-    const kind = isRecord(s.trigger) ? text(s.trigger.kind) : '';
-    return [{ id: text(s.id), kind: kind || 'unknown', description: text(d.trigger) || describeTrigger(s.trigger, text(s.timezone) || 'UTC'), status: record.enabled === true ? 'active' as const : 'paused' as const }];
-  }).sort((a, b) => a.id.localeCompare(b.id));
+/** What a schedule's status depends on beside the schedule itself (SPEC-07 U8). */
+export interface ScheduleContext { module: boolean; killSwitch: boolean | null; host: 'running' | 'absent' | null }
+
+/**
+ * The context of the truthful schedule status from an `overview` answer: the kill switch and whether
+ * the host runs. Without an overview (not read yet, or refused) both are not reported, so no schedule
+ * reads "active". The module is on, or the orchestration pages would not show.
+ */
+export function scheduleContextOf(overview: unknown): ScheduleContext {
+  const data = isRecord(overview) ? overview : {};
+  const service = isRecord(data.readiness) ? data.readiness.service : undefined;
+  return {
+    module: true,
+    killSwitch: typeof data.killSwitch === 'boolean' ? data.killSwitch : null,
+    host: service === 'running' || service === 'absent' ? service : null,
+  };
 }
 
-/** One trigger in words, for its badge's accessible name and the list beside the canvas. */
-export function workflowTriggerText(trigger: WorkflowTrigger): string {
-  return `${trigger.id}: ${trigger.kind}, ${trigger.description}, ${trigger.status}`;
+const NO_CONTEXT: ScheduleContext = { module: true, killSwitch: null, host: null };
+
+/**
+ * The truthful status of a schedule row (from `scheduleRows`) and why (review 10-R8 F2): the status
+ * the Schedules page filters on, with the server's Not firing sentence, the sentence of a next fire
+ * that cannot be worked out, or why a finished schedule has no fire time left; null for any other.
+ */
+export function truthfulScheduleStatus(row: Row, ctx: ScheduleContext = NO_CONTEXT): { status: string; sentence: string | null } {
+  const fire = row.lastOutcome
+    ? { at: num(row.lastFireAt), outcome: String(row.lastOutcome), reason: String(row.lastReason ?? ''), runId: row.lastRunId ? String(row.lastRunId) : null, notFiring: row.lastNotFiring ? String(row.lastNotFiring) : null }
+    : null;
+  const nextFireError = typeof row.nextFireError === 'string' && row.nextFireError ? row.nextFireError : null;
+  const status = scheduleStatusWithFire(row.status === 'active', ctx, fire, row.finished === 1, nextFireError);
+  if (status === NOT_FIRING) return { status, sentence: refusedFire(fire)?.sentence ?? (nextFireError ? planningNotFiring(nextFireError) : null) };
+  if (status === FINISHED) {
+    return { status, sentence: finishedText(String(row.kind ?? ''), num(row.endAt), { at: num(row.onceAt), startAt: num(row.startAt) }) };
+  }
+  return { status, sentence: null };
+}
+
+/** The mark and tone of a truthful schedule status (review 10-R8 F2): words with a mark, and only active is green. */
+export function scheduleStatusBadge(status: string): { icon: string; tone: 'ok' | 'warn' | 'danger' | undefined } {
+  if (status === NOT_FIRING) return { icon: 'warning', tone: 'danger' };
+  if (status === FINISHED) return { icon: 'check', tone: undefined };
+  if (status === 'active') return { icon: 'pass', tone: 'ok' };
+  if (status === 'paused') return { icon: 'debug-pause', tone: 'warn' };
+  if (status.startsWith('not running')) return { icon: 'circle-slash', tone: 'warn' };
+  return { icon: 'question', tone: undefined };
+}
+
+/** The schedules in a `schedules` answer that start `workflowId`, ordered by id, each with its truthful status. */
+export function workflowTriggers(raw: unknown, workflowId: string, ctx: ScheduleContext = NO_CONTEXT): WorkflowTrigger[] {
+  if (!workflowId) return [];
+  return scheduleRows(raw).filter((row) => row.workflow === workflowId).map((row) => ({
+    id: String(row.id), kind: String(row.kind ?? '') || 'unknown', description: String(row.trigger ?? ''),
+    ...truthfulScheduleStatus(row, ctx),
+  })).sort((a, b) => a.id.localeCompare(b.id));
 }
 
 export interface NodeRow { node: string; state: string; message: string; runId: string | null }
@@ -312,9 +357,21 @@ export function workflowRunRows(raw: unknown): WorkflowRunRow[] {
   }));
 }
 
-/** The workflow runs one schedule started (SPEC-10 U2), newest first: its history when it starts a workflow. */
-export function scheduleWorkflowRuns(raw: unknown, scheduleId: string): WorkflowRunRow[] {
-  return workflowRunRows(raw).filter((run) => run.scheduleId === scheduleId).sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
+/** How many runs a schedule's History lists, and the read it makes (review 09-8 F1, 10-R8 F1). */
+export const SCHEDULE_HISTORY_LIMIT = 20;
+export function scheduleHistoryArgs(id: string): { action: 'scheduleHistory'; id: string; limit: number } {
+  return { action: 'scheduleHistory', id, limit: SCHEDULE_HISTORY_LIMIT };
+}
+
+/**
+ * The workflow runs a schedule started, newest first, from its `scheduleHistory` answer (SPEC-10 U2,
+ * review 10-R8 F1): the server reads them by the schedule's id, so the runs of another schedule of the
+ * same workflow do not push them out. Null for an answer without `workflowRuns` (an older server),
+ * which does not say the schedule started none.
+ */
+export function scheduleWorkflowRuns(raw: unknown): WorkflowRunRow[] | null {
+  if (!isRecord(raw) || !Array.isArray(raw.workflowRuns)) return null;
+  return workflowRunRows(raw).sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
 }
 
 /** The six states a capability can be in, with the words shown for each. */

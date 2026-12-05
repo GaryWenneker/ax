@@ -469,3 +469,49 @@ async fn parallel_is_bounded_by_max_concurrent_and_queue_starts_each_fire() {
     }
     assert_eq!(workflow_runs(&f.pool, "line").await.len(), 3);
 }
+
+/// Review round 8 F1: the workflow runs a schedule started are read by its
+/// id in the store, newest first, so another schedule of the same workflow
+/// that fires more often does not push them out of the list.
+#[tokio::test]
+async fn the_workflow_runs_of_a_schedule_are_read_by_its_id() {
+    let f = fixture().await;
+    let insert = |id: &str, schedule: Option<&str>, at: i64| {
+        sqlx::query(
+            "INSERT INTO orch_workflow_runs
+             (id, workflow_id, workflow_version, body, state, schedule_id, trigger_kind, created_at)
+             VALUES (?1, 'flow', 1, '{}', 'completed', ?2, 'schedule', ?3)",
+        )
+        .bind(id.to_string())
+        .bind(schedule.map(str::to_string))
+        .bind(at)
+        .execute(&f.pool)
+    };
+    insert("rare-1", Some("rare"), 1).await.unwrap();
+    insert("rare-2", Some("rare"), 2).await.unwrap();
+    for i in 0..5 {
+        insert(&format!("often-{i}"), Some("often"), 100 + i)
+            .await
+            .unwrap();
+    }
+    insert("by-hand", None, 200).await.unwrap();
+    // The workflow's newest runs hold none of `rare`'s.
+    let newest = workflow::history(&f.pool, Some("flow"), 3).await.unwrap();
+    assert!(newest
+        .iter()
+        .all(|run| run.schedule_id.as_deref() != Some("rare")));
+    let rare = workflow::schedule_history(&f.pool, "rare", 3)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = rare.iter().map(|run| run.id.as_str()).collect();
+    assert_eq!(ids, ["rare-2", "rare-1"]);
+    let often = workflow::schedule_history(&f.pool, "often", 2)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = often.iter().map(|run| run.id.as_str()).collect();
+    assert_eq!(ids, ["often-4", "often-3"]);
+    assert!(workflow::schedule_history(&f.pool, "none", 5)
+        .await
+        .unwrap()
+        .is_empty());
+}

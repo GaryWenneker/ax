@@ -8,11 +8,11 @@ import { Frame } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, lastFireOf, mergeLogs, nextRunCall, nextUpcoming, runRows,
-  restoredAsLoading, scheduleStatusWithFire, upcomingPassed, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
+  CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, nextUpcoming, runRows,
+  restoredAsLoading, scheduleContextOf, truthfulScheduleStatus, upcomingPassed, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
   type Cell, type LogLine, type Row, type Unplanned, type UpcomingTime, unplannedText,
 } from '../orchestrationModel';
-import { auditRows, limitsBody, limitsForm, overviewFacts, runsFilterOf, type LimitsForm } from '../orchestrationPagesModel';
+import { auditRows, limitsBody, limitsForm, overviewFacts, runsFilterOf, workflowsItemOf, type LimitsForm } from '../orchestrationPagesModel';
 import { useNavigation, useQuery, useStore, useToast, type Query } from '../store/hooks';
 import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
@@ -270,19 +270,13 @@ export function OverviewPage() {
  */
 export function useTruthfulSchedules() {
   const overview = useQuery(TOOL, { action: 'overview' }, { refreshMs: 15_000 });
-  const data = (overview.result && !overview.result.isError ? overview.result.structuredContent : null) as { killSwitch?: unknown; readiness?: { service?: unknown } } | null;
-  const service = data?.readiness?.service;
-  const ctx = {
-    module: true,
-    killSwitch: typeof data?.killSwitch === 'boolean' ? data.killSwitch : null,
-    host: service === 'running' || service === 'absent' ? service : null,
-  } as const;
+  const ctx = scheduleContextOf(overview.result && !overview.result.isError ? overview.result.structuredContent : null);
   // SPEC-09 U7: a schedule that would fire but whose last fire was refused, or whose next fire the
   // server cannot work out (review 09-13), says why; one the server plans no fire time for is finished
-  // (review 09-12).
+  // (review 09-12). The designer's "Started by" says the same (review 10-R8 F2).
   return (rows: readonly Row[]): Row[] => rows.map((row) => ({
     ...row, enabled: row.status ?? null,
-    status: scheduleStatusWithFire(row.status === 'active', ctx, lastFireOf(row.lastOutcome ? { at: row.lastFireAt, outcome: row.lastOutcome, reason: row.lastReason, runId: row.lastRunId, notFiring: row.lastNotFiring } : null), row.finished === 1, typeof row.nextFireError === 'string' ? row.nextFireError : null),
+    status: truthfulScheduleStatus(row, ctx).status,
   }));
 }
 
@@ -435,6 +429,10 @@ const WORKFLOW_RUN_COLUMNS: readonly DataColumn<Row>[] = [
 type OpenWorkflow = { source: string | null; version: number | null; unknownKeys: readonly Problem[]; seq: number };
 
 export function WorkflowsPage() {
+  // Review 10-R8 F3: the address can name a workflow run to open (`run:<id>`, read by its id, also one
+  // older than the newest 30) or a workflow to open in the designer (`workflow:<id>`).
+  const nav = useNavigation();
+  const item = workflowsItemOf(nav.item);
   const flows = useQuery(TOOL, { action: 'workflows' });
   const runs = useQuery(TOOL, { action: 'workflowRuns', limit: 30 }, { refreshMs: 5_000 });
   const degraded = useHostDegraded();
@@ -478,6 +476,15 @@ export function WorkflowsPage() {
     }
   };
   const openNew = () => { dropPending(); open({ source: null, version: null, unknownKeys: [] }); };
+  // A workflow named in the address opens once in the designer, as Edit opens it (a failed read says
+  // so); the address then drops it, without a history step, so the same link opens it again.
+  const latest = useRef({ edit, clear: () => nav.replaceItem(null) });
+  latest.current = { edit, clear: () => nav.replaceItem(null) };
+  useEffect(() => {
+    if (!nav.active || !item.workflow) return;
+    void latest.current.edit(item.workflow);
+    latest.current.clear();
+  }, [nav.active, item.workflow]);
   // The close after a save is for the editor that saved; another one opened since stays.
   const closeAfterSave = (seq: number) => {
     if (shownSeq.current !== seq) return;
@@ -523,6 +530,12 @@ export function WorkflowsPage() {
       {starting && (
         <StartDialog title={`Start ${starting}`} label="Start" field="Input" hint="Given to the nodes as {{input}}. Empty is allowed."
           onStart={(input) => act({ action: 'workflowStart', id: starting, input })} onClose={() => setStarting(null)} />
+      )}
+      {/* Only while this page shows: a dialog is portaled over the whole app. */}
+      {item.run && nav.active && (
+        <Dialog title={`Workflow run ${short(item.run)}`} variant="drawer" onClose={() => nav.setItem(null)}>
+          <WorkflowRunView id={item.run} />
+        </Dialog>
       )}
       <PageCard title="Workflow runs" description="Open a run to see it on its graph: each node with its live state, read again while the run goes on. Cancel, Approve, Reject and Retry are on the run.">
         <Listing query={runs} what="the workflow runs" degraded={degraded} rows={workflowRunRows} empty="No workflow runs yet.">

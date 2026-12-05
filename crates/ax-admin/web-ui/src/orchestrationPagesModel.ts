@@ -200,6 +200,27 @@ export function withScheduleTargets(rows: readonly EventDetailRow[], schedules: 
 }
 
 /**
+ * What a Listening-schedule row's run id is (review 10-R8 F3): a workflow run when its schedule starts
+ * a workflow, an agent run when it names an agent, and unknown when neither is known (the schedule was
+ * deleted, or the schedules could not be read): such an id is not linked.
+ */
+export function listeningRunTarget(row: Pick<EventDetailRow, 'agent' | 'workflow'>): 'workflow' | 'agent' | 'unknown' {
+  if (row.workflow) return 'workflow';
+  return row.agent ? 'agent' : 'unknown';
+}
+
+/**
+ * What the Workflows page opens from its address (review 10-R8 F3): `run:<id>` a workflow run in a
+ * drawer, read by its id, and `workflow:<id>` that workflow in the designer.
+ */
+export function workflowsItemOf(item: string | null): { run: string | null; workflow: string | null } {
+  const m = item ? /^(run|workflow):(.+)$/.exec(item) : null;
+  if (!m) return { run: null, workflow: null };
+  const [, kind, value] = m as unknown as [string, string, string];
+  return kind === 'run' ? { run: value, workflow: null } : { run: null, workflow: value };
+}
+
+/**
  * What the Runs page shows from its address: `run:<id>` opens that run, `event:<id>` and
  * `correlation:<id>` filter the list on the server (SPEC-09 U5).
  */

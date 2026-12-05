@@ -11,10 +11,10 @@ import DataTable, { type DataColumn } from '../components/DataTable';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
   agentRows, heldBack, OVERDUE_TEXT, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingCappedInWeek, upcomingDays, upcomingInWeek, upcomingOf, NOT_FIRING, viewerZone, weekDays, when, eventTypesOf, FINISHED, finishedStatus, finishedText, planningNotFiring, nextRunNote,
-  scheduleTargetOf, scheduleWorkflowRuns,
+  scheduleHistoryArgs, scheduleTargetOf, scheduleWorkflowRuns,
   type LastFire, type Row,
 } from '../orchestrationModel';
-import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, withScheduleTargets, type EventFilters } from '../orchestrationPagesModel';
+import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, listeningRunTarget, withScheduleTargets, type EventDetailRow, type EventFilters } from '../orchestrationPagesModel';
 import { hashFor } from '../pages';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -32,16 +32,30 @@ export function RunLink({ id }: { id: string }) {
   return <a className="mono" href={hashFor('agent-runs', `run:${id}`)}>run {short(id)}</a>;
 }
 
-/** A workflow by name, linked to the Workflows page, where it is edited and its runs are listed (SPEC-10 U2). */
+/** A workflow by name, linked to the Workflows page, which opens it in the designer (SPEC-10 U2, review 10-R8 F3). */
 export function WorkflowLink({ id }: { id: string }) {
-  return <a className="mono" href={hashFor('agent-workflows')}>{id}</a>;
+  return <a className="mono" href={hashFor('agent-workflows', `workflow:${id}`)} aria-label={`Open workflow ${id} in the designer`}>{id}</a>;
+}
+
+/** A workflow run on the Workflows page, which opens it on its graph, read by its id (review 10-R8 F3). */
+export function WorkflowRunLink({ id, workflow }: { id: string; workflow: string }) {
+  return <a className="mono" href={hashFor('agent-workflows', `run:${id}`)} aria-label={`workflow run ${short(id)} of ${workflow}`}>workflow run {short(id)}</a>;
 }
 
 /** A run a schedule started: an agent run on the Runs page, or a workflow run on the Workflows page. */
 export function TargetRunLink({ id, workflow }: { id: string; workflow: string | null }) {
-  return workflow
-    ? <a className="mono" href={hashFor('agent-workflows')} aria-label={`workflow run ${short(id)} of ${workflow}`}>workflow run {short(id)}</a>
-    : <RunLink id={id} />;
+  return workflow ? <WorkflowRunLink id={id} workflow={workflow} /> : <RunLink id={id} />;
+}
+
+/**
+ * The run a listening schedule started (review 10-R8 F3): linked as a workflow run or an agent run by
+ * what the schedule starts; when that is not known (the schedule was deleted, or the schedules could
+ * not be read) the id is plain text, since it may be either.
+ */
+function ListeningRun({ row }: { row: EventDetailRow }) {
+  const target = listeningRunTarget(row);
+  if (target === 'unknown' || !row.runId) return row.runId ? <span className="mono" data-field="unlinked-run" title="What this schedule starts is not known, so the run is not linked">run {short(row.runId)}</span> : null;
+  return target === 'workflow' ? <WorkflowRunLink id={row.runId} workflow={row.workflow ?? ''} /> : <RunLink id={row.runId} />;
 }
 
 /** What a schedule starts, in its table cell and its drawer: the agent, or the workflow as a link. */
@@ -275,18 +289,29 @@ function LastFireFacts({ row }: { row: Row }) {
 }
 
 /** The workflow runs a schedule that starts a workflow started, newest first (SPEC-10 U2). */
+/**
+ * The workflow runs a workflow schedule started (review 10-R8 F1): the server's `scheduleHistory`
+ * reads them by the schedule's id, so another schedule of the same workflow does not push them out.
+ * An answer without them (an older server) says so; it never reads as "no workflow run yet".
+ */
 function WorkflowScheduleHistory({ id, workflow }: { id: string; workflow: string }) {
-  const query = useQuery(TOOL, { action: 'workflowRuns', id: workflow, limit: 100 }, { refreshMs: SCHEDULE_REFRESH_MS });
+  const query = useQuery(TOOL, scheduleHistoryArgs(id), { refreshMs: SCHEDULE_REFRESH_MS });
   return (
     <section aria-label={`History of ${id}`}>
       <h3>History</h3>
-      <QueryView query={query} what="the history" lines={3} options={{ isEmpty: (data) => scheduleWorkflowRuns(data, id).length === 0 }}
+      <QueryView query={query} what="the history" lines={3} options={{ isEmpty: (data) => scheduleWorkflowRuns(data)?.length === 0 }}
         empty={<p className="hint">This schedule has started no workflow run yet.</p>}>
-        {(data) => (
-          <ol className="orch-times">
-            {scheduleWorkflowRuns(data, id).map((run) => <li key={run.id}>{when(run.created)} <TargetRunLink id={run.id} workflow={workflow} /> <State value={run.state} /></li>)}
-          </ol>
-        )}
+        {(data) => {
+          const started = scheduleWorkflowRuns(data);
+          if (started === null) {
+            return <p className="orch-degraded" role="alert">This server does not list the workflow runs a schedule started. Update ax on it, or find them under Workflow runs on the Workflows page.</p>;
+          }
+          return (
+            <ol className="orch-times">
+              {started.map((run) => <li key={run.id}>{when(run.created)} <WorkflowRunLink id={run.id} workflow={workflow} /> <State value={run.state} /></li>)}
+            </ol>
+          );
+        }}
       </QueryView>
     </section>
   );
@@ -295,7 +320,7 @@ function WorkflowScheduleHistory({ id, workflow }: { id: string; workflow: strin
 /** The runs of one schedule, newest first (`scheduleHistory`). */
 function ScheduleHistory({ id }: { id: string }) {
   // Read again like the list, so a run started while the drawer is open is shown (review 09-8 F1).
-  const query = useQuery(TOOL, { action: 'scheduleHistory', id, limit: 20 }, { refreshMs: SCHEDULE_REFRESH_MS });
+  const query = useQuery(TOOL, scheduleHistoryArgs(id), { refreshMs: SCHEDULE_REFRESH_MS });
   return (
     <section aria-label={`History of ${id}`}>
       <h3>History</h3>
@@ -490,7 +515,7 @@ export function EventDetail({ id }: { id: string }) {
                   {rows.map((row) => (
                     <li key={row.schedule} data-schedule={row.schedule}>
                       <span className="mono">{row.schedule}</span>{row.workflow ? <span className="hint"> (workflow <WorkflowLink id={row.workflow} />)</span> : row.agent ? <span className="hint"> ({row.agent})</span> : null}{' '}
-                      <State value={row.outcome} /> <span>{row.reason}</span>{row.runId ? <> <TargetRunLink id={row.runId} workflow={row.workflow} /></> : null}
+                      <State value={row.outcome} /> <span>{row.reason}</span>{row.runId ? <> <ListeningRun row={row} /></> : null}
                     </li>
                   ))}
                 </ul>

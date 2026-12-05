@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  editedSchedule, EMPTY_SCHEDULE, scheduleBody, scheduleForm, scheduleProblems, scheduleRows, scheduleTargetOf, scheduleWorkflowRuns, upcomingOf,
-  workflowChoices, workflowTriggers, workflowTriggerText,
+  editedSchedule, EMPTY_SCHEDULE, FINISHED, NOT_FIRING, scheduleBody, scheduleContextOf, scheduleForm, scheduleHistoryArgs, scheduleProblems, scheduleRows, scheduleStatusBadge, scheduleTargetOf, scheduleWorkflowRuns, upcomingOf,
+  workflowChoices, workflowTriggers,
 } from './orchestrationModel.ts';
-import { eventDetailOf, withScheduleTargets } from './orchestrationPagesModel.ts';
+import { eventDetailOf, listeningRunTarget, withScheduleTargets, workflowsItemOf } from './orchestrationPagesModel.ts';
 
 // SPEC-10 U2 (AOO-10-02), admin side: a schedule or an event trigger can start a workflow
 // (`workflow: id` beside `agent`), and the designer names the schedules that start a workflow.
@@ -79,19 +79,65 @@ test('10-02: a schedule row says what it starts: an agent or a workflow', () => 
   assert.deepEqual(scheduleTargetOf(agent), { kind: 'agent', id: 'e2e-writer' });
 });
 
+const running = scheduleContextOf({ killSwitch: false, readiness: { service: 'running' } });
+
 test('10-02: the schedules that start a workflow, each with its kind, words and state', () => {
-  const triggers = workflowTriggers(listed, 'e2e-release');
+  const triggers = workflowTriggers(listed, 'e2e-release', running);
   assert.deepEqual(triggers.map((t) => t.id), ['release-nightly', 'release-on-spec']);
   const [nightly, onSpec] = triggers as [typeof triggers[0], typeof triggers[0]];
   assert.equal(nightly.kind, 'cron');
   assert.equal(nightly.status, 'paused');
+  assert.equal(nightly.sentence, null);
   assert.equal(nightly.description, 'every day at 03:00');
   assert.equal(onSpec.kind, 'event');
   assert.equal(onSpec.status, 'active');
-  assert.equal(workflowTriggerText(onSpec), 'release-on-spec: event, on spec.updated, active');
-  assert.equal(workflowTriggerText(nightly), 'release-nightly: cron, every day at 03:00, paused');
-  assert.deepEqual(workflowTriggers(listed, 'nobody'), []);
-  assert.deepEqual(workflowTriggers(null, 'e2e-release'), []);
+  assert.deepEqual(workflowTriggers(listed, 'nobody', running), []);
+  assert.deepEqual(workflowTriggers(null, 'e2e-release', running), []);
+});
+
+// Review 10-R8 F2: "Started by" says what the Schedules page says: an enabled schedule whose last fire
+// was refused, or whose next fire cannot be worked out, is Not firing with the server's sentence; one
+// with no fire time left is finished; the kill switch and a missing host are said; without the
+// overview the host is not reported, never "active".
+const truthful = {
+  schedules: [
+    { schedule: { id: 'refused', workflow: 'e2e-release', trigger: { kind: 'manual' }, timezone: 'UTC' }, enabled: true, version: 1, nextFire: null,
+      lastFire: { at: 5, outcome: 'refused', reason: 'agent `e2e-writer` is disabled', runId: null, notFiring: 'Not firing: agent `e2e-writer` is disabled — enable it or pause this schedule' },
+      description: { trigger: 'by hand' } },
+    { schedule: { id: 'done', workflow: 'e2e-release', trigger: { kind: 'once', at: 1000 }, timezone: 'UTC' }, enabled: true, version: 1, nextFire: null, nextFireError: null,
+      description: { trigger: 'once at 1970-01-01 00:00' } },
+    { schedule: { id: 'broken', workflow: 'e2e-release', trigger: { kind: 'cron', expression: '0 3 * * *' }, timezone: 'Nowhere/Gone' }, enabled: true, version: 1, nextFire: null,
+      nextFireError: 'unknown time zone Nowhere/Gone', description: { trigger: 'every day at 03:00' } },
+    { schedule: { id: 'nightly', workflow: 'e2e-release', trigger: { kind: 'cron', expression: '0 3 * * *' }, timezone: 'UTC' }, enabled: true, version: 1,
+      nextFire: { at: 9_000_000_000_000, overdue: false }, description: { trigger: 'every day at 03:00' } },
+  ],
+};
+
+test('10-R8 F2: Started by says Not firing, finished and the kill switch as the Schedules page does', () => {
+  const by = (ctx: Parameters<typeof workflowTriggers>[2]) => Object.fromEntries(workflowTriggers(truthful, 'e2e-release', ctx).map((t) => [t.id, t]));
+  const shown = by(running);
+  assert.equal(shown.refused!.status, NOT_FIRING);
+  assert.equal(shown.refused!.sentence, 'Not firing: agent `e2e-writer` is disabled — enable it or pause this schedule');
+  assert.equal(shown.done!.status, FINISHED);
+  assert.equal(shown.done!.sentence, 'No fire time left: the once time has passed.');
+  assert.equal(shown.broken!.status, NOT_FIRING);
+  assert.match(shown.broken!.sentence ?? '', /next fire time cannot be worked out: unknown time zone Nowhere\/Gone/);
+  assert.equal(shown.nightly!.status, 'active');
+  assert.equal(shown.nightly!.sentence, null);
+  const killed = by(scheduleContextOf({ killSwitch: true, readiness: { service: 'running' } }));
+  assert.equal(killed.nightly!.status, 'not running: kill switch');
+  assert.equal(killed.refused!.status, 'not running: kill switch');
+  assert.equal(by(scheduleContextOf({ killSwitch: false, readiness: { service: 'absent' } })).nightly!.status, 'not running: no host');
+  // No overview read (yet, or it failed): never "active".
+  assert.equal(by(scheduleContextOf(null)).nightly!.status, 'enabled; host not reported');
+  assert.equal(by(undefined).nightly!.status, 'enabled; host not reported');
+  // Said in words with a mark, not by colour alone; only active is green.
+  assert.deepEqual(scheduleStatusBadge(NOT_FIRING), { icon: 'warning', tone: 'danger' });
+  assert.deepEqual(scheduleStatusBadge(FINISHED), { icon: 'check', tone: undefined });
+  assert.deepEqual(scheduleStatusBadge('active'), { icon: 'pass', tone: 'ok' });
+  assert.deepEqual(scheduleStatusBadge('paused'), { icon: 'debug-pause', tone: 'warn' });
+  assert.deepEqual(scheduleStatusBadge('not running: kill switch'), { icon: 'circle-slash', tone: 'warn' });
+  assert.deepEqual(scheduleStatusBadge('enabled; host not reported'), { icon: 'question', tone: undefined });
 });
 
 test('10-02: the workflow picker lists the stored workflows by id, with their name', () => {
@@ -106,8 +152,41 @@ test('10-02: the runs a workflow schedule started are its workflow runs, newest 
     { id: 'w2', workflowId: 'e2e-release', state: 'running', triggerKind: 'manual', createdAt: 30, nodes: [] },
     { id: 'w3', workflowId: 'e2e-release', state: 'failed', triggerKind: 'schedule', scheduleId: 'release-nightly', createdAt: 20, nodes: [] },
   ] };
-  assert.deepEqual(scheduleWorkflowRuns(raw, 'release-nightly').map((r) => r.id), ['w3', 'w1']);
-  assert.deepEqual(scheduleWorkflowRuns(null, 'release-nightly'), []);
+  assert.deepEqual(scheduleWorkflowRuns(raw)?.map((r) => r.id), ['w2', 'w3', 'w1']);
+});
+
+// Review 10-R8 F1: the History of a workflow schedule is the server's `scheduleHistory`, whose
+// `workflowRuns` the server reads by the schedule's id, so another schedule of the same workflow does
+// not push them out. An answer without `workflowRuns` (an older server) is not "no runs yet".
+test('10-R8 F1: a workflow schedule\'s history is the server\'s scheduleHistory, not a filter of the workflow\'s runs', () => {
+  assert.deepEqual(scheduleHistoryArgs('release-nightly'), { action: 'scheduleHistory', id: 'release-nightly', limit: 20 });
+  const answer = { id: 'release-nightly', runs: [], lastFire: null, workflowRuns: [
+    { id: 'w3', workflowId: 'e2e-release', state: 'failed', triggerKind: 'schedule', scheduleId: 'release-nightly', createdAt: 20, nodes: [] },
+    { id: 'w1', workflowId: 'e2e-release', state: 'completed', triggerKind: 'schedule', scheduleId: 'release-nightly', createdAt: 10, nodes: [] },
+  ] };
+  assert.deepEqual(scheduleWorkflowRuns(answer)?.map((r) => r.id), ['w3', 'w1']);
+  assert.deepEqual(scheduleWorkflowRuns({ ...answer, workflowRuns: [] }), []);
+  assert.equal(scheduleWorkflowRuns({ id: 'release-nightly', runs: [], lastFire: null }), null);
+  assert.equal(scheduleWorkflowRuns(null), null);
+});
+
+// Review 10-R8 F3: the Workflows page opens a workflow run (`run:<id>`) or a workflow (`workflow:<id>`)
+// from its address; a Listening-schedule row whose schedule is unknown links no run.
+test('10-R8 F3: the Workflows page address names a workflow run or a workflow', () => {
+  assert.deepEqual(workflowsItemOf('run:w9'), { run: 'w9', workflow: null });
+  assert.deepEqual(workflowsItemOf('workflow:e2e-release'), { run: null, workflow: 'e2e-release' });
+  assert.deepEqual(workflowsItemOf('run:'), { run: null, workflow: null });
+  assert.deepEqual(workflowsItemOf('other'), { run: null, workflow: null });
+  assert.deepEqual(workflowsItemOf(null), { run: null, workflow: null });
+});
+
+test('10-R8 F3: a listening row links its run by what the schedule starts, and an unknown one not at all', () => {
+  const event = eventDetailOf({ id: 'e1', type: 'spec.updated', rows: [
+    { scheduleId: 'release-on-spec', workflow: 'e2e-release', outcome: 'started', reason: 'r', runId: 'w9', recorded: true },
+    { scheduleId: 'e2e-nightly', agent: 'e2e-writer', outcome: 'started', reason: 'r', runId: 'r1', recorded: true },
+    { scheduleId: 'deleted-flow', outcome: 'started', reason: 'started workflow run w8', runId: 'w8', recorded: true },
+  ] });
+  assert.deepEqual(event.rows.map(listeningRunTarget), ['workflow', 'agent', 'unknown']);
 });
 
 test('10-02: an upcoming time of a workflow schedule names its workflow', () => {

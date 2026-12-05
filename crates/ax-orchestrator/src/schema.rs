@@ -227,6 +227,8 @@ CREATE TABLE IF NOT EXISTS orch_workflow_runs (
     ended_at INTEGER,
     epoch INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS orch_workflow_runs_schedule
+    ON orch_workflow_runs (schedule_id, created_at);
 CREATE TABLE IF NOT EXISTS orch_workflow_nodes (
     workflow_run_id TEXT NOT NULL,
     node_id TEXT NOT NULL,
@@ -349,7 +351,10 @@ CREATE TABLE IF NOT EXISTS orch_event_bursts (
 ///   0 for old runs, SPEC-10 U6, scenario 8): a person's retry raises it, so
 ///   a step an advance decided on node states read before the retry changes
 ///   nothing.
-pub const SCHEMA_VERSION: i64 = 14;
+/// - Step 15 adds the index `orch_workflow_runs_schedule` on
+///   `(schedule_id, created_at)` (review round 8 F1): a schedule's history
+///   reads the workflow runs it started by its id, newest first.
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -548,6 +553,17 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
         // The retry epoch of a workflow run (SPEC-10 U6).
         repair(&mut tx, &reference).await?;
         record(&mut tx, 14, now).await?;
+    }
+    if done < 15 {
+        // The schedule index of the workflow runs (review round 8 F1). A
+        // store made by step 2 of this version already has it.
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS orch_workflow_runs_schedule
+             ON orch_workflow_runs (schedule_id, created_at)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        record(&mut tx, 15, now).await?;
     }
     tx.commit().await?;
     Ok(())
