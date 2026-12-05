@@ -4,7 +4,7 @@ import {
   editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, refusedFire, policyWords, scheduleBody, scheduleForm,
   OVERDUE_TEXT, scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT, nextTimesOf, nextUpcoming,
   upcomingWeekEnd, upcomingInWeek, upcomingCappedInWeek, scheduleSendBody, NOT_FIRING, noFireTimeText, calendar, previewTimesOf, lastFireOf, restoredAsLoading, upcomingPassed, zoneOptions, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when, zonedToUtc, zoneReadable, CALENDAR_HINT,
-  FINISHED, finishedStatus, nextRunNote,
+  FINISHED, finishedStatus, nextRunNote, finishedText, planningNotFiring,
 } from './orchestrationModel.ts';
 import { filterValues } from './dataTableModel.ts';
 import { eventDetailOf, eventQuery, eventRows, runsFilterOf, EVENT_OUTCOMES } from './orchestrationPagesModel.ts';
@@ -645,13 +645,14 @@ test('review 09-12 finding 1: an enabled time-based schedule the server plans no
   assert.equal(once.finished, 1);
   assert.equal(r12Status(once), FINISHED);
   assert.equal(FINISHED, 'finished');
-  assert.deepEqual(finishedStatus(String(once.kind), null, r12Now), { status: 'finished', sentence: 'No fire time left: the once time has passed.' });
+  assert.deepEqual(finishedStatus(String(once.kind), null), { status: 'finished', sentence: 'No fire time left: the once time has passed.' });
   const ended = r12Row({
     schedule: { id: 'c', agent: 'a', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'UTC', endAt: r12Now - 86_400_000 },
     nextFire: null,
   });
   assert.equal(r12Status(ended), 'finished');
-  assert.equal(finishedStatus('cron', ended.endAt as number, r12Now).sentence, noFireTimeText('cron', r12Now - 86_400_000, r12Now));
+  // Review 09-13 finding 1: the finished sentence, whether the end passed or not.
+  assert.equal(finishedStatus('cron', ended.endAt as number).sentence, finishedText('cron', r12Now - 86_400_000));
   // The interval past its end too.
   assert.equal(r12Status(r12Row({ schedule: { id: 'i', agent: 'a', trigger: { kind: 'interval', everySecs: 60 } }, nextFire: null })), 'finished');
 });
@@ -708,4 +709,51 @@ test('review 09-12 finding 2: Next run is the server\'s planned next fire, marke
   const old = r12Row({ schedule: { id: 'x', agent: 'a', trigger: { kind: 'cron', expression: '0 * * * *' } }, nextRunAt: r12Now - 3_600_000 });
   assert.equal(old.nextRun, r12Now - 3_600_000);
   assert.equal(old.nextOverdue, 0);
+});
+
+// ---- Review 09 round 13 ----
+
+test('review 09-13 finding 1: a cron finished before its endAt says no fire time is left, not "in the coming period"', () => {
+  // Daily 09:00, endAt today 17:00, read at 12:00: the next match (tomorrow 09:00) falls after the end.
+  const endAt = Date.UTC(2026, 11, 5, 17, 0);
+  const row = r12Row({ schedule: { id: 'c', agent: 'a', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'UTC', endAt }, nextFire: null });
+  assert.equal(row.finished, 1);
+  assert.equal(r12Status(row), FINISHED);
+  const { sentence } = finishedStatus(String(row.kind), row.endAt as number);
+  assert.equal(sentence, 'No fire time left: its next time would fall after its end (endAt).');
+  // The drawer's and the agent editor's empty lines say the same for a finished row.
+  assert.equal(finishedText('cron', endAt), sentence);
+  assert.equal(finishedText('interval', endAt), 'No fire time left: its next time would fall after its end (endAt).');
+  assert.equal(finishedText('interval', r12Now - 1), 'No fire time left: its next time would fall after its end (endAt).');
+  assert.equal(finishedText('once', null), 'No fire time left: the once time has passed.');
+  assert.equal(finishedText('once', endAt), 'No fire time left: the once time has passed.');
+  // Without an end: neutral.
+  assert.equal(finishedText('cron', null), 'No fire time left.');
+  assert.equal(finishedText('interval', null), 'No fire time left.');
+  for (const kind of ['once', 'cron', 'interval']) assert.match(finishedText(kind, endAt), /^No fire time left/, kind);
+  // The editor preview still reads a draft by its end (not finished).
+  assert.equal(noFireTimeText('cron', endAt, r12Now), 'No fire time in the coming period.');
+});
+
+test('review 09-13 finding 2: a schedule whose next fire cannot be worked out is "Not firing", not finished', () => {
+  const error = 'invalid definition: timezone "Mars/Olympus" is not known';
+  const row = r12Row({ schedule: { id: 'b', agent: 'a', trigger: { kind: 'cron', expression: '0 * * * *' }, timezone: 'Mars/Olympus' }, nextRunAt: r12Now - 3_600_000, nextFire: null, nextFireError: error });
+  assert.equal(row.finished, 0, 'not planned is not finished');
+  assert.equal(row.nextFireError, error);
+  assert.equal(row.nextRun, null);
+  const status = scheduleStatusWithFire(true, r12Ctx, null, Number(row.finished) === 1, row.nextFireError as string);
+  assert.equal(status, NOT_FIRING);
+  assert.equal(planningNotFiring(error), `Not firing: its next fire time cannot be worked out: ${error} — fix the schedule or pause it`);
+  // Order unchanged: paused and not running come first; a refused last fire is Not firing too.
+  assert.equal(scheduleStatusWithFire(false, r12Ctx, null, false, error), 'paused');
+  assert.equal(scheduleStatusWithFire(true, { ...r12Ctx, killSwitch: true }, null, false, error), 'not running: kill switch');
+  assert.equal(scheduleStatusWithFire(true, { ...r12Ctx, host: null }, null, false, error), NOT_FIRING);
+  assert.equal(scheduleStatusWithFire(true, r12Ctx, { at: 1, outcome: 'refused', reason: 'agent a is disabled', runId: null }, false, error), NOT_FIRING);
+  // A planned row carries none.
+  assert.equal(r12Row({ schedule: { id: 'p', agent: 'a', trigger: { kind: 'cron', expression: '0 * * * *' } }, nextFire: { at: r12Now + 60_000, overdue: false }, nextFireError: null }).nextFireError, null);
+  assert.equal(r12Row({ schedule: { id: 'o', agent: 'a', trigger: { kind: 'once', at: 1 } }, nextFire: null }).nextFireError, null);
+  // A paused row with an error is paused, and not finished.
+  const paused = r12Row({ enabled: false, schedule: { id: 'q', agent: 'a', trigger: { kind: 'cron', expression: '0 * * * *' } }, nextFire: null, nextFireError: error });
+  assert.equal(paused.finished, 0);
+  assert.equal(scheduleStatusWithFire(false, r12Ctx, null, Number(paused.finished) === 1, paused.nextFireError as string), 'paused');
 });

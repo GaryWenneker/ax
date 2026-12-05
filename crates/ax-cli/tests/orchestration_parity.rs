@@ -707,6 +707,66 @@ fn schedule_list_and_show_report_the_planned_next_fire_as_in_mcp() {
     assert!(show.lines().next().unwrap().contains("finished"), "{show}");
 }
 
+/// Review 09 round 13: a paused `once` whose time passed and that never
+/// fired reads the time resuming it fires it at, overdue, in `list --json`,
+/// in `show` and in `next`, as `schedules`, `scheduleShow` and
+/// `scheduleNext` do; and every described schedule carries `nextFireError`.
+#[test]
+fn a_paused_once_reads_the_time_resume_fires_it_as_in_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    ok(
+        root,
+        &[
+            "agent",
+            "create",
+            &write(
+                "agent.json",
+                r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+            ),
+        ],
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let at = now - 600_000;
+    let once = write(
+        "once.json",
+        &format!(
+            r#"{{"id": "later", "agent": "helper", "trigger": {{"kind": "once", "at": {at}}}}}"#
+        ),
+    );
+    ok(root, &["schedule", "create", &once]);
+    let listed = json_of(&ok(root, &["schedule", "list", "--json"]));
+    let later = &listed[0];
+    assert_eq!(later["enabled"], serde_json::json!(false), "{later}");
+    assert_eq!(
+        later["nextFire"],
+        serde_json::json!({ "at": at, "overdue": true }),
+        "{later}"
+    );
+    assert_eq!(later["nextFireError"], serde_json::Value::Null, "{later}");
+    assert!(
+        later.as_object().unwrap().contains_key("nextFireError"),
+        "{later}"
+    );
+    let times: Vec<i64> =
+        serde_json::from_str(&ok(root, &["schedule", "next", "later", "--json"])).unwrap();
+    assert_eq!(times, vec![at]);
+    let plain = ok(root, &["schedule", "list"]);
+    let line = plain.lines().find(|l| l.starts_with("later ")).unwrap();
+    assert!(line.contains("paused"), "{plain}");
+    assert!(line.contains("(overdue: "), "{plain}");
+}
+
 fn json_of(text: &str) -> serde_json::Value {
     serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
 }

@@ -250,18 +250,18 @@ fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
 /// One schedule in words, with its last fire attempt (SPEC-09 C7): the time
 /// on the schedule's clock with its offset and zone, as `ax schedule show`
 /// prints it, and for a refused fire the `Not firing: …` sentence (U7).
-fn schedule_text(
-    record: &schedule::ScheduleRecord,
-    next_fire: Option<schedule::NextFire>,
-) -> String {
-    // The planned next fire, as `ax schedule show` prints it (review 09 round 12).
-    let state = if describe::finished(record, next_fire) {
+fn schedule_text(described: &describe::Described<'_>) -> String {
+    let record = described.record;
+    // The planned next fire, as `ax schedule show` prints it (review 09
+    // round 12); one that cannot be worked out is said, never "finished"
+    // (round 13).
+    let state = if described.finished() {
         "finished: no fire time left".to_string()
     } else {
         format!(
             "{}; next fire {}",
             if record.enabled { "active" } else { "paused" },
-            describe::next_fire_text(record, next_fire)
+            described.next_fire_line()
         )
     };
     match &record.last_fire {
@@ -862,10 +862,19 @@ async fn tool_as(
                 .collect();
             // Each schedule that cannot fire says so, as on the Schedules page
             // and in `ax schedule show` (SPEC-09 U7).
+            // So does one whose next fire cannot be worked out (review 09
+            // round 13).
             let mut text = format!("{} schedules", schedules.len());
-            for record in &schedules {
+            for item in &described {
+                let record = item.record;
                 if let Some(sentence) = record.last_fire.as_ref().and_then(|f| f.not_firing.as_ref()) {
                     text.push_str(&format!("\n{}: {sentence}", record.schedule.id));
+                }
+                if let Some(error) = &item.next_fire_error {
+                    text.push_str(&format!(
+                        "\n{}: next fire cannot be worked out: {error}",
+                        record.schedule.id
+                    ));
                 }
             }
             (text, json!({ "schedules": value(&described)? }))
@@ -885,10 +894,7 @@ async fn tool_as(
                 .await
                 .map_err(err)?;
             let described = describe::described(&record, runs::now_ms());
-            (
-                schedule_text(&record, described.next_fire),
-                value(&described)?,
-            )
+            (schedule_text(&described), value(&described)?)
         }
         "scheduleUpcoming" => {
             // Read at now, as the scheduler fires (review 09 round 10).

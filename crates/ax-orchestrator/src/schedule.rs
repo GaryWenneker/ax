@@ -485,16 +485,20 @@ pub const OVERDUE_NOTE: &str =
 /// is read. A stored time that already passed is handled as the scheduler's
 /// next pass would handle it at `now`: the times the missed policy still
 /// fires come first, `overdue`, and the times after them follow. A paused
-/// schedule has no stored time: its times count from `now`.
+/// schedule has no stored time: its first time is the one resuming it now
+/// stores ([`resumed_next`]), so a `once` whose time passed and that never
+/// fired is that time, `overdue` (SPEC-09 G5; review 09 round 13), and the
+/// times after it follow.
 pub fn next_fires(record: &ScheduleRecord, now: i64, count: usize) -> Result<Vec<NextFire>> {
     let schedule = &record.schedule;
-    if !record.enabled {
-        return Ok(next_times(schedule, now, count)?
-            .into_iter()
-            .map(|at| NextFire { at, overdue: false })
-            .collect());
-    }
-    let plan = planned(record, now)?;
+    let plan = if record.enabled {
+        planned(record, now)?
+    } else {
+        Planned {
+            overdue: Vec::new(),
+            next: resumed_next(schedule, record.last_run_at, now)?,
+        }
+    };
     let mut fires: Vec<NextFire> = plan
         .overdue
         .iter()

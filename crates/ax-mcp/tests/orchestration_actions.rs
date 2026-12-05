@@ -921,7 +921,8 @@ async fn schedules_serve_the_planned_next_fire() {
     // Skip drops the passed time: the plan, as `scheduleNext` lists it, is
     // an hour after the read, not the stored time.
     let at = late["nextFire"]["at"].as_i64().unwrap_or_default();
-    assert!((before + hour..=after + hour).contains(&at), "{late}");
+    // The server reads its own now, which can be 1 ms before `before`.
+    assert!((before - 1 + hour..=after + hour).contains(&at), "{late}");
     assert_eq!(late["nextFire"]["overdue"], json!(false), "{late}");
     let next = p
         .ok(json!({"action": "scheduleNext", "id": "late", "count": 1}))
@@ -936,7 +937,7 @@ async fn schedules_serve_the_planned_next_fire() {
     let shown = p.ok(json!({"action": "scheduleShow", "id": "late"})).await;
     let again = shown["nextFire"]["at"].as_i64().unwrap_or_default();
     assert!(
-        (before + hour..=now_ms() + hour).contains(&again),
+        (before - 1 + hour..=now_ms() + hour).contains(&again),
         "{shown}"
     );
     assert_eq!(shown["nextFire"]["overdue"], json!(false), "{shown}");
@@ -947,6 +948,69 @@ async fn schedules_serve_the_planned_next_fire() {
         json!("ended is finished: no fire time left; it has not fired yet"),
         "{shown}"
     );
+}
+
+/// Review 09 round 13: an enabled schedule whose next fire cannot be worked
+/// out (its stored zone no longer parses and its stored time passed) is
+/// listed, not planned and not finished: `nextFireError` says why, and the
+/// text says the next fire cannot be worked out. A paused `once` whose time
+/// passed and that never fired reads the time resume fires it at, overdue,
+/// in `scheduleShow` and `scheduleNext` alike.
+#[tokio::test]
+async fn a_schedule_that_cannot_be_planned_says_so_and_a_paused_once_reads_its_resume_time() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "broken", "agent": "helper",
+        "trigger": {"kind": "cron", "expression": "0 * * * *"}}}),
+    )
+    .await;
+    p.ok(json!({"action": "scheduleResume", "id": "broken"}))
+        .await;
+    let passed = now_ms() - 3_600_000;
+    p.sql(&format!(
+        "UPDATE orch_schedules SET next_run_at = {passed}, \
+         body = json_set(body, '$.timezone', 'Mars/Olympus') WHERE id = 'broken'"
+    ))
+    .await;
+    let listed = p.ok(json!({"action": "schedules"})).await;
+    let broken = &listed["schedules"][0];
+    assert_eq!(broken["nextFire"], Value::Null, "{broken}");
+    let error = broken["nextFireError"].as_str().unwrap_or_default();
+    assert!(error.contains("Mars/Olympus"), "{broken}");
+    let shown = p
+        .ok(json!({"action": "scheduleShow", "id": "broken"}))
+        .await;
+    assert_eq!(shown["nextFireError"], json!(error), "{shown}");
+    assert_eq!(
+        shown["text"],
+        json!(format!(
+            "broken is active; next fire cannot be worked out: {error}; it has not fired yet"
+        )),
+        "{shown}"
+    );
+
+    let at = now_ms() - 600_000;
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "later", "agent": "helper",
+        "trigger": {"kind": "once", "at": at}}}),
+    )
+    .await;
+    let shown = p.ok(json!({"action": "scheduleShow", "id": "later"})).await;
+    assert_eq!(
+        shown["nextFire"],
+        json!({"at": at, "overdue": true}),
+        "{shown}"
+    );
+    assert_eq!(shown["nextFireError"], Value::Null, "{shown}");
+    let text = shown["text"].as_str().unwrap();
+    assert!(text.starts_with("later is paused; next fire "), "{text}");
+    assert!(text.contains("overdue"), "{text}");
+    let next = p
+        .ok(json!({"action": "scheduleNext", "id": "later", "count": 3}))
+        .await;
+    assert_eq!(next["times"], json!([at]), "{next}");
+    assert_eq!(next["overdue"], json!(1), "{next}");
 }
 
 /// SPEC-09 U5, U6, U10, scenario 7: `eventEmit` (reserved types refused,

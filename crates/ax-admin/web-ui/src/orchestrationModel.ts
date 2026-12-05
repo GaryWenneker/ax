@@ -105,6 +105,9 @@ export function scheduleRows(raw: unknown): Row[] {
     const planned = 'nextFire' in record;
     const nextFire = isRecord(record.nextFire) && num(record.nextFire.at) !== null ? record.nextFire : null;
     const nextAt = planned ? (nextFire ? num(nextFire.at) : null) : num(record.nextRunAt);
+    // Review 09-13: why the server cannot work out the next fire (a stored zone or expression that no
+    // longer parses); null when it can, or from an older server.
+    const nextFireError = text(record.nextFireError).trim() || null;
     return {
       id: text(s.id), agent: text(s.agent), trigger: text(d.trigger) || describeTrigger(s.trigger, text(s.timezone) || 'UTC'),
       kind,
@@ -115,8 +118,10 @@ export function scheduleRows(raw: unknown): Row[] {
       description: text(d.text) || null,
       // A paused schedule has no next run, whatever it would fire if resumed.
       nextRun: enabled ? nextAt : null, nextOverdue: enabled && nextFire?.overdue === true ? 1 : 0,
-      // No fire time left, by the server's answer, never the browser clock (`finishedStatus`).
-      finished: enabled && TIME_KINDS.includes(kind) && nextAt === null ? 1 : 0,
+      // No fire time left, by the server's answer, never the browser clock (`finishedStatus`). A next
+      // fire that cannot be worked out is not planned, never finished (review 09-13 finding 2).
+      finished: enabled && TIME_KINDS.includes(kind) && nextAt === null && !nextFireError ? 1 : 0,
+      nextFireError,
       lastRun: num(record.lastRunAt), version: num(record.version),
       lastFireAt: fire?.at ?? null, lastOutcome: fire?.outcome ?? null, lastReason: fire?.reason ?? null, lastRunId: fire?.runId ?? null,
       lastNotFiring: fire?.notFiring ?? null,
@@ -178,21 +183,43 @@ const TIME_KINDS: readonly string[] = ['once', 'cron', 'interval'];
 export const FINISHED = 'finished';
 
 /**
- * A finished schedule (review 09-12 finding 1): `status` is "finished"; `sentence` says why, as the
- * next-fire line does (`noFireTimeText`): a once time that passed, a cron or interval past its end.
+ * Why a finished schedule has no fire time left (review 09-13 finding 1), whatever the browser clock
+ * says: the server found none. A once time that passed; a cron or interval with an end whose next time
+ * would fall after that end (also while the end is still ahead); otherwise plainly none left. The
+ * Status cell, the drawer's Next fire times and the agent editor's Next fire say this for a finished row.
  */
-export function finishedStatus(kind: string, endAt: number | null, now: number = Date.now()): { status: string; sentence: string } {
-  return { status: FINISHED, sentence: noFireTimeText(kind, endAt, now) };
+export function finishedText(kind: string, endAt: number | null): string {
+  if (kind === 'once') return 'No fire time left: the once time has passed.';
+  if ((kind === 'cron' || kind === 'interval') && endAt !== null) return 'No fire time left: its next time would fall after its end (endAt).';
+  return 'No fire time left.';
 }
 
 /**
- * `scheduleStatus`, then "Not firing" when it would fire but its last fire was refused, then
- * "finished" when the server plans no fire time for it (`finished`, from `scheduleRows`; review 09-12).
+ * A finished schedule (review 09-12 finding 1): `status` is "finished"; `sentence` says why
+ * (`finishedText`, review 09-13 finding 1).
+ */
+export function finishedStatus(kind: string, endAt: number | null): { status: string; sentence: string } {
+  return { status: FINISHED, sentence: finishedText(kind, endAt) };
+}
+
+/**
+ * The sentence of a schedule whose next fire the server cannot work out (`nextFireError`, review
+ * 09-13 finding 2): it is shown as "Not firing", with what to do.
+ */
+export function planningNotFiring(error: string): string {
+  return `${NOT_FIRING}: its next fire time cannot be worked out: ${error} — fix the schedule or pause it`;
+}
+
+/**
+ * `scheduleStatus`, then "Not firing" when it would fire but its last fire was refused or its next fire
+ * cannot be worked out (`nextFireError`, review 09-13), then "finished" when the server plans no fire
+ * time for it (`finished`, from `scheduleRows`; review 09-12).
  * Order: paused, not running, Not firing, finished, active (or "enabled; host not reported").
  */
-export function scheduleStatusWithFire(enabled: boolean, ctx: Parameters<typeof scheduleStatus>[1], lastFire: LastFire | null | undefined, finished: boolean = false): string {
+export function scheduleStatusWithFire(enabled: boolean, ctx: Parameters<typeof scheduleStatus>[1], lastFire: LastFire | null | undefined, finished: boolean = false, nextFireError: string | null = null): string {
   const status = scheduleStatus(enabled, ctx);
   if (status !== 'active' && status !== 'enabled; host not reported') return status;
+  if (nextFireError) return refusedFire(lastFire)?.status ?? NOT_FIRING;
   return refusedFire(lastFire)?.status ?? (finished ? FINISHED : status);
 }
 
@@ -1010,7 +1037,8 @@ export function upcomingCappedInWeek(read: { entries: readonly Pick<UpcomingEntr
  * What a schedule without a next fire time says (review 09-1 finding 5, review 09-2 finding 5): a once
  * time that passed; a cron or interval past its end (endAt) when that end has passed, and otherwise
  * plainly no fire time in the coming period (a cron that never matches, a start far ahead); an event,
- * startup or manual trigger has no fire time of its own. `endAt` is milliseconds since the epoch.
+ * startup or manual trigger has no fire time of its own. `endAt` is milliseconds since the epoch. The
+ * editor preview reads a draft with it; a stored row the server calls finished says `finishedText`.
  */
 export function noFireTimeText(kind: string, endAt: number | null = null, now: number = Date.now()): string {
   if (kind === 'once') return 'No fire time left: the once time has passed.';

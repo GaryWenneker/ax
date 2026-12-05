@@ -290,7 +290,8 @@ pub fn schedule(schedule: &Schedule) -> Description {
 }
 
 /// A stored schedule with its description, as `schedules` and `scheduleShow`
-/// serve it: the record's fields, `description` and `nextFire`.
+/// serve it: the record's fields, `description`, `nextFire` and
+/// `nextFireError`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Described<'a> {
@@ -303,32 +304,74 @@ pub struct Described<'a> {
     /// and that the missed policy skips is not it (review 09 round 12).
     /// `None` (null) when no fire time is left: a `once` that fired, a cron
     /// or interval past its end, and an event, startup or manual trigger.
-    /// For a paused schedule it is the time it would fire if resumed now.
+    /// For a paused schedule it is the time it would fire if resumed now:
+    /// a `once` whose time passed and that never fired is that time,
+    /// `overdue` (review 09 round 13). `None` too when it cannot be worked
+    /// out: `nextFireError` then says why.
     pub next_fire: Option<NextFire>,
+    /// Why the next fire cannot be worked out, or `None` (null) when it can:
+    /// a stored schedule whose zone or expression no longer parses (it was
+    /// saved before a check that refuses it now). Such a schedule is not
+    /// planned, and never "finished" (review 09 round 13).
+    pub next_fire_error: Option<String>,
+}
+
+impl Described<'_> {
+    /// Whether it is finished: an enabled time-based schedule with no fire
+    /// time left ([`finished`]), never one whose next fire cannot be worked
+    /// out.
+    pub fn finished(&self) -> bool {
+        self.next_fire_error.is_none() && finished(self.record, self.next_fire)
+    }
+
+    /// What follows "next fire" in the text of `ax schedule list` / `show`
+    /// and `scheduleShow`: the planned time in words ([`next_fire_text`]),
+    /// or `cannot be worked out: <error>`.
+    pub fn next_fire_line(&self) -> String {
+        match &self.next_fire_error {
+            Some(error) => format!("cannot be worked out: {error}"),
+            None => next_fire_text(self.record, self.next_fire),
+        }
+    }
 }
 
 /// `record` with its description and its planned next fire read at `now`.
 pub fn described(record: &ScheduleRecord, now: i64) -> Described<'_> {
+    let (next_fire, next_fire_error) = match planned_next_fire(record, now) {
+        Ok(next_fire) => (next_fire, None),
+        Err(error) => (None, Some(error)),
+    };
     Described {
         record,
         description: schedule(&record.schedule),
-        next_fire: next_fire(record, now),
+        next_fire,
+        next_fire_error,
     }
 }
 
-/// The first time [`crate::schedule::next_fires`] lists at `now`, or `None`
-/// when none is left. A stored schedule that cannot be planned (it was saved
-/// before a check that refuses it now) has none: listing the others goes on.
-pub fn next_fire(record: &ScheduleRecord, now: i64) -> Option<NextFire> {
+/// The first time [`crate::schedule::next_fires`] lists at `now`, `None`
+/// when none is left, or why it cannot be worked out: a stored schedule
+/// that cannot be planned (it was saved before a check that refuses it
+/// now). Listing the others goes on.
+pub fn planned_next_fire(record: &ScheduleRecord, now: i64) -> Result<Option<NextFire>, String> {
     crate::schedule::next_fires(record, now, 1)
-        .ok()
-        .and_then(|fires| fires.into_iter().next())
+        .map(|fires| fires.into_iter().next())
+        .map_err(|error| error.to_string())
+}
+
+/// The first time [`crate::schedule::next_fires`] lists at `now`, or `None`
+/// when none is left or it cannot be worked out ([`planned_next_fire`]
+/// tells the two apart).
+pub fn next_fire(record: &ScheduleRecord, now: i64) -> Option<NextFire> {
+    planned_next_fire(record, now).ok().flatten()
 }
 
 /// Whether an enabled time-based schedule (`once`, `cron`, `interval`) has
 /// no fire time left: a `once` that fired, a cron or interval past its end.
 /// It is "finished" in the admin and in `ax schedule list` (review 09 round
 /// 12). A paused schedule, and an event, startup or manual trigger, never is.
+/// `next_fire` is the planned one; a schedule whose next fire cannot be
+/// worked out is not finished either ([`Described::finished`], round 13).
 pub fn finished(record: &ScheduleRecord, next_fire: Option<NextFire>) -> bool {
     record.enabled
         && next_fire.is_none()

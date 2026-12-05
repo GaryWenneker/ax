@@ -10,7 +10,7 @@ import { Frame } from '../components/cards';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, heldBack, OVERDUE_TEXT, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingCappedInWeek, upcomingDays, upcomingInWeek, upcomingOf, NOT_FIRING, viewerZone, weekDays, when, eventTypesOf, FINISHED, finishedStatus, nextRunNote,
+  agentRows, heldBack, OVERDUE_TEXT, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingCappedInWeek, upcomingDays, upcomingInWeek, upcomingOf, NOT_FIRING, viewerZone, weekDays, when, eventTypesOf, FINISHED, finishedStatus, finishedText, planningNotFiring, nextRunNote,
   type LastFire, type Row,
 } from '../orchestrationModel';
 import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, type EventFilters } from '../orchestrationPagesModel';
@@ -35,6 +35,18 @@ const lastFireOfRow = (row: Row): LastFire | null => (row.lastOutcome
   ? { at: typeof row.lastFireAt === 'number' ? row.lastFireAt : null, outcome: String(row.lastOutcome), reason: String(row.lastReason ?? ''), runId: row.lastRunId ? String(row.lastRunId) : null, notFiring: row.lastNotFiring ? String(row.lastNotFiring) : null }
   : null);
 
+const endAtOf = (row: Row): number | null => (typeof row.endAt === 'number' ? row.endAt : null);
+
+/** The "Not firing" sentence of a row whose next fire the server cannot work out (review 09-13), or null. */
+const planningOf = (row: Row): string | null => (typeof row.nextFireError === 'string' && row.nextFireError ? planningNotFiring(row.nextFireError) : null);
+
+/**
+ * What a schedule's next-fire lines say when it lists no time: for a finished row the Status cell's
+ * sentence (`finishedText`, review 09-13), so they agree whatever the browser clock says; otherwise by
+ * its trigger kind and end (`noFireTimeText`).
+ */
+const noTimeText = (row: Row): string => (row.finished === 1 ? finishedText(String(row.kind ?? ''), endAtOf(row)) : noFireTimeText(String(row.kind ?? ''), endAtOf(row)));
+
 /**
  * A schedule's status: "Not firing" is said in words with a warning mark, not by colour alone, with
  * the server's sentence on a second line; the status value stays "Not firing", so the Status column
@@ -43,16 +55,19 @@ const lastFireOfRow = (row: Row): LastFire | null => (row.lastOutcome
 export function ScheduleStatus({ row }: { row: Row }) {
   if (row.status === NOT_FIRING) {
     const refused = refusedFire(lastFireOfRow(row));
+    // Review 09-13: a next fire the server cannot work out is said too.
+    const planning = planningOf(row);
     return (
       <span className="orch-status-refused">
         <Badge icon="warning" label={NOT_FIRING} tone="danger" />
         {refused && <span className="hint" data-field="refused-detail">{refused.sentence}</span>}
+        {planning && <span className="hint" data-field="planning-detail">{planning}</span>}
       </span>
     );
   }
   if (row.status === FINISHED) {
-    // Review 09-12: no fire time left, said as the next-fire line says it.
-    const { sentence } = finishedStatus(String(row.kind ?? ''), typeof row.endAt === 'number' ? row.endAt : null);
+    // Review 09-12, 09-13: no fire time left, said as the next-fire lines say it.
+    const { sentence } = finishedStatus(String(row.kind ?? ''), endAtOf(row));
     return (
       <span className="orch-status-finished">
         <State value={row.status} />
@@ -85,16 +100,26 @@ const PAUSED_TEXT = 'Paused: it does not fire until it is resumed.';
 
 /**
  * The next fire times of one schedule: the viewer's time and the schedule's own clock (SPEC-09 G8).
- * None is said by its trigger `kind` (review 09-1 finding 5).
+ * None is said as the row's status says it (review 09-1 finding 5, review 09-13): a finished row by
+ * `finishedText`, one whose next fire cannot be worked out by its "Not firing" sentence.
  */
-export function NextTimes({ id, kind, endAt = null }: { id: string; kind: string; endAt?: number | null }) {
+export function NextTimes({ row }: { row: Row }) {
+  const planning = planningOf(row);
   // Read again each minute, so a time that has passed leaves the list (review 09-7).
-  const query = useQuery(TOOL, { action: 'scheduleNext', id }, { refreshMs: NEXT_FIRE_REFRESH_MS });
+  const query = useQuery(TOOL, planning ? null : { action: 'scheduleNext', id: row.id }, { refreshMs: NEXT_FIRE_REFRESH_MS });
+  if (planning) {
+    return (
+      <section aria-label={`Next fire times of ${row.id}`}>
+        <h3>Next fire times</h3>
+        <p className="hint" data-field="next-fire">{planning}</p>
+      </section>
+    );
+  }
   return (
-    <section aria-label={`Next fire times of ${id}`}>
+    <section aria-label={`Next fire times of ${row.id}`}>
       <h3>Next fire times</h3>
       <QueryView query={query} what="the fire times" lines={3} options={{ isEmpty: (data) => nextTimesOf(data).length === 0 }}
-        empty={<p className="hint">{noFireTimeText(kind, endAt)}</p>}>
+        empty={<p className="hint">{noTimeText(row)}</p>}>
         {(data) => (
           <ol className="orch-times">
             {nextTimesOf(data).map((entry) => <FireTime key={entry.at} at={entry.at} local={entry.local} overdue={entry.overdue} />)}
@@ -111,12 +136,14 @@ export function NextTimes({ id, kind, endAt = null }: { id: string; kind: string
  */
 export function NextFire({ row }: { row: Row }) {
   const paused = row.enabled === 'paused';
-  const query = useQuery(TOOL, paused ? null : { action: 'scheduleNext', id: row.id, count: 1 }, { refreshMs: NEXT_FIRE_REFRESH_MS });
+  const planning = planningOf(row);
+  const query = useQuery(TOOL, paused || planning ? null : { action: 'scheduleNext', id: row.id, count: 1 }, { refreshMs: NEXT_FIRE_REFRESH_MS });
   if (paused) return <p className="hint" data-field="next-fire">{PAUSED_TEXT}</p>;
+  if (planning) return <p className="hint" data-field="next-fire">{planning}</p>;
   return (
     <div data-field="next-fire">
       <QueryView query={query} what={`the next fire of ${row.id}`} lines={1} options={{ isEmpty: (data) => nextTimesOf(data).length === 0 }}
-        empty={<p className="hint">{noFireTimeText(String(row.kind ?? ''), typeof row.endAt === 'number' ? row.endAt : null)}</p>}>
+        empty={<p className="hint">{noTimeText(row)}</p>}>
         {(data) => {
           const next = nextTimesOf(data)[0]!;
           return <p>Next fire: {when(next.at)} <span className="hint">your time</span>{next.local && <> · <span className="mono">{next.local}</span></>}{next.overdue && <span className="hint" data-field="overdue"> ({OVERDUE_TEXT})</span>}</p>;
@@ -258,7 +285,7 @@ export function ScheduleDetail({ row }: { row: Row }) {
           <h3>Next fire times</h3>
           <p className="hint" data-field="next-fire">{PAUSED_TEXT}</p>
         </section>
-      ) : <NextTimes id={row.id} kind={String(row.kind ?? '')} endAt={typeof row.endAt === 'number' ? row.endAt : null} />}
+      ) : <NextTimes row={row} />}
       <ScheduleHistory id={row.id} />
       <div className="orch-facts">
         <button type="button" className="btn btn-subtle btn-sm" onClick={() => setDuplicating(true)}>Duplicate</button>

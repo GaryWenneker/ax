@@ -1718,13 +1718,14 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
     let who = actor();
     // The planned next fire, as `schedules` and `scheduleShow` answer it
     // (`nextFire`, review 09 round 12): an enabled time-based schedule with
-    // none left is finished.
+    // none left is finished; one whose next fire cannot be worked out says
+    // so and is not finished (`nextFireError`, round 13).
     let show = |record: &schedule::ScheduleRecord| {
-        let next = describe::next_fire(record, runs::now_ms());
+        let described = describe::described(record, runs::now_ms());
         println!(
-            "{:<24} {:<8} agent {:<24} next {}",
+            "{:<24} {:<8} agent {:<24} {}",
             record.schedule.id,
-            if describe::finished(record, next) {
+            if described.finished() {
                 "finished"
             } else if record.enabled {
                 "active"
@@ -1732,7 +1733,11 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
                 "paused"
             },
             record.schedule.agent,
-            describe::next_fire_text(record, next)
+            if described.next_fire_error.is_some() {
+                format!("next fire {}", described.next_fire_line())
+            } else {
+                format!("next {}", described.next_fire_line())
+            }
         );
         println!("  {}", describe::trigger(&record.schedule));
     };

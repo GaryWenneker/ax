@@ -2565,6 +2565,8 @@ test('review 09-12: a schedule with no fire time left is finished, and an overdu
   test.setTimeout(90_000);
   dropSchedule('e2e-ended');
   dropSchedule('e2e-late');
+  dropSchedule('e2e-unplanned');
+  storeSchedule({ id: 'e2e-unplanned', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'unplanned' }, true);
   storeSchedule({ id: 'e2e-ended', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'ended' }, true);
   storeSchedule({ id: 'e2e-late', agent: 'e2e-writer', trigger: { kind: 'cron', expression: '0 9 * * *' }, timezone: 'UTC', overlap: 'skip', missed: 'runOnce', prompt: 'late' }, true);
   try {
@@ -2572,10 +2574,11 @@ test('review 09-12: a schedule with no fire time left is finished, and an overdu
     await page.route(TOOL, async (route) => {
       if (actionOf(route) !== 'schedules') return route.continue();
       const response = await route.fetch();
-      const json = await response.json() as { structuredContent?: { schedules?: { schedule?: { id?: string; endAt?: unknown }; nextRunAt?: unknown; nextFire?: unknown }[] } };
+      const json = await response.json() as { structuredContent?: { schedules?: { schedule?: { id?: string; endAt?: unknown }; nextRunAt?: unknown; nextFire?: unknown; nextFireError?: unknown }[] } };
       for (const entry of json.structuredContent?.schedules ?? []) {
         if (entry.schedule?.id === 'e2e-ended') { entry.nextRunAt = null; entry.nextFire = null; entry.schedule.endAt = Date.now() - 86_400_000; }
         if (entry.schedule?.id === 'e2e-late') entry.nextFire = { at: Date.now() - 3_600_000, overdue: true };
+        if (entry.schedule?.id === 'e2e-unplanned') { entry.nextFire = null; entry.nextFireError = 'invalid definition: timezone "Mars/Olympus" is not known'; }
       }
       return route.fulfill({ response, json });
     });
@@ -2590,11 +2593,17 @@ test('review 09-12: a schedule with no fire time left is finished, and an overdu
     const mark = late.locator('[data-field="next-run-overdue"]');
     await expect(mark).toHaveText('(overdue)');
     await expect(mark).toHaveAttribute('title', 'overdue: passed without a fire; the scheduler fires it on its next pass once it runs');
+    // Review 09-13: a schedule whose next fire cannot be worked out is not finished; it says why it does not fire.
+    const unplanned = scheduleRow(page, 'e2e-unplanned');
+    await expect(unplanned.getByText('Not firing', { exact: true })).toBeVisible();
+    await expect(unplanned).not.toContainText('finished');
+    await expect(unplanned.locator('[data-field="planning-detail"]')).toHaveText('Not firing: its next fire time cannot be worked out: invalid definition: timezone "Mars/Olympus" is not known — fix the schedule or pause it');
     await axeClean(page, 'finished and overdue rows at 1280');
     await page.unrouteAll({ behavior: 'wait' });
   } finally {
     dropSchedule('e2e-ended');
     dropSchedule('e2e-late');
+    dropSchedule('e2e-unplanned');
   }
 });
 
