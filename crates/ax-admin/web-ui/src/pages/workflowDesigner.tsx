@@ -39,7 +39,7 @@ interface Drag {
 }
 
 /** The designer: palette and tools, canvas, list view, configuration panel and problems. */
-export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledReason, onDraftProblem, storedId = null }: {
+export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledReason, onDraftProblem, storedId = null, triggers = null }: {
   doc: WorkflowDoc;
   onChange: (doc: WorkflowDoc) => void;
   problems: readonly Problem[];
@@ -47,6 +47,8 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
   disabledReason?: string | undefined;
   /** The id of the stored workflow being edited: its id field is read-only, as the schedule form's is (review round 5, A1). Null for a new one. */
   storedId?: string | null | undefined;
+  /** What starts this workflow (SPEC-10 U2: trigger badges), shown over the canvas; null for none to show. */
+  triggers?: ReactNode;
   /** A field of the panel holds text that does not read (not stored), or null: the editor holds Save while it does. */
   onDraftProblem?: ((problem: string | null) => void) | undefined;
 }) {
@@ -375,6 +377,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
       </div>
       {disabled && disabledReason && <p className="hint wf-disabled">{disabledReason}</p>}
       <p className="hint wf-status" role="status" aria-live="polite">{status}</p>
+      {triggers}
       <div className="wf-canvas-wrap" ref={wrapRef}>
         <svg ref={svgRef} className={`wf-canvas${connectFrom ? ' wf-canvas--connecting' : ''}`} width={width} height={CANVAS_H} role="group" aria-label="Workflow canvas"
           onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { drag.current = null; setDragAt(null); setLinkAt(null); }}>
@@ -384,7 +387,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
             </marker>
           </defs>
           <rect className="wf-backdrop" x={0} y={0} width={width} height={CANVAS_H} />
-          <g transform={`translate(${v.x},${v.y}) scale(${v.k})`}>
+          <g className="wf-viewport" transform={`translate(${v.x},${v.y}) scale(${v.k})`}>
             {edges.map((e) => {
               const from = boxes.get(e.from);
               const to = boxes.get(e.to);

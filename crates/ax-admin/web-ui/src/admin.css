@@ -281,6 +281,9 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .wf-edge-label-bg.has-problem { stroke: var(--danger); }
 .wf-edge-label--problem { fill: var(--danger); }
 .wf-link-preview { fill: none; stroke: var(--accent-text); stroke-width: 2; stroke-dasharray: 4 3; pointer-events: none; }
+.wf-triggers { display: grid; gap: 6px; min-width: 0; }
+.wf-trigger-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.wf-trigger { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .wf-side { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: start; min-width: 0; }
 .wf-panel, .wf-list, .wf-problems { display: grid; gap: 8px; min-width: 0; }
 .wf-panel-title { margin: 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }

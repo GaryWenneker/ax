@@ -11,9 +11,10 @@ import DataTable, { type DataColumn } from '../components/DataTable';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
   agentRows, heldBack, OVERDUE_TEXT, keptRead, nextTimesOf, noFireTimeText, refusedFire, runRows, saveRefusal, scheduleRows, upcomingCappedInWeek, upcomingDays, upcomingInWeek, upcomingOf, NOT_FIRING, viewerZone, weekDays, when, eventTypesOf, FINISHED, finishedStatus, finishedText, planningNotFiring, nextRunNote,
+  scheduleTargetOf, scheduleWorkflowRuns,
   type LastFire, type Row,
 } from '../orchestrationModel';
-import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, type EventFilters } from '../orchestrationPagesModel';
+import { eventDetailOf, eventQuery, eventRows, EVENT_OUTCOMES, withScheduleTargets, type EventFilters } from '../orchestrationPagesModel';
 import { hashFor } from '../pages';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -29,6 +30,26 @@ const TOOL = 'ax_orchestration';
 /** A link to one run on the Runs page. */
 export function RunLink({ id }: { id: string }) {
   return <a className="mono" href={hashFor('agent-runs', `run:${id}`)}>run {short(id)}</a>;
+}
+
+/** A workflow by name, linked to the Workflows page, where it is edited and its runs are listed (SPEC-10 U2). */
+export function WorkflowLink({ id }: { id: string }) {
+  return <a className="mono" href={hashFor('agent-workflows')}>{id}</a>;
+}
+
+/** A run a schedule started: an agent run on the Runs page, or a workflow run on the Workflows page. */
+export function TargetRunLink({ id, workflow }: { id: string; workflow: string | null }) {
+  return workflow
+    ? <a className="mono" href={hashFor('agent-workflows')} aria-label={`workflow run ${short(id)} of ${workflow}`}>workflow run {short(id)}</a>
+    : <RunLink id={id} />;
+}
+
+/** What a schedule starts, in its table cell and its drawer: the agent, or the workflow as a link. */
+export function ScheduleTarget({ row }: { row: Row }) {
+  const target = scheduleTargetOf(row);
+  return target.kind === 'workflow'
+    ? <span data-field="target"><span className="hint">workflow </span><WorkflowLink id={target.id} /></span>
+    : <span data-field="target"><span className="hint">agent </span>{target.id}</span>;
 }
 
 const lastFireOfRow = (row: Row): LastFire | null => (row.lastOutcome
@@ -247,9 +268,27 @@ function LastFireFacts({ row }: { row: Row }) {
         <div><dt>When</dt><dd>{when(fire.at)}</dd></div>
         <div><dt>Outcome</dt><dd>{fire.outcome.replace(/_/g, ' ')}</dd></div>
         <div><dt>Reason</dt><dd>{fire.reason || '-'}</dd></div>
-        <div><dt>Run</dt><dd>{fire.runId ? <RunLink id={fire.runId} /> : 'none was started'}</dd></div>
+        <div><dt>Run</dt><dd>{fire.runId ? <TargetRunLink id={fire.runId} workflow={scheduleTargetOf(row).kind === 'workflow' ? scheduleTargetOf(row).id : null} /> : 'none was started'}</dd></div>
       </dl>
     </>
+  );
+}
+
+/** The workflow runs a schedule that starts a workflow started, newest first (SPEC-10 U2). */
+function WorkflowScheduleHistory({ id, workflow }: { id: string; workflow: string }) {
+  const query = useQuery(TOOL, { action: 'workflowRuns', id: workflow, limit: 100 }, { refreshMs: SCHEDULE_REFRESH_MS });
+  return (
+    <section aria-label={`History of ${id}`}>
+      <h3>History</h3>
+      <QueryView query={query} what="the history" lines={3} options={{ isEmpty: (data) => scheduleWorkflowRuns(data, id).length === 0 }}
+        empty={<p className="hint">This schedule has started no workflow run yet.</p>}>
+        {(data) => (
+          <ol className="orch-times">
+            {scheduleWorkflowRuns(data, id).map((run) => <li key={run.id}>{when(run.created)} <TargetRunLink id={run.id} workflow={workflow} /> <State value={run.state} /></li>)}
+          </ol>
+        )}
+      </QueryView>
+    </section>
   );
 }
 
@@ -280,6 +319,7 @@ export function ScheduleDetail({ row }: { row: Row }) {
       <section aria-label={`What ${row.id} does`}>
         <h3>What it does</h3>
         <p data-field="description">{String(row.description ?? row.trigger ?? '')}</p>
+        <p>Starts: <ScheduleTarget row={row} /></p>
       </section>
       <section aria-label={`Last fire of ${row.id}`}>
         <h3>Last fire</h3>
@@ -292,7 +332,7 @@ export function ScheduleDetail({ row }: { row: Row }) {
           <p className="hint" data-field="next-fire">{PAUSED_TEXT}</p>
         </section>
       ) : <NextTimes row={row} />}
-      <ScheduleHistory id={row.id} />
+      {scheduleTargetOf(row).kind === 'workflow' ? <WorkflowScheduleHistory id={row.id} workflow={scheduleTargetOf(row).id} /> : <ScheduleHistory id={row.id} />}
       <div className="orch-facts">
         <button type="button" className="btn btn-subtle btn-sm" onClick={() => setDuplicating(true)}>Duplicate</button>
       </div>
@@ -303,7 +343,7 @@ export function ScheduleDetail({ row }: { row: Row }) {
 
 export const SCHEDULE_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'id', label: 'Schedule', search: true },
-  { key: 'agent', label: 'Agent', filter: true, search: true },
+  { key: 'starts', label: 'Starts', filter: true, search: true, render: (row) => <ScheduleTarget row={row} /> },
   { key: 'trigger', label: 'Fires', search: true },
   { key: 'status', label: 'Status', filter: true, render: (row) => <ScheduleStatus row={row} /> },
   { key: 'nextRun', label: 'Next run', render: (row) => <NextRunCell row={row} /> },
@@ -375,7 +415,7 @@ export function SchedulesPage() {
   else goodAgents.current = keptRead(goodAgents.current, agents.result);
   const names = agentRows((goodAgents.current ?? null) as Parameters<typeof agentRows>[0]).filter((row) => row.status !== 'archived').map((row) => row.id);
   return (
-    <Frame title="Schedules" about="When agents run. A schedule is its own record; an agent can have several. New and duplicated schedules are paused.">
+    <Frame title="Schedules" about="When agents and workflows run. A schedule is its own record and starts one agent or one workflow; an agent can have several. New and duplicated schedules are paused.">
       <PageCard title="Schedules" actions={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}>New schedule</button>}>
         <Listing query={query} what="the schedules" degraded={degraded} rows={scheduleRows} empty="No schedules yet. Create one with `ax schedule create`.">
           {(data) => (
@@ -386,10 +426,10 @@ export function SchedulesPage() {
         </Listing>
       </PageCard>
       {creating && (goodAgents.current !== null
-        ? <ScheduleEditor agents={names} agentsFailed={failureOf(agents)} onClose={() => setCreating(false)} />
+        ? <ScheduleEditor agents={names} agentsFailed={failureOf(agents)} workflowTarget onClose={() => setCreating(false)} />
         : failureOf(agents) ? <ErrorState title="The agents could not be read, so no schedule can be made" message={failureOf(agents)} onRetry={agents.refetch} />
         : <Skeleton lines={4} />)}
-      {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} onClose={() => setEditing(null)} />}
+      {editing && <ScheduleEditor key={editing} agents={[]} editId={editing} workflowTarget onClose={() => setEditing(null)} />}
       <UpcomingCard />
     </Frame>
   );
@@ -416,10 +456,15 @@ const NO_FILTERS: EventFilters = { type: '', outcome: '', correlation: '', fromR
 export function EventDetail({ id }: { id: string }) {
   // Read again as often as the list, so an open detail follows the event once it is handled (review 09-7).
   const query = useQuery(TOOL, { action: 'event', id }, { refreshMs: EVENT_REFRESH_MS });
+  // The event names a schedule's agent only: the schedules read says which start a workflow (SPEC-10 U2).
+  // Read afresh when the detail opens: a list read earlier may predate a schedule the event names.
+  const schedules = useQuery(TOOL, { action: 'schedules' }, { maxAgeMs: 0, refreshMs: EVENT_REFRESH_MS });
+  const schedulesFailed = failureOf(schedules);
   return (
     <QueryView query={query} what="the event" empty="" lines={5}>
       {(data) => {
         const event = eventDetailOf(data);
+        const rows = withScheduleTargets(event.rows, schedules.result && !schedules.result.isError ? schedules.result.structuredContent : null);
         return (
           <div className="orch-tab">
             <dl className="orch-dl">
@@ -437,12 +482,15 @@ export function EventDetail({ id }: { id: string }) {
             </p>
             <section aria-label="Listening schedules">
               <h3>Listening schedules</h3>
-              {event.rows.length === 0 ? <p className="hint">No schedule listens for {event.type}.</p> : (
+              {schedulesFailed && rows.some((row) => !row.agent && !row.workflow) && (
+                <p className="orch-degraded" role="alert">The schedules could not be read, so a schedule that starts a workflow is not named with it: {schedulesFailed.replace(/[.\s]+$/, '')}.</p>
+              )}
+              {rows.length === 0 ? <p className="hint">No schedule listens for {event.type}.</p> : (
                 <ul className="orch-flows">
-                  {event.rows.map((row) => (
+                  {rows.map((row) => (
                     <li key={row.schedule} data-schedule={row.schedule}>
-                      <span className="mono">{row.schedule}</span>{row.agent ? <span className="hint"> ({row.agent})</span> : null}{' '}
-                      <State value={row.outcome} /> <span>{row.reason}</span>{row.runId ? <> <RunLink id={row.runId} /></> : null}
+                      <span className="mono">{row.schedule}</span>{row.workflow ? <span className="hint"> (workflow <WorkflowLink id={row.workflow} />)</span> : row.agent ? <span className="hint"> ({row.agent})</span> : null}{' '}
+                      <State value={row.outcome} /> <span>{row.reason}</span>{row.runId ? <> <TargetRunLink id={row.runId} workflow={row.workflow} /></> : null}
                     </li>
                   ))}
                 </ul>

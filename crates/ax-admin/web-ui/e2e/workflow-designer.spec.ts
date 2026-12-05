@@ -1390,3 +1390,208 @@ test('10-R5 finding A2, 10-R6 finding 1, 10-R7: a refused Reject keeps its dialo
     expect(nodeOf(run, 'gate').message).toContain('not before the release');
   });
 });
+
+// ---------------------------------------------------------------------------------------------
+// A workflow as the target of a schedule and of an event, made in the admin, and the trigger
+// badges in the designer (SPEC-10 U2, AOO-10-02); zoom and pan of the designer (U1, AOO-10-01).
+
+const scheduleShown = (id: string) => JSON.parse(ax('schedule', 'show', id, '--json')) as { schedule: Record<string, unknown>; enabled: boolean; lastFire?: { runId?: string | null } | null };
+const dropScheduleIfThere = (id: string) => { if (ax('schedule', 'list').includes(id)) ax('schedule', 'delete', id); };
+const schedulesRow = (page: Page, id: string) => page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ has: page.getByRole('cell', { name: id, exact: true }) });
+const TARGET_SCHEDULES = ['e2e-wf-nightly', 'e2e-wf-needs', 'e2e-wf-on-event'];
+
+test('10-02: a schedule made in the admin starts a workflow; a required input is refused; the event detail and the designer name it', async ({ page }) => {
+  test.setTimeout(240_000);
+  for (const id of TARGET_SCHEDULES) dropScheduleIfThere(id);
+  storeWorkflow({ id: 'e2e-targeted', name: 'E2E targeted', nodes: [{ id: 'ask', kind: 'approval' }] });
+  storeWorkflow({ id: 'e2e-needs-input', name: 'E2E needs input', inputs: { site: { type: 'string', required: true } }, nodes: [{ id: 'ask', kind: 'approval' }] });
+  try {
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await connect(page);
+    await page.goto('/#/agents/schedules');
+    await page.getByRole('button', { name: 'New schedule' }).click();
+    const editor = page.getByRole('region', { name: 'New schedule' });
+    await editor.getByRole('textbox', { name: 'Id' }).fill('e2e-wf-needs');
+    const starts = editor.getByRole('radiogroup', { name: 'Starts' });
+    await expect(starts.getByRole('radio', { name: 'Agent' })).toHaveAttribute('aria-checked', 'true');
+    await starts.getByRole('radio', { name: 'Workflow' }).click();
+    // The agent field gives way to the workflow picker, which lists the stored workflows.
+    await expect(editor.getByRole('combobox', { name: 'Agent' })).toHaveCount(0);
+    const flow = editor.getByRole('combobox', { name: 'Workflow' });
+    await expect(flow.getByRole('option', { name: 'e2e-targeted (E2E targeted)' })).toHaveCount(1);
+    await expect(flow.getByRole('option', { name: 'e2e-release (E2E release)' })).toHaveCount(1);
+    await expect(editor.getByText('Choose a workflow.')).toBeVisible();
+    await flow.selectOption('e2e-needs-input');
+    await expect(editor.getByRole('textbox', { name: 'Input' })).toBeVisible();
+    await expect(editor.getByRole('textbox', { name: 'Prompt' })).toHaveCount(0);
+    await editor.getByRole('radiogroup', { name: 'Trigger' }).getByRole('radio', { name: 'manual' }).click();
+    await editor.getByRole('button', { name: 'Check and preview' }).click();
+    await expect(editor.getByRole('region', { name: 'Preview' })).toBeVisible();
+    // The server refuses a workflow with a required input that has no default, and its words are shown.
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    const refused = editor.getByRole('alert').filter({ hasText: 'The schedule was not saved' });
+    await expect(refused).toContainText('requires input site');
+    expect(ax('schedule', 'list')).not.toContain('e2e-wf-needs');
+    await axeClean(page, 'schedule editor with a workflow target');
+
+    // Another workflow, an input and a cron: stored as `workflow`, without an agent.
+    await editor.getByRole('textbox', { name: 'Id' }).fill('e2e-wf-nightly');
+    await flow.selectOption('e2e-targeted');
+    await editor.getByRole('textbox', { name: 'Input' }).fill('nightly release');
+    await editor.getByRole('radiogroup', { name: 'Trigger' }).getByRole('radio', { name: 'cron' }).click();
+    await editor.getByRole('textbox', { name: 'Cron expression' }).fill('0 3 * * *');
+    await editor.getByRole('button', { name: 'Check and preview' }).click();
+    await expect(editor.getByRole('region', { name: 'Preview' })).toContainText('Next ten');
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByText('The schedule was stored, paused.')).toBeVisible();
+    const stored = scheduleShown('e2e-wf-nightly');
+    expect(stored.schedule.workflow).toBe('e2e-targeted');
+    expect(stored.schedule.agent).toBeUndefined();
+    expect(stored.schedule.prompt).toBe('nightly release');
+    expect(stored.enabled).toBe(false);
+
+    // The list says what it starts, as a link to the workflow; the drawer too.
+    const row = schedulesRow(page, 'e2e-wf-nightly');
+    await expect(row.locator('[data-field="target"]')).toHaveText('workflow e2e-targeted');
+    await expect(row.getByRole('link', { name: 'e2e-targeted' })).toHaveAttribute('href', '#/agents/workflows');
+    await row.getByRole('button', { name: 'Open e2e-wf-nightly' }).click();
+    const drawer = page.getByRole('dialog', { name: 'e2e-wf-nightly' });
+    await expect(drawer.getByRole('region', { name: 'What e2e-wf-nightly does' })).toContainText('Starts: workflow e2e-targeted');
+    await expect(drawer.getByRole('region', { name: 'History of e2e-wf-nightly' })).toContainText('This schedule has started no workflow run yet.');
+    await axeClean(page, 'schedule drawer of a workflow schedule');
+    await page.keyboard.press('Escape');
+
+    // Edit reads the stored target back: Workflow, with its workflow chosen; what it starts stays.
+    await row.getByRole('button', { name: 'Edit e2e-wf-nightly' }).click();
+    const edit = page.getByRole('region', { name: 'Edit e2e-wf-nightly' });
+    const editStarts = edit.getByRole('radiogroup', { name: 'Starts' });
+    await expect(editStarts.getByRole('radio', { name: 'Workflow' })).toHaveAttribute('aria-checked', 'true');
+    await expect(editStarts.getByRole('radio', { name: 'Workflow' })).toBeDisabled();
+    await expect(edit.getByRole('combobox', { name: 'Workflow' })).toHaveValue('e2e-targeted');
+    await expect(edit.getByRole('textbox', { name: 'Input' })).toHaveValue('nightly release');
+    await page.screenshot({ path: path.join(SHOTS, 'schedule-workflow-target-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
+    await edit.getByRole('button', { name: 'Close' }).click();
+
+    // An event schedule that starts the workflow: the event detail names the workflow and its run.
+    fs.writeFileSync(path.join(ALPHA_DIR, 'e2e-wf-on-event.json'), JSON.stringify({ id: 'e2e-wf-on-event', workflow: 'e2e-targeted', trigger: { kind: 'event', eventType: 'custom.e2e-wf' }, timezone: 'UTC', overlap: 'parallel', maxConcurrent: 5, missed: 'skip', prompt: 'on e2e-wf' }));
+    ax('schedule', 'create', path.join(ALPHA_DIR, 'e2e-wf-on-event.json'), '--create');
+    ax('schedule', 'resume', 'e2e-wf-on-event');
+    const event = JSON.parse(ax('event', 'emit', 'custom.e2e-wf', '--source', 'e2e-ci', '--json')) as { id: string };
+    await expect.poll(() => (JSON.parse(ax('event', 'list', '--type', 'custom.e2e-wf', '--json')) as { id: string; outcomeSummary: string }[]).find((e) => e.id === event.id)?.outcomeSummary ?? '', { timeout: 60_000 }).toBe('1 schedule: 1 started');
+    await page.goto('/#/agents/events');
+    await page.getByRole('button', { name: `Open event custom.e2e-wf ${event.id.slice(0, 8)}` }).click();
+    const listening = page.getByRole('dialog').getByRole('region', { name: 'Listening schedules' });
+    const line = listening.locator('[data-schedule="e2e-wf-on-event"]');
+    await expect(line).toContainText('(workflow e2e-targeted)');
+    await expect(line.getByRole('link', { name: /^workflow run .+ of e2e-targeted$/ })).toHaveAttribute('href', '#/agents/workflows');
+    await axeClean(page, 'event detail of a workflow schedule');
+    await page.keyboard.press('Escape');
+
+    // The designer names what starts the workflow: kind, words, active or paused.
+    await page.goto('/#/agents/workflows');
+    await page.getByRole('button', { name: 'Edit e2e-targeted' }).click();
+    const triggers = page.getByRole('region', { name: 'What starts e2e-targeted' });
+    await expect(triggers.locator('[data-trigger]')).toHaveCount(2);
+    await expect(triggers.locator('[data-trigger="e2e-wf-nightly"]')).toContainText('cron');
+    await expect(triggers.locator('[data-trigger="e2e-wf-nightly"]')).toContainText('paused');
+    await expect(triggers.locator('[data-trigger="e2e-wf-on-event"]')).toContainText('event');
+    await expect(triggers.locator('[data-trigger="e2e-wf-on-event"]')).toContainText('custom.e2e-wf');
+    await expect(triggers.locator('[data-trigger="e2e-wf-on-event"]')).toContainText('active');
+    await axeClean(page, 'designer with trigger badges');
+    await page.screenshot({ path: path.join(SHOTS, 'designer-triggers-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+
+    // A workflow nothing starts says so; a refused schedules read is said, never as "no triggers".
+    await page.getByRole('button', { name: 'Edit e2e-needs-input' }).click();
+    await expect(page.getByRole('region', { name: 'What starts e2e-needs-input' })).toContainText('No schedule or event starts this workflow.');
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.route(TOOL, async (route) => {
+      const args = route.request().postDataJSON() as { arguments?: { action?: string }; action?: string };
+      if ((args.arguments?.action ?? args.action) === 'schedules') return route.fulfill({ json: { isError: true, text: 'schedules read refused by the e2e story', structuredContent: null } });
+      return route.continue();
+    });
+    await page.reload();
+    await page.getByRole('button', { name: 'Edit e2e-targeted' }).click();
+    const failed = page.getByRole('region', { name: 'What starts e2e-targeted' });
+    await expect(failed.getByRole('alert')).toContainText('schedules read refused by the e2e story');
+    await expect(failed).not.toContainText('No schedule or event starts this workflow.');
+    // Either the last list read, said to be that, or no list at all with why: never an empty one.
+    await expect(failed.getByRole('alert')).toContainText(/This is the last list read|what starts e2e-targeted is not known/);
+    await axeClean(page, 'designer with a refused schedules read');
+    await page.unroute(TOOL);
+  } finally {
+    const run = (() => { try { return scheduleShown('e2e-wf-on-event').lastFire?.runId ?? null; } catch { return null; } })();
+    if (run) { try { ax('workflow', 'cancel', run); } catch { /* already ended */ } }
+    for (const id of TARGET_SCHEDULES) dropScheduleIfThere(id);
+  }
+});
+
+/** The designer's view transform: translate x, y and scale k. */
+async function viewOf(page: Page): Promise<{ x: number; y: number; k: number }> {
+  const transform = await canvas(page).locator('.wf-viewport').getAttribute('transform');
+  const m = /translate\(([-\d.e]+),([-\d.e]+)\) scale\(([-\d.e]+)\)/.exec(transform ?? '');
+  if (!m) throw new Error(`no view transform in ${transform}`);
+  return { x: Number(m[1]), y: Number(m[2]), k: Number(m[3]) };
+}
+
+test('10-01 zoom and pan: the buttons, the keys, the wheel and a background drag change the view; Fit restores it', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Edit e2e-release' }).click();
+  await expect(nodeOn(page, 'write')).toBeVisible();
+  // The fitted view once the canvas has its width.
+  await expect(async () => {
+    const first = await viewOf(page);
+    await page.waitForTimeout(250);
+    expect(await viewOf(page)).toEqual(first);
+  }).toPass({ timeout: 10_000 });
+  const fitted = await viewOf(page);
+  const tools = page.getByRole('toolbar', { name: 'Designer tools' });
+
+  // The buttons: in scales up around the centre, out scales down.
+  await tools.getByRole('button', { name: /^Zoom in/ }).click();
+  await expect.poll(async () => (await viewOf(page)).k).toBeCloseTo(fitted.k * 1.25, 5);
+  await tools.getByRole('button', { name: /^Zoom out/ }).click();
+  await tools.getByRole('button', { name: /^Zoom out/ }).click();
+  await expect.poll(async () => (await viewOf(page)).k).toBeCloseTo(fitted.k * 1.25 * 0.8 * 0.8, 5);
+  await tools.getByRole('button', { name: /^Fit/ }).click();
+  await expect.poll(() => viewOf(page)).toEqual(fitted);
+
+  // The keys, with a node focused: + and - zoom, 0 fits.
+  await nodeOn(page, 'write').focus();
+  await page.keyboard.press('+');
+  await expect.poll(async () => (await viewOf(page)).k).toBeGreaterThan(fitted.k);
+  await page.keyboard.press('0');
+  await expect.poll(() => viewOf(page)).toEqual(fitted);
+  await page.keyboard.press('-');
+  await expect.poll(async () => (await viewOf(page)).k).toBeLessThan(fitted.k);
+  await page.keyboard.press('0');
+  await expect.poll(() => viewOf(page)).toEqual(fitted);
+
+  // The wheel zooms around the pointer, and the page does not scroll.
+  const box = (await canvas(page).boundingBox())!;
+  const scrolled = await page.evaluate(() => window.scrollY);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -400);
+  await expect.poll(async () => (await viewOf(page)).k).toBeGreaterThan(fitted.k);
+  const zoomedIn = await viewOf(page);
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+  await page.mouse.wheel(0, 800);
+  await expect.poll(async () => (await viewOf(page)).k).toBeLessThan(zoomedIn.k);
+
+  // A drag on the background pans by the distance dragged; the scale stays.
+  const before = await viewOf(page);
+  await dragBetween(page, { x: box.x + 8, y: box.y + 8 }, { x: box.x + 128, y: box.y + 68 });
+  await expect.poll(async () => (await viewOf(page)).x).toBeCloseTo(before.x + 120, 0);
+  const panned = await viewOf(page);
+  expect(panned.y).toBeCloseTo(before.y + 60, 0);
+  expect(panned.k).toBeCloseTo(before.k, 5);
+  // Nothing was selected or moved by the pan: the stored layout is as it was.
+  await expect(status(page)).not.toContainText('Moved');
+
+  await axeClean(page, 'designer zoomed and panned');
+  await tools.getByRole('button', { name: /^Fit/ }).click();
+  await expect.poll(() => viewOf(page)).toEqual(fitted);
+});

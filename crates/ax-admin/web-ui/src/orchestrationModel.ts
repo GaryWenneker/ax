@@ -108,8 +108,11 @@ export function scheduleRows(raw: unknown): Row[] {
     // Review 09-13: why the server cannot work out the next fire (a stored zone or expression that no
     // longer parses); null when it can, or from an older server.
     const nextFireError = text(record.nextFireError).trim() || null;
+    // SPEC-10 U2: a schedule starts an agent or a workflow; `starts` says which in words.
+    const workflow = text(s.workflow) || null;
     return {
-      id: text(s.id), agent: text(s.agent), trigger: text(d.trigger) || describeTrigger(s.trigger, text(s.timezone) || 'UTC'),
+      id: text(s.id), agent: text(s.agent), workflow, starts: workflow ? `workflow ${workflow}` : `agent ${text(s.agent)}`,
+      trigger: text(d.trigger) || describeTrigger(s.trigger, text(s.timezone) || 'UTC'),
       kind,
       endAt: num(s.endAt),
       // Review 09-14: the window and a once's own time, so a finished once says why (`finishedText`).
@@ -262,15 +265,56 @@ export function workflowRows(raw: unknown): Row[] {
   });
 }
 
+/** What a schedule row starts (SPEC-10 U2): its workflow when it has one, else its agent. */
+export function scheduleTargetOf(row: Row): { kind: 'agent' | 'workflow'; id: string } {
+  return typeof row.workflow === 'string' && row.workflow ? { kind: 'workflow', id: row.workflow } : { kind: 'agent', id: String(row.agent ?? '') };
+}
+
+/** One stored workflow as the schedule editor's picker lists it: its id, and its name when it has one. */
+export interface WorkflowChoice { id: string; label: string }
+
+/** The `workflows` answer as picker choices, ordered by id. */
+export function workflowChoices(raw: unknown): WorkflowChoice[] {
+  return workflowRows(raw).filter((row) => row.id)
+    .map((row) => ({ id: row.id, label: row.name && row.name !== row.id ? `${row.id} (${String(row.name)})` : row.id }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** A schedule that starts a workflow, as the designer lists it (SPEC-10 U2: trigger badges). */
+export interface WorkflowTrigger { id: string; kind: string; description: string; status: 'active' | 'paused' }
+
+/** The schedules in a `schedules` answer that start `workflowId`, ordered by id. */
+export function workflowTriggers(raw: unknown, workflowId: string): WorkflowTrigger[] {
+  if (!isRecord(raw)) return [];
+  return list(raw.schedules).flatMap((record) => {
+    const s = isRecord(record.schedule) ? record.schedule : {};
+    if (!workflowId || text(s.workflow) !== workflowId) return [];
+    const d = isRecord(record.description) ? record.description : {};
+    const kind = isRecord(s.trigger) ? text(s.trigger.kind) : '';
+    return [{ id: text(s.id), kind: kind || 'unknown', description: text(d.trigger) || describeTrigger(s.trigger, text(s.timezone) || 'UTC'), status: record.enabled === true ? 'active' as const : 'paused' as const }];
+  }).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** One trigger in words, for its badge's accessible name and the list beside the canvas. */
+export function workflowTriggerText(trigger: WorkflowTrigger): string {
+  return `${trigger.id}: ${trigger.kind}, ${trigger.description}, ${trigger.status}`;
+}
+
 export interface NodeRow { node: string; state: string; message: string; runId: string | null }
-export interface WorkflowRunRow { id: string; workflow: string; state: string; created: number | null; nodes: NodeRow[] }
+export interface WorkflowRunRow { id: string; workflow: string; state: string; created: number | null; nodes: NodeRow[]; scheduleId: string | null; triggerKind: string }
 
 export function workflowRunRows(raw: unknown): WorkflowRunRow[] {
   if (!isRecord(raw)) return [];
   return list(raw.workflowRuns).map((r) => ({
     id: text(r.id), workflow: text(r.workflowId), state: text(r.state), created: num(r.createdAt),
+    scheduleId: text(r.scheduleId) || null, triggerKind: text(r.triggerKind),
     nodes: list(r.nodes).map((n) => ({ node: text(n.node), state: text(n.state), message: text(n.message), runId: text(n.runId) || null })),
   }));
+}
+
+/** The workflow runs one schedule started (SPEC-10 U2), newest first: its history when it starts a workflow. */
+export function scheduleWorkflowRuns(raw: unknown, scheduleId: string): WorkflowRunRow[] {
+  return workflowRunRows(raw).filter((run) => run.scheduleId === scheduleId).sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
 }
 
 /** The six states a capability can be in, with the words shown for each. */
@@ -382,6 +426,8 @@ export interface FilterRow { key: string; value: string }
  * one is not sent, so the server's default applies (SPEC-09 U1, U2).
  */
 export interface ScheduleForm {
+  /** What a fire starts (SPEC-10 U2): an agent, or a workflow stored as `workflow: id`. */
+  target: 'agent' | 'workflow'; workflow: string;
   id: string; agent: string; kind: 'cron' | 'interval' | 'once' | 'startup' | 'manual' | 'event';
   expression: string; everyMinutes: number; at: string; eventType: string;
   timezone: string; overlap: string; missed: string; prompt: string;
@@ -392,6 +438,7 @@ export interface ScheduleForm {
 }
 
 export const EMPTY_SCHEDULE: ScheduleForm = {
+  target: 'agent', workflow: '',
   id: '', agent: '', kind: 'cron', expression: '*/30 * * * *', everyMinutes: 30, at: '', eventType: 'git.commit',
   // SPEC-09 C2: a new schedule runs once after the times it missed.
   timezone: 'UTC', overlap: 'skip', missed: 'runOnce', prompt: '',
@@ -477,7 +524,7 @@ export function scheduleBody(form: ScheduleForm): Record<string, unknown> {
     if (form.allowSelf) trigger.allowSelf = true;
     if (set(form.maxAgeSecs)) trigger.maxAgeSecs = whole(form.maxAgeSecs) ?? form.maxAgeSecs;
   } else trigger = { kind: form.kind };
-  const body: Record<string, unknown> = { id: form.id.trim(), agent: form.agent, trigger, timezone: form.timezone, overlap: form.overlap, missed: form.missed, prompt: form.prompt };
+  const body: Record<string, unknown> = { id: form.id.trim(), ...(form.target === 'workflow' ? { workflow: form.workflow } : { agent: form.agent }), trigger, timezone: form.timezone, overlap: form.overlap, missed: form.missed, prompt: form.prompt };
   for (const key of ['maxRunsPerHour', 'maxConcurrent', 'catchUpLimit', 'priority'] as const) if (set(form[key]) && policyFieldShown(form, key)) body[key] = whole(form[key]) ?? form[key];
   for (const key of ['startAt', 'endAt'] as const) if (set(form[key])) body[key] = zonedToUtc(form[key], form.timezone) ?? form[key];
   return body;
@@ -503,7 +550,9 @@ const inBounds = (value: string, min: number, max: number): boolean => {
 export function scheduleProblems(form: ScheduleForm, edit: { stored: unknown } | null = null): string[] {
   const problems: string[] = [];
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(form.id.trim())) problems.push('The id is 1 to 64 of a-z, 0-9 and -.');
-  if (!form.agent) problems.push('Choose an agent.');
+  if (form.target === 'workflow') {
+    if (!form.workflow) problems.push('Choose a workflow.');
+  } else if (!form.agent) problems.push('Choose an agent.');
   if (form.kind === 'cron' && form.expression.trim().split(/\s+/).length !== 5) problems.push('A cron expression has five fields.');
   if (form.kind === 'interval' && !(form.everyMinutes * 60 >= 10)) problems.push('An interval is at least 10 seconds.');
   if (form.kind === 'once' && !form.at) problems.push('Choose a date and time.');
@@ -794,6 +843,7 @@ export function scheduleForm(stored: unknown): ScheduleForm {
   return {
     ...EMPTY_SCHEDULE,
     id: text(s.id), agent: text(s.agent), timezone,
+    target: text(s.workflow) ? 'workflow' : 'agent', workflow: text(s.workflow),
     kind: (known as readonly string[]).includes(kind) ? (kind as ScheduleForm['kind']) : 'cron',
     expression: kind === 'cron' ? text(trigger.expression) : EMPTY_SCHEDULE.expression,
     everyMinutes: kind === 'interval' ? (num(trigger.everySecs) ?? 0) / 60 : EMPTY_SCHEDULE.everyMinutes,
@@ -819,6 +869,8 @@ export function editedSchedule(stored: unknown, form: ScheduleForm): Record<stri
   const body = scheduleBody(form);
   const result: Record<string, unknown> = { ...before, ...body };
   for (const key of ['maxRunsPerHour', 'maxConcurrent', 'catchUpLimit', 'priority', 'startAt', 'endAt']) if (!(key in body)) delete result[key];
+  // A schedule starts an agent or a workflow, never both (SPEC-10 U2): the one not chosen goes.
+  delete result[form.target === 'workflow' ? 'agent' : 'workflow'];
   // A policy field the form hides goes back as stored (AOO-07-05): the user cannot see it, so did not change it.
   for (const { key, shown } of POLICY_FIELDS) {
     if (shown(form)) continue;
@@ -903,7 +955,7 @@ export function readSaysOff(data: unknown): boolean {
 // SPEC-09 U3: upcoming fire times of every schedule, in the viewer's zone beside the schedule's own.
 
 export interface UpcomingEntry {
-  scheduleId: string; agent: string; at: number; atUtc: string; local: string; timezone: string; offset: string; dstShift: boolean;
+  scheduleId: string; agent: string; workflow?: string | null; at: number; atUtc: string; local: string; timezone: string; offset: string; dstShift: boolean;
   trigger: string; overlap: string; missed: string;
 }
 
@@ -919,7 +971,7 @@ export function unplannedText(unplanned: Unplanned): string {
 export function upcomingOf(raw: unknown): { entries: UpcomingEntry[]; capped: boolean; cap: number; unplanned: Unplanned[] } {
   if (!isRecord(raw)) return { entries: [], capped: false, cap: 0, unplanned: [] };
   const entries = list(raw.entries).filter((e) => num(e.at) !== null).map((e) => ({
-    scheduleId: text(e.scheduleId), agent: text(e.agent), at: num(e.at)!, atUtc: text(e.atUtc), local: text(e.local), timezone: text(e.timezone),
+    scheduleId: text(e.scheduleId), agent: text(e.agent), workflow: text(e.workflow) || null, at: num(e.at)!, atUtc: text(e.atUtc), local: text(e.local), timezone: text(e.timezone),
     offset: text(e.offset), dstShift: e.dstShift === true, trigger: text(e.trigger), overlap: text(e.overlap), missed: text(e.missed),
   }));
   const unplanned = list(raw.unplanned).filter((u) => text(u.scheduleId)).map((u) => ({ scheduleId: text(u.scheduleId), error: text(u.error) }));

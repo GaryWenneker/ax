@@ -7,7 +7,7 @@ import { ErrorState } from '../components/QueryView';
 import {
   calendar, CRON_PRESETS, CUSTOM_EVENT, describeCron, EMPTY_SCHEDULE, eventTypeChoice, eventTypeFromChoice, eventTypesOf, KNOWN_EVENT_TYPES,
   parseSource, saveArgs, saveRefusal, scheduleForm, scheduleProblems, scheduleSendBody, show, when, type ScheduleForm,
-  keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, OVERDUE_TEXT, previewKeyOf, previewTimesOf, zonedToUtc, zoneOptions, CALENDAR_HINT, type HeldSchedulePreview,
+  keptRead, readSaysOff, currentPreview, workflowChoices, workflowTriggers, type WorkflowChoice, legacyEventTypeNote, noFireTimeText, OVERDUE_TEXT, previewKeyOf, previewTimesOf, zonedToUtc, zoneOptions, CALENDAR_HINT, type HeldSchedulePreview,
 } from '../orchestrationModel';
 import { LIMIT_NOTICE_CLEAR_MS, limitNotice } from '../workflowRunModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
@@ -210,8 +210,10 @@ export interface ScheduleFormState { changed: boolean; busy: boolean }
  * A schedule as a form, with what it means in words and when it would fire. `bare` leaves
  * out the card, for a dialog that holds it: `onCancel` is its Cancel, `onState` says what it holds.
  */
-export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = null, bare = false, onCancel, onState }: {
+export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = null, bare = false, onCancel, onState, workflowTarget = false }: {
   agents: readonly string[];
+  /** Offers a workflow as what the schedule starts (SPEC-10 U2), with a picker of the stored workflows. */
+  workflowTarget?: boolean;
   /** Called after a save, and by Close unless `onCancel` is given. */
   onClose: () => void;
   editId?: string | null;
@@ -234,6 +236,12 @@ export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = 
   const stored = entry ? entry.schedule : null;
   const storedVersion = entry && typeof entry.version === 'number' ? entry.version : null;
   const off = readSaysOff(good.current);
+  // The stored workflows for the target picker (SPEC-10 U2); a failed read is said, never an empty list.
+  const flows = useQuery(TOOL, workflowTarget ? { action: 'workflows' } : null, { maxAgeMs: 0, refreshMs: 30_000 });
+  const goodFlows = useRef<unknown>(null);
+  goodFlows.current = keptRead(goodFlows.current, flows.result);
+  const flowsFailed = workflowTarget ? failureOf(flows) : null;
+  const workflows = goodFlows.current === null ? null : workflowChoices(goodFlows.current);
   const [form, setForm] = useState<ScheduleForm | null>(editId ? null : { ...EMPTY_SCHEDULE, agent: agents[0] ?? '' });
   // The form as opened or last taken from the stored schedule: a form that differs from it has changes.
   const [opened, setOpened] = useState<ScheduleForm | null>(form);
@@ -258,12 +266,14 @@ export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = 
   // Save and Check and preview send the same body, so the preview is of what is stored (review 09-8 F3).
   const edit = editId ? { stored } : null;
   const sendBody = (f: ScheduleForm) => scheduleSendBody(f, edit);
-  return <ScheduleFields edit={edit} form={form!} setForm={setForm} agents={editId ? [form!.agent] : agents} editId={editId} storedZone={opened?.timezone ?? ''} preview={preview} setPreview={setPreview}
+  return <ScheduleFields edit={edit} form={form!} setForm={setForm} agents={editId ? [form!.agent] : agents} editId={editId}
+    targets={workflowTarget || form!.target === 'workflow' ? { workflows, failed: flowsFailed } : null} storedZone={opened?.timezone ?? ''} preview={preview} setPreview={setPreview}
     call={call} sendBody={sendBody} save={() => void save(saveArgs('scheduleSave', sendBody(form!), editId ? base : null), editId ? 'The schedule was saved.' : 'The schedule was stored, paused.')}
     busy={busy} onClose={onCancel ?? onClose} bare={bare} off={off}
     notice={<>
       {failed && <ReadFailed what={editId ?? 'The schedules'} failed={failed} />}
       {agentsFailed && <ReadFailed what="The agents" failed={agentsFailed} />}
+      {flowsFailed && (form!.target === 'workflow' || workflows !== null) && <ReadFailed what="The workflows" failed={flowsFailed} />}
       {off && <OffNote stale={failed !== null} />}
     </>}
     refusalPanel={<>
@@ -352,7 +362,7 @@ function EventFields({ form, set }: { form: ScheduleForm; set: SetField }) {
       <NumberField label="Max age (seconds)" value={form.maxAgeSecs} placeholder="3600" onChange={(v) => set('maxAgeSecs', v)}
         hint="An event older than this when ax handles it is not acted on." />
       <label className="admin-field orch-check"><input type="checkbox" checked={form.allowSelf} onChange={(e) => set('allowSelf', e.target.checked)} />
-        <span>Let events caused by its own agent start it again</span>
+        <span>{form.target === 'workflow' ? "Let events caused by the workflow's own agents start it again" : 'Let events caused by its own agent start it again'}</span>
       </label>
     </>
   );
@@ -374,10 +384,12 @@ function CommonFields({ form, set }: { form: ScheduleForm; set: SetField }) {
   );
 }
 
-function ScheduleFields({ edit, form, setForm, agents, editId, storedZone, preview: held, setPreview, call, sendBody, save, busy, onClose, bare, off, notice, refusalPanel, compare, onChange }: {
+function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZone, preview: held, setPreview, call, sendBody, save, busy, onClose, bare, off, notice, refusalPanel, compare, onChange }: {
   form: ScheduleForm;
   setForm: (update: (old: ScheduleForm | null) => ScheduleForm | null) => void;
   agents: readonly string[];
+  /** The target choice (SPEC-10 U2): the stored workflows (null until read) and why they could not be read; null: an agent only. */
+  targets: { workflows: readonly WorkflowChoice[] | null; failed: string | null } | null;
   editId: string | null;
   /** The opened schedule's stored zone: kept in the timezone list when the browser does not list it (review 09-4). */
   storedZone: string;
@@ -419,11 +431,33 @@ function ScheduleFields({ edit, form, setForm, agents, editId, storedZone, previ
     <>
       <div className="admin-form orch-form">
         <label className="admin-field"><span className="admin-field-label">Id</span><input className="settings-input" value={form.id} disabled={editId !== null} onChange={(e) => set('id', e.target.value)} placeholder="nightly-review" /></label>
-        <label className="admin-field"><span className="admin-field-label">Agent</span>
-          <select className="settings-input" value={form.agent} onChange={(e) => set('agent', e.target.value)}>{/* The select shows what the form holds: no agent yet is an option of its own, so a later list can be chosen from. */}
-            {!form.agent && <option value="">Choose an agent</option>}
-            {(form.agent && !agents.includes(form.agent) ? [form.agent, ...agents] : agents).map((agent) => <option key={agent}>{agent}</option>)}</select>
-        </label>
+        {targets && (
+          <div className="admin-field"><span className="admin-field-label">Starts</span>
+            {/* A stored schedule keeps what it starts: the edit form lists only its own agent. */}
+            <Segmented label="Starts" value={form.target} options={['agent', 'workflow'] as const} render={(t) => (t === 'agent' ? 'Agent' : 'Workflow')}
+              disabled={editId !== null} onChange={(target) => set('target', target)} />
+            <span className="admin-field-hint">{editId !== null ? 'A stored schedule keeps what it starts. Duplicate it, or make a new one, to start something else.' : 'An agent run, or a run of a stored workflow.'}</span>
+          </div>
+        )}
+        {form.target === 'workflow' ? (
+          <label className="admin-field"><span className="admin-field-label">Workflow</span>
+            <select className="settings-input" value={form.workflow} onChange={(e) => set('workflow', e.target.value)}>
+              {!form.workflow && <option value="">{targets?.workflows === null ? (targets.failed ? 'The workflows could not be read' : 'Reading the workflows…') : 'Choose a workflow'}</option>}
+              {(() => {
+                const known = targets?.workflows ?? [];
+                const shown = form.workflow && !known.some((w) => w.id === form.workflow) ? [{ id: form.workflow, label: form.workflow }, ...known] : known;
+                return shown.map((w) => <option key={w.id} value={w.id}>{w.label}</option>);
+              })()}
+            </select>
+            {targets?.workflows?.length === 0 && <span className="admin-field-hint">No workflow is stored yet. Make one on the Workflows page.</span>}
+          </label>
+        ) : (
+          <label className="admin-field"><span className="admin-field-label">Agent</span>
+            <select className="settings-input" value={form.agent} onChange={(e) => set('agent', e.target.value)}>{/* The select shows what the form holds: no agent yet is an option of its own, so a later list can be chosen from. */}
+              {!form.agent && <option value="">Choose an agent</option>}
+              {(form.agent && !agents.includes(form.agent) ? [form.agent, ...agents] : agents).map((agent) => <option key={agent}>{agent}</option>)}</select>
+          </label>
+        )}
         <div className="admin-field"><span className="admin-field-label">Fires</span>
           <Segmented label="Trigger" value={form.kind} options={['cron', 'interval', 'once', 'event', 'startup', 'manual'] as const} onChange={(kind) => set('kind', kind)} />
         </div>
@@ -451,7 +485,11 @@ function ScheduleFields({ edit, form, setForm, agents, editId, storedZone, previ
           <select className="settings-input" value={form.missed} onChange={(e) => set('missed', e.target.value)}><option value="skip">skip what was missed</option><option value="runOnce">run once</option><option value="catchUp">catch up (bounded)</option><option value="reschedule">start again from now</option></select>
         </label>
         <CommonFields form={form} set={set} />
-        <label className="admin-field"><span className="admin-field-label">Prompt</span><textarea className="drawer-textarea" value={form.prompt} onChange={(e) => set('prompt', e.target.value)} /></label>
+        {form.target === 'workflow' ? (
+          <label className="admin-field"><span className="admin-field-label">Input</span><textarea className="drawer-textarea" value={form.prompt} onChange={(e) => set('prompt', e.target.value)} />
+            <span className="admin-field-hint">Given to the workflow's nodes as {'{{input}}'}. An event adds its payload, fenced. A workflow input that is required and has no default cannot be given here: Save says so.</span>
+          </label>
+        ) : <label className="admin-field"><span className="admin-field-label">Prompt</span><textarea className="drawer-textarea" value={form.prompt} onChange={(e) => set('prompt', e.target.value)} /></label>}
       </div>
       {problems.length > 0 && <ul className="hint">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
       {notice}
@@ -486,6 +524,50 @@ function ScheduleFields({ edit, form, setForm, agents, editId, storedZone, previ
     <PageCard title={scheduleTitle(editId)} description={scheduleDescription(editId)}>
       {body}
     </PageCard>
+  );
+}
+
+const TRIGGER_ICONS: Readonly<Record<string, string>> = { cron: 'calendar', interval: 'history', once: 'calendar', event: 'zap', startup: 'play', manual: 'play' };
+
+/**
+ * The schedules and events that start a stored workflow (SPEC-10 U2: trigger badges): each with its
+ * kind, its trigger in words and whether it is active or paused. A failed read is said as such, never
+ * as "no triggers"; a refresh that fails keeps the last list and says it is the last one read.
+ */
+export function WorkflowTriggers({ id }: { id: string }) {
+  // Read afresh when a workflow opens: a list read earlier may predate a schedule made since.
+  const query = useQuery(TOOL, { action: 'schedules' }, { maxAgeMs: 0, refreshMs: 15_000 });
+  const good = useRef<unknown>(null);
+  good.current = keptRead(good.current, query.result);
+  const failed = failureOf(query);
+  const title = `Started by`;
+  if (good.current === null) {
+    return (
+      <section className="wf-triggers" aria-label={`What starts ${id}`}>
+        <h3 className="wf-panel-title">{title}</h3>
+        {failed ? <ErrorState title={`The schedules could not be read, so what starts ${id} is not known`} message={failed} onRetry={query.refetch} />
+          : <p className="hint">Reading the schedules…</p>}
+      </section>
+    );
+  }
+  const triggers = workflowTriggers(good.current, id);
+  return (
+    <section className="wf-triggers" aria-label={`What starts ${id}`}>
+      <h3 className="wf-panel-title">{title}</h3>
+      {failed && <p className="orch-degraded" role="alert">The schedules could not be read again: {failed.replace(/[.\s]+$/, '')}. This is the last list read.</p>}
+      {triggers.length === 0 ? <p className="hint">No schedule or event starts this workflow. Make one on the Schedules page and choose Workflow under Starts.</p> : (
+        <ul className="wf-trigger-list">
+          {triggers.map((t) => (
+            <li key={t.id} className="wf-trigger" data-trigger={t.id}>
+              <Badge icon={TRIGGER_ICONS[t.kind] ?? 'symbol-misc'} label={t.kind} tone={t.kind === 'event' ? 'info' : undefined} />
+              <span className="mono">{t.id}</span>
+              <span className="hint">{t.description}</span>
+              <Badge icon={t.status === 'active' ? 'pass' : 'debug-pause'} label={t.status} tone={t.status === 'active' ? 'ok' : 'warn'} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -660,6 +742,7 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
         </section>
       )}
       <WorkflowDesigner doc={doc} onChange={fromCanvas} problems={problems} disabled={!ready || busy} onDraftProblem={setPending} storedId={editId}
+        triggers={editing && editId ? <WorkflowTriggers id={editId} /> : null}
         disabledReason={busy ? 'Saving… The canvas, its panel and the source can be changed again once the save has answered.'
           : ready ? undefined : 'The source does not read, so the canvas shows the last version that did and cannot be edited. Fix the source to go on.'} />
       <div className="wf-source">

@@ -166,7 +166,7 @@ export function eventQuery(filters: EventFilters, limit: number): Record<string,
   return args;
 }
 
-export interface EventDetailRow { schedule: string; agent: string | null; outcome: string; reason: string; runId: string | null; recorded: boolean; at: number | null }
+export interface EventDetailRow { schedule: string; agent: string | null; workflow: string | null; outcome: string; reason: string; runId: string | null; recorded: boolean; at: number | null }
 
 /** One event as the `event` answer gives it, with a row per listening schedule. */
 export function eventDetailOf(raw: unknown): {
@@ -179,10 +179,24 @@ export function eventDetailOf(raw: unknown): {
     causeRun: text(e.causationRun) || null, originAgent: text(e.originAgent) || null, depth: num(e.depth), processed: e.processed === true,
     payload: e.payload === null || e.payload === undefined ? '' : JSON.stringify(e.payload, null, 2),
     rows: list(e.rows).map((row) => ({
-      schedule: text(row.scheduleId), agent: text(row.agent) || null, outcome: text(row.outcome), reason: text(row.reason),
+      schedule: text(row.scheduleId), agent: text(row.agent) || null, workflow: text(row.workflow) || null, outcome: text(row.outcome), reason: text(row.reason),
       runId: text(row.runId) || null, recorded: row.recorded === true, at: num(row.at),
     })),
   };
+}
+
+/**
+ * The detail rows with the workflow each schedule starts (SPEC-10 U2), from a `schedules` answer: the
+ * event answer names a schedule's agent only. Without a schedules read the rows stay as they are.
+ */
+export function withScheduleTargets(rows: readonly EventDetailRow[], schedules: unknown): EventDetailRow[] {
+  if (!isRecord(schedules)) return [...rows];
+  const flows = new Map<string, string>();
+  for (const record of list(schedules.schedules)) {
+    const s = isRecord(record.schedule) ? record.schedule : {};
+    if (text(s.workflow)) flows.set(text(s.id), text(s.workflow));
+  }
+  return rows.map((row) => (row.workflow || !flows.has(row.schedule) ? row : { ...row, workflow: flows.get(row.schedule) ?? null }));
 }
 
 /**
