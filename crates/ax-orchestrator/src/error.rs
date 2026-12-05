@@ -70,6 +70,16 @@ pub enum Error {
     /// (SPEC-10 U6). Nothing was stored.
     #[error("workflow run {run} moved on: node {node} can no longer start")]
     Moved { run: String, node: String },
+    /// A workflow with problems, every one of them (SPEC-10 U4).
+    #[error("the workflow has {} {}: {}", .0.len(), if .0.len() == 1 { "problem" } else { "problems" }, crate::workflow::joined(.0))]
+    Problems(Vec<crate::workflow::Problem>),
+    /// A delete of something a schedule starts (SPEC-10 U8).
+    #[error("{kind} {id} is started by schedule {}; delete the schedule or point it at another {kind} first", .schedules.join(", "))]
+    Targeted {
+        kind: String,
+        id: String,
+        schedules: Vec<String>,
+    },
     /// A delete of something a run still uses (SPEC-07 U4).
     #[error("{kind} {id} has the active run {run}; cancel it before deleting")]
     Active {

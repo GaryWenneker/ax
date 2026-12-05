@@ -13,11 +13,13 @@ use crate::model::{canonical_json, Expect};
 use crate::runs::{self, now_ms, NewRun, Run, RunLimits, RunState};
 use crate::schema::ensure_schema;
 use crate::store::Registry;
-use crate::validate::valid_id;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{Row, SqlitePool};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod check;
+pub use check::{check, problems, unknown_keys, Edge, Problem};
 
 /// The longest a `wait` node waits: seven days (SPEC-10 U2).
 pub const MAX_WAIT_SECS: u64 = 604_800;
@@ -243,6 +245,17 @@ pub struct Workflow {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub inputs: BTreeMap<String, InputSpec>,
     pub nodes: Vec<Node>,
+    /// Where the designer places each node (SPEC-10 Q10-9). The engine
+    /// ignores it; it is stored and versioned with the workflow.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub layout: BTreeMap<String, Position>,
+}
+
+/// The place of a node on the designer's canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Position {
+    pub x: f64,
+    pub y: f64,
 }
 
 /// A name of an input or an output field: a letter, then up to 63 letters,
@@ -271,276 +284,29 @@ fn field_schema<'a>(schema: &'a Value, field: &str) -> Option<&'a Value> {
     schema.get("properties")?.get(field)
 }
 
-/// Check ids, references, bounds, inputs, output schemas, guards and
-/// mappings, and that the graph has no cycle. Returns the nodes in an order
-/// in which each comes after what it needs. The checks that need the agents
-/// (a node option may narrow its agent, never widen it) run on save.
+/// Check the definition alone (see [`problems`]) and return the nodes in an
+/// order in which each comes after what it needs. A graph that cannot be
+/// ordered, and has no other problem, is [`Error::Cycle`]; any other
+/// problem is [`Error::Invalid`] with every problem named. The checks that
+/// need the agents are [`check`]'s.
 pub fn validate(workflow: &Workflow) -> Result<Vec<String>> {
-    let invalid = |text: String| Err(Error::Invalid(text));
-    if !valid_id(&workflow.id) {
-        return invalid(format!("workflow id {:?} is not valid", workflow.id));
+    let analysis = check::analyse(workflow);
+    if analysis.problems.is_empty() {
+        return Ok(analysis.order);
     }
-    if workflow.nodes.is_empty() || workflow.nodes.len() > 200 {
-        return invalid("a workflow has 1 to 200 nodes".into());
+    if !analysis.stuck.is_empty() && analysis.problems.len() == analysis.stuck.len() {
+        return Err(Error::Cycle(analysis.stuck));
     }
-    check_inputs(&workflow.inputs)?;
-    let ids: BTreeSet<&str> = workflow.nodes.iter().map(|node| node.id.as_str()).collect();
-    if ids.len() != workflow.nodes.len() {
-        return invalid("two nodes share an id".into());
-    }
-    let by_id: BTreeMap<&str, &Node> = workflow
-        .nodes
+    Err(Error::Invalid(joined(&analysis.problems)))
+}
+
+/// Problems as one sentence each, joined.
+pub fn joined(problems: &[Problem]) -> String {
+    problems
         .iter()
-        .map(|node| (node.id.as_str(), node))
-        .collect();
-    for node in &workflow.nodes {
-        if !valid_id(&node.id) {
-            return invalid(format!("node id {:?} is not valid", node.id));
-        }
-        for need in node
-            .needs
-            .iter()
-            .chain(node.when.iter().map(|when| &when.node))
-        {
-            if !ids.contains(need.as_str()) {
-                return invalid(format!(
-                    "node {} names {need}, which does not exist",
-                    node.id
-                ));
-            }
-        }
-        check_kind(node)?;
-        if let Some(when) = &node.when {
-            if !node.needs.contains(&when.node) {
-                return invalid(format!(
-                    "node {} tests {}, so it must also need it",
-                    node.id, when.node
-                ));
-            }
-            check_guard(node, when, by_id[when.node.as_str()])?;
-        }
-    }
-    // Kahn's algorithm: whatever cannot be ordered is on a cycle.
-    let mut waiting: BTreeMap<&str, BTreeSet<&str>> = workflow
-        .nodes
-        .iter()
-        .map(|node| {
-            (
-                node.id.as_str(),
-                node.needs.iter().map(String::as_str).collect(),
-            )
-        })
-        .collect();
-    let mut order = Vec::new();
-    while !waiting.is_empty() {
-        let ready: Vec<&str> = waiting
-            .iter()
-            .filter(|(_, needs)| needs.is_empty())
-            .map(|(id, _)| *id)
-            .collect();
-        if ready.is_empty() {
-            let stuck: Vec<String> = waiting.keys().map(|id| id.to_string()).collect();
-            return Err(Error::Cycle(stuck));
-        }
-        for id in ready {
-            waiting.remove(id);
-            waiting.values_mut().for_each(|needs| {
-                needs.remove(id);
-            });
-            order.push(id.to_string());
-        }
-    }
-    // The ancestors of each node, in order: what it needs and what those need.
-    let mut ancestors: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for id in &order {
-        let node = by_id[id.as_str()];
-        let mut mine = BTreeSet::new();
-        for need in &node.needs {
-            mine.insert(need.as_str());
-            mine.extend(ancestors[need.as_str()].iter().copied());
-        }
-        ancestors.insert(node.id.as_str(), mine);
-    }
-    for node in &workflow.nodes {
-        if let NodeKind::Agent { prompt, .. } = &node.kind {
-            for mapping in mappings(prompt) {
-                check_mapping(
-                    workflow,
-                    node,
-                    &mapping.token,
-                    &ancestors[node.id.as_str()],
-                    &by_id,
-                )?;
-            }
-        }
-    }
-    Ok(order)
-}
-
-fn check_inputs(inputs: &BTreeMap<String, InputSpec>) -> Result<()> {
-    let invalid = |text: String| Err(Error::Invalid(text));
-    if inputs.len() > MAX_INPUTS {
-        return invalid(format!("a workflow declares at most {MAX_INPUTS} inputs"));
-    }
-    for (name, spec) in inputs {
-        if !valid_name(name) {
-            return invalid(format!(
-                "input {name:?} is not valid: a letter, then letters, digits, _ or -"
-            ));
-        }
-        match spec.kind {
-            InputType::Enum if spec.values.is_empty() => {
-                return invalid(format!("input {name}: an enum lists its values"));
-            }
-            InputType::Enum => {
-                let unique: BTreeSet<&String> = spec.values.iter().collect();
-                if unique.len() != spec.values.len()
-                    || spec.values.iter().any(|v| v.is_empty() || v.len() > 256)
-                {
-                    return invalid(format!(
-                        "input {name}: enum values are distinct and 1 to 256 characters"
-                    ));
-                }
-            }
-            _ if !spec.values.is_empty() => {
-                return invalid(format!("input {name}: only an enum lists values"));
-            }
-            _ => {}
-        }
-        if let Some(default) = &spec.default {
-            if !spec.admits(default) {
-                return invalid(format!(
-                    "input {name}: its default is not {}",
-                    spec.expected()
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The bounds of a node's own settings.
-fn check_kind(node: &Node) -> Result<()> {
-    let invalid = |text: String| Err(Error::Invalid(text));
-    let id = &node.id;
-    match &node.kind {
-        NodeKind::Wait { secs } => {
-            if !(1..=MAX_WAIT_SECS).contains(secs) {
-                return invalid(format!(
-                    "node {id}: secs is 1 to {MAX_WAIT_SECS} (seven days)"
-                ));
-            }
-        }
-        NodeKind::Approval { timeout_secs } => {
-            if timeout_secs.is_some_and(|secs| !(1..=MAX_APPROVAL_TIMEOUT_SECS).contains(&secs)) {
-                return invalid(format!(
-                    "node {id}: timeoutSecs is 1 to {MAX_APPROVAL_TIMEOUT_SECS} (thirty days)"
-                ));
-            }
-        }
-        NodeKind::Agent {
-            agent,
-            vendor,
-            model,
-            timeout_secs,
-            retries,
-            max_cost_usd,
-            output,
-            ..
-        } => {
-            if agent.trim().is_empty() {
-                return invalid(format!("node {id}: agent names the agent to run"));
-            }
-            if vendor.as_ref().is_some_and(|v| v.trim().is_empty()) {
-                return invalid(format!("node {id}: vendor is not empty"));
-            }
-            if model.as_ref().is_some_and(|m| m.trim().is_empty()) {
-                return invalid(format!("node {id}: model is not empty"));
-            }
-            if *timeout_secs == Some(0) {
-                return invalid(format!("node {id}: timeoutSecs is 1 or more"));
-            }
-            if retries.is_some_and(|n| n > MAX_NODE_RETRIES) {
-                return invalid(format!("node {id}: retries is 0 to {MAX_NODE_RETRIES}"));
-            }
-            if max_cost_usd.is_some_and(|cost| !cost.is_finite() || cost <= 0.0) {
-                return invalid(format!("node {id}: maxCostUsd is more than 0"));
-            }
-            if let Some(spec) = output {
-                check_schema(&spec.schema)
-                    .map_err(|why| Error::Invalid(format!("node {id}: output schema {why}")))?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn check_guard(node: &Node, when: &When, tested: &Node) -> Result<()> {
-    let id = &node.id;
-    let invalid = |text: String| Err(Error::Invalid(text));
-    if when.is.is_some() && when.outcome.is_some() {
-        return invalid(format!("node {id}: a guard sets is or outcome, not both"));
-    }
-    if let Some(outcome) = when.outcome() {
-        if !matches!(outcome, "completed" | "failed") {
-            return invalid(format!(
-                "node {id}: a guard's outcome is completed or failed"
-            ));
-        }
-    }
-    let Some(field) = &when.field else {
-        if when.outcome().is_none() {
-            return invalid(format!("node {id}: a guard names an outcome or a field"));
-        }
-        if when.op.is_some() || when.value.is_some() {
-            return invalid(format!(
-                "node {id}: a guard compares a field: op and value need field"
-            ));
-        }
-        return Ok(());
-    };
-    if when.outcome() == Some("failed") {
-        return invalid(format!(
-            "node {id}: a guard on a field reads a completed node, not a failed one"
-        ));
-    }
-    let Some(schema) = output_schema(tested) else {
-        return invalid(format!(
-            "node {id}: its guard reads {}, which declares no output",
-            tested.id
-        ));
-    };
-    let Some(declared) = field_schema(schema, field) else {
-        return invalid(format!(
-            "node {id}: its guard reads field {field}, which the output of {} does not declare",
-            tested.id
-        ));
-    };
-    let op = when.op();
-    let numeric = matches!(
-        declared.get("type").and_then(Value::as_str),
-        Some("number" | "integer")
-    );
-    match (op, &when.value) {
-        (GuardOp::Exists, _) => {}
-        (GuardOp::Eq | GuardOp::Ne, None) => {
-            return invalid(format!("node {id}: guard op {} needs a value", op.as_str()));
-        }
-        (GuardOp::Eq | GuardOp::Ne, Some(_)) => {}
-        (GuardOp::In, Some(Value::Array(_))) => {}
-        (GuardOp::In, _) => {
-            return invalid(format!("node {id}: guard op in needs a list as its value"));
-        }
-        (GuardOp::Lt | GuardOp::Le | GuardOp::Gt | GuardOp::Ge, Some(Value::Number(_)))
-            if numeric => {}
-        (GuardOp::Lt | GuardOp::Le | GuardOp::Gt | GuardOp::Ge, _) => {
-            return invalid(format!(
-                "node {id}: guard op {} compares numbers: field {field} and the value are numbers",
-                op.as_str()
-            ));
-        }
-    }
-    Ok(())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// A mapping in a prompt: where it is and what it names, without braces.
@@ -595,44 +361,6 @@ fn source(token: &str) -> Option<Source<'_>> {
             Some(Source::Output(node, field))
         }
         _ => None,
-    }
-}
-
-fn check_mapping(
-    workflow: &Workflow,
-    node: &Node,
-    token: &str,
-    ancestors: &BTreeSet<&str>,
-    by_id: &BTreeMap<&str, &Node>,
-) -> Result<()> {
-    let id = &node.id;
-    match source(token) {
-        Some(Source::Input) => Ok(()),
-        Some(Source::Named(name)) if workflow.inputs.contains_key(name) => Ok(()),
-        Some(Source::Named(name)) => Err(Error::Invalid(format!(
-            "node {id}: mapping {token} reads input {name}, which the workflow does not declare"
-        ))),
-        Some(Source::Output(from, field)) => {
-            if !ancestors.contains(from) {
-                return Err(Error::Invalid(format!(
-                    "node {id}: mapping {token} reads {from}, which is not an ancestor of {id}"
-                )));
-            }
-            let Some(schema) = output_schema(by_id[from]) else {
-                return Err(Error::Invalid(format!(
-                    "node {id}: mapping {token} reads {from}, which declares no output"
-                )));
-            };
-            if field_schema(schema, field).is_none() {
-                return Err(Error::Invalid(format!(
-                    "node {id}: mapping {token} reads field {field}, which the output of {from} does not declare"
-                )));
-            }
-            Ok(())
-        }
-        None => Err(Error::Invalid(format!(
-            "node {id}: mapping {token} is not inputs.<name> or nodes.<id>.output.<field>"
-        ))),
     }
 }
 
@@ -1029,9 +757,9 @@ fn render(
 /// A node's options may narrow its agent's own limits, never widen them
 /// (SPEC-10 U2, Q10-7): a vendor the agent runs with (its own or a
 /// fallback's), a model of that vendor (the agent's or a fallback's), and a
-/// timeout, retries and cost limit at most the agent's. The error names the
-/// field.
-async fn check_narrowing(registry: &Registry, node: &Node) -> Result<()> {
+/// timeout, retries and cost limit at most the agent's. Each widening is a
+/// problem on its field. The agent exists: the caller checked it.
+async fn narrowing_problems(registry: &Registry, node: &Node) -> Result<Vec<Problem>> {
     let NodeKind::Agent {
         agent,
         vendor,
@@ -1042,10 +770,17 @@ async fn check_narrowing(registry: &Registry, node: &Node) -> Result<()> {
         ..
     } = &node.kind
     else {
-        return Ok(());
+        return Ok(Vec::new());
     };
-    let id = &node.id;
-    let widens = |text: String| Err(Error::Invalid(format!("node {id}: {text}")));
+    let mut found = Vec::new();
+    let mut widens = |field: &str, text: String| {
+        found.push(Problem {
+            node: Some(node.id.clone()),
+            edge: None,
+            field: field.to_string(),
+            message: text,
+        })
+    };
     let own = registry.resolve(agent, None).await?;
     let vendors: BTreeSet<&str> = own
         .merged
@@ -1057,14 +792,18 @@ async fn check_narrowing(registry: &Registry, node: &Node) -> Result<()> {
     if let Some(vendor) = vendor {
         if !vendors.contains(vendor.as_str()) {
             let list: Vec<&str> = vendors.iter().copied().collect();
-            return widens(format!(
-                "vendor {vendor} widens agent {agent}, which runs with {}",
-                if list.is_empty() {
-                    "no vendor of its own".to_string()
-                } else {
-                    list.join(", ")
-                }
-            ));
+            widens(
+                "vendor",
+                format!(
+                    "vendor {vendor} widens agent {agent}, which runs with {}",
+                    if list.is_empty() {
+                        "no vendor of its own".to_string()
+                    } else {
+                        list.join(", ")
+                    }
+                ),
+            );
+            return Ok(found);
         }
     }
     let resolved = match vendor {
@@ -1088,29 +827,41 @@ async fn check_narrowing(registry: &Registry, node: &Node) -> Result<()> {
             .collect();
         if !models.is_empty() && !models.contains(model.as_str()) {
             let list: Vec<&str> = models.into_iter().collect();
-            return widens(format!(
-                "model {model} widens agent {agent}, which runs with {}",
-                list.join(", ")
-            ));
+            widens(
+                "model",
+                format!(
+                    "model {model} widens agent {agent}, which runs with {}",
+                    list.join(", ")
+                ),
+            );
         }
     }
     let policy = &resolved.merged.execution_policy;
     if let (Some(mine), Some(limit)) = (timeout_secs, policy.timeout_secs) {
         if *mine > limit {
-            return widens(format!("timeoutSecs {mine} widens agent {agent}'s {limit}"));
+            widens(
+                "timeoutSecs",
+                format!("timeoutSecs {mine} widens agent {agent}'s {limit}"),
+            );
         }
     }
     if let (Some(mine), Some(limit)) = (retries, policy.max_retries) {
         if *mine > limit {
-            return widens(format!("retries {mine} widens agent {agent}'s {limit}"));
+            widens(
+                "retries",
+                format!("retries {mine} widens agent {agent}'s {limit}"),
+            );
         }
     }
     if let (Some(mine), Some(limit)) = (max_cost_usd, resolved.merged.budget.max_cost_usd) {
         if *mine > limit {
-            return widens(format!("maxCostUsd {mine} widens agent {agent}'s {limit}"));
+            widens(
+                "maxCostUsd",
+                format!("maxCostUsd {mine} widens agent {agent}'s {limit}"),
+            );
         }
     }
-    Ok(())
+    Ok(found)
 }
 
 /// The agents a workflow's agent nodes run.
@@ -1131,7 +882,8 @@ fn project(registry: &Registry) -> Result<&SqlitePool> {
         .ok_or_else(|| Error::Invalid("no project store is open".into()))
 }
 
-/// Store a workflow. Each change is a new revision. Every agent it names must exist.
+/// Store a workflow. Each change is a new revision. It is checked as
+/// [`check`] checks it: any problem refuses the save.
 pub async fn save(registry: &Registry, workflow: Workflow, actor: &str) -> Result<i64> {
     save_as(registry, workflow, actor, Expect::Any).await
 }
@@ -1145,16 +897,34 @@ pub async fn save_as(
     actor: &str,
     expect: Expect,
 ) -> Result<i64> {
+    let body = serde_json::to_value(&workflow).map_err(|e| Error::Invalid(e.to_string()))?;
+    save_value(registry, &body, actor, expect).await
+}
+
+/// Store a workflow body as a caller sent it (MCP, the CLI's JSON or YAML).
+/// [`check`] runs first: an unknown key (with its path), a problem of the
+/// definition or of an agent node refuses the save with every problem at
+/// once ([`Error::Problems`]), and nothing is stored (SPEC-10 U4).
+pub async fn save_value(
+    registry: &Registry,
+    body: &Value,
+    actor: &str,
+    expect: Expect,
+) -> Result<i64> {
     let pool = project(registry)?;
     ensure_schema(pool).await?;
-    validate(&workflow)?;
-    for node in &workflow.nodes {
-        if let NodeKind::Agent { agent, .. } = &node.kind {
-            registry.get(agent).await?;
-            check_narrowing(registry, node).await?;
-        }
+    let found = check(registry, body).await?;
+    if !found.is_empty() {
+        return Err(Error::Problems(found));
     }
-    let body = canonical_json(&workflow)?;
+    let workflow: Workflow =
+        serde_json::from_value(body.clone()).map_err(|e| Error::Invalid(e.to_string()))?;
+    store(pool, &workflow, actor, expect).await
+}
+
+/// Write a checked workflow as a new version and revision.
+async fn store(pool: &SqlitePool, workflow: &Workflow, actor: &str, expect: Expect) -> Result<i64> {
+    let body = canonical_json(workflow)?;
     let current: Option<(i64, String)> =
         sqlx::query_as("SELECT version, body FROM orch_workflows WHERE id = ?1")
             .bind(&workflow.id)
@@ -1226,8 +996,20 @@ pub async fn save_as(
     Ok(version)
 }
 
-/// Read a stored workflow and its version.
+/// Read a stored workflow and its version. Reads are lenient: a key ax does
+/// not know is left out ([`show`] names it).
 pub async fn get(pool: &SqlitePool, id: &str) -> Result<(Workflow, i64)> {
+    let (workflow, version, _) = get_lenient(pool, id).await?;
+    Ok((workflow, version))
+}
+
+/// A stored body, read leniently: the workflow and the keys left out.
+fn read_stored(body: &str) -> Result<(Workflow, Vec<Problem>)> {
+    let value: Value = serde_json::from_str(body).map_err(|e| Error::Invalid(e.to_string()))?;
+    check::parse_lenient(&value).map_err(Error::Invalid)
+}
+
+async fn get_lenient(pool: &SqlitePool, id: &str) -> Result<(Workflow, i64, Vec<Problem>)> {
     ensure_schema(pool).await?;
     let row: Option<(String, i64)> =
         sqlx::query_as("SELECT body, version FROM orch_workflows WHERE id = ?1")
@@ -1235,8 +1017,180 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<(Workflow, i64)> {
             .fetch_optional(pool)
             .await?;
     let (body, version) = row.ok_or_else(|| Error::NotFound(format!("workflow {id}")))?;
-    let workflow = serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?;
-    Ok((workflow, version))
+    let (workflow, unknown) = read_stored(&body)?;
+    Ok((workflow, version, unknown))
+}
+
+/// One stored workflow as [`show`] reads it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shown {
+    pub workflow: Workflow,
+    pub version: i64,
+    /// Keys of the stored body that ax does not know: left out of
+    /// `workflow`, and refused when it is saved again.
+    pub unknown_keys: Vec<Problem>,
+    /// What [`check`] finds in it now, as its agents are.
+    pub problems: Vec<Problem>,
+}
+
+/// Read one stored workflow with its version, the keys it has that ax does
+/// not know, and the problems [`check`] finds in it now (an agent may have
+/// been disabled since it was saved).
+pub async fn show(registry: &Registry, id: &str) -> Result<Shown> {
+    let pool = project(registry)?;
+    let (workflow, version, unknown_keys) = get_lenient(pool, id).await?;
+    let body = serde_json::to_value(&workflow).map_err(|e| Error::Invalid(e.to_string()))?;
+    let problems = check(registry, &body).await?;
+    Ok(Shown {
+        workflow,
+        version,
+        unknown_keys,
+        problems,
+    })
+}
+
+/// One stored revision of a workflow.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Revision {
+    pub version: i64,
+    /// The body as it was stored.
+    pub workflow: Value,
+    pub actor: String,
+    pub created_at: i64,
+}
+
+/// The revisions of a stored workflow, oldest first, as `agentHistory`
+/// reads an agent's.
+pub async fn revisions(pool: &SqlitePool, id: &str) -> Result<Vec<Revision>> {
+    ensure_schema(pool).await?;
+    let stored: Option<i64> =
+        sqlx::query_scalar("SELECT version FROM orch_workflows WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    if stored.is_none() {
+        return Err(Error::NotFound(format!("workflow {id}")));
+    }
+    let rows: Vec<(i64, String, String, i64)> = sqlx::query_as(
+        "SELECT version, body, actor, created_at FROM orch_workflow_revisions
+         WHERE workflow_id = ?1 ORDER BY version",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|(version, body, actor, created_at)| {
+            Ok(Revision {
+                version,
+                workflow: serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?,
+                actor,
+                created_at,
+            })
+        })
+        .collect()
+}
+
+/// Write an earlier revision again as a new version, as `agentRestore`
+/// does. `based_on` is the stored version the restore starts from (default:
+/// the stored one); another stored version is refused with `conflict`. The
+/// revision is checked as a save is, against the agents as they are now.
+/// Audited as `workflow.restore`.
+pub async fn restore(
+    registry: &Registry,
+    id: &str,
+    version: i64,
+    based_on: Option<i64>,
+    actor: &str,
+) -> Result<i64> {
+    let pool = project(registry)?;
+    ensure_schema(pool).await?;
+    let current: Option<i64> =
+        sqlx::query_scalar("SELECT version FROM orch_workflows WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    let current = current.ok_or_else(|| Error::NotFound(format!("workflow {id}")))?;
+    let body: Option<String> = sqlx::query_scalar(
+        "SELECT body FROM orch_workflow_revisions WHERE workflow_id = ?1 AND version = ?2",
+    )
+    .bind(id)
+    .bind(version)
+    .fetch_optional(pool)
+    .await?;
+    let body = body.ok_or_else(|| Error::NotFound(format!("workflow {id}@{version}")))?;
+    let value: Value = serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?;
+    let written = save_value(
+        registry,
+        &value,
+        actor,
+        Expect::Version(based_on.unwrap_or(current)),
+    )
+    .await?;
+    runs::audit(
+        pool,
+        actor,
+        "workflow.restore",
+        id,
+        &format!("version {version} as v{written}"),
+    )
+    .await?;
+    Ok(written)
+}
+
+/// A built-in workflow a person installs and then edits.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTemplate {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub workflow: Workflow,
+}
+
+/// The built-in workflow templates.
+pub fn templates() -> Vec<WorkflowTemplate> {
+    let sign_off: Workflow = serde_json::from_value(serde_json::json!({
+        "id": "sign-off",
+        "name": "Sign-off and cool-down",
+        "nodes": [
+            { "id": "sign-off", "kind": "approval", "timeoutSecs": 604_800 },
+            { "id": "cool-down", "kind": "wait", "secs": 3600, "needs": ["sign-off"] }
+        ]
+    }))
+    .expect("the sign-off template is a workflow");
+    vec![WorkflowTemplate {
+        id: "sign-off".into(),
+        name: sign_off.name.clone(),
+        description: "A person signs off within seven days, then the workflow waits an hour. \
+                      Add agent nodes before or after it."
+            .into(),
+        workflow: sign_off,
+    }]
+}
+
+/// Install a workflow template as a new workflow, under `new_id` or the
+/// template's id. A taken id is refused with `exists`; the workflow is
+/// checked as a save is. Audited as `workflow.install`.
+pub async fn install_template(
+    registry: &Registry,
+    template: &str,
+    new_id: Option<&str>,
+    actor: &str,
+) -> Result<i64> {
+    let mut workflow = templates()
+        .into_iter()
+        .find(|candidate| candidate.id == template)
+        .ok_or_else(|| Error::NotFound(format!("workflow template {template}")))?
+        .workflow;
+    if let Some(id) = new_id {
+        workflow.id = id.to_string();
+    }
+    let id = workflow.id.clone();
+    let version = save_as(registry, workflow, actor, Expect::New).await?;
+    runs::audit(project(registry)?, actor, "workflow.install", &id, template).await?;
+    Ok(version)
 }
 
 /// Remove a stored workflow and its revisions. Refused while one of its runs
@@ -1270,6 +1224,27 @@ pub async fn delete(pool: &SqlitePool, id: &str, actor: &str) -> Result<()> {
             run,
         });
     }
+    // A schedule that starts it would fire into nothing (SPEC-10 U8).
+    let schedules: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, body FROM orch_schedules ORDER BY id")
+            .fetch_all(&mut *tx)
+            .await?;
+    let targeting: Vec<String> = schedules
+        .into_iter()
+        .filter(|(_, body)| {
+            serde_json::from_str::<Value>(body)
+                .ok()
+                .is_some_and(|body| body.get("workflow").and_then(Value::as_str) == Some(id))
+        })
+        .map(|(schedule, _)| schedule)
+        .collect();
+    if !targeting.is_empty() {
+        return Err(Error::Targeted {
+            kind: "workflow".into(),
+            id: id.into(),
+            schedules: targeting,
+        });
+    }
     for statement in [
         "DELETE FROM orch_workflows WHERE id = ?1",
         "DELETE FROM orch_workflow_revisions WHERE workflow_id = ?1",
@@ -1300,11 +1275,7 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<(Workflow, i64)>> {
             .fetch_all(pool)
             .await?;
     rows.into_iter()
-        .map(|(body, version)| {
-            let workflow =
-                serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?;
-            Ok((workflow, version))
-        })
+        .map(|(body, version)| Ok((read_stored(&body)?.0, version)))
         .collect()
 }
 

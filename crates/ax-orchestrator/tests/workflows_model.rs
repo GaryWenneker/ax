@@ -568,7 +568,9 @@ fn a_mapping_to_a_non_ancestor_or_an_undeclared_field_is_refused() {
                   "output": { "schema": schema } },
                 { "id": "plain", "kind": "agent", "agent": "reporter" },
                 { "id": "update", "kind": "agent", "agent": "updater",
-                  "needs": ["inspect", "plain"], "prompt": prompt }
+                  "needs": ["inspect", "plain"], "prompt": prompt },
+                // Connected (SPEC-10 U4), and not an ancestor of update.
+                { "id": "tail", "kind": "approval", "needs": ["side", "update"] }
             ]
         }))
     };

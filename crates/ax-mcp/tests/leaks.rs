@@ -121,7 +121,8 @@ async fn no_secret_leaves_through_an_answer_or_an_export() {
         "id": "leaky", "name": "leaky", "description": "Deploys", "vendor": "mock",
         "permissions": { "filesystem": "write", "network": "any" },
         "executionPolicy": { "env": ["DEPLOY_TOKEN"] },
-        "grants": { "env:DEPLOY_TOKEN": "unenforced-accepted" } }))
+        "grants": { "env:DEPLOY_TOKEN": "unenforced-accepted", "git": "unenforced-accepted",
+                    "deploy": "unenforced-accepted" } }))
     .unwrap();
     registry
         .create(Scope::Project, definition, "gary")

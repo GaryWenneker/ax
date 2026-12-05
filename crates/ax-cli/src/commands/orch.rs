@@ -495,16 +495,44 @@ pub enum WorkflowCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// Store a workflow from a JSON or YAML file (a change is a new version)
+    /// One stored workflow: its definition, version and problems
+    Show {
+        id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Store a workflow from a JSON or YAML file (a change is a new version).
+    /// Refused with every problem `ax workflow validate` finds
     Create {
         file: String,
         #[command(flatten)]
         expect: ExpectArgs,
     },
-    /// Delete a workflow; refused while one of its runs is active. Its runs stay
+    /// Every revision of one workflow, oldest first
+    History {
+        id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Write an earlier version as a new revision, checked as a save
+    Restore {
+        id: String,
+        version: i64,
+        #[arg(
+            long,
+            help = "The version the restore starts from; refused when another is stored"
+        )]
+        based_on: Option<i64>,
+    },
+    /// Delete a workflow; refused while one of its runs is active or a
+    /// schedule starts it. Its runs stay
     Delete { id: String },
-    /// Check a workflow file without storing it
-    Validate { file: String },
+    /// Check a workflow file without storing it: every problem, on its node
+    Validate {
+        file: String,
+        #[arg(long, help = "JSON output: {valid, order, problems}")]
+        json: bool,
+    },
     /// Start a run of a workflow
     Run {
         id: String,
@@ -530,15 +558,42 @@ pub enum WorkflowCommand {
     },
     /// Approve an approval node of a workflow run
     Approve { run: String, node: String },
+    /// Reject an approval node of a workflow run: it fails with the reason
+    Reject {
+        run: String,
+        node: String,
+        #[arg(long, default_value = "", help = "Why it is rejected")]
+        reason: String,
+    },
+    /// Retry a failed, blocked or cancelled node of a workflow run
+    Retry { run: String, node: String },
     /// Cancel a workflow run
     Cancel { run: String },
     /// Workflow runs, newest first
-    History {
+    Runs {
         id: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: i64,
         #[arg(long, help = "JSON output")]
         json: bool,
+    },
+    /// The built-in workflow templates
+    Templates {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Install a built-in workflow template
+    #[command(subcommand)]
+    Template(WorkflowTemplateCommand),
+}
+
+#[derive(Subcommand)]
+pub enum WorkflowTemplateCommand {
+    /// Store a template as a new workflow
+    Install {
+        id: String,
+        #[arg(long, help = "The id of the new workflow (default: the template's id)")]
+        new_id: Option<String>,
     },
 }
 
@@ -1014,12 +1069,18 @@ fn run_operations(command: &RunCommand) -> Vec<Operation> {
 fn workflow_operations(command: &WorkflowCommand) -> Vec<Operation> {
     use WorkflowCommand as C;
     vec![match command {
-        C::List { .. } | C::Status { .. } | C::History { .. } | C::Validate { .. } => {
-            Operation::Read
+        C::List { .. }
+        | C::Show { .. }
+        | C::Status { .. }
+        | C::History { .. }
+        | C::Runs { .. }
+        | C::Templates { .. }
+        | C::Validate { .. } => Operation::Read,
+        C::Create { .. } | C::Delete { .. } | C::Restore { .. } | C::Template(_) => {
+            Operation::ChangeWorkflow
         }
-        C::Create { .. } | C::Delete { .. } => Operation::ChangeWorkflow,
-        C::Run { .. } => Operation::StartRun,
-        C::Approve { .. } => Operation::Approve,
+        C::Run { .. } | C::Retry { .. } => Operation::StartRun,
+        C::Approve { .. } | C::Reject { .. } => Operation::Approve,
         C::Cancel { .. } => Operation::Cancel,
     }]
 }
@@ -1095,11 +1156,14 @@ fn run_access(command: &RunCommand) -> Access {
 fn workflow_access(command: &WorkflowCommand) -> Option<Access> {
     use WorkflowCommand as C;
     Some(match command {
-        C::Validate { .. } => return None,
-        C::List { .. } | C::Status { .. } | C::History { .. } => Access::Read,
+        // These read no store.
+        C::Validate { .. } | C::Templates { .. } => return None,
+        C::List { .. } | C::Show { .. } | C::Status { .. } | C::History { .. } | C::Runs { .. } => {
+            Access::Read
+        }
         C::Cancel { .. } => Access::Shutdown,
-        C::Run { .. } | C::Approve { .. } => Access::Execute,
-        C::Create { .. } | C::Delete { .. } => Access::Author,
+        C::Run { .. } | C::Approve { .. } | C::Reject { .. } | C::Retry { .. } => Access::Execute,
+        C::Create { .. } | C::Delete { .. } | C::Restore { .. } | C::Template(_) => Access::Author,
     })
 }
 
@@ -2489,6 +2553,20 @@ pub async fn run_audit(limit: i64, json: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Each problem of a workflow on its own line, on its node or edge.
+fn print_problems(title: &str, problems: &[workflow::Problem]) {
+    if problems.is_empty() {
+        return;
+    }
+    eprintln!("{title}:");
+    for problem in problems {
+        match &problem.edge {
+            Some(edge) => eprintln!("  edge {} -> {}: {}", edge.from, edge.to, problem.message),
+            None => eprintln!("  {problem}"),
+        }
+    }
+}
+
 pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
     let session = open().await?;
     if let Gate::Nothing = gate(&session, workflow_access(&command)).await? {
@@ -2528,13 +2606,89 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             }
             Ok(())
         }
+        WorkflowCommand::Show { id, json } => {
+            let shown = workflow::show(registry, &id).await.map_err(err)?;
+            if json {
+                return print_json(&shown);
+            }
+            let flow = &shown.workflow;
+            println!(
+                "{} v{}: {} nodes  {}",
+                flow.id,
+                shown.version,
+                flow.nodes.len(),
+                flow.name
+            );
+            for node in &flow.nodes {
+                let kind = serde_json::to_value(&node.kind)
+                    .ok()
+                    .and_then(|kind| kind["kind"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                let needs = if node.needs.is_empty() {
+                    String::new()
+                } else {
+                    format!("needs {}", node.needs.join(", "))
+                };
+                println!("  {:<24} {:<10} {needs}", node.id, kind);
+            }
+            print_problems("Problems now", &shown.problems);
+            print_problems(
+                "Keys the stored body has that ax does not know (left out; a save refuses them)",
+                &shown.unknown_keys,
+            );
+            Ok(())
+        }
         WorkflowCommand::Create { file, expect } => {
-            let flow: Workflow = parse(&file)?;
-            let id = flow.id.clone();
-            let version = workflow::save_as(registry, flow, &who, expect.expect()?)
+            // The body as written: an unknown key is refused with its path.
+            let body: serde_json::Value = parse(&file)?;
+            let id = body
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let version = workflow::save_value(registry, &body, &who, expect.expect()?)
                 .await
-                .map_err(err)?;
+                .map_err(|error| match error {
+                    ax_orchestrator::Error::Problems(problems) => {
+                        print_problems("Problems", &problems);
+                        format!("{id} was not stored: {} problems", problems.len())
+                    }
+                    other => err(other),
+                })?;
             println!("{id} is at v{version}.");
+            Ok(())
+        }
+        WorkflowCommand::History { id, json } => {
+            let revisions = workflow::revisions(pool, &id).await.map_err(err)?;
+            if json {
+                return print_json(&revisions);
+            }
+            for revision in revisions {
+                println!(
+                    "v{:<4} {:<16} {}",
+                    revision.version, revision.actor, revision.created_at
+                );
+            }
+            Ok(())
+        }
+        WorkflowCommand::Restore {
+            id,
+            version,
+            based_on,
+        } => {
+            let written = workflow::restore(registry, &id, version, based_on, &who)
+                .await
+                .map_err(|error| match error {
+                    ax_orchestrator::Error::Problems(problems) => {
+                        print_problems("Problems", &problems);
+                        format!(
+                            "v{version} of {id} was not restored: {} problems",
+                            problems.len()
+                        )
+                    }
+                    other => err(other),
+                })?;
+            println!("{id} is at v{written} with the body of v{version}.");
             Ok(())
         }
         WorkflowCommand::Delete { id } => {
@@ -2542,11 +2696,28 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             println!("Deleted {id}; its runs stay.");
             Ok(())
         }
-        WorkflowCommand::Validate { file } => {
-            let flow: Workflow = parse(&file)?;
-            let order = workflow::validate(&flow).map_err(err)?;
-            println!("{} is valid. Order: {}", flow.id, order.join(", "));
-            Ok(())
+        WorkflowCommand::Validate { file, json } => {
+            // Every problem at once, the agents' included (SPEC-10 U4), as
+            // MCP `workflowValidate`.
+            let body: serde_json::Value = parse(&file)?;
+            let problems = workflow::check(registry, &body).await.map_err(err)?;
+            if problems.is_empty() {
+                let flow: Workflow = serde_json::from_value(body).map_err(err)?;
+                let order = workflow::validate(&flow).map_err(err)?;
+                if json {
+                    return print_json(
+                        &serde_json::json!({ "valid": true, "order": order, "problems": [] }),
+                    );
+                }
+                println!("{} is valid. Order: {}", flow.id, order.join(", "));
+                return Ok(());
+            }
+            if json {
+                print_json(&serde_json::json!({ "valid": false, "problems": problems }))?;
+            } else {
+                print_problems("Problems", &problems);
+            }
+            Err(format!("{file} is not valid: {} problems", problems.len()))
         }
         WorkflowCommand::Run {
             id,
@@ -2588,12 +2759,44 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             show(&run);
             Ok(())
         }
+        WorkflowCommand::Reject { run, node, reason } => {
+            let run = workflow::reject_node(registry, &run, &node, &who, &reason)
+                .await
+                .map_err(err)?;
+            show(&run);
+            Ok(())
+        }
+        WorkflowCommand::Retry { run, node } => {
+            let run = workflow::retry_node(registry, &run, &node, &who)
+                .await
+                .map_err(err)?;
+            show(&run);
+            Ok(())
+        }
+        WorkflowCommand::Templates { json } => {
+            let all = workflow::templates();
+            if json {
+                return print_json(&all);
+            }
+            for template in all {
+                println!("{:<24} {}", template.id, template.description);
+            }
+            Ok(())
+        }
+        WorkflowCommand::Template(WorkflowTemplateCommand::Install { id, new_id }) => {
+            let version = workflow::install_template(registry, &id, new_id.as_deref(), &who)
+                .await
+                .map_err(err)?;
+            let installed = new_id.as_deref().unwrap_or(&id);
+            println!("Installed workflow {installed} from template {id} at v{version}.");
+            Ok(())
+        }
         WorkflowCommand::Cancel { run } => {
             let run = workflow::cancel(registry, &run, &who).await.map_err(err)?;
             show(&run);
             Ok(())
         }
-        WorkflowCommand::History { id, limit, json } => {
+        WorkflowCommand::Runs { id, limit, json } => {
             let runs = workflow::history(pool, id.as_deref(), limit)
                 .await
                 .map_err(err)?;

@@ -103,9 +103,15 @@ async fn fixture() -> Fixture {
 }
 
 async fn save(f: &Fixture, id: &str, nodes: Value) {
+    save_with(&f.registry, id, nodes).await;
+}
+
+/// Save with `registry`: a process that has the runtimes the nodes need,
+/// as a save checks (SPEC-10 U4); another process may lack them.
+async fn save_with(registry: &Registry, id: &str, nodes: Value) {
     let flow: Workflow =
         serde_json::from_value(json!({ "id": id, "name": id, "nodes": nodes })).unwrap();
-    workflow::save(&f.registry, flow, "gary").await.unwrap();
+    workflow::save(registry, flow, "gary").await.unwrap();
 }
 
 fn node<'a>(run: &'a WorkflowRun, id: &str) -> &'a workflow::NodeStatus {
@@ -188,7 +194,9 @@ async fn node_options_are_applied_to_the_run_and_its_runtime() {
             // `retries: 0`: the node makes no new attempt, and the agent's
             // own executor retries are not used either.
             { "id": "slow", "kind": "agent", "agent": "tuned", "prompt": "SLOW",
-              "timeoutSecs": 1, "retries": 0 }
+              "timeoutSecs": 1, "retries": 0 },
+            // A join, so no node stands alone (SPEC-10 U4).
+            { "id": "end", "kind": "approval", "needs": ["fast", "slow"] }
         ]),
     )
     .await;
@@ -251,7 +259,9 @@ async fn queued_and_approval_required_are_read_from_the_run() {
             { "id": "work", "kind": "agent", "agent": "worker" },
             { "id": "gated", "kind": "agent", "agent": "careful" },
             { "id": "pause", "kind": "wait", "secs": 60 },
-            { "id": "later", "kind": "wait", "secs": 1, "needs": ["ask"] }
+            { "id": "later", "kind": "wait", "secs": 1, "needs": ["ask"] },
+            // A join, so no node stands alone (SPEC-10 U4).
+            { "id": "end", "kind": "approval", "needs": ["work", "gated", "pause", "later"] }
         ]),
     )
     .await;
@@ -321,8 +331,9 @@ async fn the_kill_switch_blocks_a_node_until_it_is_off() {
 #[tokio::test]
 async fn no_runtime_blocks_a_node_until_a_process_with_it_advances() {
     let f = fixture().await;
-    save(
-        &f,
+    let (_, able) = registry_on(f.dir.path(), &["mock", "nowhere"]).await;
+    save_with(
+        &able,
         "far",
         json!([{ "id": "work", "kind": "agent", "agent": "remote" }]),
     )
@@ -337,7 +348,6 @@ async fn no_runtime_blocks_a_node_until_a_process_with_it_advances() {
         node(&run, "work").message
     );
     assert!(runs_of_node(&f.pool, &run.id, "work").await.is_empty());
-    let (_, able) = registry_on(f.dir.path(), &["mock", "nowhere"]).await;
     let run = workflow::advance(&able, &run.id).await.unwrap();
     assert_eq!(state(&run, "work"), "running");
 }
@@ -418,8 +428,9 @@ async fn a_hard_refusal_fails_the_node_and_a_cancel_ends_a_blocked_one() {
     );
     assert_eq!(run.state, "failed");
 
-    save(
-        &f,
+    let (_, able) = registry_on(f.dir.path(), &["mock", "nowhere"]).await;
+    save_with(
+        &able,
         "far",
         json!([{ "id": "work", "kind": "agent", "agent": "remote" }]),
     )
@@ -776,7 +787,9 @@ async fn a_node_cut_off_by_a_restart_retries_or_fails_with_the_reason() {
         json!([
             { "id": "mid", "kind": "agent", "agent": "flaky", "retries": 1 },
             { "id": "plain", "kind": "agent", "agent": "worker" },
-            { "id": "ask", "kind": "approval" }
+            { "id": "ask", "kind": "approval" },
+            // A join, so no node stands alone (SPEC-10 U4).
+            { "id": "end", "kind": "approval", "needs": ["mid", "plain", "ask"] }
         ]),
     )
     .await;

@@ -70,18 +70,25 @@ const ACTIONS: &[&str] = &[
     "event",
     "eventTypes",
     "eventEmit",
+    "workflowShow",
+    "workflowHistory",
+    "workflowRestore",
+    "workflowRetry",
+    "workflowReject",
+    "workflowTemplates",
+    "workflowTemplateInstall",
 ];
 
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules (each with lastFire {at, outcome, reason, runId, notFiring}: the last fire attempt since the schedule was last changed or resumed, started (the reason says when the run waits for approval), skipped, refused (also a run stopped by the period limits: over budget), rate_limited, cooldown, missed or expired (a debounced fire that came due more than maxAgeSecs after its quiet period ended); notFiring is set for a refused one only: \"Not firing: <reason> — <what to do>\", the sentence the admin shows; and description: the trigger, overlap and missed policies and clock changes in words), scheduleShow (id: one schedule with its lastFire and description), scheduleUpcoming (from?, to?: milliseconds, default now to 7 days later; ids?: the fire times of every enabled cron, interval and once schedule in the window, ordered, at most 500 (capped says when more fall in it); each with at, atUtc, local (on the schedule's clock with offset and zone), dstShift (its offset differs from the schedule's previous entry), trigger, overlap and missed in words; unplanned: [{scheduleId, error}] names each enabled schedule whose fire times cannot be worked out, the others still listed), scheduleNext (id, count?: 1 to 100, default 10; times, entries with at, atUtc, local and overdue, and overdue, how many entries are overdue: a stored time that passed without a fire and that the missed policy still fires on the scheduler's next pass once it runs, or for a paused once when it is resumed; for an active schedule from the stored next fire time, for a paused one from now), scheduleHistory (id, limit?: {id, runs, lastFire}: the schedule's runs, newest first, and its lastFire), schedulePreview (body: the checks of a save and the next 60 fire times, nothing stored), runs (id?: agent; event?: the event that started them; correlation?), run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowValidate, workflowRuns, workflowRun, events (type?, outcome?, correlation?, fromRun?, limit: filtered by the server; correlation and fromRun take an id or its first 8 or more characters, a shorter value is refused; newest first; each with sourceLabel, outcomeCounts per outcome and outcomeSummary), event (id: the event with its redacted payload and rows: one per schedule outcome (scheduleId, outcome, reason, runId) and one per listening schedule without one (paused, waiting, not_matched)), eventTypes (the event types ax records, with their source, and the custom.* rule), workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDuplicate (id, newId: a copy with every other field, stored paused; refused with exists when newId is taken), scheduleDelete, schedulePause, scheduleResume, scheduleTrigger (requestId?: a repeated request is the first run), runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave, workflowDelete (refused while a run of the workflow is active), workflowStart (id, prompt?: the text of {{input}}, inputs?: values of the declared inputs, checked at start), workflowApprove, workflowCancel, eventEmit (type, payload?, source?, key?: record a custom.<name> event from outside ax, as `ax event emit`; run.*, git.*, spec.*, plan.* and memory.* are reserved for ax and refused, and any other type is refused because no trigger can listen to it; source is 1 to 64 of A-Z, a-z, 0-9 and . _ : @ / - and is shown as external: <source>; a repeated key is the first event, and a key never matches an event ax records itself). agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules (each with lastFire {at, outcome, reason, runId, notFiring}: the last fire attempt since the schedule was last changed or resumed, started (the reason says when the run waits for approval), skipped, refused (also a run stopped by the period limits: over budget), rate_limited, cooldown, missed or expired (a debounced fire that came due more than maxAgeSecs after its quiet period ended); notFiring is set for a refused one only: \"Not firing: <reason> — <what to do>\", the sentence the admin shows; and description: the trigger, overlap and missed policies and clock changes in words), scheduleShow (id: one schedule with its lastFire and description), scheduleUpcoming (from?, to?: milliseconds, default now to 7 days later; ids?: the fire times of every enabled cron, interval and once schedule in the window, ordered, at most 500 (capped says when more fall in it); each with at, atUtc, local (on the schedule's clock with offset and zone), dstShift (its offset differs from the schedule's previous entry), trigger, overlap and missed in words; unplanned: [{scheduleId, error}] names each enabled schedule whose fire times cannot be worked out, the others still listed), scheduleNext (id, count?: 1 to 100, default 10; times, entries with at, atUtc, local and overdue, and overdue, how many entries are overdue: a stored time that passed without a fire and that the missed policy still fires on the scheduler's next pass once it runs, or for a paused once when it is resumed; for an active schedule from the stored next fire time, for a paused one from now), scheduleHistory (id, limit?: {id, runs, lastFire}: the schedule's runs, newest first, and its lastFire), schedulePreview (body: the checks of a save and the next 60 fire times, nothing stored), runs (id?: agent; event?: the event that started them; correlation?), run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowShow (id: the stored workflow with its version, unknownKeys (keys of the stored body ax does not know, left out) and problems (what workflowValidate finds in it now)), workflowHistory (id: its revisions, oldest first), workflowValidate (body: {valid, order, problems}: every problem at once, each {node?, edge? {from, to}, field, message}: references, required settings and bounds, connectivity, cycles, mappings and guards, unknown keys with their path, and for each agent node whether its agent exists, is enabled and approved, its runtime is ready here, its grants are present, and the node does not widen its limits; nothing stored), workflowRuns, workflowRun, workflowTemplates (the built-in workflows), events (type?, outcome?, correlation?, fromRun?, limit: filtered by the server; correlation and fromRun take an id or its first 8 or more characters, a shorter value is refused; newest first; each with sourceLabel, outcomeCounts per outcome and outcomeSummary), event (id: the event with its redacted payload and rows: one per schedule outcome (scheduleId, outcome, reason, runId) and one per listening schedule without one (paused, waiting, not_matched)), eventTypes (the event types ax records, with their source, and the custom.* rule), workers, limits, templates. Change actions: templateInstall (newId: install under this id), limitsSet, agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDuplicate (id, newId: a copy with every other field, stored paused; refused with exists when newId is taken), scheduleDelete, schedulePause, scheduleResume, scheduleTrigger (requestId?: a repeated request is the first run), runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry, killSwitch, workflowSave (refused with every problem workflowValidate finds; a body may hold layout: {nodeId: {x, y}}, which the engine ignores), workflowRestore (id, version, basedOn?: an earlier revision as a new version, checked as a save), workflowTemplateInstall (id, newId?: a template as a new workflow; refused with exists when the id is taken), workflowDelete (refused while a run of the workflow is active or a schedule starts it), workflowStart (id, input?: the text of {{input}} (prompt is its older name), inputs?: values of the declared inputs, checked at start), workflowApprove, workflowReject (id, node, reason?: the approval node fails with the reason), workflowRetry (id, node: a new attempt of a failed, blocked or cancelled node; its skipped dependants and the workflow run go on), workflowCancel, eventEmit (type, payload?, source?, key?: record a custom.<name> event from outside ax, as `ax event emit`; run.*, git.*, spec.*, plan.* and memory.* are reserved for ax and refused, and any other type is refused because no trigger can listen to it; source is 1 to 64 of A-Z, a-z, 0-9 and . _ : @ / - and is shown as external: <source>; a repeated key is the first event, and a key never matches an event ax records itself). agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": { "type": "string", "enum": ACTIONS },
                 "id": { "type": "string", "description": "Agent, schedule, run, workflow or workflow run id" },
-                "node": { "type": "string", "description": "Workflow node id, for workflowApprove" },
+                "node": { "type": "string", "description": "Workflow node id, for workflowApprove, workflowReject and workflowRetry" },
                 "body": { "type": "object", "description": "Definition for agentSave, scheduleSave, workflowSave" },
                 "prompt": { "type": "string" },
                 "state": { "type": "string", "description": "on or off, for killSwitch" },
@@ -91,8 +98,8 @@ pub fn definition() -> Value {
                 "create": { "type": "boolean", "description": "agentSave, scheduleSave, workflowSave: create only; a taken id is refused with exists" },
                 "basedOn": { "type": "integer", "minimum": 1, "description": "agentSave, scheduleSave, workflowSave: the stored version this change starts from; another stored version is refused with conflict" },
                 "afterSeq": { "type": "integer", "minimum": 0, "description": "run: return only the log lines after this sequence number" },
-                "newId": { "type": "string", "description": "agentClone, templateInstall: the id of the new agent; scheduleDuplicate: the id of the copy" },
-                "version": { "type": "integer", "minimum": 1, "description": "agentRestore: the version to write again" },
+                "newId": { "type": "string", "description": "agentClone, templateInstall: the id of the new agent; scheduleDuplicate: the id of the copy; workflowTemplateInstall: the id of the new workflow" },
+                "version": { "type": "integer", "minimum": 1, "description": "agentRestore, workflowRestore: the version to write again" },
                 "acceptUnenforced": { "type": "boolean", "description": "runStart: run although the runtime does not enforce a restriction (operator only)" },
                 "requestId": { "type": "string", "maxLength": 128, "description": "scheduleTrigger: the caller's key for this request; the same key again returns the first run. Without it, triggers within 2 seconds are one run" },
                 "from": { "type": "integer", "description": "scheduleUpcoming: the start of the window, milliseconds since the epoch (default now; 0 to the year 9999)" },
@@ -105,7 +112,9 @@ pub fn definition() -> Value {
                 "fromRun": { "type": "string", "description": "events: only events caused by this run" },
                 "event": { "type": "string", "description": "runs: only runs this event started" },
                 "payload": { "description": "eventEmit: the event's JSON payload (default {}); schedules can filter on its fields" },
+                "input": { "type": "string", "description": "workflowStart: the text of {{input}} in the workflow's prompts (prompt is its older name)" },
                 "inputs": { "type": "object", "description": "workflowStart: values of the workflow's declared inputs; a missing required input or a wrong type refuses the start" },
+                "reason": { "type": "string", "maxLength": 2000, "description": "workflowReject: why the approval is rejected; the node's message" },
                 "source": { "type": "string", "description": "eventEmit: who sends it (default mcp): 1 to 64 of A-Z, a-z, 0-9 and . _ : @ / -; shown as external: <source>" },
                 "key": { "type": "string", "description": "eventEmit: a second event with this key is the first one; it never matches an event ax records itself" }
             },
@@ -291,15 +300,26 @@ fn access(action: &str, args: &Value) -> Access {
         "runCancel" | "schedulePause" | "agentDisable" | "workflowCancel" => Access::Shutdown,
         "killSwitch" if args.get("state").and_then(Value::as_str) == Some("on") => Access::Shutdown,
         "runStart" | "runApprove" | "runRetry" | "scheduleTrigger" | "workflowStart"
-        | "workflowApprove" | "eventEmit" => Access::Execute,
+        | "workflowApprove" | "workflowReject" | "workflowRetry" | "eventEmit" => Access::Execute,
         "agentMigrate" if args.get("state").and_then(Value::as_str) == Some("dryRun") => {
             Access::Read
         }
-        "agentSave" | "agentClone" | "agentRestore" | "agentEnable" | "agentMigrate"
-        | "scheduleSave" | "scheduleDuplicate" | "scheduleResume" | "scheduleDelete"
-        | "limitsSet" | "templateInstall" | "workflowSave" | "workflowDelete" | "killSwitch" => {
-            Access::Author
-        }
+        "agentSave"
+        | "agentClone"
+        | "agentRestore"
+        | "agentEnable"
+        | "agentMigrate"
+        | "scheduleSave"
+        | "scheduleDuplicate"
+        | "scheduleResume"
+        | "scheduleDelete"
+        | "limitsSet"
+        | "templateInstall"
+        | "workflowSave"
+        | "workflowDelete"
+        | "workflowRestore"
+        | "workflowTemplateInstall"
+        | "killSwitch" => Access::Author,
         _ => Access::Read,
     }
 }
@@ -321,9 +341,11 @@ fn operation(action: &str, args: &Value) -> Operation {
         "agentDisable" => Operation::DisableAgent,
         "scheduleSave" | "scheduleDuplicate" | "schedulePause" | "scheduleResume"
         | "scheduleDelete" => Operation::ChangeSchedule,
-        "scheduleTrigger" | "runStart" | "runRetry" | "workflowStart" => Operation::StartRun,
+        "scheduleTrigger" | "runStart" | "runRetry" | "workflowStart" | "workflowRetry" => {
+            Operation::StartRun
+        }
         "runCancel" | "workflowCancel" => Operation::Cancel,
-        "runApprove" | "workflowApprove" => Operation::Approve,
+        "runApprove" | "workflowApprove" | "workflowReject" => Operation::Approve,
         // Remote callers are the owner, a project admin or a client key: only
         // the first two may emit, as only they may do operator actions.
         "eventEmit" => Operation::EmitEvent,
@@ -332,7 +354,9 @@ fn operation(action: &str, args: &Value) -> Operation {
         }
         "killSwitch" => Operation::KillSwitchOff,
         "limitsSet" => Operation::SetBudget,
-        "workflowSave" | "workflowDelete" => Operation::ChangeWorkflow,
+        "workflowSave" | "workflowDelete" | "workflowRestore" | "workflowTemplateInstall" => {
+            Operation::ChangeWorkflow
+        }
         _ => Operation::Read,
     }
 }
@@ -350,14 +374,25 @@ pub const ARGUMENT_TAKERS: &[(&str, &[&str])] = &[
     ("create", &["agentSave", "scheduleSave", "workflowSave"]),
     (
         "basedOn",
-        &["agentSave", "scheduleSave", "workflowSave", "agentRestore"],
+        &[
+            "agentSave",
+            "scheduleSave",
+            "workflowSave",
+            "agentRestore",
+            "workflowRestore",
+        ],
     ),
     ("afterSeq", &["run"]),
     (
         "newId",
-        &["agentClone", "templateInstall", "scheduleDuplicate"],
+        &[
+            "agentClone",
+            "templateInstall",
+            "scheduleDuplicate",
+            "workflowTemplateInstall",
+        ],
     ),
-    ("version", &["agentRestore"]),
+    ("version", &["agentRestore", "workflowRestore"]),
     ("acceptUnenforced", &["runStart"]),
     ("item", &["agentPreview", "agentValidate"]),
     ("requestId", &["scheduleTrigger"]),
@@ -371,7 +406,9 @@ pub const ARGUMENT_TAKERS: &[(&str, &[&str])] = &[
     ("fromRun", &["events"]),
     ("event", &["runs"]),
     ("payload", &["eventEmit"]),
+    ("input", &["workflowStart"]),
     ("inputs", &["workflowStart"]),
+    ("reason", &["workflowReject"]),
     ("source", &["eventEmit"]),
     ("key", &["eventEmit"]),
 ];
@@ -420,7 +457,9 @@ async fn tool_as(
         "fromRun",
         "event",
         "payload",
+        "input",
         "inputs",
+        "reason",
         "source",
         "key",
     ];
@@ -1209,12 +1248,26 @@ async fn tool_as(
             )
         }
         "workflowValidate" => {
-            let flow: workflow::Workflow = serde_json::from_value(body()?).map_err(err)?;
-            let order = workflow::validate(&flow).map_err(err)?;
-            (
-                "valid".to_string(),
-                json!({ "valid": true, "order": order }),
-            )
+            // Every problem at once, the agents' included (SPEC-10 U4): a
+            // verdict, not a failed request, as agentValidate answers.
+            let body = body()?;
+            let problems = workflow::check(&registry, &body).await.map_err(err)?;
+            if problems.is_empty() {
+                let flow: workflow::Workflow = serde_json::from_value(body).map_err(err)?;
+                let order = workflow::validate(&flow).map_err(err)?;
+                (
+                    "valid".to_string(),
+                    json!({ "valid": true, "order": order, "problems": [] }),
+                )
+            } else {
+                (
+                    format!(
+                        "not valid: {}",
+                        ax_orchestrator::Error::Problems(problems.clone())
+                    ),
+                    json!({ "valid": false, "problems": value(&problems)? }),
+                )
+            }
         }
         "limitsSet" => {
             let limits: runs::PeriodLimits = serde_json::from_value(body()?).map_err(err)?;
@@ -1274,9 +1327,14 @@ async fn tool_as(
             )
         }
         "workflowSave" => {
-            let flow: workflow::Workflow = serde_json::from_value(body()?).map_err(err)?;
-            let id = flow.id.clone();
-            let version = workflow::save_as(&registry, flow, actor, expect(args)?)
+            // The body as sent: its unknown keys are refused with their path.
+            let body = body()?;
+            let id = body
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let version = workflow::save_value(&registry, &body, actor, expect(args)?)
                 .await
                 .map_err(err)?;
             (
@@ -1303,10 +1361,19 @@ async fn tool_as(
             )
         }
         "workflowStart" => {
-            let input = args
-                .get("prompt")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            // `input`, as `ax workflow run --input` (SPEC-10 U8); `prompt` is
+            // its older name and still read.
+            let input = match (optional_text(args, "input")?, optional_text(args, "prompt")?) {
+                (Some(_), Some(_)) => {
+                    return Err(
+                        "input and prompt are the same value: send input (prompt is its older name)"
+                            .to_string(),
+                    )
+                }
+                (Some(input), None) | (None, Some(input)) => input,
+                (None, None) => String::new(),
+            };
+            let input = input.as_str();
             // The values of the workflow's declared inputs (SPEC-10 U3),
             // checked by the start.
             let inputs = match args.get("inputs") {
@@ -1330,6 +1397,102 @@ async fn tool_as(
             (
                 format!("workflow run {} is {}", run.id, run.state),
                 value(&run)?,
+            )
+        }
+        "workflowReject" => {
+            let reason = optional_text(args, "reason")?.unwrap_or_default();
+            let run = workflow::reject_node(
+                &registry,
+                text(args, "id")?,
+                text(args, "node")?,
+                actor,
+                &reason,
+            )
+            .await
+            .map_err(err)?;
+            (
+                format!("workflow run {} is {}", run.id, run.state),
+                value(&run)?,
+            )
+        }
+        "workflowRetry" => {
+            let run =
+                workflow::retry_node(&registry, text(args, "id")?, text(args, "node")?, actor)
+                    .await
+                    .map_err(err)?;
+            (
+                format!("workflow run {} is {}", run.id, run.state),
+                value(&run)?,
+            )
+        }
+        "workflowShow" => {
+            let shown = workflow::show(&registry, text(args, "id")?)
+                .await
+                .map_err(err)?;
+            let mut summary = format!("{} v{}", shown.workflow.id, shown.version);
+            if !shown.problems.is_empty() {
+                summary.push_str(&format!(
+                    "; {}",
+                    ax_orchestrator::Error::Problems(shown.problems.clone())
+                ));
+            }
+            if !shown.unknown_keys.is_empty() {
+                summary.push_str(&format!(
+                    "; the stored body has keys ax does not know, left out: {}",
+                    workflow::joined(&shown.unknown_keys)
+                ));
+            }
+            (summary, value(&shown)?)
+        }
+        "workflowHistory" => {
+            let revisions = workflow::revisions(&pool, text(args, "id")?)
+                .await
+                .map_err(err)?;
+            (
+                format!("{} revisions", revisions.len()),
+                json!({ "revisions": value(&revisions)? }),
+            )
+        }
+        "workflowRestore" => {
+            let id = text(args, "id")?;
+            let version = args
+                .get("version")
+                .and_then(Value::as_i64)
+                .filter(|version| *version >= 1)
+                .ok_or("version is required: a stored version of 1 or more")?;
+            let based_on = match expect(args)? {
+                Expect::Version(based_on) => Some(based_on),
+                _ => None,
+            };
+            let written = workflow::restore(&registry, id, version, based_on, actor)
+                .await
+                .map_err(err)?;
+            (
+                format!("{id} is at v{written} with the body of v{version}"),
+                json!({ "id": id, "version": written }),
+            )
+        }
+        "workflowTemplates" => {
+            let all = workflow::templates();
+            (
+                format!("{} workflow templates", all.len()),
+                json!({ "templates": value(&all)? }),
+            )
+        }
+        "workflowTemplateInstall" => {
+            let template = text(args, "id")?;
+            let new_id = match args.get("newId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(id)) if !id.trim().is_empty() => Some(id.as_str()),
+                Some(_) => return Err("newId must be a non-empty workflow id".to_string()),
+            };
+            let version = workflow::install_template(&registry, template, new_id, actor)
+                .await
+                .map_err(err)?;
+            let id = new_id.unwrap_or(template);
+            (
+                format!("Installed workflow {id} from template {template} at v{version}"),
+                json!({ "id": id, "version": version }),
             )
         }
         "workflowCancel" => {
@@ -1524,6 +1687,35 @@ mod contract {
                     .iter()
                     .any(|to| matches!(to, RunState::Cancelled | RunState::Cancelling))),
         })
+    }
+
+    /// SPEC-10 U8: each workflow action of slice 10-C has the module access
+    /// and the gate operation of its agent or run equivalent.
+    #[test]
+    fn each_workflow_action_has_its_access_and_gate() {
+        use super::{access, operation};
+        use ax_orchestrator::gate::Operation;
+        use ax_orchestrator::Access;
+        let args = json!({});
+        for (action, module, gate) in [
+            ("workflowShow", Access::Read, Operation::Read),
+            ("workflowHistory", Access::Read, Operation::Read),
+            ("workflowTemplates", Access::Read, Operation::Read),
+            ("workflowValidate", Access::Read, Operation::Read),
+            ("workflowRestore", Access::Author, Operation::ChangeWorkflow),
+            (
+                "workflowTemplateInstall",
+                Access::Author,
+                Operation::ChangeWorkflow,
+            ),
+            ("workflowRetry", Access::Execute, Operation::StartRun),
+            ("workflowReject", Access::Execute, Operation::Approve),
+            ("workflowApprove", Access::Execute, Operation::Approve),
+        ] {
+            assert!(ACTIONS.contains(&action), "{action}");
+            assert_eq!(access(action, &args), module, "{action}");
+            assert_eq!(operation(action, &args), gate, "{action}");
+        }
     }
 
     #[test]

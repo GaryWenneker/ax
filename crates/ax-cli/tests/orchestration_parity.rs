@@ -1196,3 +1196,150 @@ fn workflow_status_reads_and_does_not_advance_as_in_mcp() {
         assert_eq!(read["nodes"][0]["state"], "running", "{read}");
     }
 }
+
+/// SPEC-10 U4, U8, `cli-mcp-parity`: the workflow commands of slice 10-C,
+/// as MCP has them. `validate` lists every problem on its node, the agent
+/// checks included; `create` refuses an unknown key with its path and reads
+/// JSON and YAML to one canonical form; `show`, `history` and `restore`
+/// read and restore revisions; `reject` and `retry` act on a node; `runs`
+/// lists the runs; `templates` and `template install` install a template;
+/// `delete` is refused while a schedule starts the workflow.
+#[test]
+fn workflow_commands_match_the_mcp_workflow_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let json = |args: &[&str]| -> serde_json::Value {
+        serde_json::from_str(&ok(root, args)).unwrap_or_else(|e| panic!("{args:?}: {e}"))
+    };
+    let agent = write(
+        "agent.json",
+        r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+    );
+    ok(root, &["agent", "create", &agent]);
+
+    // Every problem at once, on its node; the stored agent is disabled.
+    let broken = write(
+        "broken.json",
+        r#"{"id": "gate", "nodes": [
+            {"id": "work", "kind": "agent", "agent": "helper"},
+            {"id": "lonely", "kind": "approval"},
+            {"id": "hold", "kind": "wait", "secs": 0, "needs": ["work"], "colour": "red"}]}"#,
+    );
+    let listed = refused(root, &["workflow", "validate", &broken]);
+    for words in [
+        "node work: agent helper is disabled",
+        "node lonely: is not connected",
+        "node hold: secs is 1 to 604800",
+        "unknown key: nodes[2].colour",
+    ] {
+        assert!(listed.contains(words), "{words}: {listed}");
+    }
+    let (code, out, _) = ax(root, &["workflow", "validate", &broken, "--json"]);
+    assert_ne!(code, 0);
+    let verdict: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(verdict["valid"], false, "{verdict}");
+    assert!(
+        verdict["problems"].as_array().unwrap().len() >= 4,
+        "{verdict}"
+    );
+    let stored = refused(root, &["workflow", "create", &broken, "--create"]);
+    assert!(stored.contains("nodes[2].colour"), "{stored}");
+
+    // JSON and YAML are one canonical form.
+    let from_json = write(
+        "gate.json",
+        r#"{"id": "gate", "name": "Gate", "nodes": [
+            {"id": "ask", "kind": "approval"},
+            {"id": "hold", "kind": "wait", "secs": 60, "needs": ["ask"]}],
+            "layout": {"ask": {"x": 1, "y": 2}}}"#,
+    );
+    let from_yaml = write(
+        "gate.yaml",
+        "id: gate\nname: Gate\nnodes:\n  - id: ask\n    kind: approval\n  - id: hold\n    kind: wait\n    secs: 60\n    needs: [ask]\nlayout:\n  ask: {x: 1, y: 2}\n",
+    );
+    let valid = json(&["workflow", "validate", &from_yaml, "--json"]);
+    assert_eq!(
+        valid["order"],
+        serde_json::json!(["ask", "hold"]),
+        "{valid}"
+    );
+    ok(root, &["workflow", "create", &from_json, "--create"]);
+    let first = json(&["workflow", "show", "gate", "--json"]);
+    ok(root, &["workflow", "create", &from_yaml, "--based-on", "1"]);
+    let second = json(&["workflow", "show", "gate", "--json"]);
+    assert_eq!(first["workflow"], second["workflow"], "{first} {second}");
+    assert_eq!(
+        second["version"], 1,
+        "the same canonical body is no new version"
+    );
+
+    // History and restore.
+    let renamed = write(
+        "renamed.json",
+        r#"{"id": "gate", "name": "Renamed", "nodes": [
+            {"id": "ask", "kind": "approval"},
+            {"id": "hold", "kind": "wait", "secs": 60, "needs": ["ask"]}]}"#,
+    );
+    ok(root, &["workflow", "create", &renamed, "--based-on", "1"]);
+    let history = json(&["workflow", "history", "gate", "--json"]);
+    assert_eq!(history.as_array().unwrap().len(), 2, "{history}");
+    let stale = refused(
+        root,
+        &["workflow", "restore", "gate", "1", "--based-on", "1"],
+    );
+    assert!(stale.contains("conflict"), "{stale}");
+    ok(
+        root,
+        &["workflow", "restore", "gate", "1", "--based-on", "2"],
+    );
+    let shown = json(&["workflow", "show", "gate", "--json"]);
+    assert_eq!(shown["version"], 3, "{shown}");
+    assert_eq!(shown["workflow"]["name"], "Gate", "{shown}");
+
+    // Reject with a reason, then retry the node.
+    let started = json(&["workflow", "run", "gate", "--input", "go", "--json"]);
+    let id = started["id"].as_str().unwrap().to_string();
+    let rejected = ok(
+        root,
+        &["workflow", "reject", &id, "ask", "--reason", "not today"],
+    );
+    assert!(rejected.contains("not today"), "{rejected}");
+    assert!(rejected.contains("is failed"), "{rejected}");
+    let retried = ok(root, &["workflow", "retry", &id, "ask"]);
+    assert!(retried.contains("waiting_for_approval"), "{retried}");
+    let runs = json(&["workflow", "runs", "gate", "--json"]);
+    assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
+
+    // Templates.
+    let templates = json(&["workflow", "templates", "--json"]);
+    let template = templates[0]["id"].as_str().unwrap().to_string();
+    ok(
+        root,
+        &[
+            "workflow", "template", "install", &template, "--new-id", "my-gate",
+        ],
+    );
+    let taken = refused(
+        root,
+        &[
+            "workflow", "template", "install", &template, "--new-id", "my-gate",
+        ],
+    );
+    assert!(taken.contains("exists"), "{taken}");
+
+    // A schedule starts it: no delete.
+    let target = write(
+        "target.json",
+        r#"{"id": "nightly-gate", "workflow": "my-gate", "trigger": {"kind": "manual"}}"#,
+    );
+    ok(root, &["schedule", "create", &target, "--create"]);
+    let busy = refused(root, &["workflow", "delete", "my-gate"]);
+    assert!(busy.contains("nightly-gate"), "{busy}");
+}

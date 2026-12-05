@@ -122,7 +122,8 @@ async fn no_secret_reaches_the_orchestrator_store() {
         .with_runtime("mock");
     let definition: AgentDefinition = serde_json::from_value(json!({
         "id": "leaky", "name": "leaky", "vendor": "mock",
-        "permissions": { "filesystem": "write", "network": "any" } }))
+        "permissions": { "filesystem": "write", "network": "any" },
+        "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
     .unwrap();
     registry
         .create(Scope::Project, definition, "gary")

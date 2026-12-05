@@ -5405,9 +5405,37 @@ async fn orchestration_previews_validates_and_installs_templates() {
         {"id":"a","kind":"approval","needs":["b"]},{"id":"b","kind":"approval","needs":["a"]}]}}),
     )
     .await;
-    assert_eq!(cycle["isError"], json!(true), "{cycle}");
-    let valid = ask(json!({"action":"workflowValidate","body":{"id":"f","nodes":[
+    // A verdict with every problem on its node (SPEC-10 U4), as agentValidate.
+    assert_eq!(cycle["isError"], json!(false), "{cycle}");
+    assert_eq!(cycle["structuredContent"]["valid"], json!(false), "{cycle}");
+    let problems = cycle["structuredContent"]["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 2, "{cycle}");
+    for (problem, node) in problems.iter().zip(["a", "b"]) {
+        assert_eq!(problem["node"], json!(node), "{cycle}");
+        assert!(
+            problem["message"].as_str().unwrap().contains("cycle"),
+            "{cycle}"
+        );
+    }
+    // The installed template is disabled: its node cannot run yet.
+    let unready = ask(json!({"action":"workflowValidate","body":{"id":"f","nodes":[
         {"id":"a","kind":"agent","agent":"code-reviewer"},{"id":"b","kind":"approval","needs":["a"]}]}}))
+    .await;
+    assert_eq!(
+        unready["structuredContent"]["valid"],
+        json!(false),
+        "{unready}"
+    );
+    assert!(
+        unready["structuredContent"]["problems"]
+            .to_string()
+            .contains("code-reviewer is disabled"),
+        "{unready}"
+    );
+    let valid = ask(
+        json!({"action":"workflowValidate","body":{"id":"f","nodes":[
+        {"id":"a","kind":"approval"},{"id":"b","kind":"wait","secs":60,"needs":["a"]}]}}),
+    )
     .await;
     assert_eq!(
         valid["structuredContent"]["order"],

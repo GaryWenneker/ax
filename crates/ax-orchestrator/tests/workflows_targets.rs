@@ -47,7 +47,8 @@ async fn fixture() -> Fixture {
     let (pool, registry) = registry_on(dir.path()).await;
     let definition: AgentDefinition = serde_json::from_value(json!({
         "id": "worker", "name": "worker", "vendor": "mock",
-        "permissions": { "filesystem": "write", "network": "any" } }))
+        "permissions": { "filesystem": "write", "network": "any" },
+        "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
     .unwrap();
     registry
         .create(Scope::Project, definition, "gary")

@@ -520,7 +520,13 @@ export function WorkflowEditor({ source: initial, version = null, onClose }: { s
   const check = () => checking.run(async () => {
     try {
       const answer = await call({ action: 'workflowValidate', body: parsed.value });
-      setVerdict(`Valid. Order: ${Array.isArray(answer.order) ? answer.order.join(', ') : ''}`);
+      // A refused check lists every problem, each on its node when it has one.
+      if (answer.valid === false) {
+        const problems = Array.isArray(answer.problems) ? (answer.problems as unknown[]).map(fields) : [];
+        setVerdict(`Not valid: ${problems.map((p) => (typeof p.node === 'string' ? `node ${p.node}: ` : '') + String(p.message ?? '')).join('; ')}`);
+      } else {
+        setVerdict(`Valid. Order: ${Array.isArray(answer.order) ? answer.order.join(', ') : ''}`);
+      }
     } catch (e) {
       setVerdict(e instanceof Error ? e.message : 'The workflow was refused');
     }
