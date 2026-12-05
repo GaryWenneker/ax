@@ -432,7 +432,9 @@ impl Supervisor {
     }
 
     /// Stop: no new claims; running runs get the grace period and are then
-    /// cancelled (their process groups stopped); the lease is released.
+    /// stopped (their process groups stopped): a workflow node's run ends as
+    /// a restart ends it (`interrupted` or `unknown_outcome`), any other run
+    /// is cancelled; the lease is released.
     pub async fn stop(self) {
         self.stopper().signal();
         self.join().await;
@@ -972,6 +974,10 @@ async fn drain(shared: &Shared, running: &mut JoinSet<Result<runs::Run>>) {
     }
     if !running.is_empty() {
         if let Ok(pool) = shared.pool() {
+            // A workflow node's run ends as a restart ends it, so its node
+            // retries or fails with "interrupted by a restart" instead of
+            // cancelling the whole workflow (SPEC-10 U6, scenario 9).
+            let _ = runs::stop_workflow_runs_for_service(pool, &shared.options.owner).await;
             if let Ok(mine) = runs::active_of(pool, &shared.options.owner).await {
                 for id in mine {
                     let _ = runs::cancel(pool, &id, "ax (service stopping)").await;

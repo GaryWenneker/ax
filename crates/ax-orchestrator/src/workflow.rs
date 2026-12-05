@@ -4,13 +4,16 @@
 //! the node's schema before it was stored. All progress is in the database:
 //! after a restart, nodes that wait (approval, wait, not started, blocked)
 //! go on. A node whose agent run was mid-run ends as that run ends: a run cut
-//! off by the restart ends `interrupted` or `unknown_outcome`, and the node
+//! off by the restart (a crash, or a graceful stop after its grace period,
+//! see [`runs::stop_workflow_runs_for_service`]) ends `interrupted` or
+//! `unknown_outcome`, and the node
 //! then makes a new attempt when it has `retries` left, or fails with
 //! "interrupted by a restart" (SPEC-10 G12, U6).
 
 use crate::error::{Error, Result};
 use crate::model::{canonical_json, Expect};
 use crate::runs::{self, now_ms, NewRun, Run, RunLimits, RunState};
+use crate::schedule::{Missed, Overlap, Schedule, Trigger};
 use crate::schema::ensure_schema;
 use crate::store::Registry;
 use serde::{Deserialize, Serialize};
@@ -1147,6 +1150,136 @@ pub struct WorkflowTemplate {
     pub name: String,
     pub description: String,
     pub workflow: Workflow,
+    /// The agents its agent nodes run: each is an agent template of the same
+    /// name, installed (`ax agent install <id>`), given a vendor and its
+    /// grants, and enabled before this template installs.
+    pub agents: Vec<String>,
+    /// The schedules that start it, stored paused with the workflow.
+    pub schedules: Vec<Schedule>,
+}
+
+/// The step line that starts each agent prompt of the Website Maintainer:
+/// it tells the agent, and a stand-in runtime in tests, which step it is.
+fn website_step(step: &str, body: &str) -> String {
+    format!("Website Maintainer step: {step}.\n{body}")
+}
+
+/// The Website Maintainer reference workflow (SPEC-10 U7): inspect, and only
+/// when an update is needed update, validate, ask a person and deploy.
+fn website_maintainer() -> WorkflowTemplate {
+    let text = |max: u64| serde_json::json!({ "type": "string", "maxLength": max });
+    let schema = |properties: Value| {
+        let required: Vec<String> = properties
+            .as_object()
+            .map(|map| map.keys().cloned().collect())
+            .unwrap_or_default();
+        serde_json::json!({ "schema": {
+            "type": "object", "properties": properties, "required": required } })
+    };
+    let workflow: Workflow = serde_json::from_value(serde_json::json!({
+        "id": "website-maintainer",
+        "name": "Website Maintainer",
+        "nodes": [
+            { "id": "inspect", "kind": "agent", "agent": "website-maintainer", "retries": 1,
+              "prompt": website_step("inspect",
+                "Inspect the website sources and the product they describe, and decide whether \
+                 the website needs an update. Change nothing in this step.\n\
+                 What started this run:\n{{input}}\n\
+                 Answer with one JSON object and nothing else: {\"needsUpdate\": true or false, \
+                 \"summary\": what is out of date, or why nothing is}."),
+              "output": schema(serde_json::json!({
+                "needsUpdate": { "type": "boolean" }, "summary": text(2000) })) },
+            { "id": "update", "kind": "agent", "agent": "website-maintainer", "retries": 0,
+              "needs": ["inspect"],
+              "when": { "node": "inspect", "field": "needsUpdate", "op": "eq", "value": true },
+              "prompt": website_step("update",
+                "Update the website sources so they match the product. What the inspection \
+                 found:\n{{nodes.inspect.output.summary}}\n\
+                 Make only the changes that finding needs, and do not deploy. Answer with one \
+                 JSON object and nothing else: {\"changed\": true or false, \"files\": [the \
+                 paths you changed]}."),
+              "output": schema(serde_json::json!({
+                "changed": { "type": "boolean" },
+                "files": { "type": "array", "items": { "type": "string" } } })) },
+            { "id": "validate", "kind": "agent", "agent": "website-maintainer", "retries": 1,
+              "needs": ["update"],
+              "prompt": website_step("validate",
+                "Run the website's build and checks on the changed sources, and change \
+                 nothing. The changed files:\n{{nodes.update.output.files}}\n\
+                 Answer with one JSON object and nothing else: {\"passed\": true or false, \
+                 \"report\": what ran and what failed}."),
+              "output": schema(serde_json::json!({
+                "passed": { "type": "boolean" }, "report": text(4000) })) },
+            { "id": "approve", "kind": "approval", "timeoutSecs": 604_800,
+              "needs": ["validate"],
+              "when": { "node": "validate", "field": "passed", "op": "eq", "value": true } },
+            { "id": "deploy", "kind": "agent", "agent": "website-deployer", "retries": 0,
+              "needs": ["approve"],
+              "prompt": website_step("deploy",
+                "A person approved this change. Deploy the website with the project's deploy \
+                 command and do nothing else. The validation report:\n\
+                 {{nodes.validate.output.report}}\n\
+                 Answer with one JSON object and nothing else: {\"deployed\": true or false, \
+                 \"report\": the command, its result and where the site was deployed}."),
+              "output": schema(serde_json::json!({
+                "deployed": { "type": "boolean" }, "report": text(4000) })) }
+        ]
+    }))
+    .expect("the website-maintainer template is a workflow");
+    WorkflowTemplate {
+        id: "website-maintainer".into(),
+        name: workflow.name.clone(),
+        description: "Inspects the website; only when it needs an update, updates and \
+                      validates it, asks a person, and deploys. Started every 30 minutes and \
+                      when a spec changes (both schedules are stored paused). Needs the agent \
+                      templates website-maintainer and website-deployer installed and enabled, \
+                      and the deploy permission granted to website-deployer only."
+            .into(),
+        schedules: website_schedules("website-maintainer"),
+        agents: vec!["website-maintainer".into(), "website-deployer".into()],
+        workflow,
+    }
+}
+
+/// The reference schedules of a Website Maintainer workflow `id`: every 30
+/// minutes (one run at a time, one run when ax was off at a fire time), and
+/// on `spec.updated` (one run at a time, then five minutes of quiet).
+fn website_schedules(id: &str) -> Vec<Schedule> {
+    let base = Schedule {
+        id: format!("{id}-workflow-every-30-minutes"),
+        agent: String::new(),
+        workflow: Some(id.to_string()),
+        trigger: Trigger::Interval { every_secs: 1800 },
+        timezone: "UTC".into(),
+        overlap: Overlap::Skip,
+        missed: Missed::RunOnce,
+        max_concurrent: 1,
+        catch_up_limit: 0,
+        prompt: "The reference schedule: check whether the website needs an update. If it \
+                 does not, stop without changing anything."
+            .into(),
+        start_at: None,
+        end_at: None,
+        priority: 0,
+        max_runs_per_hour: None,
+    };
+    let on_spec = Schedule {
+        id: format!("{id}-workflow-on-spec-updated"),
+        trigger: Trigger::Event {
+            event_type: "spec.updated".into(),
+            filter: BTreeMap::new(),
+            debounce_secs: 0,
+            cooldown_secs: 300,
+            max_depth: 3,
+            allow_self: false,
+            max_wait_secs: None,
+            max_age_secs: 3600,
+        },
+        missed: Missed::Skip,
+        prompt: "A spec changed: check whether the website still describes the product.".into(),
+        ..base.clone()
+    };
+    vec![base, on_spec]
 }
 
 /// The built-in workflow templates.
@@ -1160,37 +1293,124 @@ pub fn templates() -> Vec<WorkflowTemplate> {
         ]
     }))
     .expect("the sign-off template is a workflow");
-    vec![WorkflowTemplate {
-        id: "sign-off".into(),
-        name: sign_off.name.clone(),
-        description: "A person signs off within seven days, then the workflow waits an hour. \
-                      Add agent nodes before or after it."
-            .into(),
-        workflow: sign_off,
-    }]
+    vec![
+        WorkflowTemplate {
+            id: "sign-off".into(),
+            name: sign_off.name.clone(),
+            description: "A person signs off within seven days, then the workflow waits an \
+                          hour. Add agent nodes before or after it."
+                .into(),
+            workflow: sign_off,
+            agents: Vec::new(),
+            schedules: Vec::new(),
+        },
+        website_maintainer(),
+    ]
+}
+
+/// What a template install stored.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledTemplate {
+    /// The new workflow.
+    pub id: String,
+    pub version: i64,
+    /// The template's schedules, stored paused and starting the new workflow.
+    pub schedules: Vec<String>,
 }
 
 /// Install a workflow template as a new workflow, under `new_id` or the
-/// template's id. A taken id is refused with `exists`; the workflow is
-/// checked as a save is. Audited as `workflow.install`.
+/// template's id, with its schedules (paused, renamed after the new id). The
+/// agents it runs must exist: a missing one refuses the install with how to
+/// add it. A taken workflow or schedule id is refused with `exists` before
+/// anything is stored; the workflow is checked as a save is. Audited as
+/// `workflow.install`.
 pub async fn install_template(
     registry: &Registry,
     template: &str,
     new_id: Option<&str>,
     actor: &str,
-) -> Result<i64> {
-    let mut workflow = templates()
+) -> Result<InstalledTemplate> {
+    let found = templates()
         .into_iter()
         .find(|candidate| candidate.id == template)
-        .ok_or_else(|| Error::NotFound(format!("workflow template {template}")))?
-        .workflow;
+        .ok_or_else(|| Error::NotFound(format!("workflow template {template}")))?;
+    let pool = project(registry)?;
+    ensure_schema(pool).await?;
+    let mut missing = Vec::new();
+    for agent in &found.agents {
+        match registry.get(agent).await {
+            Ok(_) => {}
+            Err(Error::Storage(why)) => return Err(Error::Storage(why)),
+            Err(_) => missing.push(agent.clone()),
+        }
+    }
+    if !missing.is_empty() {
+        let commands: Vec<String> = missing
+            .iter()
+            .map(|agent| format!("ax agent install {agent}"))
+            .collect();
+        return Err(Error::Invalid(format!(
+            "workflow template {template} runs agents that do not exist: {}. Install them \
+             from the agent templates of the same name ({}), give them a vendor and their \
+             grants, enable them, then install this template",
+            missing.join(", "),
+            commands.join("; ")
+        )));
+    }
+    let mut workflow = found.workflow;
     if let Some(id) = new_id {
         workflow.id = id.to_string();
     }
     let id = workflow.id.clone();
+    let schedules: Vec<Schedule> = if new_id.is_some() {
+        renamed_schedules(&found.schedules, template, &id)
+    } else {
+        found.schedules
+    };
+    if get(pool, &id).await.is_ok() {
+        return Err(Error::Exists {
+            kind: "workflow".into(),
+            id,
+        });
+    }
+    for planned in &schedules {
+        if crate::schedule::get(pool, &planned.id).await.is_ok() {
+            return Err(Error::Exists {
+                kind: "schedule".into(),
+                id: planned.id.clone(),
+            });
+        }
+    }
     let version = save_as(registry, workflow, actor, Expect::New).await?;
-    runs::audit(project(registry)?, actor, "workflow.install", &id, template).await?;
-    Ok(version)
+    let mut stored = Vec::new();
+    for planned in schedules {
+        let saved = crate::schedule::save_as(registry, planned, actor, Expect::New).await?;
+        stored.push(saved.schedule.id);
+    }
+    runs::audit(pool, actor, "workflow.install", &id, template).await?;
+    Ok(InstalledTemplate {
+        id,
+        version,
+        schedules: stored,
+    })
+}
+
+/// A template's schedules for a workflow installed under another id: each
+/// starts that workflow, and an id that begins with the template's id
+/// begins with the new one.
+fn renamed_schedules(schedules: &[Schedule], template: &str, id: &str) -> Vec<Schedule> {
+    schedules
+        .iter()
+        .cloned()
+        .map(|mut planned| {
+            if let Some(rest) = planned.id.strip_prefix(template) {
+                planned.id = format!("{id}{rest}");
+            }
+            planned.workflow = Some(id.to_string());
+            planned
+        })
+        .collect()
 }
 
 /// Remove a stored workflow and its revisions. Refused while one of its runs

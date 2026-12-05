@@ -8,12 +8,18 @@ use crate::model::{AgentDefinition, ExecutionPolicyPatch, Metadata, Scope};
 use crate::schedule::{Missed, Overlap, Schedule, Trigger};
 use crate::store::{AgentRecord, Registry};
 
-const TEMPLATES: [(&str, &str, &str, &str); 15] = [
+const TEMPLATES: [(&str, &str, &str, &str); 16] = [
     (
         "website-maintainer",
         "Website Maintainer",
         "Keeps the project website accurate and working, and deploys only when authorized.",
         "Inspect the website sources and the product they describe. Decide whether an update is needed. If nothing needs to change, say so and stop: make no commit and no deployment. Otherwise make the change, run the site's build and checks, and report what changed. Deploy only when this run was given deployment permission; if it was not, stop after validation and report that the change is ready.",
+    ),
+    (
+        "website-deployer",
+        "Website Deployer",
+        "Deploys the project website once a person approved the change.",
+        "Deploy the website with the project's own deploy command and do nothing else: change no file and make no commit. Deploy only when this run was given deployment permission; if it was not, stop and say so. Report the command you ran, its result and where the site was deployed.",
     ),
     (
         "documentation-agent",
@@ -127,6 +133,15 @@ pub fn templates() -> Vec<AgentDefinition> {
         keep_worktree: None,
         env: None,
     });
+    // The deployer of the Website Maintainer workflow: a deploy is never
+    // repeated by itself.
+    all[1].execution_policy = Some(ExecutionPolicyPatch {
+        timeout_secs: Some(Some(900)),
+        max_retries: Some(Some(0)),
+        requires_approval: None,
+        keep_worktree: None,
+        env: None,
+    });
     all
 }
 
@@ -182,7 +197,7 @@ mod tests {
     #[test]
     fn every_template_is_valid_and_grants_nothing() {
         let all = templates();
-        assert_eq!(all.len(), 15);
+        assert_eq!(all.len(), 16);
         for template in &all {
             crate::validate::definition(template, Scope::Global).unwrap();
             assert!(template.permissions.is_none() && template.budget.is_none());

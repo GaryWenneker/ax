@@ -2784,11 +2784,16 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             Ok(())
         }
         WorkflowCommand::Template(WorkflowTemplateCommand::Install { id, new_id }) => {
-            let version = workflow::install_template(registry, &id, new_id.as_deref(), &who)
+            let installed = workflow::install_template(registry, &id, new_id.as_deref(), &who)
                 .await
                 .map_err(err)?;
-            let installed = new_id.as_deref().unwrap_or(&id);
-            println!("Installed workflow {installed} from template {id} at v{version}.");
+            println!(
+                "Installed workflow {} from template {id} at v{}.",
+                installed.id, installed.version
+            );
+            for schedule in &installed.schedules {
+                println!("Stored schedule {schedule} (paused).");
+            }
             Ok(())
         }
         WorkflowCommand::Cancel { run } => {

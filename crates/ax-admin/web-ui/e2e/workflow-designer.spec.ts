@@ -606,3 +606,140 @@ for (const theme of ['dark', 'light'] as const) {
     });
   }
 }
+
+// The Website Maintainer reference workflow (SPEC-10 U7, scenario 10; AOO-10-06). The admin has no
+// install screen for workflow templates, so the story installs the agent templates and the workflow
+// template with `ax`, as an operator would, and gives the agents their vendor and grants. A spec change
+// is recorded as `spec.updated` by the server's orchestration service, and the paused event schedule,
+// once resumed, starts the workflow. The stand-in `claude` answers each step with the JSON its output
+// schema asks for, and its deploy step only appends a line to claude.deploys. The recorded run is
+// saved as evidence/10/website-maintainer-run.json.
+
+const WEBSITE = 'website-maintainer';
+const ON_SPEC = 'website-maintainer-workflow-on-spec-updated';
+type WebsiteNode = NodeStatus & { output?: Record<string, unknown> };
+type WebsiteRun = { id: string; state: string; triggerKind: string; scheduleId?: string; nodes: WebsiteNode[] };
+
+const deploys = (): number => {
+  const file = path.join(path.dirname(ALPHA_DIR), 'bin', 'claude.deploys');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).length : 0;
+};
+const websiteRuns = (): WebsiteRun[] => {
+  const listed = JSON.parse(ax('workflow', 'runs', WEBSITE, '--json')) as WebsiteRun[] | { workflowRuns?: WebsiteRun[] };
+  return Array.isArray(listed) ? listed : listed.workflowRuns ?? [];
+};
+const websiteStatus = (id: string): WebsiteRun => JSON.parse(ax('workflow', 'status', id, '--json')) as WebsiteRun;
+const websiteNode = (run: WebsiteRun, id: string): WebsiteNode => nodeOf(run as unknown as RunStatus, id) as WebsiteNode;
+
+/** What an operator does after `ax agent install`: a vendor, the grants for what the runtime does not enforce, and the deploy permission on the deployer only. */
+function prepareWebsiteAgents() {
+  for (const id of ['website-maintainer', 'website-deployer']) {
+    ax('agent', 'install', id);
+    const shown = JSON.parse(ax('agent', 'show', id, '--json')) as { definition?: Record<string, unknown> } & Record<string, unknown>;
+    const definition: Record<string, unknown> = { ...(shown.definition ?? shown) };
+    definition.vendor = 'claude';
+    definition.grants = { network: 'unenforced-accepted', filesystem: 'unenforced-accepted', tools: 'unenforced-accepted', git: 'unenforced-accepted', deploy: 'unenforced-accepted' };
+    if (id === 'website-deployer') definition.permissions = { ...((definition.permissions as Record<string, unknown>) ?? {}), deploy: true };
+    const file = path.join(ALPHA_DIR, `${id}.agent.json`);
+    fs.writeFileSync(file, JSON.stringify(definition));
+    ax('agent', 'update', id, file);
+    ax('agent', 'enable', id);
+  }
+}
+
+/** A recorded run for the evidence: node states and outputs, no machine paths and no actors. */
+function recorded(run: WebsiteRun) {
+  return {
+    id: run.id,
+    state: run.state,
+    trigger: run.triggerKind,
+    schedule: run.scheduleId ?? null,
+    nodes: run.nodes.map((n) => ({ node: n.node, state: n.state, liveState: n.liveState, attempt: n.attempt, message: n.message, output: n.output ?? null })),
+  };
+}
+
+test('10-06 scenario 10: the Website Maintainer runs end to end from a spec change, and ends after inspect when nothing needs an update', async ({ page }) => {
+  test.setTimeout(300_000);
+  prepareWebsiteAgents();
+  const installed = ax('workflow', 'template', 'install', WEBSITE);
+  expect(installed).toContain(`Stored schedule ${ON_SPEC} (paused).`);
+  ax('schedule', 'resume', ON_SPEC);
+  const before = deploys();
+
+  // A spec change: ax records spec.updated and the resumed event schedule starts the workflow.
+  ax('spec-import', JSON.stringify({ projectId: 'alpha', specId: 'website-copy', specTitle: 'Website copy', specBody: '# Website copy\n\nThe install page names the current command.', sessionId: 'e2e', turnId: 'website-1' }));
+  let id = '';
+  await serverSays(() => {
+    const started = websiteRuns().find((r) => r.triggerKind === 'spec.updated');
+    expect(started, 'a workflow run started by spec.updated').toBeTruthy();
+    id = started!.id;
+  }, 90_000);
+  expect(websiteStatus(id).scheduleId).toBe(ON_SPEC);
+
+  // The stored state first: a node that failed is named with its message.
+  await serverSays(() => {
+    const run = websiteStatus(id);
+    expect(run.nodes.filter((n) => n.state === 'failed').map((n) => `${n.node}: ${n.message}`), JSON.stringify(run)).toEqual([]);
+    expect(websiteNode(run, 'approve').liveState, JSON.stringify(run)).toBe('approval-required');
+  }, 120_000);
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await openRun(page, WEBSITE, id);
+  await expectState(page, 'approve', 'approval-required', 'Approval required');
+  for (const step of ['inspect', 'update', 'validate']) await expectState(page, step, 'completed', 'Completed');
+  await expectState(page, 'deploy', 'pending', 'Pending');
+  expect(deploys(), 'nothing is deployed before the approval').toBe(before);
+  const waiting = websiteStatus(id);
+  expect(websiteNode(waiting, 'inspect').output).toEqual({ needsUpdate: true, summary: 'e2e: the install page names an old command' });
+  expect(websiteNode(waiting, 'update').output).toEqual({ changed: true, files: ['site/install.md'] });
+  expect(websiteNode(waiting, 'validate').output).toEqual({ passed: true, report: 'e2e: build and link check passed' });
+  await shot(page, 'website-maintainer-approval-1280.jpg');
+
+  // A person approves on the canvas; the deploy step runs once.
+  await runNode(page, 'approve').click();
+  await runPanel(page).getByRole('button', { name: 'Approve approve' }).click();
+  await page.getByRole('dialog', { name: 'Approve approve?' }).getByRole('button', { name: 'Approve' }).click();
+  await serverSays(() => {
+    const run = websiteStatus(id);
+    expect(run.state).toBe('completed');
+    for (const step of ['inspect', 'update', 'validate', 'approve', 'deploy']) expect(websiteNode(run, step).state, step).toBe('completed');
+  }, 90_000);
+  await expectState(page, 'deploy', 'completed', 'Completed');
+  await expect(page.locator('.wf-run-state')).toContainText('Completed');
+  const done = websiteStatus(id);
+  expect(websiteNode(done, 'deploy').output).toEqual({ deployed: true, report: 'e2e stand-in deploy: nothing left this machine' });
+  expect(deploys(), 'deployed once, by the stand-in').toBe(before + 1);
+  expect(audited('workflow.approve', id)).toBe(1);
+  await shot(page, 'website-maintainer-run-1280.jpg');
+
+  // Nothing needs an update: completed after inspect, the rest skipped, nothing deployed.
+  const quiet = (JSON.parse(ax('workflow', 'run', WEBSITE, '--input', 'E2E-NEEDS-UPDATE:false', '--json')) as WebsiteRun).id;
+  await serverSays(() => {
+    const run = websiteStatus(quiet);
+    expect(run.state).toBe('completed');
+    expect(websiteNode(run, 'inspect').output).toEqual({ needsUpdate: false, summary: 'e2e: the site matches the product' });
+    for (const step of ['update', 'validate', 'approve', 'deploy']) expect(websiteNode(run, step).state, step).toBe('skipped');
+  }, 90_000);
+  await openRun(page, WEBSITE, quiet);
+  for (const step of ['update', 'validate', 'approve', 'deploy']) await expectState(page, step, 'skipped', 'Skipped');
+  expect(deploys(), 'no second deploy').toBe(before + 1);
+  await shot(page, 'website-maintainer-no-update-1280.jpg');
+
+  // The evidence: both runs and the audit lines about them, without actors or machine paths.
+  const subjects = new Set([WEBSITE, id, quiet, ON_SPEC, 'website-maintainer-workflow-every-30-minutes', 'website-maintainer', 'website-deployer']);
+  const audit = (JSON.parse(ax('audit', '--limit', '500', '--json')) as { action: string; subject: string; detail?: string }[])
+    .filter((e) => subjects.has(e.subject))
+    .reverse()
+    .map((e) => ({ action: e.action, subject: e.subject, detail: e.detail ?? '' }));
+  const evidence = {
+    note: 'Recorded by e2e/workflow-designer.spec.ts with tools/ax-admin-e2e.sh: the stand-in claude runtime answered each step, its deploy step deployed nothing, and no step used the network.',
+    template: WEBSITE,
+    startedBy: { event: 'spec.updated', schedule: ON_SPEC },
+    deploysByTheStandIn: deploys() - before,
+    runs: [recorded(done), recorded(websiteStatus(quiet))],
+    audit,
+  };
+  const sandbox = path.dirname(ALPHA_DIR);
+  const text = JSON.stringify(evidence, null, 2).split(sandbox).join('<sandbox>').split(process.env.HOME ?? '<no home>').join('<home>');
+  fs.writeFileSync(path.join(SHOTS, 'website-maintainer-run.json'), `${text}\n`);
+});

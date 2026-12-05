@@ -2011,6 +2011,59 @@ async fn regate(
     Ok(())
 }
 
+/// What a service stop records on a workflow node's run that it cuts off.
+pub const SERVICE_STOP_MESSAGE: &str = "the service stopped while the run was going";
+
+/// A service stop ends the workflow node runs `owner` still holds after its
+/// grace period as a restart does, not as a person's cancel: a run that had
+/// not started is `interrupted`, a started one has an `unknown_outcome`
+/// (SPEC-10 U6, scenario 9). The fencing token is raised, so the executor
+/// loses its lease, stops the process group and writes nothing more. The
+/// workflow node then retries when it has `retries` left, else fails with
+/// "interrupted by a restart". Other runs are left to [`cancel`]. Returns
+/// the runs it ended.
+pub async fn stop_workflow_runs_for_service(pool: &SqlitePool, owner: &str) -> Result<Vec<String>> {
+    let held: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, state FROM orch_runs WHERE lease_owner = ?1
+           AND state IN ('preparing', 'running') AND workflow_run_id IS NOT NULL",
+    )
+    .bind(owner)
+    .fetch_all(pool)
+    .await?;
+    let mut ended = Vec::new();
+    for (id, state) in held {
+        let from = RunState::parse(&state)?;
+        let to = match from {
+            Preparing => Interrupted,
+            _ => UnknownOutcome,
+        };
+        let mut tx = pool.begin().await?;
+        let taken = sqlx::query(
+            "UPDATE orch_runs SET fencing = fencing + 1, state = ?1, ended_at = ?2, lease_owner = NULL
+             WHERE id = ?3 AND state = ?4 AND lease_owner = ?5",
+        )
+        .bind(to.as_str())
+        .bind(now_ms())
+        .bind(&id)
+        .bind(from.as_str())
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if taken == 0 {
+            continue;
+        }
+        add_event(&mut tx, &id, Some(from), to, SERVICE_STOP_MESSAGE).await?;
+        sqlx::query("DELETE FROM orch_run_tokens WHERE run_id = ?1")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        ended.push(id);
+    }
+    Ok(ended)
+}
+
 /// The active runs a worker holds.
 pub async fn active_of(pool: &SqlitePool, owner: &str) -> Result<Vec<String>> {
     Ok(sqlx::query_scalar(

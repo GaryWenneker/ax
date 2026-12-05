@@ -57,6 +57,10 @@ mkdir -p "$HOME"
 # servers and the CLI: it reads its input, prints three lines and a result, and fails when
 # the input holds E2E-FAIL-ON-REQUEST. E2E-FAIL-ONCE fails the first such run only, and
 # E2E-SLOW-ON-REQUEST takes 30 seconds, so a run can be seen running and queued behind it.
+# A step of the Website Maintainer workflow (its prompt starts "Website Maintainer step: <step>")
+# gets the JSON its output schema asks for; inspect answers needsUpdate false when the input holds
+# E2E-NEEDS-UPDATE:false. Its deploy step is a stand-in: it appends a line to claude.deploys
+# beside this script and deploys nothing; no step uses the network.
 # The harness stops when another `claude` would be found.
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/claude" <<'SH'
@@ -65,6 +69,24 @@ input=$(cat)
 case "$input" in *E2E-FAIL-ON-REQUEST*) echo "e2e: the stand-in runtime fails on request" >&2; exit 1;; esac
 case "$input" in *E2E-FAIL-ONCE*) [ -e "$0.failed-once" ] || { : > "$0.failed-once"; echo "e2e: the stand-in runtime fails once on request" >&2; exit 1; };; esac
 case "$input" in *E2E-SLOW-ON-REQUEST*) sleep 30;; esac
+answer=
+case "$input" in
+  *"Website Maintainer step: inspect"*)
+    case "$input" in
+      *E2E-NEEDS-UPDATE:false*) answer='{\"needsUpdate\":false,\"summary\":\"e2e: the site matches the product\"}';;
+      *) answer='{\"needsUpdate\":true,\"summary\":\"e2e: the install page names an old command\"}';;
+    esac;;
+  *"Website Maintainer step: update"*) answer='{\"changed\":true,\"files\":[\"site/install.md\"]}';;
+  *"Website Maintainer step: validate"*) answer='{\"passed\":true,\"report\":\"e2e: build and link check passed\"}';;
+  *"Website Maintainer step: deploy"*)
+    echo "e2e stand-in deploy" >> "$0.deploys"
+    answer='{\"deployed\":true,\"report\":\"e2e stand-in deploy: nothing left this machine\"}';;
+esac
+# `claude -p --output-format json` prints one object and nothing else; ax reads its `result`.
+if [ -n "$answer" ]; then
+  printf '{"result":"%s","total_cost_usd":null}\n' "$answer"
+  exit 0
+fi
 echo "e2e stand-in runtime: line one"
 echo "e2e stand-in runtime: line two"
 echo '{"result":"e2e done","total_cost_usd":null}'

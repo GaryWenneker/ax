@@ -5384,7 +5384,7 @@ async fn orchestration_previews_validates_and_installs_templates() {
         templates["structuredContent"]["templates"]
             .as_array()
             .map(Vec::len),
-        Some(15)
+        Some(16)
     );
     let preview = ask(json!({"action":"schedulePreview","body":{
         "id":"nightly","agent":"code-reviewer","trigger":{"kind":"cron","expression":"30 2 * * *"}}}))

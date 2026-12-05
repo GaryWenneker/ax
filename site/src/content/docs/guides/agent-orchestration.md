@@ -397,7 +397,12 @@ Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in par
 
 **Wait and approval.** `wait` takes `secs`, 1 to 604800 (seven days). An approval node may set `timeoutSecs` (up to thirty days): when no one answered in time it fails with `approval timed out`. A person approves a waiting node, or rejects it with a reason: it then fails with `rejected by <who>: <reason>`, the reject is audited as `workflow.reject`, and the nodes that need it are skipped unless they test that failure. Reject with `ax workflow reject <workflow-run-id> <node> --reason "…"` (remote `workflowReject`), or with **Reject** on the node in the admin. An agent node whose run waits for run approval is answered the same way: `ax workflow approve` (remote `workflowApprove`) approves its run, and a reject cancels that run before it starts and fails the node with the reason; both are audited on the workflow run (`workflow.approve`, `workflow.reject`).
 
-Progress is in the database. After a restart of the orchestration service, nodes that wait (an approval, a `wait`, a node whose needs have not finished) go on where they were. A node whose agent run was mid-run does not resume: that run ends `interrupted` (it had not started) or `unknown_outcome` (it had) once its lease runs out. A node with retries left starts its next attempt; otherwise it fails with *interrupted by a restart: run <id> ended <state>*. An agent run the executor retries is stored as failed and queued again in one write, so a workflow never reads that attempt as the node's failure.
+**Restarts.** Progress is in the database. When the orchestration service stops and starts again (`ax mcp remote serve`, `ax server run` or `ax schedule serve` restarted, or the machine rebooted), nodes that wait go on where they were: an approval still waits and can be approved or rejected afterwards, a `wait` ends at its time, and a node whose needs have not finished stays pending. A node whose agent run was mid-run does not resume, and is never run twice by itself:
+
+- A graceful stop gives running runs the grace period (30 seconds) to finish. A workflow node's run that is still going then is stopped and recorded as a restart cuts it off: `interrupted` when it had not started, `unknown_outcome` when it had, with *the service stopped while the run was going*. It is not a person's cancel, so the workflow is not cancelled. Other runs are cancelled.
+- After a crash, the next service records the same once the run's lease has run out.
+
+Then the node starts its next attempt when it has `retries` left (a new run under the key of that attempt), and otherwise fails with *interrupted by a restart: run <id> ended <state>*; the nodes that need it are skipped. An agent run the executor retries is stored as failed and queued again in one write, so a workflow never reads that attempt as the node's failure. An integration test stops and starts the service mid-workflow, gracefully and by a crash, and checks each of these (`crates/ax-orchestrator/tests/workflows_restart.rs`).
 
 The orchestration service moves workflow runs on; `ax workflow status` and the remote `workflowRun` only read. Every step of a workflow run is a write that holds only while the run goes on and the node is still where the step found it, and an agent node's run is stored in the same write that starts the node. So a service tick, an approve and a cancel at the same time, also from different processes, start no agent run in a cancelled workflow run and no node twice; a cancel stops the runs its nodes already have. A workflow run that cannot be moved on (its stored copy is damaged) does not hold the others back: the service goes on with them and records why in the audit trail (`workflow.advance_failed`, once while the reason stays the same).
 
@@ -415,7 +420,39 @@ A refused save stores nothing and names every problem. `ax workflow validate --j
 
 **Revisions.** Each change is a new version. `ax workflow history <id>` (remote `workflowHistory`) lists the revisions, oldest first, with who saved each; `ax workflow restore <id> <version>` (remote `workflowRestore`) writes an earlier one again as a new version, checked as a save, and takes `--based-on` (`basedOn`) like a save. A restore is audited as `workflow.restore`. The list of runs is `ax workflow runs [<id>]` (remote `workflowRuns`); it was `ax workflow history` before.
 
-**Templates.** `ax workflow templates` (remote `workflowTemplates`) lists the built-in workflows, and `ax workflow template install <template> --new-id <id>` (remote `workflowTemplateInstall` with `newId`) stores one as a new workflow, checked as a save; a taken id is refused with `exists`. `sign-off` is a person's approval (seven days to answer) followed by an hour's wait, to put before or after agent nodes.
+**Templates.** `ax workflow templates` (remote `workflowTemplates`) lists the built-in workflows, and `ax workflow template install <template> --new-id <id>` (remote `workflowTemplateInstall` with `newId`) stores one as a new workflow, checked as a save; a taken id is refused with `exists`. `sign-off` is a person's approval (seven days to answer) followed by an hour's wait, to put before or after agent nodes. `website-maintainer` is the Website Maintainer workflow (below). A template may need agents and bring schedules: `workflowTemplates` lists them as `agents` and `schedules`. The install is refused while an agent it runs does not exist, and says which agent templates to install; its schedules are stored paused, renamed after `--new-id`, and a taken schedule id is refused with `exists` before anything is stored.
+
+### The Website Maintainer workflow
+
+The reference workflow keeps the project website in step with the product and deploys only what a person approved:
+
+```text
+inspect ──(needsUpdate = true)──▶ update ──▶ validate ──(passed = true)──▶ approve ──▶ deploy
+```
+
+| Node | Kind | Agent | Output |
+|---|---|---|---|
+| `inspect` | agent, 1 retry | `website-maintainer` | `{needsUpdate: boolean, summary: string}` |
+| `update` | agent, only when `inspect.needsUpdate = true` | `website-maintainer` | `{changed: boolean, files: string[]}` |
+| `validate` | agent, 1 retry | `website-maintainer` | `{passed: boolean, report: string}` |
+| `approve` | approval, only when `validate.passed = true`, seven days to answer | | |
+| `deploy` | agent, never retried by itself | `website-deployer` | `{deployed: boolean, report: string}` |
+
+Each agent prompt starts with its step line (*Website Maintainer step: inspect.*), and the values a step needs come in through mappings, fenced: `{{input}}` (what started the run) in `inspect`, the inspection's `summary` in `update`, the changed `files` in `validate`, and the validation `report` in `deploy`. Guards read only the validated outputs. When nothing needs an update, the run ends `completed` after `inspect`, with `update`, `validate`, `approve` and `deploy` skipped and nothing changed; a validation that does not pass skips the approval and the deploy.
+
+```bash
+ax agent install website-maintainer
+ax agent install website-deployer
+# give both a vendor and the grants their runtime needs, and website-deployer alone
+# the deploy permission; then enable them
+ax agent enable website-maintainer
+ax agent enable website-deployer
+ax workflow template install website-maintainer
+ax schedule resume website-maintainer-workflow-on-spec-updated
+ax schedule resume website-maintainer-workflow-every-30-minutes
+```
+
+The install stores two paused schedules that start the workflow: `website-maintainer-workflow-every-30-minutes` (one run at a time, one run when ax was off at a fire time) and `website-maintainer-workflow-on-spec-updated`, an event trigger on `spec.updated` (one run at a time, then five minutes in which further spec changes start nothing), with the event's payload fenced in the input. A run can also be started by hand with `ax workflow run website-maintainer --input "…"`. The deploy permission is set by an operator on `website-deployer`; the workflow grants nothing. In the browser story of the admin (`e2e/workflow-designer.spec.ts`), a stand-in runtime answers each step and its deploy step deploys nothing; the recorded run is `docs/specs/agent-orchestration-overhaul/evidence/10/website-maintainer-run.json`.
 
 A workflow with an active run cannot be deleted: the refusal names the run. Nor can a workflow that a schedule starts: the refusal names the schedule, so delete it or point it at another workflow first. Finished runs stay readable after a delete, because each run keeps its own copy of the definition.
 
@@ -428,7 +465,7 @@ ax agent templates
 ax agent install website-maintainer --with-schedule
 ```
 
-Fifteen templates ship with ax. Installing one creates an ordinary agent that is disabled and has no permissions and no budget; you set those. Its vendor is this machine's `orchestration.defaultRuntime` when you have set one (`ax settings set orchestration.defaultRuntime=claude`), else none. In a project, the agent is a policy agent: `ax agent install code-reviewer` writes `.agents/agents/code-reviewer.md`. With `--global` it is a global agent in the machine's store, which is not a policy file and is not written to any project. `--with-schedule` also stores the reference schedule (every 30 minutes, one run at a time), paused.
+Sixteen agent templates ship with ax; `website-deployer` is the deploy step of the Website Maintainer workflow. Installing one creates an ordinary agent that is disabled and has no permissions and no budget; you set those. Its vendor is this machine's `orchestration.defaultRuntime` when you have set one (`ax settings set orchestration.defaultRuntime=claude`), else none. In a project, the agent is a policy agent: `ax agent install code-reviewer` writes `.agents/agents/code-reviewer.md`. With `--global` it is a global agent in the machine's store, which is not a policy file and is not written to any project. `--with-schedule` also stores the reference schedule (every 30 minutes, one run at a time), paused.
 
 ## Events
 

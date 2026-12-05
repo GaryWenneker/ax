@@ -423,10 +423,11 @@ async fn a_workflow_template_installs_as_a_new_workflow() {
         );
     }
     let id = all[0].id.clone();
-    let version = workflow::install_template(&f.registry, &id, Some("my-gate"), "gary")
+    let installed = workflow::install_template(&f.registry, &id, Some("my-gate"), "gary")
         .await
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(installed.version, 1);
+    assert!(installed.schedules.is_empty());
     let (installed, _) = workflow::get(&f.pool, "my-gate").await.unwrap();
     assert_eq!(installed.nodes, all[0].workflow.nodes);
     let again = workflow::install_template(&f.registry, &id, Some("my-gate"), "gary").await;
