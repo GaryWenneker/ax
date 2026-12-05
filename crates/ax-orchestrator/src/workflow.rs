@@ -2,14 +2,15 @@
 //! of earlier nodes, never what an agent wrote: a guard reads a node's
 //! outcome or a field of its structured output, which was validated against
 //! the node's schema before it was stored. All progress is in the database:
-//! after a restart, nodes that wait (approval, wait, not started) go on. A
-//! node whose agent run was mid-run ends as that run ends, and a run cut off
-//! by the restart ends `interrupted` or `unknown_outcome`, which fails the
-//! node (SPEC-10 G12; resuming it is slice 10-E).
+//! after a restart, nodes that wait (approval, wait, not started, blocked)
+//! go on. A node whose agent run was mid-run ends as that run ends: a run cut
+//! off by the restart ends `interrupted` or `unknown_outcome`, and the node
+//! then makes a new attempt when it has `retries` left, or fails with
+//! "interrupted by a restart" (SPEC-10 G12, U6).
 
 use crate::error::{Error, Result};
 use crate::model::{canonical_json, Expect};
-use crate::runs::{self, now_ms, NewRun, RunState};
+use crate::runs::{self, now_ms, NewRun, Run, RunLimits, RunState};
 use crate::schema::ensure_schema;
 use crate::store::Registry;
 use crate::validate::valid_id;
@@ -56,7 +57,9 @@ pub enum NodeKind {
             skip_serializing_if = "Option::is_none"
         )]
         timeout_secs: Option<u64>,
-        /// 0 to 5, at most the agent's own; stored (the retry is slice 10-B part 2).
+        /// 0 to 5, at most the agent's own: new attempts of the node after its
+        /// run ends `failed`, `timed_out`, `unknown_outcome` or
+        /// `interrupted`. The run itself is then not retried by the executor.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retries: Option<u64>,
         /// At most the agent's own per-run cost limit.
@@ -1110,6 +1113,18 @@ async fn check_narrowing(registry: &Registry, node: &Node) -> Result<()> {
     Ok(())
 }
 
+/// The agents a workflow's agent nodes run.
+pub fn agents_of(workflow: &Workflow) -> BTreeSet<String> {
+    workflow
+        .nodes
+        .iter()
+        .filter_map(|node| match &node.kind {
+            NodeKind::Agent { agent, .. } => Some(agent.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn project(registry: &Registry) -> Result<&SqlitePool> {
     registry
         .project()
@@ -1298,14 +1313,39 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<(Workflow, i64)>> {
 #[serde(rename_all = "camelCase")]
 pub struct NodeStatus {
     pub node: String,
-    /// `pending`, `running`, `waiting_for_approval`, `completed`, `failed`, `skipped` or `cancelled`.
+    /// The stored state the engine moves by compare-and-set: `pending`,
+    /// `running`, `waiting_for_approval`, `blocked`, `completed`, `failed`,
+    /// `skipped` or `cancelled`.
     pub state: String,
+    /// The state a person sees (SPEC-10 U5): `pending`, `queued` (its run is
+    /// pending, queued or between two executor attempts), `running`,
+    /// `approval-required` (an approval node, or a run that waits for run
+    /// approval), `blocked` (the reason is the message), `completed`,
+    /// `failed`, `skipped` or `cancelled`. Read from the stored state and the
+    /// node's run, never stored.
+    pub live_state: String,
     pub run_id: Option<String>,
     pub message: String,
     /// The node's structured output: validated against its schema before
     /// redaction, then stored redacted (SPEC-10 U3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
+    /// The attempt the node is on, from 1. Each attempt has its own run.
+    pub attempt: i64,
+    /// The node's own retries it used (its `retries` option).
+    pub retries_used: i64,
+}
+
+/// The state a person sees of a node in `state` whose run is in `run`.
+fn live_state(state: &str, run: Option<&str>) -> String {
+    match (state, run) {
+        ("running", Some("pending" | "queued" | "retrying")) => "queued",
+        ("running", Some("waiting_for_approval")) | ("waiting_for_approval", _) => {
+            "approval-required"
+        }
+        (state, _) => state,
+    }
+    .to_string()
 }
 
 /// One workflow run with its nodes.
@@ -1317,6 +1357,12 @@ pub struct WorkflowRun {
     pub workflow_version: i64,
     /// `running`, `completed`, `failed` or `cancelled`.
     pub state: String,
+    /// What started it: `manual` (a person), `schedule`, `startup`, or the
+    /// event type of an event trigger.
+    pub trigger_kind: String,
+    /// The schedule that started it, if one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule_id: Option<String>,
     pub created_at: i64,
     pub ended_at: Option<i64>,
     pub nodes: Vec<NodeStatus>,
@@ -1331,8 +1377,10 @@ pub async fn status(pool: &SqlitePool, id: &str) -> Result<WorkflowRun> {
         .await?
         .ok_or_else(|| Error::NotFound(format!("workflow run {id}")))?;
     let nodes = sqlx::query(
-        "SELECT node_id, state, run_id, message, output FROM orch_workflow_nodes
-         WHERE workflow_run_id = ?1 ORDER BY node_id",
+        "SELECT node.node_id, node.state, node.run_id, node.message, node.output, node.attempt,
+                node.retries_used, run.state AS run_state
+         FROM orch_workflow_nodes AS node LEFT JOIN orch_runs AS run ON run.id = node.run_id
+         WHERE node.workflow_run_id = ?1 ORDER BY node.node_id",
     )
     .bind(id)
     .fetch_all(pool)
@@ -1342,19 +1390,26 @@ pub async fn status(pool: &SqlitePool, id: &str) -> Result<WorkflowRun> {
         workflow_id: row.try_get("workflow_id")?,
         workflow_version: row.try_get("workflow_version")?,
         state: row.try_get("state")?,
+        trigger_kind: row.try_get("trigger_kind")?,
+        schedule_id: row.try_get("schedule_id")?,
         created_at: row.try_get("created_at")?,
         ended_at: row.try_get("ended_at")?,
         nodes: nodes
             .iter()
             .map(|node| {
+                let state: String = node.try_get("state")?;
+                let run_state: Option<String> = node.try_get("run_state")?;
                 Ok(NodeStatus {
                     node: node.try_get("node_id")?,
-                    state: node.try_get("state")?,
+                    live_state: live_state(&state, run_state.as_deref()),
+                    state,
                     run_id: node.try_get("run_id")?,
                     message: node.try_get("message")?,
                     output: node
                         .try_get::<Option<String>, _>("output")?
                         .and_then(|text| serde_json::from_str(&text).ok()),
+                    attempt: node.try_get("attempt")?,
+                    retries_used: node.try_get("retries_used")?,
                 })
             })
             .collect::<Result<_>>()?,
@@ -1406,18 +1461,151 @@ pub async fn start_with(
     inputs: &Map<String, Value>,
     actor: &str,
 ) -> Result<WorkflowRun> {
+    start_in(registry, workflow_id, input, inputs, actor, None)
+        .await
+        .map(|(run, _)| run)
+}
+
+/// What fired a workflow run of a schedule (SPEC-10 U2): the schedule, the
+/// trigger, the fire key (one workflow run per key) and the schedule's
+/// safeguards, checked inside the transaction that stores the run.
+pub(crate) struct Origin<'a> {
+    pub schedule_id: &'a str,
+    pub trigger_kind: &'a str,
+    pub trigger_ref: &'a str,
+    pub key: &'a str,
+    pub event_depth: i64,
+    pub guard: &'a runs::FireGuard,
+}
+
+const HOUR_MS: i64 = 3_600_000;
+
+/// The refusal of a schedule's safeguards for a new workflow run of
+/// `schedule`, not counting `except` (the run being stored): its cooldown,
+/// its hourly limit and its overlap policy, which count the schedule's
+/// workflow runs as [`runs::create_run`] counts its agent runs (SPEC-09 U9).
+async fn workflow_throttled(
+    conn: &mut sqlx::SqliteConnection,
+    schedule: &str,
+    guard: &runs::FireGuard,
+    except: &str,
+) -> Result<Option<Error>> {
+    if guard.cooldown_ms > 0 {
+        let last: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(COALESCE(e.at, w.created_at)) FROM orch_workflow_runs w
+             LEFT JOIN orch_events e ON e.id = w.trigger_ref
+             WHERE w.schedule_id = ?1 AND w.id != ?2 AND COALESCE(e.at, w.created_at) <= ?3",
+        )
+        .bind(schedule)
+        .bind(except)
+        .bind(guard.cooldown_from)
+        .fetch_one(&mut *conn)
+        .await?;
+        if let Some(last) = last.filter(|last| guard.cooldown_from - last < guard.cooldown_ms) {
+            let left = (guard.cooldown_ms - (guard.cooldown_from - last)).max(0);
+            return Ok(Some(Error::Throttled {
+                outcome: "cooldown".into(),
+                reason: format!(
+                    "inside the cooldown of {} seconds after the last workflow run of schedule \
+                     {schedule} ({left} ms left)",
+                    guard.cooldown_ms / 1000
+                ),
+            }));
+        }
+    }
+    if let Some(limit) = guard.max_runs_per_hour {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM orch_workflow_runs WHERE schedule_id = ?1 AND id != ?2
+             AND created_at > ?3",
+        )
+        .bind(schedule)
+        .bind(except)
+        .bind(now_ms() - HOUR_MS)
+        .fetch_one(&mut *conn)
+        .await?;
+        if count >= i64::from(limit) {
+            return Ok(Some(Error::Throttled {
+                outcome: "rate_limited".into(),
+                reason: format!(
+                    "rate limited: schedule {schedule} started {count} workflow runs in the last \
+                     hour; its maxRunsPerHour is {limit}"
+                ),
+            }));
+        }
+    }
+    if let Some(max) = guard.max_active {
+        let active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM orch_workflow_runs WHERE schedule_id = ?1 AND id != ?2
+             AND state = 'running'",
+        )
+        .bind(schedule)
+        .bind(except)
+        .fetch_one(&mut *conn)
+        .await?;
+        if active >= max {
+            return Ok(Some(Error::Throttled {
+                outcome: "skipped".into(),
+                reason: if max <= 1 {
+                    "the previous workflow run is still going".to_string()
+                } else {
+                    format!("{active} workflow runs are going; the limit is {max}")
+                },
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// The workflow run stored with fire key `key`, if any.
+async fn run_with_key(pool: &SqlitePool, key: &str) -> Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT id FROM orch_workflow_runs WHERE idempotency_key = ?1")
+            .bind(key)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+/// [`start_with`] for a person (`origin` `None`) or a schedule's fire. A
+/// fire stores at most one workflow run per key: a second fire with the key
+/// (another process, a repeated request) gets the first one back, with
+/// `false`. The safeguards are checked after the insert took the write
+/// lock, so two schedulers cannot both take the last place; a refusal
+/// stores nothing and is [`Error::Throttled`] with its outcome (`skipped`,
+/// `cooldown`, `rate_limited`).
+pub(crate) async fn start_in(
+    registry: &Registry,
+    workflow_id: &str,
+    input: &str,
+    inputs: &Map<String, Value>,
+    actor: &str,
+    origin: Option<&Origin<'_>>,
+) -> Result<(WorkflowRun, bool)> {
     registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
-    if runs::kill_switch(pool).await? {
-        return Err(Error::Disabled("the kill switch is on".into()));
+    ensure_schema(pool).await?;
+    if let Some(origin) = origin {
+        if let Some(id) = run_with_key(pool, origin.key).await? {
+            return Ok((status(pool, &id).await?, false));
+        }
     }
-    let (workflow, version) = get(pool, workflow_id).await?;
+    if runs::kill_switch(pool).await? {
+        return Err(Error::Disabled(runs::KILL_SWITCH_ON.into()));
+    }
+    let (workflow, version) = get(pool, workflow_id).await.map_err(|error| match error {
+        Error::NotFound(_) => Error::MissingReference {
+            kind: "workflow".into(),
+            id: workflow_id.into(),
+        },
+        other => other,
+    })?;
     let values = resolve_inputs(&workflow, inputs)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        "INSERT INTO orch_workflow_runs (id, workflow_id, workflow_version, body, state, input, inputs, created_at)
-         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7)",
+    let inserted = sqlx::query(
+        "INSERT INTO orch_workflow_runs (id, workflow_id, workflow_version, body, state, input, inputs,
+             schedule_id, trigger_kind, trigger_ref, idempotency_key, event_depth, created_at)
+         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )
     .bind(&id)
     .bind(workflow_id)
@@ -1425,9 +1613,35 @@ pub async fn start_with(
     .bind(canonical_json(&workflow)?)
     .bind(crate::redact(input))
     .bind(canonical_json(&ax_utils::redact::redact_json(&Value::Object(values)))?)
+    .bind(origin.map(|o| o.schedule_id))
+    .bind(origin.map_or("manual", |o| o.trigger_kind))
+    .bind(origin.map(|o| o.trigger_ref))
+    .bind(origin.map(|o| o.key))
+    .bind(origin.map_or(0, |o| o.event_depth))
     .bind(now_ms())
     .execute(&mut *tx)
-    .await?;
+    .await;
+    if let Err(error) = inserted {
+        // Two fires raced on one key: the other one's workflow run stands.
+        let unique = error
+            .as_database_error()
+            .is_some_and(|database| database.is_unique_violation());
+        drop(tx);
+        if let (Some(origin), true) = (origin, unique) {
+            if let Some(existing) = run_with_key(pool, origin.key).await? {
+                return Ok((status(pool, &existing).await?, false));
+            }
+        }
+        return Err(error.into());
+    }
+    if let Some(origin) = origin {
+        if let Some(refusal) =
+            workflow_throttled(&mut tx, origin.schedule_id, origin.guard, &id).await?
+        {
+            drop(tx);
+            return Err(refusal);
+        }
+    }
     for node in &workflow.nodes {
         sqlx::query("INSERT INTO orch_workflow_nodes (workflow_run_id, node_id, state) VALUES (?1, ?2, 'pending')")
             .bind(&id)
@@ -1437,7 +1651,26 @@ pub async fn start_with(
     }
     tx.commit().await?;
     runs::audit(pool, actor, "workflow.start", workflow_id, &id).await?;
-    advance(registry, &id).await
+    Ok((advance(registry, &id).await?, true))
+}
+
+/// The active workflow runs of `schedule` stored before `id`, which a
+/// `replace` fire cancels once its own run is stored: as for agent runs,
+/// the newest one stays (SPEC-09 review 09 H1).
+pub(crate) async fn replace_earlier(registry: &Registry, schedule: &str, id: &str) -> Result<()> {
+    let pool = project(registry)?;
+    let earlier: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM orch_workflow_runs WHERE schedule_id = ?1 AND state = 'running'
+         AND rowid < (SELECT rowid FROM orch_workflow_runs WHERE id = ?2)",
+    )
+    .bind(schedule)
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    for run in earlier {
+        cancel(registry, &run, "scheduler").await?;
+    }
+    Ok(())
 }
 
 /// A worker stores how a run ended: when the run is a workflow node's and
@@ -1536,8 +1769,70 @@ async fn step(
     Ok(moved == 1)
 }
 
-/// A pending node takes a run that exists already (its idempotency key was
-/// stored by an earlier advance), under the same fence as [`step`].
+/// The idempotency key of a node's run in attempt `attempt`. Attempt 1 keeps
+/// the key runs had before attempts existed, so a run stored by an older
+/// build is found again, not made twice (SPEC-10 U6).
+pub fn attempt_key(run: &str, node: &str, attempt: i64) -> String {
+    if attempt <= 1 {
+        format!("workflow:{run}:{node}")
+    } else {
+        format!("workflow:{run}:{node}:{attempt}")
+    }
+}
+
+/// The attempt a node goes to for its next try, in SQL on its row: one more
+/// when the attempt it is on has a run (stored under [`attempt_key`]), the
+/// same when it has none (a refusal stored nothing). `run` and `node` are
+/// the numbers of the parameters that hold the workflow run and the node.
+fn next_attempt(run: u8, node: u8) -> String {
+    format!(
+        "attempt + EXISTS (SELECT 1 FROM orch_runs WHERE idempotency_key =
+            'workflow:' || ?{run} || ':' || ?{node}
+            || CASE WHEN orch_workflow_nodes.attempt > 1
+                    THEN ':' || orch_workflow_nodes.attempt ELSE '' END)"
+    )
+}
+
+/// [`step`] to a new attempt: the node's attempt goes up when the attempt
+/// it was on has a run, its output of that attempt is dropped, and with
+/// `retried` it used one of its own retries. Same fence as [`step`].
+async fn step_attempt(
+    pool: &SqlitePool,
+    run: &str,
+    node: &str,
+    from: &str,
+    to: &str,
+    message: &str,
+    retried: bool,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
+        .bind(run)
+        .execute(&mut *tx)
+        .await?;
+    let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE orch_workflow_nodes SET state = ?1, message = ?2, retries_used = retries_used + ?3,
+            attempt = {}, output = NULL, output_error = NULL
+         WHERE workflow_run_id = ?4 AND node_id = ?5 AND state = ?6
+           AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?4 AND state = 'running')",
+        next_attempt(4, 5)
+    )))
+    .bind(to)
+    .bind(crate::redact(message))
+    .bind(i64::from(retried))
+    .bind(run)
+    .bind(node)
+    .bind(from)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(moved == 1)
+}
+
+/// A node that waits to start (pending, or blocked and tried again) takes a
+/// run that exists already (its idempotency key was stored by an earlier
+/// advance), under the same fence as [`step`].
 async fn attach(pool: &SqlitePool, run: &str, node: &str, run_id: &str) -> Result<()> {
     let mut tx = pool.begin().await?;
     sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
@@ -1546,7 +1841,7 @@ async fn attach(pool: &SqlitePool, run: &str, node: &str, run_id: &str) -> Resul
         .await?;
     sqlx::query(
         "UPDATE orch_workflow_nodes SET state = 'running', run_id = ?1
-         WHERE workflow_run_id = ?2 AND node_id = ?3 AND state = 'pending'
+         WHERE workflow_run_id = ?2 AND node_id = ?3 AND state IN ('pending', 'blocked')
            AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?2 AND state = 'running')",
     )
     .bind(run_id)
@@ -1576,10 +1871,290 @@ fn node_of<'a>(
     })
 }
 
+/// What a refusal of run creation does to a workflow node (SPEC-10 U5,
+/// Q10-4). Every cause is decided here, in one place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The workflow run or the node moved on meanwhile: read again.
+    Moved,
+    /// The module is off: nothing may be written, the node waits as it is.
+    Wait,
+    /// A retryable refusal: the node is `blocked` with this reason and tried
+    /// again on each tick, until a person retries it or cancels the run.
+    Block(String),
+    /// A hard refusal: the node fails with this reason.
+    Fail(String),
+    /// The database failed: no refusal; the advance stops with the error and
+    /// the next tick tries again.
+    Error,
+}
+
+/// The node's line for a retryable refusal: what happened, what to do, and
+/// that the node is tried again.
+fn blocked(what: &str, advice: &str) -> String {
+    format!("blocked: {what} — {advice}; the node is tried again on each tick")
+}
+
+/// The reason a used-up period budget blocks a node, from the limit's own
+/// sentence.
+fn over_budget(limit: &str) -> String {
+    blocked(
+        &format!("over budget: {limit}"),
+        "wait for the next period or raise the limit",
+    )
+}
+
+/// Classify why [`runs::create_run`] refused a node's run. Retryable: the
+/// kill switch, no runtime for the vendor (a used-up period budget stores
+/// its run `budget_exceeded`, see [`run_refusal`]). Hard: everything about
+/// the agent (disabled, missing, archived, a template, restrictions the
+/// runtime cannot enforce) and any other refusal.
+pub(crate) fn refusal(error: &Error) -> Refusal {
+    match error {
+        Error::Moved { .. } => Refusal::Moved,
+        Error::Disabled(why) if why == runs::KILL_SWITCH_ON => Refusal::Block(blocked(
+            "the kill switch is on",
+            "turn it off to let runs start",
+        )),
+        Error::Disabled(_) => Refusal::Wait,
+        Error::NoRuntime(why) => Refusal::Block(blocked(
+            why,
+            "install that vendor's runtime on this machine or give the agent another vendor",
+        )),
+        Error::Storage(_) => Refusal::Error,
+        other => Refusal::Fail(other.to_string()),
+    }
+}
+
+/// The reason a node's run that the period limits stopped at once (stored
+/// `budget_exceeded`, never started) blocks the node, from the gate's
+/// sentence `gate`. `None` for any other run: one that went over its own
+/// cost limit while it ran failed.
+pub(crate) fn run_refusal(state: RunState, started_at: Option<i64>, gate: &str) -> Option<String> {
+    (state == RunState::BudgetExceeded && started_at.is_none()).then(|| over_budget(gate))
+}
+
+/// The limits a node sets for its run (SPEC-10 U2), `None` when it sets
+/// none. A node with `retries` makes new attempts itself, so its run gets
+/// no executor retries.
+fn node_limits(node: &Node) -> Option<RunLimits> {
+    let NodeKind::Agent {
+        model,
+        timeout_secs,
+        retries,
+        max_cost_usd,
+        ..
+    } = &node.kind
+    else {
+        return None;
+    };
+    let limits = RunLimits {
+        model: model.clone(),
+        timeout_secs: *timeout_secs,
+        max_cost_usd: *max_cost_usd,
+        max_retries: retries.map(|_| 0),
+    };
+    (!limits.is_empty()).then_some(limits)
+}
+
+/// The message of the last move of a run, such as why it ended.
+async fn last_message(pool: &SqlitePool, run: &Run) -> Result<String> {
+    Ok(runs::events(pool, &run.id)
+        .await?
+        .into_iter()
+        .rev()
+        .find(|event| event.to == run.state.as_str())
+        .map(|event| event.message)
+        .unwrap_or_default())
+}
+
+/// What one workflow run's advance shares with each node it starts.
+struct Advancing<'a> {
+    registry: &'a Registry,
+    pool: &'a SqlitePool,
+    id: &'a str,
+    workflow_id: &'a str,
+    input: &'a str,
+    inputs: &'a Map<String, Value>,
+    event_depth: i64,
+}
+
+/// What an attempt to start a node did.
+enum Tried {
+    /// A step was taken (or another advancer took one): read again.
+    Changed,
+    /// Nothing changed: the node is blocked for the same reason.
+    Same,
+    /// The module is off: stop here, write nothing more.
+    Stop,
+}
+
+impl Advancing<'_> {
+    /// Start the run of agent node `node`, which is `from` (`pending`, or
+    /// `blocked` and tried again): its run is stored together with the
+    /// node's move to `running` (see [`runs::create_run`]); a refusal blocks
+    /// or fails the node, as [`refusal`] says.
+    async fn start_agent(
+        &self,
+        node: &Node,
+        mine: &NodeStatus,
+        from: &str,
+        states: &BTreeMap<&str, &NodeStatus>,
+    ) -> Result<Tried> {
+        let NodeKind::Agent {
+            agent,
+            prompt,
+            vendor,
+            ..
+        } = &node.kind
+        else {
+            return Ok(Tried::Same);
+        };
+        let limits = node_limits(node);
+        // A node a used-up period budget blocked asks the limits first, so a
+        // tick stores no `budget_exceeded` run while the period lasts.
+        if from == "blocked" {
+            if let Ok(Some(limit)) =
+                runs::period_refusal(self.registry, agent, vendor.as_deref(), limits.as_ref()).await
+            {
+                return self.block(node, mine, from, &over_budget(&limit)).await;
+            }
+        }
+        let started = runs::create_run(
+            self.registry,
+            NewRun {
+                agent_id: agent.clone(),
+                prompt: render(prompt, self.input, self.inputs, states),
+                vendor: vendor.clone(),
+                trigger_kind: "workflow".into(),
+                trigger_ref: Some(format!("{}/{}", self.workflow_id, node.id)),
+                workflow_run_id: Some(self.id.to_string()),
+                node_id: Some(node.id.clone()),
+                idempotency_key: Some(attempt_key(self.id, &node.id, mine.attempt)),
+                correlation_id: Some(self.id.to_string()),
+                event_depth: self.event_depth,
+                limits,
+                ..NewRun::default()
+            },
+        )
+        .await;
+        let error = match started {
+            // A new run took the node already; a run stored before is
+            // attached here.
+            Ok(run) => {
+                attach(self.pool, self.id, &node.id, &run.id).await?;
+                return Ok(Tried::Changed);
+            }
+            Err(error) => error,
+        };
+        match refusal(&error) {
+            Refusal::Moved => Ok(Tried::Changed),
+            Refusal::Wait => Ok(Tried::Stop),
+            Refusal::Block(reason) => self.block(node, mine, from, &reason).await,
+            Refusal::Fail(reason) => {
+                step(self.pool, self.id, &node.id, from, "failed", &reason, None).await?;
+                Ok(Tried::Changed)
+            }
+            Refusal::Error => Err(error),
+        }
+    }
+
+    /// Block `node` (from `from`) with `reason`; a node blocked for that
+    /// reason already is left as it is.
+    async fn block(
+        &self,
+        node: &Node,
+        mine: &NodeStatus,
+        from: &str,
+        reason: &str,
+    ) -> Result<Tried> {
+        if from == "blocked" && mine.message == crate::redact(reason) {
+            return Ok(Tried::Same);
+        }
+        step(self.pool, self.id, &node.id, from, "blocked", reason, None).await?;
+        Ok(Tried::Changed)
+    }
+
+    /// The node's run ended: the node completes, is cancelled, is blocked
+    /// (the period limits stopped the run), makes a new attempt (it has
+    /// retries left after `failed`, `timed_out`, `unknown_outcome` or
+    /// `interrupted`), or fails with the reason (SPEC-10 U5, U6, G12).
+    async fn run_ended(&self, node: &Node, mine: &NodeStatus, run: &Run) -> Result<()> {
+        let (pool, id) = (self.pool, self.id);
+        let state = run.state.as_str();
+        match run.state {
+            RunState::Completed => {
+                // A declared output that did not match fails the node; the
+                // run itself ended as its process did.
+                if output_schema(node).is_some() && mine.output.is_none() {
+                    let why: Option<String> = sqlx::query_scalar(
+                        "SELECT output_error FROM orch_workflow_nodes
+                         WHERE workflow_run_id = ?1 AND node_id = ?2",
+                    )
+                    .bind(id)
+                    .bind(&node.id)
+                    .fetch_one(pool)
+                    .await?;
+                    let why = why.unwrap_or_else(|| {
+                        "output does not match its schema: $: no result was recorded".into()
+                    });
+                    step(pool, id, &node.id, "running", "failed", &why, None).await?;
+                } else {
+                    let message = format!("run is {state}");
+                    step(pool, id, &node.id, "running", "completed", &message, None).await?;
+                }
+            }
+            RunState::Cancelled => {
+                let message = format!("run is {state}");
+                step(pool, id, &node.id, "running", "cancelled", &message, None).await?;
+            }
+            _ => {
+                let cause = last_message(pool, run).await?;
+                if let Some(reason) = run_refusal(run.state, run.started_at, &cause) {
+                    step_attempt(pool, id, &node.id, "running", "blocked", &reason, false).await?;
+                    return Ok(());
+                }
+                let retries = match &node.kind {
+                    NodeKind::Agent { retries, .. } => retries.unwrap_or(0) as i64,
+                    _ => 0,
+                };
+                let retryable = matches!(
+                    run.state,
+                    RunState::Failed
+                        | RunState::TimedOut
+                        | RunState::UnknownOutcome
+                        | RunState::Interrupted
+                );
+                let restart = matches!(run.state, RunState::UnknownOutcome | RunState::Interrupted);
+                let ended = if cause.is_empty() {
+                    format!("run {} ended {state}", run.id)
+                } else {
+                    format!("run {} ended {state} ({cause})", run.id)
+                };
+                if retryable && mine.retries_used < retries {
+                    let message = format!(
+                        "attempt {}: {ended}; retrying ({} of {retries} retries)",
+                        mine.attempt,
+                        mine.retries_used + 1
+                    );
+                    step_attempt(pool, id, &node.id, "running", "pending", &message, true).await?;
+                } else if restart {
+                    let message = format!("interrupted by a restart: {ended}");
+                    step(pool, id, &node.id, "running", "failed", &message, None).await?;
+                } else {
+                    let message = format!("run is {state}");
+                    step(pool, id, &node.id, "running", "failed", &message, None).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Move a workflow run as far as it can go now: read the outcome of agent
-/// runs, start nodes whose needs are met, and close the run when every node
-/// is finished. Call it again after runs finish; it is safe to repeat and to
-/// run in several places at once.
+/// runs, start nodes whose needs are met, try blocked nodes again, and close
+/// the run when every node is finished. Call it again after runs finish; it
+/// is safe to repeat and to run in several places at once.
 ///
 /// Every step is a fenced compare-and-set (see [`step`]); an agent node's run
 /// is stored together with the node's move to `running` (see
@@ -1595,18 +2170,32 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
 /// Tests pass their own clock.
 pub async fn advance_at(registry: &Registry, id: &str, now: i64) -> Result<WorkflowRun> {
     let pool = project(registry)?;
-    let (body, input, inputs, state): (String, String, String, String) =
-        sqlx::query_as("SELECT body, input, inputs, state FROM orch_workflow_runs WHERE id = ?1")
-            .bind(id)
-            .fetch_optional(pool)
-            .await?
-            .ok_or_else(|| Error::NotFound(format!("workflow run {id}")))?;
+    let (body, input, inputs, state, event_depth): (String, String, String, String, i64) =
+        sqlx::query_as(
+            "SELECT body, input, inputs, state, event_depth FROM orch_workflow_runs WHERE id = ?1",
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| Error::NotFound(format!("workflow run {id}")))?;
     if state != "running" {
         return status(pool, id).await;
     }
     let workflow: Workflow =
         serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?;
     let inputs: Map<String, Value> = serde_json::from_str(&inputs).unwrap_or_default();
+    let advancing = Advancing {
+        registry,
+        pool,
+        id,
+        workflow_id: &workflow.id,
+        input: &input,
+        inputs: &inputs,
+        event_depth,
+    };
+    // Blocked nodes tried in this advance: each once, so a refusal that
+    // keeps changing its words cannot keep the advance going.
+    let mut tried: BTreeSet<String> = BTreeSet::new();
     loop {
         let current = status(pool, id).await?;
         if current.state != "running" {
@@ -1625,45 +2214,8 @@ pub async fn advance_at(registry: &Registry, id: &str, now: i64) -> Result<Workf
                 "running" => {
                     if let Some(run_id) = &mine.run_id {
                         let run = runs::get_run(pool, run_id).await?;
-                        let outcome = match run.state {
-                            RunState::Completed => Some("completed"),
-                            RunState::Cancelled => Some("cancelled"),
-                            state if state.is_finished() => Some("failed"),
-                            _ => None,
-                        };
-                        // A declared output that did not match fails the
-                        // node; the run itself ended as its process did.
-                        let unmatched = match (outcome, output_schema(node)) {
-                            (Some("completed"), Some(_)) if mine.output.is_none() => {
-                                let why: Option<String> = sqlx::query_scalar(
-                                    "SELECT output_error FROM orch_workflow_nodes
-                                     WHERE workflow_run_id = ?1 AND node_id = ?2",
-                                )
-                                .bind(id)
-                                .bind(&node.id)
-                                .fetch_one(pool)
-                                .await?;
-                                Some(why.unwrap_or_else(|| {
-                                    "output does not match its schema: $: no result was recorded"
-                                        .into()
-                                }))
-                            }
-                            _ => None,
-                        };
-                        if let Some(why) = unmatched {
-                            step(pool, id, &node.id, "running", "failed", &why, None).await?;
-                            changed = true;
-                        } else if let Some(outcome) = outcome {
-                            step(
-                                pool,
-                                id,
-                                &node.id,
-                                "running",
-                                outcome,
-                                &format!("run is {}", run.state.as_str()),
-                                None,
-                            )
-                            .await?;
+                        if run.state.is_finished() {
+                            advancing.run_ended(node, mine, &run).await?;
                             changed = true;
                         }
                     } else {
@@ -1709,6 +2261,20 @@ pub async fn advance_at(registry: &Registry, id: &str, now: i64) -> Result<Workf
                         )
                         .await?;
                         changed = true;
+                    }
+                }
+                // A retryable refusal held it: tried again on each tick.
+                "blocked" => {
+                    if !tried.insert(node.id.clone()) {
+                        continue;
+                    }
+                    match advancing
+                        .start_agent(node, mine, "blocked", &states)
+                        .await?
+                    {
+                        Tried::Changed => changed = true,
+                        Tried::Same => {}
+                        Tried::Stop => return status(pool, id).await,
                     }
                 }
                 "pending" => {
@@ -1764,51 +2330,14 @@ pub async fn advance_at(registry: &Registry, id: &str, now: i64) -> Result<Workf
                                 step(pool, id, &node.id, "pending", "running", "", Some(ready))
                                     .await?;
                             }
-                            NodeKind::Agent {
-                                agent,
-                                prompt,
-                                vendor,
-                                ..
-                            } => {
-                                let started = runs::create_run(
-                                    registry,
-                                    NewRun {
-                                        agent_id: agent.clone(),
-                                        prompt: render(prompt, &input, &inputs, &states),
-                                        vendor: vendor.clone(),
-                                        trigger_kind: "workflow".into(),
-                                        trigger_ref: Some(format!(
-                                            "{}/{}",
-                                            current.workflow_id, node.id
-                                        )),
-                                        workflow_run_id: Some(id.to_string()),
-                                        node_id: Some(node.id.clone()),
-                                        idempotency_key: Some(format!("workflow:{id}:{}", node.id)),
-                                        correlation_id: Some(id.to_string()),
-                                        ..NewRun::default()
-                                    },
-                                )
-                                .await;
-                                match started {
-                                    // A new run took the node already; a run
-                                    // stored before is attached here.
-                                    Ok(run) => attach(pool, id, &node.id, &run.id).await?,
-                                    // Cancelled or moved on meanwhile: read again.
-                                    Err(Error::Moved { .. }) => {}
-                                    // Switched off meanwhile: the node waits, the workflow does not fail.
-                                    Err(Error::Disabled(_)) => return status(pool, id).await,
-                                    Err(error) => {
-                                        step(
-                                            pool,
-                                            id,
-                                            &node.id,
-                                            "pending",
-                                            "failed",
-                                            &error.to_string(),
-                                            None,
-                                        )
-                                        .await?;
-                                    }
+                            NodeKind::Agent { .. } => {
+                                if let Tried::Stop = advancing
+                                    .start_agent(node, mine, "pending", &states)
+                                    .await?
+                                {
+                                    // Switched off meanwhile: the node
+                                    // waits, the workflow does not fail.
+                                    return status(pool, id).await;
                                 }
                             }
                         }
@@ -2022,4 +2551,255 @@ pub async fn cancel(registry: &Registry, id: &str, actor: &str) -> Result<Workfl
     }
     runs::audit(pool, actor, "workflow.cancel", id, "").await?;
     status(pool, id).await
+}
+
+/// The nodes that need `node`, directly or through others.
+fn dependants<'a>(workflow: &'a Workflow, node: &str) -> BTreeSet<&'a str> {
+    let mut found: BTreeSet<&str> = BTreeSet::new();
+    let mut frontier = vec![node.to_string()];
+    while let Some(current) = frontier.pop() {
+        for candidate in &workflow.nodes {
+            if candidate.needs.contains(&current) && found.insert(candidate.id.as_str()) {
+                frontier.push(candidate.id.clone());
+            }
+        }
+    }
+    found
+}
+
+/// A person retries a node that is `failed`, `blocked` or `cancelled`
+/// (SPEC-10 U6, scenario 7). In one transaction that takes the write lock
+/// first: the node goes back to `pending` for a new attempt (a new run with
+/// the key `workflow:{id}:{node}:{attempt}`) with its own retries unused,
+/// its dependants that were `skipped` or `cancelled` are `pending` again,
+/// and a workflow run that ended `failed` or `cancelled` goes on
+/// (`running`). Audited as `workflow.retry`; then the run is advanced.
+///
+/// Race-safe with the 10-A fences: the node moves by compare-and-set from
+/// one of those states, so of two retries one succeeds and the other is
+/// refused; a cancel is serialized before or after it by the write lock;
+/// and a run is stored only for a `pending` node of a `running` workflow
+/// run, once per attempt key, so a retry starts at most one run per attempt
+/// and none in a cancelled workflow run.
+pub async fn retry_node(
+    registry: &Registry,
+    id: &str,
+    node: &str,
+    actor: &str,
+) -> Result<WorkflowRun> {
+    registry.require(crate::settings::Access::Execute)?;
+    let pool = project(registry)?;
+    ensure_schema(pool).await?;
+    let mut tx = pool.begin().await?;
+    let found = sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if found == 0 {
+        return Err(Error::NotFound(format!("workflow run {id}")));
+    }
+    let body: String = sqlx::query_scalar("SELECT body FROM orch_workflow_runs WHERE id = ?1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let workflow: Workflow =
+        serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?;
+    if !workflow.nodes.iter().any(|candidate| candidate.id == node) {
+        return Err(Error::NotFound(format!("node {node} of workflow run {id}")));
+    }
+    let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE orch_workflow_nodes SET state = 'pending', message = ?1, retries_used = 0,
+            attempt = {}, output = NULL, output_error = NULL, ready_at = NULL
+         WHERE workflow_run_id = ?2 AND node_id = ?3 AND state IN ('failed', 'blocked', 'cancelled')",
+        next_attempt(2, 3)
+    )))
+    .bind(crate::redact(&format!("retried by {actor}")))
+    .bind(id)
+    .bind(node)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if moved == 0 {
+        let state: String = sqlx::query_scalar(
+            "SELECT state FROM orch_workflow_nodes WHERE workflow_run_id = ?1 AND node_id = ?2",
+        )
+        .bind(id)
+        .bind(node)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or_else(|| "missing".into());
+        return Err(Error::Invalid(format!(
+            "node {node} is {state}: only a failed, blocked or cancelled node can be retried"
+        )));
+    }
+    for dependant in dependants(&workflow, node) {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE orch_workflow_nodes SET state = 'pending', message = '',
+                attempt = {}, output = NULL, output_error = NULL, ready_at = NULL
+             WHERE workflow_run_id = ?1 AND node_id = ?2 AND state IN ('skipped', 'cancelled')",
+            next_attempt(1, 2)
+        )))
+        .bind(id)
+        .bind(dependant)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE orch_workflow_runs SET state = 'running', ended_at = NULL
+         WHERE id = ?1 AND state IN ('failed', 'cancelled')",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    runs::audit(pool, actor, "workflow.retry", id, node).await?;
+    advance(registry, id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blocks(refusal: Refusal, words: &str) {
+        match refusal {
+            Refusal::Block(reason) => {
+                assert!(reason.starts_with("blocked: "), "{reason}");
+                assert!(reason.contains(words), "{reason}");
+                assert!(reason.contains("tried again"), "{reason}");
+            }
+            other => panic!("not retryable: {other:?}"),
+        }
+    }
+
+    fn fails(refusal: Refusal, words: &str) {
+        match refusal {
+            Refusal::Fail(reason) => assert!(reason.contains(words), "{reason}"),
+            other => panic!("not a hard refusal: {other:?}"),
+        }
+    }
+
+    /// SPEC-10 U5, Q10-4: the kill switch is retryable.
+    #[test]
+    fn the_kill_switch_blocks() {
+        blocks(
+            refusal(&Error::Disabled(runs::KILL_SWITCH_ON.into())),
+            "kill switch",
+        );
+    }
+
+    /// No runtime for the vendor is retryable.
+    #[test]
+    fn no_runtime_blocks() {
+        blocks(
+            refusal(&Error::NoRuntime("no runtime for vendor 'x'".into())),
+            "no runtime for vendor 'x'",
+        );
+    }
+
+    /// A used-up period budget is retryable: a run the gate stopped before
+    /// it started blocks its node with the limit.
+    #[test]
+    fn a_used_up_period_budget_blocks() {
+        let reason = run_refusal(
+            RunState::BudgetExceeded,
+            None,
+            "3 runs today; the limit is 3",
+        )
+        .expect("not blocked");
+        assert!(reason.contains("over budget: 3 runs today"), "{reason}");
+        assert!(reason.contains("wait for the next period"), "{reason}");
+    }
+
+    /// A run that went over its own cost limit while it ran failed: no block.
+    #[test]
+    fn a_run_over_its_own_cost_limit_does_not_block() {
+        assert_eq!(run_refusal(RunState::BudgetExceeded, Some(5), "x"), None);
+        assert_eq!(run_refusal(RunState::Failed, None, "x"), None);
+    }
+
+    /// A disabled agent is a hard refusal.
+    #[test]
+    fn a_disabled_agent_fails() {
+        fails(
+            refusal(&Error::Invalid("agent site is disabled".into())),
+            "agent site is disabled",
+        );
+    }
+
+    /// A missing agent is a hard refusal.
+    #[test]
+    fn a_missing_agent_fails() {
+        fails(
+            refusal(&Error::NotFound("site".into())),
+            "site was not found",
+        );
+    }
+
+    /// An archived agent is a hard refusal.
+    #[test]
+    fn an_archived_agent_fails() {
+        fails(refusal(&Error::Archived("site".into())), "archived");
+    }
+
+    /// A template (an agent that is not approved to run) is a hard refusal.
+    #[test]
+    fn a_template_fails() {
+        fails(
+            refusal(&Error::Invalid("a template cannot run".into())),
+            "template",
+        );
+    }
+
+    /// Restrictions the runtime cannot enforce are a hard refusal.
+    #[test]
+    fn unenforced_restrictions_fail() {
+        fails(refusal(&Error::Blocked(vec!["deploy".into()])), "deploy");
+    }
+
+    /// The module off writes nothing: the node waits as it is.
+    #[test]
+    fn the_module_off_waits() {
+        assert_eq!(
+            refusal(&Error::Disabled("the module is off".into())),
+            Refusal::Wait
+        );
+    }
+
+    /// A workflow run that moved on is read again; a database error is no
+    /// refusal at all.
+    #[test]
+    fn a_move_is_read_again_and_a_storage_error_is_raised() {
+        let moved = Error::Moved {
+            run: "w".into(),
+            node: "n".into(),
+        };
+        assert_eq!(refusal(&moved), Refusal::Moved);
+        assert_eq!(refusal(&Error::Storage("busy".into())), Refusal::Error);
+    }
+
+    /// The first attempt keeps the key of runs stored before attempts.
+    #[test]
+    fn the_first_attempt_keeps_the_old_key() {
+        assert_eq!(attempt_key("w", "n", 1), "workflow:w:n");
+        assert_eq!(attempt_key("w", "n", 2), "workflow:w:n:2");
+    }
+
+    #[test]
+    fn live_states_are_read_from_the_run() {
+        assert_eq!(live_state("running", Some("queued")), "queued");
+        assert_eq!(live_state("running", Some("pending")), "queued");
+        assert_eq!(live_state("running", Some("retrying")), "queued");
+        assert_eq!(
+            live_state("running", Some("waiting_for_approval")),
+            "approval-required"
+        );
+        assert_eq!(
+            live_state("waiting_for_approval", None),
+            "approval-required"
+        );
+        assert_eq!(live_state("running", Some("running")), "running");
+        assert_eq!(live_state("running", None), "running");
+        assert_eq!(live_state("blocked", None), "blocked");
+    }
 }

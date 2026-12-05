@@ -177,6 +177,10 @@ pub struct Run {
     pub turns: Option<i64>,
     /// The vendor's session id, from its output; `None` is unknown.
     pub vendor_session: Option<String>,
+    /// The limits of the workflow node that made this run, narrower than
+    /// its agent's (SPEC-10 U2); `None` for any other run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<RunLimits>,
     pub created_at: i64,
     pub started_at: Option<i64>,
     pub ended_at: Option<i64>,
@@ -214,6 +218,11 @@ fn run_from(row: &SqliteRow) -> Result<Run> {
         cost_kind: row.try_get("cost_kind")?,
         turns: row.try_get("turns")?,
         vendor_session: row.try_get("vendor_session")?,
+        // A value that does not parse narrows nothing; it was written by
+        // this build, so it does not happen.
+        limits: row
+            .try_get::<Option<String>, _>("limits")?
+            .and_then(|text| serde_json::from_str(&text).ok()),
         created_at: row.try_get("created_at")?,
         started_at: row.try_get("started_at")?,
         ended_at: row.try_get("ended_at")?,
@@ -248,6 +257,57 @@ pub struct NewRun {
     /// The safeguards of the schedule that fires this run, checked inside the
     /// transaction that stores it (SPEC-09 U9). Needs `schedule_id`.
     pub guard: Option<FireGuard>,
+    /// A workflow node's own limits, applied on top of the agent's (SPEC-10
+    /// U2): stored with the run, so the gates, the reservation and the
+    /// executor use them.
+    pub limits: Option<RunLimits>,
+}
+
+/// The limits of a workflow node that narrow its agent's for one run
+/// (SPEC-10 U2). A node may only narrow: the save checked each against the
+/// agent, and [`RunLimits::apply`] takes the lower of the two for the
+/// numbers, so an agent narrowed after the save stays narrowed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunLimits {
+    /// The model the runtime is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+    /// The per-run cost limit, also what the run reserves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_usd: Option<f64>,
+    /// The executor's own retries of this run. A node with `retries` sets
+    /// 0: its retries are new attempts of the node, not of the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_retries: Option<u64>,
+}
+
+impl RunLimits {
+    /// Whether these limits change nothing.
+    pub fn is_empty(&self) -> bool {
+        *self == RunLimits::default()
+    }
+
+    /// Narrow `agent` to these limits.
+    pub fn apply(&self, agent: &mut crate::resolve::ResolvedAgent) {
+        let lower_u64 = |mine: Option<u64>, own: Option<u64>| match (mine, own) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(model) = &self.model {
+            agent.merged.model = Some(model.clone());
+        }
+        let policy = &mut agent.merged.execution_policy;
+        policy.timeout_secs = lower_u64(self.timeout_secs, policy.timeout_secs);
+        policy.max_retries = lower_u64(self.max_retries, policy.max_retries);
+        let budget = &mut agent.merged.budget;
+        budget.max_cost_usd = match (self.max_cost_usd, budget.max_cost_usd) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
 }
 
 /// What a schedule allows when it fires (SPEC-09 C6, C8, U6). Every check
@@ -1145,6 +1205,41 @@ async fn gates(
     })
 }
 
+/// Whether the period limits would refuse a new run of `agent_id` now, and
+/// why, without storing anything: the check [`create_run`] makes inside its
+/// transaction, in one that is rolled back. A workflow node that a used-up
+/// period budget blocked uses it on each tick, so a tick stores no
+/// `budget_exceeded` run while the period lasts (SPEC-10 U5).
+pub(crate) async fn period_refusal(
+    registry: &Registry,
+    agent_id: &str,
+    vendor: Option<&str>,
+    limits: Option<&RunLimits>,
+) -> Result<Option<String>> {
+    let module = registry.require(crate::settings::Access::Execute)?;
+    let pool = project(registry)?;
+    let mut resolved = registry.resolve(agent_id, vendor).await?;
+    if let Some(limits) = limits {
+        limits.apply(&mut resolved);
+    }
+    let reserve = resolved
+        .merged
+        .budget
+        .max_cost_usd
+        .or(module.machine.default_max_cost_usd);
+    let fallback = module.machine.monthly_limit_usd.map(|limit| PeriodLimits {
+        max_cost_per_30_days_usd: Some(limit),
+        ..PeriodLimits::default()
+    });
+    let mut tx = pool.begin().await?;
+    let verdict = budget_verdict(&mut tx, "", reserve, fallback).await?;
+    tx.rollback().await?;
+    Ok(match verdict {
+        BudgetVerdict::Over(reason) => Some(reason),
+        _ => None,
+    })
+}
+
 /// Create a run. It is queued, or waits for approval when the agent requires
 /// it. With an idempotency key that already exists, the existing run is returned.
 pub async fn create_run(registry: &Registry, new: NewRun) -> Result<Run> {
@@ -1215,10 +1310,16 @@ pub(crate) async fn create_run_checked(registry: &Registry, new: NewRun) -> Resu
     // The gates, the model and the reservation use the agent as it runs: with
     // the overrides of the vendor picked above, also when the caller named
     // none (review 08-2; the preview resolves the same way).
-    let resolved = match (&new.vendor, &vendor) {
+    let mut resolved = match (&new.vendor, &vendor) {
         (None, Some(picked)) => registry.resolve(&new.agent_id, Some(picked)).await?,
         _ => resolved,
     };
+    // A workflow node's own limits: the model stored, the reservation and
+    // the gates use them (SPEC-10 U2).
+    let limits = new.limits.clone().filter(|limits| !limits.is_empty());
+    if let Some(limits) = &limits {
+        limits.apply(&mut resolved);
+    }
     let id = uuid::Uuid::new_v4().simple().to_string();
     let mut tx = pool.begin().await?;
     let inserted = sqlx::query(
@@ -1226,9 +1327,9 @@ pub(crate) async fn create_run_checked(registry: &Registry, new: NewRun) -> Resu
             (id, agent_id, agent_version, vendor, model, state, prompt, trigger_kind, trigger_ref,
              schedule_id, workflow_run_id, node_id, idempotency_key, correlation_id,
              accept_unenforced, priority, concurrency_limit, created_at, event_depth,
-             replay_of, replay_mode)
+             replay_of, replay_mode, limits)
          VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19, ?20)",
+                 ?18, ?19, ?20, ?21)",
     )
     .bind(&id)
     .bind(&new.agent_id)
@@ -1250,6 +1351,7 @@ pub(crate) async fn create_run_checked(registry: &Registry, new: NewRun) -> Resu
     .bind(new.event_depth)
     .bind(&new.replay_of)
     .bind(&new.replay_mode)
+    .bind(limits.as_ref().map(crate::canonical_json).transpose()?)
     .execute(&mut *tx)
     .await;
     if let Err(error) = inserted {
@@ -1271,13 +1373,13 @@ pub(crate) async fn create_run_checked(registry: &Registry, new: NewRun) -> Resu
         };
     }
     // A run of a workflow node is stored only while its workflow run goes on
-    // and the node waits to start, and the node takes the run in this same
+    // and the node waits to start (pending, or blocked and tried again), and the node takes the run in this same
     // transaction: a cancel that committed first refuses it, one that commits
     // later finds the run and cancels it (SPEC-10 U6).
     if let (Some(workflow_run), Some(node)) = (&new.workflow_run_id, &new.node_id) {
         let claimed = sqlx::query(
             "UPDATE orch_workflow_nodes SET state = 'running', run_id = ?1
-             WHERE workflow_run_id = ?2 AND node_id = ?3 AND state = 'pending'
+             WHERE workflow_run_id = ?2 AND node_id = ?3 AND state IN ('pending', 'blocked')
                AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?2 AND state = 'running')",
         )
         .bind(&id)
@@ -1442,9 +1544,24 @@ pub async fn approve_run(registry: &Registry, id: &str, actor: &str) -> Result<R
 }
 
 /// A person queues a failed run again, through the module gate.
+///
+/// The run of a workflow node is refused: its node ended with it, so
+/// requeueing the run would leave the node failed while the run goes on
+/// (SPEC-10 U6). The error names the workflow retry, which makes a new
+/// attempt of the node and reopens its workflow run.
 pub async fn retry_run(registry: &Registry, id: &str, actor: &str) -> Result<Run> {
     registry.require(crate::settings::Access::Execute)?;
-    retry(project(registry)?, id, &format!("retried by {actor}"), 0).await
+    let pool = project(registry)?;
+    let run = get_run(pool, id).await?;
+    if let (Some(workflow_run), Some(node)) = (&run.workflow_run_id, &run.node_id) {
+        return Err(Error::Invalid(format!(
+            "run {id} belongs to node {node} of workflow run {workflow_run}: retry the node \
+             instead (workflowRetry {{id: {workflow_run}, node: {node}}}, \
+             `ax workflow retry {workflow_run} {node}`), which makes a new attempt and \
+             reopens the workflow run"
+        )));
+    }
+    retry(pool, id, &format!("retried by {actor}"), 0).await
 }
 
 /// A person approves a waiting run.

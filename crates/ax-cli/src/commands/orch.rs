@@ -1728,7 +1728,7 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
     let show = |record: &schedule::ScheduleRecord| {
         let described = describe::described(record, runs::now_ms());
         println!(
-            "{:<24} {:<8} agent {:<24} {}",
+            "{:<24} {:<8} {:<30} {}",
             record.schedule.id,
             if described.finished() {
                 "finished"
@@ -1737,7 +1737,8 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             } else {
                 "paused"
             },
-            record.schedule.agent,
+            // `agent X`, or `workflow X` for a schedule that starts one.
+            record.schedule.target(),
             if described.next_fire_error.is_some() {
                 format!("next fire {}", described.next_fire_line())
             } else {
@@ -1793,6 +1794,9 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             }
             show(&record);
             let words = describe::schedule(&record.schedule);
+            for line in &words.target {
+                println!("  {line}");
+            }
             println!("  {}", words.overlap);
             println!("  {}", words.missed);
             for line in words.clock_changes.iter().chain(&words.window) {
@@ -1840,13 +1844,28 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             request_id,
             json,
         } => {
-            let run = schedule::trigger_with_request(registry, &id, &who, request_id.as_deref())
+            // An agent run, or a workflow run of a schedule that starts a
+            // workflow (SPEC-10 U2).
+            match schedule::trigger_fired(registry, &id, &who, request_id.as_deref())
                 .await
-                .map_err(err)?;
-            if json {
-                return print_json(&run);
+                .map_err(err)?
+            {
+                schedule::Fired::Run(run) => {
+                    if json {
+                        return print_json(&run);
+                    }
+                    println!("run {} is {}", run.id, run.state.as_str());
+                }
+                schedule::Fired::Workflow(run) => {
+                    if json {
+                        return print_json(&run);
+                    }
+                    println!(
+                        "workflow run {} of {} is {}",
+                        run.id, run.workflow_id, run.state
+                    );
+                }
             }
-            println!("run {} is {}", run.id, run.state.as_str());
             Ok(())
         }
         ScheduleCommand::Next { id, count, json } => {

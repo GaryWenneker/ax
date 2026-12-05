@@ -125,6 +125,7 @@ CREATE TABLE IF NOT EXISTS orch_runs (
     cost_kind TEXT NOT NULL DEFAULT 'unknown',
     turns INTEGER,
     vendor_session TEXT,
+    limits TEXT,
     created_at INTEGER NOT NULL,
     started_at INTEGER,
     ended_at INTEGER
@@ -217,6 +218,11 @@ CREATE TABLE IF NOT EXISTS orch_workflow_runs (
     state TEXT NOT NULL,
     input TEXT NOT NULL DEFAULT '',
     inputs TEXT NOT NULL DEFAULT '{}',
+    schedule_id TEXT,
+    trigger_kind TEXT NOT NULL DEFAULT 'manual',
+    trigger_ref TEXT,
+    idempotency_key TEXT UNIQUE,
+    event_depth INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     ended_at INTEGER
 );
@@ -230,6 +236,8 @@ CREATE TABLE IF NOT EXISTS orch_workflow_nodes (
     message TEXT NOT NULL DEFAULT '',
     output TEXT,
     output_error TEXT,
+    attempt INTEGER NOT NULL DEFAULT 1,
+    retries_used INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (workflow_run_id, node_id)
 );
 CREATE TABLE IF NOT EXISTS orch_service_lease (
@@ -327,7 +335,16 @@ CREATE TABLE IF NOT EXISTS orch_event_bursts (
 ///   structured output (`orch_workflow_nodes.output`, the validated object)
 ///   with why a result did not match its schema (`output_error`, SPEC-10
 ///   U3). Old nodes have no output.
-pub const SCHEMA_VERSION: i64 = 12;
+/// - Step 13 adds a run's narrowed node limits (`orch_runs.limits`: model,
+///   timeout, cost limit and executor retries of a workflow node, SPEC-10
+///   U2), a node's attempt and the retries it used
+///   (`orch_workflow_nodes.attempt`, 1, and `retries_used`, 0, for old
+///   nodes, so a stored run keeps its key `workflow:{run}:{node}`), and what
+///   started a workflow run (`orch_workflow_runs.schedule_id`,
+///   `trigger_kind`, `manual` for old runs, `trigger_ref`, the fire key
+///   `idempotency_key` with its unique index, and `event_depth`, SPEC-10
+///   U2, U6).
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -514,6 +531,13 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
         // by step 1 of this version already has them.
         repair(&mut tx, &reference).await?;
         record(&mut tx, 12, now).await?;
+    }
+    if done < 13 {
+        // Node limits, attempts and workflow targets (SPEC-10 U2, U6). A
+        // store made by step 1 of this version already has them; the
+        // repair gives an added unique column its unique index.
+        repair(&mut tx, &reference).await?;
+        record(&mut tx, 13, now).await?;
     }
     tx.commit().await?;
     Ok(())

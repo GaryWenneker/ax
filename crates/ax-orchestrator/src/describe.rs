@@ -171,10 +171,10 @@ pub fn trigger(schedule: &Schedule) -> String {
     {
         text.push_str(&format!(
             "; events {max_depth} or more hops from their first cause{} are ignored",
-            if *allow_self {
-                ""
-            } else {
-                " and events of its own agent"
+            match (allow_self, &schedule.workflow) {
+                (true, _) => "",
+                (false, None) => " and events of its own agent",
+                (false, Some(_)) => " and events of the workflow's own agents",
             }
         ));
     }
@@ -268,6 +268,11 @@ pub fn clock_changes(schedule: &Schedule) -> Option<String> {
 #[serde(rename_all = "camelCase")]
 pub struct Description {
     pub trigger: String,
+    /// What a fire starts, for a schedule that starts a workflow: `It
+    /// starts workflow X.` (SPEC-10 U2). `None` for an agent schedule, whose
+    /// description says no more than before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     pub overlap: String,
     pub missed: String,
     pub clock_changes: Option<String>,
@@ -291,17 +296,19 @@ pub fn schedule(schedule: &Schedule) -> Description {
     };
     let mut description = Description {
         trigger: trigger(schedule),
+        target: schedule
+            .workflow
+            .as_ref()
+            .map(|workflow| format!("It starts workflow {workflow}.")),
         overlap: overlap(schedule),
         missed: missed(schedule),
         clock_changes: clock_changes(schedule),
         window,
         text: String::new(),
     };
-    let mut parts = vec![
-        format!("{}.", description.trigger),
-        description.overlap.clone(),
-        description.missed.clone(),
-    ];
+    let mut parts = vec![format!("{}.", description.trigger)];
+    parts.extend(description.target.clone());
+    parts.extend([description.overlap.clone(), description.missed.clone()]);
     parts.extend(description.clock_changes.clone());
     parts.extend(description.window.clone());
     description.text = parts.join(" ");

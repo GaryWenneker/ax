@@ -1007,13 +1007,24 @@ async fn tool_as(
                 Some(Value::String(request)) => Some(request.as_str()),
                 Some(_) => return Err("requestId is a string".into()),
             };
-            let run = schedule::trigger_with_request(&registry, text(args, "id")?, actor, request)
+            // An agent run, or the workflow run of a schedule that starts a
+            // workflow (SPEC-10 U2).
+            match schedule::trigger_fired(&registry, text(args, "id")?, actor, request)
                 .await
-                .map_err(err)?;
-            (
-                format!("run {} is {}", run.id, run.state.as_str()),
-                value(&run)?,
-            )
+                .map_err(err)?
+            {
+                schedule::Fired::Run(run) => (
+                    format!("run {} is {}", run.id, run.state.as_str()),
+                    value(&run)?,
+                ),
+                schedule::Fired::Workflow(run) => (
+                    format!(
+                        "workflow run {} of {} is {}",
+                        run.id, run.workflow_id, run.state
+                    ),
+                    value(&run)?,
+                ),
+            }
         }
         "scheduleNext" => {
             let count = whole(args, "count")?.unwrap_or(10);

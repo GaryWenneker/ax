@@ -9,6 +9,7 @@ use crate::schema::ensure_schema;
 use crate::store::Registry;
 use serde::Serialize;
 use sqlx::{Row, SqlitePool};
+use std::collections::BTreeSet;
 
 /// The envelope version written by this build.
 pub const ENVELOPE_VERSION: i64 = 1;
@@ -289,7 +290,7 @@ pub async fn detail(pool: &SqlitePool, id: &str) -> Result<EventDetail> {
         schedules
             .iter()
             .find(|record| record.schedule.id == schedule_id)
-            .map(|record| record.schedule.agent.clone())
+            .and_then(|record| own_agent(&record.schedule))
     };
     let mut rows: Vec<DetailRow> = outcomes(pool, id)
         .await?
@@ -342,7 +343,7 @@ pub async fn detail(pool: &SqlitePool, id: &str) -> Result<EventDetail> {
         };
         rows.push(DetailRow {
             schedule_id: record.schedule.id.clone(),
-            agent: Some(record.schedule.agent.clone()),
+            agent: own_agent(&record.schedule),
             outcome: outcome.to_string(),
             reason,
             run_id: None,
@@ -889,12 +890,33 @@ enum Age {
     Skip,
 }
 
-/// Why `record` does not act on `event` at `now`, before any fire.
+/// The agent a schedule runs; `None` for one that starts a workflow.
+fn own_agent(schedule: &schedule::Schedule) -> Option<String> {
+    schedule.workflow.is_none().then(|| schedule.agent.clone())
+}
+
+/// The agents whose events are a schedule's own (`allowSelf`): its agent,
+/// or for a schedule that starts a workflow, the agents of the workflow's
+/// agent nodes (SPEC-10 U2), so a workflow does not start itself again
+/// through what its nodes emit. A workflow that cannot be read has none.
+async fn own_agents(pool: &SqlitePool, schedule: &schedule::Schedule) -> BTreeSet<String> {
+    match &schedule.workflow {
+        None => BTreeSet::from([schedule.agent.clone()]),
+        Some(workflow) => crate::workflow::get(pool, workflow)
+            .await
+            .map(|(workflow, _)| crate::workflow::agents_of(&workflow))
+            .unwrap_or_default(),
+    }
+}
+
+/// Why `record` does not act on `event` at `now`, before any fire. `own`
+/// are the schedule's own agents (see [`own_agents`]).
 fn refusal(
     record: &ScheduleRecord,
     event: &Event,
     now: i64,
     age_check: Age,
+    own: &BTreeSet<String>,
 ) -> Option<(&'static str, String)> {
     let target = &record.schedule;
     let Trigger::Event {
@@ -916,10 +938,19 @@ fn refusal(
             ),
         ));
     }
-    if !allow_self && event.origin_agent.as_deref() == Some(target.agent.as_str()) {
+    if !allow_self
+        && event
+            .origin_agent
+            .as_ref()
+            .is_some_and(|origin| own.contains(origin))
+    {
         return Some((
             "self_trigger",
-            "the event was caused by this schedule's own agent".to_string(),
+            if target.workflow.is_some() {
+                "the event was caused by an agent of this schedule's workflow".to_string()
+            } else {
+                "the event was caused by this schedule's own agent".to_string()
+            },
         ));
     }
     if event.depth >= i64::from(*max_depth) {
@@ -995,7 +1026,8 @@ async fn handle(
     if handled.is_some() {
         return Ok(());
     }
-    if let Some((outcome, reason)) = refusal(record, event, now, Age::Check) {
+    let own = own_agents(pool, &record.schedule).await;
+    if let Some((outcome, reason)) = refusal(record, event, now, Age::Check, &own) {
         return ignore(pool, record, event, outcome, reason).await;
     }
     if *debounce_secs > 0 {
@@ -1525,7 +1557,8 @@ async fn fire_waited(
     }
     // Refused by the window or the hop limit: the event's outcome only,
     // as for an event without debounce; no last fire.
-    if let Some((outcome, reason)) = refusal(record, event, now, Age::Skip) {
+    let own = own_agents(pool, &record.schedule).await;
+    if let Some((outcome, reason)) = refusal(record, event, now, Age::Skip, &own) {
         return ignore(pool, record, event, outcome, reason).await;
     }
     fire_event(registry, pool, record, event, now, created).await
@@ -1633,18 +1666,20 @@ async fn fire_event(
         sibling: false,
     };
     match schedule::fire_request(registry, record, &request).await {
-        Ok((run, skipped)) => {
-            let (outcome, reason) = schedule::fire_outcome(pool, &run, skipped.as_deref()).await?;
+        Ok((fired, skipped)) => {
+            let (outcome, reason) =
+                schedule::fire_outcome(pool, &fired, skipped.as_deref()).await?;
+            // For a workflow target, the run is the workflow run (SPEC-10 U2).
             note(
                 pool,
                 &event.id,
                 &target.id,
-                Some(run.id.clone()),
+                Some(fired.id().to_string()),
                 outcome,
                 reason,
             )
             .await?;
-            created.push(run);
+            created.extend(fired.run());
         }
         Err(Error::Throttled { outcome, reason }) => {
             ignore(pool, record, event, &outcome, reason).await?;

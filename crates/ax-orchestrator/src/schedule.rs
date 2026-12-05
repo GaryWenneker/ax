@@ -1,6 +1,7 @@
-//! Schedules: when an agent runs. A schedule is its own entity; an agent has
-//! zero or more. Time, startup and manual fires start here; event fires
-//! (`crate::events`) go through the same fire path.
+//! Schedules: when an agent runs, or a workflow (SPEC-10 U2). A schedule is
+//! its own entity; an agent or a workflow has zero or more. Time, startup
+//! and manual fires start here; event fires (`crate::events`) go through the
+//! same fire path.
 
 use crate::cron::{self, Cron};
 use crate::error::{Error, Result};
@@ -143,8 +144,16 @@ pub const DEFAULT_EVENT_RUNS_PER_HOUR: u32 = 12;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Schedule {
     pub id: String,
-    /// The agent to run.
+    /// The agent to run. Empty (and not stored) when the schedule starts a
+    /// workflow instead.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agent: String,
+    /// The workflow to start instead of an agent (SPEC-10 U2): a fire starts
+    /// a workflow run with the prompt (or the event's prompt with its
+    /// payload fenced) as the workflow's input. A schedule sets `agent` or
+    /// `workflow`, not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
     pub trigger: Trigger,
     #[serde(default = "utc")]
     pub timezone: String,
@@ -172,6 +181,14 @@ pub struct Schedule {
 }
 
 impl Schedule {
+    /// What a fire starts, in words: `agent site` or `workflow nightly`.
+    pub fn target(&self) -> String {
+        match &self.workflow {
+            Some(workflow) => format!("workflow {workflow}"),
+            None => format!("agent {}", self.agent),
+        }
+    }
+
     /// The runs-per-hour limit that applies: the stored one, else
     /// [`DEFAULT_EVENT_RUNS_PER_HOUR`] for an event trigger, else none.
     pub fn runs_per_hour_limit(&self) -> Option<u32> {
@@ -283,6 +300,36 @@ pub fn not_firing(outcome: &str, reason: &str, agent: &str) -> Option<String> {
     Some(format!("Not firing: {what} — {advice}"))
 }
 
+/// [`not_firing`] for a schedule that starts `workflow` (SPEC-10 U2): the
+/// workflow does not exist, the kill switch, an input the workflow needs, or
+/// anything else. What its agent nodes meet is said on the node.
+pub fn not_firing_workflow(outcome: &str, reason: &str, workflow: &str) -> Option<String> {
+    if outcome != "refused" {
+        return None;
+    }
+    let what = ["invalid definition: ", "failed: ", "orchestration is off: "]
+        .iter()
+        .find_map(|prefix| reason.strip_prefix(prefix))
+        .unwrap_or(reason)
+        .trim();
+    let (what, advice) = if what == format!("workflow {workflow} does not exist") {
+        (
+            format!("workflow `{workflow}` does not exist"),
+            "create it or point this schedule at another workflow",
+        )
+    } else if what == "the kill switch is on" {
+        (what.to_string(), "turn it off to let schedules fire again")
+    } else if what.starts_with("input ") {
+        (
+            what.to_string(),
+            "give the input a default in the workflow, or start it by hand",
+        )
+    } else {
+        (what.to_string(), "fix the cause or pause this schedule")
+    };
+    Some(format!("Not firing: {what} — {advice}"))
+}
+
 /// A schedule with its stored state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -306,6 +353,25 @@ pub fn validate(schedule: &Schedule) -> Result<()> {
             "schedule id {:?} is not valid",
             schedule.id
         )));
+    }
+    match (schedule.agent.trim().is_empty(), &schedule.workflow) {
+        (false, None) => {}
+        (true, Some(workflow)) if valid_id(workflow) => {}
+        (true, Some(workflow)) => {
+            return Err(Error::Invalid(format!(
+                "workflow id {workflow:?} is not valid"
+            )))
+        }
+        (false, Some(_)) => {
+            return Err(Error::Invalid(
+                "a schedule starts an agent or a workflow: set agent or workflow, not both".into(),
+            ))
+        }
+        (true, None) => {
+            return Err(Error::Invalid(
+                "a schedule starts an agent or a workflow: set agent or workflow".into(),
+            ))
+        }
     }
     cron::zone(&schedule.timezone)?;
     match &schedule.trigger {
@@ -624,7 +690,11 @@ pub const UPCOMING_CAP: usize = 500;
 #[serde(rename_all = "camelCase")]
 pub struct UpcomingEntry {
     pub schedule_id: String,
+    /// The agent it runs; empty when it starts a workflow.
     pub agent: String,
+    /// The workflow it starts, if it starts one (SPEC-10 U2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
     /// Milliseconds since the epoch.
     pub at: i64,
     /// `at` as ISO 8601 UTC: `2026-03-29T01:00:00Z`.
@@ -750,6 +820,7 @@ pub fn upcoming(
             entries.push(UpcomingEntry {
                 schedule_id: schedule.id.clone(),
                 agent: schedule.agent.clone(),
+                workflow: schedule.workflow.clone(),
                 at,
                 at_utc: crate::describe::utc_iso(at),
                 local: crate::describe::wall_time(at, &schedule.timezone),
@@ -854,7 +925,10 @@ fn record(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduleRecord> {
                     .unwrap_or_default();
                 Some(LastFire {
                     at,
-                    not_firing: not_firing(&outcome, &reason, &schedule.agent),
+                    not_firing: match &schedule.workflow {
+                        Some(workflow) => not_firing_workflow(&outcome, &reason, workflow),
+                        None => not_firing(&outcome, &reason, &schedule.agent),
+                    },
                     outcome,
                     reason,
                     run_id: row.try_get("last_fire_run")?,
@@ -908,7 +982,12 @@ pub async fn save_as(
     let pool = project(registry)?;
     ensure_schema(pool).await?;
     validate(&schedule)?;
-    registry.get(&schedule.agent).await?;
+    match &schedule.workflow {
+        Some(workflow) => check_workflow_target(pool, workflow).await?,
+        None => {
+            registry.get(&schedule.agent).await?;
+        }
+    }
     let body = canonical_json(&schedule)?;
     let now = now_ms();
     let current: Option<(i64, String, i64, Option<i64>)> = sqlx::query_as(
@@ -997,6 +1076,31 @@ pub async fn save_as(
     )
     .await?;
     get(pool, &schedule.id).await
+}
+
+/// A workflow a schedule starts exists, and a fire can start it: every input
+/// it requires has a default, as a fire gives no input values.
+async fn check_workflow_target(pool: &SqlitePool, id: &str) -> Result<()> {
+    let (workflow, _) = crate::workflow::get(pool, id)
+        .await
+        .map_err(|error| match error {
+            Error::NotFound(_) => Error::MissingReference {
+                kind: "workflow".into(),
+                id: id.into(),
+            },
+            other => other,
+        })?;
+    if let Some((name, _)) = workflow
+        .inputs
+        .iter()
+        .find(|(_, spec)| spec.required && spec.default.is_none())
+    {
+        return Err(Error::Invalid(format!(
+            "workflow {id} requires input {name}, which a schedule does not give: give it a \
+             default or start the workflow by hand"
+        )));
+    }
+    Ok(())
 }
 
 /// The next fire time of an enabled schedule that is resumed or changed at
@@ -1238,7 +1342,7 @@ async fn fire(
     time: i64,
     trigger_kind: &str,
     sibling: bool,
-) -> Result<Run> {
+) -> Result<Fired> {
     let key = format!("schedule:{}:{time}", record.schedule.id);
     let request = FireRequest {
         sibling,
@@ -1246,7 +1350,33 @@ async fn fire(
     };
     fire_request(registry, record, &request)
         .await
-        .map(|(run, _)| run)
+        .map(|(fired, _)| fired)
+}
+
+/// What a fire started: an agent run, or a workflow run of a schedule that
+/// targets a workflow (SPEC-10 U2).
+#[derive(Debug, Clone)]
+pub enum Fired {
+    Run(Box<Run>),
+    Workflow(crate::workflow::WorkflowRun),
+}
+
+impl Fired {
+    /// The id of the run or workflow run.
+    pub fn id(&self) -> &str {
+        match self {
+            Fired::Run(run) => &run.id,
+            Fired::Workflow(run) => &run.id,
+        }
+    }
+
+    /// The agent run, when the fire started one.
+    pub fn run(self) -> Option<Run> {
+        match self {
+            Fired::Run(run) => Some(*run),
+            Fired::Workflow(_) => None,
+        }
+    }
 }
 
 /// [`fire`] for any request, the one path of time, manual and event fires
@@ -1256,15 +1386,22 @@ pub(crate) async fn fire_request(
     registry: &Registry,
     record: &ScheduleRecord,
     request: &FireRequest,
-) -> Result<(Run, Option<String>)> {
+) -> Result<(Fired, Option<String>)> {
     let pool = project(registry)?;
-    let attempt = fire_unrecorded(registry, record, request).await;
+    let attempt = match &record.schedule.workflow {
+        Some(workflow) => fire_workflow(registry, record, workflow, request)
+            .await
+            .map(|run| (Fired::Workflow(run), None)),
+        None => fire_unrecorded(registry, record, request)
+            .await
+            .map(|(run, skipped)| (Fired::Run(Box::new(run)), skipped)),
+    };
     let id = &record.schedule.id;
     let time = request.time;
     match &attempt {
-        Ok((run, skipped)) => {
-            let (outcome, reason) = fire_outcome(pool, run, skipped.as_deref()).await?;
-            record_fire(pool, id, time, outcome, &reason, Some(&run.id)).await?
+        Ok((fired, skipped)) => {
+            let (outcome, reason) = fire_outcome(pool, fired, skipped.as_deref()).await?;
+            record_fire(pool, id, time, outcome, &reason, Some(fired.id())).await?
         }
         Err(Error::Storage(_)) => {}
         Err(Error::Disabled(_)) if registry.require(crate::settings::Access::Execute).is_err() => {}
@@ -1283,12 +1420,25 @@ pub(crate) async fn fire_request(
 /// gate's reason when the run waits for approval.
 pub(crate) async fn fire_outcome(
     pool: &SqlitePool,
-    run: &Run,
+    fired: &Fired,
     skipped: Option<&str>,
 ) -> Result<(&'static str, String)> {
     if let Some(reason) = skipped {
         return Ok(("skipped", reason.to_string()));
     }
+    let run = match fired {
+        Fired::Run(run) => run,
+        // A workflow run is started; what its nodes meet is said on them.
+        Fired::Workflow(run) => {
+            return Ok((
+                "started",
+                format!(
+                    "workflow run {} of workflow {} is {}",
+                    run.id, run.workflow_id, run.state
+                ),
+            ))
+        }
+    };
     let gate = match run.state {
         RunState::BudgetExceeded | RunState::WaitingForApproval => runs::events(pool, &run.id)
             .await?
@@ -1387,6 +1537,58 @@ async fn fire_unrecorded(
     Ok((run, skipped))
 }
 
+/// A fire of a schedule that starts `workflow` (SPEC-10 U2): the same
+/// safeguards as an agent fire, counted over the schedule's workflow runs
+/// and checked inside the transaction that stores the workflow run; one
+/// workflow run per fire key; the prompt is its input. `replace` cancels
+/// the schedule's earlier workflow runs once the new one is stored.
+async fn fire_workflow(
+    registry: &Registry,
+    record: &ScheduleRecord,
+    workflow: &str,
+    request: &FireRequest,
+) -> Result<crate::workflow::WorkflowRun> {
+    let schedule = &record.schedule;
+    let (cooldown_ms, cooldown_from) = request
+        .cooldown
+        .map(|(secs, from)| ((secs as i64).saturating_mul(1000), from))
+        .unwrap_or((0, 0));
+    let guard = runs::FireGuard {
+        max_runs_per_hour: schedule.runs_per_hour_limit(),
+        cooldown_ms,
+        cooldown_from,
+        // A workflow run does not wait in a queue: `queue` and `replace`
+        // start each fire.
+        max_active: match schedule.overlap {
+            _ if request.sibling => None,
+            Overlap::Skip => Some(1),
+            Overlap::Parallel => Some(i64::from(schedule.max_concurrent)),
+            Overlap::Queue | Overlap::Replace => None,
+        },
+    };
+    let origin = crate::workflow::Origin {
+        schedule_id: &schedule.id,
+        trigger_kind: &request.trigger_kind,
+        trigger_ref: &request.trigger_ref,
+        key: &request.key,
+        event_depth: request.event_depth,
+        guard: &guard,
+    };
+    let (run, new) = crate::workflow::start_in(
+        registry,
+        workflow,
+        &request.prompt,
+        &serde_json::Map::new(),
+        "scheduler",
+        Some(&origin),
+    )
+    .await?;
+    if schedule.overlap == Overlap::Replace && !request.sibling && new {
+        crate::workflow::replace_earlier(registry, &schedule.id, &run.id).await?;
+    }
+    Ok(run)
+}
+
 /// Run a schedule now, whatever its trigger. A paused schedule can be
 /// triggered. Two calls within one 2-second bucket are one run; see
 /// [`trigger_with_request`] for a caller's own key.
@@ -1404,6 +1606,28 @@ pub async fn trigger_with_request(
     request_id: Option<&str>,
 ) -> Result<Run> {
     registry.require(crate::settings::Access::Execute)?;
+    let record = get(project(registry)?, id).await?;
+    if let Some(workflow) = &record.schedule.workflow {
+        return Err(Error::Invalid(format!(
+            "schedule {id} starts workflow {workflow}, not an agent run: trigger it with \
+             trigger_fired (scheduleTrigger and `ax schedule trigger` do)"
+        )));
+    }
+    trigger_fired(registry, id, actor, request_id)
+        .await?
+        .run()
+        .ok_or_else(|| Error::Invalid(format!("schedule {id} started no agent run")))
+}
+
+/// [`trigger_with_request`] for a schedule of either target: the agent run
+/// or the workflow run the fire started (SPEC-10 U2).
+pub async fn trigger_fired(
+    registry: &Registry,
+    id: &str,
+    actor: &str,
+    request_id: Option<&str>,
+) -> Result<Fired> {
+    registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     let record = get(pool, id).await?;
     let now = now_ms();
@@ -1419,9 +1643,9 @@ pub async fn trigger_with_request(
         None => format!("manual:{id}:{}", now - now.rem_euclid(MANUAL_BUCKET_MS)),
     };
     let request = FireRequest::at_time(&record.schedule, now, "manual", key);
-    let (run, _) = fire_request(registry, &record, &request).await?;
-    runs::audit(pool, actor, "schedule.trigger", id, &run.id).await?;
-    Ok(run)
+    let (fired, _) = fire_request(registry, &record, &request).await?;
+    runs::audit(pool, actor, "schedule.trigger", id, fired.id()).await?;
+    Ok(fired)
 }
 
 /// Manual triggers without a request id within this many milliseconds are one.
@@ -1443,7 +1667,7 @@ pub async fn fire_startup(registry: &Registry) -> Result<Vec<Run>> {
             continue;
         }
         match fire(registry, &record, now_ms(), "startup", false).await {
-            Ok(run) => started.push(run),
+            Ok(fired) => started.extend(fired.run()),
             Err(error @ Error::Disabled(_)) => return Err(error),
             Err(error) => {
                 runs::audit(
@@ -1603,9 +1827,11 @@ async fn tick_one(
     let mut fired = false;
     for (n, time) in plan.times.into_iter().enumerate() {
         match fire(registry, &record, time, "schedule", n > 0).await {
-            Ok(run) => {
+            Ok(started) => {
                 fired = true;
-                created.push(run);
+                // A workflow run is not an agent run: the tick lists agent
+                // runs only.
+                created.extend(started.run());
             }
             // Switched off, or a database error: the fire time stays due.
             Err(error @ (Error::Disabled(_) | Error::Storage(_))) => return Err(error),

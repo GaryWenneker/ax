@@ -462,3 +462,64 @@ async fn s10_step_twelve_adds_workflow_inputs_and_node_outputs() {
     .unwrap();
     assert_eq!(node, ("run is completed".to_string(), None, None));
 }
+
+/// SPEC-10 U2, U6: step 13 adds a run's node limits, a node's attempt and
+/// used retries, and what started a workflow run (schedule, trigger, fire
+/// key with its unique index, event depth) to a store that recorded step
+/// 12. Old nodes are attempt 1 with no retry used, so a stored run keeps its
+/// key; old workflow runs were started by hand.
+#[tokio::test]
+async fn s11_step_thirteen_adds_node_limits_attempts_and_workflow_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("a.db"), false).await;
+    ensure_schema(&pool).await.unwrap();
+    // A store as step 12 left it. A unique column cannot be dropped, so the
+    // workflow run table is made again as step 12 had it.
+    script(
+        &pool,
+        "ALTER TABLE orch_runs DROP COLUMN limits;
+         ALTER TABLE orch_workflow_nodes DROP COLUMN attempt;
+         ALTER TABLE orch_workflow_nodes DROP COLUMN retries_used;
+         DROP TABLE orch_workflow_runs;
+         CREATE TABLE orch_workflow_runs (
+             id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, workflow_version INTEGER NOT NULL,
+             body TEXT NOT NULL, state TEXT NOT NULL, input TEXT NOT NULL DEFAULT '',
+             inputs TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, ended_at INTEGER);
+         INSERT INTO orch_workflow_runs (id, workflow_id, workflow_version, body, state, created_at)
+             VALUES ('w1', 'ship', 1, '{}', 'running', 1);
+         INSERT INTO orch_workflow_nodes (workflow_run_id, node_id, state, run_id)
+             VALUES ('w1', 'plan', 'running', 'r1');
+         DELETE FROM orch_schema_version WHERE step >= 13",
+    )
+    .await;
+    assert_eq!(schema_version(&pool).await.unwrap(), 12);
+    ensure_schema(&pool).await.unwrap();
+    assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
+    const { assert!(SCHEMA_VERSION >= 13) };
+    assert!(columns(&pool, "orch_runs")
+        .await
+        .iter()
+        .any(|c| c == "limits"));
+    let node: (i64, i64) = sqlx::query_as(
+        "SELECT attempt, retries_used FROM orch_workflow_nodes WHERE workflow_run_id = 'w1'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(node, (1, 0));
+    let run: (Option<String>, String, Option<String>, Option<String>, i64) = sqlx::query_as(
+        "SELECT schedule_id, trigger_kind, trigger_ref, idempotency_key, event_depth
+         FROM orch_workflow_runs WHERE id = 'w1'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(run, (None, "manual".to_string(), None, None, 0));
+    // The fire key is unique: a second workflow run with it is refused.
+    let insert = "INSERT INTO orch_workflow_runs
+        (id, workflow_id, workflow_version, body, state, idempotency_key, created_at)
+        VALUES (?1, 'ship', 1, '{}', 'running', 'schedule:s:1', 2)";
+    sqlx::query(insert).bind("w2").execute(&pool).await.unwrap();
+    let second = sqlx::query(insert).bind("w3").execute(&pool).await;
+    assert!(second.is_err(), "two workflow runs share a fire key");
+}

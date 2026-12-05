@@ -160,6 +160,7 @@ pub fn website_maintainer_schedule(agent: &str) -> Schedule {
     Schedule {
         id: format!("{agent}-every-30-minutes"),
         agent: agent.to_string(),
+        workflow: None,
         trigger: Trigger::Interval { every_secs: 1800 },
         timezone: "UTC".into(),
         overlap: Overlap::Skip,

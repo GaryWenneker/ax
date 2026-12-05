@@ -93,7 +93,14 @@ impl VendorAdapter for ShellRuntime {
         Ok(CommandSpec {
             program: "sh".into(),
             args: vec!["-c".into(), self.script.clone()],
-            env: vec![("AX_AGENT_ID".into(), agent.id.clone())],
+            env: vec![
+                ("AX_AGENT_ID".into(), agent.id.clone()),
+                // The model the run was given, so a test can see it.
+                (
+                    "AX_MODEL".into(),
+                    agent.merged.model.clone().unwrap_or_default(),
+                ),
+            ],
             stdin: prompt.to_string(),
             temporary: Vec::new(),
         })
@@ -842,6 +849,11 @@ async fn execute_claimed(
         Ok(agent) => agent,
         Err(error) => return fail(registry, &run, &format!("blocked: {error}")).await,
     };
+    // A workflow node's limits narrow the agent for this run: its model,
+    // timeout, cost limit and executor retries (SPEC-10 U2).
+    if let Some(limits) = &run.limits {
+        limits.apply(&mut agent);
+    }
     if agent.merged.budget.max_turns.is_none() {
         // The machine's default applies to an agent that sets no turn limit.
         agent.merged.budget.max_turns = module.machine.default_max_turns.map(u64::from);
