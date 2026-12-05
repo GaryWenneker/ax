@@ -566,8 +566,8 @@ fn schedule_and_event_reads_have_cli_twins() {
 
 /// Review 09 round 9, `cli-mcp-parity`: `ax schedule next` lists what the
 /// scheduler fires, as `scheduleNext` does: a `once` schedule whose time
-/// passed while the scheduler was not running fires once on its next pass,
-/// so it is listed and marked overdue, not left out.
+/// passed without a fire fires once on the scheduler's next pass, so it is
+/// listed and marked overdue, not left out (wording: review 09 round 10).
 #[test]
 fn schedule_next_marks_an_overdue_time_as_in_mcp() {
     let dir = tempfile::tempdir().unwrap();
@@ -605,7 +605,12 @@ fn schedule_next_marks_an_overdue_time_as_in_mcp() {
     ok(root, &["schedule", "resume", "once"]);
     let next = ok(root, &["schedule", "next", "once"]);
     assert_eq!(next.lines().count(), 1, "{next}");
-    assert!(next.contains("overdue"), "{next}");
+    assert!(
+        next.trim_end().ends_with(
+            "  (overdue: passed without a fire; the scheduler fires it on its next pass once it runs)"
+        ),
+        "{next}"
+    );
     let times: Vec<i64> =
         serde_json::from_str(&ok(root, &["schedule", "next", "once", "--json"])).unwrap();
     assert_eq!(times, vec![at]);

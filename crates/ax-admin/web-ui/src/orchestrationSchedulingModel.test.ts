@@ -624,5 +624,5 @@ test('review 09-8 F4: the capped note is said only when the cap cut inside the w
 test('review 09-9: an overdue next fire time is marked, and says it fires on the next pass', () => {
   const read = nextTimesOf({ times: [1, 9], overdue: 1, entries: [{ at: 1, local: 'a', overdue: true }, { at: 9, local: 'b', overdue: false }] });
   assert.deepEqual(read, [{ at: 1, local: 'a', overdue: true }, { at: 9, local: 'b', overdue: false }]);
-  assert.equal(OVERDUE_TEXT, 'overdue: passed while the scheduler was not running; fires on its next pass');
+  assert.equal(OVERDUE_TEXT, 'overdue: passed without a fire; the scheduler fires it on its next pass once it runs');
 });

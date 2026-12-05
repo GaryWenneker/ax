@@ -1819,12 +1819,12 @@ async fn upcoming_refuses_times_out_of_range() {
         (-1, 10, "from"),
         (i64::MAX - 1, i64::MAX, "from"),
     ] {
-        let refused = schedule::upcoming(&records, from, to, None)
+        let refused = schedule::upcoming(&records, 0, from, to, None)
             .unwrap_err()
             .to_string();
         assert!(refused.contains(name), "{from} {to}: {refused}");
     }
-    schedule::upcoming(&records, 0, 86_400_000, None).unwrap();
+    schedule::upcoming(&records, 0, 0, 86_400_000, None).unwrap();
 }
 
 async fn exec(f: &Fixture, sql: &str) {

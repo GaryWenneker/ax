@@ -1846,10 +1846,7 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             let zone = &record.schedule.timezone;
             for fire in &fires {
                 if fire.overdue {
-                    println!(
-                        "{}  (overdue: passed while the scheduler was not running; fires on its next pass)",
-                        both(fire.at, zone)
-                    );
+                    println!("{}  ({})", both(fire.at, zone), schedule::OVERDUE_NOTE);
                 } else {
                     println!("{}", both(fire.at, zone));
                 }
@@ -1864,7 +1861,8 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             let to = from + i64::from(days) * 86_400_000;
             let schedules = schedule::list(pool).await.map_err(err)?;
             let ids = (!ids.is_empty()).then_some(ids);
-            let upcoming = schedule::upcoming(&schedules, from, to, ids.as_deref()).map_err(err)?;
+            let upcoming =
+                schedule::upcoming(&schedules, from, from, to, ids.as_deref()).map_err(err)?;
             if json {
                 return print_json(&upcoming);
             }

@@ -340,8 +340,14 @@ fn an_interval_counts_from_its_stored_next_fire_time() {
         assert_eq!(schedule::next_fires(&every, read, 3).unwrap(), want);
     }
     // The same times scheduleUpcoming lists.
-    let window =
-        schedule::upcoming(&[every], resumed + 20 * MINUTE, resumed + 3 * HOUR, None).unwrap();
+    let window = schedule::upcoming(
+        &[every],
+        resumed + 20 * MINUTE,
+        resumed + 20 * MINUTE,
+        resumed + 3 * HOUR,
+        None,
+    )
+    .unwrap();
     let listed: Vec<i64> = window.entries.iter().map(|e| e.at).collect();
     assert_eq!(listed, want.iter().map(|f| f.at).collect::<Vec<_>>());
 }

@@ -142,7 +142,7 @@ fn upcoming_lists_three_schedules_in_order_with_zone_utc_dst_mark_and_policies()
     let records = [nightly, every, launch, paused, manual];
     let from = utc(2026, 3, 28, 12, 0);
     let to = utc(2026, 3, 29, 8, 0);
-    let upcoming = schedule::upcoming(&records, from, to, None).unwrap();
+    let upcoming = schedule::upcoming(&records, from, from, to, None).unwrap();
     assert!(!upcoming.capped);
     let rows: Vec<(String, &str, String, bool)> = upcoming
         .entries
@@ -210,16 +210,16 @@ fn upcoming_lists_three_schedules_in_order_with_zone_utc_dst_mark_and_policies()
         "If a run is still going: queue this one; it starts when that run ends."
     );
     // Only the schedules asked for; an unknown one is named.
-    let only = schedule::upcoming(&records, from, to, Some(&["launch".to_string()])).unwrap();
+    let only = schedule::upcoming(&records, from, from, to, Some(&["launch".to_string()])).unwrap();
     assert_eq!(only.entries.len(), 1);
     assert_eq!(only.entries[0].schedule_id, "launch");
-    let unknown = schedule::upcoming(&records, from, to, Some(&["ghost".to_string()]))
+    let unknown = schedule::upcoming(&records, from, from, to, Some(&["ghost".to_string()]))
         .unwrap_err()
         .to_string();
     assert!(unknown.contains("ghost"), "{unknown}");
     // A window that ends before it starts, or longer than a year, is refused.
-    assert!(schedule::upcoming(&records, to, from, None).is_err());
-    assert!(schedule::upcoming(&records, from, from + 400 * 86_400_000, None).is_err());
+    assert!(schedule::upcoming(&records, to, to, from, None).is_err());
+    assert!(schedule::upcoming(&records, from, from, from + 400 * 86_400_000, None).is_err());
 }
 
 #[test]
@@ -233,7 +233,7 @@ fn upcoming_is_capped_at_500_entries_and_says_so() {
         true,
         Some(start + 60_000),
     );
-    let upcoming = schedule::upcoming(&[busy], start, start + 7 * 86_400_000, None).unwrap();
+    let upcoming = schedule::upcoming(&[busy], start, start, start + 7 * 86_400_000, None).unwrap();
     assert_eq!(upcoming.entries.len(), schedule::UPCOMING_CAP);
     assert_eq!(schedule::UPCOMING_CAP, 500);
     assert!(upcoming.capped);
@@ -270,6 +270,7 @@ fn an_hourly_interval_keeps_a_3600_s_gap_in_utc_across_both_clock_changes() {
         );
         let upcoming = schedule::upcoming(
             std::slice::from_ref(&hourly),
+            anchor - 1,
             anchor - 1,
             anchor + 5 * 3_600_000,
             None,

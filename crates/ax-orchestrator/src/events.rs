@@ -1358,18 +1358,10 @@ async fn fire_pending(
         fire_waited(registry, pool, &record, &event, deadline, now, created).await
     }
     .await;
-    if fired.is_err() || !reached_fire {
-        // Refused before its fire, or put back below: the burst did not fire.
-        sqlx::query(
-            "DELETE FROM orch_event_bursts WHERE schedule_id = ?1 AND event_id = ?2 AND deadline = ?3",
-        )
-        .bind(&schedule_id)
-        .bind(&event_id)
-        .bind(deadline)
-        .execute(pool)
-        .await?;
-    }
-    if let Err(error) = &fired {
+    let restored: Result<()> = async {
+        let Err(error) = &fired else {
+            return Ok(());
+        };
         // Put back only while the schedule is as the claim saw it: a pause,
         // save or delete since then found no row to drop, so the put back
         // must not bring the fire back (review 09 round 4). A newer burst
@@ -1416,7 +1408,42 @@ async fn fire_pending(
             };
             note(pool, &event_id, &schedule_id, None, "refused", reason).await?;
         }
+        Ok(())
     }
+    .await;
+    if fired.is_err() || !reached_fire {
+        // Refused before its fire, or put back above: the burst did not
+        // fire, so its record goes. After the put back, and never in its
+        // way (review 09 round 10): a record left behind only makes a later
+        // event of this burst `debounced` against a burst that is put back
+        // and fires all the same, while a put back skipped loses the fire.
+        let cleanup = sqlx::query(
+            "DELETE FROM orch_event_bursts WHERE schedule_id = ?1 AND event_id = ?2 AND deadline = ?3",
+        )
+        .bind(&schedule_id)
+        .bind(&event_id)
+        .bind(deadline)
+        .execute(pool)
+        .await;
+        match (cleanup, &fired) {
+            (Ok(_), _) => {}
+            // A refusal is recorded already: the error is this pass's own.
+            (Err(error), Ok(())) => return Err(error.into()),
+            // The fire's error is the one the pass returns; the cleanup's
+            // goes to the audit trail as far as it can.
+            (Err(error), Err(_)) => {
+                let _ = runs::audit(
+                    pool,
+                    "scheduler",
+                    "event.burst_cleanup_failed",
+                    &schedule_id,
+                    &format!("event {event_id}: {error}"),
+                )
+                .await;
+            }
+        }
+    }
+    restored?;
     fired
 }
 

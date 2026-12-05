@@ -466,11 +466,17 @@ pub fn next_times(schedule: &Schedule, from_ms: i64, count: usize) -> Result<Vec
 pub struct NextFire {
     /// Milliseconds since the epoch: the fire time the run is made for.
     pub at: i64,
-    /// The time is before `now`: it passed while the scheduler was not
-    /// running, and the scheduler fires it on its next pass, as the missed
-    /// policy says (SPEC-09 C2).
+    /// The time is before `now`: it passed without a fire (ax or the
+    /// scheduler was not running, the kill switch was on, or the pass is
+    /// still to come within the grace), and the scheduler fires it on its
+    /// next pass once it runs, as the missed policy says (SPEC-09 C2).
     pub overdue: bool,
 }
+
+/// The note `ax schedule next` and the admin put after an overdue time
+/// (review 09 round 10).
+pub const OVERDUE_NOTE: &str =
+    "overdue: passed without a fire; the scheduler fires it on its next pass once it runs";
 
 /// The next `count` fire times of a stored schedule, read at `now`, as the
 /// scheduler fires them (review 09 round 9). An enabled schedule starts from
@@ -488,30 +494,21 @@ pub fn next_fires(record: &ScheduleRecord, now: i64, count: usize) -> Result<Vec
             .map(|at| NextFire { at, overdue: false })
             .collect());
     }
-    // The scheduler fires only a stored time.
-    let Some(stored) = record.next_run_at else {
-        return Ok(Vec::new());
+    let plan = planned(record, now)?;
+    let mut fires: Vec<NextFire> = plan
+        .overdue
+        .iter()
+        .map(|&at| NextFire { at, overdue: true })
+        .collect();
+    let Some(next) = plan.next else {
+        fires.truncate(count);
+        return Ok(fires);
     };
-    let mut fires = Vec::new();
-    let mut after = stored;
-    if stored >= now {
-        fires.push(NextFire {
-            at: stored,
-            overdue: false,
-        });
-    } else {
-        let plan = due_plan(schedule, stored, now)?;
-        fires.extend(plan.times.iter().map(|&at| NextFire { at, overdue: true }));
-        let Some(next) = plan.next else {
-            fires.truncate(count);
-            return Ok(fires);
-        };
-        fires.push(NextFire {
-            at: next,
-            overdue: next < now,
-        });
-        after = next;
-    }
+    fires.push(NextFire {
+        at: next,
+        overdue: next < now,
+    });
+    let mut after = next;
     while fires.len() < count {
         let Some(next) = next_time(schedule, after)? else {
             break;
@@ -524,6 +521,41 @@ pub fn next_fires(record: &ScheduleRecord, now: i64, count: usize) -> Result<Vec
     }
     fires.truncate(count);
     Ok(fires)
+}
+
+/// What the scheduler does with an enabled schedule from `now` on.
+struct Planned {
+    /// The stored times that passed and that its next pass still fires, as
+    /// the missed policy says: overdue.
+    overdue: Vec<i64>,
+    /// The first time it fires after them; the times after it follow from
+    /// [`next_time`].
+    next: Option<i64>,
+}
+
+/// The plan of an enabled schedule read at `now`: its stored time when that
+/// is still to come, or else what the scheduler's next pass fires
+/// ([`due_plan`]) and stores. [`next_fires`] and [`upcoming`] both read it,
+/// so they cannot drift apart (review 09 round 10).
+fn planned(record: &ScheduleRecord, now: i64) -> Result<Planned> {
+    // The scheduler fires only a stored time.
+    let Some(stored) = record.next_run_at else {
+        return Ok(Planned {
+            overdue: Vec::new(),
+            next: None,
+        });
+    };
+    if stored >= now {
+        return Ok(Planned {
+            overdue: Vec::new(),
+            next: Some(stored),
+        });
+    }
+    let plan = due_plan(&record.schedule, stored, now)?;
+    Ok(Planned {
+        overdue: plan.times,
+        next: plan.next,
+    })
 }
 
 /// The most entries [`upcoming`] returns.
@@ -568,9 +600,11 @@ pub struct Upcoming {
 }
 
 /// The fire times of every enabled `cron`, `interval` and `once` schedule
-/// from `from` to `to` (both included), ordered by time and then id.
+/// from `from` to `to` (both included), ordered by time and then id, as
+/// the scheduler fires them read at `now`.
 pub fn upcoming(
     records: &[ScheduleRecord],
+    now: i64,
     from: i64,
     to: i64,
     ids: Option<&[String]>,
@@ -608,7 +642,7 @@ pub fn upcoming(
         if !record.enabled || ids.is_some_and(|ids| !ids.contains(&schedule.id)) {
             continue;
         }
-        let times = window_times(record, from, to)?;
+        let times = window_times(record, now, from, to)?;
         // More than the cap from one schedule: the window holds more than the cap.
         capped |= times.len() > UPCOMING_CAP;
         let trigger = crate::describe::trigger(schedule);
@@ -655,23 +689,29 @@ const MAX_UPCOMING_WINDOW_MS: i64 = 366 * 86_400_000;
 pub const MAX_UPCOMING_TIME_MS: i64 = 253_402_300_799_999;
 
 /// The fire times of one enabled schedule from `from` to `to`, at most one
-/// more than [`UPCOMING_CAP`]. A cron follows the clock from `from`; an
-/// interval and a once follow the stored next fire time, which is what the
-/// scheduler fires (an interval counts from it in steps of its interval).
-fn window_times(record: &ScheduleRecord, from: i64, to: i64) -> Result<Vec<i64>> {
+/// more than [`UPCOMING_CAP`]. A cron follows the clock from `from`. An
+/// interval and a once follow the plan the scheduler fires read at `now`
+/// ([`planned`], the one [`next_fires`] lists): the stored next fire time,
+/// or, when that passed, the time the scheduler's next pass stores after
+/// the overdue ones. Overdue times are not listed. An interval counts from
+/// that time in steps of its interval up to `from` (review 09 round 10).
+fn window_times(record: &ScheduleRecord, now: i64, from: i64, to: i64) -> Result<Vec<i64>> {
     let schedule = &record.schedule;
-    let first = match (&schedule.trigger, record.next_run_at) {
-        (Trigger::Cron { .. }, _) => next_time(schedule, from - 1)?,
-        (Trigger::Interval { every_secs }, Some(next)) if next < from => {
-            let every = i64::try_from(*every_secs)
-                .unwrap_or(i64::MAX)
-                .max(1)
-                .saturating_mul(1000);
-            let steps = from.saturating_sub(next).saturating_add(every - 1) / every;
-            next.checked_add(steps.saturating_mul(every))
-                .filter(|at| schedule.end_at.is_none_or(|end| *at <= end))
-        }
-        (Trigger::Interval { .. } | Trigger::Once { .. }, next) => next,
+    let first = match &schedule.trigger {
+        Trigger::Cron { .. } => next_time(schedule, from - 1)?,
+        Trigger::Interval { every_secs } => match planned(record, now)?.next {
+            Some(next) if next < from => {
+                let every = i64::try_from(*every_secs)
+                    .unwrap_or(i64::MAX)
+                    .max(1)
+                    .saturating_mul(1000);
+                let steps = from.saturating_sub(next).saturating_add(every - 1) / every;
+                next.checked_add(steps.saturating_mul(every))
+                    .filter(|at| schedule.end_at.is_none_or(|end| *at <= end))
+            }
+            next => next,
+        },
+        Trigger::Once { .. } => planned(record, now)?.next,
         _ => None,
     };
     let mut times = Vec::new();
@@ -1413,10 +1453,13 @@ async fn tick_one(
             "{} fire time(s) passed while ax was off or the schedule was late; the missed \
              policy {} runs none of them",
             plan.passed,
-            if schedule.missed == Missed::Skip {
-                "skip"
-            } else {
-                "reschedule"
+            match schedule.missed {
+                Missed::Skip => "skip".to_string(),
+                // catchUpLimit 0 keeps none of the missed times (review 09
+                // round 10).
+                Missed::CatchUp => format!("catchUp with catchUpLimit {}", schedule.catch_up_limit),
+                Missed::RunOnce => "runOnce".to_string(),
+                Missed::Reschedule => "reschedule".to_string(),
             }
         );
         record_fire(pool, &schedule.id, now, "missed", &reason, None).await?;

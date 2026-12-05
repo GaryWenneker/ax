@@ -1004,12 +1004,15 @@ export function nextUpcoming(entries: readonly UpcomingEntry[], count: number, z
   return upcomingDays(entries, zone).flatMap((day) => day.times.map((t) => ({ ...t, day: day.label }))).slice(0, count);
 }
 
-/** What an overdue next fire time says: it passed while no scheduler ran, and the next pass fires it (review 09-9). */
-export const OVERDUE_TEXT = 'overdue: passed while the scheduler was not running; fires on its next pass';
+/**
+ * What an overdue next fire time says: it passed without a fire (no scheduler ran, or the kill switch held it), and the
+ * scheduler's next pass fires it once it runs (reviews 09-9, 09-10).
+ */
+export const OVERDUE_TEXT = 'overdue: passed without a fire; the scheduler fires it on its next pass once it runs';
 
 /**
  * A `scheduleNext` answer: each time with the schedule's own clock, or bare times from an older server (G8).
- * `overdue` marks a time that passed while the scheduler was not running; the server lists those first (review 09-9).
+ * `overdue` marks a time that passed without a fire; the server lists those first (review 09-9).
  */
 export function nextTimesOf(raw: unknown): { at: number; local: string; overdue: boolean }[] {
   if (!isRecord(raw)) return [];

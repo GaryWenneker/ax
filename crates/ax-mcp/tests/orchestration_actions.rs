@@ -823,7 +823,16 @@ async fn schedule_next_follows_the_stored_fire_time() {
     let then = late["entries"][1]["at"].as_i64().unwrap();
     assert!((before - 1 + hour..=after + hour).contains(&then), "{late}");
     assert_eq!(late["overdue"], json!(1), "{late}");
-    assert!(late["text"].as_str().unwrap().contains("overdue"), "{late}");
+    // Review 09 round 10: the time passed without a fire, whether ax or
+    // the scheduler was not running or the kill switch was on.
+    assert_eq!(
+        late["text"],
+        json!(
+            "2 fire times; 1 overdue: passed without a fire, fired on the scheduler's \
+             next pass once it runs"
+        ),
+        "{late}"
+    );
 }
 
 /// SPEC-09 U5, U6, U10, scenario 7: `eventEmit` (reserved types refused,
