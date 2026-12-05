@@ -102,10 +102,10 @@ async fn nodes_run_in_order_in_parallel_and_wait_for_approval() {
     let f = fixture().await;
     let definition = flow(json!([
         { "id": "plan", "kind": "agent", "agent": "planner", "prompt": "plan {{input}}" },
-        { "id": "build", "kind": "agent", "agent": "developer", "needs": ["plan"] },
-        { "id": "review", "kind": "agent", "agent": "reviewer", "needs": ["plan"] },
+        { "id": "build", "kind": "agent", "prompt": "go", "agent": "developer", "needs": ["plan"] },
+        { "id": "review", "kind": "agent", "prompt": "go", "agent": "reviewer", "needs": ["plan"] },
         { "id": "gate", "kind": "approval", "needs": ["build", "review"] },
-        { "id": "fix", "kind": "agent", "agent": "fixer", "needs": ["review"],
+        { "id": "fix", "kind": "agent", "prompt": "go", "agent": "fixer", "needs": ["review"],
           "when": { "node": "review", "is": "failed" } }
     ]));
     assert_eq!(
@@ -167,8 +167,8 @@ async fn nodes_run_in_order_in_parallel_and_wait_for_approval() {
 async fn a_failed_node_takes_the_failure_branch_and_stops_what_needed_it() {
     let f = fixture().await;
     let definition = flow(json!([
-        { "id": "review", "kind": "agent", "agent": "reviewer" },
-        { "id": "fix", "kind": "agent", "agent": "fixer", "needs": ["review"],
+        { "id": "review", "kind": "agent", "prompt": "go", "agent": "reviewer" },
+        { "id": "fix", "kind": "agent", "prompt": "go", "agent": "fixer", "needs": ["review"],
           "when": { "node": "review", "is": "failed" } },
         { "id": "gate", "kind": "approval", "needs": ["review"] }
     ]));
@@ -193,7 +193,7 @@ async fn a_failed_node_takes_the_failure_branch_and_stops_what_needed_it() {
 async fn a_workflow_run_can_be_cancelled_and_templates_install_disabled() {
     let f = fixture().await;
     let definition = flow(json!([
-        { "id": "plan", "kind": "agent", "agent": "planner" },
+        { "id": "plan", "kind": "agent", "prompt": "go", "agent": "planner" },
         { "id": "gate", "kind": "approval", "needs": ["plan"] }
     ]));
     workflow::save(&f.registry, definition, "gary")

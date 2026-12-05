@@ -14,7 +14,7 @@ import { Segmented } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
-import { canonical, designEdges, designNodes, fromSource, problemsOf, toSource, type Problem, type SourceFormat, type WorkflowDoc } from '../workflowDesign';
+import { canonical, designEdges, designNodes, fromSource, problemsOf, problemText, toSource, type Problem, type SourceFormat, type WorkflowDoc } from '../workflowDesign';
 import { WorkflowDesigner } from './workflowDesigner';
 import { failureOf } from '../viewState';
 
@@ -500,8 +500,14 @@ const NEW_WORKFLOW: WorkflowDoc = { id: 'new-workflow', name: 'New workflow', no
  * A workflow in the designer (SPEC-10 U1, U4): the canvas and its panel, and
  * beside them the canonical source as JSON or YAML. Each follows the other;
  * a source that does not read keeps the canvas on the last one that did.
+ * A stored workflow opens as `workflowShow` reads it: `unknownKeys` are the
+ * keys of the stored body this ax does not know. They are left out of the
+ * definition, so they are named here and Save asks before it stores the
+ * workflow without them.
  */
-export function WorkflowEditor({ source: initial, version = null, onClose }: { source: string | null; version?: number | null; onClose: () => void }) {
+export function WorkflowEditor({ source: initial, version = null, unknownKeys = [], onClose }: {
+  source: string | null; version?: number | null; unknownKeys?: readonly Problem[]; onClose: () => void;
+}) {
   const [format, setFormat] = useState<SourceFormat>('json');
   const [doc, setDoc] = useState<WorkflowDoc>(() => (initial === null ? NEW_WORKFLOW : fromSource(initial, 'json').value ?? NEW_WORKFLOW));
   const [text, setText] = useState(() => (initial === null ? toSource(NEW_WORKFLOW, 'json') : (fromSource(initial, 'json').value ? toSource(fromSource(initial, 'json').value!, 'json') : initial)));
@@ -509,6 +515,8 @@ export function WorkflowEditor({ source: initial, version = null, onClose }: { s
   const [verdict, setVerdict] = useState<string | null>(null);
   const [problems, setProblems] = useState<Problem[]>([]);
   const [base, setBase] = useState<number | null>(version);
+  const [pending, setPending] = useState<string | null>(null);
+  const [askDrop, setAskDrop] = useState(false);
   const call = useCall();
   const editing = initial !== null;
   const editId = editing ? String(fields(fromSource(initial, 'json').value).id ?? '') : null;
@@ -559,9 +567,17 @@ export function WorkflowEditor({ source: initial, version = null, onClose }: { s
     setTextError(null);
   };
   const ready = textError === null;
+  const store = () => void save(saveArgs('workflowSave', canonical(doc), editing ? base : null), 'The workflow was stored as a new version.');
+  const keysText = unknownKeys.map((p) => p.field || p.message).join(', ');
   return (
     <PageCard title="Workflow" description="Add nodes from the palette, connect them, and configure the selected one. Nodes with the same needs run in parallel; an approval node waits for a person.">
-      <WorkflowDesigner doc={doc} onChange={fromCanvas} problems={problems} disabled={!ready}
+      {unknownKeys.length > 0 && (
+        <section className="wf-unknown" aria-label="Keys ax does not know">
+          <p><Badge icon="warning" label="Keys ax does not know" tone="warn" /> The stored version has keys this ax does not know. They are left out of the canvas and the source below. Saving stores the workflow without them; Save asks first. To keep them, close without saving and use the ax version that wrote them.</p>
+          <ul className="hint">{unknownKeys.map((p, i) => <li key={`${i}-${p.message}`}>{problemText(p)}</li>)}</ul>
+        </section>
+      )}
+      <WorkflowDesigner doc={doc} onChange={fromCanvas} problems={problems} disabled={!ready} onDraftProblem={setPending}
         disabledReason={ready ? undefined : 'The source does not read, so the canvas shows the last version that did and cannot be edited. Fix the source to go on.'} />
       <div className="wf-source">
         <div className="wf-source-head">
@@ -580,10 +596,17 @@ export function WorkflowEditor({ source: initial, version = null, onClose }: { s
       <OtherRefusal refusal={refusal} what="workflow" advice="The draft is kept. The problems are shown on their nodes and connections and listed below the canvas." />
       <div className="orch-facts">
         <button type="button" className="btn btn-secondary btn-sm" disabled={!ready || checking.busy} aria-busy={checking.busy} onClick={() => void check(doc, 'check')}>{checking.busy ? 'Checking…' : 'Check'}</button>
-        <button type="button" className="btn btn-sm" disabled={off || !ready || busy || (editing && base === null)} aria-busy={busy}
-          onClick={() => void save(saveArgs('workflowSave', canonical(doc), editing ? base : null), 'The workflow was stored as a new version.')}>{busy ? 'Saving…' : 'Save'}</button>
+        <button type="button" className="btn btn-sm" disabled={off || !ready || busy || pending !== null || (editing && base === null)} aria-busy={busy}
+          onClick={() => (unknownKeys.length > 0 ? setAskDrop(true) : store())}>{busy ? 'Saving…' : 'Save'}</button>
         <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
       </div>
+      {pending && <p className="hint" role="status">{pending}</p>}
+      {askDrop && (
+        <ConfirmDialog title="Save without the unknown keys?"
+          message={`The stored version has keys this ax does not know: ${keysText}. The new version is stored without them, and they are gone from then on.`}
+          confirmLabel="Save without them" cancelLabel="Keep editing" busy={busy}
+          onCancel={() => setAskDrop(false)} onConfirm={() => { setAskDrop(false); store(); }} />
+      )}
       <RefusalPanel refusal={refusal} reloading={reloading.busy}
         onReload={editing ? () => void reloading.run(async () => { if (goodAnswer(await list.refetch())) setComparing(true); }) : undefined} />
       {comparing && latest && !failed && (

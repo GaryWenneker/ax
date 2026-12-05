@@ -310,7 +310,7 @@ async fn a_structured_output_is_validated_and_only_the_object_is_stored() {
     save(
         &f,
         json!({ "nodes": [
-            { "id": "inspect", "kind": "agent", "agent": "inspector",
+            { "id": "inspect", "kind": "agent", "prompt": "go", "agent": "inspector",
               "output": { "schema": inspect_schema() } }
         ] }),
     )
@@ -354,7 +354,7 @@ async fn the_output_is_validated_before_redaction() {
     save(
         &f,
         json!({ "nodes": [
-            { "id": "inspect", "kind": "agent", "agent": "inspector",
+            { "id": "inspect", "kind": "agent", "prompt": "go", "agent": "inspector",
               "output": { "schema": { "type": "object",
                   "properties": { "token": { "type": "string", "maxLength": 15 } },
                   "required": ["token"] } } }
@@ -411,9 +411,9 @@ async fn a_mismatch_fails_the_node_with_the_path_and_skips_its_dependants() {
         save(
             &f,
             json!({ "nodes": [
-                { "id": "inspect", "kind": "agent", "agent": "inspector",
+                { "id": "inspect", "kind": "agent", "prompt": "go", "agent": "inspector",
                   "output": { "schema": inspect_schema() } },
-                { "id": "update", "kind": "agent", "agent": "updater", "needs": ["inspect"] }
+                { "id": "update", "kind": "agent", "prompt": "go", "agent": "updater", "needs": ["inspect"] }
             ] }),
         )
         .await;
@@ -473,7 +473,7 @@ fn an_output_schema_outside_the_subset_is_refused() {
     ];
     for (schema, named) in cases {
         let definition = flow(json!({ "nodes": [
-            { "id": "a", "kind": "agent", "agent": "inspector", "output": { "schema": schema } }
+            { "id": "a", "kind": "agent", "prompt": "go", "agent": "inspector", "output": { "schema": schema } }
         ] }));
         let error = refused(workflow::validate(&definition));
         assert!(error.contains(named), "{named}: {error}");
@@ -562,11 +562,11 @@ fn a_mapping_to_a_non_ancestor_or_an_undeclared_field_is_refused() {
         flow(json!({
             "inputs": { "site": { "type": "string" } },
             "nodes": [
-                { "id": "inspect", "kind": "agent", "agent": "inspector",
+                { "id": "inspect", "kind": "agent", "prompt": "go", "agent": "inspector",
                   "output": { "schema": schema } },
-                { "id": "side", "kind": "agent", "agent": "reporter",
+                { "id": "side", "kind": "agent", "prompt": "go", "agent": "reporter",
                   "output": { "schema": schema } },
-                { "id": "plain", "kind": "agent", "agent": "reporter" },
+                { "id": "plain", "kind": "agent", "prompt": "go", "agent": "reporter" },
                 { "id": "update", "kind": "agent", "agent": "updater",
                   "needs": ["inspect", "plain"], "prompt": prompt },
                 // Connected (SPEC-10 U4), and not an ancestor of update.
@@ -599,13 +599,13 @@ async fn a_guard_on_an_output_field_takes_one_branch_and_two_paths_join() {
     save(
         &f,
         json!({ "nodes": [
-            { "id": "inspect", "kind": "agent", "agent": "inspector",
+            { "id": "inspect", "kind": "agent", "prompt": "go", "agent": "inspector",
               "output": { "schema": inspect_schema() } },
-            { "id": "update", "kind": "agent", "agent": "updater", "needs": ["inspect"],
+            { "id": "update", "kind": "agent", "prompt": "go", "agent": "updater", "needs": ["inspect"],
               "when": { "node": "inspect", "field": "needsUpdate", "op": "eq", "value": true } },
-            { "id": "report", "kind": "agent", "agent": "reporter", "needs": ["inspect"],
+            { "id": "report", "kind": "agent", "prompt": "go", "agent": "reporter", "needs": ["inspect"],
               "when": { "node": "inspect", "field": "needsUpdate", "op": "eq", "value": false } },
-            { "id": "notes", "kind": "agent", "agent": "writer", "needs": ["inspect"],
+            { "id": "notes", "kind": "agent", "prompt": "go", "agent": "writer", "needs": ["inspect"],
               "when": { "node": "inspect", "field": "score", "op": "ge", "value": 5 } },
             { "id": "join", "kind": "approval", "needs": ["report", "notes"] }
         ] }),
@@ -675,7 +675,7 @@ async fn every_guard_op_reads_the_stored_value() {
         save(
             &f,
             json!({ "nodes": [
-                { "id": "inspect", "kind": "agent", "agent": "inspector",
+                { "id": "inspect", "kind": "agent", "prompt": "go", "agent": "inspector",
                   "output": { "schema": inspect_schema() } },
                 { "id": "next", "kind": "approval", "needs": ["inspect"], "when": when }
             ] }),
@@ -718,9 +718,9 @@ fn a_guard_that_reads_what_is_not_declared_is_refused() {
     let schema = inspect_schema();
     let with = |when: Value| {
         flow(json!({ "nodes": [
-            { "id": "inspect", "kind": "agent", "agent": "inspector",
+            { "id": "inspect", "kind": "agent", "prompt": "go", "agent": "inspector",
               "output": { "schema": schema } },
-            { "id": "plain", "kind": "agent", "agent": "reporter" },
+            { "id": "plain", "kind": "agent", "prompt": "go", "agent": "reporter" },
             { "id": "next", "kind": "approval", "needs": ["inspect", "plain"], "when": when }
         ] }))
     };
@@ -767,7 +767,8 @@ fn a_guard_that_reads_what_is_not_declared_is_refused() {
 async fn node_options_may_narrow_the_agent_and_never_widen_it() {
     let f = fixture().await;
     let with = |options: Value| {
-        let mut agent = json!({ "id": "work", "kind": "agent", "agent": "bounded" });
+        let mut agent =
+            json!({ "id": "work", "kind": "agent", "prompt": "go", "agent": "bounded" });
         for (key, value) in options.as_object().unwrap() {
             agent[key] = value.clone();
         }
@@ -788,7 +789,7 @@ async fn node_options_may_narrow_the_agent_and_never_widen_it() {
     }
     // Retries are 0 to 5 for any agent.
     let unbounded = flow(json!({ "nodes": [
-        { "id": "work", "kind": "agent", "agent": "writer", "retries": 6 } ] }));
+        { "id": "work", "kind": "agent", "prompt": "go", "agent": "writer", "retries": 6 } ] }));
     let error = refused(workflow::validate(&unbounded));
     assert!(error.contains("retries"), "{error}");
 

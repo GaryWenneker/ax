@@ -277,7 +277,7 @@ async fn fixture() -> Fixture {
         .await
         .unwrap();
     let flow: Workflow = serde_json::from_value(json!({ "id": "flow", "name": "Flow",
-        "nodes": [{ "id": "only", "kind": "agent", "agent": "worker" }] }))
+        "nodes": [{ "id": "only", "kind": "agent", "prompt": "go", "agent": "worker" }] }))
     .unwrap();
     workflow::save(&registry, flow, "gary").await.unwrap();
     Fixture {
@@ -802,8 +802,8 @@ async fn r5_cleared_project_limits_fall_back_to_the_machine_default() {
 async fn r6_a_workflow_waits_instead_of_failing_when_the_module_goes_off() {
     let f = fixture().await;
     let flow: Workflow = serde_json::from_value(json!({ "id": "two", "name": "Two", "nodes": [
-        { "id": "a", "kind": "agent", "agent": "worker" },
-        { "id": "b", "kind": "agent", "agent": "worker", "needs": ["a"] }
+        { "id": "a", "kind": "agent", "prompt": "go", "agent": "worker" },
+        { "id": "b", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["a"] }
     ]}))
     .unwrap();
     workflow::save(&f.registry, flow, "gary").await.unwrap();

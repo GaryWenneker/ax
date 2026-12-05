@@ -332,6 +332,7 @@ fn check_kind(node: &Node, found: &mut Vec<Problem>) {
         }
         NodeKind::Agent {
             agent,
+            prompt,
             vendor,
             model,
             timeout_secs,
@@ -342,6 +343,13 @@ fn check_kind(node: &Node, found: &mut Vec<Problem>) {
         } => {
             if agent.trim().is_empty() {
                 found.push(at(id, "agent", "agent names the agent to run"));
+            }
+            if prompt.trim().is_empty() {
+                found.push(at(
+                    id,
+                    "prompt",
+                    "prompt says what the agent does; it is not empty",
+                ));
             }
             if vendor.as_ref().is_some_and(|v| v.trim().is_empty()) {
                 found.push(at(id, "vendor", "vendor is not empty"));

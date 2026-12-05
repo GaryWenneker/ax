@@ -261,6 +261,21 @@ pub struct NewRun {
     /// U2): stored with the run, so the gates, the reservation and the
     /// executor use them.
     pub limits: Option<RunLimits>,
+    /// What the workflow advance that starts this node's run read (SPEC-10
+    /// U6, scenario 8): the run is stored only while the node is still on
+    /// that attempt and the workflow run still on that retry epoch. Needs
+    /// `workflow_run_id` and `node_id`.
+    pub node_fence: Option<NodeFence>,
+}
+
+/// The attempt of a workflow node and the retry epoch of its workflow run,
+/// as an advance read them when it decided to start the node. A person's
+/// retry raises the epoch (its dependants' needs changed), a new attempt the
+/// attempt: a start decided on an older read changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeFence {
+    pub attempt: i64,
+    pub epoch: i64,
 }
 
 /// The limits of a workflow node that narrow its agent's for one run
@@ -1373,18 +1388,24 @@ pub(crate) async fn create_run_checked(registry: &Registry, new: NewRun) -> Resu
         };
     }
     // A run of a workflow node is stored only while its workflow run goes on
-    // and the node waits to start (pending, or blocked and tried again), and the node takes the run in this same
-    // transaction: a cancel that committed first refuses it, one that commits
-    // later finds the run and cancels it (SPEC-10 U6).
+    // and the node waits to start (pending, or blocked and tried again), on
+    // the attempt and retry epoch the advance read, and the node takes the
+    // run in this same transaction: a cancel or a person's retry that
+    // committed first refuses it, a cancel that commits later finds the run
+    // and cancels it (SPEC-10 U6).
     if let (Some(workflow_run), Some(node)) = (&new.workflow_run_id, &new.node_id) {
         let claimed = sqlx::query(
             "UPDATE orch_workflow_nodes SET state = 'running', run_id = ?1
              WHERE workflow_run_id = ?2 AND node_id = ?3 AND state IN ('pending', 'blocked')
-               AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?2 AND state = 'running')",
+               AND (?4 IS NULL OR attempt = ?4)
+               AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?2 AND state = 'running'
+                           AND (?5 IS NULL OR epoch = ?5))",
         )
         .bind(&id)
         .bind(workflow_run)
         .bind(node)
+        .bind(new.node_fence.map(|fence| fence.attempt))
+        .bind(new.node_fence.map(|fence| fence.epoch))
         .execute(&mut *tx)
         .await?
         .rows_affected();

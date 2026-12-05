@@ -178,7 +178,7 @@ async fn a_cancelled_agent_run_ends_the_workflow_cancelled() {
         &f,
         "ship",
         json!([
-            { "id": "build", "kind": "agent", "agent": "worker" },
+            { "id": "build", "kind": "agent", "prompt": "go", "agent": "worker" },
             { "id": "gate", "kind": "approval", "needs": ["build"] }
         ]),
     )
@@ -205,7 +205,7 @@ async fn a_failure_the_executor_retries_is_never_read_as_failed() {
     save(
         &f,
         "retry",
-        json!([{ "id": "try", "kind": "agent", "agent": "flaky" }]),
+        json!([{ "id": "try", "kind": "agent", "prompt": "go", "agent": "flaky" }]),
     )
     .await;
     let runtime = ShellRuntime {
@@ -266,7 +266,7 @@ async fn a_run_for_a_node_of_a_cancelled_workflow_run_is_refused() {
         "ship",
         json!([
             { "id": "ask", "kind": "approval" },
-            { "id": "build", "kind": "agent", "agent": "worker", "needs": ["ask"] }
+            { "id": "build", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["ask"] }
         ]),
     )
     .await;
@@ -312,11 +312,11 @@ async fn advancers_and_a_cancel_on_two_pools_start_nothing_in_a_cancelled_workfl
         "fan",
         json!([
             { "id": "gate", "kind": "approval" },
-            { "id": "a", "kind": "agent", "agent": "worker", "needs": ["gate"] },
-            { "id": "b", "kind": "agent", "agent": "worker", "needs": ["gate"] },
-            { "id": "c", "kind": "agent", "agent": "worker", "needs": ["gate"] },
-            { "id": "d", "kind": "agent", "agent": "worker", "needs": ["gate"] },
-            { "id": "e", "kind": "agent", "agent": "worker", "needs": ["a", "b"] }
+            { "id": "a", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["gate"] },
+            { "id": "b", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["gate"] },
+            { "id": "c", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["gate"] },
+            { "id": "d", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["gate"] },
+            { "id": "e", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["a", "b"] }
         ]),
     )
     .await;

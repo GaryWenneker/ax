@@ -96,6 +96,21 @@ test('renaming a node follows it into needs, guards and layout; a taken or bad i
   assert.ok('error' in bad);
 });
 
+test('renaming a node rewrites its output mappings in every prompt, and only exact ones', () => {
+  const doc: WorkflowDoc = { id: 'w', name: 'W', nodes: [
+    { id: 'inspect', kind: 'agent', agent: 'a', prompt: 'x', output: { schema: { type: 'object', properties: { summary: { type: 'string' } } } } },
+    { id: 'inspector', kind: 'agent', agent: 'a', prompt: 'y', output: { schema: { type: 'object', properties: { summary: { type: 'string' } } } } },
+    { id: 'update', kind: 'agent', agent: 'b', needs: ['inspect', 'inspector'],
+      prompt: 'Found: {{nodes.inspect.output.summary}} and {{ nodes.inspect.output.summary }}; other {{nodes.inspector.output.summary}}; text nodes.inspect.output.summary; {{inputs.inspect}}' },
+  ] };
+  const done = renameNode(doc, 'inspect', 'look');
+  assert.ok('doc' in done);
+  assert.equal(designNodes(done.doc).find((n) => n.id === 'update')?.raw.prompt,
+    'Found: {{nodes.look.output.summary}} and {{ nodes.look.output.summary }}; other {{nodes.inspector.output.summary}}; text nodes.inspect.output.summary; {{inputs.inspect}}');
+  // The input is not changed.
+  assert.match(String(designNodes(doc).find((n) => n.id === 'update')?.raw.prompt), /nodes\.inspect\.output/);
+});
+
 test('a node field is set, and an empty value removes the key', () => {
   const doc = setNodeField(FLOW, 'plan', 'timeoutSecs', 300);
   assert.equal(designNodes(doc)[0]!.raw.timeoutSecs, 300);

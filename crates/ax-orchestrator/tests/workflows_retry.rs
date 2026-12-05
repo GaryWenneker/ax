@@ -256,8 +256,8 @@ async fn queued_and_approval_required_are_read_from_the_run() {
         "states",
         json!([
             { "id": "ask", "kind": "approval" },
-            { "id": "work", "kind": "agent", "agent": "worker" },
-            { "id": "gated", "kind": "agent", "agent": "careful" },
+            { "id": "work", "kind": "agent", "prompt": "go", "agent": "worker" },
+            { "id": "gated", "kind": "agent", "prompt": "go", "agent": "careful" },
             { "id": "pause", "kind": "wait", "secs": 60 },
             { "id": "later", "kind": "wait", "secs": 1, "needs": ["ask"] },
             // A join, so no node stands alone (SPEC-10 U4).
@@ -295,7 +295,7 @@ async fn the_kill_switch_blocks_a_node_until_it_is_off() {
         "gate",
         json!([
             { "id": "ask", "kind": "approval" },
-            { "id": "work", "kind": "agent", "agent": "worker", "needs": ["ask"] }
+            { "id": "work", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["ask"] }
         ]),
     )
     .await;
@@ -335,7 +335,7 @@ async fn no_runtime_blocks_a_node_until_a_process_with_it_advances() {
     save_with(
         &able,
         "far",
-        json!([{ "id": "work", "kind": "agent", "agent": "remote" }]),
+        json!([{ "id": "work", "kind": "agent", "prompt": "go", "agent": "remote" }]),
     )
     .await;
     let run = workflow::start(&f.registry, "far", "", "gary")
@@ -361,7 +361,7 @@ async fn a_used_up_period_budget_blocks_a_node_without_storing_a_run_each_tick()
     save(
         &f,
         "spend",
-        json!([{ "id": "work", "kind": "agent", "agent": "worker" }]),
+        json!([{ "id": "work", "kind": "agent", "prompt": "go", "agent": "worker" }]),
     )
     .await;
     let limits = serde_json::from_value(json!({ "maxRunsPerDay": 1 })).unwrap();
@@ -413,7 +413,7 @@ async fn a_hard_refusal_fails_the_node_and_a_cancel_ends_a_blocked_one() {
     save(
         &f,
         "off",
-        json!([{ "id": "work", "kind": "agent", "agent": "worker" }]),
+        json!([{ "id": "work", "kind": "agent", "prompt": "go", "agent": "worker" }]),
     )
     .await;
     f.registry.set_enabled("worker", false).await.unwrap();
@@ -432,7 +432,7 @@ async fn a_hard_refusal_fails_the_node_and_a_cancel_ends_a_blocked_one() {
     save_with(
         &able,
         "far",
-        json!([{ "id": "work", "kind": "agent", "agent": "remote" }]),
+        json!([{ "id": "work", "kind": "agent", "prompt": "go", "agent": "remote" }]),
     )
     .await;
     let run = workflow::start(&f.registry, "far", "", "gary")
@@ -458,8 +458,8 @@ async fn a_node_with_retries_retries_itself_and_then_fails() {
         &f,
         "again",
         json!([
-            { "id": "try", "kind": "agent", "agent": "flaky", "retries": 1 },
-            { "id": "after", "kind": "agent", "agent": "worker", "needs": ["try"] }
+            { "id": "try", "kind": "agent", "prompt": "go", "agent": "flaky", "retries": 1 },
+            { "id": "after", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["try"] }
         ]),
     )
     .await;
@@ -495,8 +495,8 @@ async fn a_retry_that_succeeds_completes_the_node() {
         &f,
         "again",
         json!([
-            { "id": "try", "kind": "agent", "agent": "flaky", "retries": 2, "timeoutSecs": 1 },
-            { "id": "after", "kind": "agent", "agent": "worker", "needs": ["try"] }
+            { "id": "try", "kind": "agent", "prompt": "go", "agent": "flaky", "retries": 2, "timeoutSecs": 1 },
+            { "id": "after", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["try"] }
         ]),
     )
     .await;
@@ -521,8 +521,8 @@ async fn a_person_retries_a_failed_node_and_its_skipped_dependants_run() {
         &f,
         "fix",
         json!([
-            { "id": "build", "kind": "agent", "agent": "worker" },
-            { "id": "test", "kind": "agent", "agent": "worker", "needs": ["build"] },
+            { "id": "build", "kind": "agent", "prompt": "go", "agent": "worker" },
+            { "id": "test", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["build"] },
             { "id": "ship", "kind": "approval", "needs": ["test"] }
         ]),
     )
@@ -574,7 +574,7 @@ async fn a_person_retries_a_blocked_or_cancelled_node() {
         "gate",
         json!([
             { "id": "ask", "kind": "approval" },
-            { "id": "work", "kind": "agent", "agent": "worker", "needs": ["ask"] }
+            { "id": "work", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["ask"] }
         ]),
     )
     .await;
@@ -617,7 +617,7 @@ async fn a_run_retry_of_a_node_run_is_refused_and_points_to_the_workflow_retry()
     save(
         &f,
         "one",
-        json!([{ "id": "work", "kind": "agent", "agent": "worker" }]),
+        json!([{ "id": "work", "kind": "agent", "prompt": "go", "agent": "worker" }]),
     )
     .await;
     let run = workflow::start(&f.registry, "one", "", "gary")
@@ -666,8 +666,8 @@ async fn a_retry_racing_a_cancel_and_advances_on_two_pools_starts_at_most_one_ru
         &f,
         "race",
         json!([
-            { "id": "a", "kind": "agent", "agent": "worker" },
-            { "id": "b", "kind": "agent", "agent": "worker", "needs": ["a"] }
+            { "id": "a", "kind": "agent", "prompt": "go", "agent": "worker" },
+            { "id": "b", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["a"] }
         ]),
     )
     .await;
@@ -785,8 +785,8 @@ async fn a_node_cut_off_by_a_restart_retries_or_fails_with_the_reason() {
         &f,
         "restart",
         json!([
-            { "id": "mid", "kind": "agent", "agent": "flaky", "retries": 1 },
-            { "id": "plain", "kind": "agent", "agent": "worker" },
+            { "id": "mid", "kind": "agent", "prompt": "go", "agent": "flaky", "retries": 1 },
+            { "id": "plain", "kind": "agent", "prompt": "go", "agent": "worker" },
             { "id": "ask", "kind": "approval" },
             // A join, so no node stands alone (SPEC-10 U4).
             { "id": "end", "kind": "approval", "needs": ["mid", "plain", "ask"] }
@@ -841,9 +841,9 @@ async fn a_node_whose_run_waits_for_approval_is_approved_or_rejected_by_the_node
         &f,
         "asks",
         json!([
-            { "id": "yes", "kind": "agent", "agent": "careful" },
-            { "id": "no", "kind": "agent", "agent": "careful" },
-            { "id": "after", "kind": "agent", "agent": "worker", "needs": ["no"] },
+            { "id": "yes", "kind": "agent", "prompt": "go", "agent": "careful" },
+            { "id": "no", "kind": "agent", "prompt": "go", "agent": "careful" },
+            { "id": "after", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["no"] },
             // A join, so no node stands alone (SPEC-10 U4).
             { "id": "end", "kind": "approval", "needs": ["yes", "after"] }
         ]),
@@ -892,4 +892,305 @@ async fn a_node_whose_run_waits_for_approval_is_approved_or_rejected_by_the_node
     let rejects = audits(&f.pool, "workflow.reject").await;
     assert_eq!(rejects.len(), 1, "{rejects:?}");
     assert!(rejects[0].1.contains("not this week"), "{rejects:?}");
+}
+
+// ------------------------------------------- review round 1 (U6, scenario 8)
+
+/// End the run `run` as a worker stores it, with state `state`.
+async fn end_run(pool: &SqlitePool, run: &str, state: &str) {
+    sqlx::query("UPDATE orch_runs SET state = ?1, ended_at = 1 WHERE id = ?2")
+        .bind(state)
+        .bind(run)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// An hour from now: every wait of these workflows has ended.
+fn later() -> i64 {
+    runs::now_ms() + 3_600_000
+}
+
+/// Scenario 8: a person's retry of a finished need is not undone by an
+/// advance that read the node states just before it. The advance read `a`
+/// failed and `d` completed; the retry commits; the step that would skip
+/// `b` because "a is failed" changes nothing, and `b` runs once `a`
+/// completes.
+#[tokio::test]
+async fn a_retry_is_not_undone_by_an_advance_that_read_the_needs_before_it() {
+    let f = fixture().await;
+    save(
+        &f,
+        "join",
+        json!([
+            { "id": "a", "kind": "agent", "agent": "worker", "prompt": "a" },
+            { "id": "d", "kind": "wait", "secs": 60 },
+            { "id": "b", "kind": "agent", "agent": "worker", "prompt": "b", "needs": ["a", "d"] }
+        ]),
+    )
+    .await;
+    let (_, second) = registry_on(f.dir.path(), &["mock"]).await;
+    let run = workflow::start(&f.registry, "join", "", "gary")
+        .await
+        .unwrap();
+    let id = run.id.clone();
+    end_run(&f.pool, &run_of(&run, "a"), "failed").await;
+    // Pass 0 ends `a` (failed) and `d`; pass 1 reads them finished and `b`
+    // pending, and the retry commits right then.
+    let run = workflow::advance_pausing(&f.registry, &id, later(), |pass| {
+        let (second, id) = (second.clone(), id.clone());
+        async move {
+            if pass == 1 {
+                workflow::retry_node(&second, &id, "a", "gary")
+                    .await
+                    .unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(state(&run, "a"), "running", "{:?}", node(&run, "a"));
+    assert_eq!(
+        state(&run, "b"),
+        "pending",
+        "the retry was undone: {:?}",
+        node(&run, "b")
+    );
+    assert_eq!(run.state, "running");
+    end_run(&f.pool, &run_of(&run, "a"), "completed").await;
+    let run = workflow::advance_at(&f.registry, &id, later())
+        .await
+        .unwrap();
+    assert_eq!(state(&run, "a"), "completed");
+    assert_eq!(state(&run, "b"), "running");
+    end_run(&f.pool, &run_of(&run, "b"), "completed").await;
+    let run = workflow::advance_at(&f.registry, &id, later())
+        .await
+        .unwrap();
+    assert_eq!(run.state, "completed");
+    assert_eq!(state(&run, "b"), "completed");
+}
+
+/// The guard variant: `b` runs only when `a` failed. An advance read `a`
+/// failed just before a person retried it: `b` does not start on that
+/// read, and is skipped once `a` completes.
+#[tokio::test]
+async fn a_guard_read_before_a_retry_starts_nothing() {
+    let f = fixture().await;
+    save(
+        &f,
+        "fallback",
+        json!([
+            { "id": "a", "kind": "agent", "agent": "worker", "prompt": "a" },
+            { "id": "b", "kind": "agent", "agent": "worker", "prompt": "b", "needs": ["a"],
+              "when": { "node": "a", "is": "failed" } }
+        ]),
+    )
+    .await;
+    let (_, second) = registry_on(f.dir.path(), &["mock"]).await;
+    let run = workflow::start(&f.registry, "fallback", "", "gary")
+        .await
+        .unwrap();
+    let id = run.id.clone();
+    end_run(&f.pool, &run_of(&run, "a"), "failed").await;
+    let run = workflow::advance_pausing(&f.registry, &id, later(), |pass| {
+        let (second, id) = (second.clone(), id.clone());
+        async move {
+            if pass == 1 {
+                workflow::retry_node(&second, &id, "a", "gary")
+                    .await
+                    .unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(state(&run, "a"), "running");
+    assert_eq!(
+        state(&run, "b"),
+        "pending",
+        "b started on a stale read: {:?}",
+        node(&run, "b")
+    );
+    assert!(runs_of_node(&f.pool, &id, "b").await.is_empty());
+    end_run(&f.pool, &run_of(&run, "a"), "completed").await;
+    let run = workflow::advance(&f.registry, &id).await.unwrap();
+    assert_eq!(state(&run, "b"), "skipped");
+    assert_eq!(run.state, "completed");
+    assert!(runs_of_node(&f.pool, &id, "b").await.is_empty());
+}
+
+/// An advance that read a node on attempt 1 does not attach the finished
+/// run of attempt 1 to the node once it is on attempt 2: the stale key
+/// names the old run, and attaching it would end attempt 2 unrun.
+#[tokio::test]
+async fn a_stale_key_does_not_attach_an_old_run_to_a_newer_attempt() {
+    let f = fixture().await;
+    save(
+        &f,
+        "again",
+        json!([
+            { "id": "ask", "kind": "approval" },
+            { "id": "try", "kind": "agent", "agent": "worker", "prompt": "try",
+              "retries": 1, "needs": ["ask"] }
+        ]),
+    )
+    .await;
+    let (_, second) = registry_on(f.dir.path(), &["mock"]).await;
+    let run = workflow::start(&f.registry, "again", "", "gary")
+        .await
+        .unwrap();
+    let id = run.id.clone();
+    // The kill switch blocks `try` on attempt 1, before it has a run.
+    runs::set_kill_switch(&f.pool, true, "gary").await.unwrap();
+    let run = workflow::approve_node(&f.registry, &id, "ask", "gary")
+        .await
+        .unwrap();
+    assert_eq!(state(&run, "try"), "blocked");
+    assert_eq!(node(&run, "try").attempt, 1);
+    runs::set_kill_switch(&f.pool, false, "gary").await.unwrap();
+    let pool = f.pool.clone();
+    let run = workflow::advance_pausing(&f.registry, &id, runs::now_ms(), |pass| {
+        let (second, id, pool) = (second.clone(), id.clone(), pool.clone());
+        async move {
+            if pass != 0 {
+                return;
+            }
+            // Another process starts attempt 1, its run fails, and the
+            // node moves to attempt 2, which the kill switch blocks.
+            let run = workflow::advance(&second, &id).await.unwrap();
+            assert_eq!(state(&run, "try"), "running");
+            end_run(&pool, &run_of(&run, "try"), "failed").await;
+            runs::set_kill_switch(&pool, true, "gary").await.unwrap();
+            let run = workflow::advance(&second, &id).await.unwrap();
+            assert_eq!(state(&run, "try"), "blocked", "{:?}", node(&run, "try"));
+            assert_eq!(node(&run, "try").attempt, 2);
+            runs::set_kill_switch(&pool, false, "gary").await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let first = format!("workflow:{id}:try");
+    assert_ne!(
+        node(&run, "try").state,
+        "failed",
+        "attempt 2 ended on the run of attempt 1: {:?}",
+        node(&run, "try")
+    );
+    let stored = runs_of_node(&f.pool, &id, "try").await;
+    assert_eq!(stored[0], (first.clone(), "failed".to_string()));
+    // Attempt 2 runs under its own key.
+    let run = workflow::advance(&f.registry, &id).await.unwrap();
+    assert_eq!(state(&run, "try"), "running");
+    assert_eq!(node(&run, "try").attempt, 2);
+    let stored = runs_of_node(&f.pool, &id, "try").await;
+    assert_eq!(
+        stored,
+        vec![
+            (first, "failed".to_string()),
+            (format!("workflow:{id}:try:2"), "queued".to_string()),
+        ]
+    );
+}
+
+/// "Nothing runs twice": a person's retry of a cancelled node is refused
+/// while the run of its previous attempt is still stopping, and allowed
+/// once that run ended.
+#[tokio::test]
+async fn a_retry_waits_until_the_previous_run_stopped() {
+    let f = fixture().await;
+    save(
+        &f,
+        "stop",
+        json!([
+            { "id": "ask", "kind": "approval" },
+            { "id": "work", "kind": "agent", "agent": "worker", "prompt": "work",
+              "needs": ["ask"] }
+        ]),
+    )
+    .await;
+    let run = workflow::start(&f.registry, "stop", "", "gary")
+        .await
+        .unwrap();
+    let run = workflow::approve_node(&f.registry, &run.id, "ask", "gary")
+        .await
+        .unwrap();
+    let first = run_of(&run, "work");
+    let claimed = runs::claim(&f.pool, &first, "w1", 60_000).await.unwrap();
+    let fence = runs::Fence::of(&claimed).unwrap();
+    runs::transition_fenced(&f.pool, &fence, RunState::Running, "started")
+        .await
+        .unwrap();
+    let cancelled = workflow::cancel(&f.registry, &run.id, "gary")
+        .await
+        .unwrap();
+    assert_eq!(state(&cancelled, "work"), "cancelled");
+    assert_eq!(run_state_of(&f.pool, &first).await, "cancelling");
+
+    let refused = workflow::retry_node(&f.registry, &run.id, "work", "gary").await;
+    let message = refused.expect_err("a second run could start").to_string();
+    assert!(
+        message.contains(&format!("run {first} is still stopping")),
+        "{message}"
+    );
+    assert_eq!(runs_of_node(&f.pool, &run.id, "work").await.len(), 1);
+    let still = workflow::status(&f.pool, &run.id).await.unwrap();
+    assert_eq!(still.state, "cancelled");
+    assert_eq!(state(&still, "work"), "cancelled");
+
+    runs::transition_fenced(&f.pool, &fence, RunState::Cancelled, "stopped")
+        .await
+        .unwrap();
+    let run = workflow::retry_node(&f.registry, &run.id, "work", "gary")
+        .await
+        .unwrap();
+    assert_eq!(state(&run, "work"), "running");
+    assert_eq!(runs_of_node(&f.pool, &run.id, "work").await.len(), 2);
+}
+
+async fn run_state_of(pool: &SqlitePool, id: &str) -> String {
+    sqlx::query_scalar("SELECT state FROM orch_runs WHERE id = ?1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// `workflowReject`'s reason is at most 2000 characters, on an approval
+/// node and on an agent node whose run waits for approval; a longer one is
+/// refused with the limit, and nothing moves.
+#[tokio::test]
+async fn a_reject_reason_longer_than_2000_characters_is_refused() {
+    let f = fixture().await;
+    save(
+        &f,
+        "asks",
+        json!([
+            { "id": "ask", "kind": "approval" },
+            { "id": "careful", "kind": "agent", "agent": "careful", "prompt": "go" },
+            { "id": "end", "kind": "approval", "needs": ["ask", "careful"] }
+        ]),
+    )
+    .await;
+    let run = workflow::start(&f.registry, "asks", "", "gary")
+        .await
+        .unwrap();
+    let long = "x".repeat(2001);
+    for node_id in ["ask", "careful"] {
+        let refused = workflow::reject_node(&f.registry, &run.id, node_id, "gary", &long).await;
+        let message = refused.expect_err("a long reason was stored").to_string();
+        assert!(message.contains("2000 characters"), "{message}");
+    }
+    let still = workflow::status(&f.pool, &run.id).await.unwrap();
+    assert_eq!(state(&still, "ask"), "waiting_for_approval");
+    assert_eq!(live(&still, "careful"), "approval-required");
+    assert!(audits(&f.pool, "workflow.reject").await.is_empty());
+    // 2000 characters (not bytes) is the limit itself.
+    let most = "é".repeat(2000);
+    for node_id in ["ask", "careful"] {
+        let run = workflow::reject_node(&f.registry, &run.id, node_id, "gary", &most)
+            .await
+            .unwrap();
+        assert_eq!(state(&run, node_id), "failed");
+    }
 }

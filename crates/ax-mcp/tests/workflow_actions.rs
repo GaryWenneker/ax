@@ -114,10 +114,10 @@ async fn validate_lists_every_problem_and_save_refuses_them() {
     )
     .await;
     let body = json!({"id": "review", "nodes": [
-        {"id": "write", "kind": "agent", "agent": "writer"},
+        {"id": "write", "kind": "agent", "prompt": "go", "agent": "writer"},
         {"id": "lonely", "kind": "approval"},
-        {"id": "ghost", "kind": "agent", "agent": "nobody", "needs": ["write"]},
-        {"id": "sleepy", "kind": "agent", "agent": "idle", "needs": ["write"]},
+        {"id": "ghost", "kind": "agent", "prompt": "go", "agent": "nobody", "needs": ["write"]},
+        {"id": "sleepy", "kind": "agent", "prompt": "go", "agent": "idle", "needs": ["write"]},
         {"id": "pause", "kind": "wait", "secs": 0, "needs": ["write"], "colour": "red"}
     ]});
     let answer = p
@@ -279,6 +279,13 @@ async fn reject_and_retry_act_on_a_node() {
     .await;
     let run = p.ok(json!({"action": "workflowStart", "id": "gate"})).await;
     let id = run["id"].as_str().unwrap().to_string();
+    // The schema's `maxLength: 2000` holds: a longer reason is refused and
+    // the node still waits.
+    let long = "x".repeat(2001);
+    let too_long = p
+        .refused(json!({"action": "workflowReject", "id": id, "node": "ask", "reason": long}))
+        .await;
+    assert!(too_long.contains("at most 2000 characters"), "{too_long}");
     let rejected = p
         .ok(json!({"action": "workflowReject", "id": id, "node": "ask", "reason": "not yet"}))
         .await;

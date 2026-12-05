@@ -74,14 +74,50 @@ export function nodeSummary(node: DesignNode): string {
 
 const OP_TEXT: Record<string, string> = { eq: '=', ne: '!=', lt: '<', le: '<=', gt: '>', ge: '>=', in: 'in', exists: 'exists' };
 
-/** A guard in words: "if plan completed", "if plan.score >= 3". */
+export type GuardMode = 'none' | 'outcome' | 'field';
+
+/**
+ * What a guard tests, as it is stored: a `field` key makes a field guard,
+ * also while its field is still empty; otherwise it tests an outcome.
+ */
+export function guardMode(when: Guard | null): GuardMode {
+  if (!when) return 'none';
+  return 'field' in when && when.field !== undefined ? 'field' : 'outcome';
+}
+
+/** The comparison of a field guard as the server reads it (`When::op`): op, else eq with a value, else exists. */
+export function guardOp(when: Guard): string {
+  return when.op ?? (when.value !== undefined ? 'eq' : 'exists');
+}
+
+/** A guard in words: "if plan completed", "if plan.score >= 3"; a field guard without a field says so. */
 export function guardLabel(when: Guard): string {
-  if (typeof when.field === 'string' && when.field) {
-    const op = when.op ?? (when.value !== undefined ? 'eq' : 'exists');
-    const subject = `if ${when.node}.${when.field}`;
+  if (guardMode(when) === 'field') {
+    const op = guardOp(when);
+    const subject = `if ${when.node}.${when.field ? String(when.field) : '(no field chosen)'}`;
     return op === 'exists' ? `${subject} exists` : `${subject} ${OP_TEXT[op] ?? op} ${JSON.stringify(when.value ?? null)}`;
   }
   return `if ${when.node} ${when.outcome ?? when.is ?? 'completed'}`;
+}
+
+/** A typed guard value: JSON when it reads as JSON (3, true, ["a","b"], "3"), else the text itself. */
+export function readGuardValue(text: string): unknown {
+  try { return JSON.parse(text) as unknown; } catch { return text; }
+}
+
+/** A stored guard value as it is typed: text as itself, unless it would read as something else. */
+export function guardValueText(value: unknown): string {
+  if (value === undefined) return '';
+  if (typeof value === 'string') return readGuardValue(value) === value ? value : JSON.stringify(value);
+  return JSON.stringify(value);
+}
+
+/** The fields a node's output schema declares (`output.schema.properties`), in their order. */
+export function outputFields(node: DesignNode): string[] {
+  const output = node.raw.output;
+  const schema = isRecord(output) ? output.schema : undefined;
+  const properties = isRecord(schema) ? schema.properties : undefined;
+  return isRecord(properties) ? Object.keys(properties) : [];
 }
 
 /** The edges: one per need, from the needed node to the node that needs it. */
@@ -191,7 +227,17 @@ export function removeNode(doc: WorkflowDoc, id: string): WorkflowDoc {
   return { ...next, layout };
 }
 
-/** A new id for a node, followed into needs, guards and layout. */
+/**
+ * The output mappings of node `id` in a prompt, `{{nodes.<id>.output.<field>}}`
+ * (spaces inside the braces allowed, as the server reads them), with `next` as
+ * the node: only that exact node, never an id that merely starts with it.
+ */
+function renameMappings(prompt: string, id: string, next: string): string {
+  return prompt.replace(/\{\{(\s*)nodes\.([^.{}\s]+)\.output\.([^.{}\s]+)(\s*)\}\}/g,
+    (whole, before: string, node: string, field: string, after: string) => (node === id ? `{{${before}nodes.${next}.output.${field}${after}}}` : whole));
+}
+
+/** A new id for a node, followed into needs, guards, output mappings in prompts and layout. */
 export function renameNode(doc: WorkflowDoc, id: string, next: string): { doc: WorkflowDoc } | { error: string } {
   if (next === id) return { doc };
   if (!ID.test(next)) return { error: 'An id is a letter or digit, then up to 63 letters, digits, _ or -.' };
@@ -201,6 +247,7 @@ export function renameNode(doc: WorkflowDoc, id: string, next: string): { doc: W
     const out: Record<string, unknown> = { ...raw, id: raw.id === id ? next : raw.id };
     if (Array.isArray(raw.needs)) out.needs = strings(raw.needs).map((n) => (n === id ? next : n));
     if (guard && guard.node === id) out.when = { ...guard, node: next };
+    if (typeof raw.prompt === 'string') out.prompt = renameMappings(raw.prompt, id, next);
     return out;
   });
   const layout: Record<string, unknown> = {};
@@ -302,4 +349,23 @@ export function problemsOf(answer: unknown): Problem[] {
 export function problemText(p: Problem): string {
   const where = p.edge ? `edge ${p.edge.from} to ${p.edge.to}` : p.node ? `node ${p.node}` : 'workflow';
   return `${where}${p.field ? `, ${p.field}` : ''}: ${p.message}`;
+}
+
+/** A stored workflow as `workflowShow` answers: its definition, version, the keys ax left out and its problems now. */
+export interface ShownWorkflow {
+  doc: WorkflowDoc;
+  version: number | null;
+  unknownKeys: Problem[];
+  problems: Problem[];
+}
+
+/** Reads a `workflowShow` answer; null when it holds no workflow. */
+export function shownWorkflow(answer: unknown): ShownWorkflow | null {
+  if (!isRecord(answer) || !isRecord(answer.workflow)) return null;
+  return {
+    doc: canonical(answer.workflow),
+    version: typeof answer.version === 'number' ? answer.version : null,
+    unknownKeys: problemsOf({ problems: answer.unknownKeys }),
+    problems: problemsOf({ problems: answer.problems }),
+  };
 }

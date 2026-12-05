@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
@@ -236,6 +237,154 @@ test('10-04: problems of Check and of a refused save are shown on their node and
   await canvas(page).scrollIntoViewIfNeeded();
   await expect(canvas(page).locator('.wf-node-box').first()).toBeVisible();
   await page.screenshot({ path: path.join(SHOTS, 'designer-problems-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
+});
+
+// Review round 1 of SPEC-10: guards made in the panel, drafts per node, and stored keys ax does not know.
+type When = { node: string; outcome?: string; field?: string; op?: string; value?: unknown };
+const whenOf = async (page: Page, id: string): Promise<When | undefined> => (await definition(page)).nodes.find((n) => n.id === id)?.when as When | undefined;
+const GUARDED = {
+  id: 'e2e-guards',
+  name: 'E2E guards',
+  nodes: [
+    { id: 'score', kind: 'agent', agent: 'e2e-writer', prompt: 'Score {{input}}',
+      output: { schema: { type: 'object', properties: { verdict: { type: 'string' }, points: { type: 'number' } }, required: ['verdict', 'points'] } } },
+    { id: 'gate', kind: 'approval', needs: ['score'] },
+  ],
+};
+
+async function newWorkflow(page: Page) {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'New workflow' }).click();
+  await expect(canvas(page)).toBeVisible();
+}
+
+test('10-R1 findings 1 to 3: a field guard is made in the panel, its value is typed as text, and exists has no value', async ({ page }) => {
+  test.setTimeout(120_000);
+  await newWorkflow(page);
+  await source(page).fill(JSON.stringify(GUARDED));
+  await canvas(page).getByRole('button', { name: /^Connection from score to gate/ }).locator('.wf-edge-handle').click();
+  const label = canvas(page).locator('.wf-edge-label');
+
+  // Finding 1: choosing a field guard makes one, shown as an incomplete field guard, never as an outcome guard.
+  const mode = panel(page).getByRole('combobox', { name: 'Run only when' });
+  await mode.selectOption('field');
+  await expect(mode).toHaveValue('field');
+  expect(await whenOf(page, 'gate')).toEqual({ node: 'score', field: '', op: 'eq', value: '' });
+  await expect(label).toHaveText('if score.(no field chosen) = ""');
+  await expect(panel(page).getByRole('combobox', { name: 'Outcome' })).toHaveCount(0);
+  await expect(panel(page).getByText('Declared by the output of score: verdict, points.')).toBeVisible();
+  await panel(page).getByLabel('Field', { exact: true }).fill('verdict');
+  await expect(label).toHaveText('if score.verdict = ""');
+
+  // Finding 2: the value is typed key by key and stays as typed; text is text, JSON is JSON.
+  const value = panel(page).getByRole('textbox', { name: 'Value' });
+  await value.click();
+  await value.pressSequentially('ok');
+  await expect(value).toHaveValue('ok');
+  expect(await whenOf(page, 'gate')).toEqual({ node: 'score', field: 'verdict', op: 'eq', value: 'ok' });
+  await expect(label).toHaveText('if score.verdict = "ok"');
+  await value.fill('"3"');
+  await expect(value).toHaveValue('"3"');
+  expect((await whenOf(page, 'gate'))?.value).toBe('3');
+  await panel(page).getByRole('combobox', { name: 'Comparison' }).selectOption('in');
+  await value.fill('');
+  await value.pressSequentially('["ok","fine"]');
+  await expect(value).toHaveValue('["ok","fine"]');
+  expect(await whenOf(page, 'gate')).toEqual({ node: 'score', field: 'verdict', op: 'in', value: ['ok', 'fine'] });
+  await expect(label).toHaveText('if score.verdict in ["ok","fine"]');
+  // What the panel made, the server takes.
+  await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: /^Valid\./ })).toBeVisible({ timeout: 15_000 });
+
+  // Finding 3: a field without op or value is read as exists: the comparison says so and there is no value.
+  const bare = { ...GUARDED, nodes: [GUARDED.nodes[0], { ...GUARDED.nodes[1], when: { node: 'score', field: 'verdict' } }] };
+  await source(page).fill(JSON.stringify(bare));
+  await expect(panel(page).getByRole('combobox', { name: 'Comparison' })).toHaveValue('exists');
+  await expect(panel(page).getByRole('textbox', { name: 'Value' })).toHaveCount(0);
+  await expect(label).toHaveText('if score.verdict exists');
+});
+
+test('10-R1 finding 4: a draft that does not read stays with its node and holds Save until it is fixed', async ({ page }) => {
+  test.setTimeout(120_000);
+  await newWorkflow(page);
+  const tools = page.getByRole('toolbar', { name: 'Designer tools' });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await tools.getByRole('button', { name: /^Wait/ }).click();
+  await tools.getByRole('button', { name: /^Wait/ }).click();
+  await nodeOn(page, 'wait-1').click();
+  const secs = panel(page).getByRole('textbox', { name: 'Wait (seconds)' });
+  await secs.fill('abc');
+  await expect(secs).toHaveAttribute('aria-invalid', 'true');
+  await expect(save).toBeDisabled();
+  await expect(page.getByText('Not saved yet: Wait (seconds) of wait-1 does not read (A whole number, 0 or more.). Fix or clear it to save.')).toBeVisible();
+  // Another node with the same stored value shows its own value, not the text typed for wait-1.
+  await nodeOn(page, 'wait-2').click();
+  await expect(secs).toHaveValue('60');
+  await expect(secs).toHaveAttribute('aria-invalid', 'false');
+  await expect(save).toBeEnabled();
+  await nodeOn(page, 'wait-1').click();
+  await expect(secs).toHaveValue('60');
+  await secs.fill('9x');
+  await expect(save).toBeDisabled();
+  await secs.fill('90');
+  await expect(save).toBeEnabled();
+  expect((await definition(page)).nodes.find((n) => n.id === 'wait-1')?.secs).toBe(90);
+
+  // The output schema of an agent node: the same.
+  await tools.getByRole('button', { name: /^Agent/ }).click();
+  await tools.getByRole('button', { name: /^Agent/ }).click();
+  await nodeOn(page, 'agent-1').click();
+  const schema = panel(page).getByRole('textbox', { name: 'Output schema (JSON)' });
+  await schema.fill('{"type": ');
+  await expect(save).toBeDisabled();
+  await nodeOn(page, 'agent-2').click();
+  await expect(schema).toHaveValue('');
+  await expect(save).toBeEnabled();
+});
+
+test('10-R1 finding 6: a stored workflow with keys ax does not know opens with them named, and Save asks before it leaves them out', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-unknown', name: 'E2E unknown', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  const db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'));
+  const body = () => String((db.prepare('SELECT body FROM orch_workflows WHERE id = ?').get('e2e-unknown') as { body: string }).body);
+  const version = () => Number((db.prepare('SELECT version FROM orch_workflows WHERE id = ?').get('e2e-unknown') as { version: number }).version);
+  try {
+    // As an older or newer ax may have stored it: keys this ax does not know.
+    db.prepare('UPDATE orch_workflows SET body = ? WHERE id = ?')
+      .run(JSON.stringify({ id: 'e2e-unknown', name: 'E2E unknown', colour: 'teal', nodes: [{ id: 'pause', kind: 'wait', secs: 5, tint: 'red' }] }), 'e2e-unknown');
+    const stored = version();
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await connect(page);
+    await page.goto('/#/agents/workflows');
+    await page.getByRole('button', { name: 'Edit e2e-unknown' }).click();
+    await expect(canvas(page)).toBeVisible();
+    const note = page.getByRole('region', { name: 'Keys ax does not know' });
+    await expect(note).toContainText('unknown key: colour');
+    await expect(note).toContainText('unknown key: nodes[0].tint');
+    await expect(note).toContainText('Saving stores the workflow without them');
+    await axeClean(page, 'designer with unknown keys');
+
+    // Save asks first; keeping them stores nothing.
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    const ask = page.getByRole('dialog', { name: 'Save without the unknown keys?' });
+    await expect(ask).toContainText('colour');
+    await ask.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(ask).toHaveCount(0);
+    expect(version()).toBe(stored);
+    expect(body()).toContain('teal');
+
+    // Saving without them, said so: the new version has none of them.
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Save without the unknown keys?' }).getByRole('button', { name: 'Save without them' }).click();
+    await expect(page.getByText('The workflow was stored as a new version.')).toBeVisible();
+    expect(version()).toBe(stored + 1);
+    expect(body()).not.toContain('teal');
+    expect(body()).not.toContain('tint');
+  } finally {
+    db.close();
+  }
 });
 
 const WIDTHS = [

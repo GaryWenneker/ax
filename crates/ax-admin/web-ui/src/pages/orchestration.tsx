@@ -20,6 +20,7 @@ import { useOnce } from '../useOnce';
 import { failureOf, stateOf } from '../viewState';
 import { StartDialog, WorkflowEditor } from './orchestrationEditors';
 import { WorkflowRunView } from './workflowRunView';
+import { shownWorkflow, type Problem } from '../workflowDesign';
 
 const TOOL = 'ax_orchestration';
 
@@ -435,12 +436,21 @@ export function WorkflowsPage() {
   const runs = useQuery(TOOL, { action: 'workflowRuns', limit: 30 }, { refreshMs: 5_000 });
   const degraded = useHostDegraded();
   const act = useAction();
-  const [editing, setEditing] = useState<{ source: string | null; version: number | null } | null>(null);
+  const [editing, setEditing] = useState<{ source: string | null; version: number | null; unknownKeys: readonly Problem[] } | null>(null);
+  const connection = useActiveConnection();
+  const toast = useToast();
+  // A stored workflow opens as workflowShow reads it, with the keys ax does not know (SPEC-10 U4): the list leaves them out unsaid.
+  const edit = async (id: string) => {
+    try {
+      const result = await callTool(connection.id, TOOL, { action: 'workflowShow', id });
+      const shown = result.isError ? null : shownWorkflow(result.structuredContent);
+      if (!shown) { toast('err', result.text || `${id} could not be read`); return; }
+      setEditing({ source: JSON.stringify(shown.doc, null, 2), version: shown.version, unknownKeys: shown.unknownKeys });
+    } catch (e) {
+      toast('err', e instanceof Error ? e.message : `${id} could not be read`);
+    }
+  };
   const [starting, setStarting] = useState<string | null>(null);
-  const stored = new Map<string, { source: string; version: number | null }>(
-    (((flows.result?.structuredContent ?? null) as { workflows?: { workflow?: { id?: string }; version?: unknown }[] } | null)?.workflows ?? [])
-      .map((entry) => [String(entry.workflow?.id ?? ''), { source: JSON.stringify(entry.workflow, null, 2), version: typeof entry.version === 'number' ? entry.version : null }]),
-  );
   const runTable = (data: unknown): Row[] => workflowRunRows(data).map((run) => ({
     id: run.id, workflow: run.workflow, state: run.state, created: run.created,
     progress: `${run.nodes.filter((node) => node.state === 'completed').length} of ${run.nodes.length} done`,
@@ -448,13 +458,13 @@ export function WorkflowsPage() {
   }));
   return (
     <Frame title="Workflows" about="Several agents in a graph that ax checks before it stores it. Design it on a canvas, or edit its JSON or YAML source.">
-      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" onClick={() => setEditing({ source: null, version: null })}>New workflow</button>}>
+      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" onClick={() => setEditing({ source: null, version: null, unknownKeys: [] })}>New workflow</button>}>
         <Listing query={flows} what="the workflows" degraded={degraded} rows={workflowRows} empty="No workflows yet. Create one with `ax workflow create`.">
           {(data) => (
             <DataTable label="Workflows" what="workflows" rows={workflowRows(data)} columns={WORKFLOW_COLUMNS} initialSort="id" rowName={(row) => row.id}
               actions={(row) => (
                 <>
-                  <Act label="Edit" of={row.id} run={async () => { const found = stored.get(row.id); setEditing(found ? { source: found.source, version: found.version } : null); }} />
+                  <Act label="Edit" of={row.id} run={() => edit(row.id)} />
                   <button type="button" className="btn btn-subtle btn-sm" aria-label={`Start ${row.id}`} onClick={() => setStarting(row.id)}>Start</button>
                   <Act label="Delete" of={row.id} run={() => act({ action: 'workflowDelete', id: row.id })}
                     confirm={{ title: `Delete ${row.id}?`, message: 'The workflow and its versions are removed. It is refused while a run of it is active; its finished runs stay.', confirmLabel: 'Delete' }} />
@@ -463,7 +473,7 @@ export function WorkflowsPage() {
           )}
         </Listing>
       </PageCard>
-      {editing && <WorkflowEditor key={editing.source ?? 'new'} source={editing.source} version={editing.version} onClose={() => setEditing(null)} />}
+      {editing && <WorkflowEditor key={editing.source ?? 'new'} source={editing.source} version={editing.version} unknownKeys={editing.unknownKeys} onClose={() => setEditing(null)} />}
       {starting && (
         <StartDialog title={`Start ${starting}`} label="Start" field="Input" hint="Given to the nodes as {{input}}. Empty is allowed."
           onStart={(input) => act({ action: 'workflowStart', id: starting, input })} onClose={() => setStarting(null)} />

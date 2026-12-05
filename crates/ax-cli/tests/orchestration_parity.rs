@@ -1306,6 +1306,10 @@ fn workflow_commands_match_the_mcp_workflow_actions() {
     // Reject with a reason, then retry the node.
     let started = json(&["workflow", "run", "gate", "--input", "go", "--json"]);
     let id = started["id"].as_str().unwrap().to_string();
+    // A reason is at most 2000 characters, as MCP's `workflowReject` has it.
+    let long = "x".repeat(2001);
+    let too_long = refused(root, &["workflow", "reject", &id, "ask", "--reason", &long]);
+    assert!(too_long.contains("at most 2000 characters"), "{too_long}");
     let rejected = ok(
         root,
         &["workflow", "reject", &id, "ask", "--reason", "not today"],

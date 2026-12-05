@@ -140,7 +140,7 @@ YAML
   seed_ax agent enable e2e-reviewer
   printf '{"id":"e2e-nightly","agent":"e2e-writer","trigger":{"kind":"cron","expression":"30 2 * * *"},"timezone":"Europe/Amsterdam","overlap":"skip","missed":"skip","prompt":"nightly notes"}' > "$WORK/seed-schedule.json"
   seed_ax schedule create "$WORK/seed-schedule.json" --create
-  printf '{"id":"e2e-release","name":"E2E release","nodes":[{"id":"write","kind":"agent","agent":"e2e-writer"},{"id":"sign-off","kind":"approval","needs":["write"]}]}' > "$WORK/seed-workflow.json"
+  printf '{"id":"e2e-release","name":"E2E release","nodes":[{"id":"write","kind":"agent","agent":"e2e-writer","prompt":"Write the release notes for {{input}}"},{"id":"sign-off","kind":"approval","needs":["write"]}]}' > "$WORK/seed-workflow.json"
   seed_ax workflow create "$WORK/seed-workflow.json" --create
   seed_ax event emit custom.e2e-seeded --source e2e --payload '{"branch":"e2e-main"}'
   # A completed run, a run that fails, and a run the restriction check blocks (the reviewer has no grants).

@@ -130,13 +130,13 @@ async fn every_problem_is_reported_on_its_node_in_one_answer() {
         "nodes": [
             { "id": "inspect", "kind": "agent", "agent": "inspector", "prompt": "Look" },
             { "id": "lonely", "kind": "approval" },
-            { "id": "ghost", "kind": "agent", "agent": "nobody", "needs": ["inspect"] },
-            { "id": "sleepy", "kind": "agent", "agent": "sleeper", "needs": ["inspect"] },
-            { "id": "wide", "kind": "agent", "agent": "bounded", "retries": 4,
+            { "id": "ghost", "kind": "agent", "prompt": "go", "agent": "nobody", "needs": ["inspect"] },
+            { "id": "sleepy", "kind": "agent", "prompt": "go", "agent": "sleeper", "needs": ["inspect"] },
+            { "id": "wide", "kind": "agent", "prompt": "go", "agent": "bounded", "retries": 4,
               "needs": ["inspect"] },
             { "id": "early", "kind": "agent", "agent": "inspector", "needs": ["inspect"],
               "prompt": "Use {{nodes.late.output.summary}}" },
-            { "id": "late", "kind": "agent", "agent": "inspector", "needs": ["inspect"],
+            { "id": "late", "kind": "agent", "prompt": "go", "agent": "inspector", "needs": ["inspect"],
               "output": { "schema": { "type": "object",
                   "properties": { "summary": { "type": "string" } } } } },
             { "id": "pause", "kind": "wait", "secs": 0, "needs": ["inspect"] },
@@ -199,8 +199,8 @@ async fn an_agent_node_needs_a_runtime_and_its_grants() {
     let body = json!({
         "id": "flow",
         "nodes": [
-            { "id": "far", "kind": "agent", "agent": "remote" },
-            { "id": "open", "kind": "agent", "agent": "bare", "needs": ["far"] }
+            { "id": "far", "kind": "agent", "prompt": "go", "agent": "remote" },
+            { "id": "open", "kind": "agent", "prompt": "go", "agent": "bare", "needs": ["far"] }
         ]
     });
     let problems = workflow::check(&f.registry, &body).await.unwrap();
@@ -237,7 +237,7 @@ async fn references_cycles_and_bounds_are_reported_together() {
             { "id": "b", "kind": "approval", "needs": ["a"] },
             { "id": "c", "kind": "approval", "needs": ["b"] },
             { "id": "d", "kind": "approval", "needs": ["missing"] },
-            { "id": "e", "kind": "agent", "agent": "inspector", "retries": 9, "needs": ["d"] },
+            { "id": "e", "kind": "agent", "prompt": "go", "agent": "inspector", "retries": 9, "needs": ["d"] },
             { "id": "f", "kind": "approval", "needs": ["d"],
               "when": { "node": "e", "outcome": "completed" } }
         ]
@@ -434,4 +434,47 @@ async fn a_workflow_template_installs_as_a_new_workflow() {
     assert!(matches!(again, Err(Error::Exists { .. })), "{again:?}");
     let unknown = workflow::install_template(&f.registry, "nope", None, "gary").await;
     assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
+}
+
+/// SPEC-10 G7, U4 (review round 1): an agent node's prompt is required
+/// configuration. An empty or blank prompt is a problem on the node's
+/// `prompt` and refuses the save; a workflow stored without one (by an
+/// older build) still loads, and `show` reports it.
+#[tokio::test]
+async fn an_agent_node_without_a_prompt_is_a_problem_on_its_prompt() {
+    let f = fixture().await;
+    let mut body = valid_body();
+    body["nodes"][0]["prompt"] = json!("");
+    body["nodes"][1]["prompt"] = json!("  \n ");
+    let problems = workflow::check(&f.registry, &body).await.unwrap();
+    for node in ["inspect", "report"] {
+        let problem = on(&problems, node, "prompt");
+        assert_eq!(problem.field, "prompt", "{problem:?}");
+        assert!(problem.message.contains("prompt"), "{node}: {problem:?}");
+    }
+    let mut missing = valid_body();
+    missing["nodes"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("prompt");
+    let problems = workflow::check(&f.registry, &missing).await.unwrap();
+    on(&problems, "inspect", "prompt");
+    assert!(matches!(
+        workflow::save_value(&f.registry, &missing, "gary", Expect::Any).await,
+        Err(Error::Problems(_))
+    ));
+
+    // Stored without a prompt: it loads, and says what is wrong.
+    workflow::save_value(&f.registry, &valid_body(), "gary", Expect::New)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE orch_workflows SET body = ?1 WHERE id = 'flow'")
+        .bind(missing.to_string())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let (loaded, _) = workflow::get(&f.pool, "flow").await.unwrap();
+    assert_eq!(loaded.nodes.len(), 3);
+    let shown = workflow::show(&f.registry, "flow").await.unwrap();
+    on(&shown.problems, "inspect", "prompt");
 }

@@ -12,7 +12,7 @@
 
 use crate::error::{Error, Result};
 use crate::model::{canonical_json, Expect};
-use crate::runs::{self, now_ms, NewRun, Run, RunLimits, RunState};
+use crate::runs::{self, now_ms, NewRun, NodeFence, Run, RunLimits, RunState};
 use crate::schedule::{Missed, Overlap, Schedule, Trigger};
 use crate::schema::ensure_schema;
 use crate::store::Registry;
@@ -1950,6 +1950,25 @@ async fn step(
     message: &str,
     ready_at: Option<i64>,
 ) -> Result<bool> {
+    step_fenced(pool, run, node, from, to, message, ready_at, None).await
+}
+
+/// [`step`] that also needs the workflow run on retry epoch `epoch` (when
+/// given): a step an advance decided on the node states it read changes
+/// nothing once a person's retry turned one of them back (SPEC-10 U6,
+/// scenario 8). Every step decided on other nodes' states (a need, a guard)
+/// is fenced so.
+#[allow(clippy::too_many_arguments)]
+async fn step_fenced(
+    pool: &SqlitePool,
+    run: &str,
+    node: &str,
+    from: &str,
+    to: &str,
+    message: &str,
+    ready_at: Option<i64>,
+    epoch: Option<i64>,
+) -> Result<bool> {
     let mut tx = pool.begin().await?;
     sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
         .bind(run)
@@ -1958,7 +1977,8 @@ async fn step(
     let moved = sqlx::query(
         "UPDATE orch_workflow_nodes SET state = ?1, message = ?2, ready_at = COALESCE(?3, ready_at)
          WHERE workflow_run_id = ?4 AND node_id = ?5 AND state = ?6
-           AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?4 AND state = 'running')",
+           AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?4 AND state = 'running'
+                       AND (?7 IS NULL OR epoch = ?7))",
     )
     .bind(to)
     .bind(crate::redact(message))
@@ -1966,6 +1986,7 @@ async fn step(
     .bind(run)
     .bind(node)
     .bind(from)
+    .bind(epoch)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -2036,8 +2057,16 @@ async fn step_attempt(
 
 /// A node that waits to start (pending, or blocked and tried again) takes a
 /// run that exists already (its idempotency key was stored by an earlier
-/// advance), under the same fence as [`step`].
-async fn attach(pool: &SqlitePool, run: &str, node: &str, run_id: &str) -> Result<()> {
+/// advance), under the same fence as [`step_fenced`], and only while the
+/// node is still on the attempt the key was built from: a stale key names
+/// the run of an older attempt, which is never the run of a newer one.
+async fn attach(
+    pool: &SqlitePool,
+    run: &str,
+    node: &str,
+    run_id: &str,
+    fence: NodeFence,
+) -> Result<()> {
     let mut tx = pool.begin().await?;
     sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
         .bind(run)
@@ -2046,11 +2075,15 @@ async fn attach(pool: &SqlitePool, run: &str, node: &str, run_id: &str) -> Resul
     sqlx::query(
         "UPDATE orch_workflow_nodes SET state = 'running', run_id = ?1
          WHERE workflow_run_id = ?2 AND node_id = ?3 AND state IN ('pending', 'blocked')
-           AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?2 AND state = 'running')",
+           AND attempt = ?4
+           AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?2 AND state = 'running'
+                       AND epoch = ?5)",
     )
     .bind(run_id)
     .bind(run)
     .bind(node)
+    .bind(fence.attempt)
+    .bind(fence.epoch)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -2181,6 +2214,8 @@ struct Advancing<'a> {
     input: &'a str,
     inputs: &'a Map<String, Value>,
     event_depth: i64,
+    /// The retry epoch read before the node states of this pass.
+    epoch: i64,
 }
 
 /// What an attempt to start a node did.
@@ -2215,6 +2250,10 @@ impl Advancing<'_> {
             return Ok(Tried::Same);
         };
         let limits = node_limits(node);
+        let fence = NodeFence {
+            attempt: mine.attempt,
+            epoch: self.epoch,
+        };
         // A node a used-up period budget blocked asks the limits first, so a
         // tick stores no `budget_exceeded` run while the period lasts.
         if from == "blocked" {
@@ -2238,6 +2277,7 @@ impl Advancing<'_> {
                 correlation_id: Some(self.id.to_string()),
                 event_depth: self.event_depth,
                 limits,
+                node_fence: Some(fence),
                 ..NewRun::default()
             },
         )
@@ -2246,7 +2286,7 @@ impl Advancing<'_> {
             // A new run took the node already; a run stored before is
             // attached here.
             Ok(run) => {
-                attach(self.pool, self.id, &node.id, &run.id).await?;
+                attach(self.pool, self.id, &node.id, &run.id, fence).await?;
                 return Ok(Tried::Changed);
             }
             Err(error) => error,
@@ -2256,7 +2296,7 @@ impl Advancing<'_> {
             Refusal::Wait => Ok(Tried::Stop),
             Refusal::Block(reason) => self.block(node, mine, from, &reason).await,
             Refusal::Fail(reason) => {
-                step(self.pool, self.id, &node.id, from, "failed", &reason, None).await?;
+                self.step(&node.id, from, "failed", &reason, None).await?;
                 Ok(Tried::Changed)
             }
             Refusal::Error => Err(error),
@@ -2275,8 +2315,22 @@ impl Advancing<'_> {
         if from == "blocked" && mine.message == crate::redact(reason) {
             return Ok(Tried::Same);
         }
-        step(self.pool, self.id, &node.id, from, "blocked", reason, None).await?;
+        self.step(&node.id, from, "blocked", reason, None).await?;
         Ok(Tried::Changed)
+    }
+
+    /// [`step_fenced`] on this pass's retry epoch: for a step decided on
+    /// other nodes' states.
+    async fn step(
+        &self,
+        node: &str,
+        from: &str,
+        to: &str,
+        message: &str,
+        ready_at: Option<i64>,
+    ) -> Result<bool> {
+        let epoch = Some(self.epoch);
+        step_fenced(self.pool, self.id, node, from, to, message, ready_at, epoch).await
     }
 
     /// The node's run ended: the node completes, is cancelled, is blocked
@@ -2363,8 +2417,11 @@ impl Advancing<'_> {
 /// Every step is a fenced compare-and-set (see [`step`]); an agent node's run
 /// is stored together with the node's move to `running` (see
 /// [`runs::create_run`]). What a step decides on, the end of a need or of a
-/// run, does not change once read, so a step decided on an older read is
-/// still right, or changes nothing.
+/// run, does not change once read, except by a person's retry, which raises
+/// the workflow run's retry epoch: a step decided on other nodes' states is
+/// fenced on the epoch read before them, and a node's run is taken only on
+/// the attempt its key was built from. So a step decided on an older read
+/// is still right, or changes nothing.
 pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
     advance_at(registry, id, now_ms()).await
 }
@@ -2373,7 +2430,25 @@ pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
 /// wait or an approval timeout that ends at or before `now` has ended.
 /// Tests pass their own clock.
 pub async fn advance_at(registry: &Registry, id: &str, now: i64) -> Result<WorkflowRun> {
+    advance_pausing(registry, id, now, |_| async {}).await
+}
+
+/// [`advance_at`] with `pause` awaited in each pass (numbered from 0) right
+/// after the node states are read and before any step is taken on them, so a
+/// test can change the workflow run in that window. Not for other use.
+#[doc(hidden)]
+pub async fn advance_pausing<F, Fut>(
+    registry: &Registry,
+    id: &str,
+    now: i64,
+    mut pause: F,
+) -> Result<WorkflowRun>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let pool = project(registry)?;
+    ensure_schema(pool).await?;
     let (body, input, inputs, state, event_depth): (String, String, String, String, i64) =
         sqlx::query_as(
             "SELECT body, input, inputs, state, event_depth FROM orch_workflow_runs WHERE id = ?1",
@@ -2388,7 +2463,7 @@ pub async fn advance_at(registry: &Registry, id: &str, now: i64) -> Result<Workf
     let workflow: Workflow =
         serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?;
     let inputs: Map<String, Value> = serde_json::from_str(&inputs).unwrap_or_default();
-    let advancing = Advancing {
+    let mut advancing = Advancing {
         registry,
         pool,
         id,
@@ -2396,16 +2471,24 @@ pub async fn advance_at(registry: &Registry, id: &str, now: i64) -> Result<Workf
         input: &input,
         inputs: &inputs,
         event_depth,
+        epoch: 0,
     };
     // Blocked nodes tried in this advance: each once, so a refusal that
     // keeps changing its words cannot keep the advance going.
     let mut tried: BTreeSet<String> = BTreeSet::new();
-    loop {
+    for pass in 0.. {
+        // The retry epoch first, then the node states: a retry that commits
+        // between the two reads refuses this pass's steps, which reads again.
+        advancing.epoch = sqlx::query_scalar("SELECT epoch FROM orch_workflow_runs WHERE id = ?1")
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
         let current = status(pool, id).await?;
         if current.state != "running" {
             // Cancelled meanwhile: nothing more starts.
             return Ok(current);
         }
+        pause(pass).await;
         let states: BTreeMap<&str, &NodeStatus> = current
             .nodes
             .iter()
@@ -2503,11 +2586,17 @@ pub async fn advance_at(registry: &Registry, id: &str, now: i64) -> Result<Workf
                         Some(when) => guard_holds(when, node_of(&states, id, &when.node)?).err(),
                         None => None,
                     };
+                    // Each step below is decided on the needs read in this
+                    // pass, so it is fenced on the pass's retry epoch.
                     if let Some(need) = broken {
                         let message = format!("{} is {}", need.node, need.state);
-                        step(pool, id, &node.id, "pending", "skipped", &message, None).await?;
+                        advancing
+                            .step(&node.id, "pending", "skipped", &message, None)
+                            .await?;
                     } else if let Some(message) = unmet {
-                        step(pool, id, &node.id, "pending", "skipped", &message, None).await?;
+                        advancing
+                            .step(&node.id, "pending", "skipped", &message, None)
+                            .await?;
                     } else {
                         match &node.kind {
                             NodeKind::Approval { timeout_secs } => {
@@ -2515,23 +2604,17 @@ pub async fn advance_at(registry: &Registry, id: &str, now: i64) -> Result<Workf
                                 let deadline = timeout_secs.map(|secs| {
                                     now.saturating_add((secs as i64).saturating_mul(1000))
                                 });
-                                step(
-                                    pool,
-                                    id,
-                                    &node.id,
-                                    "pending",
-                                    "waiting_for_approval",
-                                    "",
-                                    deadline,
-                                )
-                                .await?;
+                                advancing
+                                    .step(&node.id, "pending", "waiting_for_approval", "", deadline)
+                                    .await?;
                             }
                             NodeKind::Wait { secs } => {
                                 // Bounded on save; a stored run that is not
                                 // still cannot overflow.
                                 let secs = (*secs).min(MAX_WAIT_SECS) as i64;
                                 let ready = now.saturating_add(secs * 1000);
-                                step(pool, id, &node.id, "pending", "running", "", Some(ready))
+                                advancing
+                                    .step(&node.id, "pending", "running", "", Some(ready))
                                     .await?;
                             }
                             NodeKind::Agent { .. } => {
@@ -2669,10 +2752,14 @@ pub async fn approve_node(
     advance(registry, id).await
 }
 
+/// The longest reason a person gives for a reject, in characters.
+pub const MAX_REJECT_REASON: usize = 2000;
+
 /// A person rejects an approval node: it ends `failed` with the reason, so
 /// what needs it is skipped unless it tests that failure (SPEC-10 U2). Only
 /// a node that is waiting, in a workflow run that goes on, can be rejected.
-/// Audited as `workflow.reject`.
+/// A reason longer than [`MAX_REJECT_REASON`] characters is refused before
+/// anything moves. Audited as `workflow.reject`.
 pub async fn reject_node(
     registry: &Registry,
     id: &str,
@@ -2683,6 +2770,12 @@ pub async fn reject_node(
     registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     let reason = reason.trim();
+    let length = reason.chars().count();
+    if length > MAX_REJECT_REASON {
+        return Err(Error::Invalid(format!(
+            "the reason is at most {MAX_REJECT_REASON} characters; this one has {length}"
+        )));
+    }
     let message = if reason.is_empty() {
         format!("rejected by {actor}")
     } else {
@@ -2848,7 +2941,10 @@ fn dependants<'a>(workflow: &'a Workflow, node: &str) -> BTreeSet<&'a str> {
 /// refused; a cancel is serialized before or after it by the write lock;
 /// and a run is stored only for a `pending` node of a `running` workflow
 /// run, once per attempt key, so a retry starts at most one run per attempt
-/// and none in a cancelled workflow run.
+/// and none in a cancelled workflow run. The retry raises the workflow run's
+/// retry epoch, so an advance that read the node finished before the retry
+/// skips or starts nothing on that read (scenario 8). A node whose previous
+/// run is still stopping is refused until that run ended.
 pub async fn retry_node(
     registry: &Registry,
     id: &str,
@@ -2875,6 +2971,31 @@ pub async fn retry_node(
         serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?;
     if !workflow.nodes.iter().any(|candidate| candidate.id == node) {
         return Err(Error::NotFound(format!("node {node} of workflow run {id}")));
+    }
+    // Nothing runs twice: the run of the attempt before (a cancel asked it
+    // to stop) must have ended before a new attempt can start.
+    let previous: Option<(String, String)> = sqlx::query_as(
+        "SELECT run.id, run.state FROM orch_workflow_nodes AS node
+           JOIN orch_runs AS run ON run.id = node.run_id
+         WHERE node.workflow_run_id = ?1 AND node.node_id = ?2
+           AND node.state IN ('failed', 'blocked', 'cancelled')",
+    )
+    .bind(id)
+    .bind(node)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((run, state)) = previous {
+        if !RunState::parse(&state)?.is_finished() {
+            let doing = if state == RunState::Cancelling.as_str() {
+                "stopping".to_string()
+            } else {
+                state
+            };
+            return Err(Error::Invalid(format!(
+                "node {node}: the previous attempt's run {run} is still {doing}; \
+                 retry once it ended"
+            )));
+        }
     }
     let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE orch_workflow_nodes SET state = 'pending', message = ?1, retries_used = 0,
@@ -2920,6 +3041,12 @@ pub async fn retry_node(
     .bind(id)
     .execute(&mut *tx)
     .await?;
+    // A finished need is pending again: a step an advance decided on the
+    // states it read before this retry changes nothing (scenario 8).
+    sqlx::query("UPDATE orch_workflow_runs SET epoch = epoch + 1 WHERE id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     runs::audit(pool, actor, "workflow.retry", id, node).await?;
     advance(registry, id).await

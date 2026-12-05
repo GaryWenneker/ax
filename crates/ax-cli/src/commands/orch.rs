@@ -562,7 +562,11 @@ pub enum WorkflowCommand {
     Reject {
         run: String,
         node: String,
-        #[arg(long, default_value = "", help = "Why it is rejected")]
+        #[arg(
+            long,
+            default_value = "",
+            help = "Why it is rejected (at most 2000 characters)"
+        )]
         reason: String,
     },
     /// Retry a failed, blocked or cancelled node of a workflow run

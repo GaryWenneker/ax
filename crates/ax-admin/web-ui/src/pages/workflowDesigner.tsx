@@ -4,11 +4,11 @@
 // graph for screen readers, and the problems of the last check on their node
 // or edge. Every action has a focusable control and a key. Live run states
 // on the canvas come later (SPEC-10 part 2).
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { fitView, zoomAt, type View } from '../forceLayout';
 import {
-  addNode, connect, designEdges, designNodes, GUARD_OPS, moveNode, nodeSummary, problemText, related, removeEdge, removeNode, renameNode,
-  setGuard, setNodeField, withLayout, type DesignNode, type Guard, type NodeKind, type Problem, type WorkflowDoc,
+  addNode, connect, designEdges, designNodes, GUARD_OPS, guardMode, guardOp, guardValueText, moveNode, nodeSummary, outputFields, problemText, readGuardValue, related, removeEdge, removeNode, renameNode,
+  setGuard, setNodeField, withLayout, type DesignNode, type Guard, type GuardMode, type NodeKind, type Problem, type WorkflowDoc,
 } from '../workflowDesign';
 import { autoLayout, labelWidth, placeNodes, routeEdge, routeMiddle, routePath, type Point } from '../workflowLayout';
 
@@ -39,12 +39,14 @@ interface Drag {
 }
 
 /** The designer: palette and tools, canvas, list view, configuration panel and problems. */
-export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledReason }: {
+export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledReason, onDraftProblem }: {
   doc: WorkflowDoc;
   onChange: (doc: WorkflowDoc) => void;
   problems: readonly Problem[];
   disabled: boolean;
   disabledReason?: string | undefined;
+  /** A field of the panel holds text that does not read (not stored), or null: the editor holds Save while it does. */
+  onDraftProblem?: ((problem: string | null) => void) | undefined;
 }) {
   const nodes = useMemo(() => designNodes(doc), [doc]);
   const edges = useMemo(() => designEdges(doc), [doc]);
@@ -75,6 +77,15 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
   const svgRef = useRef<SVGSVGElement>(null);
   const drag = useRef<Drag | null>(null);
   const uid = useId();
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const reportDraft = useCallback<DraftReport>((key, problem) => setDrafts((prev) => {
+    if ((prev.get(key) ?? null) === problem) return prev;
+    const next = new Map(prev);
+    if (problem === null) next.delete(key); else next.set(key, problem);
+    return next;
+  }), []);
+  const draftProblem = drafts.values().next().value ?? null;
+  useEffect(() => { onDraftProblem?.(draftProblem); }, [draftProblem, onDraftProblem]);
 
   // A selection of something that is gone (the source changed) is no selection.
   const selected: Selection = selection?.type === 'node' && !nodes.some((n) => n.id === selection.id) ? null
@@ -431,8 +442,12 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
       </div>
       <p className="hint wf-help">Drag a node to move it, drag from its round port to another node to connect them, drag the background to pan, and use the wheel to zoom. Keys: A, P, W add a node; C connects the selected node; Delete removes the selection; arrows move the selected node (Shift for larger steps); L lays out; D toggles the dependency view; +, - and 0 zoom; Escape clears.</p>
       <div className="wf-side">
-        <ConfigPanel doc={doc} node={selectedNode} edge={selectedEdge} disabled={disabled} onChange={onChange}
-          onSelect={setSelection} onRemove={removeSelection} onStatus={setStatus} onConnect={link} />
+        {/* Keyed by what it shows: a draft typed for one node never shows on the next. */}
+        <DraftContext.Provider value={reportDraft}>
+          <ConfigPanel key={selectedNode ? `node:${selectedNode.id}` : selectedEdge ? `edge:${edgeKey(selectedEdge.from, selectedEdge.to)}` : 'workflow'}
+            doc={doc} node={selectedNode} edge={selectedEdge} disabled={disabled} onChange={onChange}
+            onSelect={setSelection} onRemove={removeSelection} onStatus={setStatus} onConnect={link} />
+        </DraftContext.Provider>
         <GraphList nodes={nodes} edges={edges} selected={selected} problemsByNode={problemsByNode} onSelect={(s) => { if (s?.type === 'node') activateNode(s.id); else setSelection(s); }} />
       </div>
       <ProblemList problems={problems} nodes={nodes} edges={edges} onSelect={setSelection} />
@@ -506,6 +521,19 @@ function ProblemList({ problems, nodes, edges, onSelect }: { problems: readonly 
 
 type A11y = { id: string; 'aria-describedby'?: string };
 
+/** Says that the field `key` holds text that does not read (`problem`), or that it no longer does (null). */
+type DraftReport = (key: string, problem: string | null) => void;
+const DraftContext = createContext<DraftReport>(() => {});
+
+/** Reports a field's unread draft while it is shown; leaving (another node selected) takes it back. */
+function useDraftProblem(label: string, owner: string, problem: string | null) {
+  const report = useContext(DraftContext);
+  const key = `${label} of ${owner}`;
+  const said = problem === null ? null : `Not saved yet: ${key} does not read (${problem}). Fix or clear it to save.`;
+  useEffect(() => { report(key, said); }, [report, key, said]);
+  useEffect(() => () => report(key, null), [report, key]);
+}
+
 /** A labelled control: the label names it and the hint describes it, so its name is the label alone. */
 function Field({ label, hint, children }: { label: string; hint?: string | null | undefined; children: (a11y: A11y) => ReactNode }) {
   const id = useId();
@@ -535,12 +563,13 @@ function TextInput({ label, value, hint, disabled, optional = true, multiline = 
 }
 
 /** A number field: empty removes the key; text that is not a number stays here with its problem. */
-function NumberInput({ label, value, hint, disabled, integer = true, onChange }: {
-  label: string; value: unknown; hint?: string; disabled: boolean; integer?: boolean; onChange: (value: number | undefined) => void;
+function NumberInput({ label, owner, value, hint, disabled, integer = true, onChange }: {
+  label: string; owner: string; value: unknown; hint?: string; disabled: boolean; integer?: boolean; onChange: (value: number | undefined) => void;
 }) {
   const outer = typeof value === 'number' ? String(value) : '';
   const [draft, setDraft] = useState(outer);
   const [problem, setProblem] = useState<string | null>(null);
+  useDraftProblem(label, owner, problem);
   useEffect(() => { setDraft(outer); setProblem(null); }, [outer]);
   const change = (next: string) => {
     setDraft(next);
@@ -558,11 +587,12 @@ function NumberInput({ label, value, hint, disabled, integer = true, onChange }:
 }
 
 /** The output schema of an agent node, as JSON; stored once it reads as an object. */
-function SchemaInput({ value, disabled, onChange }: { value: unknown; disabled: boolean; onChange: (value: unknown) => void }) {
+function SchemaInput({ owner, value, disabled, onChange }: { owner: string; value: unknown; disabled: boolean; onChange: (value: unknown) => void }) {
   const schema = typeof value === 'object' && value !== null ? (value as { schema?: unknown }).schema : undefined;
   const outer = schema === undefined ? '' : JSON.stringify(schema, null, 2);
   const [draft, setDraft] = useState(outer);
   const [problem, setProblem] = useState<string | null>(null);
+  useDraftProblem('Output schema (JSON)', owner, problem);
   const last = useRef(outer);
   useEffect(() => { if (outer !== last.current) { last.current = outer; setDraft(outer); setProblem(null); } }, [outer]);
   const change = (next: string) => {
@@ -585,21 +615,46 @@ function SchemaInput({ value, disabled, onChange }: { value: unknown; disabled: 
   );
 }
 
-type GuardMode = 'none' | 'outcome' | 'field';
+const GUARD_VALUE_HINT = 'Read as JSON when it is JSON: 3 is a number, true a boolean, ["a","b"] a list (in needs a list). Anything else is text: ok is the text ok, and "3" in quotes is the text 3.';
 
-/** The guard (`when`) of `node` on the needed node `from`. */
-function GuardFields({ node, from, disabled, onChange }: { node: DesignNode; from: string; disabled: boolean; onChange: (when: Guard | null) => void }) {
+/**
+ * The value of a field guard. The box keeps what was typed; each change is
+ * stored as `readGuardValue` reads it, and the box is only rewritten when the
+ * stored value changes from elsewhere (the source, another guard).
+ */
+function GuardValueInput({ value, onChange }: { value: unknown; onChange: (value: unknown) => void }) {
+  const stored = value === undefined ? '' : JSON.stringify(value);
+  const [draft, setDraft] = useState(() => guardValueText(value));
+  const last = useRef(stored);
+  useEffect(() => { if (stored !== last.current) { last.current = stored; setDraft(guardValueText(value)); } }, [stored]); // eslint-disable-line react-hooks/exhaustive-deps
+  const change = (text: string) => {
+    setDraft(text);
+    const read = readGuardValue(text);
+    last.current = JSON.stringify(read);
+    onChange(read);
+  };
+  return (
+    <Field label="Value" hint={GUARD_VALUE_HINT}>
+      {(a) => (<input {...a} className="settings-input" value={draft} onChange={(e) => change(e.target.value)} />)}
+    </Field>
+  );
+}
+
+/** The guard (`when`) of `node` on the needed node `from`; `tested` is that node, for its declared output fields. */
+function GuardFields({ node, from, tested, disabled, onChange }: { node: DesignNode; from: string; tested: DesignNode | null; disabled: boolean; onChange: (when: Guard | null) => void }) {
   const when = node.when && node.when.node === from ? node.when : null;
-  const mode: GuardMode = !when ? 'none' : when.field ? 'field' : 'outcome';
-  const [valueDraft, setValueDraft] = useState(when?.value === undefined ? '' : JSON.stringify(when.value));
-  useEffect(() => { setValueDraft(when?.value === undefined ? '' : JSON.stringify(when.value)); }, [when?.value]);
+  const mode = guardMode(when);
+  // The comparison as the server reads it, for the select, the value and the label alike.
+  const op = when ? guardOp(when) : 'exists';
+  const declared = tested ? outputFields(tested) : [];
+  const listId = useId();
+  const fieldHint = `${when?.field ? '' : 'No field chosen yet: the guard is not complete. '}${declared.length > 0
+    ? `Declared by the output of ${from}: ${declared.join(', ')}.`
+    : `The output of ${from} declares no fields: give ${from} an output schema first.`}`;
   const setMode = (next: GuardMode) => {
     if (next === 'none') onChange(null);
     else if (next === 'outcome') onChange({ node: from, outcome: 'completed' });
     else onChange({ node: from, field: '', op: 'eq', value: '' });
-  };
-  const readValue = (text: string): unknown => {
-    try { return JSON.parse(text); } catch { return text; }
   };
   return (
     <fieldset className="wf-fieldset" disabled={disabled}>
@@ -622,24 +677,26 @@ function GuardFields({ node, from, disabled, onChange }: { node: DesignNode; fro
       )}
       {when && mode === 'field' && (
         <>
-          <Field label="Field" hint="A property of the output schema of the tested node.">
-            {(a) => (<input {...a} className="settings-input" value={when.field ?? ''} onChange={(e) => onChange({ ...when, field: e.target.value })} />)}
+          <Field label="Field" hint={fieldHint}>
+            {(a) => (<>
+              <input {...a} className="settings-input" list={declared.length > 0 ? listId : undefined} value={typeof when.field === 'string' ? when.field : String(when.field ?? '')}
+                onChange={(e) => onChange({ ...when, field: e.target.value })} />
+              {declared.length > 0 && <datalist id={listId}>{declared.map((f) => <option key={f} value={f} />)}</datalist>}
+            </>)}
           </Field>
           <Field label="Comparison">
-            {(a) => (<select {...a} className="settings-input" value={when.op ?? (when.value !== undefined ? 'eq' : 'exists')} onChange={(e) => {
-              const op = e.target.value;
-              const next: Guard = { ...when, op };
-              if (op === 'exists') delete next.value;
+            {(a) => (<select {...a} className="settings-input" value={op} onChange={(e) => {
+              const chosen = e.target.value;
+              const next: Guard = { ...when, op: chosen };
+              if (chosen === 'exists') delete next.value;
               else if (next.value === undefined) next.value = '';
               onChange(next);
             }}>
-              {GUARD_OPS.map((op) => <option key={op} value={op}>{op}</option>)}
+              {GUARD_OPS.map((o) => <option key={o} value={o}>{o}</option>)}
             </select>)}
           </Field>
-          {when.op !== 'exists' && (
-            <Field label="Value" hint="JSON (a number, true, a list) or plain text.">
-              {(a) => (<input {...a} className="settings-input" value={valueDraft} onChange={(e) => { setValueDraft(e.target.value); onChange({ ...when, value: readValue(e.target.value) }); }} />)}
-            </Field>
+          {op !== 'exists' && (
+            <GuardValueInput value={when.value} onChange={(value) => onChange({ ...when, value })} />
           )}
         </>
       )}
@@ -671,7 +728,7 @@ function ConfigPanel({ doc, node, edge, disabled, onChange, onSelect, onRemove, 
       <section className="wf-panel" aria-labelledby="wf-panel-title">
         <h3 id="wf-panel-title" className="wf-panel-title">Connection {edge.from} to {edge.to}</h3>
         <p className="hint">{edge.to} needs {edge.from}: it starts after {edge.from} ends.{edge.label ? ` Guarded: ${edge.label}.` : ''}</p>
-        {target && <GuardFields node={target} from={edge.from} disabled={disabled} onChange={(when) => onChange(setGuard(doc, target.id, when))} />}
+        {target && <GuardFields node={target} from={edge.from} tested={designNodes(doc).find((n) => n.id === edge.from) ?? null} disabled={disabled} onChange={(when) => onChange(setGuard(doc, target.id, when))} />}
         <div className="wf-panel-actions">
           <button type="button" className="btn btn-danger btn-sm" disabled={disabled} onClick={onRemove}>Remove connection</button>
         </div>
@@ -689,6 +746,7 @@ function ConfigPanel({ doc, node, edge, disabled, onChange, onSelect, onRemove, 
     );
   }
   const others = designNodes(doc).filter((n) => n.id !== node.id && !node.needs.includes(n.id));
+  const guardFrom = node.when?.node && node.needs.includes(node.when.node) ? node.when.node : node.needs[0] ?? '';
   const commitId = () => {
     const result = renameNode(doc, node.id, idDraft.trim());
     if ('error' in result) { setIdProblem(result.error); return; }
@@ -714,17 +772,17 @@ function ConfigPanel({ doc, node, edge, disabled, onChange, onSelect, onRemove, 
             <TextInput label="Prompt" value={node.raw.prompt} disabled={disabled} optional={false} multiline hint="May use {{input}}, {{inputs.<name>}} and {{nodes.<id>.output.<field>}}." onChange={(value) => set('prompt', value ?? '')} />
             <TextInput label="Vendor" value={node.raw.vendor} disabled={disabled} hint="Empty: the agent's own." onChange={(value) => set('vendor', value)} />
             <TextInput label="Model" value={node.raw.model} disabled={disabled} hint="Empty: the agent's own." onChange={(value) => set('model', value)} />
-            <NumberInput label="Timeout (seconds)" value={node.raw.timeoutSecs} disabled={disabled} hint="At most the agent's own." onChange={(value) => set('timeoutSecs', value)} />
-            <NumberInput label="Retries" value={node.raw.retries} disabled={disabled} hint="0 to 5, at most the agent's own." onChange={(value) => set('retries', value)} />
-            <NumberInput label="Cost limit (USD)" value={node.raw.maxCostUsd} disabled={disabled} integer={false} hint="At most the agent's own per-run limit." onChange={(value) => set('maxCostUsd', value)} />
-            <SchemaInput value={node.raw.output} disabled={disabled} onChange={(value) => set('output', value)} />
+            <NumberInput owner={node.id} label="Timeout (seconds)" value={node.raw.timeoutSecs} disabled={disabled} hint="At most the agent's own." onChange={(value) => set('timeoutSecs', value)} />
+            <NumberInput owner={node.id} label="Retries" value={node.raw.retries} disabled={disabled} hint="0 to 5, at most the agent's own." onChange={(value) => set('retries', value)} />
+            <NumberInput owner={node.id} label="Cost limit (USD)" value={node.raw.maxCostUsd} disabled={disabled} integer={false} hint="At most the agent's own per-run limit." onChange={(value) => set('maxCostUsd', value)} />
+            <SchemaInput owner={node.id} value={node.raw.output} disabled={disabled} onChange={(value) => set('output', value)} />
           </>
         )}
         {node.kind === 'approval' && (
-          <NumberInput label="Timeout (seconds)" value={node.raw.timeoutSecs} disabled={disabled} hint="Empty: no timeout. Without an answer in time the node fails." onChange={(value) => set('timeoutSecs', value)} />
+          <NumberInput owner={node.id} label="Timeout (seconds)" value={node.raw.timeoutSecs} disabled={disabled} hint="Empty: no timeout. Without an answer in time the node fails." onChange={(value) => set('timeoutSecs', value)} />
         )}
         {node.kind === 'wait' && (
-          <NumberInput label="Wait (seconds)" value={node.raw.secs} disabled={disabled} hint="1 to 604800 (seven days)." onChange={(value) => set('secs', value)} />
+          <NumberInput owner={node.id} label="Wait (seconds)" value={node.raw.secs} disabled={disabled} hint="1 to 604800 (seven days)." onChange={(value) => set('secs', value)} />
         )}
       </fieldset>
       <fieldset className="wf-fieldset" disabled={disabled}>
@@ -753,7 +811,7 @@ function ConfigPanel({ doc, node, edge, disabled, onChange, onSelect, onRemove, 
         )}
       </fieldset>
       {node.needs.length > 0 && (
-        <GuardFields node={node} from={node.when?.node && node.needs.includes(node.when.node) ? node.when.node : node.needs[0]!} disabled={disabled} onChange={(when) => onChange(setGuard(doc, node.id, when))} />
+        <GuardFields node={node} from={guardFrom} tested={designNodes(doc).find((n) => n.id === guardFrom) ?? null} disabled={disabled} onChange={(when) => onChange(setGuard(doc, node.id, when))} />
       )}
       <div className="wf-panel-actions">
         <button type="button" className="btn btn-danger btn-sm" disabled={disabled} onClick={onRemove}>Remove node</button>

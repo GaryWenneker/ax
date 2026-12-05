@@ -523,3 +523,30 @@ async fn s11_step_thirteen_adds_node_limits_attempts_and_workflow_targets() {
     let second = sqlx::query(insert).bind("w3").execute(&pool).await;
     assert!(second.is_err(), "two workflow runs share a fire key");
 }
+
+/// SPEC-10 U6, scenario 8 (review round 1): step 14 adds a workflow run's
+/// retry epoch to a store that recorded step 13. Old workflow runs are on
+/// epoch 0.
+#[tokio::test]
+async fn s12_step_fourteen_adds_the_retry_epoch_of_a_workflow_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("a.db"), false).await;
+    ensure_schema(&pool).await.unwrap();
+    script(
+        &pool,
+        "ALTER TABLE orch_workflow_runs DROP COLUMN epoch;
+         INSERT INTO orch_workflow_runs (id, workflow_id, workflow_version, body, state, created_at)
+             VALUES ('w1', 'ship', 1, '{}', 'running', 1);
+         DELETE FROM orch_schema_version WHERE step >= 14",
+    )
+    .await;
+    assert_eq!(schema_version(&pool).await.unwrap(), 13);
+    ensure_schema(&pool).await.unwrap();
+    assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
+    const { assert!(SCHEMA_VERSION >= 14) };
+    let epoch: i64 = sqlx::query_scalar("SELECT epoch FROM orch_workflow_runs WHERE id = 'w1'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(epoch, 0);
+}

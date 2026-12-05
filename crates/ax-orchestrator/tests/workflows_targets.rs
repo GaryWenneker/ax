@@ -420,3 +420,52 @@ async fn the_description_says_it_starts_the_workflow() {
     let text = describe::schedule(&schedule).text;
     assert!(text.contains("starts workflow flow"), "{text}");
 }
+
+/// Review round 1: `parallel` starts a workflow run per fire only while
+/// fewer than `maxConcurrent` of the schedule's workflow runs are going; a
+/// fire over it is skipped. `queue` (a workflow run does not wait in a
+/// queue) starts each fire.
+#[tokio::test]
+async fn parallel_is_bounded_by_max_concurrent_and_queue_starts_each_fire() {
+    let f = fixture().await;
+    target(
+        &f,
+        "pair",
+        json!({ "kind": "manual" }),
+        json!({ "overlap": "parallel", "maxConcurrent": 2 }),
+    )
+    .await;
+    for key in ["r1", "r2"] {
+        schedule::trigger_fired(&f.registry, "pair", "gary", Some(key))
+            .await
+            .unwrap();
+    }
+    let held = schedule::trigger_fired(&f.registry, "pair", "gary", Some("r3")).await;
+    assert!(held.is_err(), "{held:?}");
+    let last = schedule::get(&f.pool, "pair")
+        .await
+        .unwrap()
+        .last_fire
+        .unwrap();
+    assert_eq!(last.outcome, "skipped", "{last:?}");
+    assert!(
+        last.reason
+            .contains("2 workflow runs are going; the limit is 2"),
+        "{last:?}"
+    );
+    assert_eq!(workflow_runs(&f.pool, "pair").await.len(), 2);
+
+    target(
+        &f,
+        "line",
+        json!({ "kind": "manual" }),
+        json!({ "overlap": "queue" }),
+    )
+    .await;
+    for key in ["r1", "r2", "r3"] {
+        schedule::trigger_fired(&f.registry, "line", "gary", Some(key))
+            .await
+            .unwrap();
+    }
+    assert_eq!(workflow_runs(&f.pool, "line").await.len(), 3);
+}
