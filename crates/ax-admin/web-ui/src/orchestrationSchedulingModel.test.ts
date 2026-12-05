@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, refusedFire, policyWords, scheduleBody, scheduleForm,
   scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT, nextTimesOf, nextUpcoming,
-  upcomingWeekEnd, upcomingInWeek, NOT_FIRING, noFireTimeText, calendar, previewTimesOf, lastFireOf, restoredAsLoading, zoneOptions, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when, zonedToUtc, zoneReadable, CALENDAR_HINT,
+  upcomingWeekEnd, upcomingInWeek, NOT_FIRING, noFireTimeText, calendar, previewTimesOf, lastFireOf, restoredAsLoading, upcomingPassed, zoneOptions, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when, zonedToUtc, zoneReadable, CALENDAR_HINT,
 } from './orchestrationModel.ts';
 import { eventDetailOf, eventQuery, eventRows, runsFilterOf, EVENT_OUTCOMES } from './orchestrationPagesModel.ts';
 
@@ -534,4 +534,31 @@ test('review 09-4: an answer the server sent empty stays empty while the next re
   assert.equal(restoredAsLoading(inMemory, () => true, () => true).loading, true);
   // A restored answer is loading even when it was empty: it may be old.
   assert.equal(restoredAsLoading({ ...inMemory, at: 0, refreshing: false }, () => true, () => false).loading, true);
+});
+
+// Review 09-5 (admin).
+
+test('review 09-5: only an answer with a time that has passed is stale; times past the week are not', () => {
+  const now = Date.UTC(2026, 11, 7, 9, 0);
+  const entry = (at: number) => ({ at }) as unknown as Parameters<typeof upcomingPassed>[0][number];
+  // A fire after the end of the seventh day but inside the server's window: nothing passed.
+  assert.equal(upcomingPassed([entry(now + 7 * 86_400_000 - 60_000)], now), false);
+  assert.equal(upcomingPassed([], now), false);
+  // A time before now has passed since the answer was read.
+  assert.equal(upcomingPassed([entry(now - 1), entry(now + 3_600_000)], now), true);
+});
+
+test('review 09-5: an unchanged edit keeps the stored window when the browser cannot read the zone', () => {
+  const stored = {
+    id: 'x', agent: 'a', timezone: 'Factory', trigger: { kind: 'cron', expression: '0 6 * * *' },
+    startAt: Date.UTC(2027, 0, 1), endAt: Date.UTC(2027, 5, 1), overlap: 'skip', missed: 'runOnce', prompt: '',
+  };
+  assert.equal(zoneReadable('Factory'), false);
+  const out = editedSchedule(stored, scheduleForm(stored));
+  assert.equal(out.startAt, stored.startAt);
+  assert.equal(out.endAt, stored.endAt);
+  // A readable zone still saves what the form says: a cleared end goes away.
+  const readable = { ...stored, timezone: 'Europe/Amsterdam' };
+  const cleared = editedSchedule(readable, { ...scheduleForm(readable), endAt: '' });
+  assert.equal('endAt' in cleared, false);
 });

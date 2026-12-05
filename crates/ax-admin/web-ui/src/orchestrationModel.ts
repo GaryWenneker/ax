@@ -766,6 +766,11 @@ export function editedSchedule(stored: unknown, form: ScheduleForm): Record<stri
   }
   const sameTime = (value: unknown, wall: string) => num(value) !== null && wall !== '' && wallTimeIn(num(value)!, form.timezone) === wall;
   for (const key of ['startAt', 'endAt'] as const) if (sameTime(before[key], form[key])) result[key] = before[key];
+  // A zone this browser cannot read shows a stored time as empty (scheduleForm): the user did not
+  // clear it, so it goes back as stored (review 09-5, AOO-07-05).
+  if (!zoneReadable(form.timezone)) {
+    for (const key of ['startAt', 'endAt'] as const) if (form[key] === '' && num(before[key]) !== null) result[key] = before[key];
+  }
   const storedTrigger = isRecord(before.trigger) ? before.trigger : null;
   const trigger = body.trigger as Record<string, unknown>;
   if (trigger.kind === 'once' && storedTrigger?.kind === 'once' && sameTime(storedTrigger.at, form.at)) result.trigger = { ...trigger, at: storedTrigger.at };
@@ -929,6 +934,15 @@ export function upcomingWeekEnd(now: number, zone: string = viewerZone()): numbe
  * later; it holds these days except, in a week whose clock goes back an hour, a fire in the last hour
  * of the seventh day read in the first hour of today.
  */
+/**
+ * Whether an upcoming answer went stale: one of its times has passed since it was read (review 09-5).
+ * A time after the end of the seventh day is still ahead, so an answer holding only such times is a
+ * true "nothing this week", not an old one.
+ */
+export function upcomingPassed(entries: readonly UpcomingEntry[], now: number): boolean {
+  return entries.some((entry) => entry.at < now);
+}
+
 export function upcomingInWeek(entries: readonly UpcomingEntry[], now: number, zone: string = viewerZone()): UpcomingEntry[] {
   const end = upcomingWeekEnd(now, zone);
   return entries.filter((entry) => entry.at >= now && entry.at < end);

@@ -2071,8 +2071,8 @@ pub struct Pruned {
 }
 
 /// Remove the logs, snapshots and output of finished runs that ended before
-/// `before_ms`, and processed events older than that. The run rows and their
-/// state changes stay.
+/// `before_ms`, and processed events older than that, except the event a
+/// debounced fire still waits on. The run rows and their state changes stay.
 pub async fn prune(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
     ensure_schema(pool).await?;
     let log_lines = sqlx::query(
@@ -2104,11 +2104,16 @@ pub async fn prune(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
     .await?
     .rows_affected();
     tx.commit().await?;
-    let events = sqlx::query("DELETE FROM orch_events WHERE processed_at IS NOT NULL AND at < ?1")
-        .bind(before_ms)
-        .execute(pool)
-        .await?
-        .rows_affected();
+    // The event a debounced fire still waits on stays until the fire is made
+    // (review 09 round 5).
+    let events = sqlx::query(
+        "DELETE FROM orch_events WHERE processed_at IS NOT NULL AND at < ?1
+           AND id NOT IN (SELECT event_id FROM orch_event_pending)",
+    )
+    .bind(before_ms)
+    .execute(pool)
+    .await?
+    .rows_affected();
     // Worktrees a run kept (its agent keeps them, or it failed with changes).
     let kept: Vec<(String, String)> = sqlx::query_as(
         "SELECT id, workdir FROM orch_runs

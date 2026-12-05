@@ -9,7 +9,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
   CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, lastFireOf, mergeLogs, nextRunCall, nextUpcoming, runRows,
-  restoredAsLoading, scheduleStatusWithFire, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
+  restoredAsLoading, scheduleStatusWithFire, upcomingPassed, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
   type Cell, type LogLine, type Row, type UpcomingTime,
 } from '../orchestrationModel';
 import { auditRows, limitsBody, limitsForm, overviewFacts, runsFilterOf, type LimitsForm } from '../orchestrationPagesModel';
@@ -173,7 +173,7 @@ export function useUpcoming(): { query: Query; now: number } {
     query: restoredAsLoading(
       query,
       (data) => upcomingInWeek(upcomingOf(data).entries, now, zone).length === 0,
-      (data) => upcomingOf(data).entries.length > 0,
+      (data) => upcomingPassed(upcomingOf(data).entries, now),
     ),
     now,
   };

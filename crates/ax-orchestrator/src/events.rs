@@ -759,7 +759,11 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
 /// replaced one is `debounced`), and the fire happens once no event came for
 /// `debounceSecs`, or `maxWaitSecs` after the first, with the last payload
 /// (SPEC-09 C3). An event handled after a later event of the schedule (a
-/// retry once a lease ran out) is `debounced` and opens no fire of its own.
+/// retry once a lease ran out) is `debounced` and opens no fire of its own
+/// when that later event came within `debounceSecs` of it, as it joined its
+/// burst. Otherwise its own burst ended before the later event came, and it
+/// fires as that burst: it waits as usual, or, when a newer burst holds the
+/// schedule's pending fire, fires at once and leaves that one alone.
 /// A pending fire that comes due more than `maxAgeSecs`
 /// after its deadline (the module was off, the kill switch on) is
 /// `expired` instead, per event and as the last fire; one the window or the
@@ -985,9 +989,24 @@ async fn handle(
             .trigger
             .max_wait_secs()
             .unwrap_or(*debounce_secs);
-        return fold(pool, record, event, *debounce_secs, wait).await;
+        return match fold(pool, record, event, *debounce_secs, wait).await? {
+            Folded::Done => Ok(()),
+            Folded::FireNow { deadline } => {
+                fire_waited(registry, pool, record, event, deadline, now, created).await
+            }
+        };
     }
     fire_event(registry, pool, record, event, now, created).await
+}
+
+/// What [`fold`] left to do.
+enum Folded {
+    /// The event waits, joined a burst, or was `debounced`.
+    Done,
+    /// The event is a retry whose own burst ended before a later event of
+    /// the schedule came, and a newer burst holds the schedule's row: it
+    /// fires now, on its own, with this deadline.
+    FireNow { deadline: i64 },
 }
 
 /// Make `event` the pending fire of a debounced schedule, or fold it into
@@ -999,31 +1018,33 @@ async fn fold(
     event: &Event,
     debounce_secs: u64,
     max_wait_secs: u64,
-) -> Result<()> {
+) -> Result<Folded> {
     let schedule_id = record.schedule.id.as_str();
     let debounce = (debounce_secs as i64).saturating_mul(1000);
     let wait = (max_wait_secs as i64).saturating_mul(1000);
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    // An event handled after a later one of the schedule (a retry once the
-    // lease of a pass that died ran out) belongs to a burst that already
-    // went on without it: it opens no fire of its own (SPEC-09 C3, U9). Only
-    // a later event that joined a burst counts; one refused for its own sake
-    // (too old, too deep, from the agent itself, outside the window) never
-    // did, so it holds nothing back.
-    let later_handled: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM orch_event_outcomes o JOIN orch_events e ON e.id = o.event_id
+    // An event handled after a later one of the schedule is a retry once the
+    // lease of a pass that died ran out (SPEC-09 C3, U9). Only a later event
+    // that joined a burst counts; one refused for its own sake (too old, too
+    // deep, from the agent itself, outside the window) never did, so it
+    // holds nothing back. The earliest such event that came within the
+    // debounce of this one would have joined its burst: that burst went on
+    // without this event, which opens no fire of its own. A later event that
+    // came after it started a new burst: this event's own burst ended
+    // without it (review 09 round 5).
+    let later: Option<i64> = sqlx::query_scalar(
+        "SELECT MIN(e.at) FROM orch_event_outcomes o JOIN orch_events e ON e.id = o.event_id
          WHERE o.schedule_id = ?1
            AND o.outcome IN ('pending', 'debounced', 'started', 'skipped', 'cooldown',
                              'rate_limited', 'refused', 'missed')
-           AND (e.at > ?2 OR (e.at = ?2 AND e.rowid > (SELECT rowid FROM orch_events WHERE id = ?3)))
-         LIMIT 1",
+           AND (e.at > ?2 OR (e.at = ?2 AND e.rowid > (SELECT rowid FROM orch_events WHERE id = ?3)))",
     )
     .bind(schedule_id)
     .bind(event.at)
     .bind(&event.id)
-    .fetch_optional(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
-    if later_handled.is_some() {
+    if later.is_some_and(|at| at <= event.at.saturating_add(debounce)) {
         let outcome = EventOutcome {
             event_id: event.id.clone(),
             schedule_id: schedule_id.to_string(),
@@ -1034,7 +1055,7 @@ async fn fold(
         };
         record_outcome_with(&mut *tx, &outcome).await?;
         tx.commit().await?;
-        return Ok(());
+        return Ok(Folded::Done);
     }
     let current: Option<(String, i64, i64)> = sqlx::query_as(
         "SELECT event_id, first_at, last_at FROM orch_event_pending WHERE schedule_id = ?1",
@@ -1042,6 +1063,24 @@ async fn fold(
     .bind(schedule_id)
     .fetch_optional(&mut *tx)
     .await?;
+    // A retry whose own burst ended before the later events came. With no
+    // waiting fire it opens one as usual, which the pass fires at once when
+    // its deadline has passed. When a newer burst holds the row, that row is
+    // left alone and this event fires now, by itself: no event can join its
+    // burst any more, as one after its end was already handled. That holds
+    // even in the rare case its deadline is still ahead (an event stamped
+    // ahead of the pass's clock), so it fires a little early rather than
+    // never.
+    if later.is_some() {
+        if let Some((_, _, last)) = &current {
+            if *last > event.at {
+                tx.commit().await?;
+                return Ok(Folded::FireNow {
+                    deadline: event.at.saturating_add(debounce.min(wait)),
+                });
+            }
+        }
+    }
     // The latest fire time on the schedule's clock, as a schedule's other
     // times are shown: `2026-03-29 03:00 +02:00 Europe/Amsterdam`.
     let waiting = |first: i64| {
@@ -1099,7 +1138,7 @@ async fn fold(
         }
     }
     tx.commit().await?;
-    Ok(())
+    Ok(Folded::Done)
 }
 
 /// The `debounced` reason of an event handled after a later event of the
@@ -1135,7 +1174,9 @@ async fn fire_due(
 /// module switched off), the row is put back, so the next pass fires it,
 /// unless the schedule was paused, changed or deleted since the claim: then
 /// the event is `refused` with why, as the pause, save or delete would have
-/// dropped it.
+/// dropped it. When a newer burst took the row meanwhile, the event is
+/// `refused` as well, with the error, and the newer burst keeps its row. An
+/// event removed before its fire is `refused` as removed.
 async fn fire_pending(
     registry: &Registry,
     pool: &SqlitePool,
@@ -1159,10 +1200,17 @@ async fn fire_pending(
     let Some((seen_updated_at, seen_version)) = claimed else {
         return Ok(());
     };
-    let Ok(event) = get(pool, &event_id).await else {
-        return Ok(());
-    };
     let fired = async {
+        // The retention keeps the event of a waiting fire; one removed all
+        // the same is said, not dropped in silence (review 09 round 5).
+        let event = match get(pool, &event_id).await {
+            Ok(event) => event,
+            Err(Error::NotFound(_)) => {
+                let reason = REMOVED.to_string();
+                return note(pool, &event_id, &schedule_id, None, "refused", reason).await;
+            }
+            Err(error) => return Err(error),
+        };
         let record = match schedule::get(pool, &schedule_id).await {
             Ok(record) => record,
             // Deleted after this pass took the row; the outcome row stays,
@@ -1188,30 +1236,10 @@ async fn fire_pending(
         if !listens {
             return ignore(pool, &record, &event, "refused", CHANGED.to_string()).await;
         }
-        // The deadline itself is exempt from maxAgeSecs: the event was young
-        // enough when it entered, so a quiet period as long as the max age
-        // still fires (review 09 M1). A fire that comes due long after its
-        // deadline (the module was off, the kill switch on, ax not running)
-        // is checked against it from the deadline (review 09 round 3).
-        if let Trigger::Event { max_age_secs, .. } = &record.schedule.trigger {
-            let late = now.saturating_sub(deadline);
-            if late > (*max_age_secs as i64).saturating_mul(1000) {
-                let reason = format!(
-                    "the pending fire came due {} seconds ago; maxAgeSecs is {max_age_secs}",
-                    late / 1000
-                );
-                return refuse_fire(pool, &record, &event, now, "expired", reason).await;
-            }
-        }
-        // Refused by the window or the hop limit: the event's outcome only,
-        // as for an event without debounce; no last fire.
-        if let Some((outcome, reason)) = refusal(&record, &event, now, Age::Skip) {
-            return ignore(pool, &record, &event, outcome, reason).await;
-        }
-        fire_event(registry, pool, &record, &event, now, created).await
+        fire_waited(registry, pool, &record, &event, deadline, now, created).await
     }
     .await;
-    if fired.is_err() {
+    if let Err(error) = &fired {
         // Put back only while the schedule is as the claim saw it: a pause,
         // save or delete since then found no row to drop, so the put back
         // must not bring the fire back (review 09 round 4). A newer burst
@@ -1241,28 +1269,59 @@ async fn fire_pending(
             .fetch_optional(pool)
             .await?;
             let reason = match now_stored {
-                None => Some(DELETED),
-                Some((0, _, _)) => Some(PAUSED),
-                Some((_, _, version)) if Some(version) != seen_version => Some(CHANGED),
+                None => DELETED.to_string(),
+                Some((0, _, _)) => PAUSED.to_string(),
+                Some((_, _, version)) if Some(version) != seen_version => CHANGED.to_string(),
                 // Paused and resumed again since the claim.
-                Some((_, updated_at, _)) if Some(updated_at) != seen_updated_at => Some(PAUSED),
-                // Unchanged: a newer burst holds the row.
-                Some(_) => None,
+                Some((_, updated_at, _)) if Some(updated_at) != seen_updated_at => {
+                    PAUSED.to_string()
+                }
+                // Unchanged: a newer burst started meanwhile and holds the
+                // row. This burst is not brought back over it; its event
+                // says why, so it does not stay `pending` for ever (review
+                // 09 round 5).
+                Some(_) => {
+                    format!("the fire failed ({error}) and a later event of the schedule now waits")
+                }
             };
-            if let Some(reason) = reason {
-                note(
-                    pool,
-                    &event_id,
-                    &schedule_id,
-                    None,
-                    "refused",
-                    reason.to_string(),
-                )
-                .await?;
-            }
+            note(pool, &event_id, &schedule_id, None, "refused", reason).await?;
         }
     }
     fired
+}
+
+/// Fire a debounced burst whose last event is `event` and whose deadline is
+/// `deadline`, through the schedule's fire path. The deadline itself is
+/// exempt from maxAgeSecs: the event was young enough when it entered, so a
+/// quiet period as long as the max age still fires (review 09 M1). A fire
+/// that comes due long after its deadline (the module was off, the kill
+/// switch on, ax not running) is checked against it from the deadline
+/// (review 09 round 3).
+async fn fire_waited(
+    registry: &Registry,
+    pool: &SqlitePool,
+    record: &ScheduleRecord,
+    event: &Event,
+    deadline: i64,
+    now: i64,
+    created: &mut Vec<Run>,
+) -> Result<()> {
+    if let Trigger::Event { max_age_secs, .. } = &record.schedule.trigger {
+        let late = now.saturating_sub(deadline);
+        if late > (*max_age_secs as i64).saturating_mul(1000) {
+            let reason = format!(
+                "the pending fire came due {} seconds ago; maxAgeSecs is {max_age_secs}",
+                late / 1000
+            );
+            return refuse_fire(pool, record, event, now, "expired", reason).await;
+        }
+    }
+    // Refused by the window or the hop limit: the event's outcome only,
+    // as for an event without debounce; no last fire.
+    if let Some((outcome, reason)) = refusal(record, event, now, Age::Skip) {
+        return ignore(pool, record, event, outcome, reason).await;
+    }
+    fire_event(registry, pool, record, event, now, created).await
 }
 
 /// The refusal of a pending fire whose schedule was paused, changed or
@@ -1270,6 +1329,8 @@ async fn fire_pending(
 const PAUSED: &str = "the schedule was paused before it fired";
 const CHANGED: &str = "the schedule was changed before it fired";
 const DELETED: &str = "the schedule was deleted before it fired";
+/// The refusal of a pending fire whose event was removed before it fired.
+const REMOVED: &str = "the event was removed before it fired";
 
 /// Why a schedule's pending fire is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
