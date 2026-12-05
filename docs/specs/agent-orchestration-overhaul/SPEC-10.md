@@ -2,7 +2,7 @@
 
 Master spec: [SPEC.md](SPEC.md) · Plan: [PLAN-10.md](PLAN-10.md) · Previous: [SPEC-09.md](SPEC-09.md)
 
-Status: **draft, waiting for the owner.** Nothing in this spec is built before the owner answers Q10-1 … Q10-9. Scope: the owner's instruction "Continue" after phase 09 (2026-12-05), which follows PLAN-10. Everything is built in the headless ax and the headless admin; `crates/ax-web` and `crates/ax-desktop-client` are not touched.
+Status: **approved by the owner on 2026-12-05**, with the recommended answer to every question: Q10-1 "Correct, move to 12", Q10-2 "Guards + targets", Q10-3 "Output schema", Q10-4 and Q10-5 "Blocked + retries", Q10-6 "Workflow template", Q10-7 "Agent limits only", Q10-8 "No new dependency" and Q10-9 "Layout block". U1-U8 stand as written. Scope: the owner's instruction "Continue" after phase 09 (2026-12-05), which follows PLAN-10. Everything is built in the headless ax and the headless admin; `crates/ax-web` and `crates/ax-desktop-client` are not touched.
 
 ## Audit (base `07348dad`)
 
