@@ -271,8 +271,12 @@ export function renameNode(doc: WorkflowDoc, id: string, next: string): { doc: W
     if (typeof raw.prompt === 'string') out.prompt = renameMappings(raw.prompt, id, next);
     return out;
   });
+  // A leftover entry under the new id (a node removed by hand from the
+  // text) is dropped first, so it cannot move the renamed node.
   const layout: Record<string, unknown> = {};
-  for (const [key, p] of Object.entries(layoutOf(doc))) layout[key === id ? next : key] = p;
+  for (const [key, p] of Object.entries(layoutOf(doc))) {
+    if (key !== next) layout[key === id ? next : key] = p;
+  }
   return { doc: isRecord(doc.layout) ? { ...renamed, layout } : renamed };
 }
 

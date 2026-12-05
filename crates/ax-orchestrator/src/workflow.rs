@@ -1950,14 +1950,41 @@ async fn step(
     message: &str,
     ready_at: Option<i64>,
 ) -> Result<bool> {
-    step_fenced(pool, run, node, from, to, message, ready_at, None).await
+    step_fenced(pool, run, node, from, to, message, ready_at, None, None).await
+}
+
+/// What an advance read of the node itself and decided a step on: the
+/// attempt it was on, the run it held (an agent node) and the time its wait
+/// or approval timeout ends (a wait or approval node). A step decided on
+/// the node's own read changes the node only while it still holds all of
+/// that: a person's cancel and retry between the read and the step moved
+/// it to a new attempt (a new run, a new deadline), which the stale step
+/// must not end (SPEC-10 U6, scenario 8).
+#[derive(Debug, Clone, Copy)]
+struct Held<'a> {
+    attempt: i64,
+    run_id: Option<&'a str>,
+    ready_at: Option<i64>,
+}
+
+/// The SQL that keeps a step to the node `Held` describes; `?{a}`, `?{r}`
+/// and `?{t}` are the parameters bound to its attempt, run and deadline
+/// (NULL for the attempt when there is no `Held`, which fences nothing).
+fn held_clause(a: u8, r: u8, t: u8) -> String {
+    format!(
+        "AND (?{a} IS NULL OR (attempt = ?{a}
+               AND (?{r} IS NULL OR run_id = ?{r})
+               AND (?{t} IS NULL OR ready_at = ?{t})))"
+    )
 }
 
 /// [`step`] that also needs the workflow run on retry epoch `epoch` (when
 /// given): a step an advance decided on the node states it read changes
 /// nothing once a person's retry turned one of them back (SPEC-10 U6,
 /// scenario 8). Every step decided on other nodes' states (a need, a guard)
-/// is fenced so.
+/// is fenced so. With `held`, the node must also still hold what the
+/// advance read of it (see [`Held`]): every step decided on the node's own
+/// read is fenced so.
 #[allow(clippy::too_many_arguments)]
 async fn step_fenced(
     pool: &SqlitePool,
@@ -1968,18 +1995,20 @@ async fn step_fenced(
     message: &str,
     ready_at: Option<i64>,
     epoch: Option<i64>,
+    held: Option<Held<'_>>,
 ) -> Result<bool> {
     let mut tx = pool.begin().await?;
     sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
         .bind(run)
         .execute(&mut *tx)
         .await?;
-    let moved = sqlx::query(
+    let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE orch_workflow_nodes SET state = ?1, message = ?2, ready_at = COALESCE(?3, ready_at)
-         WHERE workflow_run_id = ?4 AND node_id = ?5 AND state = ?6
+         WHERE workflow_run_id = ?4 AND node_id = ?5 AND state = ?6 {}
            AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?4 AND state = 'running'
                        AND (?7 IS NULL OR epoch = ?7))",
-    )
+        held_clause(8, 9, 10)
+    )))
     .bind(to)
     .bind(crate::redact(message))
     .bind(ready_at)
@@ -1987,6 +2016,9 @@ async fn step_fenced(
     .bind(node)
     .bind(from)
     .bind(epoch)
+    .bind(held.map(|held| held.attempt))
+    .bind(held.and_then(|held| held.run_id))
+    .bind(held.and_then(|held| held.ready_at))
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -2020,7 +2052,10 @@ fn next_attempt(run: u8, node: u8) -> String {
 
 /// [`step`] to a new attempt: the node's attempt goes up when the attempt
 /// it was on has a run, its output of that attempt is dropped, and with
-/// `retried` it used one of its own retries. Same fence as [`step`].
+/// `retried` it used one of its own retries. Same fence as [`step`], and
+/// the node must still hold what the advance read of it (`held`): the step
+/// is decided on the run of the attempt it is on.
+#[allow(clippy::too_many_arguments)]
 async fn step_attempt(
     pool: &SqlitePool,
     run: &str,
@@ -2029,6 +2064,7 @@ async fn step_attempt(
     to: &str,
     message: &str,
     retried: bool,
+    held: Held<'_>,
 ) -> Result<bool> {
     let mut tx = pool.begin().await?;
     sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
@@ -2038,9 +2074,10 @@ async fn step_attempt(
     let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE orch_workflow_nodes SET state = ?1, message = ?2, retries_used = retries_used + ?3,
             attempt = {}, output = NULL, output_error = NULL
-         WHERE workflow_run_id = ?4 AND node_id = ?5 AND state = ?6
+         WHERE workflow_run_id = ?4 AND node_id = ?5 AND state = ?6 {}
            AND EXISTS (SELECT 1 FROM orch_workflow_runs WHERE id = ?4 AND state = 'running')",
-        next_attempt(4, 5)
+        next_attempt(4, 5),
+        held_clause(7, 8, 9)
     )))
     .bind(to)
     .bind(crate::redact(message))
@@ -2048,6 +2085,9 @@ async fn step_attempt(
     .bind(run)
     .bind(node)
     .bind(from)
+    .bind(held.attempt)
+    .bind(held.run_id)
+    .bind(held.ready_at)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -2330,7 +2370,35 @@ impl Advancing<'_> {
         ready_at: Option<i64>,
     ) -> Result<bool> {
         let epoch = Some(self.epoch);
-        step_fenced(self.pool, self.id, node, from, to, message, ready_at, epoch).await
+        step_fenced(
+            self.pool, self.id, node, from, to, message, ready_at, epoch, None,
+        )
+        .await
+    }
+
+    /// [`step_fenced`] on this pass's retry epoch for a step decided on the
+    /// node's own read: the node must still hold `held`.
+    async fn step_own(
+        &self,
+        node: &str,
+        from: &str,
+        to: &str,
+        message: &str,
+        held: Held<'_>,
+    ) -> Result<bool> {
+        let epoch = Some(self.epoch);
+        step_fenced(
+            self.pool,
+            self.id,
+            node,
+            from,
+            to,
+            message,
+            None,
+            epoch,
+            Some(held),
+        )
+        .await
     }
 
     /// The node's run ended: the node completes, is cancelled, is blocked
@@ -2340,6 +2408,13 @@ impl Advancing<'_> {
     async fn run_ended(&self, node: &Node, mine: &NodeStatus, run: &Run) -> Result<()> {
         let (pool, id) = (self.pool, self.id);
         let state = run.state.as_str();
+        // Every step below is decided on this run of the attempt read: it
+        // changes the node only while the node is still on both.
+        let held = Held {
+            attempt: mine.attempt,
+            run_id: Some(&run.id),
+            ready_at: None,
+        };
         match run.state {
             RunState::Completed => {
                 // A declared output that did not match fails the node; the
@@ -2356,20 +2431,26 @@ impl Advancing<'_> {
                     let why = why.unwrap_or_else(|| {
                         "output does not match its schema: $: no result was recorded".into()
                     });
-                    step(pool, id, &node.id, "running", "failed", &why, None).await?;
+                    self.step_own(&node.id, "running", "failed", &why, held)
+                        .await?;
                 } else {
                     let message = format!("run is {state}");
-                    step(pool, id, &node.id, "running", "completed", &message, None).await?;
+                    self.step_own(&node.id, "running", "completed", &message, held)
+                        .await?;
                 }
             }
             RunState::Cancelled => {
                 let message = format!("run is {state}");
-                step(pool, id, &node.id, "running", "cancelled", &message, None).await?;
+                self.step_own(&node.id, "running", "cancelled", &message, held)
+                    .await?;
             }
             _ => {
                 let cause = last_message(pool, run).await?;
                 if let Some(reason) = run_refusal(run.state, run.started_at, &cause) {
-                    step_attempt(pool, id, &node.id, "running", "blocked", &reason, false).await?;
+                    step_attempt(
+                        pool, id, &node.id, "running", "blocked", &reason, false, held,
+                    )
+                    .await?;
                     return Ok(());
                 }
                 let retries = match &node.kind {
@@ -2395,13 +2476,18 @@ impl Advancing<'_> {
                         mine.attempt,
                         mine.retries_used + 1
                     );
-                    step_attempt(pool, id, &node.id, "running", "pending", &message, true).await?;
+                    step_attempt(
+                        pool, id, &node.id, "running", "pending", &message, true, held,
+                    )
+                    .await?;
                 } else if restart {
                     let message = format!("interrupted by a restart: {ended}");
-                    step(pool, id, &node.id, "running", "failed", &message, None).await?;
+                    self.step_own(&node.id, "running", "failed", &message, held)
+                        .await?;
                 } else {
                     let message = format!("run is {state}");
-                    step(pool, id, &node.id, "running", "failed", &message, None).await?;
+                    self.step_own(&node.id, "running", "failed", &message, held)
+                        .await?;
                 }
             }
         }
@@ -2419,9 +2505,11 @@ impl Advancing<'_> {
 /// [`runs::create_run`]). What a step decides on, the end of a need or of a
 /// run, does not change once read, except by a person's retry, which raises
 /// the workflow run's retry epoch: a step decided on other nodes' states is
-/// fenced on the epoch read before them, and a node's run is taken only on
-/// the attempt its key was built from. So a step decided on an older read
-/// is still right, or changes nothing.
+/// fenced on the epoch read before them, a step decided on the node's own
+/// run or deadline only while the node still holds that run, attempt and
+/// deadline (see [`Held`]), and a node's run is taken only on the attempt
+/// its key was built from. So a step decided on an older read is still
+/// right, or changes nothing.
 pub async fn advance(registry: &Registry, id: &str) -> Result<WorkflowRun> {
     advance_at(registry, id, now_ms()).await
 }
@@ -2513,8 +2601,16 @@ where
                         .bind(&node.id)
                         .fetch_one(pool)
                         .await?;
-                        if ready.is_some_and(|at| at <= now) {
-                            step(pool, id, &node.id, "running", "completed", "waited", None)
+                        if let Some(at) = ready.filter(|at| *at <= now) {
+                            // Decided on this wait's deadline: a wait a
+                            // person's retry started again has a new one.
+                            let held = Held {
+                                attempt: mine.attempt,
+                                run_id: None,
+                                ready_at: Some(at),
+                            };
+                            advancing
+                                .step_own(&node.id, "running", "completed", "waited", held)
                                 .await?;
                             changed = true;
                         }
@@ -2536,17 +2632,23 @@ where
                     .bind(&node.id)
                     .fetch_one(pool)
                     .await?;
-                    if ready.is_some_and(|at| at <= now) {
-                        step(
-                            pool,
-                            id,
-                            &node.id,
-                            "waiting_for_approval",
-                            "failed",
-                            "approval timed out",
-                            None,
-                        )
-                        .await?;
+                    if let Some(at) = ready.filter(|at| *at <= now) {
+                        // Decided on this deadline: an approval a person's
+                        // retry asks again has a new one.
+                        let held = Held {
+                            attempt: mine.attempt,
+                            run_id: None,
+                            ready_at: Some(at),
+                        };
+                        advancing
+                            .step_own(
+                                &node.id,
+                                "waiting_for_approval",
+                                "failed",
+                                "approval timed out",
+                                held,
+                            )
+                            .await?;
                         changed = true;
                     }
                 }

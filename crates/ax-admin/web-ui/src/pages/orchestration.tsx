@@ -451,8 +451,10 @@ export function WorkflowsPage() {
     const shown = next && { ...next, seq: ++opened.current };
     if (dirty.current) setDiscarding({ next: shown }); else setEditing(shown);
   };
-  // Edit reads first, so two clicks can cross: only the answer of the last Edit or New clicked opens.
+  // Edit reads first, so two clicks can cross: only the answer of the last Edit or New clicked opens,
+  // and a close (Close, Discard, the close after a save) drops an answer still on its way (review 10-R3 A1).
   const asked = useRef(0);
+  const dropPending = () => { asked.current += 1; };
   // A stored workflow opens as workflowShow reads it, with the keys ax does not know (SPEC-10 U4): the list leaves them out unsaid.
   const edit = async (id: string) => {
     const mine = ++asked.current;
@@ -467,7 +469,7 @@ export function WorkflowsPage() {
       toast('err', e instanceof Error ? e.message : `${id} could not be read`);
     }
   };
-  const openNew = () => { asked.current += 1; open({ source: null, version: null, unknownKeys: [] }); };
+  const openNew = () => { dropPending(); open({ source: null, version: null, unknownKeys: [] }); };
   const editingId = editing?.source ? String((JSON.parse(editing.source) as { id?: unknown }).id ?? '') : null;
   const [starting, setStarting] = useState<string | null>(null);
   const runTable = (data: unknown): Row[] => workflowRunRows(data).map((run) => ({
@@ -493,7 +495,7 @@ export function WorkflowsPage() {
         </Listing>
       </PageCard>
       {editing && <WorkflowEditor key={editing.seq} source={editing.source} version={editing.version} unknownKeys={editing.unknownKeys}
-        onClose={() => setEditing(null)} onCancel={() => open(null)} onDirty={onDirty} />}
+        onClose={() => { dropPending(); setEditing(null); }} onCancel={() => { dropPending(); open(null); }} onDirty={onDirty} />}
       {discarding && (
         <ConfirmDialog
           title="Discard the workflow changes?"
@@ -501,7 +503,7 @@ export function WorkflowsPage() {
           confirmLabel="Discard"
           cancelLabel="Keep editing"
           onCancel={() => setDiscarding(null)}
-          onConfirm={() => { const next = discarding.next; setDiscarding(null); dirty.current = false; setEditing(next); }}
+          onConfirm={() => { dropPending(); const next = discarding.next; setDiscarding(null); dirty.current = false; setEditing(next); }}
         />
       )}
       {starting && (

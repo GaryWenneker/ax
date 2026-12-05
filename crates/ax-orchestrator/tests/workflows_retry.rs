@@ -1269,3 +1269,172 @@ async fn a_reject_reason_longer_than_2000_characters_is_refused() {
         assert_eq!(state(&run, node_id), "failed");
     }
 }
+
+// ------------------------------------------- review round 3 (U6, scenario 8)
+
+/// Scenario 8, the node's own run: an advance read `work` running on run R1
+/// of attempt 1; before it steps, a person cancels the workflow run and
+/// retries `work`, whose retry starts R2 (attempt 2). The step the advance
+/// decided on R1 ("run is failed") changes nothing: attempt 2 stays running
+/// on R2 and the workflow run goes on.
+#[tokio::test]
+async fn an_advance_that_read_the_old_run_does_not_end_the_retried_attempt() {
+    let f = fixture().await;
+    save(
+        &f,
+        "own",
+        json!([{ "id": "work", "kind": "agent", "agent": "worker", "prompt": "work" }]),
+    )
+    .await;
+    let (_, second) = registry_on(f.dir.path(), &["mock"]).await;
+    let run = workflow::start(&f.registry, "own", "", "gary")
+        .await
+        .unwrap();
+    let id = run.id.clone();
+    let first = run_of(&run, "work");
+    end_run(&f.pool, &first, "failed").await;
+    let run = workflow::advance_pausing(&f.registry, &id, later(), |pass| {
+        let (second, id) = (second.clone(), id.clone());
+        async move {
+            if pass == 0 {
+                workflow::cancel(&second, &id, "gary").await.unwrap();
+                let run = workflow::retry_node(&second, &id, "work", "gary")
+                    .await
+                    .unwrap();
+                assert_eq!(state(&run, "work"), "running");
+                assert_eq!(node(&run, "work").attempt, 2);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        state(&run, "work"),
+        "running",
+        "attempt 2 ended on the run of attempt 1: {:?}",
+        node(&run, "work")
+    );
+    assert_eq!(node(&run, "work").attempt, 2);
+    assert_ne!(run_of(&run, "work"), first);
+    assert_eq!(
+        run.state, "running",
+        "the workflow run closed under a live run"
+    );
+    let stored = runs_of_node(&f.pool, &id, "work").await;
+    assert_eq!(
+        stored,
+        vec![
+            (format!("workflow:{id}:work"), "failed".to_string()),
+            (format!("workflow:{id}:work:2"), "queued".to_string()),
+        ]
+    );
+    // Attempt 2 ends as its own run does.
+    end_run(&f.pool, &run_of(&run, "work"), "completed").await;
+    let run = workflow::advance(&f.registry, &id).await.unwrap();
+    assert_eq!(state(&run, "work"), "completed");
+    assert_eq!(run.state, "completed");
+}
+
+/// The reject variant: an advance read the approval-waiting agent node on
+/// R1; a person rejects it (R1 cancelled, the node failed) and retries it,
+/// whose run R2 waits for approval. The stale "run is cancelled" step
+/// changes nothing, so R2 is not orphaned in a cancelled workflow run.
+#[tokio::test]
+async fn an_advance_that_read_a_rejected_run_does_not_cancel_the_retried_attempt() {
+    let f = fixture().await;
+    save(
+        &f,
+        "gated",
+        json!([{ "id": "work", "kind": "agent", "agent": "careful", "prompt": "work" }]),
+    )
+    .await;
+    let (_, second) = registry_on(f.dir.path(), &["mock"]).await;
+    let run = workflow::start(&f.registry, "gated", "", "gary")
+        .await
+        .unwrap();
+    let id = run.id.clone();
+    assert_eq!(live(&run, "work"), "approval-required");
+    let run = workflow::advance_pausing(&f.registry, &id, later(), |pass| {
+        let (second, id) = (second.clone(), id.clone());
+        async move {
+            if pass == 0 {
+                workflow::reject_node(&second, &id, "work", "gary", "not now")
+                    .await
+                    .unwrap();
+                let run = workflow::retry_node(&second, &id, "work", "gary")
+                    .await
+                    .unwrap();
+                assert_eq!(state(&run, "work"), "running");
+                assert_eq!(node(&run, "work").attempt, 2);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        state(&run, "work"),
+        "running",
+        "attempt 2 ended on the run of attempt 1: {:?}",
+        node(&run, "work")
+    );
+    assert_eq!(run.state, "running");
+    assert_eq!(live(&run, "work"), "approval-required");
+    let stored = runs_of_node(&f.pool, &id, "work").await;
+    assert_eq!(
+        stored,
+        vec![
+            (format!("workflow:{id}:work"), "cancelled".to_string()),
+            (
+                format!("workflow:{id}:work:2"),
+                "waiting_for_approval".to_string()
+            ),
+        ]
+    );
+}
+
+/// The retries variant: `work` has a retry of its own. A stale read of the
+/// failed R1 does not spend that retry on attempt 2 (which would make a
+/// pending attempt 3 and start a second live run for one node).
+#[tokio::test]
+async fn an_advance_that_read_the_old_run_starts_no_second_live_run() {
+    let f = fixture().await;
+    save(
+        &f,
+        "twice",
+        json!([{ "id": "work", "kind": "agent", "agent": "worker", "prompt": "work",
+                 "retries": 1 }]),
+    )
+    .await;
+    let (_, second) = registry_on(f.dir.path(), &["mock"]).await;
+    let run = workflow::start(&f.registry, "twice", "", "gary")
+        .await
+        .unwrap();
+    let id = run.id.clone();
+    end_run(&f.pool, &run_of(&run, "work"), "failed").await;
+    let run = workflow::advance_pausing(&f.registry, &id, later(), |pass| {
+        let (second, id) = (second.clone(), id.clone());
+        async move {
+            if pass == 0 {
+                workflow::cancel(&second, &id, "gary").await.unwrap();
+                workflow::retry_node(&second, &id, "work", "gary")
+                    .await
+                    .unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(state(&run, "work"), "running", "{:?}", node(&run, "work"));
+    assert_eq!(node(&run, "work").attempt, 2, "{:?}", node(&run, "work"));
+    assert_eq!(node(&run, "work").retries_used, 0);
+    let live_runs: Vec<_> = runs_of_node(&f.pool, &id, "work")
+        .await
+        .into_iter()
+        .filter(|(_, state)| state != "failed" && state != "cancelled")
+        .collect();
+    assert_eq!(
+        live_runs,
+        vec![(format!("workflow:{id}:work:2"), "queued".to_string())],
+        "two live runs for one node"
+    );
+}

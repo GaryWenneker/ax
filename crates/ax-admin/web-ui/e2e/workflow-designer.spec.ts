@@ -534,6 +534,49 @@ test('10-R2 finding A2: Close, Edit of another row and New workflow ask before t
   await page.unroute(TOOL);
 });
 
+test('10-R3 finding A1: Close and Discard drop an Edit whose answer is still on its way', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-late', name: 'E2E late', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  const question = page.getByRole('dialog', { name: 'Discard the workflow changes?' });
+  const close = page.getByRole('button', { name: 'Close', exact: true });
+  const secs = panel(page).getByRole('textbox', { name: 'Wait (seconds)' });
+  await page.route(TOOL, async (route) => {
+    const sent = route.request().postData() ?? '';
+    if (sent.includes('workflowShow') && sent.includes('e2e-release')) await new Promise((done) => setTimeout(done, 2_500));
+    await route.continue();
+  });
+
+  // Edit of another row, then Close before its answer came: the designer stays closed.
+  await page.getByRole('button', { name: 'Edit e2e-late' }).click();
+  await expect.poll(async () => (await definition(page)).id).toBe('e2e-late');
+  await page.getByRole('button', { name: 'Edit e2e-release' }).click();
+  await close.click();
+  await expect(canvas(page)).toHaveCount(0);
+  await page.waitForTimeout(3_500);
+  await expect(canvas(page)).toHaveCount(0);
+  await expect(question).toHaveCount(0);
+
+  // With unsaved changes: Close asks; the late answer does not replace the question, and Discard closes.
+  await page.getByRole('button', { name: 'Edit e2e-late' }).click();
+  await nodeOn(page, 'pause').click();
+  await secs.fill('9');
+  await page.getByRole('button', { name: 'Edit e2e-release' }).click();
+  await close.click();
+  await expect(question).toBeVisible();
+  await expect(question).toContainText('closes the designer');
+  await page.waitForTimeout(3_500);
+  await expect(question).toContainText('closes the designer');
+  await question.getByRole('button', { name: 'Discard' }).click();
+  await expect(question).toHaveCount(0);
+  await expect(canvas(page)).toHaveCount(0);
+  await page.waitForTimeout(500);
+  await expect(canvas(page)).toHaveCount(0);
+  await page.unroute(TOOL);
+});
+
 test('10-R2 finding A4: a node id that does not read holds Save with the reason until it is fixed', async ({ page }) => {
   test.setTimeout(120_000);
   await newWorkflow(page);

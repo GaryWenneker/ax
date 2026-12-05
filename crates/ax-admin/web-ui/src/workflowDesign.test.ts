@@ -111,6 +111,15 @@ test('renaming a node rewrites its output mappings in every prompt, and only exa
   assert.match(String(designNodes(doc).find((n) => n.id === 'update')?.raw.prompt), /nodes\.inspect\.output/);
 });
 
+test('a rename onto an id with a leftover layout entry keeps the node where it was', () => {
+  const doc: WorkflowDoc = { id: 'p-five', nodes: [{ id: 'a', kind: 'wait', secs: 5 }],
+    layout: { a: { x: 0, y: 0 }, z: { x: 900, y: 700 } } };
+  const done = renameNode(doc, 'a', 'z');
+  assert.ok('doc' in done);
+  assert.deepEqual(done.doc.layout, { z: { x: 0, y: 0 } });
+  assert.deepEqual(ids(done.doc), ['z']);
+});
+
 test('a node field is set, and an empty value removes the key', () => {
   const doc = setNodeField(FLOW, 'plan', 'timeoutSecs', 300);
   assert.equal(designNodes(doc)[0]!.raw.timeoutSecs, 300);
