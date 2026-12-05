@@ -1063,6 +1063,43 @@ async fn fold(
     .bind(schedule_id)
     .fetch_optional(&mut *tx)
     .await?;
+    // A late handling (a later event was already handled) of an event whose
+    // own burst already fired without it: an earlier event of the schedule
+    // that came within the debounce before this one, and whose burst is no
+    // longer waiting, held that burst. It fired once; this event starts no
+    // second run for it (review 09 round 6). Only a late handling counts: in
+    // order, an event after a fire cut short by maxWait starts a new burst.
+    if later.is_some() {
+        let earlier_fired: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM orch_event_outcomes o JOIN orch_events e ON e.id = o.event_id
+             WHERE o.schedule_id = ?1
+               AND o.outcome IN ('debounced', 'started', 'skipped', 'cooldown',
+                                 'rate_limited', 'refused', 'missed')
+               AND e.at >= ?2 - ?4
+               AND (e.at < ?2 OR (e.at = ?2 AND e.rowid < (SELECT rowid FROM orch_events WHERE id = ?3)))
+               AND e.id != COALESCE((SELECT event_id FROM orch_event_pending WHERE schedule_id = ?1), '')
+             LIMIT 1",
+        )
+        .bind(schedule_id)
+        .bind(event.at)
+        .bind(&event.id)
+        .bind(debounce)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if earlier_fired.is_some() {
+            let outcome = EventOutcome {
+                event_id: event.id.clone(),
+                schedule_id: schedule_id.to_string(),
+                run_id: None,
+                outcome: "debounced".to_string(),
+                reason: BURST_FIRED.to_string(),
+                at: now_ms(),
+            };
+            record_outcome_with(&mut *tx, &outcome).await?;
+            tx.commit().await?;
+            return Ok(Folded::Done);
+        }
+    }
     // A retry whose own burst ended before the later events came. With no
     // waiting fire it opens one as usual, which the pass fires at once when
     // its deadline has passed. When a newer burst holds the row, that row is
@@ -1144,6 +1181,10 @@ async fn fold(
 /// The `debounced` reason of an event handled after a later event of the
 /// same schedule.
 const LATER_HANDLED: &str = "a later event of the same schedule was already handled";
+
+/// The `debounced` reason of an event handled late whose own burst already
+/// fired without it (review 09 round 6).
+const BURST_FIRED: &str = "its burst already fired without it";
 
 /// One pending debounced fire: (schedule, event, first, last, deadline).
 type Pending = (String, String, i64, i64, i64);

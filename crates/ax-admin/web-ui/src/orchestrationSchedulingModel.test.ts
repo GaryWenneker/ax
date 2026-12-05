@@ -562,3 +562,19 @@ test('review 09-5: an unchanged edit keeps the stored window when the browser ca
   const cleared = editedSchedule(readable, { ...scheduleForm(readable), endAt: '' });
   assert.equal('endAt' in cleared, false);
 });
+
+test('review 09-6: picking a readable zone for a schedule stored in an unreadable one keeps its window', () => {
+  const stored = {
+    id: 'x', agent: 'a', timezone: 'Factory', trigger: { kind: 'cron', expression: '0 6 * * *' },
+    startAt: Date.UTC(2027, 0, 1), endAt: Date.UTC(2027, 5, 1), overlap: 'skip', missed: 'runOnce', prompt: '',
+  };
+  // The form shows the stored window as empty (it cannot be read); the user only picks another zone.
+  const out = editedSchedule(stored, { ...scheduleForm(stored), timezone: 'Europe/Amsterdam' });
+  assert.equal(out.timezone, 'Europe/Amsterdam');
+  assert.equal(out.startAt, stored.startAt);
+  assert.equal(out.endAt, stored.endAt);
+  // A window the user enters replaces it.
+  const set = editedSchedule(stored, { ...scheduleForm(stored), timezone: 'UTC', startAt: '2027-03-01T00:00' });
+  assert.equal(set.startAt, Date.UTC(2027, 2, 1));
+  assert.equal(set.endAt, stored.endAt);
+});

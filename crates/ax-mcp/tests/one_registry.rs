@@ -62,6 +62,16 @@ fn definition(value: serde_json::Value) -> AgentDefinition {
 }
 
 /// The machine store of these tests lives in a temporary ax home.
+/// Turns the module on in the machine settings all tests here share. The
+/// file is written whole and moved into place, so a test that reads it while
+/// another writes it never sees it empty (which reads as "orchestration is
+/// off").
+fn module_on(machine: &std::path::Path) {
+    let next = tempfile::NamedTempFile::new_in(machine).unwrap();
+    std::fs::write(next.path(), r#"{"orchestration":{"enabled":true}}"#).unwrap();
+    next.persist(machine.join("config.json")).unwrap();
+}
+
 fn isolate() {
     static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     let home = HOME.get_or_init(|| tempfile::tempdir().unwrap());
@@ -1042,11 +1052,7 @@ async fn a_remote_credential_changes_project_agents_only_as_itself() {
     // module switch to the registry).
     let machine = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap()).join(".ax");
     std::fs::create_dir_all(&machine).unwrap();
-    std::fs::write(
-        machine.join("config.json"),
-        r#"{"orchestration":{"enabled":true}}"#,
-    )
-    .unwrap();
+    module_on(&machine);
     let p = Project::new().await;
     let root = p.dir.path();
     let registry = p.registry().await;
@@ -1216,11 +1222,7 @@ async fn the_preview_of_an_override_is_the_global_agent_with_the_draft_patch() {
     isolate();
     let machine = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap()).join(".ax");
     std::fs::create_dir_all(&machine).unwrap();
-    std::fs::write(
-        machine.join("config.json"),
-        r#"{"orchestration":{"enabled":true}}"#,
-    )
-    .unwrap();
+    module_on(&machine);
     let p = Project::new().await;
     let root = p.dir.path();
     let registry = p.registry().await;
@@ -1288,11 +1290,7 @@ async fn an_override_refuses_keys_it_cannot_apply() {
     isolate();
     let machine = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap()).join(".ax");
     std::fs::create_dir_all(&machine).unwrap();
-    std::fs::write(
-        machine.join("config.json"),
-        r#"{"orchestration":{"enabled":true}}"#,
-    )
-    .unwrap();
+    module_on(&machine);
     let p = Project::new().await;
     let root = p.dir.path();
     let registry = p.registry().await;
@@ -1344,11 +1342,7 @@ async fn a_plain_item_with_a_global_id_is_refused_also_beside_a_conflicting_file
     isolate();
     let machine = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap()).join(".ax");
     std::fs::create_dir_all(&machine).unwrap();
-    std::fs::write(
-        machine.join("config.json"),
-        r#"{"orchestration":{"enabled":true}}"#,
-    )
-    .unwrap();
+    module_on(&machine);
     let p = Project::new().await;
     let root = p.dir.path();
     let registry = p.registry().await;
@@ -1387,11 +1381,7 @@ async fn an_override_with_a_key_the_patch_drops_is_named() {
     isolate();
     let machine = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap()).join(".ax");
     std::fs::create_dir_all(&machine).unwrap();
-    std::fs::write(
-        machine.join("config.json"),
-        r#"{"orchestration":{"enabled":true}}"#,
-    )
-    .unwrap();
+    module_on(&machine);
     let p = Project::new().await;
     let root = p.dir.path();
     let registry = p.registry().await;
@@ -1470,11 +1460,7 @@ async fn an_override_names_a_display_name_and_the_metadata_keys() {
     isolate();
     let machine = std::path::PathBuf::from(std::env::var_os("AX_HOME_DIR").unwrap()).join(".ax");
     std::fs::create_dir_all(&machine).unwrap();
-    std::fs::write(
-        machine.join("config.json"),
-        r#"{"orchestration":{"enabled":true}}"#,
-    )
-    .unwrap();
+    module_on(&machine);
     let p = Project::new().await;
     let root = p.dir.path();
     let registry = p.registry().await;

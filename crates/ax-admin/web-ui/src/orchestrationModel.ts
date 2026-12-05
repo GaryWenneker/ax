@@ -766,9 +766,10 @@ export function editedSchedule(stored: unknown, form: ScheduleForm): Record<stri
   }
   const sameTime = (value: unknown, wall: string) => num(value) !== null && wall !== '' && wallTimeIn(num(value)!, form.timezone) === wall;
   for (const key of ['startAt', 'endAt'] as const) if (sameTime(before[key], form[key])) result[key] = before[key];
-  // A zone this browser cannot read shows a stored time as empty (scheduleForm): the user did not
-  // clear it, so it goes back as stored (review 09-5, AOO-07-05).
-  if (!zoneReadable(form.timezone)) {
+  // A stored zone this browser cannot read shows a stored time as empty (scheduleForm): left empty,
+  // the user did not clear it, so it goes back as stored, also when another zone is picked. The
+  // stored time is an instant, so it holds in any zone (review 09-5, 09-6, AOO-07-05).
+  if (!zoneReadable(typeof before.timezone === 'string' ? before.timezone : form.timezone)) {
     for (const key of ['startAt', 'endAt'] as const) if (form[key] === '' && num(before[key]) !== null) result[key] = before[key];
   }
   const storedTrigger = isRecord(before.trigger) ? before.trigger : null;
@@ -928,13 +929,6 @@ export function upcomingWeekEnd(now: number, zone: string = viewerZone()): numbe
 }
 
 /**
- * The upcoming times the list, the week calendar and the Overview's next runs show at `now`: from now
- * to the end of the seventh day of `zone`, that end excluded, so the list and the week hold the same
- * times (review 09-2 findings 1 and 2). The read asks the server's default window, now to seven days
- * later; it holds these days except, in a week whose clock goes back an hour, a fire in the last hour
- * of the seventh day read in the first hour of today.
- */
-/**
  * Whether an upcoming answer went stale: one of its times has passed since it was read (review 09-5).
  * A time after the end of the seventh day is still ahead, so an answer holding only such times is a
  * true "nothing this week", not an old one.
@@ -943,6 +937,13 @@ export function upcomingPassed(entries: readonly UpcomingEntry[], now: number): 
   return entries.some((entry) => entry.at < now);
 }
 
+/**
+ * The upcoming times the list, the week calendar and the Overview's next runs show at `now`: from now
+ * to the end of the seventh day of `zone`, that end excluded, so the list and the week hold the same
+ * times (review 09-2 findings 1 and 2). The read asks the server's default window, now to seven days
+ * later; it holds these days except, in a week whose clock goes back an hour, a fire in the last hour
+ * of the seventh day read in the first hour of today.
+ */
 export function upcomingInWeek(entries: readonly UpcomingEntry[], now: number, zone: string = viewerZone()): UpcomingEntry[] {
   const end = upcomingWeekEnd(now, zone);
   return entries.filter((entry) => entry.at >= now && entry.at < end);
