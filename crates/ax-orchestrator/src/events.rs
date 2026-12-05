@@ -758,9 +758,12 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
 /// waits as the schedule's pending fire: a later event replaces it (the
 /// replaced one is `debounced`), and the fire happens once no event came for
 /// `debounceSecs`, or `maxWaitSecs` after the first, with the last payload
-/// (SPEC-09 C3). A pending fire that comes due more than `maxAgeSecs`
+/// (SPEC-09 C3). An event handled after a later event of the schedule (a
+/// retry once a lease ran out) is `debounced` and opens no fire of its own.
+/// A pending fire that comes due more than `maxAgeSecs`
 /// after its deadline (the module was off, the kill switch on) is
-/// `expired` instead, per event and as the last fire. Changing, pausing or
+/// `expired` instead, per event and as the last fire; one the window or the
+/// hop limit refuses then is that outcome for the event only. Changing, pausing or
 /// deleting the schedule drops its pending fire as `refused`. Every fire
 /// goes through the schedule's one fire path (overlap, cooldown from the
 /// last started run, `maxRunsPerHour`; SPEC-09 C8, C6), and its outcome is
@@ -1001,6 +1004,38 @@ async fn fold(
     let debounce = (debounce_secs as i64).saturating_mul(1000);
     let wait = (max_wait_secs as i64).saturating_mul(1000);
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    // An event handled after a later one of the schedule (a retry once the
+    // lease of a pass that died ran out) belongs to a burst that already
+    // went on without it: it opens no fire of its own (SPEC-09 C3, U9). Only
+    // a later event that joined a burst counts; one refused for its own sake
+    // (too old, too deep, from the agent itself, outside the window) never
+    // did, so it holds nothing back.
+    let later_handled: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM orch_event_outcomes o JOIN orch_events e ON e.id = o.event_id
+         WHERE o.schedule_id = ?1
+           AND o.outcome IN ('pending', 'debounced', 'started', 'skipped', 'cooldown',
+                             'rate_limited', 'refused', 'missed')
+           AND (e.at > ?2 OR (e.at = ?2 AND e.rowid > (SELECT rowid FROM orch_events WHERE id = ?3)))
+         LIMIT 1",
+    )
+    .bind(schedule_id)
+    .bind(event.at)
+    .bind(&event.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if later_handled.is_some() {
+        let outcome = EventOutcome {
+            event_id: event.id.clone(),
+            schedule_id: schedule_id.to_string(),
+            run_id: None,
+            outcome: "debounced".to_string(),
+            reason: LATER_HANDLED.to_string(),
+            at: now_ms(),
+        };
+        record_outcome_with(&mut *tx, &outcome).await?;
+        tx.commit().await?;
+        return Ok(());
+    }
     let current: Option<(String, i64, i64)> = sqlx::query_as(
         "SELECT event_id, first_at, last_at FROM orch_event_pending WHERE schedule_id = ?1",
     )
@@ -1067,6 +1102,10 @@ async fn fold(
     Ok(())
 }
 
+/// The `debounced` reason of an event handled after a later event of the
+/// same schedule.
+const LATER_HANDLED: &str = "a later event of the same schedule was already handled";
+
 /// One pending debounced fire: (schedule, event, first, last, deadline).
 type Pending = (String, String, i64, i64, i64);
 
@@ -1093,7 +1132,10 @@ async fn fire_due(
 
 /// Fire one pending debounced fire. It is claimed by deleting it, so only
 /// one pass fires it. When the fire returns an error (a database error, the
-/// module switched off), the row is put back, so the next pass fires it.
+/// module switched off), the row is put back, so the next pass fires it,
+/// unless the schedule was paused, changed or deleted since the claim: then
+/// the event is `refused` with why, as the pause, save or delete would have
+/// dropped it.
 async fn fire_pending(
     registry: &Registry,
     pool: &SqlitePool,
@@ -1102,18 +1144,21 @@ async fn fire_pending(
     created: &mut Vec<Run>,
 ) -> Result<()> {
     let (schedule_id, event_id, first_at, last_at, deadline) = pending;
-    let claimed = sqlx::query(
-        "DELETE FROM orch_event_pending WHERE schedule_id = ?1 AND event_id = ?2 AND deadline = ?3",
+    // The claim also reads the schedule as it is at that moment, so a put
+    // back can tell whether a pause, save or delete landed since.
+    let claimed: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
+        "DELETE FROM orch_event_pending WHERE schedule_id = ?1 AND event_id = ?2 AND deadline = ?3
+         RETURNING (SELECT updated_at FROM orch_schedules WHERE id = ?1),
+                   (SELECT version FROM orch_schedules WHERE id = ?1)",
     )
     .bind(&schedule_id)
     .bind(&event_id)
     .bind(deadline)
-    .execute(pool)
-    .await?
-    .rows_affected();
-    if claimed == 0 {
+    .fetch_optional(pool)
+    .await?;
+    let Some((seen_updated_at, seen_version)) = claimed else {
         return Ok(());
-    }
+    };
     let Ok(event) = get(pool, &event_id).await else {
         return Ok(());
     };
@@ -1158,26 +1203,64 @@ async fn fire_pending(
                 return refuse_fire(pool, &record, &event, now, "expired", reason).await;
             }
         }
+        // Refused by the window or the hop limit: the event's outcome only,
+        // as for an event without debounce; no last fire.
         if let Some((outcome, reason)) = refusal(&record, &event, now, Age::Skip) {
-            return refuse_fire(pool, &record, &event, now, outcome, reason).await;
+            return ignore(pool, &record, &event, outcome, reason).await;
         }
         fire_event(registry, pool, &record, &event, now, created).await
     }
     .await;
     if fired.is_err() {
-        // A newer burst that started meanwhile keeps its own row.
-        sqlx::query(
+        // Put back only while the schedule is as the claim saw it: a pause,
+        // save or delete since then found no row to drop, so the put back
+        // must not bring the fire back (review 09 round 4). A newer burst
+        // that started meanwhile keeps its own row.
+        let put_back = sqlx::query(
             "INSERT OR IGNORE INTO orch_event_pending
                 (schedule_id, event_id, first_at, last_at, deadline)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+             SELECT ?1, ?2, ?3, ?4, ?5
+              WHERE EXISTS (SELECT 1 FROM orch_schedules
+                             WHERE id = ?1 AND enabled = 1 AND updated_at IS ?6 AND version IS ?7)",
         )
         .bind(&schedule_id)
         .bind(&event_id)
         .bind(first_at)
         .bind(last_at)
         .bind(deadline)
+        .bind(seen_updated_at)
+        .bind(seen_version)
         .execute(pool)
-        .await?;
+        .await?
+        .rows_affected();
+        if put_back == 0 {
+            let now_stored: Option<(i64, i64, i64)> = sqlx::query_as(
+                "SELECT enabled, updated_at, version FROM orch_schedules WHERE id = ?1",
+            )
+            .bind(&schedule_id)
+            .fetch_optional(pool)
+            .await?;
+            let reason = match now_stored {
+                None => Some(DELETED),
+                Some((0, _, _)) => Some(PAUSED),
+                Some((_, _, version)) if Some(version) != seen_version => Some(CHANGED),
+                // Paused and resumed again since the claim.
+                Some((_, updated_at, _)) if Some(updated_at) != seen_updated_at => Some(PAUSED),
+                // Unchanged: a newer burst holds the row.
+                Some(_) => None,
+            };
+            if let Some(reason) = reason {
+                note(
+                    pool,
+                    &event_id,
+                    &schedule_id,
+                    None,
+                    "refused",
+                    reason.to_string(),
+                )
+                .await?;
+            }
+        }
     }
     fired
 }
@@ -1233,8 +1316,9 @@ pub(crate) async fn drop_pending(
     .await
 }
 
-/// A due pending fire that does not fire: its outcome per event and as the
-/// schedule's last fire, as a fire attempt.
+/// A due pending fire that expired: its outcome per event and as the
+/// schedule's last fire, as a fire attempt (review 09 round 3). A refusal
+/// by the window or the hop limit is the event's outcome only.
 async fn refuse_fire(
     pool: &SqlitePool,
     record: &ScheduleRecord,

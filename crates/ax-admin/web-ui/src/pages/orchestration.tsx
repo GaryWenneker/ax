@@ -169,7 +169,14 @@ export function useUpcoming(): { query: Query; now: number } {
   }, [nav.active, refetch]);
   // A restored answer whose times have all passed is loading until this read returns (review 09-3).
   const zone = viewerZone();
-  return { query: restoredAsLoading(query, (data) => upcomingInWeek(upcomingOf(data).entries, now, zone).length === 0), now };
+  return {
+    query: restoredAsLoading(
+      query,
+      (data) => upcomingInWeek(upcomingOf(data).entries, now, zone).length === 0,
+      (data) => upcomingOf(data).entries.length > 0,
+    ),
+    now,
+  };
 }
 
 /**

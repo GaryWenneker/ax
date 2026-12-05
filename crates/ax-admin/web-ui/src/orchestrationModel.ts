@@ -456,17 +456,72 @@ export function scheduleProblems(form: ScheduleForm): string[] {
   return problems;
 }
 
+/** One time of the editor's calendar: yours, on the schedule's clock ('' when this browser cannot read it), and a clock change mark. */
+export interface CalendarTime { at: number; yours: string; wall: string; dst: string | null }
+
+/** True when this browser can show a clock in `zone`. */
+export function zoneReadable(zone: string): boolean {
+  return partsIn(0, zone) !== null;
+}
+
+/** The hint above the editor's calendar: what its days and its two clocks are (review 09-4). */
+export function CALENDAR_HINT(zone: string): string {
+  return zoneReadable(zone)
+    ? `Days on the clock of ${zone}; each time is yours, with your date when it is another day for you, then the schedule's.`
+    : `This browser cannot show the clock of ${zone}: days and times are yours.`;
+}
+
+/** An offset in milliseconds as the server writes it: "+02:00". */
+function offsetText(offset: number): string {
+  const minutes = Math.round(Math.abs(offset) / MINUTE);
+  return `${offset < 0 ? '-' : '+'}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+}
+
+/**
+ * True when `at` sits at a clock change in `zone` (SPEC-09 C9): its wall time happens twice (the
+ * autumn fold), or the minute before it was on an earlier offset (right after the spring gap).
+ */
+function atClockChange(at: number, zone: string): boolean {
+  const here = offsetAt(at, zone);
+  if (here === null) return false;
+  const wall = at + here;
+  for (const probe of [at - 14 * HOUR, at + 14 * HOUR]) {
+    const other = offsetAt(probe, zone);
+    if (other !== null && other !== here && offsetAt(wall - other, zone) === other) return true;
+  }
+  const before = offsetAt(at - MINUTE, zone);
+  return before !== null && before < here;
+}
+
+/** HH:MM on the clock of `zone`, with its offset at a clock change; '' for a zone this browser cannot read. */
+function clockAt(at: number, zone: string): string {
+  const p = partsIn(at, zone);
+  if (!p) return '';
+  const offset = atClockChange(at, zone) ? offsetAt(at, zone) : null;
+  return `${pad(p.h)}:${pad(p.mi)}${offset === null ? '' : ` ${offsetText(offset)}`}`;
+}
+
 /**
  * Fire times grouped per day of the schedule's `zone`, in order: the editor's calendar (review 09-3
- * G8/U3). Each time is said in the viewer's zone (`yours`) and on the schedule's clock (`wall`).
+ * G8/U3). Each time is said in the viewer's zone (`yours`, with the viewer's date when that is
+ * another day than the heading, review 09-4) and on the schedule's clock (`wall`). A time at a clock
+ * change carries its offset, and one on another offset than the time before it carries the mark the
+ * Upcoming week shows (SPEC-09 C9, G10). For a zone this browser cannot read the days and times are
+ * the viewer's only: `wall` is '' rather than another zone's clock.
  */
-export function calendar(times: readonly number[], zone: string = viewerZone(), viewer: string = viewerZone()): { key: string; day: string; times: { at: number; yours: string; wall: string }[] }[] {
-  const days = new Map<string, { key: string; day: string; times: { at: number; yours: string; wall: string }[] }>();
-  const clock = (ms: number, z: string) => { const p = partsIn(ms, z) ?? partsIn(ms, 'UTC')!; return `${pad(p.h)}:${pad(p.mi)}`; };
+export function calendar(times: readonly number[], zone: string = viewerZone(), viewer: string = viewerZone()): { key: string; day: string; times: CalendarTime[] }[] {
+  const readable = zoneReadable(zone);
+  const days = new Map<string, { key: string; day: string; times: CalendarTime[] }>();
+  let previous: number | null = null;
   for (const at of [...times].sort((a, b) => a - b)) {
-    const { key, label } = dayOf(at, zone);
+    const { key, label } = dayOf(at, readable ? zone : viewer);
     const found = days.get(key) ?? { key, day: label, times: [] };
-    found.times.push({ at, yours: clock(at, viewer), wall: clock(at, zone) });
+    const mine = dayOf(at, viewer);
+    const yours = mine.key === key ? clockAt(at, viewer) : `${mine.label} ${clockAt(at, viewer)}`;
+    const offset = readable ? offsetAt(at, zone) : null;
+    const dst = offset !== null && previous !== null && offset !== previous ? `Clock change: ${zone} is now at ${offsetText(offset)}` : null;
+    if (offset !== null) previous = offset;
+    found.times.push({ at, yours, wall: readable ? clockAt(at, zone) : '', dst });
     days.set(key, found);
   }
   return [...days.values()];
@@ -481,18 +536,18 @@ export function previewTimesOf(times: readonly number[], zone: string): { at: nu
     const wall = wallTimeIn(at, zone);
     const offset = wall ? offsetAt(at, zone) : null;
     if (!wall || offset === null) return { at, local: '' };
-    const minutes = Math.round(Math.abs(offset) / MINUTE);
-    return { at, local: `${wall.replace('T', ' ')} ${offset < 0 ? '-' : '+'}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)} ${zone}` };
+    return { at, local: `${wall.replace('T', ' ')} ${offsetText(offset)} ${zone}` };
   });
 }
 
 /**
- * The zones the timezone select offers: UTC, the stored zone when the browser does not list it (an
- * alias such as Asia/Kolkata or US/Eastern, review 09-3), then the browser's zones.
+ * The zones the timezone select offers: UTC, the zones to keep that the browser does not list (the
+ * form's value and the opened schedule's stored zone, aliases such as Asia/Kolkata or US/Eastern,
+ * review 09-3 and 09-4), then the browser's zones.
  */
-export function zoneOptions(zones: readonly string[], stored: string): string[] {
+export function zoneOptions(zones: readonly string[], current: string, stored: string = ''): string[] {
   const rest = zones.filter((zone) => zone !== 'UTC');
-  const extra = stored && stored !== 'UTC' && !rest.includes(stored) ? [stored] : [];
+  const extra = [...new Set([current, stored])].filter((zone) => zone && zone !== 'UTC' && !rest.includes(zone));
   return ['UTC', ...extra, ...rest];
 }
 
@@ -922,11 +977,23 @@ export function nextTimesOf(raw: unknown): { at: number; local: string }[] {
 }
 
 /**
- * A restored (persisted) answer is old until the read returns (`at` is 0). When it has nothing left to
- * show, its times having passed, it is loading, not "nothing fires" (review 09-3). A failed read stays
- * the failure: `error` is kept and shown first.
+ * A restored (persisted) answer is old until the read returns (`at` is 0), and an answer in memory is
+ * old while a read is in flight (`refreshing`), whatever its age (review 09-4). When it has nothing
+ * left to show, its times having passed, it is loading, not "nothing fires" (review 09-3). A failed
+ * read stays the failure: `error` is kept and shown first.
  */
-export function restoredAsLoading<Q extends { result: { structuredContent: unknown; isError: boolean } | null; error: string | null; loading: boolean; refreshing?: boolean; at: number }>(query: Q, isEmpty: (data: unknown) => boolean): Q {
-  if (query.at !== 0 || query.error || !query.result || query.result.isError || !isEmpty(query.result.structuredContent ?? null)) return query;
+export function restoredAsLoading<Q extends { result: { structuredContent: unknown; isError: boolean } | null; error: string | null; loading: boolean; refreshing?: boolean; at: number }>(
+  query: Q,
+  isEmpty: (data: unknown) => boolean,
+  hadData: (data: unknown) => boolean = () => true,
+): Q {
+  if (query.error || !query.result || query.result.isError) return query;
+  const data = query.result.structuredContent ?? null;
+  if (!isEmpty(data)) return query;
+  // A restored answer may be old, so it is loading. An answer read in this page is loading only
+  // while a read runs and only when it held times that have all passed since: an answer the
+  // server sent empty is still true, and shows no skeleton at each refresh (review 09-4).
+  const stale = query.at === 0 || (Boolean(query.refreshing) && hadData(data));
+  if (!stale) return query;
   return { ...query, result: null, loading: true, refreshing: false };
 }

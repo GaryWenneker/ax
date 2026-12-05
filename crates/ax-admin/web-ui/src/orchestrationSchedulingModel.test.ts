@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   editedSchedule, eventTypeChoice, eventTypeFromChoice, eventTypesOf, EMPTY_SCHEDULE, KNOWN_EVENT_TYPES, refusedFire, policyWords, scheduleBody, scheduleForm,
   scheduleProblems, scheduleRows, scheduleStatusWithFire, upcomingDays, upcomingOf, weekDays, CUSTOM_EVENT, nextTimesOf, nextUpcoming,
-  upcomingWeekEnd, upcomingInWeek, NOT_FIRING, noFireTimeText, calendar, previewTimesOf, lastFireOf, restoredAsLoading, zoneOptions, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when,
+  upcomingWeekEnd, upcomingInWeek, NOT_FIRING, noFireTimeText, calendar, previewTimesOf, lastFireOf, restoredAsLoading, zoneOptions, currentPreview, previewKeyOf, heldBack, legacyEventTypeNote, when, zonedToUtc, zoneReadable, CALENDAR_HINT,
 } from './orchestrationModel.ts';
 import { eventDetailOf, eventQuery, eventRows, runsFilterOf, EVENT_OUTCOMES } from './orchestrationPagesModel.ts';
 
@@ -425,8 +425,9 @@ test('review 09-3 G8/U3: the editor preview shows each time in your zone and on 
   // Grouped by the schedule's date, not the viewer's: in UTC the first time is on 4 Dec, in Tokyo on 5 Dec.
   const days = calendar([late, early, next], 'Asia/Tokyo', 'UTC');
   assert.deepEqual(days.map((day) => day.day), ['Sat 5 Dec', 'Sun 6 Dec']);
-  assert.deepEqual(days[0]?.times, [{ at: late, yours: '23:30', wall: '08:30' }, { at: early, yours: '01:00', wall: '10:00' }]);
-  assert.deepEqual(days[1]?.times, [{ at: next, yours: '00:00', wall: '09:00' }]);
+  // Review 09-4: the first time is on 4 Dec for you, so it carries your date.
+  assert.deepEqual(days[0]?.times, [{ at: late, yours: 'Fri 4 Dec 23:30', wall: '08:30', dst: null }, { at: early, yours: '01:00', wall: '10:00', dst: null }]);
+  assert.deepEqual(days[1]?.times, [{ at: next, yours: '00:00', wall: '09:00', dst: null }]);
 });
 
 test('review 09-3 U7: a refused last fire is "Not firing", with the server\'s sentence; a sentence from the reason only without one', () => {
@@ -449,8 +450,8 @@ test('review 09-3: a restored upcoming answer with nothing left to show is loadi
   const empty = () => true;
   const restored = { result, error: null, loading: false, refreshing: true, at: 0 };
   assert.deepEqual(restoredAsLoading(restored, empty), { ...restored, result: null, loading: true, refreshing: false });
-  // An answer read now is what it says, empty included.
-  assert.equal(restoredAsLoading({ ...restored, at: 7 }, empty).result, result);
+  // An answer read now is what it says, empty included, once no read is in flight (review 09-4).
+  assert.equal(restoredAsLoading({ ...restored, at: 7, refreshing: false }, empty).result, result);
   // A restored answer that still has times shows them while the read runs.
   assert.equal(restoredAsLoading(restored, () => false).result, result);
   // A failed read is the failure, never an empty result or a skeleton.
@@ -464,4 +465,73 @@ test('review 09-3: the timezone list holds the stored zone even when the browser
   assert.deepEqual(zoneOptions(zones, 'Europe/Amsterdam'), ['UTC', 'Asia/Calcutta', 'Europe/Amsterdam']);
   assert.deepEqual(zoneOptions(['UTC', ...zones], 'US/Eastern'), ['UTC', 'US/Eastern', 'Asia/Calcutta', 'Europe/Amsterdam']);
   assert.deepEqual(zoneOptions(zones, ''), ['UTC', 'Asia/Calcutta', 'Europe/Amsterdam']);
+});
+
+// Review 09-4 (admin): the editor calendar, the upcoming read and the timezone list.
+
+test('review 09-4 G8/U3: a time whose day is another day for you carries your date', () => {
+  // Tokyo 08:00 on Tue 8 Dec 2026 is 15:00 on Mon 7 Dec in Los Angeles.
+  const at = Date.UTC(2026, 11, 7, 23, 0);
+  const days = calendar([at], 'Asia/Tokyo', 'America/Los_Angeles');
+  assert.equal(days[0]!.day, 'Tue 8 Dec');
+  assert.deepEqual(days[0]!.times, [{ at, yours: 'Mon 7 Dec 15:00', wall: '08:00', dst: null }]);
+  // The same day for you: only your time.
+  assert.equal(calendar([at], 'Asia/Tokyo', 'Asia/Seoul')[0]!.times[0]!.yours, '08:00');
+  assert.equal(CALENDAR_HINT('Asia/Tokyo'), 'Days on the clock of Asia/Tokyo; each time is yours, with your date when it is another day for you, then the schedule\'s.');
+});
+
+test('review 09-4: a zone this browser cannot read groups by your date and says so, not UTC as the schedule\'s clock', () => {
+  const at = Date.UTC(2026, 11, 7, 23, 0);
+  const days = calendar([at], 'Not/AZone', 'Asia/Tokyo');
+  assert.deepEqual(days.map((day) => day.day), ['Tue 8 Dec']);
+  assert.deepEqual(days[0]!.times, [{ at, yours: '08:00', wall: '', dst: null }]);
+  assert.equal(zoneReadable('Not/AZone'), false);
+  assert.equal(zoneReadable('Asia/Tokyo'), true);
+  assert.equal(CALENDAR_HINT('Not/AZone'), 'This browser cannot show the clock of Not/AZone: days and times are yours.');
+});
+
+test('review 09-4: the stored zone stays in the list after another zone is picked', () => {
+  const browser = ['UTC', 'Asia/Calcutta', 'Europe/Amsterdam'];
+  assert.deepEqual(zoneOptions(browser, 'Europe/Amsterdam', 'Asia/Kolkata'), ['UTC', 'Asia/Kolkata', 'Asia/Calcutta', 'Europe/Amsterdam']);
+  // A current value the browser does not list either is kept too, once.
+  assert.deepEqual(zoneOptions(browser, 'US/Eastern', 'Asia/Kolkata'), ['UTC', 'US/Eastern', 'Asia/Kolkata', 'Asia/Calcutta', 'Europe/Amsterdam']);
+  assert.deepEqual(zoneOptions(browser, 'Asia/Kolkata', 'Asia/Kolkata'), ['UTC', 'Asia/Kolkata', 'Asia/Calcutta', 'Europe/Amsterdam']);
+});
+
+test('review 09-4 G10/C9: the calendar tells the two times of a repeated hour apart and marks the clock change', () => {
+  const a = zonedToUtc('2026-10-25T02:30', 'Europe/Amsterdam')!;
+  const b = a + 3_600_000;
+  const c = b + 3_600_000;
+  const days = calendar([a, b, c], 'Europe/Amsterdam', 'Europe/Amsterdam');
+  assert.deepEqual(days[0]!.times, [
+    { at: a, yours: '02:30 +02:00', wall: '02:30 +02:00', dst: null },
+    { at: b, yours: '02:30 +01:00', wall: '02:30 +01:00', dst: 'Clock change: Europe/Amsterdam is now at +01:00' },
+    { at: c, yours: '03:30', wall: '03:30', dst: null },
+  ]);
+  // Right after the spring gap: 02:30 does not exist on 29 Mar 2026, so it fires at 03:00.
+  const before = zonedToUtc('2026-03-28T02:30', 'Europe/Amsterdam')!;
+  const gap = zonedToUtc('2026-03-29T02:30', 'Europe/Amsterdam')!;
+  const spring = calendar([before, gap], 'Europe/Amsterdam', 'UTC');
+  assert.deepEqual(spring[1]!.times, [{ at: gap, yours: '01:00', wall: '03:00 +02:00', dst: 'Clock change: Europe/Amsterdam is now at +02:00' }]);
+});
+
+test('review 09-4: an upcoming answer with nothing left while a read is in flight is loading, whatever its age', () => {
+  const result = { text: '', structuredContent: { entries: [] }, isError: false };
+  const inMemory = { result, error: null, loading: false, refreshing: true, at: 7 };
+  assert.deepEqual(restoredAsLoading(inMemory, () => true), { ...inMemory, result: null, loading: true, refreshing: false });
+  // No read in flight: the answer is what it says, empty included.
+  assert.equal(restoredAsLoading({ ...inMemory, refreshing: false }, () => true).result, result);
+  // A failed read is the failure.
+  assert.equal(restoredAsLoading({ ...inMemory, error: 'offline' }, () => true).error, 'offline');
+});
+
+test('review 09-4: an answer the server sent empty stays empty while the next read runs (no skeleton each minute)', () => {
+  const result = { text: '', structuredContent: { entries: [] }, isError: false };
+  const inMemory = { result, error: null, loading: false, refreshing: true, at: 7 };
+  // Nothing was sent, so nothing went stale: the empty answer stays, read after read.
+  assert.equal(restoredAsLoading(inMemory, () => true, () => false).result, result);
+  // Times were sent and have all passed: loading until the read returns.
+  assert.equal(restoredAsLoading(inMemory, () => true, () => true).loading, true);
+  // A restored answer is loading even when it was empty: it may be old.
+  assert.equal(restoredAsLoading({ ...inMemory, at: 0, refreshing: false }, () => true, () => false).loading, true);
 });

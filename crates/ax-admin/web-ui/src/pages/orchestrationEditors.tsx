@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
+import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState } from '../components/QueryView';
 import {
   calendar, CRON_PRESETS, CUSTOM_EVENT, describeCron, editedSchedule, EMPTY_SCHEDULE, eventTypeChoice, eventTypeFromChoice, eventTypesOf, KNOWN_EVENT_TYPES,
   parseSource, saveArgs, saveRefusal, scheduleBody, scheduleForm, scheduleProblems, show, when, workflowGraph, type ScheduleForm,
-  keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, previewKeyOf, previewTimesOf, zonedToUtc, zoneOptions, type HeldSchedulePreview,
+  keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, previewKeyOf, previewTimesOf, zonedToUtc, zoneOptions, CALENDAR_HINT, type HeldSchedulePreview,
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
@@ -218,7 +219,7 @@ export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = 
     setBase(storedVersion);
     return <Skeleton lines={6} />;
   }
-  return <ScheduleFields form={form!} setForm={setForm} agents={editId ? [form!.agent] : agents} editId={editId} preview={preview} setPreview={setPreview}
+  return <ScheduleFields form={form!} setForm={setForm} agents={editId ? [form!.agent] : agents} editId={editId} storedZone={opened?.timezone ?? ''} preview={preview} setPreview={setPreview}
     call={call} save={() => void save(editId ? saveArgs('scheduleSave', editedSchedule(stored, form!), base) : saveArgs('scheduleSave', scheduleBody(form!), null), editId ? 'The schedule was saved.' : 'The schedule was stored, paused.')}
     busy={busy} onClose={onCancel ?? onClose} bare={bare} off={off}
     notice={<>
@@ -334,11 +335,13 @@ function CommonFields({ form, set }: { form: ScheduleForm; set: SetField }) {
   );
 }
 
-function ScheduleFields({ form, setForm, agents, editId, preview: held, setPreview, call, save, busy, onClose, bare, off, notice, refusalPanel, compare, onChange }: {
+function ScheduleFields({ form, setForm, agents, editId, storedZone, preview: held, setPreview, call, save, busy, onClose, bare, off, notice, refusalPanel, compare, onChange }: {
   form: ScheduleForm;
   setForm: (update: (old: ScheduleForm | null) => ScheduleForm | null) => void;
   agents: readonly string[];
   editId: string | null;
+  /** The opened schedule's stored zone: kept in the timezone list when the browser does not list it (review 09-4). */
+  storedZone: string;
   /** The last Check and preview answer, with the form it was asked for; only the form's own counts. */
   preview: HeldSchedulePreview | null;
   setPreview: (preview: HeldSchedulePreview | null) => void;
@@ -396,7 +399,7 @@ function ScheduleFields({ form, setForm, agents, editId, preview: held, setPrevi
         {form.kind === 'once' && <label className="admin-field"><span className="admin-field-label">At</span><input className="settings-input" type="datetime-local" value={form.at} onChange={(e) => set('at', e.target.value)} /><span className="admin-field-hint">On the clock of the timezone below ({form.timezone}).</span></label>}
         {form.kind === 'event' && <EventFields form={form} set={set} />}
         <label className="admin-field"><span className="admin-field-label">Timezone</span>
-          <select className="settings-input" value={form.timezone} onChange={(e) => set('timezone', e.target.value)}>{zoneOptions(ZONES, form.timezone).map((zone) => <option key={zone}>{zone}</option>)}</select>
+          <select className="settings-input" value={form.timezone} onChange={(e) => set('timezone', e.target.value)}>{zoneOptions(ZONES, form.timezone, storedZone).map((zone) => <option key={zone}>{zone}</option>)}</select>
         </label>
         <label className="admin-field"><span className="admin-field-label">While the previous run is going</span>
           <select className="settings-input" value={form.overlap} onChange={(e) => set('overlap', e.target.value)}><option value="skip">skip this one</option><option value="queue">queue it</option><option value="replace">replace the previous run</option><option value="parallel">run in parallel</option></select>
@@ -425,9 +428,9 @@ function ScheduleFields({ form, setForm, agents, editId, preview: held, setPrevi
             <>
               <ol className="orch-times">{previewTimesOf(preview.times.slice(0, 10), form.timezone).map((time) => <FireTime key={time.at} at={time.at} local={time.local} />)}</ol>
               <h3>Calendar</h3>
-              <p className="hint">Days on the clock of {form.timezone}; each time is yours, then the schedule's.</p>
+              <p className="hint">{CALENDAR_HINT(form.timezone)}</p>
               <ul className="orch-calendar">{calendar(preview.times, form.timezone).map((day) => (
-                <li key={day.key}><strong>{day.day}</strong><span>{day.times.map((time, i) => <span key={time.at}>{i > 0 && ', '}{time.yours} <span className="mono">({time.wall})</span></span>)}</span></li>
+                <li key={day.key}><strong>{day.day}</strong><span>{day.times.map((time, i) => <span key={time.at}>{i > 0 && ', '}{time.yours}{time.wall && <> <span className="mono">({time.wall})</span></>}{time.dst && <> <span className="orch-dst"><Badge icon="warning" label={time.dst} tone="warn" /></span></>}</span>)}</span></li>
               ))}</ul>
             </>
           )}
