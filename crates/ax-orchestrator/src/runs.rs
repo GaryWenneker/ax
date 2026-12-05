@@ -1382,9 +1382,22 @@ pub async fn retry_run(registry: &Registry, id: &str, actor: &str) -> Result<Run
 }
 
 /// A person approves a waiting run.
+///
+/// A run of a `replace` schedule replaced nothing while it waited (review
+/// 09-18): once approved it will run, so it cancels the schedule's earlier
+/// active runs now. A catch-up time queued behind its siblings is not told
+/// apart here, so approving it replaces the earlier runs of its tick too.
 pub async fn approve(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
     let run = transition_by_person(pool, id, Queued, &format!("approved by {actor}")).await?;
     audit(pool, actor, "run.approve", id, "").await?;
+    if let Some(schedule_id) = run.schedule_id.as_deref() {
+        // A schedule deleted since the run was stored has no policy left to apply.
+        if let Ok(record) = crate::schedule::get(pool, schedule_id).await {
+            if record.schedule.overlap == crate::schedule::Overlap::Replace {
+                crate::schedule::replace_earlier(pool, schedule_id, &run.id).await?;
+            }
+        }
+    }
     Ok(run)
 }
 

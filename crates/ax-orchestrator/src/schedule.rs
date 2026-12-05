@@ -1195,6 +1195,38 @@ impl FireRequest {
     }
 }
 
+/// `replace`: cancel the active runs of `schedule_id` stored before `run_id`.
+///
+/// It cancels only the runs stored before its own, by rowid: SQLite stores
+/// one row at a time, so of two fires that race (two processes) the later
+/// one sees the earlier one's run and cancels it, and the earlier one does
+/// not see or cancel the later one. The newest run is the one that stays. A
+/// timestamp would not do: a fire can take its time before another and store
+/// its run after it. A run a worker has claimed (`preparing`) or that waits
+/// to retry is as active as a queued or running one, as `overlap_skip`
+/// counts it (review 09-16).
+pub(crate) async fn replace_earlier(
+    pool: &SqlitePool,
+    schedule_id: &str,
+    run_id: &str,
+) -> Result<()> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM orch_runs WHERE schedule_id = ?1
+         AND rowid < (SELECT rowid FROM orch_runs WHERE id = ?2)
+         AND state IN ('pending', 'queued', 'waiting_for_approval', 'preparing', 'running',
+                       'paused', 'retrying')",
+    )
+    .bind(schedule_id)
+    .bind(run_id)
+    .fetch_all(pool)
+    .await?;
+    for id in ids {
+        // A run that just finished cannot be cancelled; that is fine.
+        let _ = runs::cancel(pool, &id, "scheduler").await;
+    }
+    Ok(())
+}
+
 /// Fire one schedule for `time`, and store the attempt as its last fire:
 /// `started`, `skipped` by the overlap policy, `rate_limited` or `cooldown`
 /// by its safeguards, or `refused` with the reason run creation gave or the
@@ -1334,30 +1366,15 @@ async fn fire_unrecorded(
     // by key (a double click in one bucket, a repeated request id, a fire
     // time fired twice) or one stopped at once by the period limits cancels
     // nothing, so a schedule is never left without its running run.
-    //
-    // It cancels only the runs stored before its own, by rowid: SQLite
-    // stores one row at a time, so of two fires that race (two processes)
-    // the later one sees the earlier one's run and cancels it, and the
-    // earlier one does not see or cancel the later one. The newest run is
-    // the one that stays. A timestamp would not do: a fire can take its
-    // time before another and store its run after it.
-    // Review 09-16: a run a worker has claimed (`preparing`) or that waits to
-    // retry is as active as a queued or running one, as `overlap_skip` counts it.
-    if schedule.overlap == Overlap::Replace && !request.sibling && new && !run.state.is_finished() {
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM orch_runs WHERE schedule_id = ?1
-             AND rowid < (SELECT rowid FROM orch_runs WHERE id = ?2)
-             AND state IN ('pending', 'queued', 'waiting_for_approval', 'preparing', 'running',
-                           'paused', 'retrying')",
-        )
-        .bind(&schedule.id)
-        .bind(&run.id)
-        .fetch_all(pool)
-        .await?;
-        for id in ids {
-            // A run that just finished cannot be cancelled; that is fine.
-            let _ = runs::cancel(pool, &id, "scheduler").await;
-        }
+    // Review 09-18: a run that waits for approval will not run until a person
+    // approves it, so it replaces nothing yet; `runs::approve` replaces then.
+    if schedule.overlap == Overlap::Replace
+        && !request.sibling
+        && new
+        && !run.state.is_finished()
+        && run.state != runs::RunState::WaitingForApproval
+    {
+        replace_earlier(pool, &schedule.id, &run.id).await?;
     }
     let skipped = if run.state == runs::RunState::Skipped {
         runs::events(pool, &run.id)
