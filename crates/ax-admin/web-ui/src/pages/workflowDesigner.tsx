@@ -7,7 +7,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { fitView, zoomAt, type View } from '../forceLayout';
 import {
-  addNode, connect, designEdges, designNodes, GUARD_OPS, guardMode, guardOp, guardValueText, moveNode, nodeSummary, outputFields, problemText, readGuardValue, related, removeEdge, removeNode, renameNode,
+  addNode, connect, designEdges, designNodes, GUARD_OPS, guardMode, guardOp, guardValueProblem, guardValueText, moveNode, nodeSummary, outputFields, problemText, readGuardValue, related, removeEdge, removeNode, renameNode,
   setGuard, setNodeField, withLayout, type DesignNode, type Guard, type GuardMode, type NodeKind, type Problem, type WorkflowDoc,
 } from '../workflowDesign';
 import { autoLayout, labelWidth, placeNodes, routeEdge, routeMiddle, routePath, type Point } from '../workflowLayout';
@@ -481,7 +481,7 @@ function GraphList({ nodes, edges, selected, problemsByNode, onSelect }: {
                     {into.map((e) => (
                       <li key={edgeKey(e.from, e.to)}>
                         <button type="button" className="btn-reset wf-list-item" aria-pressed={selected?.type === 'edge' && selected.from === e.from && selected.to === e.to}
-                          aria-label={`Connection from ${e.from} to ${e.to}${e.label ? `, guarded: ${e.label}` : ''}`} onClick={() => onSelect({ type: 'edge', from: e.from, to: e.to })}>
+                          aria-label={`needs ${e.from}${e.label ? ` (guarded: ${e.label})` : ''}: connection from ${e.from} to ${e.to}`} onClick={() => onSelect({ type: 'edge', from: e.from, to: e.to })}>
                           needs <span className="mono">{e.from}</span>{e.label ? <span className="hint"> (guarded: {e.label})</span> : null}
                         </button>
                       </li>
@@ -615,27 +615,33 @@ function SchemaInput({ owner, value, disabled, onChange }: { owner: string; valu
   );
 }
 
-const GUARD_VALUE_HINT = 'Read as JSON when it is JSON: 3 is a number, true a boolean, ["a","b"] a list (in needs a list). Anything else is text: ok is the text ok, and "3" in quotes is the text 3.';
+const GUARD_VALUE_HINT = 'Read as JSON when it is JSON: 3 is a number, true a boolean, ["a","b"] a list (in needs a list). Anything else is text: ok is the text ok, and "3" in quotes is the text 3. null is no value and is refused; choose exists to test that the field is there.';
 
 /**
  * The value of a field guard. The box keeps what was typed; each change is
  * stored as `readGuardValue` reads it, and the box is only rewritten when the
  * stored value changes from elsewhere (the source, another guard).
  */
-function GuardValueInput({ value, onChange }: { value: unknown; onChange: (value: unknown) => void }) {
-  const stored = value === undefined ? '' : JSON.stringify(value);
+function GuardValueInput({ owner, value, onChange }: { owner: string; value: unknown; onChange: (value: unknown) => void }) {
+  const stored = value === undefined || value === null ? '' : JSON.stringify(value);
   const [draft, setDraft] = useState(() => guardValueText(value));
+  const [problem, setProblem] = useState<string | null>(null);
+  useDraftProblem('Value', owner, problem);
   const last = useRef(stored);
-  useEffect(() => { if (stored !== last.current) { last.current = stored; setDraft(guardValueText(value)); } }, [stored]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (stored !== last.current) { last.current = stored; setDraft(guardValueText(value)); setProblem(null); } }, [stored]); // eslint-disable-line react-hooks/exhaustive-deps
   const change = (text: string) => {
     setDraft(text);
+    // JSON null is no value to the server: it stays here with why, and nothing is stored.
+    const refused = guardValueProblem(text);
+    setProblem(refused);
+    if (refused) return;
     const read = readGuardValue(text);
     last.current = JSON.stringify(read);
     onChange(read);
   };
   return (
-    <Field label="Value" hint={GUARD_VALUE_HINT}>
-      {(a) => (<input {...a} className="settings-input" value={draft} onChange={(e) => change(e.target.value)} />)}
+    <Field label="Value" hint={problem ?? GUARD_VALUE_HINT}>
+      {(a) => (<input {...a} className="settings-input" value={draft} aria-invalid={problem !== null} onChange={(e) => change(e.target.value)} />)}
     </Field>
   );
 }
@@ -689,14 +695,14 @@ function GuardFields({ node, from, tested, disabled, onChange }: { node: DesignN
               const chosen = e.target.value;
               const next: Guard = { ...when, op: chosen };
               if (chosen === 'exists') delete next.value;
-              else if (next.value === undefined) next.value = '';
+              else if (next.value === undefined || next.value === null) next.value = '';
               onChange(next);
             }}>
               {GUARD_OPS.map((o) => <option key={o} value={o}>{o}</option>)}
             </select>)}
           </Field>
           {op !== 'exists' && (
-            <GuardValueInput value={when.value} onChange={(value) => onChange({ ...when, value })} />
+            <GuardValueInput owner={node.id} value={when.value} onChange={(value) => onChange({ ...when, value })} />
           )}
         </>
       )}
@@ -720,6 +726,8 @@ function ConfigPanel({ doc, node, edge, disabled, onChange, onSelect, onRemove, 
   const [idProblem, setIdProblem] = useState<string | null>(null);
   const [needDraft, setNeedDraft] = useState('');
   useEffect(() => { setIdDraft(node?.id ?? ''); setIdProblem(null); setNeedDraft(''); }, [node?.id]);
+  // An id that does not read holds Save with its reason, as the other drafts do (review 10-R2 A4).
+  useDraftProblem('Node id', node?.id ?? '', node ? idProblem : null);
   const set = (key: string, value: unknown) => { if (node) onChange(setNodeField(doc, node.id, key, value)); };
 
   if (edge) {
@@ -747,6 +755,12 @@ function ConfigPanel({ doc, node, edge, disabled, onChange, onSelect, onRemove, 
   }
   const others = designNodes(doc).filter((n) => n.id !== node.id && !node.needs.includes(n.id));
   const guardFrom = node.when?.node && node.needs.includes(node.when.node) ? node.when.node : node.needs[0] ?? '';
+  // Checked as it is typed; applied when the field is left or Enter is pressed.
+  const editId = (next: string) => {
+    setIdDraft(next);
+    const result = renameNode(doc, node.id, next.trim());
+    setIdProblem('error' in result ? result.error : null);
+  };
   const commitId = () => {
     const result = renameNode(doc, node.id, idDraft.trim());
     if ('error' in result) { setIdProblem(result.error); return; }
@@ -763,7 +777,7 @@ function ConfigPanel({ doc, node, edge, disabled, onChange, onSelect, onRemove, 
       <fieldset className="wf-fieldset" disabled={disabled}>
         <legend className="sr-only">Node {node.id}</legend>
         <Field label="Node id" hint={idProblem ?? 'Applied when you leave the field or press Enter.'}>
-          {(a) => (<input {...a} className="settings-input" value={idDraft} aria-invalid={idProblem !== null} onChange={(e) => setIdDraft(e.target.value)}
+          {(a) => (<input {...a} className="settings-input" value={idDraft} aria-invalid={idProblem !== null} onChange={(e) => editId(e.target.value)}
             onBlur={commitId} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitId(); } }} />)}
         </Field>
         {node.kind === 'agent' && (

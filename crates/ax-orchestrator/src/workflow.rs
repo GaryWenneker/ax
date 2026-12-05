@@ -2928,6 +2928,41 @@ fn dependants<'a>(workflow: &'a Workflow, node: &str) -> BTreeSet<&'a str> {
     found
 }
 
+/// Refuse a retry while the run of `node`'s attempt before is not finished
+/// (a cancel asked it to stop): only a node in one of `states` (a quoted
+/// SQL list) is about to move to a new attempt.
+async fn previous_run_ended(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+    node: &str,
+    states: &str,
+) -> Result<()> {
+    let previous: Option<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT run.id, run.state FROM orch_workflow_nodes AS node
+           JOIN orch_runs AS run ON run.id = node.run_id
+         WHERE node.workflow_run_id = ?1 AND node.node_id = ?2
+           AND node.state IN ({states})"
+    )))
+    .bind(id)
+    .bind(node)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((run, state)) = previous {
+        if !RunState::parse(&state)?.is_finished() {
+            let doing = if state == RunState::Cancelling.as_str() {
+                "stopping".to_string()
+            } else {
+                state
+            };
+            return Err(Error::Invalid(format!(
+                "node {node}: the previous attempt's run {run} is still {doing}; \
+                 retry once it ended"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// A person retries a node that is `failed`, `blocked` or `cancelled`
 /// (SPEC-10 U6, scenario 7). In one transaction that takes the write lock
 /// first: the node goes back to `pending` for a new attempt (a new run with
@@ -2944,7 +2979,8 @@ fn dependants<'a>(workflow: &'a Workflow, node: &str) -> BTreeSet<&'a str> {
 /// and none in a cancelled workflow run. The retry raises the workflow run's
 /// retry epoch, so an advance that read the node finished before the retry
 /// skips or starts nothing on that read (scenario 8). A node whose previous
-/// run is still stopping is refused until that run ended.
+/// run is still stopping is refused until that run ended, and so is a retry
+/// that would reopen a dependant whose run is still stopping.
 pub async fn retry_node(
     registry: &Registry,
     id: &str,
@@ -2974,29 +3010,7 @@ pub async fn retry_node(
     }
     // Nothing runs twice: the run of the attempt before (a cancel asked it
     // to stop) must have ended before a new attempt can start.
-    let previous: Option<(String, String)> = sqlx::query_as(
-        "SELECT run.id, run.state FROM orch_workflow_nodes AS node
-           JOIN orch_runs AS run ON run.id = node.run_id
-         WHERE node.workflow_run_id = ?1 AND node.node_id = ?2
-           AND node.state IN ('failed', 'blocked', 'cancelled')",
-    )
-    .bind(id)
-    .bind(node)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some((run, state)) = previous {
-        if !RunState::parse(&state)?.is_finished() {
-            let doing = if state == RunState::Cancelling.as_str() {
-                "stopping".to_string()
-            } else {
-                state
-            };
-            return Err(Error::Invalid(format!(
-                "node {node}: the previous attempt's run {run} is still {doing}; \
-                 retry once it ended"
-            )));
-        }
-    }
+    previous_run_ended(&mut tx, id, node, "'failed', 'blocked', 'cancelled'").await?;
     let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE orch_workflow_nodes SET state = 'pending', message = ?1, retries_used = 0,
             attempt = {}, output = NULL, output_error = NULL, ready_at = NULL
@@ -3022,7 +3036,15 @@ pub async fn retry_node(
             "node {node} is {state}: only a failed, blocked or cancelled node can be retried"
         )));
     }
-    for dependant in dependants(&workflow, node) {
+    let reopened = dependants(&workflow, node);
+    // The same holds for every dependant this retry reopens: a dependant
+    // whose run is still stopping refuses the whole retry (the transaction
+    // is dropped, so nothing moves), or a new attempt of it could start
+    // beside that run.
+    for dependant in &reopened {
+        previous_run_ended(&mut tx, id, dependant, "'skipped', 'cancelled'").await?;
+    }
+    for dependant in reopened {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE orch_workflow_nodes SET state = 'pending', message = '',
                 attempt = {}, output = NULL, output_error = NULL, ready_at = NULL

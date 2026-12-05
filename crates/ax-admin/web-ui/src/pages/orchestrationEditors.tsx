@@ -14,7 +14,7 @@ import { Segmented } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
-import { canonical, designEdges, designNodes, fromSource, problemsOf, problemText, toSource, type Problem, type SourceFormat, type WorkflowDoc } from '../workflowDesign';
+import { canonical, designEdges, designNodes, fromSource, problemsOf, problemText, shownWorkflow, toSource, type Problem, type ShownWorkflow, type SourceFormat, type WorkflowDoc } from '../workflowDesign';
 import { WorkflowDesigner } from './workflowDesigner';
 import { failureOf } from '../viewState';
 
@@ -104,11 +104,12 @@ function ReadFailed({ what, failed }: { what: string; failed: string }) {
   return <p className="orch-degraded" role="alert">{what} could not be read again: {failed.replace(/[.\s]+$/, '')}. The draft is kept.</p>;
 }
 
-function CompareStored({ version, stored, onTake, onKeep }: { version: number | null; stored: string; onTake: () => void; onKeep: () => void }) {
+function CompareStored({ version, stored, note, onTake, onKeep }: { version: number | null; stored: string; note?: ReactNode; onTake: () => void; onKeep: () => void }) {
   return (
     <section className="orch-compare" aria-label="Stored version">
       <h3>Stored now{version !== null ? ` (v${version})` : ''}</h3>
       <pre className="orch-log">{stored}</pre>
+      {note}
       <div className="orch-facts">
         <button type="button" className="btn btn-secondary btn-sm" onClick={onTake}>Take the stored version</button>
         <button type="button" className="btn btn-subtle btn-sm" onClick={onKeep}>Keep my changes</button>
@@ -503,13 +504,22 @@ const NEW_WORKFLOW: WorkflowDoc = { id: 'new-workflow', name: 'New workflow', no
  * A stored workflow opens as `workflowShow` reads it: `unknownKeys` are the
  * keys of the stored body this ax does not know. They are left out of the
  * definition, so they are named here and Save asks before it stores the
- * workflow without them.
+ * workflow without them. Reload after a conflict reads the stored version
+ * with `workflowShow` too: Take and Keep make its version and its unknown
+ * keys the ones the next save starts from (review 10-R2 A1).
+ *
+ * `onClose` is called after a save; Close calls `onCancel`, which asks first
+ * while the canvas has unsaved changes (`onDirty` says when; review 10-R2 A2).
  */
-export function WorkflowEditor({ source: initial, version = null, unknownKeys = [], onClose }: {
+export function WorkflowEditor({ source: initial, version = null, unknownKeys: openedKeys = [], onClose, onCancel, onDirty }: {
   source: string | null; version?: number | null; unknownKeys?: readonly Problem[]; onClose: () => void;
+  onCancel?: (() => void) | undefined; onDirty?: ((dirty: boolean) => void) | undefined;
 }) {
   const [format, setFormat] = useState<SourceFormat>('json');
   const [doc, setDoc] = useState<WorkflowDoc>(() => (initial === null ? NEW_WORKFLOW : fromSource(initial, 'json').value ?? NEW_WORKFLOW));
+  // What the canvas started from (or took since): a change from it is not saved yet.
+  const [savedDoc, setSavedDoc] = useState<WorkflowDoc>(doc);
+  const [unknownKeys, setUnknownKeys] = useState<readonly Problem[]>(openedKeys);
   const [text, setText] = useState(() => (initial === null ? toSource(NEW_WORKFLOW, 'json') : (fromSource(initial, 'json').value ? toSource(fromSource(initial, 'json').value!, 'json') : initial)));
   const [textError, setTextError] = useState<string | null>(() => (initial === null ? null : fromSource(initial, 'json').error));
   const [verdict, setVerdict] = useState<string | null>(null);
@@ -541,11 +551,19 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys = 
   good.current = keptRead(good.current, list.result);
   const off = readSaysOff(good.current);
   const failed = editing || good.current !== null ? failureOf(list) : null;
-  const [comparing, setComparing] = useState(false);
-  const stored = fields(good.current).workflows;
-  const latest = editing ? (Array.isArray(stored) ? (stored as unknown[]).map(fields).find((entry) => fields(entry.workflow).id === editId) : undefined) : undefined;
-  const latestVersion = latest && typeof latest.version === 'number' ? latest.version : null;
+  // The stored version as workflowShow reads it after Reload: the list leaves its unknown keys out.
+  const [storedNow, setStoredNow] = useState<ShownWorkflow | null>(null);
+  const [reloadFailed, setReloadFailed] = useState<string | null>(null);
   const reloading = useOnce();
+  const reload = () => void reloading.run(async () => {
+    setReloadFailed(null);
+    try {
+      const shown = shownWorkflow(await call({ action: 'workflowShow', id: editId }));
+      if (shown) setStoredNow(shown); else setReloadFailed('the answer held no workflow');
+    } catch (e) {
+      setReloadFailed(e instanceof Error ? e.message : 'the read was refused');
+    }
+  });
   const changed = () => { setVerdict(null); clearRefusal(); };
   const fromCanvas = (next: WorkflowDoc) => { setDoc(next); setText(toSource(next, format)); setTextError(null); changed(); };
   const fromText = (next: string) => {
@@ -567,6 +585,16 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys = 
     setTextError(null);
   };
   const ready = textError === null;
+  const dirty = textError !== null || pending !== null || JSON.stringify(canonical(doc)) !== JSON.stringify(canonical(savedDoc));
+  useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
+  useEffect(() => () => onDirty?.(false), [onDirty]);
+  // Closing the tab or reloading with a canvas that is not saved warns, as the schedule form does (review 08-6).
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
   const store = () => void save(saveArgs('workflowSave', canonical(doc), editing ? base : null), 'The workflow was stored as a new version.');
   const keysText = unknownKeys.map((p) => p.field || p.message).join(', ');
   return (
@@ -592,13 +620,14 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys = 
       </div>
       {verdict && <p className="hint" role="status">{verdict}</p>}
       {failed && <ReadFailed what={editId || 'The workflows'} failed={failed} />}
+      {reloadFailed && <ReadFailed what={editId || 'The workflow'} failed={reloadFailed} />}
       {off && <OffNote stale={failed !== null} />}
       <OtherRefusal refusal={refusal} what="workflow" advice="The draft is kept. The problems are shown on their nodes and connections and listed below the canvas." />
       <div className="orch-facts">
         <button type="button" className="btn btn-secondary btn-sm" disabled={!ready || checking.busy} aria-busy={checking.busy} onClick={() => void check(doc, 'check')}>{checking.busy ? 'Checking…' : 'Check'}</button>
         <button type="button" className="btn btn-sm" disabled={off || !ready || busy || pending !== null || (editing && base === null)} aria-busy={busy}
           onClick={() => (unknownKeys.length > 0 ? setAskDrop(true) : store())}>{busy ? 'Saving…' : 'Save'}</button>
-        <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
+        <button type="button" className="btn btn-subtle btn-sm" onClick={onCancel ?? onClose}>Close</button>
       </div>
       {pending && <p className="hint" role="status">{pending}</p>}
       {askDrop && (
@@ -607,12 +636,12 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys = 
           confirmLabel="Save without them" cancelLabel="Keep editing" busy={busy}
           onCancel={() => setAskDrop(false)} onConfirm={() => { setAskDrop(false); store(); }} />
       )}
-      <RefusalPanel refusal={refusal} reloading={reloading.busy}
-        onReload={editing ? () => void reloading.run(async () => { if (goodAnswer(await list.refetch())) setComparing(true); }) : undefined} />
-      {comparing && latest && !failed && (
-        <CompareStored version={latestVersion} stored={JSON.stringify(latest.workflow ?? null, null, 2)}
-          onTake={() => { take(latest.workflow); setBase(latestVersion); setComparing(false); clearRefusal(); }}
-          onKeep={() => { setBase(latestVersion); setComparing(false); clearRefusal(); }} />
+      <RefusalPanel refusal={refusal} reloading={reloading.busy} onReload={editing ? reload : undefined} />
+      {storedNow && (
+        <CompareStored version={storedNow.version} stored={JSON.stringify(storedNow.doc, null, 2)}
+          note={storedNow.unknownKeys.length > 0 && <p className="hint">It also has keys this ax does not know: {storedNow.unknownKeys.map((p) => p.field || p.message).join(', ')}. A save from here leaves them out; Save asks first.</p>}
+          onTake={() => { take(storedNow.doc); setSavedDoc(storedNow.doc); setBase(storedNow.version); setUnknownKeys(storedNow.unknownKeys); setStoredNow(null); clearRefusal(); }}
+          onKeep={() => { setBase(storedNow.version); setUnknownKeys(storedNow.unknownKeys); setStoredNow(null); clearRefusal(); }} />
       )}
     </PageCard>
   );

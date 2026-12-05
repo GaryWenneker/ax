@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  designEdges, designNodes, guardLabel, guardMode, guardOp, guardValueText, outputFields, readGuardValue, shownWorkflow, type WorkflowDoc,
+  designEdges, designNodes, guardLabel, guardMode, guardOp, guardValueProblem, guardValueText, outputFields, readGuardValue, shownWorkflow, type WorkflowDoc,
 } from './workflowDesign.ts';
 
 // Review round 1 of SPEC-10 (U1, U2, U4): the guard the designer edits says
@@ -61,4 +61,39 @@ test('a workflowShow answer opens as its definition, version and the keys ax lef
   assert.deepEqual(shown?.unknownKeys.map((p) => p.message), ['unknown key: colour', 'unknown key: nodes[0].tint']);
   assert.deepEqual(shown?.problems.map((p) => p.message), ['agent ghost does not exist']);
   assert.equal(shownWorkflow({ nothing: true }), null);
+});
+
+// Review round 2 of SPEC-10, finding A3: the server reads a JSON null as an
+// absent key (serde Option with a default), so the guard model does too.
+
+test('a null field is no field: the guard tests an outcome, as the server reads it', () => {
+  assert.equal(guardMode({ node: 'a', field: null } as never), 'outcome');
+  assert.equal(guardLabel({ node: 'a', field: null, outcome: 'failed' } as never), 'if a failed');
+  const doc: WorkflowDoc = { id: 'w', nodes: [{ id: 'a', kind: 'approval' }, { id: 'b', kind: 'approval', needs: ['a'], when: { node: 'a', field: null } }] };
+  assert.equal(designNodes(doc)[1]!.when?.field, undefined);
+  assert.equal(designEdges(doc)[0]!.label, 'if a completed');
+});
+
+test('a null value is no value: without an op the comparison is exists', () => {
+  assert.equal(guardOp({ node: 'a', field: 'f', value: null }), 'exists');
+  assert.equal(guardLabel({ node: 'a', field: 'f', value: null }), 'if a.f exists');
+  assert.equal(guardOp({ node: 'a', field: 'f', op: null, value: 3 } as never), 'eq');
+  const doc: WorkflowDoc = { id: 'w', nodes: [{ id: 'a', kind: 'approval' }, { id: 'b', kind: 'approval', needs: ['a'], when: { node: 'a', field: 'f', value: null } }] };
+  assert.equal(designEdges(doc)[0]!.label, 'if a.f exists');
+});
+
+test('a comparison with a null or missing value is labelled as having no value, never as = null', () => {
+  assert.equal(guardLabel({ node: 'a', field: 'f', op: 'eq', value: null }), 'if a.f = (no value)');
+  assert.equal(guardLabel({ node: 'a', field: 'f', op: 'eq' }), 'if a.f = (no value)');
+  assert.equal(guardValueText(null), '');
+});
+
+test('null typed as a value is refused with why; the text null in quotes is text', () => {
+  assert.match(guardValueProblem('null') ?? '', /no value/);
+  assert.match(guardValueProblem(' null ') ?? '', /"null"/);
+  assert.equal(guardValueProblem('"null"'), null);
+  assert.equal(readGuardValue('"null"'), 'null');
+  assert.equal(guardValueProblem('ok'), null);
+  assert.equal(guardValueProblem('3'), null);
+  assert.equal(guardValueProblem(''), null);
 });

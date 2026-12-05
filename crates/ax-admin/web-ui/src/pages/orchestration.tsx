@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { BulkAction } from '../components/BulkBar';
 import DataTable, { type DataColumn } from '../components/DataTable';
 import { callTool } from '../api';
@@ -431,25 +431,44 @@ const WORKFLOW_RUN_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'waiting', label: 'Waiting for approval' },
 ];
 
+/** A workflow open in the designer; `seq` opens it afresh, also the same one again. */
+type OpenWorkflow = { source: string | null; version: number | null; unknownKeys: readonly Problem[]; seq: number };
+
 export function WorkflowsPage() {
   const flows = useQuery(TOOL, { action: 'workflows' });
   const runs = useQuery(TOOL, { action: 'workflowRuns', limit: 30 }, { refreshMs: 5_000 });
   const degraded = useHostDegraded();
   const act = useAction();
-  const [editing, setEditing] = useState<{ source: string | null; version: number | null; unknownKeys: readonly Problem[] } | null>(null);
+  const [editing, setEditing] = useState<OpenWorkflow | null>(null);
   const connection = useActiveConnection();
   const toast = useToast();
+  // An unsaved canvas is not dropped without a question (review 10-R2 A2): Close, Edit and New ask first.
+  const dirty = useRef(false);
+  const onDirty = useCallback((next: boolean) => { dirty.current = next; }, []);
+  const [discarding, setDiscarding] = useState<{ next: OpenWorkflow | null } | null>(null);
+  const opened = useRef(0);
+  const open = (next: Omit<OpenWorkflow, 'seq'> | null) => {
+    const shown = next && { ...next, seq: ++opened.current };
+    if (dirty.current) setDiscarding({ next: shown }); else setEditing(shown);
+  };
+  // Edit reads first, so two clicks can cross: only the answer of the last Edit or New clicked opens.
+  const asked = useRef(0);
   // A stored workflow opens as workflowShow reads it, with the keys ax does not know (SPEC-10 U4): the list leaves them out unsaid.
   const edit = async (id: string) => {
+    const mine = ++asked.current;
     try {
       const result = await callTool(connection.id, TOOL, { action: 'workflowShow', id });
+      if (mine !== asked.current) return;
       const shown = result.isError ? null : shownWorkflow(result.structuredContent);
       if (!shown) { toast('err', result.text || `${id} could not be read`); return; }
-      setEditing({ source: JSON.stringify(shown.doc, null, 2), version: shown.version, unknownKeys: shown.unknownKeys });
+      open({ source: JSON.stringify(shown.doc, null, 2), version: shown.version, unknownKeys: shown.unknownKeys });
     } catch (e) {
+      if (mine !== asked.current) return;
       toast('err', e instanceof Error ? e.message : `${id} could not be read`);
     }
   };
+  const openNew = () => { asked.current += 1; open({ source: null, version: null, unknownKeys: [] }); };
+  const editingId = editing?.source ? String((JSON.parse(editing.source) as { id?: unknown }).id ?? '') : null;
   const [starting, setStarting] = useState<string | null>(null);
   const runTable = (data: unknown): Row[] => workflowRunRows(data).map((run) => ({
     id: run.id, workflow: run.workflow, state: run.state, created: run.created,
@@ -458,7 +477,7 @@ export function WorkflowsPage() {
   }));
   return (
     <Frame title="Workflows" about="Several agents in a graph that ax checks before it stores it. Design it on a canvas, or edit its JSON or YAML source.">
-      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" onClick={() => setEditing({ source: null, version: null, unknownKeys: [] })}>New workflow</button>}>
+      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" onClick={openNew}>New workflow</button>}>
         <Listing query={flows} what="the workflows" degraded={degraded} rows={workflowRows} empty="No workflows yet. Create one with `ax workflow create`.">
           {(data) => (
             <DataTable label="Workflows" what="workflows" rows={workflowRows(data)} columns={WORKFLOW_COLUMNS} initialSort="id" rowName={(row) => row.id}
@@ -473,7 +492,18 @@ export function WorkflowsPage() {
           )}
         </Listing>
       </PageCard>
-      {editing && <WorkflowEditor key={editing.source ?? 'new'} source={editing.source} version={editing.version} unknownKeys={editing.unknownKeys} onClose={() => setEditing(null)} />}
+      {editing && <WorkflowEditor key={editing.seq} source={editing.source} version={editing.version} unknownKeys={editing.unknownKeys}
+        onClose={() => setEditing(null)} onCancel={() => open(null)} onDirty={onDirty} />}
+      {discarding && (
+        <ConfirmDialog
+          title="Discard the workflow changes?"
+          message={`The changes to ${editingId || 'the new workflow'} are not saved. Discarding them ${discarding.next ? `opens ${discarding.next.source === null ? 'a new workflow' : 'the workflow you chose'}` : 'closes the designer'}; the stored workflows stay as they are.`}
+          confirmLabel="Discard"
+          cancelLabel="Keep editing"
+          onCancel={() => setDiscarding(null)}
+          onConfirm={() => { const next = discarding.next; setDiscarding(null); dirty.current = false; setEditing(next); }}
+        />
+      )}
       {starting && (
         <StartDialog title={`Start ${starting}`} label="Start" field="Input" hint="Given to the nodes as {{input}}. Empty is allowed."
           onStart={(input) => act({ action: 'workflowStart', id: starting, input })} onClose={() => setStarting(null)} />

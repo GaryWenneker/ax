@@ -176,7 +176,7 @@ test('10-01 scenario 1: add, connect, move, auto-layout, delete an edge, configu
   await expect(nodeOn(page, 'wait-1').locator('.wf-node-tags')).toHaveText('dependant');
   // The list view says the same graph.
   const list = page.getByRole('region', { name: 'Graph as a list' });
-  await expect(list.getByRole('button', { name: 'Connection from agent-1 to approval-1, guarded: if agent-1 completed' })).toBeVisible();
+  await expect(list.getByRole('button', { name: 'needs agent-1 (guarded: if agent-1 completed): connection from agent-1 to approval-1' })).toBeVisible();
 
   // The YAML view of the same form, parsed back.
   const radios = page.getByRole('radiogroup', { name: 'Source format' });
@@ -385,6 +385,187 @@ test('10-R1 finding 6: a stored workflow with keys ax does not know opens with t
   } finally {
     db.close();
   }
+});
+
+// Review round 2 of SPEC-10: a reload after a conflict reads the keys ax does not know again, an unsaved
+// canvas is not dropped without a question, and a node id that does not read holds Save.
+const changeElsewhere = (body: Record<string, unknown>) => {
+  const file = path.join(ALPHA_DIR, `${String(body.id)}.json`);
+  fs.writeFileSync(file, JSON.stringify(body));
+  ax('workflow', 'create', file);
+};
+
+test('10-R2 finding A1: Reload after a conflict reads the unknown keys of the stored version, and Save asks about those, not the old ones', async ({ page }) => {
+  test.setTimeout(150_000);
+  const id = 'e2e-reloaded';
+  const plain = { id, name: 'E2E reloaded', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] };
+  storeWorkflow(plain);
+  const db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'));
+  const body = () => String((db.prepare('SELECT body FROM orch_workflows WHERE id = ?').get(id) as { body: string }).body);
+  const version = () => Number((db.prepare('SELECT version FROM orch_workflows WHERE id = ?').get(id) as { version: number }).version);
+  const addColour = () => db.prepare('UPDATE orch_workflows SET body = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(body()), colour: 'teal' }), id);
+  const note = page.getByRole('region', { name: 'Keys ax does not know' });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  const ask = page.getByRole('dialog', { name: 'Save without the unknown keys?' });
+  const conflictThenReload = async (asked = false) => {
+    await save.click();
+    // Opened with unknown keys, Save asks about those first.
+    if (asked) await ask.getByRole('button', { name: 'Save without them' }).click();
+    await expect(page.getByText('A newer version is stored')).toBeVisible();
+    await page.getByRole('button', { name: 'Reload and compare' }).click();
+    await expect(page.getByRole('region', { name: 'Stored version' })).toBeVisible();
+  };
+  try {
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await connect(page);
+    await page.goto('/#/agents/workflows');
+
+    // Opened without unknown keys; elsewhere a version with one is stored.
+    await page.getByRole('button', { name: `Edit ${id}` }).click();
+    await expect(canvas(page)).toBeVisible();
+    await expect(note).toHaveCount(0);
+    changeElsewhere({ ...plain, nodes: [{ id: 'pause', kind: 'wait', secs: 6 }] });
+    addColour();
+    const second = version();
+    await nodeOn(page, 'pause').click();
+    await panel(page).getByRole('textbox', { name: 'Wait (seconds)' }).fill('7');
+    await conflictThenReload();
+    await page.getByRole('button', { name: 'Keep my changes' }).click();
+    // The keys of the version the save now starts from are named, and Save asks before it drops them.
+    await expect(note).toContainText('unknown key: colour');
+    await save.click();
+    await expect(ask).toContainText('colour');
+    await ask.getByRole('button', { name: 'Keep editing' }).click();
+    expect(version()).toBe(second);
+    await save.click();
+    await ask.getByRole('button', { name: 'Save without them' }).click();
+    await expect(canvas(page)).toHaveCount(0);
+    await expect.poll(version).toBe(second + 1);
+    expect(body()).not.toContain('teal');
+    expect(JSON.parse(body()).nodes[0].secs).toBe(7);
+
+    // The reverse: opened with an unknown key; the version stored since has none, and Take makes it the base.
+    addColour();
+    await page.getByRole('button', { name: `Edit ${id}` }).click();
+    await expect(note).toContainText('unknown key: colour');
+    changeElsewhere({ ...plain, nodes: [{ id: 'pause', kind: 'wait', secs: 8 }] });
+    const fourth = version();
+    await nodeOn(page, 'pause').click();
+    await panel(page).getByRole('textbox', { name: 'Wait (seconds)' }).fill('9');
+    await conflictThenReload(true);
+    await page.getByRole('button', { name: 'Take the stored version' }).click();
+    await expect(note).toHaveCount(0);
+    await expect(panel(page).getByRole('textbox', { name: 'Wait (seconds)' })).toHaveValue('8');
+    // A save of the stored body as it is stores nothing, so change it once more.
+    await panel(page).getByRole('textbox', { name: 'Wait (seconds)' }).fill('10');
+    await save.click();
+    await expect(canvas(page)).toHaveCount(0);
+    await expect(ask).toHaveCount(0);
+    await expect.poll(version).toBe(fourth + 1);
+    expect(JSON.parse(body()).nodes[0].secs).toBe(10);
+  } finally {
+    db.close();
+  }
+});
+
+test('10-R2 finding A2: Close, Edit of another row and New workflow ask before they drop an unsaved canvas; the last Edit clicked opens', async ({ page }) => {
+  test.setTimeout(150_000);
+  const unloadWarns = () => page.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  storeWorkflow({ id: 'e2e-asks', name: 'E2E asks', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  const question = page.getByRole('dialog', { name: 'Discard the workflow changes?' });
+  const close = page.getByRole('button', { name: 'Close', exact: true });
+  const secs = panel(page).getByRole('textbox', { name: 'Wait (seconds)' });
+
+  // Without changes nothing is asked.
+  await page.getByRole('button', { name: 'Edit e2e-asks' }).click();
+  await expect(canvas(page)).toBeVisible();
+  expect(await unloadWarns()).toBe(false);
+  await close.click();
+  await expect(question).toHaveCount(0);
+  await expect(canvas(page)).toHaveCount(0);
+
+  // With a change: Close asks; Keep editing keeps the draft.
+  await page.getByRole('button', { name: 'Edit e2e-asks' }).click();
+  await nodeOn(page, 'pause').click();
+  await secs.fill('7');
+  expect(await unloadWarns()).toBe(true);
+  await close.click();
+  await expect(question).toBeVisible();
+  await question.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(question).toHaveCount(0);
+  expect((await definition(page)).nodes[0]?.secs).toBe(7);
+
+  // Edit of another row asks too, and keeps the draft when told so.
+  await page.getByRole('button', { name: 'Edit e2e-release' }).click();
+  await expect(question).toBeVisible();
+  await question.getByRole('button', { name: 'Keep editing' }).click();
+  expect((await definition(page)).id).toBe('e2e-asks');
+  expect((await definition(page)).nodes[0]?.secs).toBe(7);
+
+  // New workflow asks; Discard opens the new one.
+  await page.getByRole('button', { name: 'New workflow' }).click();
+  await expect(question).toBeVisible();
+  await question.getByRole('button', { name: 'Discard' }).click();
+  await expect(question).toHaveCount(0);
+  await expect.poll(async () => (await definition(page)).id).toBe('new-workflow');
+  expect(await unloadWarns()).toBe(false);
+  await close.click();
+  await expect(canvas(page)).toHaveCount(0);
+
+  // Two Edit clicks on different rows: the last one clicked opens, also when the first answer comes later.
+  await page.route(TOOL, async (route) => {
+    const sent = route.request().postData() ?? '';
+    if (sent.includes('workflowShow') && sent.includes('e2e-release')) await new Promise((done) => setTimeout(done, 2_500));
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Edit e2e-release' }).click();
+  await page.getByRole('button', { name: 'Edit e2e-asks' }).click();
+  await expect.poll(async () => (await definition(page)).id).toBe('e2e-asks');
+  await page.waitForTimeout(3_500);
+  expect((await definition(page)).id).toBe('e2e-asks');
+  await expect(question).toHaveCount(0);
+  await page.unroute(TOOL);
+});
+
+test('10-R2 finding A4: a node id that does not read holds Save with the reason until it is fixed', async ({ page }) => {
+  test.setTimeout(120_000);
+  await newWorkflow(page);
+  const tools = page.getByRole('toolbar', { name: 'Designer tools' });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await tools.getByRole('button', { name: /^Wait/ }).click();
+  await tools.getByRole('button', { name: /^Wait/ }).click();
+  await nodeOn(page, 'wait-1').click();
+  const id = panel(page).getByRole('textbox', { name: 'Node id' });
+  await id.fill('bad id!');
+  await expect(id).toHaveAttribute('aria-invalid', 'true');
+  await expect(save).toBeDisabled();
+  await expect(page.getByText('Not saved yet: Node id of wait-1 does not read (An id is a letter or digit, then up to 63 letters, digits, _ or -.). Fix or clear it to save.')).toBeVisible();
+  // Leaving the field keeps the node as it was and Save held.
+  await id.press('Tab');
+  await expect(save).toBeDisabled();
+  expect((await definition(page)).nodes.map((n) => n.id)).toEqual(['wait-1', 'wait-2']);
+  await id.fill('wait-2');
+  await expect(save).toBeDisabled();
+  await expect(page.getByText('Not saved yet: Node id of wait-1 does not read (The id wait-2 is taken.). Fix or clear it to save.')).toBeVisible();
+  await id.fill('pause');
+  await expect(id).toHaveAttribute('aria-invalid', 'false');
+  await expect(save).toBeEnabled();
+  await id.press('Enter');
+  expect((await definition(page)).nodes.map((n) => n.id)).toEqual(['pause', 'wait-2']);
+  // A draft left on another node is not kept: that node shows its own id and Save is free.
+  await nodeOn(page, 'wait-2').click();
+  await id.fill('');
+  await expect(save).toBeDisabled();
+  await nodeOn(page, 'pause').click();
+  await expect(id).toHaveValue('pause');
+  await expect(save).toBeEnabled();
 });
 
 const WIDTHS = [

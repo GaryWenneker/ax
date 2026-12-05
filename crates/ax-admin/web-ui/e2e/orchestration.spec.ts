@@ -753,21 +753,26 @@ test('review 8: a refused workflow reload opens no comparison', async ({ page })
   await source.fill(JSON.stringify({ ...flow, name: 'Mine 8' }, null, 2));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'A newer version is stored' })).toBeVisible();
+  // Reload reads the stored workflow with workflowShow (review 10-R2 A1): that read is refused.
   let refuse = true;
   await page.route(TOOL, async (route) => {
-    if (refuse && actionOf(route) === 'workflows') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the workflows', structuredContent: null, isError: true } });
+    if (refuse && actionOf(route) === 'workflowShow') await route.fulfill({ json: { text: 'orchestration: e2e refusal of the workflow', structuredContent: null, isError: true } });
     else await route.continue();
   });
   await page.getByRole('button', { name: 'Reload and compare' }).click();
   const failedLine = page.getByRole('alert').filter({ hasText: 'could not be read again' });
-  await expect(failedLine).toContainText('e2e refusal of the workflows');
+  await expect(failedLine).toContainText('e2e refusal of the workflow');
   expect((await failedLine.boundingBox())!.y).toBeLessThan((await page.getByRole('button', { name: 'Save', exact: true }).boundingBox())!.y);
   await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
-  // A good read arrives later (the page's Try again): the refused reload still opens nothing.
+  // Good reads afterwards (the list refreshes on its own) open nothing by themselves; the draft stays.
   refuse = false;
-  await page.getByRole('button', { name: 'Try again' }).first().click();
-  await expect(failedLine).toHaveCount(0);
+  await page.waitForTimeout(1_000);
   await expect(page.getByRole('region', { name: 'Stored version' })).toHaveCount(0);
+  expect(await source.inputValue()).toContain('Mine 8');
+  // Reload again, now read: the comparison opens and the failure is gone.
+  await page.getByRole('button', { name: 'Reload and compare' }).click();
+  await expect(page.getByRole('region', { name: 'Stored version' })).toContainText('From elsewhere 8');
+  await expect(failedLine).toHaveCount(0);
   expect(await source.inputValue()).toContain('Mine 8');
 });
 

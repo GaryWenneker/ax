@@ -1148,6 +1148,81 @@ async fn a_retry_waits_until_the_previous_run_stopped() {
     assert_eq!(runs_of_node(&f.pool, &run.id, "work").await.len(), 2);
 }
 
+/// Review round 2, S1: "nothing runs twice" holds for the dependants a
+/// retry reopens too. `b` runs because `a` failed; a cancel asks `b`'s run
+/// to stop; a retry of `a` is refused while that run is still stopping, so
+/// a second failure of `a` cannot start `b` again beside it. Nothing moves
+/// on the refusal, and the retry goes through once the run ended.
+#[tokio::test]
+async fn a_retry_waits_until_a_dependants_run_stopped() {
+    let f = fixture().await;
+    save(
+        &f,
+        "fallback",
+        json!([
+            { "id": "a", "kind": "agent", "agent": "worker", "prompt": "a" },
+            { "id": "b", "kind": "agent", "agent": "worker", "prompt": "b", "needs": ["a"],
+              "when": { "node": "a", "is": "failed" } }
+        ]),
+    )
+    .await;
+    let run = workflow::start(&f.registry, "fallback", "", "gary")
+        .await
+        .unwrap();
+    let id = run.id.clone();
+    end_run(&f.pool, &run_of(&run, "a"), "failed").await;
+    let run = workflow::advance(&f.registry, &id).await.unwrap();
+    assert_eq!(state(&run, "a"), "failed");
+    assert_eq!(state(&run, "b"), "running");
+    let b_run = run_of(&run, "b");
+    let claimed = runs::claim(&f.pool, &b_run, "w1", 60_000).await.unwrap();
+    let fence = runs::Fence::of(&claimed).unwrap();
+    runs::transition_fenced(&f.pool, &fence, RunState::Running, "started")
+        .await
+        .unwrap();
+    let cancelled = workflow::cancel(&f.registry, &id, "gary").await.unwrap();
+    assert_eq!(state(&cancelled, "b"), "cancelled");
+    assert_eq!(run_state_of(&f.pool, &b_run).await, "cancelling");
+
+    let refused = workflow::retry_node(&f.registry, &id, "a", "gary").await;
+    let message = refused
+        .expect_err("a retry reopened b beside its stopping run")
+        .to_string();
+    assert!(
+        message.contains(&format!(
+            "node b: the previous attempt's run {b_run} is still stopping"
+        )),
+        "{message}"
+    );
+    let still = workflow::status(&f.pool, &id).await.unwrap();
+    assert_eq!(still.state, "cancelled");
+    assert_eq!(state(&still, "a"), "failed");
+    assert_eq!(state(&still, "b"), "cancelled");
+    assert_eq!(node(&still, "b").attempt, 1);
+    assert_eq!(runs_of_node(&f.pool, &id, "a").await.len(), 1);
+    assert_eq!(runs_of_node(&f.pool, &id, "b").await.len(), 1);
+    assert!(audits(&f.pool, "workflow.retry").await.is_empty());
+
+    runs::transition_fenced(&f.pool, &fence, RunState::Cancelled, "stopped")
+        .await
+        .unwrap();
+    let run = workflow::retry_node(&f.registry, &id, "a", "gary")
+        .await
+        .unwrap();
+    assert_eq!(state(&run, "a"), "running");
+    assert_eq!(state(&run, "b"), "pending");
+    // `a` fails again: `b` runs once more, as the only live run of `b`.
+    end_run(&f.pool, &run_of(&run, "a"), "failed").await;
+    let run = workflow::advance(&f.registry, &id).await.unwrap();
+    assert_eq!(state(&run, "b"), "running");
+    let stored = runs_of_node(&f.pool, &id, "b").await;
+    let live_runs: Vec<_> = stored
+        .iter()
+        .filter(|(_, state)| !matches!(state.as_str(), "cancelled" | "failed" | "completed"))
+        .collect();
+    assert_eq!(live_runs.len(), 1, "{stored:?}");
+}
+
 async fn run_state_of(pool: &SqlitePool, id: &str) -> String {
     sqlx::query_scalar("SELECT state FROM orch_runs WHERE id = ?1")
         .bind(id)

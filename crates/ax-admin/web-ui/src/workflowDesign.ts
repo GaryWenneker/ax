@@ -54,10 +54,19 @@ const rawNodes = (doc: WorkflowDoc): Record<string, unknown>[] => (Array.isArray
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : []);
 const layoutOf = (doc: WorkflowDoc): Record<string, unknown> => (isRecord(doc.layout) ? doc.layout : {});
 
+/**
+ * A stored guard as the server reads it: a key that holds JSON null is an
+ * absent key there (serde `Option` with a default), so it is left out here.
+ */
 function guardOf(value: unknown): Guard | null {
   if (!isRecord(value) || typeof value.node !== 'string') return null;
-  return value as unknown as Guard;
+  const out: Record<string, unknown> = {};
+  for (const [key, held] of Object.entries(value)) if (held !== null) out[key] = held;
+  return out as unknown as Guard;
 }
+
+/** Present as the server reads a key: neither missing nor JSON null. */
+const present = (value: unknown): boolean => value !== undefined && value !== null;
 
 /** The nodes, in the order of the definition. */
 export function designNodes(doc: WorkflowDoc): DesignNode[] {
@@ -82,12 +91,15 @@ export type GuardMode = 'none' | 'outcome' | 'field';
  */
 export function guardMode(when: Guard | null): GuardMode {
   if (!when) return 'none';
-  return 'field' in when && when.field !== undefined ? 'field' : 'outcome';
+  return present(when.field) ? 'field' : 'outcome';
 }
 
-/** The comparison of a field guard as the server reads it (`When::op`): op, else eq with a value, else exists. */
+/**
+ * The comparison of a field guard as the server reads it (`When::op`): op,
+ * else eq with a value, else exists. A null op or value is an absent one.
+ */
 export function guardOp(when: Guard): string {
-  return when.op ?? (when.value !== undefined ? 'eq' : 'exists');
+  return present(when.op) ? String(when.op) : present(when.value) ? 'eq' : 'exists';
 }
 
 /** A guard in words: "if plan completed", "if plan.score >= 3"; a field guard without a field says so. */
@@ -95,7 +107,8 @@ export function guardLabel(when: Guard): string {
   if (guardMode(when) === 'field') {
     const op = guardOp(when);
     const subject = `if ${when.node}.${when.field ? String(when.field) : '(no field chosen)'}`;
-    return op === 'exists' ? `${subject} exists` : `${subject} ${OP_TEXT[op] ?? op} ${JSON.stringify(when.value ?? null)}`;
+    const value = present(when.value) ? JSON.stringify(when.value) : '(no value)';
+    return op === 'exists' ? `${subject} exists` : `${subject} ${OP_TEXT[op] ?? op} ${value}`;
   }
   return `if ${when.node} ${when.outcome ?? when.is ?? 'completed'}`;
 }
@@ -105,9 +118,17 @@ export function readGuardValue(text: string): unknown {
   try { return JSON.parse(text) as unknown; } catch { return text; }
 }
 
-/** A stored guard value as it is typed: text as itself, unless it would read as something else. */
+/**
+ * Why a typed guard value is not stored, or null: `null` reads as JSON null,
+ * which the server reads as no value at all.
+ */
+export function guardValueProblem(text: string): string | null {
+  return readGuardValue(text) === null ? 'null is no value here: type "null" in quotes for the text null, or choose exists to test that the field is there.' : null;
+}
+
+/** A stored guard value as it is typed: text as itself, unless it would read as something else; null is no value. */
 export function guardValueText(value: unknown): string {
-  if (value === undefined) return '';
+  if (value === undefined || value === null) return '';
   if (typeof value === 'string') return readGuardValue(value) === value ? value : JSON.stringify(value);
   return JSON.stringify(value);
 }
