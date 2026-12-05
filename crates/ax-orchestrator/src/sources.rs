@@ -540,12 +540,15 @@ pub async fn poll(pool: &SqlitePool, project_root: &Path) -> Result<Vec<Event>> 
                 let id: String = row.try_get("artifact_id")?;
                 let version: i64 = row.try_get("version")?;
                 let action: String = row.try_get("action")?;
+                // Review 09-16: an earlier version approved again is a change of
+                // its own, so the key names the approval row, not only the version.
+                let position: i64 = row.try_get("position")?;
                 let kind = if kind == "plan" { "plan" } else { "spec" };
                 Ok(NewEvent {
                     r#type: format!("{kind}.approved"),
                     source: "ax".into(),
                     payload: json!({ "id": id, "version": version, "action": action }),
-                    dedupe_key: Some(format!("{kind}.approved:{id}:{version}:{action}")),
+                    dedupe_key: Some(format!("{kind}.approved:{id}:{version}:{action}:{position}")),
                     causation_run: None,
                 })
             },

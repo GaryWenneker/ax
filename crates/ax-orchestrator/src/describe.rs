@@ -33,6 +33,25 @@ fn two(field: &str) -> String {
     format!("{field:0>2}")
 }
 
+/// `*/step` in the minute field: every `step` minutes only when the step
+/// divides the hour; otherwise the minutes it fires at (review 09-16).
+fn every_minutes(step: &str) -> String {
+    let n: usize = step.parse().unwrap_or(0);
+    if n == 0 || n > 59 {
+        return if n == 0 {
+            format!("Every {step} minutes")
+        } else {
+            "Every hour, on the hour".to_string()
+        };
+    }
+    if 60 % n == 0 {
+        return format!("Every {n} minutes");
+    }
+    let minutes: Vec<String> = (0..60).step_by(n).map(|m| m.to_string()).collect();
+    let (last, rest) = minutes.split_last().expect("minute 0 is always there");
+    format!("Every hour at minutes {} and {last}", rest.join(", "))
+}
+
 /// A cron expression in words, for the common shapes; anything else is its
 /// five fields, so the description never says more than the expression.
 pub fn cron(expression: &str) -> String {
@@ -46,7 +65,7 @@ pub fn cron(expression: &str) -> String {
     let step = minute.strip_prefix("*/").filter(|step| plain(step));
     if let Some(step) = step {
         if hour == "*" && every_day && weekday == "*" {
-            return format!("Every {step} minutes");
+            return every_minutes(step);
         }
     }
     if plain(minute) && hour == "*" && every_day && weekday == "*" {
@@ -450,6 +469,9 @@ mod tests {
     fn cron_phrases_match_the_admin() {
         for (expression, words) in [
             ("*/30 * * * *", "Every 30 minutes"),
+            ("*/45 * * * *", "Every hour at minutes 0 and 45"),
+            ("*/7 * * * *", "Every hour at minutes 0, 7, 14, 21, 28, 35, 42, 49 and 56"),
+            ("*/60 * * * *", "Every hour, on the hour"),
             ("0 * * * *", "Every hour, on the hour"),
             ("30 2 * * *", "Every day at 02:30"),
             ("0 9 * * 1-5", "Weekdays at 09:00"),

@@ -60,6 +60,10 @@ import { calendar, describeCron, parseSource, scheduleBody, scheduleProblems, sh
 
 test('a cron expression is described in words and never beyond what it says', () => {
   assert.equal(describeCron('*/30 * * * *'), 'Every 30 minutes');
+  // Review 09-16: a step that does not divide the hour is not "every N minutes".
+  assert.equal(describeCron('*/45 * * * *'), 'Every hour at minutes 0 and 45');
+  assert.equal(describeCron('*/7 * * * *'), 'Every hour at minutes 0, 7, 14, 21, 28, 35, 42, 49 and 56');
+  assert.equal(describeCron('*/60 * * * *'), 'Every hour, on the hour');
   assert.equal(describeCron('0 * * * *'), 'Every hour, on the hour');
   assert.equal(describeCron('30 2 * * *'), 'Every day at 02:30');
   assert.equal(describeCron('0 9 * * 1-5'), 'Weekdays at 09:00');

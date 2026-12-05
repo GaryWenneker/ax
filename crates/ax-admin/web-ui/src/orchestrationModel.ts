@@ -341,6 +341,17 @@ export const CRON_PRESETS: readonly { label: string; expression: string }[] = [
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const two = (n: string) => n.padStart(2, '0');
 
+/** A minute step (`*` then `/step`): every `step` minutes only when the step divides the hour; otherwise the minutes it fires at (review 09-16). */
+function everyMinutes(step: string): string {
+  const n = Number(step);
+  if (n === 0) return `Every ${step} minutes`;
+  if (n > 59) return 'Every hour, on the hour';
+  if (60 % n === 0) return `Every ${n} minutes`;
+  const minutes: number[] = [];
+  for (let m = 0; m < 60; m += n) minutes.push(m);
+  return `Every hour at minutes ${minutes.slice(0, -1).join(', ')} and ${minutes[minutes.length - 1]}`;
+}
+
 /**
  * A cron expression in words, for the common shapes. Anything else is shown
  * as its five fields, so the description never says more than the expression.
@@ -352,7 +363,7 @@ export function describeCron(expression: string): string {
   const plain = (field: string) => /^\d+$/.test(field);
   const everyDay = day === '*' && month === '*';
   const step = /^\*\/(\d+)$/.exec(minute);
-  if (step && hour === '*' && everyDay && weekday === '*') return `Every ${step[1]} minutes`;
+  if (step && hour === '*' && everyDay && weekday === '*') return everyMinutes(step[1] ?? '');
   if (plain(minute) && hour === '*' && everyDay && weekday === '*') return minute === '0' ? 'Every hour, on the hour' : `Every hour at minute ${minute}`;
   if (plain(minute) && plain(hour)) {
     const at = `${two(hour)}:${two(minute)}`;

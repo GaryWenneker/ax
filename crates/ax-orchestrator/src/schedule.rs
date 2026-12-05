@@ -1341,11 +1341,14 @@ async fn fire_unrecorded(
     // earlier one does not see or cancel the later one. The newest run is
     // the one that stays. A timestamp would not do: a fire can take its
     // time before another and store its run after it.
+    // Review 09-16: a run a worker has claimed (`preparing`) or that waits to
+    // retry is as active as a queued or running one, as `overlap_skip` counts it.
     if schedule.overlap == Overlap::Replace && !request.sibling && new && !run.state.is_finished() {
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT id FROM orch_runs WHERE schedule_id = ?1
              AND rowid < (SELECT rowid FROM orch_runs WHERE id = ?2)
-             AND state IN ('pending', 'queued', 'waiting_for_approval', 'running', 'paused')",
+             AND state IN ('pending', 'queued', 'waiting_for_approval', 'preparing', 'running',
+                           'paused', 'retrying')",
         )
         .bind(&schedule.id)
         .bind(&run.id)
