@@ -2456,6 +2456,44 @@ test('with the module off no orchestration route or navigation entry is left', a
   }
 });
 
+test('review 09-7: an open event detail follows the event once the scheduler handles it', async ({ page }) => {
+  test.setTimeout(180_000);
+  dropSchedule('e2e-on-y');
+  storeSchedule({ id: 'e2e-on-y', agent: 'e2e-writer', trigger: { kind: 'event', eventType: 'custom.e2e-y' }, timezone: 'UTC', overlap: 'skip', missed: 'skip', prompt: 'on y' }, true);
+  try {
+    const event = JSON.parse(ax('event', 'emit', 'custom.e2e-y', '--source', 'e2e-ci', '--json')) as { id: string };
+    await expect.poll(() => {
+      const found = (JSON.parse(ax('event', 'list', '--type', 'custom.e2e-y', '--json')) as { id: string; outcomeSummary: string }[]).find((e) => e.id === event.id);
+      return found?.outcomeSummary ?? '';
+    }, { timeout: 60_000 }).toBe('1 schedule: 1 started');
+    // The first read of the detail is the event as it was before the scheduler handled it; later reads are real.
+    let first = true;
+    await page.route(TOOL, async (route) => {
+      if (actionOf(route) !== 'event' || !first) return route.continue();
+      first = false;
+      const real = await (await route.fetch()).json() as { structuredContent: Record<string, unknown> };
+      const before = { ...real.structuredContent, processed: false,
+        rows: (real.structuredContent.rows as Record<string, unknown>[]).map((row) => ({ ...row, outcome: 'waiting', reason: '', runId: null, recorded: false })) };
+      await route.fulfill({ json: { ...real, structuredContent: before } });
+    });
+    await connect(page);
+    await page.goto('/#/agents/events');
+    const filters = page.getByRole('form', { name: 'Filter events' });
+    await filters.getByRole('textbox', { name: 'Type' }).fill('custom.e2e-y');
+    await filters.getByRole('button', { name: 'Apply filters' }).click();
+    const row = page.getByRole('table', { name: 'Events' }).getByRole('row').filter({ hasText: 'custom.e2e-y' }).first();
+    await row.getByRole('button', { name: /^Open event custom\.e2e-y/ }).click();
+    const schedule = page.getByRole('dialog').getByRole('region', { name: 'Listening schedules' }).locator('[data-schedule="e2e-on-y"]');
+    await expect(schedule).not.toContainText('started');
+    // The open drawer reads the event again by itself: the run shows without closing it.
+    await expect(schedule).toContainText('started', { timeout: 30_000 });
+    await expect(schedule.getByRole('link', { name: /^run / })).toBeVisible();
+    await page.unrouteAll({ behavior: 'wait' });
+  } finally {
+    dropSchedule('e2e-on-y');
+  }
+});
+
 // Last: it stops the remote server.
 test('with the server stopped a page says the environment cannot be reached, naming the connection', async ({ page }) => {
   await connect(page);

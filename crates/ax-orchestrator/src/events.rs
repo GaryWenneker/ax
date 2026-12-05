@@ -740,16 +740,20 @@ pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
 /// claim younger than [`CLAIM_LEASE_MS`], so two schedulers on one database
 /// never both handle it. Once every schedule has handled the event, the pass
 /// marks it processed and drops the claim. When handling returns an error (a
-/// database error, or the module switched off mid-pass), the claim is
-/// dropped at once and the pass stops, so the next pass handles the event
-/// again (review 09 M5, M6). A process that dies while it handles an event
-/// leaves the claim behind; once the lease has run out, the next pass takes
-/// the event again. Either way the event is handled at least once, and a
-/// retry does no work twice: it skips the schedules that already have an
-/// outcome for the event, so it neither overwrites nor reports again what
-/// the earlier pass stored, and a run made before its outcome was stored is
-/// found again by its run key (`event:<schedule>:<event>`) and reported
-/// once, by the retry.
+/// database error, or the module switched off or the kill switch turned on
+/// mid-pass), the claim is dropped at once and the pass stops, so the next
+/// pass handles the event again (review 09 M5, M6, round 7). A process that
+/// dies while it handles an event leaves the claim behind; once the lease
+/// has run out, the next pass takes the event again. Either way the event is
+/// handled at least once, and a retry does no work twice: it skips the
+/// schedules that already have an outcome for the event, so it neither
+/// overwrites nor reports again what the earlier pass stored, and a run made
+/// before its outcome was stored is found again by its run key
+/// (`event:<schedule>:<event>`) and reported once, by the retry. A pass
+/// handles up to 200 events, oldest first; one that leaves events
+/// behind fires only the waiting bursts whose deadline is before the oldest
+/// of those, as a later one may still get an event from them (review 09
+/// round 7).
 ///
 /// Per listening schedule, in order: an event older than `maxAgeSecs` is
 /// `expired`; one caused by the schedule's own agent is `self_trigger`
@@ -792,9 +796,10 @@ pub async fn process_at(registry: &Registry, now: i64) -> Result<Vec<Run>> {
     let pending = sqlx::query(
         "SELECT * FROM orch_events
          WHERE processed_at IS NULL AND (claimed_at IS NULL OR claimed_at < ?1)
-         ORDER BY at, rowid LIMIT 200",
+         ORDER BY at, rowid LIMIT ?2",
     )
     .bind(now_ms().saturating_sub(CLAIM_LEASE_MS))
+    .bind(PASS_LIMIT)
     .fetch_all(pool)
     .await?;
     for row in &pending {
@@ -831,9 +836,23 @@ pub async fn process_at(registry: &Registry, now: i64) -> Result<Vec<Run>> {
             .execute(pool)
             .await?;
     }
-    fire_due(registry, pool, now, &mut created).await?;
+    // A pass that hit its limit left events behind, and any of them may
+    // belong to a waiting burst: a burst fires only when its deadline is
+    // before the oldest of them, so it cannot get another event; the others
+    // wait for the pass that handles the rest (review 09 round 7).
+    let before = if pending.len() as i64 >= PASS_LIMIT {
+        sqlx::query_scalar("SELECT MIN(at) FROM orch_events WHERE processed_at IS NULL")
+            .fetch_one(pool)
+            .await?
+    } else {
+        None
+    };
+    fire_due(registry, pool, now, before, &mut created).await?;
     Ok(created)
 }
+
+/// How many waiting events one pass handles at most.
+const PASS_LIMIT: i64 = 200;
 
 async fn handle_all(
     registry: &Registry,
@@ -1190,18 +1209,22 @@ const BURST_FIRED: &str = "its burst already fired without it";
 type Pending = (String, String, i64, i64, i64);
 
 /// Fire the debounced schedules whose quiet period (or longest wait) ended
-/// by `now`.
+/// by `now`, and, with `before`, before that time: the time of the oldest
+/// event a pass left unhandled.
 async fn fire_due(
     registry: &Registry,
     pool: &SqlitePool,
     now: i64,
+    before: Option<i64>,
     created: &mut Vec<Run>,
 ) -> Result<()> {
     let due: Vec<Pending> = sqlx::query_as(
         "SELECT schedule_id, event_id, first_at, last_at, deadline FROM orch_event_pending
-         WHERE deadline <= ?1 ORDER BY deadline, schedule_id",
+         WHERE deadline <= ?1 AND (?2 IS NULL OR deadline < ?2)
+         ORDER BY deadline, schedule_id",
     )
     .bind(now)
+    .bind(before)
     .fetch_all(pool)
     .await?;
     for pending in due {
@@ -1212,12 +1235,13 @@ async fn fire_due(
 
 /// Fire one pending debounced fire. It is claimed by deleting it, so only
 /// one pass fires it. When the fire returns an error (a database error, the
-/// module switched off), the row is put back, so the next pass fires it,
-/// unless the schedule was paused, changed or deleted since the claim: then
-/// the event is `refused` with why, as the pause, save or delete would have
-/// dropped it. When a newer burst took the row meanwhile, the event is
-/// `refused` as well, with the error, and the newer burst keeps its row. An
-/// event removed before its fire is `refused` as removed.
+/// module switched off, the kill switch turned on), the row is put back, so
+/// the next pass fires it, unless the schedule was paused, changed or
+/// deleted since the claim: then the event is `refused` with why, as the
+/// pause, save or delete would have dropped it. When a newer burst took the
+/// row meanwhile, the event is `refused` as well, with the error, and the
+/// newer burst keeps its row. An event removed before its fire is `refused`
+/// as removed.
 async fn fire_pending(
     registry: &Registry,
     pool: &SqlitePool,
@@ -1485,6 +1509,13 @@ async fn fire_event(
             if registry.require(crate::settings::Access::Execute).is_err() =>
         {
             return Err(error);
+        }
+        // The kill switch turned on after the pass looked at it: the same,
+        // so the event (or the debounced fire, put back) waits for the switch
+        // to go off, within maxAgeSecs, as a time fire stays due (review 09
+        // round 7). Other gates (a disabled agent) stay `refused`.
+        Err(Error::Disabled(why)) if why == runs::KILL_SWITCH_ON => {
+            return Err(Error::Disabled(why));
         }
         // A database error is no refusal: it writes nothing, the pass stops
         // and the claim is released, so the next pass fires the event, as

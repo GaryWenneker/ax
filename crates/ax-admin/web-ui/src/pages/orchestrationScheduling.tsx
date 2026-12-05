@@ -53,12 +53,18 @@ export function ScheduleStatus({ row }: { row: Row }) {
   return <State value={row.status} />;
 }
 
+/** How often a schedule's next fire times are read again: a shown time passes within a minute. */
+const NEXT_FIRE_REFRESH_MS = 60_000;
+/** How often the Events list and an open event are read again. */
+const EVENT_REFRESH_MS = 10_000;
+
 /**
  * The next fire times of one schedule: the viewer's time and the schedule's own clock (SPEC-09 G8).
  * None is said by its trigger `kind` (review 09-1 finding 5).
  */
 export function NextTimes({ id, kind, endAt = null }: { id: string; kind: string; endAt?: number | null }) {
-  const query = useQuery(TOOL, { action: 'scheduleNext', id });
+  // Read again each minute, so a time that has passed leaves the list (review 09-7).
+  const query = useQuery(TOOL, { action: 'scheduleNext', id }, { refreshMs: NEXT_FIRE_REFRESH_MS });
   return (
     <section aria-label={`Next fire times of ${id}`}>
       <h3>Next fire times</h3>
@@ -80,7 +86,7 @@ export function NextTimes({ id, kind, endAt = null }: { id: string; kind: string
  */
 export function NextFire({ row }: { row: Row }) {
   const paused = row.enabled === 'paused';
-  const query = useQuery(TOOL, paused ? null : { action: 'scheduleNext', id: row.id, count: 1 });
+  const query = useQuery(TOOL, paused ? null : { action: 'scheduleNext', id: row.id, count: 1 }, { refreshMs: NEXT_FIRE_REFRESH_MS });
   if (paused) return <p className="hint" data-field="next-fire">Paused: it does not fire until it is resumed.</p>;
   return (
     <div data-field="next-fire">
@@ -339,7 +345,8 @@ const NO_FILTERS: EventFilters = { type: '', outcome: '', correlation: '', fromR
 
 /** One event with what every listening schedule did with it, each with its run. */
 export function EventDetail({ id }: { id: string }) {
-  const query = useQuery(TOOL, { action: 'event', id });
+  // Read again as often as the list, so an open detail follows the event once it is handled (review 09-7).
+  const query = useQuery(TOOL, { action: 'event', id }, { refreshMs: EVENT_REFRESH_MS });
   return (
     <QueryView query={query} what="the event" empty="" lines={5}>
       {(data) => {
@@ -411,7 +418,7 @@ function FilterField({ label, hint, children }: { label: string; hint?: string; 
 export function EventsPage() {
   const [draft, setDraft] = useState<EventFilters>(NO_FILTERS);
   const [applied, setApplied] = useState<EventFilters>(NO_FILTERS);
-  const query = useQuery(TOOL, eventQuery(applied, EVENT_LIMIT), { refreshMs: 10_000 });
+  const query = useQuery(TOOL, eventQuery(applied, EVENT_LIMIT), { refreshMs: EVENT_REFRESH_MS });
   const filtered = JSON.stringify(applied) !== JSON.stringify(NO_FILTERS);
   const change = (key: keyof EventFilters) => (e: { target: { value: string } }) => setDraft((old) => ({ ...old, [key]: e.target.value }));
   return (

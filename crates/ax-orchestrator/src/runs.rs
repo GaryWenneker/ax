@@ -264,7 +264,9 @@ pub struct FireGuard {
     /// Both ends are event times: the last run counts from the event that
     /// started it, or from its creation when no event did (a manual or time
     /// run). So a backlog handled late keeps the spacing of its events
-    /// (review 09 L4).
+    /// (review 09 L4). Only runs whose time is at or before `cooldown_from`
+    /// count: an event retried after a later one started its run is spaced
+    /// from the runs before it, not from that later run (review 09 round 7).
     pub cooldown_ms: i64,
     pub cooldown_from: i64,
     /// Store the run as skipped when this many runs of the schedule are
@@ -287,10 +289,12 @@ async fn throttled(
             "SELECT MAX(COALESCE(e.at, r.created_at)) FROM orch_runs r
              LEFT JOIN orch_events e ON e.id = r.trigger_ref
              WHERE r.schedule_id = ?1 AND r.id != ?2
-             AND r.state NOT IN ('skipped', 'budget_exceeded')",
+             AND r.state NOT IN ('skipped', 'budget_exceeded')
+             AND COALESCE(e.at, r.created_at) <= ?3",
         )
         .bind(schedule)
         .bind(except)
+        .bind(guard.cooldown_from)
         .fetch_one(&mut *conn)
         .await?;
         if let Some(last) = last.filter(|last| guard.cooldown_from - last < guard.cooldown_ms) {
@@ -492,6 +496,10 @@ pub async fn prune_if_due(pool: &SqlitePool) -> Result<Option<Pruned>> {
     set_flag(pool, "retention_last", &now.to_string()).await?;
     prune(pool, now - days * DAY_MS).await.map(Some)
 }
+
+/// The refusal (`Error::Disabled`) of a run made or claimed while the kill
+/// switch is on.
+pub(crate) const KILL_SWITCH_ON: &str = "the kill switch is on";
 
 /// True when the kill switch is on: nothing is queued, claimed or started.
 pub async fn kill_switch(pool: &SqlitePool) -> Result<bool> {
@@ -1121,7 +1129,7 @@ pub(crate) async fn create_run_checked(registry: &Registry, new: NewRun) -> Resu
         }
     }
     if kill_switch(pool).await? {
-        return Err(Error::Disabled("the kill switch is on".into()));
+        return Err(Error::Disabled(KILL_SWITCH_ON.into()));
     }
     // A first look without the lock, so a storm is refused cheaply; the
     // transaction below decides.
@@ -1529,7 +1537,7 @@ pub async fn claim_within(
     max_active: Option<i64>,
 ) -> Result<Run> {
     if kill_switch(pool).await? {
-        return Err(Error::Disabled("the kill switch is on".into()));
+        return Err(Error::Disabled(KILL_SWITCH_ON.into()));
     }
     let mut tx = pool.begin().await?;
     let claimed = sqlx::query(
