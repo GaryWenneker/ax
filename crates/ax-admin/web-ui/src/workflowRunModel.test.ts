@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  LIVE_STATES, canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionAfter, questionGone, reasonCount, REJECT_REASON_MAX, stateLabel, stateTone,
+  LIVE_STATES, canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionAfter, questionGone, reasonCount, reasonLength, reasonOver, REJECT_REASON_MAX, stateLabel, stateTone,
 } from './workflowRunModel.ts';
 
 const RUN = {
@@ -126,4 +126,23 @@ test('the reason counter says the length against the limit of 2000', () => {
   assert.equal(reasonCount(''), '0 of 2000 characters.');
   assert.equal(reasonCount('x'.repeat(2000)), '2000 of 2000 characters: the limit.');
   assert.equal(reasonCount('abc', 10), '3 of 10 characters.');
+});
+
+test('the reason is counted as the server counts it: trimmed, in Unicode characters (10-R6 finding 1)', () => {
+  // 1000 emoji are 2000 UTF-16 units but 1000 characters: under the limit.
+  const emoji = '\u{1F600}'.repeat(1000);
+  assert.equal(emoji.length, 2000);
+  assert.equal(reasonLength(emoji), 1000);
+  assert.equal(reasonCount(emoji), '1000 of 2000 characters.');
+  assert.equal(reasonOver(emoji), '');
+  // Whitespace around the reason is not sent as part of it.
+  assert.equal(reasonLength(`  ${'x'.repeat(2000)}\n\t `), 2000);
+  assert.equal(reasonCount(`  ${'x'.repeat(2000)}\n\t `), '2000 of 2000 characters: the limit.');
+  assert.equal(reasonOver(`${'x'.repeat(2000)}   `), '');
+  // Over the limit, it says by how much.
+  assert.equal(reasonCount('x'.repeat(2100)), '2100 of 2000 characters.');
+  assert.equal(reasonOver('x'.repeat(2100)), '100 characters over the limit.');
+  assert.equal(reasonOver('x'.repeat(2001)), '1 character over the limit.');
+  assert.equal(reasonOver('\u{1F600}'.repeat(2001)), '1 character over the limit.');
+  assert.equal(reasonOver('abcd', 3), '1 character over the limit.');
 });

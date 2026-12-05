@@ -134,9 +134,29 @@ export function questionAfter(asking: RunQuestion | null, ok: boolean): RunQuest
   return !ok && asking?.kind === 'reject' ? asking : null;
 }
 
+/**
+ * The length of a reason as the server counts it (review 10-R6, finding 1):
+ * trimmed, in Unicode characters (code points), not UTF-16 units, so one
+ * emoji is one character.
+ */
+export function reasonLength(text: string): number {
+  return [...text.trim()].length;
+}
+
 /** How much of the reason's limit is used, said under the field. */
 export function reasonCount(text: string, max: number = REJECT_REASON_MAX): string {
-  return `${text.length} of ${max} characters${text.length >= max ? ': the limit' : ''}.`;
+  const used = reasonLength(text);
+  return `${used} of ${max} characters${used === max ? ': the limit' : ''}.`;
+}
+
+/**
+ * How far the reason is over its limit, said in the dialog while its action
+ * is held; empty while it fits. The field never cuts what is typed or pasted.
+ */
+export function reasonOver(text: string, max: number = REJECT_REASON_MAX): string {
+  const over = reasonLength(text) - max;
+  if (over <= 0) return '';
+  return `${over} character${over === 1 ? '' : 's'} over the limit.`;
 }
 
 /** Why a node is where it is: the reason it is blocked, the error it failed with, or its message. */

@@ -1537,3 +1537,102 @@ async fn an_advance_that_read_the_old_run_starts_no_second_live_run() {
         "two live runs for one node"
     );
 }
+
+/// Review round 6, S1: a person cancels a node's agent run (runCancel) and
+/// the worker is lost before it records `cancelled`. The lease expires into
+/// `unknown_outcome`, but the person's cancel still holds: the node ends
+/// `cancelled`, with or without retries left, no new attempt starts, and
+/// the workflow run ends as with any other cancelled node.
+#[tokio::test]
+async fn a_cancelled_run_whose_worker_is_lost_ends_the_node_cancelled() {
+    for (flow, retries) in [("lost1", Some(1)), ("lost0", None)] {
+        let f = fixture().await;
+        let mut work = json!({ "id": "work", "kind": "agent", "agent": "worker",
+                               "prompt": "work", "needs": ["ask"] });
+        if let Some(retries) = retries {
+            work["retries"] = json!(retries);
+        }
+        save(&f, flow, json!([{ "id": "ask", "kind": "approval" }, work])).await;
+        let run = workflow::start(&f.registry, flow, "", "gary")
+            .await
+            .unwrap();
+        let run = workflow::approve_node(&f.registry, &run.id, "ask", "gary")
+            .await
+            .unwrap();
+        let first = run_of(&run, "work");
+        let claimed = runs::claim(&f.pool, &first, "w1", 60_000).await.unwrap();
+        let fence = runs::Fence::of(&claimed).unwrap();
+        runs::transition_fenced(&f.pool, &fence, RunState::Running, "started")
+            .await
+            .unwrap();
+        let cancelling = runs::cancel(&f.pool, &first, "gary").await.unwrap();
+        assert_eq!(cancelling.state, RunState::Cancelling);
+        sqlx::query("UPDATE orch_runs SET lease_expires_at = 1 WHERE id = ?1")
+            .bind(&first)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let recovered = runs::recover_expired(&f.pool).await.unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].state, RunState::UnknownOutcome);
+
+        let run = workflow::advance(&f.registry, &run.id).await.unwrap();
+        let work = node(&run, "work");
+        assert_eq!(work.state, "cancelled", "{flow}: {work:?}");
+        assert_eq!(work.attempt, 1, "{flow}: {work:?}");
+        assert!(
+            !work.message.contains("interrupted by a restart"),
+            "{flow}: {}",
+            work.message
+        );
+        assert_eq!(
+            runs_of_node(&f.pool, &run.id, "work").await.len(),
+            1,
+            "{flow}: no new run starts"
+        );
+        assert_eq!(run.state, "cancelled", "{flow}");
+        // A second advance changes nothing.
+        let again = workflow::advance(&f.registry, &run.id).await.unwrap();
+        assert_eq!(state(&again, "work"), "cancelled");
+        assert_eq!(runs_of_node(&f.pool, &run.id, "work").await.len(), 1);
+    }
+}
+
+/// A run cut off by a restart while running is not a person's cancel: only
+/// a `cancelling` run's lease expiry keeps the cancel. Here the node with
+/// retries left still makes a new attempt.
+#[tokio::test]
+async fn a_running_run_whose_worker_is_lost_still_retries() {
+    let f = fixture().await;
+    save(
+        &f,
+        "lost2",
+        json!([
+            { "id": "ask", "kind": "approval" },
+            { "id": "work", "kind": "agent", "agent": "worker", "prompt": "work",
+              "needs": ["ask"], "retries": 1 }
+        ]),
+    )
+    .await;
+    let run = workflow::start(&f.registry, "lost2", "", "gary")
+        .await
+        .unwrap();
+    let run = workflow::approve_node(&f.registry, &run.id, "ask", "gary")
+        .await
+        .unwrap();
+    let first = run_of(&run, "work");
+    let claimed = runs::claim(&f.pool, &first, "w1", 60_000).await.unwrap();
+    let fence = runs::Fence::of(&claimed).unwrap();
+    runs::transition_fenced(&f.pool, &fence, RunState::Running, "started")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE orch_runs SET lease_expires_at = 1 WHERE id = ?1")
+        .bind(&first)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    runs::recover_expired(&f.pool).await.unwrap();
+    let run = workflow::advance(&f.registry, &run.id).await.unwrap();
+    assert_eq!(node(&run, "work").attempt, 2, "{:?}", node(&run, "work"));
+    assert_ne!(run_of(&run, "work"), first);
+}

@@ -1881,7 +1881,10 @@ pub async fn heartbeat(
 
 /// Move runs whose lease ran out: a run that never started is interrupted;
 /// a run that was started has an unknown outcome. The fencing token is raised
-/// so the lost worker can no longer write.
+/// so the lost worker can no longer write. A `cancelling` run is stored
+/// `unknown_outcome` too, since nothing confirmed its process stopped; its
+/// event keeps `from_state = 'cancelling'`, so a workflow node reads the
+/// person's cancel from it and ends `cancelled` (review round 6, S1).
 pub async fn recover_expired(pool: &SqlitePool) -> Result<Vec<Run>> {
     recover_expired_pausing(pool, |_| async {}).await
 }

@@ -15,7 +15,7 @@ import { useOnce } from '../useOnce';
 import { designEdges, designNodes, type DesignNode } from '../workflowDesign';
 import { placeNodes, routeEdge, routePath, type Point } from '../workflowLayout';
 import {
-  canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionAfter, questionGone, reasonCount, REJECT_REASON_MAX, stateLabel, stateTone, type LiveNode, type LiveRun, type NodeAction, type RunQuestion,
+  canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionAfter, questionGone, reasonCount, reasonOver, stateLabel, stateTone, type LiveNode, type LiveRun, type NodeAction, type RunQuestion,
 } from '../workflowRunModel';
 import { StartDialog } from './orchestrationEditors';
 
@@ -279,7 +279,7 @@ function RunCanvas({ run, refetch }: { run: LiveRun; refetch: () => Promise<unkn
       )}
       {asking?.kind === 'reject' && (
         <StartDialog title={`Reject ${asking.node}?`} label="Reject" field="Reason" hint="The node fails with this reason; what needs it is skipped unless it tests that failure."
-          maxLength={REJECT_REASON_MAX} count={reasonCount} error={rejectRefused}
+          count={reasonCount} over={reasonOver} error={rejectRefused}
           onStart={async (reason) => Boolean(await perform({ action: 'workflowReject', id: run.id, node: asking.node, reason }, `Rejected ${asking.node}.`))}
           onClose={() => { setRejectRefused(null); setAsking(null); }} />
       )}

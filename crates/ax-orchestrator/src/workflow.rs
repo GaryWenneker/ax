@@ -2245,6 +2245,29 @@ async fn last_message(pool: &SqlitePool, run: &Run) -> Result<String> {
         .unwrap_or_default())
 }
 
+/// The message of the cancel (such as `cancelled by admin`) when `run` ended
+/// `unknown_outcome` from `cancelling`: a person asked it to stop and its
+/// worker was lost before it recorded `cancelled`. `None` for any other run,
+/// such as one a restart or a lost worker cut off while it ran.
+async fn cancel_before_lost(pool: &SqlitePool, run: &Run) -> Result<Option<String>> {
+    if run.state != RunState::UnknownOutcome {
+        return Ok(None);
+    }
+    let events = runs::events(pool, &run.id).await?;
+    let ended = events
+        .iter()
+        .rev()
+        .find(|event| event.to == RunState::UnknownOutcome.as_str());
+    if ended.and_then(|event| event.from.as_deref()) != Some(RunState::Cancelling.as_str()) {
+        return Ok(None);
+    }
+    Ok(events
+        .iter()
+        .rev()
+        .find(|event| event.to == RunState::Cancelling.as_str())
+        .map(|event| event.message.clone()))
+}
+
 /// What one workflow run's advance shares with each node it starts.
 struct Advancing<'a> {
     registry: &'a Registry,
@@ -2404,7 +2427,9 @@ impl Advancing<'_> {
     /// The node's run ended: the node completes, is cancelled, is blocked
     /// (the period limits stopped the run), makes a new attempt (it has
     /// retries left after `failed`, `timed_out`, `unknown_outcome` or
-    /// `interrupted`), or fails with the reason (SPEC-10 U5, U6, G12).
+    /// `interrupted`), or fails with the reason (SPEC-10 U5, U6, G12). A
+    /// run a person cancelled whose worker was lost before it stopped
+    /// (`unknown_outcome` from `cancelling`) ends the node `cancelled`.
     async fn run_ended(&self, node: &Node, mine: &NodeStatus, run: &Run) -> Result<()> {
         let (pool, id) = (self.pool, self.id);
         let state = run.state.as_str();
@@ -2459,6 +2484,19 @@ impl Advancing<'_> {
                     .await?;
             }
             _ => {
+                // A person's cancel holds when the worker was lost while
+                // stopping (review round 6, S1): the run is stored
+                // `unknown_outcome`, as nothing confirmed the stop, but the
+                // node ends `cancelled` and no new attempt starts.
+                if let Some(cancel) = cancel_before_lost(pool, run).await? {
+                    let message = format!(
+                        "run {} ended {state} while cancelling ({cancel}); the worker was lost before it confirmed the stop",
+                        run.id
+                    );
+                    self.step_own(&node.id, "running", "cancelled", &message, held)
+                        .await?;
+                    return Ok(());
+                }
                 let cause = last_message(pool, run).await?;
                 if let Some(reason) = run_refusal(run.state, run.started_at, &cause) {
                     step_attempt(

@@ -123,11 +123,16 @@ function CompareStored({ version, stored, note, onTake, onKeep, disabled = false
  * Run and Start ask first, in a modal form (AOO-07-05): the prompt or input,
  * empty allowed. The call runs once; the dialog closes only when it was not refused.
  */
-export function StartDialog({ title, label, field, hint, maxLength, count, error = null, onStart, onClose }: {
+export function StartDialog({ title, label, field, hint, count, over, error = null, onStart, onClose }: {
   title: string; label: string; field: string; hint: string;
-  /** The most characters the field takes; `count` says under it how much is used. */
-  maxLength?: number | undefined;
+  /** How much of the field's limit is used, said under it. */
   count?: ((text: string) => string) | undefined;
+  /**
+   * How far the text is over its limit, empty while it fits. While it is
+   * over, the action is held and this is said in a polite live region. The
+   * field itself never cuts what is typed or pasted (review 10-R6, finding 1).
+   */
+  over?: ((text: string) => string) | undefined;
   /** Why the last answer was refused: said in the dialog, which stays open with the text. */
   error?: string | null | undefined;
   onStart: (prompt: string) => Promise<boolean>;
@@ -135,20 +140,22 @@ export function StartDialog({ title, label, field, hint, maxLength, count, error
 }) {
   const [prompt, setPrompt] = useState('');
   const once = useOnce();
+  const tooLong = over ? over(prompt) : '';
   return (
     <Dialog title={title} onClose={onClose}
       footer={
         <div className="admin-actions admin-actions--end">
           <button type="button" className="btn btn-subtle" onClick={onClose} disabled={once.busy}>Cancel</button>
-          <button type="submit" form="start-form" className="btn" disabled={once.busy} aria-busy={once.busy}>{once.busy ? `${label}…` : label}</button>
+          <button type="submit" form="start-form" className="btn" disabled={once.busy || tooLong !== ''} aria-busy={once.busy}>{once.busy ? `${label}…` : label}</button>
         </div>
       }>
-      <form id="start-form" onSubmit={(e) => { e.preventDefault(); void once.run(async () => { if (await onStart(prompt)) onClose(); }); }}>
+      <form id="start-form" onSubmit={(e) => { e.preventDefault(); if (tooLong) return; void once.run(async () => { if (await onStart(prompt)) onClose(); }); }}>
         <label className="admin-field">
           <span className="admin-field-label">{field}</span>
-          <textarea className="drawer-textarea" value={prompt} maxLength={maxLength} onChange={(e) => setPrompt(e.target.value)} autoFocus />
+          <textarea className="drawer-textarea" value={prompt} aria-invalid={tooLong ? true : undefined} onChange={(e) => setPrompt(e.target.value)} autoFocus />
           <span className="admin-field-hint">{hint}{count && <> <span data-field="count">{count(prompt)}</span></>}</span>
         </label>
+        {over && <div aria-live="polite" data-field="over">{tooLong && <p className="orch-error"><strong>Too long:</strong> {tooLong} Shorten it to {label.toLowerCase()}.</p>}</div>}
         {error && <p className="orch-error" role="alert"><strong>Refused:</strong> {error}</p>}
       </form>
     </Dialog>
