@@ -135,12 +135,25 @@ export function questionAfter(asking: RunQuestion | null, ok: boolean): RunQuest
 }
 
 /**
- * The length of a reason as the server counts it (review 10-R6, finding 1):
- * trimmed, in Unicode characters (code points), not UTF-16 units, so one
- * emoji is one character.
+ * Rust's `str::trim` set: the Unicode White_Space property (review 10-R7,
+ * finding 1). It differs from JS `trim()`, which also strips U+FEFF and
+ * keeps U+0085.
+ */
+const WS = '\\t-\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000';
+const RUST_TRIM = new RegExp(`^[${WS}]+|[${WS}]+$`, 'g');
+
+/** Trims `text` exactly as Rust's `str::trim` does. */
+export function rustTrim(text: string): string {
+  return text.replace(RUST_TRIM, '');
+}
+
+/**
+ * The length of a reason as the server counts it (review 10-R6, finding 1;
+ * 10-R7, finding 1): trimmed like Rust `str::trim`, in Unicode characters
+ * (code points), not UTF-16 units, so one emoji is one character.
  */
 export function reasonLength(text: string): number {
-  return [...text.trim()].length;
+  return [...rustTrim(text)].length;
 }
 
 /** How much of the reason's limit is used, said under the field. */
@@ -158,6 +171,19 @@ export function reasonOver(text: string, max: number = REJECT_REASON_MAX): strin
   if (over <= 0) return '';
   return `${over} character${over === 1 ? '' : 's'} over the limit.`;
 }
+
+/**
+ * What the dialog's live region says when the text crosses its limit (review
+ * 10-R7, finding 2): only the crossings, built from the held action's label,
+ * so typing on either side of the limit says nothing new. Null: no crossing.
+ */
+export function limitNotice(wasOver: boolean, isOver: boolean, label: string): string | null {
+  if (wasOver === isOver) return null;
+  return isOver ? `Too long: ${label} is held.` : `Within the limit: ${label} is available again.`;
+}
+
+/** How long the back-within-the-limit notice stays in the live region before it clears. */
+export const LIMIT_NOTICE_CLEAR_MS = 5000;
 
 /** Why a node is where it is: the reason it is blocked, the error it failed with, or its message. */
 export function nodeNote(node: Pick<LiveNode, 'state' | 'liveState' | 'message'>): string | null {

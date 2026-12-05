@@ -1302,7 +1302,7 @@ test('10-R5 finding A1: an edit keeps the stored id, a changed id holds Save, an
   expect(storedBody('e2e-r5b').nodes[0]?.id).toBe('second');
 });
 
-test('10-R5 finding A2, 10-R6 finding 1: a refused Reject keeps its dialog and the typed reason, says why, and a reason over 2000 characters is kept whole and holds Reject', async ({ page }) => {
+test('10-R5 finding A2, 10-R6 finding 1, 10-R7: a refused Reject keeps its dialog and the typed reason, says why, and a reason over 2000 characters is kept whole and holds Reject, said once at each crossing', async ({ page }) => {
   test.setTimeout(120_000);
   storeWorkflow({ id: 'e2e-r5c', name: 'E2E r5c', nodes: [{ id: 'gate', kind: 'approval' }] });
   await page.setViewportSize({ width: 1280, height: 1000 });
@@ -1321,18 +1321,46 @@ test('10-R5 finding A2, 10-R6 finding 1: a refused Reject keeps its dialog and t
   await expect(reject).toContainText('0 of 2000 characters.');
   await expect(over).toHaveAttribute('aria-live', 'polite');
   await expect(over).toBeEmpty();
+  const overBy = reject.locator('[data-field="over-by"]');
+  await expect(reason).not.toHaveAttribute('aria-describedby', /.*/);
   // More than the limit is kept whole; the dialog says by how much and holds Reject.
   await reason.fill('x'.repeat(2100));
   await expect(reason).toHaveValue('x'.repeat(2100));
   await expect(reject).toContainText('2100 of 2000 characters.');
-  await expect(over).toContainText('100 characters over the limit.');
+  await expect(overBy).toContainText('100 characters over the limit.');
   await expect(send).toBeDisabled();
+  // 10-R7 finding 3: the invalid field is described by the over-by text.
+  await expect(reason).toHaveAttribute('aria-invalid', 'true');
+  const describedBy = await reason.getAttribute('aria-describedby');
+  expect(describedBy).toBeTruthy();
+  await expect(overBy).toHaveAttribute('id', describedBy!);
+  // 10-R7 finding 2: the live region says the crossing only, not the count.
+  await expect(over).toHaveText('Too long: Reject is held.');
+  await expect(over).not.toContainText('over the limit');
   await axeClean(page, 'reject reason over the limit');
+  // Typing on while over says nothing new: the live region is unchanged.
+  await reason.fill('x'.repeat(2050));
+  await expect(overBy).toContainText('50 characters over the limit.');
+  await expect(over).toHaveText('Too long: Reject is held.');
   // Counted as the server counts: trimmed, one emoji is one character.
   await reason.fill(`${'\u{1F600}'.repeat(1000)}   `);
   await expect(reject).toContainText('1000 of 2000 characters.');
-  await expect(over).toBeEmpty();
+  await expect(overBy).toHaveCount(0);
   await expect(send).toBeEnabled();
+  await expect(reason).not.toHaveAttribute('aria-invalid', /.*/);
+  await expect(reason).not.toHaveAttribute('aria-describedby', /.*/);
+  // Back within the limit is said once, then the live region clears.
+  await expect(over).toHaveText('Within the limit: Reject is available again.');
+  await axeClean(page, 'reject reason back within the limit');
+  await expect(over).toBeEmpty({ timeout: 10_000 });
+  // 10-R7 finding 1: trimmed as Rust trims: U+0085 goes, U+FEFF stays and counts.
+  await reason.fill(`${'x'.repeat(2000)}\u0085`);
+  await expect(reject).toContainText('2000 of 2000 characters: the limit.');
+  await expect(send).toBeEnabled();
+  await reason.fill(`${'x'.repeat(2000)}\uFEFF`);
+  await expect(reject).toContainText('2001 of 2000 characters.');
+  await expect(overBy).toContainText('1 character over the limit.');
+  await expect(send).toBeDisabled();
 
   // The first Reject is refused: the dialog stays open with the reason and says why.
   let refused = 0;

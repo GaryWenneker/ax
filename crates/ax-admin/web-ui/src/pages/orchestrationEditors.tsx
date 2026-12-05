@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
@@ -9,6 +9,7 @@ import {
   parseSource, saveArgs, saveRefusal, scheduleForm, scheduleProblems, scheduleSendBody, show, when, type ScheduleForm,
   keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, OVERDUE_TEXT, previewKeyOf, previewTimesOf, zonedToUtc, zoneOptions, CALENDAR_HINT, type HeldSchedulePreview,
 } from '../orchestrationModel';
+import { LIMIT_NOTICE_CLEAR_MS, limitNotice } from '../workflowRunModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
@@ -129,8 +130,10 @@ export function StartDialog({ title, label, field, hint, count, over, error = nu
   count?: ((text: string) => string) | undefined;
   /**
    * How far the text is over its limit, empty while it fits. While it is
-   * over, the action is held and this is said in a polite live region. The
-   * field itself never cuts what is typed or pasted (review 10-R6, finding 1).
+   * over, the action is held and this is shown under the field, which it
+   * describes. The polite live region says only the crossings of the limit
+   * (review 10-R7, finding 2). The field itself never cuts what is typed or
+   * pasted (review 10-R6, finding 1).
    */
   over?: ((text: string) => string) | undefined;
   /** Why the last answer was refused: said in the dialog, which stays open with the text. */
@@ -139,8 +142,24 @@ export function StartDialog({ title, label, field, hint, count, over, error = nu
   onClose: () => void;
 }) {
   const [prompt, setPrompt] = useState('');
+  const [notice, setNotice] = useState('');
   const once = useOnce();
+  const overId = useId();
   const tooLong = over ? over(prompt) : '';
+  const change = (next: string) => {
+    if (over) {
+      const said = limitNotice(over(prompt) !== '', over(next) !== '', label);
+      if (said !== null) setNotice(said);
+    }
+    setPrompt(next);
+  };
+  // Back within the limit is said once, then the live region clears; going
+  // over again replaces it at once, and "held" stays while the text is over.
+  useEffect(() => {
+    if (!notice || tooLong) return undefined;
+    const timer = window.setTimeout(() => setNotice(''), LIMIT_NOTICE_CLEAR_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice, tooLong]);
   return (
     <Dialog title={title} onClose={onClose}
       footer={
@@ -152,10 +171,11 @@ export function StartDialog({ title, label, field, hint, count, over, error = nu
       <form id="start-form" onSubmit={(e) => { e.preventDefault(); if (tooLong) return; void once.run(async () => { if (await onStart(prompt)) onClose(); }); }}>
         <label className="admin-field">
           <span className="admin-field-label">{field}</span>
-          <textarea className="drawer-textarea" value={prompt} aria-invalid={tooLong ? true : undefined} onChange={(e) => setPrompt(e.target.value)} autoFocus />
+          <textarea className="drawer-textarea" value={prompt} aria-invalid={tooLong ? true : undefined} aria-describedby={tooLong ? overId : undefined} onChange={(e) => change(e.target.value)} autoFocus />
           <span className="admin-field-hint">{hint}{count && <> <span data-field="count">{count(prompt)}</span></>}</span>
         </label>
-        {over && <div aria-live="polite" data-field="over">{tooLong && <p className="orch-error"><strong>Too long:</strong> {tooLong} Shorten it to {label.toLowerCase()}.</p>}</div>}
+        {tooLong && <p className="orch-error" id={overId} data-field="over-by"><strong>Too long:</strong> {tooLong} Shorten it to {label.toLowerCase()}.</p>}
+        {over && <div className="sr-only" aria-live="polite" data-field="over">{notice}</div>}
         {error && <p className="orch-error" role="alert"><strong>Refused:</strong> {error}</p>}
       </form>
     </Dialog>

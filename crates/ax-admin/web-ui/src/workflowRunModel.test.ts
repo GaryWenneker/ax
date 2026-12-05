@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  LIVE_STATES, canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionAfter, questionGone, reasonCount, reasonLength, reasonOver, REJECT_REASON_MAX, stateLabel, stateTone,
+  LIVE_STATES, canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionAfter, questionGone, limitNotice, reasonCount, reasonLength, reasonOver, REJECT_REASON_MAX, stateLabel, stateTone,
 } from './workflowRunModel.ts';
 
 const RUN = {
@@ -145,4 +145,29 @@ test('the reason is counted as the server counts it: trimmed, in Unicode charact
   assert.equal(reasonOver('x'.repeat(2001)), '1 character over the limit.');
   assert.equal(reasonOver('\u{1F600}'.repeat(2001)), '1 character over the limit.');
   assert.equal(reasonOver('abcd', 3), '1 character over the limit.');
+});
+
+test('the reason is trimmed of exactly the whitespace Rust trims (10-R7 finding 1)', () => {
+  // U+0085 (next line) is Unicode White_Space: Rust trims it, JS trim() does not.
+  assert.equal(reasonLength(`${'x'.repeat(2000)}\u0085`), 2000);
+  assert.equal(reasonOver(`${'x'.repeat(2000)}\u0085`), '');
+  // U+FEFF (byte order mark) is not White_Space: Rust keeps it, JS trim() strips it.
+  assert.equal(reasonLength(`${'x'.repeat(2000)}\uFEFF`), 2001);
+  assert.equal(reasonOver(`${'x'.repeat(2000)}\uFEFF`), '1 character over the limit.');
+  assert.equal(reasonLength('\uFEFFa'), 2);
+  // The whole White_Space set goes from both ends; inner whitespace stays.
+  const ws = '\t\n\u000B\f\r \u0085\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000';
+  assert.equal(reasonLength(`${ws}a${ws}b${ws}`), 2 + [...ws].length);
+  assert.equal(reasonLength(ws), 0);
+  // Not White_Space: zero width space and the Mongolian vowel separator are counted.
+  assert.equal(reasonLength('\u200Ba\u180E'), 3);
+});
+
+test('the limit notice says only the crossings, built from the action (10-R7 finding 2)', () => {
+  assert.equal(limitNotice(false, true, 'Reject'), 'Too long: Reject is held.');
+  assert.equal(limitNotice(true, false, 'Reject'), 'Within the limit: Reject is available again.');
+  assert.equal(limitNotice(false, true, 'Send'), 'Too long: Send is held.');
+  // No crossing: nothing new to say, so the live region is not changed.
+  assert.equal(limitNotice(true, true, 'Reject'), null);
+  assert.equal(limitNotice(false, false, 'Reject'), null);
 });
