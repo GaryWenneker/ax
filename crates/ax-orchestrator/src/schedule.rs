@@ -601,7 +601,8 @@ pub struct Upcoming {
 
 /// The fire times of every enabled `cron`, `interval` and `once` schedule
 /// from `from` to `to` (both included), ordered by time and then id, as
-/// the scheduler fires them read at `now`.
+/// the scheduler fires them read at `now`. A `from` before `now` starts at
+/// `now`: no time before it is listed.
 pub fn upcoming(
     records: &[ScheduleRecord],
     now: i64,
@@ -648,7 +649,7 @@ pub fn upcoming(
         let trigger = crate::describe::trigger(schedule);
         let overlap = crate::describe::overlap(schedule);
         let missed = crate::describe::missed(schedule);
-        let mut previous = crate::describe::offset(from, &schedule.timezone);
+        let mut previous = crate::describe::offset(from.max(now), &schedule.timezone);
         for at in times.into_iter().take(UPCOMING_CAP) {
             let offset = crate::describe::offset(at, &schedule.timezone);
             entries.push(UpcomingEntry {
@@ -695,8 +696,12 @@ pub const MAX_UPCOMING_TIME_MS: i64 = 253_402_300_799_999;
 /// or, when that passed, the time the scheduler's next pass stores after
 /// the overdue ones. Overdue times are not listed. An interval counts from
 /// that time in steps of its interval up to `from` (review 09 round 10).
+/// No time before `now` is listed, for any kind: a `from` in the past
+/// starts at `now`, so a cron does not list clock times that already
+/// passed (review 09 round 11). The window still ends at `to`.
 fn window_times(record: &ScheduleRecord, now: i64, from: i64, to: i64) -> Result<Vec<i64>> {
     let schedule = &record.schedule;
+    let from = from.max(now);
     let first = match &schedule.trigger {
         Trigger::Cron { .. } => next_time(schedule, from - 1)?,
         Trigger::Interval { every_secs } => match planned(record, now)?.next {

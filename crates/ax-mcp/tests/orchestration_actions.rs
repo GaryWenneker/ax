@@ -584,6 +584,20 @@ fn the_schema_lists_the_phase_09_schedule_actions() {
     assert!(description.contains("scheduleShow"), "{description}");
 }
 
+/// Next year and the day of the last Sunday of its March, when Europe's
+/// clocks go forward.
+fn next_year_spring_forward() -> (i32, u32) {
+    use chrono::{Datelike, Weekday};
+    let year = chrono::Utc::now().year() + 1;
+    let day = (25..=31)
+        .find(|d| {
+            chrono::NaiveDate::from_ymd_opt(year, 3, *d)
+                .is_some_and(|date| date.weekday() == Weekday::Sun)
+        })
+        .unwrap();
+    (year, day)
+}
+
 /// 2026-03-28T12:00Z and friends, as milliseconds.
 fn utc_ms(y: i32, mo: u32, d: u32, h: u32) -> i64 {
     use chrono::TimeZone;
@@ -619,20 +633,24 @@ async fn schedule_reads_serve_upcoming_times_descriptions_next_and_history() {
     for id in ["nightly", "hourly"] {
         p.ok(json!({"action": "scheduleResume", "id": id})).await;
     }
+    // The next spring clock change in Amsterdam: the last Sunday of March
+    // of next year, so the window lies after now (Upcoming lists no time
+    // before now, review 09 round 11).
+    let (year, day) = next_year_spring_forward();
     let upcoming = p
         .ok(
-            json!({"action": "scheduleUpcoming", "from": utc_ms(2026, 3, 28, 12),
-            "to": utc_ms(2026, 3, 30, 12), "ids": ["nightly"]}),
+            json!({"action": "scheduleUpcoming", "from": utc_ms(year, 3, day - 1, 12),
+            "to": utc_ms(year, 3, day + 1, 12), "ids": ["nightly"]}),
         )
         .await;
     let entries = upcoming["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 2, "{upcoming}");
     assert_eq!(entries[0]["scheduleId"], "nightly");
-    assert_eq!(entries[0]["at"], json!(utc_ms(2026, 3, 29, 1)));
-    assert_eq!(entries[0]["atUtc"], "2026-03-29T01:00:00Z");
+    assert_eq!(entries[0]["at"], json!(utc_ms(year, 3, day, 1)));
+    assert_eq!(entries[0]["atUtc"], format!("{year}-03-{day:02}T01:00:00Z"));
     assert_eq!(
         entries[0]["local"],
-        "2026-03-29 03:00 +02:00 Europe/Amsterdam"
+        format!("{year}-03-{day:02} 03:00 +02:00 Europe/Amsterdam")
     );
     assert_eq!(entries[0]["dstShift"], json!(true));
     assert_eq!(entries[1]["dstShift"], json!(false));
@@ -664,6 +682,23 @@ async fn schedule_reads_serve_upcoming_times_descriptions_next_and_history() {
     );
     let span = week["to"].as_i64().unwrap() - week["from"].as_i64().unwrap();
     assert_eq!(span, 7 * 86_400_000);
+    // A `from` in the past starts at now: no hourly time that already
+    // passed is listed (review 09 round 11).
+    let before = chrono::Utc::now().timestamp_millis();
+    let past = p
+        .ok(
+            json!({"action": "scheduleUpcoming", "from": before - 6 * 3_600_000,
+            "to": before + 3 * 3_600_000, "ids": ["hourly"]}),
+        )
+        .await;
+    let times: Vec<i64> = past["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["at"].as_i64().unwrap())
+        .collect();
+    assert!(!times.is_empty(), "{past}");
+    assert!(times.iter().all(|at| *at >= before), "{past}");
     for (args, word) in [
         (
             json!({"action": "scheduleUpcoming", "ids": ["ghost"]}),

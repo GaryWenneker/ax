@@ -1282,7 +1282,8 @@ async fn fire_pending(
     now: i64,
     created: &mut Vec<Run>,
 ) -> Result<()> {
-    let (schedule_id, event_id, first_at, last_at, deadline) = pending;
+    let claim = pending.clone();
+    let (schedule_id, event_id, first_at, _, deadline) = pending;
     // The claim also reads the schedule as it is at that moment, so a put
     // back can tell whether a pause, save or delete landed since. In the
     // same transaction the burst is recorded as fired, from its first event
@@ -1300,10 +1301,11 @@ async fn fire_pending(
     .bind(deadline)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((seen_updated_at, seen_version)) = claimed else {
+    let Some(seen) = claimed else {
         tx.commit().await?;
         return Ok(());
     };
+    let (seen_updated_at, seen_version) = seen;
     sqlx::query(
         "INSERT OR REPLACE INTO orch_event_bursts
             (schedule_id, event_id, first_at, deadline, fired_at)
@@ -1365,24 +1367,29 @@ async fn fire_pending(
         // Put back only while the schedule is as the claim saw it: a pause,
         // save or delete since then found no row to drop, so the put back
         // must not bring the fire back (review 09 round 4). A newer burst
-        // that started meanwhile keeps its own row.
-        let put_back = sqlx::query(
-            "INSERT OR IGNORE INTO orch_event_pending
-                (schedule_id, event_id, first_at, last_at, deadline)
-             SELECT ?1, ?2, ?3, ?4, ?5
-              WHERE EXISTS (SELECT 1 FROM orch_schedules
-                             WHERE id = ?1 AND enabled = 1 AND updated_at IS ?6 AND version IS ?7)",
-        )
-        .bind(&schedule_id)
-        .bind(&event_id)
-        .bind(first_at)
-        .bind(last_at)
-        .bind(deadline)
-        .bind(seen_updated_at)
-        .bind(seen_version)
-        .execute(pool)
-        .await?
-        .rows_affected();
+        // that started meanwhile keeps its own row. The burst did not fire,
+        // so its record goes, in the same transaction as the put back: no
+        // other pass can claim the row in between and record the burst
+        // itself, so the record removed is this claim's own (review 09
+        // round 11). When that transaction fails, the put back goes alone
+        // and the record stays: a record left behind only makes a later
+        // event of this burst `debounced` against a burst that is put back
+        // and fires all the same, while a put back skipped loses the fire
+        // (review 09 round 10).
+        let put_back = match put_back_with_cleanup(pool, &claim, seen).await {
+            Ok(put_back) => put_back,
+            Err(cleanup) => {
+                let _ = runs::audit(
+                    pool,
+                    "scheduler",
+                    "event.burst_cleanup_failed",
+                    &schedule_id,
+                    &format!("event {event_id}: {cleanup}"),
+                )
+                .await;
+                put_back_row(&mut *pool.acquire().await?, &claim, seen).await?
+            }
+        };
         if put_back == 0 {
             let now_stored: Option<(i64, i64, i64)> = sqlx::query_as(
                 "SELECT enabled, updated_at, version FROM orch_schedules WHERE id = ?1",
@@ -1411,40 +1418,75 @@ async fn fire_pending(
         Ok(())
     }
     .await;
-    if fired.is_err() || !reached_fire {
-        // Refused before its fire, or put back above: the burst did not
-        // fire, so its record goes. After the put back, and never in its
-        // way (review 09 round 10): a record left behind only makes a later
-        // event of this burst `debounced` against a burst that is put back
-        // and fires all the same, while a put back skipped loses the fire.
-        let cleanup = sqlx::query(
+    if fired.is_ok() && !reached_fire {
+        // Refused before its fire: the burst did not fire, so its record
+        // goes. Nothing is put back, so a failed cleanup is this pass's own
+        // error (the refusal is recorded already).
+        sqlx::query(
             "DELETE FROM orch_event_bursts WHERE schedule_id = ?1 AND event_id = ?2 AND deadline = ?3",
         )
         .bind(&schedule_id)
         .bind(&event_id)
         .bind(deadline)
         .execute(pool)
-        .await;
-        match (cleanup, &fired) {
-            (Ok(_), _) => {}
-            // A refusal is recorded already: the error is this pass's own.
-            (Err(error), Ok(())) => return Err(error.into()),
-            // The fire's error is the one the pass returns; the cleanup's
-            // goes to the audit trail as far as it can.
-            (Err(error), Err(_)) => {
-                let _ = runs::audit(
-                    pool,
-                    "scheduler",
-                    "event.burst_cleanup_failed",
-                    &schedule_id,
-                    &format!("event {event_id}: {error}"),
-                )
-                .await;
-            }
-        }
+        .await?;
     }
     restored?;
     fired
+}
+
+/// The schedule's `updated_at` and `version` as a claim read them.
+type Seen = (Option<i64>, Option<i64>);
+
+/// Put a claimed pending fire back while the schedule is as the claim saw
+/// it; the number of rows put back (0 or 1).
+async fn put_back_row(
+    conn: &mut sqlx::SqliteConnection,
+    claim: &Pending,
+    seen: Seen,
+) -> std::result::Result<u64, sqlx::Error> {
+    let (schedule_id, event_id, first_at, last_at, deadline) = claim;
+    Ok(sqlx::query(
+        "INSERT OR IGNORE INTO orch_event_pending
+            (schedule_id, event_id, first_at, last_at, deadline)
+         SELECT ?1, ?2, ?3, ?4, ?5
+          WHERE EXISTS (SELECT 1 FROM orch_schedules
+                         WHERE id = ?1 AND enabled = 1 AND updated_at IS ?6 AND version IS ?7)",
+    )
+    .bind(schedule_id)
+    .bind(event_id)
+    .bind(first_at)
+    .bind(last_at)
+    .bind(deadline)
+    .bind(seen.0)
+    .bind(seen.1)
+    .execute(conn)
+    .await?
+    .rows_affected())
+}
+
+/// Remove the burst record of a claim whose fire failed and put the claim
+/// back, in one transaction, so no other pass claims the row and records
+/// the burst between the two; the number of rows put back. On an error
+/// nothing of it happened.
+async fn put_back_with_cleanup(
+    pool: &SqlitePool,
+    claim: &Pending,
+    seen: Seen,
+) -> std::result::Result<u64, sqlx::Error> {
+    let (schedule_id, event_id, _, _, deadline) = claim;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query(
+        "DELETE FROM orch_event_bursts WHERE schedule_id = ?1 AND event_id = ?2 AND deadline = ?3",
+    )
+    .bind(schedule_id)
+    .bind(event_id)
+    .bind(deadline)
+    .execute(&mut *tx)
+    .await?;
+    let put_back = put_back_row(&mut tx, claim, seen).await?;
+    tx.commit().await?;
+    Ok(put_back)
 }
 
 /// Fire a debounced burst whose last event is `event` and whose deadline is
