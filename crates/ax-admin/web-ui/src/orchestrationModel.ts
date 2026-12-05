@@ -489,7 +489,7 @@ const inBounds = (value: string, min: number, max: number): boolean => {
 };
 
 /** What the form cannot send yet, in words that name the field; empty when it can be previewed. */
-export function scheduleProblems(form: ScheduleForm): string[] {
+export function scheduleProblems(form: ScheduleForm, edit: { stored: unknown } | null = null): string[] {
   const problems: string[] = [];
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(form.id.trim())) problems.push('The id is 1 to 64 of a-z, 0-9 and -.');
   if (!form.agent) problems.push('Choose an agent.');
@@ -529,10 +529,16 @@ export function scheduleProblems(form: ScheduleForm): string[] {
   const end = set(form.endAt) ? zonedToUtc(form.endAt, form.timezone) : null;
   if (set(form.startAt) && start === null) problems.push(`Start (startAt) cannot be read in ${form.timezone}.`);
   if (set(form.endAt) && end === null) problems.push(`End (endAt) cannot be read in ${form.timezone}.`);
-  if (start !== null && end !== null && end <= start) problems.push('End (endAt) is after the start (startAt).');
+  // Review 09-15: the window is judged on the milliseconds Save sends (`scheduleSendBody`), as the
+  // server judges it: an unchanged fold-hour or seconds-precise stored time keeps its stored value.
+  const sent = scheduleSendBody(form, edit);
+  const sentStart = num(sent.startAt);
+  const sentEnd = num(sent.endAt);
+  if (sentStart !== null && sentEnd !== null && sentEnd <= sentStart) problems.push('End (endAt) is after the start (startAt).');
   // SPEC-09 C8, review 09-14: a once fires only inside its own window; the server refuses it the same way.
-  const onceAt = form.kind === 'once' && form.at ? zonedToUtc(form.at, form.timezone) : null;
-  if (onceAt !== null && ((start !== null && onceAt < start) || (end !== null && onceAt > end))) {
+  const trigger = isRecord(sent.trigger) ? sent.trigger : null;
+  const onceAt = form.kind === 'once' && form.at && trigger?.kind === 'once' ? num(trigger.at) : null;
+  if (onceAt !== null && ((sentStart !== null && onceAt < sentStart) || (sentEnd !== null && onceAt > sentEnd))) {
     problems.push('The once time must lie between Starts at (startAt) and Ends at (endAt).');
   }
   return problems;

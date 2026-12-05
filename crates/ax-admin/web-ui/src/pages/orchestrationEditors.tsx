@@ -220,8 +220,9 @@ export function ScheduleEditor({ agents, onClose, editId = null, agentsFailed = 
     return <Skeleton lines={6} />;
   }
   // Save and Check and preview send the same body, so the preview is of what is stored (review 09-8 F3).
-  const sendBody = (f: ScheduleForm) => scheduleSendBody(f, editId ? { stored } : null);
-  return <ScheduleFields form={form!} setForm={setForm} agents={editId ? [form!.agent] : agents} editId={editId} storedZone={opened?.timezone ?? ''} preview={preview} setPreview={setPreview}
+  const edit = editId ? { stored } : null;
+  const sendBody = (f: ScheduleForm) => scheduleSendBody(f, edit);
+  return <ScheduleFields edit={edit} form={form!} setForm={setForm} agents={editId ? [form!.agent] : agents} editId={editId} storedZone={opened?.timezone ?? ''} preview={preview} setPreview={setPreview}
     call={call} sendBody={sendBody} save={() => void save(saveArgs('scheduleSave', sendBody(form!), editId ? base : null), editId ? 'The schedule was saved.' : 'The schedule was stored, paused.')}
     busy={busy} onClose={onCancel ?? onClose} bare={bare} off={off}
     notice={<>
@@ -337,7 +338,7 @@ function CommonFields({ form, set }: { form: ScheduleForm; set: SetField }) {
   );
 }
 
-function ScheduleFields({ form, setForm, agents, editId, storedZone, preview: held, setPreview, call, sendBody, save, busy, onClose, bare, off, notice, refusalPanel, compare, onChange }: {
+function ScheduleFields({ edit, form, setForm, agents, editId, storedZone, preview: held, setPreview, call, sendBody, save, busy, onClose, bare, off, notice, refusalPanel, compare, onChange }: {
   form: ScheduleForm;
   setForm: (update: (old: ScheduleForm | null) => ScheduleForm | null) => void;
   agents: readonly string[];
@@ -350,6 +351,8 @@ function ScheduleFields({ form, setForm, agents, editId, storedZone, preview: he
   call: (args: Fields) => Promise<Fields>;
   /** The body Save sends for a form; Check and preview sends the same. */
   sendBody: (form: ScheduleForm) => Record<string, unknown>;
+  /** The stored schedule an edit starts from, so the window check reads the times Save sends (review 09-15). */
+  edit: { stored: unknown } | null;
   save: () => void;
   busy: boolean;
   onClose: () => void;
@@ -363,7 +366,7 @@ function ScheduleFields({ form, setForm, agents, editId, storedZone, preview: he
 }) {
   const checking = useOnce();
   const set = <K extends keyof ScheduleForm>(key: K, value: ScheduleForm[K]) => { setForm((old) => (old ? { ...old, [key]: value } : old)); setPreview(null); onChange(); };
-  const problems = scheduleProblems(form);
+  const problems = scheduleProblems(form, edit);
   // Review 09-1 finding 8: an answer is kept with the form it was asked for. An edit while the check is
   // out makes its late answer one for another form, so it shows nothing and does not enable Save.
   const preview = currentPreview(held, form);

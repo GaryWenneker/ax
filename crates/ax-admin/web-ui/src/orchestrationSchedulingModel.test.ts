@@ -807,3 +807,35 @@ test('review 09-14 finding 4: a finished once outside its window says so, not th
   // Not a once: the once time is not read.
   assert.equal(r12Row({ schedule: { id: 'c', agent: 'a', trigger: { kind: 'cron', expression: '0 9 * * *' }, startAt: 5 }, nextFire: null }).onceAt, null);
 });
+
+// Review 09-15: the once window is judged on the milliseconds Save sends, as the server does.
+const ONCE_WINDOW = 'The once time must lie between Starts at (startAt) and Ends at (endAt).';
+const serverInWindow = (b: Record<string, unknown>) => {
+  const at = (b.trigger as { at: number }).at;
+  const s = b.startAt as number | undefined; const e = b.endAt as number | undefined;
+  return (s === undefined || at >= s) && (e === undefined || at <= e);
+};
+
+test('review 09-15: an unchanged edit of a stored once in a fold hour is not blocked', () => {
+  // Europe/Amsterdam, 2027-10-31: 02:00-02:59 happens twice (00:xxZ, then 01:xxZ).
+  const stored = {
+    id: 'fold', agent: 'a', timezone: 'Europe/Amsterdam', overlap: 'skip', missed: 'runOnce', prompt: '',
+    startAt: Date.UTC(2027, 9, 31, 0, 30),
+    trigger: { kind: 'once', at: Date.UTC(2027, 9, 31, 1, 15) },
+  };
+  const form = scheduleForm(stored);
+  assert.equal(serverInWindow(scheduleSendBody(form, { stored })), true);
+  assert.ok(!scheduleProblems(form, { stored }).includes(ONCE_WINDOW));
+});
+
+test('review 09-15: a stored startAt with seconds is judged as stored', () => {
+  const stored = {
+    id: 'sec', agent: 'a', timezone: 'UTC', overlap: 'skip', missed: 'runOnce', prompt: '',
+    startAt: Date.UTC(2027, 0, 10, 9, 0, 30),
+    trigger: { kind: 'once', at: Date.UTC(2027, 0, 10, 10, 0) },
+  };
+  const form = { ...scheduleForm(stored), at: '2027-01-10T09:00' };
+  const body = scheduleSendBody(form, { stored });
+  assert.equal(serverInWindow(body), false);
+  assert.ok(scheduleProblems(form, { stored }).includes(ONCE_WINDOW));
+});
