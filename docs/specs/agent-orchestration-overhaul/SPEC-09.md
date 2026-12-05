@@ -130,3 +130,21 @@ None.
 - **Q9-4 (C5).** Self-trigger scope. Recommended: commits, spec, plan and memory writes made by a run are attributed to it, so the existing self-trigger and depth checks apply. Alternative: only require cooldown or debounce > 0 on such event triggers.
 - **Q9-5 (C6).** A per-schedule `maxRunsPerHour`. Recommended: yes, default 12 for event triggers and unset for time triggers. Alternative: no per-schedule limit; the project budget alone bounds a storm.
 - **Q9-6 (C7).** Blocking reasons. Recommended: the schedule's `lastFire` plus a per-event outcome table; no run rows for refusals. Alternative: store refused fires as runs in a new `blocked` state (changes SPEC-05 X5).
+
+## Draft revision note for the owner (2026-12-05, not approved)
+
+This section is a **draft**. It does not change the approved text above; it lists where the build differs from it, or goes beyond it, so the owner can accept or reject each point. Evidence for each is in [EVIDENCE-09](EVIDENCE-09.md).
+
+| # | Approved text | As built | Proposed |
+|---|---|---|---|
+| D1 | U9: events are claimed by setting `processed_at` inside the transaction that records the outcomes and creates the runs. | An event is claimed with a lease (`CLAIM_LEASE_MS`), because runs are created through `create_run`, which has its own transaction. A dead claim delays the event, or its debounced burst, by at most the lease. The two-process, 50-delivery and storm tests hold. | Accept the lease claim as the U9 mechanism. |
+| D2 | U7: "Not firing: agent `x` is disabled — enable it or pause this schedule". | Same form for every refusal cause, each with its own advice; a schedule whose next fire time cannot be worked out reads "Not firing: its next fire time cannot be worked out: <error> — fix the schedule or pause it". | Accept the wording. |
+| D3 | Not in the spec. | A *finished* status (no fire time left, with the reason in words); `nextFire {at, overdue}` and `nextFireError` on `schedules`, `scheduleShow` and the CLI `list`/`show --json`; `unplanned` on `scheduleUpcoming` so one unplannable schedule does not empty the list. Status order: paused > not running > Not firing > finished > active. | Accept as additions. |
+| D4 | C2: a `once` trigger always fires once when missed. | Also: a `once` outside its own `startAt`/`endAt` is refused when saved (inclusive bounds); a passed once that has not fired is marked overdue, and a paused one says it fires when resumed. | Accept. |
+| D5 | C3: one pending row per schedule. | Schema step 11 adds `orch_event_bursts`, so a burst keeps its first event and deadline across restarts and a late event joins its own burst; `SCHEMA_VERSION` is 11. | Accept. |
+| D6 | U6/C5: an outside source is labelled as such. | A person's `eventEmit` carries no run cause; an `Ax-Run:` trailer counts only when it names a stored run, and a run worktree's mark wins over a trailer naming another run. | Accept. |
+| D7 | C11 / U2: bounds and defaults. | `catchUpLimit` 0 is valid and means none; a time less than 90 s late fires whatever the missed policy. | Accept. |
+| D8 | Overlap `replace` (C8). | A new run that waits for approval cancels nothing until it is approved; the approval then cancels the schedule's earlier active runs (review round 18). A run a worker has claimed (`preparing`) is cancelled like a queued or running one. | Accept. |
+| D9 | U1: hidden policy fields. | A policy field the admin form hides goes back as stored (AOO-07-05). | Accept. |
+
+The accepted limits found in review are listed in EVIDENCE-09 under *Accepted limits*.
