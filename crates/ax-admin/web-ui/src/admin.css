@@ -216,7 +216,6 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .orch-week-day h3 { margin: 0 0 4px; font-size: var(--fs-sm, 0.9em); }
 .orch-sources { margin: 0 0 10px; }
 .orch-sources summary { cursor: pointer; }
-.orch-edge { stroke: var(--border); stroke-width: 1; }
 /* SPEC-07 U7: the one table of the orchestration pages. */
 .data-table { display: grid; gap: 8px; min-width: 0; }
 .data-table-tools { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
@@ -238,11 +237,67 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .orch-limits { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 .orch-limits .admin-actions, .orch-limits .orch-problems { grid-column: 1 / -1; }
 .orch-problems { margin: 0; padding: 8px 12px 8px 26px; border-left: 3px solid var(--danger); }
-.orch-node { fill: transparent; stroke: var(--accent-text); stroke-width: 1; }
-.orch-node--approval { stroke: var(--warn); }
-.orch-node--wait { stroke: var(--border); }
-.orch-node-id { fill: currentColor; font-size: 12px; }
-.orch-node-kind { fill: currentColor; font-size: 10px; opacity: 0.75; }
+/* SPEC-10 U1: the workflow designer. Every state is said in words on the node
+   or edge (selected, ancestor, dependant, problems, the guard); the border
+   width, dash and colour only add to it. Text uses the body colours (AA). */
+.wf-designer { display: grid; gap: 8px; min-width: 0; }
+.wf-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.wf-toolbar-label { font-size: var(--fs-xs); color: var(--text); }
+.wf-toolbar-sep { width: 1px; align-self: stretch; background: var(--border-hi); margin: 0 2px; }
+.wf-key { margin-left: 4px; padding: 0 4px; border: 1px solid currentColor; border-radius: 0; font: inherit; font-size: 10px; line-height: 1.4; }
+.wf-status { min-height: 1.4em; margin: 0; }
+.wf-disabled { margin: 0; padding: 6px 10px; border-left: 3px solid var(--warn); }
+.wf-help { margin: 0; }
+.wf-canvas-wrap { min-width: 0; border: 1px solid var(--border-hi); border-radius: 6px; overflow: hidden; background: var(--bg-panel); }
+.wf-canvas { display: block; max-width: 100%; touch-action: none; user-select: none; cursor: grab; }
+.wf-canvas--connecting { cursor: crosshair; }
+.wf-backdrop { fill: var(--bg-panel); }
+.wf-node { cursor: move; }
+.wf-node:focus, .wf-edge:focus { outline: none; }
+.wf-node-box { fill: var(--bg-raised); stroke: var(--text-dim); stroke-width: 1.5; rx: 4; }
+.wf-node--agent .wf-node-box { stroke: var(--accent-text); }
+.wf-node--approval .wf-node-box { stroke: var(--warn); }
+.wf-node--wait .wf-node-box { stroke-dasharray: 6 3; }
+.wf-node.is-ancestor .wf-node-box, .wf-node.is-dependant .wf-node-box { stroke-width: 2.5; }
+.wf-node.has-problem .wf-node-box { stroke: var(--danger); stroke-width: 2.5; }
+.wf-node.is-selected .wf-node-box, .wf-node:focus-visible .wf-node-box { stroke: var(--text-hi); stroke-width: 3; }
+.wf-node-id { fill: var(--text-hi); font-family: var(--font-mono); font-size: 12px; font-weight: 600; }
+.wf-node-sub { fill: var(--text); font-size: 11px; }
+.wf-node-tags { fill: var(--text); font-size: 10px; }
+.wf-node-tags--problem { fill: var(--danger); }
+.wf-port { fill: var(--bg-panel); stroke: var(--accent-text); stroke-width: 2; cursor: crosshair; }
+.wf-edge { cursor: pointer; }
+.wf-edge-hit { fill: none; stroke: transparent; stroke-width: 12; }
+.wf-edge-handle { fill: transparent; }
+.wf-edge-line { fill: none; stroke: var(--text-dim); stroke-width: 1.5; }
+.wf-edge--guarded .wf-edge-line { stroke-dasharray: 6 4; }
+.wf-edge.is-related .wf-edge-line { stroke: var(--text); stroke-width: 2.5; }
+.wf-edge.has-problem .wf-edge-line { stroke: var(--danger); }
+.wf-edge.is-selected .wf-edge-line, .wf-edge:focus-visible .wf-edge-line { stroke: var(--text-hi); stroke-width: 3; }
+.wf-arrow { fill: var(--text-dim); }
+.wf-edge-label-bg { fill: var(--bg-panel); stroke: var(--border-hi); }
+.wf-edge-label { fill: var(--text); font-family: var(--font-mono); font-size: 10.5px; }
+.wf-edge-label-group { cursor: pointer; }
+.wf-edge-label-bg.has-problem { stroke: var(--danger); }
+.wf-edge-label--problem { fill: var(--danger); }
+.wf-link-preview { fill: none; stroke: var(--accent-text); stroke-width: 2; stroke-dasharray: 4 3; pointer-events: none; }
+.wf-side { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: start; min-width: 0; }
+.wf-panel, .wf-list, .wf-problems { display: grid; gap: 8px; min-width: 0; }
+.wf-panel-title { margin: 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.wf-fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 8px 10px; border: 1px solid var(--border-hi); border-radius: 6px; }
+.wf-fieldset legend { padding: 0 4px; font-size: var(--fs-xs); }
+.wf-textarea { width: 100%; min-height: 80px; }
+.wf-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.wf-list ul ul { padding-left: 16px; }
+.wf-list-item { padding: 2px 4px; overflow-wrap: anywhere; }
+.wf-list-item:focus-visible, .wf-problem:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }
+.wf-list-item[aria-pressed='true'] { outline: 1px solid var(--accent-text); outline-offset: 0; background: color-mix(in srgb, var(--accent) 14%, var(--bg-panel)); }
+.wf-needs { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.wf-add-need { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: end; }
+.wf-panel-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.wf-problem { text-decoration: underline; overflow-wrap: anywhere; }
+.wf-source { display: grid; gap: 6px; margin-top: 12px; min-width: 0; }
+.wf-source-head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
 /* SPEC-07 U6: a global agent row opens as a button. */
 .btn-reset { background: none; border: 0; padding: 0; margin: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
 .btn-reset:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }

@@ -650,44 +650,6 @@ export function zoneOptions(zones: readonly string[], current: string, stored: s
   return ['UTC', ...extra, ...rest];
 }
 
-export interface GraphNode { id: string; kind: string; label: string; needs: string[]; column: number; row: number }
-
-/**
- * Lays a workflow out in columns: a node sits one column after the last node
- * it needs. `error` names what stops the layout: a missing node or a cycle.
- */
-export function workflowGraph(definition: Record<string, unknown> | null): { nodes: GraphNode[]; columns: number; rows: number; error: string | null } {
-  const empty = { nodes: [], columns: 0, rows: 0 };
-  if (!definition) return { ...empty, error: null };
-  const raw = list(definition.nodes);
-  if (raw.length === 0) return { ...empty, error: 'A workflow needs at least one node.' };
-  const ids = raw.map((n) => text(n.id));
-  if (new Set(ids).size !== ids.length || ids.some((id) => !id)) return { ...empty, error: 'Every node needs its own id.' };
-  const needs = new Map(raw.map((n) => [text(n.id), Array.isArray(n.needs) ? n.needs.filter((x): x is string => typeof x === 'string') : []]));
-  for (const [id, wanted] of needs) {
-    const missing = wanted.find((need) => !needs.has(need));
-    if (missing) return { ...empty, error: `Node ${id} needs ${missing}, which does not exist.` };
-  }
-  const column = new Map<string, number>();
-  let left = ids.filter((id) => !column.has(id));
-  while (left.length > 0) {
-    const ready = left.filter((id) => (needs.get(id) ?? []).every((need) => column.has(need)));
-    if (ready.length === 0) return { ...empty, error: `These nodes wait for each other: ${left.join(', ')}.` };
-    for (const id of ready) column.set(id, Math.max(-1, ...(needs.get(id) ?? []).map((need) => column.get(need) ?? 0)) + 1);
-    left = left.filter((id) => !column.has(id));
-  }
-  const perColumn = new Map<number, number>();
-  const nodes = raw.map((n) => {
-    const id = text(n.id);
-    const at = column.get(id) ?? 0;
-    const row = perColumn.get(at) ?? 0;
-    perColumn.set(at, row + 1);
-    const kind = text(n.kind);
-    return { id, kind, label: kind === 'agent' ? text(n.agent) : kind === 'wait' ? `wait ${num(n.secs) ?? 0}s` : kind, needs: needs.get(id) ?? [], column: at, row };
-  });
-  return { nodes, columns: Math.max(...nodes.map((n) => n.column)) + 1, rows: Math.max(...perColumn.values()), error: null };
-}
-
 /** The tabs of one agent, in the order the page shows them. */
 
 /** A value as short readable text for a detail row. */

@@ -506,7 +506,9 @@ test('07-05: Start asks for the input and sends it once', async ({ page }) => {
   const starts: unknown[] = [];
   await page.route(TOOL, async (route) => {
     if (actionOf(route) === 'workflowStart') {
-      starts.push((route.request().postDataJSON() as { arguments?: { prompt?: unknown } }).arguments?.prompt);
+      // SPEC-10 U8: the admin sends `input`, the name MCP and the CLI share; never the older `prompt`.
+      const args = (route.request().postDataJSON() as { arguments?: { input?: unknown; prompt?: unknown } }).arguments;
+      starts.push({ input: args?.input, prompt: args?.prompt });
       await new Promise((resolve) => setTimeout(resolve, 800));
       await route.fulfill({ json: { text: 'Started', structuredContent: { run: 'e2e-wf-run' }, isError: false } });
     } else await route.continue();
@@ -518,7 +520,7 @@ test('07-05: Start asks for the input and sends it once', async ({ page }) => {
   expect(starts).toEqual([]);
   await form.getByRole('button', { name: 'Start', exact: true }).dblclick();
   await expect(form).toHaveCount(0);
-  expect(starts).toEqual(['e2e input']);
+  expect(starts).toEqual([{ input: 'e2e input', prompt: undefined }]);
 });
 
 test('07-10: an open run asks for new log lines only, and stops asking once it finished', async ({ page }) => {

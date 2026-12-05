@@ -6,7 +6,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState } from '../components/QueryView';
 import {
   calendar, CRON_PRESETS, CUSTOM_EVENT, describeCron, EMPTY_SCHEDULE, eventTypeChoice, eventTypeFromChoice, eventTypesOf, KNOWN_EVENT_TYPES,
-  parseSource, saveArgs, saveRefusal, scheduleForm, scheduleProblems, scheduleSendBody, show, when, workflowGraph, type ScheduleForm,
+  parseSource, saveArgs, saveRefusal, scheduleForm, scheduleProblems, scheduleSendBody, show, when, type ScheduleForm,
   keptRead, readSaysOff, currentPreview, legacyEventTypeNote, noFireTimeText, OVERDUE_TEXT, previewKeyOf, previewTimesOf, zonedToUtc, zoneOptions, CALENDAR_HINT, type HeldSchedulePreview,
 } from '../orchestrationModel';
 import { useQuery, useStore, useToast } from '../store/hooks';
@@ -14,6 +14,8 @@ import { Segmented } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
+import { canonical, designEdges, designNodes, fromSource, problemsOf, toSource, type Problem, type SourceFormat, type WorkflowDoc } from '../workflowDesign';
+import { WorkflowDesigner } from './workflowDesigner';
 import { failureOf } from '../viewState';
 
 const TOOL = 'ax_orchestration';
@@ -76,13 +78,13 @@ function RefusalPanel({ refusal, onReload, reloading }: { refusal: Refusal | nul
 }
 
 /** A save the server refused for another reason (a field out of bounds): its words, beside the kept draft (SPEC-09 error cases). */
-function OtherRefusal({ refusal }: { refusal: Refusal | null }) {
+function OtherRefusal({ refusal, what = 'schedule', advice = 'The draft is kept: change the field it names and check again.' }: { refusal: Refusal | null; what?: string; advice?: string }) {
   if (!refusal || refusal.kind !== 'other') return null;
   return (
     <div className="orch-error" role="alert">
-      <strong>The schedule was not saved</strong>
+      <strong>The {what} was not saved</strong>
       <p>{refusal.message}</p>
-      <p>The draft is kept: change the field it names and check again.</p>
+      <p>{advice}</p>
     </div>
   );
 }
@@ -492,19 +494,39 @@ export function ScheduleDialog({ agents, editId = null, onClose }: { agents: rea
   );
 }
 
-const NEW_WORKFLOW = JSON.stringify({ id: 'review-flow', name: 'Review', nodes: [{ id: 'review', kind: 'agent', agent: 'reviewer', prompt: 'Review {{input}}' }, { id: 'gate', kind: 'approval', needs: ['review'] }] }, null, 2);
+const NEW_WORKFLOW: WorkflowDoc = { id: 'new-workflow', name: 'New workflow', nodes: [] };
 
-/** A workflow as its source and, beside it, the graph that source describes. */
+/**
+ * A workflow in the designer (SPEC-10 U1, U4): the canvas and its panel, and
+ * beside them the canonical source as JSON or YAML. Each follows the other;
+ * a source that does not read keeps the canvas on the last one that did.
+ */
 export function WorkflowEditor({ source: initial, version = null, onClose }: { source: string | null; version?: number | null; onClose: () => void }) {
-  const [source, setSource] = useState(initial ?? NEW_WORKFLOW);
+  const [format, setFormat] = useState<SourceFormat>('json');
+  const [doc, setDoc] = useState<WorkflowDoc>(() => (initial === null ? NEW_WORKFLOW : fromSource(initial, 'json').value ?? NEW_WORKFLOW));
+  const [text, setText] = useState(() => (initial === null ? toSource(NEW_WORKFLOW, 'json') : (fromSource(initial, 'json').value ? toSource(fromSource(initial, 'json').value!, 'json') : initial)));
+  const [textError, setTextError] = useState<string | null>(() => (initial === null ? null : fromSource(initial, 'json').error));
   const [verdict, setVerdict] = useState<string | null>(null);
+  const [problems, setProblems] = useState<Problem[]>([]);
   const [base, setBase] = useState<number | null>(version);
-  const parsed = parseSource(source);
-  const graph = workflowGraph(parsed.value);
   const call = useCall();
-  const { save, busy, refusal, clearRefusal } = useSave(onClose);
   const editing = initial !== null;
-  const editId = editing ? String(fields(parseSource(initial).value).id ?? '') : null;
+  const editId = editing ? String(fields(fromSource(initial, 'json').value).id ?? '') : null;
+  const checking = useOnce();
+  const check = useCallback((body: WorkflowDoc, after: 'check' | 'save') => checking.run(async () => {
+    try {
+      const answer = await call({ action: 'workflowValidate', body });
+      const found = problemsOf(answer);
+      setProblems(found);
+      if (answer.valid === false) setVerdict(`Not valid: ${found.length === 1 ? '1 problem' : `${found.length} problems`}, each shown on its node or connection and listed below the canvas.`);
+      else if (after === 'check') setVerdict(`Valid. Order: ${Array.isArray(answer.order) ? answer.order.join(', ') : ''}`);
+    } catch (e) {
+      setVerdict(e instanceof Error ? e.message : 'The workflow was refused');
+    }
+  }), [call, checking.run]);
+  const { save, busy, refusal, clearRefusal } = useSave(onClose, { inline: true });
+  // A save the server refused for its content: the problems go on the canvas too.
+  useEffect(() => { if (refusal?.kind === 'other') void check(doc, 'save'); }, [refusal]);
   // It refreshes on its own, so it sees the module go off elsewhere; a new workflow reads it for that too.
   const list = useQuery(TOOL, { action: 'workflows' }, { refreshMs: 10_000 });
   const good = useRef<unknown>(null);
@@ -516,65 +538,57 @@ export function WorkflowEditor({ source: initial, version = null, onClose }: { s
   const latest = editing ? (Array.isArray(stored) ? (stored as unknown[]).map(fields).find((entry) => fields(entry.workflow).id === editId) : undefined) : undefined;
   const latestVersion = latest && typeof latest.version === 'number' ? latest.version : null;
   const reloading = useOnce();
-  const checking = useOnce();
-  const check = () => checking.run(async () => {
-    try {
-      const answer = await call({ action: 'workflowValidate', body: parsed.value });
-      // A refused check lists every problem, each on its node when it has one.
-      if (answer.valid === false) {
-        const problems = Array.isArray(answer.problems) ? (answer.problems as unknown[]).map(fields) : [];
-        setVerdict(`Not valid: ${problems.map((p) => (typeof p.node === 'string' ? `node ${p.node}: ` : '') + String(p.message ?? '')).join('; ')}`);
-      } else {
-        setVerdict(`Valid. Order: ${Array.isArray(answer.order) ? answer.order.join(', ') : ''}`);
-      }
-    } catch (e) {
-      setVerdict(e instanceof Error ? e.message : 'The workflow was refused');
-    }
-  });
-  const W = 150; const H = 44; const GX = 50; const GY = 18;
-  const x = (column: number) => column * (W + GX) + 4;
-  const y = (row: number) => row * (H + GY) + 4;
-  const place = new Map(graph.nodes.map((node) => [node.id, node]));
+  const changed = () => { setVerdict(null); clearRefusal(); };
+  const fromCanvas = (next: WorkflowDoc) => { setDoc(next); setText(toSource(next, format)); setTextError(null); changed(); };
+  const fromText = (next: string) => {
+    setText(next);
+    const read = fromSource(next, format);
+    setTextError(read.error);
+    if (read.value) setDoc(read.value);
+    changed();
+  };
+  const switchFormat = (next: SourceFormat) => {
+    if (next === format || textError) return;
+    setFormat(next);
+    setText(toSource(doc, next));
+  };
+  const take = (value: unknown) => {
+    const next = fields(value);
+    setDoc(next);
+    setText(toSource(next, format));
+    setTextError(null);
+  };
+  const ready = textError === null;
   return (
-    <PageCard title="Workflow" description="Nodes with the same needs run in parallel; an approval node waits for a person. The graph follows the source as you type.">
-      <div className="orch-editor">
+    <PageCard title="Workflow" description="Add nodes from the palette, connect them, and configure the selected one. Nodes with the same needs run in parallel; an approval node waits for a person.">
+      <WorkflowDesigner doc={doc} onChange={fromCanvas} problems={problems} disabled={!ready}
+        disabledReason={ready ? undefined : 'The source does not read, so the canvas shows the last version that did and cannot be edited. Fix the source to go on.'} />
+      <div className="wf-source">
+        <div className="wf-source-head">
+          <Segmented label="Source format" value={format} options={['json', 'yaml'] as const} render={(f) => (f === 'json' ? 'JSON' : 'YAML')} onChange={switchFormat} />
+          <span className="hint">The canonical form: comments and key order are not kept.{textError ? ' Fix the source before switching the format.' : ''}</span>
+        </div>
         <label className="admin-field">
           <span className="admin-field-label">Source</span>
-          <textarea className="drawer-textarea orch-source" spellCheck={false} value={source} onChange={(e) => { setSource(e.target.value); setVerdict(null); clearRefusal(); }} aria-invalid={parsed.error !== null} />
-          <span className="admin-field-hint">{parsed.error ?? graph.error ?? `${graph.nodes.length} nodes in ${graph.columns} steps.`}</span>
+          <textarea className="drawer-textarea orch-source" spellCheck={false} value={text} onChange={(e) => fromText(e.target.value)} aria-invalid={textError !== null} />
+          <span className="admin-field-hint">{textError ?? `${designNodes(doc).length} nodes, ${designEdges(doc).length} connections.`}</span>
         </label>
-        <div className="orch-scroll" aria-label="Graph">
-          {graph.nodes.length > 0 && (
-            <svg className="orch-graph" width={graph.columns * (W + GX)} height={graph.rows * (H + GY)} role="img" aria-label={`Graph of ${graph.nodes.length} nodes`}>
-              {graph.nodes.flatMap((node) => node.needs.map((need) => {
-                const from = place.get(need);
-                return from ? <line key={`${need}-${node.id}`} x1={x(from.column) + W} y1={y(from.row) + H / 2} x2={x(node.column)} y2={y(node.row) + H / 2} className="orch-edge" /> : null;
-              }))}
-              {graph.nodes.map((node) => (
-                <g key={node.id} transform={`translate(${x(node.column)},${y(node.row)})`}>
-                  <rect width={W} height={H} className={`orch-node orch-node--${node.kind}`} />
-                  <text x={8} y={18} className="orch-node-id">{node.id}</text>
-                  <text x={8} y={34} className="orch-node-kind">{node.label}</text>
-                </g>
-              ))}
-            </svg>
-          )}
-        </div>
       </div>
       {verdict && <p className="hint" role="status">{verdict}</p>}
       {failed && <ReadFailed what={editId || 'The workflows'} failed={failed} />}
       {off && <OffNote stale={failed !== null} />}
+      <OtherRefusal refusal={refusal} what="workflow" advice="The draft is kept. The problems are shown on their nodes and connections and listed below the canvas." />
       <div className="orch-facts">
-        <button type="button" className="btn btn-secondary btn-sm" disabled={!parsed.value || graph.error !== null || checking.busy} aria-busy={checking.busy} onClick={() => void check()}>{checking.busy ? 'Validating…' : 'Validate'}</button>
-        <button type="button" className="btn btn-sm" disabled={off || !parsed.value || graph.error !== null || busy || (editing && base === null)} aria-busy={busy}
-          onClick={() => void save(saveArgs('workflowSave', parsed.value ?? {}, editing ? base : null), 'The workflow was stored as a new version.')}>{busy ? 'Saving…' : 'Save'}</button>
+        <button type="button" className="btn btn-secondary btn-sm" disabled={!ready || checking.busy} aria-busy={checking.busy} onClick={() => void check(doc, 'check')}>{checking.busy ? 'Checking…' : 'Check'}</button>
+        <button type="button" className="btn btn-sm" disabled={off || !ready || busy || (editing && base === null)} aria-busy={busy}
+          onClick={() => void save(saveArgs('workflowSave', canonical(doc), editing ? base : null), 'The workflow was stored as a new version.')}>{busy ? 'Saving…' : 'Save'}</button>
         <button type="button" className="btn btn-subtle btn-sm" onClick={onClose}>Close</button>
       </div>
       <RefusalPanel refusal={refusal} reloading={reloading.busy}
         onReload={editing ? () => void reloading.run(async () => { if (goodAnswer(await list.refetch())) setComparing(true); }) : undefined} />
       {comparing && latest && !failed && (
         <CompareStored version={latestVersion} stored={JSON.stringify(latest.workflow ?? null, null, 2)}
-          onTake={() => { setSource(JSON.stringify(latest.workflow ?? null, null, 2)); setBase(latestVersion); setComparing(false); clearRefusal(); }}
+          onTake={() => { take(latest.workflow); setBase(latestVersion); setComparing(false); clearRefusal(); }}
           onKeep={() => { setBase(latestVersion); setComparing(false); clearRefusal(); }} />
       )}
     </PageCard>

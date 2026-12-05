@@ -56,7 +56,7 @@ test('the vendor matrix keeps every state and marks what is installed', () => {
   assert.equal(workflowRunRows({ workflowRuns: [{ id: 'w', workflowId: 'f', state: 'running', nodes: [{ node: 'gate', state: 'waiting_for_approval', message: '' }] }] })[0]?.nodes[0]?.state, 'waiting_for_approval');
 });
 
-import { calendar, describeCron, parseSource, scheduleBody, scheduleProblems, show, workflowGraph, EMPTY_SCHEDULE, CRON_PRESETS } from './orchestrationModel.ts';
+import { calendar, describeCron, parseSource, scheduleBody, scheduleProblems, show, EMPTY_SCHEDULE, CRON_PRESETS } from './orchestrationModel.ts';
 
 test('a cron expression is described in words and never beyond what it says', () => {
   assert.equal(describeCron('*/30 * * * *'), 'Every 30 minutes');
@@ -94,23 +94,6 @@ test('fire times group per day for the calendar', () => {
   const grouped = calendar([day, day + 3_600_000, day + 86_400_000]);
   assert.equal(grouped.length, 2);
   assert.equal(grouped[0]?.times.length, 2);
-});
-
-test('a workflow lays out in columns and a cycle or a missing node is named', () => {
-  const graph = workflowGraph({ nodes: [
-    { id: 'plan', kind: 'agent', agent: 'planner' },
-    { id: 'build', kind: 'agent', agent: 'developer', needs: ['plan'] },
-    { id: 'review', kind: 'agent', agent: 'reviewer', needs: ['plan'] },
-    { id: 'gate', kind: 'approval', needs: ['build', 'review'] },
-  ] });
-  assert.equal(graph.error, null);
-  assert.deepEqual(graph.nodes.map((n) => [n.id, n.column, n.row]), [['plan', 0, 0], ['build', 1, 0], ['review', 1, 1], ['gate', 2, 0]]);
-  assert.equal(graph.columns, 3);
-  assert.equal(graph.rows, 2);
-  assert.match(workflowGraph({ nodes: [{ id: 'a', kind: 'approval', needs: ['b'] }, { id: 'b', kind: 'approval', needs: ['a'] }] }).error ?? '', /wait for each other/);
-  assert.match(workflowGraph({ nodes: [{ id: 'a', kind: 'approval', needs: ['ghost'] }] }).error ?? '', /does not exist/);
-  assert.match(workflowGraph({ nodes: [{ id: 'a', kind: 'approval' }, { id: 'a', kind: 'approval' }] }).error ?? '', /own id/);
-  assert.equal(workflowGraph(null).error, null);
 });
 
 test('the structured source is JSON and says why it is not', () => {

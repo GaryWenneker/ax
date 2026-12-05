@@ -447,7 +447,7 @@ export function WorkflowsPage() {
     waiting: run.nodes.filter((node) => node.state === 'waiting_for_approval').map((node) => node.node).join(', ') || null,
   }));
   return (
-    <Frame title="Workflows" about="Several agents in a graph that ax has checked for cycles. Edit the source and see the graph beside it.">
+    <Frame title="Workflows" about="Several agents in a graph that ax checks before it stores it. Design it on a canvas, or edit its JSON or YAML source.">
       <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" onClick={() => setEditing({ source: null, version: null })}>New workflow</button>}>
         <Listing query={flows} what="the workflows" degraded={degraded} rows={workflowRows} empty="No workflows yet. Create one with `ax workflow create`.">
           {(data) => (
@@ -466,7 +466,7 @@ export function WorkflowsPage() {
       {editing && <WorkflowEditor key={editing.source ?? 'new'} source={editing.source} version={editing.version} onClose={() => setEditing(null)} />}
       {starting && (
         <StartDialog title={`Start ${starting}`} label="Start" field="Input" hint="Given to the nodes as {{input}}. Empty is allowed."
-          onStart={(input) => act({ action: 'workflowStart', id: starting, prompt: input })} onClose={() => setStarting(null)} />
+          onStart={(input) => act({ action: 'workflowStart', id: starting, input })} onClose={() => setStarting(null)} />
       )}
       <PageCard title="Workflow runs" description="Open a run to see each node with its recorded state. An approval node waits for a person.">
         <Listing query={runs} what="the workflow runs" degraded={degraded} rows={workflowRunRows} empty="No workflow runs yet.">
