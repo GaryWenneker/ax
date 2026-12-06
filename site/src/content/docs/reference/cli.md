@@ -2303,6 +2303,7 @@ ax workflow reject <workflow-run-id> gate --reason "not before the release"
 ax workflow retry <workflow-run-id> build         # a failed, blocked or cancelled node
 ax workflow cancel <workflow-run-id>
 ax workflow runs review-flow                      # its runs, newest first
+ax workflow runs review-flow --limit 100          # 1 to 500, default 20
 ax workflow templates
 ax workflow template install sign-off --new-id release-gate
 ax workflow template install website-maintainer   # needs its agents; stores its two schedules paused
@@ -2325,6 +2326,7 @@ Each entry names who (`actor`), what (`action`, `subject`) and when (`at`, milli
 ax run list --agent reviewer
 ax run list --event <event-id>                    # the runs an event started
 ax run list --correlation <correlation-id>        # the runs of one chain of events
+ax run list --limit 100                           # 1 to 500, default 20
 ax run show <run-id>
 ax run logs <run-id> --follow
 ax run cancel <run-id>
@@ -2338,6 +2340,8 @@ ax run diff <run-id> <replay-id>
 ax run prune --days 30
 ax run prune --auto-days 30
 ```
+
+`list` shows the newest runs, 20 unless `--limit` says otherwise. `--limit` on `ax run list`, `ax schedule history`, `ax workflow runs` and `ax event list` (default 20) and on `ax audit` (default 50) takes 1 to 500, as the remote `ax_orchestration` takes `limit`: a value outside is held to the nearest, so `--limit 0` lists one entry and `--limit=-1` lists one, not every entry.
 
 ### `ax event`
 

@@ -284,9 +284,10 @@ export function workflowChoices(raw: unknown): WorkflowChoice[] {
  * A schedule that starts a workflow, as the designer lists it (SPEC-10 U2: trigger badges). `status`
  * is the truthful status the Schedules page shows (review 10-R8 F2): paused, not running (module, kill
  * switch, host), Not firing, finished, active, or "enabled; host not reported"; `sentence` says why
- * for Not firing and finished, null otherwise.
+ * for Not firing and finished, empty otherwise. Not firing can have two reasons, a refused last fire and a
+ * next fire that cannot be worked out; both are said, refused first, as the Schedules page does (review 10-R9 A1).
  */
-export interface WorkflowTrigger { id: string; kind: string; description: string; status: string; sentence: string | null }
+export interface WorkflowTrigger { id: string; kind: string; description: string; status: string; sentences: string[] }
 
 /** What a schedule's status depends on beside the schedule itself (SPEC-07 U8). */
 export interface ScheduleContext { module: boolean; killSwitch: boolean | null; host: 'running' | 'absent' | null }
@@ -310,20 +311,24 @@ const NO_CONTEXT: ScheduleContext = { module: true, killSwitch: null, host: null
 
 /**
  * The truthful status of a schedule row (from `scheduleRows`) and why (review 10-R8 F2): the status
- * the Schedules page filters on, with the server's Not firing sentence, the sentence of a next fire
- * that cannot be worked out, or why a finished schedule has no fire time left; null for any other.
+ * the Schedules page filters on, with the server's Not firing sentence and the sentence of a next fire
+ * that cannot be worked out (both when both hold, review 10-R9 A1), or why a finished schedule has no
+ * fire time left; empty for any other.
  */
-export function truthfulScheduleStatus(row: Row, ctx: ScheduleContext = NO_CONTEXT): { status: string; sentence: string | null } {
+export function truthfulScheduleStatus(row: Row, ctx: ScheduleContext = NO_CONTEXT): { status: string; sentences: string[] } {
   const fire = row.lastOutcome
     ? { at: num(row.lastFireAt), outcome: String(row.lastOutcome), reason: String(row.lastReason ?? ''), runId: row.lastRunId ? String(row.lastRunId) : null, notFiring: row.lastNotFiring ? String(row.lastNotFiring) : null }
     : null;
   const nextFireError = typeof row.nextFireError === 'string' && row.nextFireError ? row.nextFireError : null;
   const status = scheduleStatusWithFire(row.status === 'active', ctx, fire, row.finished === 1, nextFireError);
-  if (status === NOT_FIRING) return { status, sentence: refusedFire(fire)?.sentence ?? (nextFireError ? planningNotFiring(nextFireError) : null) };
-  if (status === FINISHED) {
-    return { status, sentence: finishedText(String(row.kind ?? ''), num(row.endAt), { at: num(row.onceAt), startAt: num(row.startAt) }) };
+  if (status === NOT_FIRING) {
+    const refused = refusedFire(fire)?.sentence;
+    return { status, sentences: [refused, nextFireError ? planningNotFiring(nextFireError) : null].filter((s): s is string => !!s) };
   }
-  return { status, sentence: null };
+  if (status === FINISHED) {
+    return { status, sentences: [finishedText(String(row.kind ?? ''), num(row.endAt), { at: num(row.onceAt), startAt: num(row.startAt) })] };
+  }
+  return { status, sentences: [] };
 }
 
 /** The mark and tone of a truthful schedule status (review 10-R8 F2): words with a mark, and only active is green. */

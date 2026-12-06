@@ -1735,3 +1735,50 @@ test('10-R8: a workflow schedule\'s History is read by its id, Started by is tru
     for (const id of R8_SCHEDULES) dropScheduleIfThere(id);
   }
 });
+
+// Review 10-R9 A2: the workflow-run drawer shows the run its address names. A Cancel question opened
+// on one run closes when the address switches to another run (by Back or by an edit of the address),
+// so it can never confirm on the other run.
+test('10-R9 A2: a Cancel question opened on one run closes when the address switches runs, and the other run is not cancelled', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r9-switch', name: 'E2E r9 switch', nodes: [{ id: 'gate', kind: 'approval' }] });
+  const runA = startRun('e2e-r9-switch');
+  const runB = startRun('e2e-r9-switch');
+  const address = (run: string) => `/#/agents/workflows/${encodeURIComponent(`run:${run}`)}`;
+  const drawerOf = (run: string) => page.getByRole('dialog', { name: `Workflow run ${run.slice(0, 8)}` });
+  const ask = page.getByRole('dialog', { name: 'Cancel this run of e2e-r9-switch?' });
+  try {
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await connect(page);
+    // Run B, then run A, by address.
+    await page.goto(address(runB));
+    await expect(drawerOf(runB).locator('[data-node-id="gate"]')).toHaveAttribute('data-state', 'approval-required', { timeout: 30_000 });
+    await page.goto(address(runA));
+    await expect(drawerOf(runA).locator('[data-node-id="gate"]')).toHaveAttribute('data-state', 'approval-required', { timeout: 30_000 });
+
+    // The Cancel question on A; Back to B closes it.
+    await drawerOf(runA).getByRole('button', { name: 'Cancel run' }).click();
+    await expect(ask).toBeVisible();
+    await page.goBack();
+    await expect(drawerOf(runB).locator('[data-node-id="gate"]')).toHaveAttribute('data-state', 'approval-required', { timeout: 30_000 });
+    await expect(ask).toHaveCount(0);
+
+    // The Cancel question on A again; an edit of the address to B closes it too.
+    await page.goto(address(runA));
+    await expect(drawerOf(runA).locator('[data-node-id="gate"]')).toHaveAttribute('data-state', 'approval-required', { timeout: 30_000 });
+    await drawerOf(runA).getByRole('button', { name: 'Cancel run' }).click();
+    await expect(ask).toBeVisible();
+    await page.goto(address(runB));
+    await expect(drawerOf(runB).locator('[data-node-id="gate"]')).toHaveAttribute('data-state', 'approval-required', { timeout: 30_000 });
+    await expect(ask).toHaveCount(0);
+    await axeClean(page, 'workflow run drawer after the address switched runs');
+
+    // Neither run was cancelled.
+    expect(runStatus(runA).state).not.toBe('cancelled');
+    expect(runStatus(runB).state).not.toBe('cancelled');
+    expect(audited('workflow.cancel', runA)).toBe(0);
+    expect(audited('workflow.cancel', runB)).toBe(0);
+  } finally {
+    for (const run of [runA, runB]) { try { ax('workflow', 'cancel', run); } catch { /* already ended */ } }
+  }
+});

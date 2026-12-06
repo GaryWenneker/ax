@@ -1390,3 +1390,158 @@ fn schedule_history_lists_the_workflow_runs_of_a_workflow_schedule() {
         "{text}"
     );
 }
+
+/// Review 10 round 9 S1, `cli-mcp-parity`: `--limit` on `ax schedule
+/// history`, `ax run list`, `ax event list` and `ax workflow runs` is held to
+/// 1 to 500, as MCP holds `limit` (and `ax audit` its own): `--limit 0` lists
+/// one entry, not none, and `--limit=-1` lists one, not every entry.
+#[test]
+fn list_limits_are_held_to_one_to_five_hundred_as_in_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    // An agent whose runs wait for approval: a trigger records a run and starts nothing.
+    ok(
+        root,
+        &[
+            "agent",
+            "create",
+            &write(
+                "careful.json",
+                r#"{"id": "careful", "name": "careful", "vendor": "claude", "executionPolicy": {"requiresApproval": true}}"#,
+            ),
+        ],
+    );
+    ok(root, &["agent", "enable", "careful"]);
+    ok(
+        root,
+        &[
+            "workflow",
+            "create",
+            &write(
+                "flow.json",
+                r#"{"id": "review", "nodes": [{"id": "ask", "kind": "approval"}]}"#,
+            ),
+            "--create",
+        ],
+    );
+    // Two agent runs of one schedule (up to 3 at a time), and two workflow runs of another: a
+    // workflow schedule starts one run at a time, so the first is cancelled before the second.
+    let agent_button = write(
+        "agent-button.json",
+        r#"{"id": "agent-button", "agent": "careful", "prompt": "check", "overlap": "parallel", "maxConcurrent": 3, "trigger": {"kind": "manual"}}"#,
+    );
+    let flow_button = write(
+        "flow-button.json",
+        r#"{"id": "flow-button", "workflow": "review", "prompt": "check", "trigger": {"kind": "manual"}}"#,
+    );
+    for (id, body) in [
+        ("agent-button", &agent_button),
+        ("flow-button", &flow_button),
+    ] {
+        ok(root, &["schedule", "create", body]);
+        ok(root, &["schedule", "resume", id]);
+    }
+    // Each trigger with its own request id: triggers within 2 seconds are otherwise one run.
+    for request in ["a1", "a2"] {
+        ok(
+            root,
+            &[
+                "schedule",
+                "trigger",
+                "agent-button",
+                "--request-id",
+                request,
+            ],
+        );
+    }
+    let first: serde_json::Value = serde_json::from_str(&ok(
+        root,
+        &[
+            "schedule",
+            "trigger",
+            "flow-button",
+            "--request-id",
+            "f1",
+            "--json",
+        ],
+    ))
+    .unwrap();
+    ok(root, &["workflow", "cancel", first["id"].as_str().unwrap()]);
+    ok(
+        root,
+        &["schedule", "trigger", "flow-button", "--request-id", "f2"],
+    );
+    for _ in 0..2 {
+        ok(root, &["event", "emit", "custom.limit"]);
+    }
+    let count = |args: &[&str], field: Option<&str>| -> usize {
+        let value: serde_json::Value = serde_json::from_str(&ok(root, args)).unwrap();
+        let list = match field {
+            Some(field) => &value[field],
+            None => &value,
+        };
+        list.as_array()
+            .unwrap_or_else(|| panic!("{args:?}: {value}"))
+            .len()
+    };
+    // Unbounded, every entry is listed.
+    assert_eq!(count(&["run", "list", "--json"], None), 2);
+    assert_eq!(count(&["workflow", "runs", "review", "--json"], None), 2);
+    assert_eq!(
+        count(&["event", "list", "--type", "custom.limit", "--json"], None),
+        2
+    );
+    assert_eq!(
+        count(
+            &["schedule", "history", "agent-button", "--json"],
+            Some("runs")
+        ),
+        2
+    );
+    assert_eq!(
+        count(
+            &["schedule", "history", "flow-button", "--json"],
+            Some("workflowRuns")
+        ),
+        2
+    );
+    for limit in ["--limit=0", "--limit=-1"] {
+        assert_eq!(count(&["run", "list", limit, "--json"], None), 1, "{limit}");
+        assert_eq!(
+            count(&["workflow", "runs", "review", limit, "--json"], None),
+            1,
+            "{limit}"
+        );
+        assert_eq!(
+            count(
+                &["event", "list", "--type", "custom.limit", limit, "--json"],
+                None
+            ),
+            1,
+            "{limit}"
+        );
+        assert_eq!(
+            count(
+                &["schedule", "history", "agent-button", limit, "--json"],
+                Some("runs")
+            ),
+            1,
+            "{limit}"
+        );
+        assert_eq!(
+            count(
+                &["schedule", "history", "flow-button", limit, "--json"],
+                Some("workflowRuns")
+            ),
+            1,
+            "{limit}"
+        );
+    }
+}

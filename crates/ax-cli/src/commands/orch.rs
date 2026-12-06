@@ -319,7 +319,11 @@ pub enum ScheduleCommand {
     /// The runs a schedule created (agent runs and workflow runs), and its last fire attempt
     History {
         id: String,
-        #[arg(long, default_value_t = 20)]
+        #[arg(
+            long,
+            default_value_t = 20,
+            help = "At most this many entries, 1 to 500; a value outside is held to the nearest, as in MCP"
+        )]
         limit: i64,
         #[arg(long, help = "JSON output")]
         json: bool,
@@ -348,7 +352,11 @@ pub enum RunCommand {
         event: Option<String>,
         #[arg(long, help = "Only runs with this correlation id")]
         correlation: Option<String>,
-        #[arg(long, default_value_t = 20)]
+        #[arg(
+            long,
+            default_value_t = 20,
+            help = "At most this many entries, 1 to 500; a value outside is held to the nearest, as in MCP"
+        )]
         limit: i64,
         #[arg(long, help = "JSON output")]
         json: bool,
@@ -470,7 +478,11 @@ pub enum EventCommand {
             help = "Only events caused by this run: its id, or the first 8 or more characters of it"
         )]
         from_run: Option<String>,
-        #[arg(long, default_value_t = 20)]
+        #[arg(
+            long,
+            default_value_t = 20,
+            help = "At most this many entries, 1 to 500; a value outside is held to the nearest, as in MCP"
+        )]
         limit: i64,
         #[arg(long, help = "JSON output")]
         json: bool,
@@ -576,7 +588,11 @@ pub enum WorkflowCommand {
     /// Workflow runs, newest first
     Runs {
         id: Option<String>,
-        #[arg(long, default_value_t = 20)]
+        #[arg(
+            long,
+            default_value_t = 20,
+            help = "At most this many entries, 1 to 500; a value outside is held to the nearest, as in MCP"
+        )]
         limit: i64,
         #[arg(long, help = "JSON output")]
         json: bool,
@@ -641,6 +657,16 @@ pub enum WorkerCommand {
 
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+/// The most entries one list read returns, as MCP `ax_orchestration` holds `limit`.
+const MAX_LIST_LIMIT: i64 = 500;
+
+/// A `--limit` held to 1 to 500, as MCP clamps `limit` (review 10 round 9 S1,
+/// `cli-mcp-parity`): 0 lists one entry, not none, and a negative value lists
+/// one, not every entry (SQLite reads `LIMIT -1` as no limit).
+fn list_limit(limit: i64) -> i64 {
+    limit.clamp(1, MAX_LIST_LIMIT)
 }
 
 fn actor() -> String {
@@ -2038,6 +2064,7 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
         }
         ScheduleCommand::History { id, limit, json } => {
             let record = schedule::get(pool, &id).await.map_err(err)?;
+            let limit = list_limit(limit);
             let found = runs::list_runs(pool, None, Some(&id), limit)
                 .await
                 .map_err(err)?;
@@ -2155,7 +2182,7 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
                 correlation,
                 ..runs::RunFilter::default()
             };
-            let found = runs::list_runs_where(pool, &filter, limit)
+            let found = runs::list_runs_where(pool, &filter, list_limit(limit))
                 .await
                 .map_err(err)?;
             if json {
@@ -2552,7 +2579,7 @@ pub async fn run_audit(limit: i64, json: bool) -> Result<(), String> {
     }
     guard(&session, &[Operation::Read]).await?;
     let pool = project(&session)?;
-    let entries = runs::audit_trail(pool, limit.clamp(1, 500))
+    let entries = runs::audit_trail(pool, list_limit(limit))
         .await
         .map_err(err)?;
     if json {
@@ -2819,7 +2846,7 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             Ok(())
         }
         WorkflowCommand::Runs { id, limit, json } => {
-            let runs = workflow::history(pool, id.as_deref(), limit)
+            let runs = workflow::history(pool, id.as_deref(), list_limit(limit))
                 .await
                 .map_err(err)?;
             if json {
@@ -2883,7 +2910,7 @@ pub async fn run_event(command: EventCommand) -> Result<(), String> {
                 outcome,
                 correlation,
                 from_run,
-                limit,
+                limit: list_limit(limit),
             };
             let found = events::query(pool, &query).await.map_err(err)?;
             if json {

@@ -567,7 +567,7 @@ export function WorkflowTriggers({ id }: { id: string }) {
               <span className="mono">{t.id}</span>
               <span className="hint">{t.description}</span>
               <Badge icon={scheduleStatusBadge(t.status).icon} label={t.status} tone={scheduleStatusBadge(t.status).tone} />
-              {t.sentence && <span className="hint wf-trigger-why" data-field="trigger-why">{t.sentence}</span>}
+              {t.sentences.map((sentence) => <span key={sentence} className="hint wf-trigger-why" data-field="trigger-why">{sentence}</span>)}
             </li>
           ))}
         </ul>

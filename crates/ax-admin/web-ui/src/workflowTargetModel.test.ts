@@ -87,7 +87,7 @@ test('10-02: the schedules that start a workflow, each with its kind, words and 
   const [nightly, onSpec] = triggers as [typeof triggers[0], typeof triggers[0]];
   assert.equal(nightly.kind, 'cron');
   assert.equal(nightly.status, 'paused');
-  assert.equal(nightly.sentence, null);
+  assert.deepEqual(nightly.sentences, []);
   assert.equal(nightly.description, 'every day at 03:00');
   assert.equal(onSpec.kind, 'event');
   assert.equal(onSpec.status, 'active');
@@ -108,22 +108,33 @@ const truthful = {
       description: { trigger: 'once at 1970-01-01 00:00' } },
     { schedule: { id: 'broken', workflow: 'e2e-release', trigger: { kind: 'cron', expression: '0 3 * * *' }, timezone: 'Nowhere/Gone' }, enabled: true, version: 1, nextFire: null,
       nextFireError: 'unknown time zone Nowhere/Gone', description: { trigger: 'every day at 03:00' } },
+    // Review 10-R9 A1: Not firing for two reasons says both, as the Schedules page does.
+    { schedule: { id: 'both', workflow: 'e2e-release', trigger: { kind: 'cron', expression: '0 3 * * *' }, timezone: 'Nowhere/Gone' }, enabled: true, version: 1, nextFire: null,
+      nextFireError: 'unknown time zone Nowhere/Gone',
+      lastFire: { at: 5, outcome: 'refused', reason: 'agent `e2e-writer` is disabled', runId: null, notFiring: 'Not firing: agent `e2e-writer` is disabled — enable it or pause this schedule' },
+      description: { trigger: 'every day at 03:00' } },
     { schedule: { id: 'nightly', workflow: 'e2e-release', trigger: { kind: 'cron', expression: '0 3 * * *' }, timezone: 'UTC' }, enabled: true, version: 1,
       nextFire: { at: 9_000_000_000_000, overdue: false }, description: { trigger: 'every day at 03:00' } },
   ],
 };
 
-test('10-R8 F2: Started by says Not firing, finished and the kill switch as the Schedules page does', () => {
+test('10-R8 F2, 10-R9 A1: Started by says Not firing (every reason), finished and the kill switch as the Schedules page does', () => {
   const by = (ctx: Parameters<typeof workflowTriggers>[2]) => Object.fromEntries(workflowTriggers(truthful, 'e2e-release', ctx).map((t) => [t.id, t]));
   const shown = by(running);
   assert.equal(shown.refused!.status, NOT_FIRING);
-  assert.equal(shown.refused!.sentence, 'Not firing: agent `e2e-writer` is disabled — enable it or pause this schedule');
+  assert.deepEqual(shown.refused!.sentences, ['Not firing: agent `e2e-writer` is disabled — enable it or pause this schedule']);
   assert.equal(shown.done!.status, FINISHED);
-  assert.equal(shown.done!.sentence, 'No fire time left: the once time has passed.');
+  assert.deepEqual(shown.done!.sentences, ['No fire time left: the once time has passed.']);
   assert.equal(shown.broken!.status, NOT_FIRING);
-  assert.match(shown.broken!.sentence ?? '', /next fire time cannot be worked out: unknown time zone Nowhere\/Gone/);
+  assert.equal(shown.broken!.sentences.length, 1);
+  assert.match(shown.broken!.sentences[0] ?? '', /next fire time cannot be worked out: unknown time zone Nowhere\/Gone/);
+  // Review 10-R9 A1: a refused last fire and a next fire that cannot be worked out: both sentences, refused first.
+  assert.equal(shown.both!.status, NOT_FIRING);
+  assert.equal(shown.both!.sentences.length, 2);
+  assert.equal(shown.both!.sentences[0], 'Not firing: agent `e2e-writer` is disabled — enable it or pause this schedule');
+  assert.match(shown.both!.sentences[1] ?? '', /next fire time cannot be worked out: unknown time zone Nowhere\/Gone/);
   assert.equal(shown.nightly!.status, 'active');
-  assert.equal(shown.nightly!.sentence, null);
+  assert.deepEqual(shown.nightly!.sentences, []);
   const killed = by(scheduleContextOf({ killSwitch: true, readiness: { service: 'running' } }));
   assert.equal(killed.nightly!.status, 'not running: kill switch');
   assert.equal(killed.refused!.status, 'not running: kill switch');

@@ -534,7 +534,8 @@ export function WorkflowsPage() {
       {/* Only while this page shows: a dialog is portaled over the whole app. */}
       {item.run && nav.active && (
         <Dialog title={`Workflow run ${short(item.run)}`} variant="drawer" onClose={() => nav.setItem(null)}>
-          <WorkflowRunView id={item.run} />
+          {/* Review 10-R9 A2: keyed by the run, so a question opened on one run never stays open on another. */}
+          <WorkflowRunView key={item.run} id={item.run} />
         </Dialog>
       )}
       <PageCard title="Workflow runs" description="Open a run to see it on its graph: each node with its live state, read again while the run goes on. Cancel, Approve, Reject and Retry are on the run.">
@@ -542,7 +543,7 @@ export function WorkflowsPage() {
           {(data) => (
             <DataTable label="Workflow runs" what="workflow runs" rows={runTable(data)} columns={WORKFLOW_RUN_COLUMNS} initialSort="created" initialDescending limit={30}
               rowName={(row) => `${String(row.workflow)} run ${short(row.id)}`}
-              detail={(row) => <WorkflowRunView id={row.id} />}
+              detail={(row) => <WorkflowRunView key={row.id} id={row.id} />}
               actions={(row) => row.state === 'running' ? (
                 <Act label="Cancel" of={`${String(row.workflow)} run ${short(row.id)}`} run={() => act({ action: 'workflowCancel', id: row.id })}
                   confirm={{ title: `Cancel this run of ${String(row.workflow)}?`, message: 'Its running nodes are stopped and no further node starts.', confirmLabel: 'Cancel the run' }} />
