@@ -24,3 +24,4 @@
 {"ts":"2026-12-06T10:05:06Z","event":"boundary.measurement","phase":"P01","candidate":"db04d5bb50c5fa16f03ca9a71d109c6cf466bdcb","result":"captured; locomo skipped (dataset missing)"}
 {"ts":"2026-12-06T10:05:06Z","event":"phase.verified","phase":"P01"}
 {"ts":"2026-12-06T10:05:06Z","event":"round.end","round":"P02-I-R03","commit":"b6fddf83"}
+{"ts":"2026-12-06T10:43:34Z","event":"owner.decision","id":"OD-05"}

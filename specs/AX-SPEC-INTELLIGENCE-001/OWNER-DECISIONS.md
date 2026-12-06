@@ -8,3 +8,4 @@ Recorded by the orchestrator from the owner's answers in this session (2026-12-0
 | OD-02 | P01 baselines need a build | "Build here, this once" | `slim-ax-only` build rule lifted for this one P01 baseline measurement only, in the cloud container. Environment recorded; build output deleted afterwards. Not a precedent for later builds. |
 | OD-03 | Same-model audits (L5) | "Accept same-model audits" | Owner exception for L5: a same-model, separate-context audit counts as independent validation for VERIFIED. |
 | OD-04 | 11 ADRs and 8 spec amendments | "Approve all" | ADR-000…ADR-010 ACCEPTED. Amendments A1–A8 approved as spec revision 1.1 ([SPEC-AMENDMENTS.md](SPEC-AMENDMENTS.md)); `SPEC.md` (rev 1.0) stays as received. |
+| OD-05 | P02-I boundary build | "Yes, build here once" | One run of the P02-I boundary check set in the cloud container at the frozen candidate; output deleted afterwards. Not a precedent. |
