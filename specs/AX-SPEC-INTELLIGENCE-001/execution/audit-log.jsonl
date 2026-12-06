@@ -28,3 +28,4 @@
 {"ts":"2026-12-06T11:16:15Z","event":"boundary.result","phase":"P02-I","candidate":"43614f06","result":"FAIL","failed":["fmt","clippy_intel","webui_typecheck"]}
 {"ts":"2026-12-06T11:16:15Z","event":"phase.open","phase":"P02-I-C01","budget":"1 fix + 1 recheck"}
 {"ts":"2026-12-06T11:16:15Z","event":"round.end","round":"P02-I-C01-R01","findings":["P02-I-F009","P02-I-F010","P02-I-F011","P02-I-F012"]}
+{"ts":"2026-12-06T11:28:17Z","event":"owner.decision","id":"OD-06"}
