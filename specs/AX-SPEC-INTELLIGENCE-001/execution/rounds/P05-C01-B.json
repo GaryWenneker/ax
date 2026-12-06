@@ -1,0 +1,5 @@
+{"round":"P05-C01-B","phase":"P05-C01","base":"01b43b7d","agent_commits":["c7d14741"],"integrated":["31e31304"],
+ "fixed":["F03","F04","F05","F06","F07 (interim doctor warning; keyed stamps P14.A)","F09","F10","F11","F12","F14 seeding part","P03-C02-A-F06","P03-C01-F04","P03-C04-A-F03"],
+ "behaviour_change":"antigravity no longer selects .clinerules; cline is an instruction-only integration",
+ "for_recheck":["cli-only reseed does not remove CLI surfaces of deselected integrations while staying cli-only (decision 3 gap)","pack.rs and ax-mcp policy tools cannot reach the CLI reseed: in cli-only mode they withdraw MCP and verify CLI but do not write CLI","--force-ide does not replace an edited CLI block (only --force)","doctor cli_memory_procedure repair still suggests ax install --mode cli-only"],
+ "unverified":"no compiler run (owner rule)","builds_run":[]}
