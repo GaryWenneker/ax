@@ -125,18 +125,13 @@ fn cli_exit_codes_and_operation_lookups_drive_the_chain() {
     assert_eq!(failure.error_code().as_str(), "invalid", "{err}");
     assert_eq!(failure.disposition(), Disposition::Stop);
 
-    // Every taxonomy exit code the CLI can return maps back to its code.
-    for code in ax_mcp::tools::ErrorCode::ALL {
-        let exit = code.cli_exit_code();
-        if exit == 1 {
-            continue; // 1 is any generic failure, classified by its text
-        }
-        assert_eq!(
-            ax_offline::transport::error_code_from_cli_exit(exit),
-            Some(code),
-            "{}",
-            code.as_str()
-        );
+    // Every taxonomy exit code the CLI can return (3 to 11) maps back to the
+    // code that produces it. (Read through ax-offline, so this file does not
+    // link the in-process MCP engine; the CLI runs isolated above.)
+    for exit in 3..=11 {
+        let code = ax_offline::transport::error_code_from_cli_exit(exit)
+            .unwrap_or_else(|| panic!("exit {exit} has no taxonomy code"));
+        assert_eq!(code.cli_exit_code(), exit, "{}", code.as_str());
     }
 
     // Reconciliation: a committed operation is never written again; an

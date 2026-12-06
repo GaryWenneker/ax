@@ -77,7 +77,11 @@ async fn catalog_payload_is_recorded_and_bounded() {
 
     // Ceiling, not a target. Well clear of today's value so ordinary edits do
     // not trip it, but low enough that adding a dozen tools has to be a decision.
-    const MAX_CHARS: usize = 24_000;
+    // Raised from 24_000 in P04 (spec AX-SPEC-INTELLIGENCE-001): `externalChatId`
+    // on ax_preflight and ax_session and the ax_remember `status` action are the
+    // cross-transport id and reconciliation parameters P04 requires; their
+    // descriptions are already kept to a few words.
+    const MAX_CHARS: usize = 24_500;
     assert!(
         default_chars <= MAX_CHARS,
         "default tools/list payload is {default_chars} chars (~{} tokens), over the \

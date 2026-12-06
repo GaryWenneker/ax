@@ -79,3 +79,4 @@
 {"ts":"2026-12-06T17:01:31Z","event":"owner.decision","id":"OD-15"}
 {"ts":"2026-12-06T17:18:10Z","event":"round.end","round":"P04-C01-R01","commits":["731d4dbc","fab9b535","2470953f","d1d358cd"]}
 {"ts":"2026-12-06T17:26:14Z","event":"audit.end","round":"P04-C01 re-audit","audited":"53d3a069","result":"PASS; 3xP4 2xP5"}
+{"ts":"2026-12-06T18:01:28Z","event":"boundary.end","phase":"P04","sha":"d61348d7","result":"FAIL (3 tests)","evidence":"evidence/P04-boundary-d61348d"}

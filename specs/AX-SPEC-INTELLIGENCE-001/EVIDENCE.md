@@ -314,3 +314,26 @@ Combined boundary evidence for P03 at the final code:
 **P03: VERIFIED** (same-model audits under OD-03).
 - Carried to P05: C01-F03 to F07, C02-A-F02 to F04 and F06, C03-A-F03 to F05, C04-A-F01 to F03.
 - Environmental (root-only test): C02-F03.
+
+### P04 boundary at `d61348d` (OD-16)
+
+| Step | Exit | Result |
+|---|---|---|
+| fmt | 1 | Same 8 inherited files; diff sizes equal to P03's (no P04 hunk) |
+| clippy (plain, intelligence; `--keep-going`) | 0 | Clean |
+| tests, libraries | 101 | 1937 passed, 1 failed: `ax-offline` `a_read_only_spool_reports_an_error`. The root check reads `USER`, which this container does not set. |
+| tests, intelligence (ax-mcp, ax-cli) | 101 | 1097 passed, 2 failed (see below) |
+| slim check (with/without intelligence), default check | 0 | Pass |
+
+The two intelligence-test failures:
+- `catalog_payload_is_recorded_and_bounded`: the default `tools/list` grew to 24,430 characters, over the 24,000 ceiling, because of the P04 `externalChatId` and `status` parameters.
+- `every_test_that_starts_ax_uses_a_temporary_home`: `error_exit_codes.rs` names `ax_mcp::` only for a type, and the text check reads that as running MCP in-process.
+
+Raw extracts: [`evidence/P04-boundary-d61348d/`](evidence/P04-boundary-d61348d/).
+
+### P04-C02 corrective phase (budget: 1 fix round + 1 recheck)
+
+R01:
+- The new schema descriptions are trimmed by 214 characters. The ceiling is raised deliberately to 24,500, with the reason in the test: these are P04's required id and reconciliation parameters.
+- `error_exit_codes.rs` reads the exit-code round trip through ax-offline.
+- The spool test detects root through `/proc/self` as well as `USER`.

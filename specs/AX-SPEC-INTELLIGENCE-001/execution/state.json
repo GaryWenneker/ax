@@ -371,7 +371,9 @@
     "P04-R04 (4efa1a72, 34896b69)",
     "P04-R05 audit (3d38b2c1): FAIL 1xP1 (F01), 1xP2 (F02), 2xP3 (F03, F04), 4xP4, 1xP5",
     "P04-C01-R01 (A 2470953f d1d358cd, B 731d4dbc fab9b535)",
-    "P04-C01 re-audit (53d3a069): PASS; new 4xP4/P5 carried to P05"
+    "P04-C01 re-audit (53d3a069): PASS; new 4xP4/P5 carried to P05",
+    "boundary d61348d (OD-16): clippy and checks clean; tests 3034/3 failed",
+    "P04-C02-R01"
    ],
    "corrective": {
     "id": "P04-C01",
@@ -397,6 +399,15 @@
      "C01-F03",
      "C01-F04",
      "C01-F05"
+    ]
+   },
+   "corrective_2": {
+    "id": "P04-C02",
+    "status": "AWAITING_RECHECK",
+    "scope": [
+     "catalog ceiling",
+     "test isolation text check",
+     "root detection in spool test"
     ]
    }
   },

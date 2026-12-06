@@ -51,7 +51,7 @@ pub(crate) fn preflight_tool() -> Value {
                 },
                 "externalChatId": {
                     "type": "string",
-                    "description": "Your client's own id for this chat; recorded on the session (`ax tool --agent-chat-id`)"
+                    "description": "Your client's chat id"
                 }
             }
         }
@@ -496,7 +496,7 @@ fn base_extra_tools() -> Vec<Value> {
                     "symbols": { "type": "array", "items": { "type": "string" } },
                     "decisions": { "type": "array", "items": { "type": "string" } },
                     "open_questions": { "type": "array", "items": { "type": "string" } },
-                    "externalChatId": { "type": "string", "description": "Your client's own id for this chat; recorded on the session (`ax tool --agent-chat-id`)" }
+                    "externalChatId": { "type": "string", "description": "Your client's chat id" }
                 }
             }
         }),
@@ -615,7 +615,7 @@ fn base_extra_tools() -> Vec<Value> {
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Related project-relative file paths" },
                     "triggers": { "type": "array", "items": { "type": "string" }, "description": "Exact cue names. CLI: --trigger NAME. The reply includes suggested_triggers; those names are not stored unless you pass them." },
-                    "action": { "type": "string", "enum": ["confirm", "useful", "wrong", "purge", "status"], "description": "Acts on the memory named by id instead of storing one. confirm enables a candidate long-term memory (CLI: ax remember --confirm ID); useful and wrong record feedback; purge deletes the memory permanently. status reports whether the write with operationId took effect (committed, pending offline, unknown) before a retry (CLI: ax offline status --operation ID)." },
+                    "action": { "type": "string", "enum": ["confirm", "useful", "wrong", "purge", "status"], "description": "Acts on the memory named by id instead of storing one. confirm enables a candidate long-term memory (CLI: ax remember --confirm ID); useful and wrong record feedback; purge deletes the memory permanently. status: did the write with operationId take effect? Check before a retry." },
                     "id": { "type": "string", "description": "Memory id the action applies to" },
                     "operationId": { "type": "string", "description": "Idempotency key, also the memory id (CLI: --operation-id). Retrying with the same id stores nothing new; an offline copy with this event_id is recognised as already imported." }
                 }

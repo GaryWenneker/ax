@@ -566,7 +566,11 @@ fn a_read_only_spool_reports_an_error() {
 
 #[cfg(unix)]
 fn unsafe_is_root() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // `USER` is not set in every environment (containers run as root
+    // without it); on Linux `/proc/self` is owned by the effective user.
     std::env::var("USER").map(|u| u == "root").unwrap_or(false)
+        || fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0)
 }
 
 // TEST-055: a project whose policy switches offline persistence off refuses.
