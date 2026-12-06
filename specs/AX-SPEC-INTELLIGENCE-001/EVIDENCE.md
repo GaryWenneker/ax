@@ -256,3 +256,24 @@ R01 (`781e6d8c`):
 - C02-A-F05: two tests cover a `.claude` folder linked outside the project.
 
 The recheck (clippy, and the ax-policy and ax-installer tests) needs the owner's yes.
+
+### P03-C03 recheck at `781e6d8` (OD-11)
+
+- **ax-policy + ax-installer tests: 735 passed, 0 failed.** The root-only C02-F03 test was skipped. The two new outside-link tests pass.
+- **Clippy, exit 101 for both feature sets.** These two lints were hidden earlier, because clippy stopped at the first crate that failed:
+  - `manual_pattern_char_comparison` in `instructions/reference/mod.rs:420`.
+  - `match_like_matches_macro` in `ax-mcp/src/tools.rs` `built_feature`, which fires only when every feature is on, because each arm is a `cfg!` constant.
+- **Recheck audit of `781e6d8`: FAIL**, on two P3 findings that predate C03 but leave the outside-link fix incomplete:
+  - C03-A-F01: the legacy Cursor rule was deleted through a link to a shared folder.
+  - C03-A-F02: files in a linked dotfiles folder made a fresh project count as an existing install, so the seed wrote nothing.
+  - C03-A-F03 to F05 (P4/P5) are carried to P05.
+
+Raw extracts: [`evidence/P03-C03-recheck-781e6d8/`](evidence/P03-C03-recheck-781e6d8/).
+
+### P03-C04 corrective phase (budget: 1 fix round + 1 recheck)
+
+R01:
+- The two clippy lints are fixed: a char array pattern, and `#[allow]` with a reason on the cfg-constant match.
+- C03-A-F01: the legacy rule is removed only when it is inside the project.
+- C03-A-F02: install history counts only files inside the project.
+- A test covers both.

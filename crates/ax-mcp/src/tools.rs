@@ -5484,7 +5484,9 @@ pub fn server_instructions(has_policy: bool) -> String {
 }
 
 /// Whether a Cargo feature the capability registry names is built into this
-/// server.
+/// server. Each arm is a `cfg!` constant, so with every feature on clippy
+/// sees `true` arms; the match keeps one line per feature.
+#[allow(clippy::match_like_matches_macro)]
 fn built_feature(feature: &str) -> bool {
     match feature {
         "intelligence" => cfg!(feature = "intelligence"),

@@ -1,0 +1,5 @@
+{"round":"P03-C04-R01","phase":"P03-C04","kind":"corrective fix round (orchestrator)","base":"781e6d8c",
+ "inputs":["evidence/P03-C03-recheck-781e6d8","recheck audit of 781e6d8 (FAIL, 2xP3)"],
+ "fixed":{"clippy-1":"reference/mod.rs trim_end_matches char array","clippy-2":"ax-mcp tools.rs built_feature allow(match_like_matches_macro), cfg! constants","C03-A-F01":"remove_legacy_cursor_rule skips a file outside the project","C03-A-F02":"prepare_ide_history counts only files inside the project (present())","test":"linked_dotfiles_are_not_deleted_and_do_not_mark_an_install"},
+ "carried_to_P05":["C03-A-F03","C03-A-F04","C03-A-F05"],
+ "builds_run":[]}

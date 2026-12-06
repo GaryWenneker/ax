@@ -1,0 +1,7 @@
+== clippy_plain start 14:51:34
+== clippy_plain exit=101 secs=47
+== clippy_intel start 14:52:21
+== clippy_intel exit=101 secs=28
+== test_policy_installer start 14:52:49
+== test_policy_installer exit=0 secs=69
+DONE

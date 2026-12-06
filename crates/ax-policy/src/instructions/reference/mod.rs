@@ -416,10 +416,7 @@ mod tests {
     fn rest_paths(text: &str) -> BTreeSet<String> {
         text.split(|c: char| c.is_whitespace() || c == '`' || c == '(')
             .filter(|w| w.starts_with('/'))
-            .map(|w| {
-                w.trim_end_matches(|c: char| matches!(c, ',' | '.' | ':' | ';' | ')'))
-                    .to_string()
-            })
+            .map(|w| w.trim_end_matches([',', '.', ':', ';', ')']).to_string())
             .collect()
     }
 

@@ -432,7 +432,9 @@ fn bootstrap_already_present_ext(rules_dir: &Path, ext: &str) -> bool {
 
 fn remove_legacy_cursor_rule(project_root: &Path, result: &mut IdeSeedResult) {
     let legacy = legacy_cursor_rule_path(project_root);
-    if legacy.exists() {
+    // P03-C03-A-F01: a legacy rule under a link that leads outside the
+    // project (a shared dotfiles folder) is not ax's to delete.
+    if legacy.exists() && outside_project(project_root, &legacy).is_none() {
         let _ = std::fs::remove_file(&legacy);
         result.record_updated(format!(
             ".cursor/rules/{LEGACY_CURSOR_RULE_FILE} (removed — replaced by {CURSOR_RULE_FILE})"
@@ -750,57 +752,58 @@ fn seed_cline_bootstrap(
 }
 
 fn prepare_ide_history(project_root: &Path) -> std::io::Result<()> {
+    // P03-C03-A-F02: a file under a link that leads outside the project
+    // is not evidence about this project's install.
+    let present = |path: &Path| path.exists() && outside_project(project_root, path).is_none();
     let items = vec![
         (
             format!(".cursor/rules/{CURSOR_RULE_FILE}"),
-            cursor_rule_path(project_root).exists(),
+            present(&cursor_rule_path(project_root)),
         ),
         (
             format!(".cursor/rules/{MCP_CALLMCP_SHAPE_FILE}"),
-            mcp_callmcp_shape_rule_path(project_root).exists(),
+            present(&mcp_callmcp_shape_rule_path(project_root)),
         ),
         (
             format!(".continue/rules/{CONTINUE_RULE_FILE}"),
-            continue_rule_path(project_root).exists(),
+            present(&continue_rule_path(project_root)),
         ),
         (
             format!(".continue/mcpServers/{CONTINUE_MCP_FILE}"),
-            continue_mcp_path(project_root).exists(),
+            present(&continue_mcp_path(project_root)),
         ),
         (
             format!(".claude/rules/{CLAUDE_RULE_FILE}"),
-            project_root
-                .join(".claude")
-                .join("rules")
-                .join(CLAUDE_RULE_FILE)
-                .exists(),
+            present(
+                &project_root
+                    .join(".claude")
+                    .join("rules")
+                    .join(CLAUDE_RULE_FILE),
+            ),
         ),
         (
             ".claude/CLAUDE.md".to_string(),
-            project_root.join(".claude").join("CLAUDE.md").exists(),
+            present(&project_root.join(".claude").join("CLAUDE.md")),
         ),
         (
             "AGENTS.md".to_string(),
-            project_root.join("AGENTS.md").exists(),
+            present(&project_root.join("AGENTS.md")),
         ),
         (
             "GEMINI.md".to_string(),
-            project_root.join("GEMINI.md").exists(),
+            present(&project_root.join("GEMINI.md")),
         ),
         (
             ".github/copilot-instructions.md".to_string(),
-            project_root
-                .join(".github")
-                .join("copilot-instructions.md")
-                .exists(),
+            present(&project_root.join(".github").join("copilot-instructions.md")),
         ),
         (
             ".windsurfrules".to_string(),
-            project_root.join(".windsurfrules").exists(),
+            present(&project_root.join(".windsurfrules")),
         ),
         (
             ".clinerules".to_string(),
-            project_root.join(".clinerules").exists(),
+            present(&project_root.join(".clinerules")),
         ),
     ];
     // Only ax-owned evidence marks an existing install: the database, an ax-dedicated file, or
@@ -2178,6 +2181,33 @@ mod tests {
         );
         assert!(dir.path().join("AGENTS.md").is_file());
         assert!(dir.path().join(".clinerules").is_file());
+    }
+
+    /// P03-C03-A-F01/F02: files in linked dotfiles folders neither get
+    /// deleted nor make a fresh project look like an existing install.
+    #[cfg(unix)]
+    #[test]
+    fn linked_dotfiles_are_not_deleted_and_do_not_mark_an_install() {
+        let dir = tempdir().unwrap();
+        let claude = tempdir().unwrap();
+        let cursor = tempdir().unwrap();
+        std::fs::create_dir_all(claude.path().join("rules")).unwrap();
+        std::fs::write(
+            claude.path().join("rules").join(CLAUDE_RULE_FILE),
+            "theirs\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(cursor.path().join("rules")).unwrap();
+        let legacy = cursor.path().join("rules").join(LEGACY_CURSOR_RULE_FILE);
+        std::fs::write(&legacy, "theirs\n").unwrap();
+        std::os::unix::fs::symlink(claude.path(), dir.path().join(".claude")).unwrap();
+        std::os::unix::fs::symlink(cursor.path(), dir.path().join(".cursor")).unwrap();
+
+        let result = seed_ide_agent_workflow(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "theirs\n");
+        assert!(dir.path().join("AGENTS.md").is_file(), "{result:?}");
+        assert!(dir.path().join("GEMINI.md").is_file(), "{result:?}");
+        assert!(dir.path().join(".clinerules").is_file(), "{result:?}");
     }
 
     #[test]

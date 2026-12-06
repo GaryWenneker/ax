@@ -218,7 +218,9 @@
     "boundary 35fa576 (OD-09): FAIL (1 compile error, 1 clippy, 1 test fixture, 1 environmental)",
     "P03-C02-R01 (orchestrator)",
     "P03-C02 recheck b340c0e (OD-10): tests 2192/0, checks pass, clippy 1 error; audit FAIL 1xP3",
-    "P03-C03-R01 (781e6d8c)"
+    "P03-C03-R01 (781e6d8c)",
+    "P03-C03 recheck 781e6d8 (OD-11): tests 735/0, clippy 2 errors; audit FAIL 2xP3",
+    "P03-C04-R01"
    ],
    "corrective": {
     "id": "P03-C01",
@@ -274,7 +276,7 @@
    },
    "corrective_3": {
     "id": "P03-C03",
-    "status": "AWAITING_RECHECK",
+    "status": "CLOSED_INTO_P03-C04",
     "budget": {
      "implementation_rounds": 1,
      "re_audits": 1
@@ -289,6 +291,24 @@
      "C02-A-F03",
      "C02-A-F04",
      "C02-A-F06"
+    ]
+   },
+   "corrective_4": {
+    "id": "P03-C04",
+    "status": "AWAITING_RECHECK",
+    "budget": {
+     "implementation_rounds": 1,
+     "re_audits": 1
+    },
+    "scope": [
+     "clippy x2",
+     "C03-A-F01",
+     "C03-A-F02"
+    ],
+    "carried_to_P05": [
+     "C03-A-F03",
+     "C03-A-F04",
+     "C03-A-F05"
     ]
    }
   },

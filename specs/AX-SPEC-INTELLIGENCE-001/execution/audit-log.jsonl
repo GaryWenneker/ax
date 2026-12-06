@@ -65,3 +65,4 @@
 {"ts":"2026-12-06T14:31:49Z","event":"round.end","round":"P03-C02-R01"}
 {"ts":"2026-12-06T14:42:25Z","event":"boundary.end","phase":"P03-C02 recheck","sha":"b340c0e0","result":"FAIL (clippy only)","evidence":"evidence/P03-C02-recheck-b340c0e"}
 {"ts":"2026-12-06T14:42:45Z","event":"round.end","round":"P03-C03-R01","commits":["781e6d8c"]}
+{"ts":"2026-12-06T14:54:41Z","event":"boundary.end","phase":"P03-C03 recheck","sha":"781e6d8c","result":"FAIL (clippy 2)","evidence":"evidence/P03-C03-recheck-781e6d8"}

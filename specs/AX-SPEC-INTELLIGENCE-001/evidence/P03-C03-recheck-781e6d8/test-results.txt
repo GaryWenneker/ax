@@ -1,0 +1,14 @@
+     Running unittests src/lib.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/ax_installer-139ec44627e06247)
+test result: ok. 130 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+     Running unittests src/lib.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/ax_policy-ef8f2b12032767c0)
+test result: ok. 584 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 11.13s
+     Running tests/freshness.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/freshness-bdbc7dc3ff960064)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+     Running tests/instructions_validation.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/instructions_validation-a22b0a95f60854aa)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+     Running tests/offline_procedure.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/offline_procedure-c7cda1cc5b5d5466)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/save_vs_index.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/save_vs_index-b992530e4c614c63)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.24s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
