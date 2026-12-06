@@ -1,0 +1,338 @@
+{
+  "build": {
+    "binary": "ax 2026.3.0 (headless)",
+    "commit": "217ecc48",
+    "profile": "dev (debug, unoptimized), slim features: minimal-grammars mimalloc replication",
+    "uncommittedFiles": 9
+  },
+  "concurrentPreflights": {
+    "exitCodes": [
+      0
+    ],
+    "maxRssMb": 179.9,
+    "medianS": 1.885,
+    "parallel": 4,
+    "runs": 12,
+    "wallS": [
+      1.59,
+      1.65,
+      1.66,
+      1.67,
+      1.87,
+      1.87,
+      1.9,
+      1.93,
+      1.93,
+      2.0,
+      2.01,
+      2.05
+    ]
+  },
+  "contention": {
+    "alone": {
+      "busyErrors": 0,
+      "claim": {
+        "count": 118,
+        "maxMs": 9.7,
+        "p50Ms": 1.3,
+        "p95Ms": 3.48
+      },
+      "create": {
+        "count": 118,
+        "maxMs": 46.37,
+        "p50Ms": 29.33,
+        "p95Ms": 37.1
+      },
+      "errorKinds": [],
+      "errors": 0,
+      "heartbeat": {
+        "count": 472,
+        "maxMs": 13.76,
+        "p50Ms": 0.75,
+        "p95Ms": 1.71
+      },
+      "heartbeatEveryMs": 500,
+      "label": "alone",
+      "leaseMs": 30000,
+      "lostLeases": 0,
+      "runsCompleted": 118,
+      "seconds": 120,
+      "serviceLeaseRenew": {
+        "count": 60,
+        "maxMs": 4.09,
+        "p50Ms": 0.79,
+        "p95Ms": 1.46
+      },
+      "slots": 2
+    },
+    "besideSync": {
+      "busyErrors": 0,
+      "claim": {
+        "count": 118,
+        "maxMs": 35.89,
+        "p50Ms": 1.33,
+        "p95Ms": 4.77
+      },
+      "create": {
+        "count": 118,
+        "maxMs": 77.71,
+        "p50Ms": 32.2,
+        "p95Ms": 46.89
+      },
+      "errorKinds": [],
+      "errors": 0,
+      "heartbeat": {
+        "count": 468,
+        "maxMs": 536.05,
+        "p50Ms": 0.72,
+        "p95Ms": 5.84
+      },
+      "heartbeatEveryMs": 500,
+      "label": "beside-sync",
+      "leaseMs": 30000,
+      "lostLeases": 0,
+      "runsCompleted": 118,
+      "seconds": 120,
+      "serviceLeaseRenew": {
+        "count": 60,
+        "maxMs": 330.92,
+        "p50Ms": 0.79,
+        "p95Ms": 1.89
+      },
+      "slots": 2
+    },
+    "syncFilesChangedPerPass": 40,
+    "syncPasses": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 160.9,
+      "medianS": 25.11,
+      "runs": 5,
+      "wallS": [
+        24.61,
+        24.98,
+        25.11,
+        26.29,
+        27.96
+      ]
+    },
+    "syncRefusedIndexBusy": 0
+  },
+  "disabled": {
+    "jsonBytes": 194902,
+    "orchTablesAfterPreflight": 0,
+    "preflight": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 174.8,
+      "medianS": 1.47,
+      "runs": 5,
+      "wallS": [
+        1.4,
+        1.43,
+        1.47,
+        1.54,
+        1.54
+      ]
+    }
+  },
+  "enabled": {
+    "orchTablesBeforeAnyOrchestrationCall": 0,
+    "preflight": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 172.2,
+      "medianS": 1.39,
+      "runs": 5,
+      "wallS": [
+        1.32,
+        1.34,
+        1.39,
+        1.48,
+        1.9
+      ]
+    }
+  },
+  "historyAndEvents": {
+    "agentList": {
+      "count": 20,
+      "maxMs": 9.21,
+      "p50Ms": 7.93,
+      "p95Ms": 8.93
+    },
+    "agents": 200,
+    "agentsCreateTotalMs": 3577.0,
+    "budgetReport": {
+      "count": 20,
+      "maxMs": 458.54,
+      "p50Ms": 331.38,
+      "p95Ms": 419.13
+    },
+    "eventEmit": {
+      "count": 10000,
+      "maxMs": 20.41,
+      "p50Ms": 0.72,
+      "p95Ms": 1.0
+    },
+    "eventPasses": 50,
+    "events": 10000,
+    "eventsProcessTotalMs": 70040.0,
+    "healthRead": {
+      "count": 20,
+      "maxMs": 62.36,
+      "p50Ms": 43.55,
+      "p95Ms": 50.94
+    },
+    "historyInsertTotalMs": 14911.7,
+    "runCounts": {
+      "count": 20,
+      "maxMs": 50.2,
+      "p50Ms": 40.59,
+      "p95Ms": 50.06
+    },
+    "runs": 100000,
+    "runsAgentFilter": {
+      "count": 20,
+      "maxMs": 6.27,
+      "p50Ms": 5.64,
+      "p95Ms": 6.24
+    },
+    "runsFirstPage": {
+      "count": 20,
+      "maxMs": 6.71,
+      "p50Ms": 4.96,
+      "p95Ms": 6.29
+    },
+    "runsStateFilter": {
+      "count": 20,
+      "maxMs": 89.24,
+      "p50Ms": 71.14,
+      "p95Ms": 85.65
+    },
+    "runsTextQuery": {
+      "count": 20,
+      "maxMs": 424.26,
+      "p50Ms": 358.31,
+      "p95Ms": 421.21
+    },
+    "storeBytes": 55619584
+  },
+  "idle": {
+    "seconds": 30,
+    "syscalls": {
+      "fsync": 4,
+      "pread64": 738,
+      "pwrite64": 88
+    }
+  },
+  "index": {
+    "init": {
+      "exit": 0.0,
+      "maxrss_mb": 430.0,
+      "sys_s": 38.59,
+      "user_s": 639.64,
+      "wall_s": 661.97
+    },
+    "nodesEdges": "26712 186456",
+    "storeMb": 148.2
+  },
+  "machine": {
+    "cpus": 4,
+    "kind": "cloud container",
+    "memoryGb": 16,
+    "os": "Linux"
+  },
+  "nAgents": {
+    "agentList": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 73.6,
+      "medianS": 0.13,
+      "runs": 5,
+      "wallS": [
+        0.12,
+        0.13,
+        0.13,
+        0.16,
+        0.16
+      ]
+    },
+    "agents": 101
+  },
+  "oneAgent": {
+    "agentList": {
+      "exit": 0.0,
+      "maxrss_mb": 71.7,
+      "sys_s": 0.04,
+      "user_s": 0.04,
+      "wall_s": 0.07
+    },
+    "agentRun": {
+      "exit": 0.0,
+      "maxrss_mb": 144.8,
+      "sys_s": 0.2,
+      "user_s": 1.42,
+      "wall_s": 1.56
+    },
+    "serveOnce": {
+      "exit": 0.0,
+      "maxrss_mb": 73.2,
+      "sys_s": 0.02,
+      "user_s": 0.1,
+      "wall_s": 0.11
+    }
+  },
+  "smallProject": {
+    "agentList": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 70.3,
+      "medianS": 0.07,
+      "runs": 3,
+      "wallS": [
+        0.06,
+        0.07,
+        0.08
+      ]
+    },
+    "agentRun": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 139.9,
+      "medianS": 1.15,
+      "runs": 3,
+      "wallS": [
+        1.11,
+        1.15,
+        1.32
+      ]
+    },
+    "idle": {
+      "seconds": 30,
+      "syscalls": {
+        "fsync": 4,
+        "pread64": 1067,
+        "pwrite64": 86
+      }
+    },
+    "serveOnce": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 73.4,
+      "medianS": 0.08,
+      "runs": 3,
+      "wallS": [
+        0.08,
+        0.08,
+        0.09
+      ]
+    }
+  }
+}

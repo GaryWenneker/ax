@@ -149,6 +149,33 @@ ax agent migrate --rollback     # undoes the last run from its backup
 
 Each project agent becomes a policy file with its id, every revision, its version and its enabled state (an archived agent becomes disabled), plus `importedFrom: orch:<id>@<version>`. This project's overrides of global agents become `overrides: global` files. A Claude Code file the old writer owned, and that nobody edited since, is taken over by policy export. The outcome per agent is `imported`, `merged` (a policy agent with the same content exists) or `conflict` (it differs, or policy keeps the history of an earlier agent with that id, whose version numbers are taken: nothing is written for that agent). An agent that cannot be imported leaves nothing behind, so a second run after the cause is fixed imports it whole. If even that cleanup fails, the error says so and names the agent to remove before the next run. A second run changes nothing. The backup is `.ax/backups/agent-migrate-<time>.json`. A rollback puts an old Claude Code file back only where the file is gone or unchanged, never through a symbolic link; anything else is listed as not restored. The old tables are only read from then on; global agents stay where they are. Before the migration, an agent the old tables hold can still be disabled or archived there.
 
+### Upgrade from an older build
+
+A project store and `~/.ax` written by an older build, back to the first release, open in this one:
+
+- The module stays off until you turn it on. While it is off, nothing reads or changes the orchestration tables.
+- The first orchestration call after it is on brings the store to the current schema step. Runs, their state changes, logs and output, schedules, agents, overrides, the audit trail and the flags are kept. Each run that reserved or ran gets one row in the budget ledger; a second open adds none.
+- The old period limits move once into the budget settings (`ax budget`), and the machine's `orchestration.monthlyLimitUsd` becomes an installation limit. Other settings stay as they were. The old project key stays in the store, unread, for an older build.
+- Stored agents keep working through the old tables until `ax agent migrate` moves them (see above). Global agents stay global.
+- A store whose recorded schema steps or indexes were lost is repaired on the next check, without duplicating ledger rows.
+
+The previous build (the one before this orchestration work) still opens an upgraded store and reads its runs, logs, schedules and agents. That was checked for reading only. An older build knows neither the budget ledger nor the scoped limits, so do not start runs with it on an upgraded store.
+
+### When something fails
+
+| What happens | What you see |
+|---|---|
+| The process that runs a run is killed | The next service records the run as `unknown_outcome`, stops its processes and does not run it again. |
+| Another writer holds the database (SQLITE_BUSY) | The write waits up to the busy timeout, then fails with *database is locked*; nothing is stored, and the busy count in the health model goes up. A read that fails is an error, never an empty list. |
+| The disk is full while a run writes its log | The run stops at the first lines it cannot store. When the failure can be written the run is `failed` with *log store failed*; when not, its lease runs out and it becomes `unknown_outcome`. It is never `completed`. |
+| A schedule cannot be read | It is paused and named in the audit (`schedule.invalid`); the others keep firing. |
+| The clock jumps forward | The missed policy of each schedule decides (`skip`, `runOnce`, `catchUp`, `reschedule`); the missed fire times are recorded. |
+| The clock jumps back | Nothing fires again: each fire time is answered once. |
+| A second host runs the service | One holds the lease and runs; the other stands by and names it, and takes over when the first stops. |
+| The service lease is taken by another host | The old holder stands by and runs nothing more. |
+| No runtime for the agent's vendor | The run ends blocked, naming the vendor; nothing is started. |
+| The kill switch | Running runs are cancelled, new runs are refused, schedules fire nothing, and the health model names it. |
+
 ### Parents and overrides
 
 An agent can name a `parent`. Layers merge in this order, lowest first: the parent chain, the project's override of a global agent (`ax agent override`), then the `vendorOverrides` entry for the vendor in use. A run started without a vendor uses the agent's vendor (or the machine's default runtime), and its approval, cost reservation and model come from the agent with that vendor's override applied, as `ax agent preview` shows it. A scalar replaces the value below it. A list replaces the list below it unless `listMode` says `append`.
