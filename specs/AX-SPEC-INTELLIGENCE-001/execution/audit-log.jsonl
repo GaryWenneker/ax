@@ -7,3 +7,6 @@
 {"ts":"2026-12-06T09:20:50Z","event":"corrective.start","id":"P00-C01","budget":{"implementation_rounds":1,"re_audits":1}}
 {"ts":"2026-12-06T09:20:50Z","event":"round.start","round":"P00-C01-R01","role":"orchestrator (doc fixes)"}
 {"ts":"2026-12-06T09:21:01Z","event":"step.report","step":"P01/D","status":"IMPLEMENTED","artifact":"assessment/P01-D-seeding.md","note":"14 findings F301-F314; 7 block P03/P05"}
+{"ts":"2026-12-06T09:21:35Z","event":"step.report","step":"P01/A,B","status":"IMPLEMENTED","artifact":"assessment/P01-A-B-architecture.md","note":"F101: approved+built crate ax-intelligence on unmerged origin/feat/ax-intelligence (891c820)"}
+{"ts":"2026-12-06T09:21:35Z","event":"step.report","step":"P01/C","status":"IMPLEMENTED","artifact":"assessment/P01-C-transport-parity.md","note":"no shared capability definition; no agent-facing REST"}
+{"ts":"2026-12-06T09:21:35Z","event":"round.end","round":"P00-C01-R01","commit":"91b51f1661d72f42b6229e8199feae31ca07347c"}
