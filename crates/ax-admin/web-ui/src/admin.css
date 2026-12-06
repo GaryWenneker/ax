@@ -77,6 +77,8 @@
   outline: 1px solid var(--accent-text);
   outline-offset: -1px;
 }
+/* The dim sub line is 4.43:1 on the dark lime highlight: on a selected row it reads in --text (AA, as 10-R17). */
+.admin-row.admin-row--selected .admin-row-sub { color: var(--text); }
 .admin-row:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
 .admin-row-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .admin-row-title { color: var(--text-hi); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -18,7 +18,7 @@ import Dialog from '../ui/Dialog';
 import { returnWhenEnabled } from '../ui/focusKeeper';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
-import { failureOf, stateOf } from '../viewState';
+import { failureOf, staleNote, stateOf } from '../viewState';
 import { SAVE_WAIT, StartDialog, WorkflowEditor } from './orchestrationEditors';
 import { WorkflowRunView } from './workflowRunView';
 import { shownWorkflow, type Problem } from '../workflowDesign';
@@ -297,8 +297,9 @@ const RUN_COLUMNS: readonly DataColumn<Row>[] = [
 
 export function RunDetail({ id }: { id: string }) {
   const connection = useActiveConnection();
-  type View = { id: string; state: string; events: Record<string, unknown>[]; lines: LogLine[]; lastSeq: number; error: string | null; loaded: boolean };
-  const fresh = (run: string): View => ({ id: run, state: '', events: [], lines: [], lastSeq: 0, error: null, loaded: false });
+  // `readAt`: when the last good read came (0: none yet). `stale`: why a later poll failed while that read stays.
+  type View = { id: string; state: string; events: Record<string, unknown>[]; lines: LogLine[]; lastSeq: number; error: string | null; loaded: boolean; readAt: number; stale: { message: string; at: number } | null };
+  const fresh = (run: string): View => ({ id: run, state: '', events: [], lines: [], lastSeq: 0, error: null, loaded: false, readAt: 0, stale: null });
   const [view, setView] = useState<View>(() => fresh(id));
   const [attempt, setAttempt] = useState(0);
   // Another run in the same place starts from nothing: no lines, state or seq of the run before it.
@@ -309,11 +310,17 @@ export function RunDetail({ id }: { id: string }) {
     const call = nextRunCall(id, view.state, view.lastSeq);
     if (call === null) return undefined;
     let live = true;
+    // A poll that fails after a good read keeps the state, events and lines read so far, says why, and
+    // polls on (as QueryView's keepLastRead, review 10-R10 A1); a first read that fails shows the error.
+    const failed = (message: string) => setView((old) => {
+      if (old.id !== id) return old;
+      return old.readAt > 0 ? { ...old, stale: { message, at: old.readAt } } : { ...old, error: message, loaded: true };
+    });
     const timer = setTimeout(() => {
       void callTool(connection.id, TOOL, call).then((result) => {
         if (!live) return;
         if (result.isError) {
-          setView((old) => (old.id !== id ? old : { ...old, error: result.text || 'The environment refused the call', loaded: true }));
+          failed(result.text || 'The environment refused the call');
           return;
         }
         const data = (result.structuredContent ?? {}) as { run?: { state?: unknown }; events?: unknown; logs?: unknown };
@@ -325,11 +332,11 @@ export function RunDetail({ id }: { id: string }) {
             id: old.id,
             state: typeof data.run?.state === 'string' ? data.run.state : old.state,
             events: Array.isArray(data.events) ? (data.events as Record<string, unknown>[]) : old.events,
-            lines: merged.lines, lastSeq: merged.lastSeq, error: null, loaded: true,
+            lines: merged.lines, lastSeq: merged.lastSeq, error: null, loaded: true, readAt: Date.now(), stale: null,
           };
         });
       }, (e: unknown) => {
-        if (live) setView((old) => (old.id !== id ? old : { ...old, error: e instanceof Error ? e.message : 'The environment could not be reached', loaded: true }));
+        if (live) failed(e instanceof Error ? e.message : 'The environment could not be reached');
       });
     }, view.loaded ? 3_000 : 0);
     return () => { live = false; clearTimeout(timer); };
@@ -342,6 +349,7 @@ export function RunDetail({ id }: { id: string }) {
           onRetry={async () => { setView((old) => ({ ...old, error: null })); setAttempt((n) => n + 1); }} />
       ) : !view.loaded ? <Skeleton lines={4} /> : (
         <>
+          {view.stale && <p className="orch-degraded" role="alert" data-field="stale-read">{staleNote('the run', view.stale.message, new Date(view.stale.at).toLocaleTimeString())}</p>}
           <p className="hint" data-field="run.state">State: <State value={view.state} /></p>
           <ol className="orch-times">
             {view.events.map((event) => <li key={String(event.seq)}>{when(typeof event.at === 'number' ? event.at : null)}: {String(event.to).replace(/_/g, ' ')}{event.message ? ` (${String(event.message)})` : ''}</li>)}
@@ -380,7 +388,7 @@ export function RunsPage() {
   return (
     <Frame title="Runs" about="Every run of every agent, newest first. A cost that the runtime did not report is shown as unknown.">
       <PageCard title={filter.label ?? 'Runs'} actions={filter.label ? <button type="button" className="btn btn-subtle btn-sm" onClick={() => nav.setItem(null)}>Show all runs</button> : undefined}>
-        <Listing query={query} what="the runs" degraded={degraded} rows={runRows} empty={filter.label ? 'No runs match.' : 'No runs yet.'}>
+        <Listing query={query} what="the runs" degraded={degraded} rows={runRows} keepLastRead empty={filter.label ? 'No runs match.' : 'No runs yet.'}>
           {(data) => (
             <DataTable label="Runs" what="runs" rows={runRows(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending limit={RUN_LIMIT}
               rowName={(row) => `run ${short(row.id)} of ${String(row.agent)}`} bulk={bulk}

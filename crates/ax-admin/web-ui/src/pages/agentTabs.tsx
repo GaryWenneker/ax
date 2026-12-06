@@ -182,7 +182,7 @@ const LOG_LIMIT = 100;
 function LogsTab({ id }: { id: string }) {
   const query = useQuery(TOOL, { action: 'runs', id, limit: LOG_LIMIT }, { refreshMs: 5_000 });
   return (
-    <QueryView query={query} what="the runs" lines={4} empty={`${id} has not run yet.`} options={{ isEmpty: (data) => runRows(data).length === 0 }}>
+    <QueryView query={query} what="the runs" lines={4} keepLastRead empty={`${id} has not run yet.`} options={{ isEmpty: (data) => runRows(data).length === 0 }}>
       {(data) => (
         <DataTable label={`Runs of ${id}`} what="runs" rows={runRows(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending limit={LOG_LIMIT}
           rowName={(row) => `run ${short(row.id)}`} detail={(row) => <RunDetail id={row.id} />} />

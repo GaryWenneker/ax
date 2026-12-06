@@ -2406,7 +2406,28 @@ enum DaemonCommands {
     Restart,
 }
 
+/// Ends the process quietly when stdout is closed under it (`ax … | head -1`).
+///
+/// `println!` panics with "failed printing to stdout: Broken pipe" once the
+/// reader is gone. That is not a fault of `ax`, so this hook exits with the
+/// status a SIGPIPE death has (128 + 13) and prints nothing. SIGPIPE itself
+/// stays ignored: the daemon and servers in this binary must get an error, not
+/// a signal, when a socket or child pipe closes. Every other panic goes to the
+/// default hook unchanged.
+fn exit_quietly_on_closed_stdout() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info.payload_as_str().unwrap_or_default();
+        if message.starts_with("failed printing to stdout") && message.contains("Broken pipe") {
+            std::process::exit(141);
+        }
+        default_hook(info);
+    }));
+}
+
 fn main() {
+    exit_quietly_on_closed_stdout();
+
     // `ax desktop` must run on the OS main thread — winit panics on Windows if
     // EventLoop is created from the ax-main worker (see EventLoopBuilderExtWindows).
     #[cfg(feature = "desktop")]

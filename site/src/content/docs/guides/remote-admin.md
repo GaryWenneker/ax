@@ -263,7 +263,7 @@ When you place the cursor in a text box, a light in the accent color goes once a
 
 ### Working like an application
 
-- **Cmd/Ctrl+K** opens a palette: jump to any page, rule or skill by typing part of its name, or switch mode or accent color.
+- **Cmd/Ctrl+K** opens a palette: jump to any page, rule or skill by typing part of its name, or switch mode or accent color. Closing it with Escape gives the keyboard focus back to what had it; a page chosen in it puts the focus on that page's content, and a command that stays on the page (a mode or accent color) gives the focus back too.
 - Pages stay open once visited: switching away and back keeps filters, the selection, scroll position and text you typed.
 - Answers are cached per environment and shown at once, then refreshed in the background; a dot in the top bar shows when something is loading. The last page and filters per environment are remembered across restarts (in browser storage, never keys).
 - Switching a rule or skill on or off shows the change at once and puts it back with a message if the server refuses.

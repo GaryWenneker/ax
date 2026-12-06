@@ -827,3 +827,110 @@ test('review 14: a new schedule opened with no agents takes an agent from a late
   await page.unroute(TOOL);
   await toggle.click();
 });
+
+// ---- After-phase fix batch of phase 10 ----
+
+test('fix 10-A2: a failed later poll keeps the Runs list, the agent Logs tab and the open run log, says so, and recovers; a failed first read shows the error', async ({ page }) => {
+  test.setTimeout(120_000);
+  await connectAdmin(page);
+  const RUN = 'a-e2e-kept-0001';
+  const runAt = (state: string) => ({ id: RUN, agentId: 'e2e-runner', state, triggerKind: 'manual', attempt: 1, createdAt: 1_700_000_000_000, startedAt: 1_700_000_000_000, endedAt: null, costUsd: null, costKind: 'unknown', error: null });
+  // How many reads of each kind to refuse next (`agentRuns`: the runs of one agent); `always` refuses every runs read.
+  const refuse = { runs: 0, agentRuns: 0, run: 0, always: false };
+  let seq = 0;
+  await page.route(TOOL, async (route) => {
+    const args = (route.request().postDataJSON() as { arguments?: Record<string, unknown> }).arguments ?? {};
+    if (args.action === 'runs') {
+      const ofAgent = args.id !== undefined;
+      if (refuse.always || (ofAgent ? refuse.agentRuns : refuse.runs) > 0) {
+        if (ofAgent) refuse.agentRuns = Math.max(0, refuse.agentRuns - 1);
+        else refuse.runs = Math.max(0, refuse.runs - 1);
+        await route.fulfill({ json: { text: 'orchestration: e2e refusal of the runs', structuredContent: null, isError: true } });
+        return;
+      }
+      await route.fulfill({ json: { text: '1 run', structuredContent: { runs: [runAt('running')] }, isError: false } });
+    } else if (args.action === 'run') {
+      if (refuse.run > 0) {
+        refuse.run -= 1;
+        await route.abort('failed');
+        return;
+      }
+      seq += 1;
+      await route.fulfill({ json: { text: 'run', structuredContent: {
+        run: runAt('running'),
+        events: [{ seq: 1, at: 1_700_000_000_000, to: 'running', message: null }],
+        logs: [{ seq, text: `line ${seq}` }],
+        afterSeq: Number(args.afterSeq ?? 0),
+      }, isError: false } });
+    } else await route.continue();
+  });
+
+  // The Runs list: one refused poll keeps the table, with an alert that says why and when.
+  await page.goto('/#/agents/runs');
+  const table = page.getByRole('table', { name: 'Runs' });
+  await expect(table.getByRole('row').filter({ hasText: 'e2e-runner' })).toHaveCount(1);
+  const staleRuns = page.locator('[data-field="stale-read"]').filter({ hasText: 'The runs could not be read again' });
+  refuse.runs = 1;
+  await expect(staleRuns).toBeVisible({ timeout: 15_000 });
+  await expect(staleRuns).toHaveAttribute('role', 'alert');
+  await expect(staleRuns).toContainText('e2e refusal of the runs');
+  await expect(staleRuns).toContainText('This is the last read, from');
+  await expect(table.getByRole('row').filter({ hasText: 'e2e-runner' })).toHaveCount(1);
+  await expect(staleRuns).toHaveCount(0, { timeout: 15_000 });
+
+  // The run log: one poll with no answer keeps the state, the events and the lines read so far.
+  await page.getByRole('button', { name: /^Open run a-e2e-ke/ }).click();
+  const log = page.getByRole('region', { name: /^Run a-e2e-ke/ }).last();
+  const output = log.getByLabel('Output');
+  await expect(output).toContainText('line 1', { timeout: 10_000 });
+  const staleRun = log.locator('[data-field="stale-read"]').filter({ hasText: 'The run could not be read again' });
+  refuse.run = 1;
+  await expect(staleRun).toBeVisible({ timeout: 15_000 });
+  await expect(staleRun).toHaveAttribute('role', 'alert');
+  await expect(staleRun).toContainText('This is the last read, from');
+  await expect(output).toContainText('line 1');
+  await expect(log.locator('[data-field="run.state"]')).toContainText('running');
+  await expect(log.getByRole('listitem').filter({ hasText: 'running' })).toHaveCount(1);
+  await expect(log.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  // It goes on polling: the next answer clears the alert and adds its line.
+  const before = seq;
+  await expect(staleRun).toHaveCount(0, { timeout: 15_000 });
+  await expect.poll(() => seq, { timeout: 15_000 }).toBeGreaterThan(before);
+  await expect(output).toContainText(`line ${before + 1}`);
+  await expect(output).toContainText('line 1');
+
+  // The agent's Logs tab: one refused poll keeps its table too.
+  await page.goto('/#/shared/agents/e2e-runner');
+  await page.getByRole('radiogroup', { name: 'Agent' }).getByRole('radio', { name: 'Logs' }).click();
+  const runsOf = page.getByRole('table', { name: 'Runs of e2e-runner' });
+  await expect(runsOf.getByRole('row').filter({ hasText: 'running' })).toHaveCount(1);
+  // The Runs page stays mounted behind this one and polls too: only the agent's own read is refused.
+  const staleOf = page.locator('.page-frame:not([hidden]) [data-field="stale-read"]').filter({ hasText: 'The runs could not be read again' });
+  refuse.agentRuns = 1;
+  await expect(staleOf).toBeVisible({ timeout: 15_000 });
+  await expect(staleOf).toHaveAttribute('role', 'alert');
+  await expect(staleOf).toContainText('e2e refusal of the runs');
+  await expect(runsOf.getByRole('row').filter({ hasText: 'running' })).toHaveCount(1);
+  await expect(staleOf).toHaveCount(0, { timeout: 15_000 });
+
+  // A first read that fails still shows the error and Try again, not an empty list.
+  refuse.always = true;
+  await page.goto('/#/agents/runs');
+  await page.reload();
+  const failed = page.getByRole('alert').filter({ hasText: 'The runs could not be read' });
+  await expect(failed).toBeVisible({ timeout: 15_000 });
+  await expect(failed).toContainText('e2e refusal of the runs');
+  await expect(failed.getByRole('button', { name: 'Try again' })).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Runs' })).toHaveCount(0);
+  refuse.always = false;
+
+  // A first read of a run that fails still shows its error and Try again.
+  refuse.run = 1;
+  await page.goto(`/#/agents/runs/${encodeURIComponent(`run:${RUN}`)}`);
+  const drawer = page.getByRole('dialog', { name: /^Run a-e2e-ke/ });
+  const runFailed = drawer.getByRole('alert').filter({ hasText: 'This run could not be read' });
+  await expect(runFailed).toBeVisible({ timeout: 15_000 });
+  await runFailed.getByRole('button', { name: 'Try again' }).click();
+  await expect(drawer.getByLabel('Output')).toContainText('line', { timeout: 10_000 });
+  await page.unroute(TOOL);
+});

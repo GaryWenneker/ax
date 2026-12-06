@@ -2637,6 +2637,148 @@ test('review 09-14: a schedule that cannot be planned is named on Upcoming and O
   }
 });
 
+// ---- After-phase fix batch of phase 10 ----
+
+test('fix 10-A1: the command palette leaves the focus on the page it opened, or gives it back to what opened it, never on <body>', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await connect(page);
+  await page.goto('/#/agents/overview');
+  await expect(page.locator('[data-field="readiness.module"]')).toBeVisible({ timeout: 15_000 });
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  const search = page.getByRole('combobox', { name: 'Search commands' }).or(page.getByLabel('Search commands'));
+  const opener = page.locator('button.top-search');
+  const onBody = () => page.evaluate(() => document.activeElement === null || document.activeElement === document.body);
+
+  // Escape gives the focus back to the button that opened it.
+  await opener.focus();
+  await page.keyboard.press('Enter');
+  await expect(palette).toBeVisible();
+  await expect(search).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(palette).toHaveCount(0);
+  await expect(opener).toBeFocused();
+
+  // So does Cmd+K from a link: Escape returns to that link.
+  const link = nav(page).getByRole('link', { name: 'Runs', exact: true });
+  await link.focus();
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(palette).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(palette).toHaveCount(0);
+  await expect(link).toBeFocused();
+
+  // A page chosen by keyboard: the focus is on that page's main content, as after any page change.
+  await page.keyboard.press('ControlOrMeta+k');
+  await search.fill('Events');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/#\/agents\/events$/);
+  await expect(palette).toHaveCount(0);
+  await expect(page.locator('#main-content')).toBeFocused();
+  expect(await onBody()).toBe(false);
+
+  // A command that stays on the page gives the focus back to what opened the palette.
+  await opener.focus();
+  await page.keyboard.press('ControlOrMeta+k');
+  await search.fill('Accent: Graphite');
+  await page.keyboard.press('Enter');
+  await expect(palette).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-accent', 'graphite');
+  await expect(opener).toBeFocused();
+
+  // The palette opened while nothing had the focus: the main content takes it, not <body>.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(await onBody()).toBe(true);
+  await page.keyboard.press('ControlOrMeta+k');
+  await search.fill('Accent: Lime');
+  await page.keyboard.press('Enter');
+  await expect(palette).toHaveCount(0);
+  await expect(page.locator('#main-content')).toBeFocused();
+});
+
+/**
+ * Every colour on the selected row of an option list, measured as the browser draws it, against what
+ * is behind it: text (4.5:1, WCAG 1.4.3), icons and the selection border and outline (3:1, WCAG 1.4.11,
+ * the border also against the panel around the row).
+ */
+async function selectedRowContrast(page: Page): Promise<{ what: string; ratio: number; need: number }[]> {
+  return page.locator('.admin-row.admin-row--selected').first().evaluate((row) => {
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    const rgba = (css: string): number[] => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      return [...ctx.getImageData(0, 0, 1, 1).data];
+    };
+    const over = (top: number[], under: number[]): number[] => {
+      const a = (top[3] ?? 255) / 255;
+      return [0, 1, 2].map((i) => Math.round((top[i] ?? 0) * a + (under[i] ?? 0) * (1 - a))).concat(255);
+    };
+    // The colour behind `el`: its own background and those of its ancestors, painted from the first opaque one up.
+    const behind = (el: Element | null): number[] => {
+      const layers: number[][] = [];
+      for (let at = el; at; at = at.parentElement) {
+        const bg = rgba(getComputedStyle(at).backgroundColor);
+        if (bg[3] === 0) continue;
+        layers.push(bg);
+        if (bg[3] === 255) break;
+      }
+      return layers.reverse().reduce((under, top) => over(top, under), [255, 255, 255, 255]);
+    };
+    const lum = (c: number[]) => {
+      const [r = 0, g = 0, b = 0] = c.slice(0, 3).map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const ratio = (fg: number[], bg: number[]) => {
+      const [a, b] = [lum(over(fg, bg)), lum(bg)];
+      return Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 100) / 100;
+    };
+    const name = (el: Element) => `${el.tagName.toLowerCase()}.${[...el.classList].join('.')}${el.textContent?.trim() ? ` "${el.textContent.trim().slice(0, 24)}"` : ''}`;
+    const out: { what: string; ratio: number; need: number }[] = [];
+    const rowBg = behind(row);
+    const around = behind(row.parentElement);
+    const texts = [row, ...row.querySelectorAll('*')].filter((el) => [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()));
+    for (const el of texts) out.push({ what: `text ${name(el)}`, ratio: ratio(rgba(getComputedStyle(el).color), behind(el)), need: 4.5 });
+    for (const el of row.querySelectorAll('.codicon')) out.push({ what: `icon ${name(el)}`, ratio: ratio(rgba(getComputedStyle(el).color), behind(el)), need: 3 });
+    const style = getComputedStyle(row);
+    out.push({ what: 'border against the row', ratio: ratio(rgba(style.borderTopColor), rowBg), need: 3 });
+    out.push({ what: 'border against the panel', ratio: ratio(rgba(style.borderTopColor), around), need: 3 });
+    out.push({ what: 'outline against the row', ratio: ratio(rgba(style.outlineColor), rowBg), need: 3 });
+    return out;
+  });
+}
+
+test('fix 10-A4: every text, icon and the border of a selected option list row meet AA, in light and dark, with every accent', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await connect(page);
+  const accents = ['lime', 'vscode', 'cursor', 'graphite', 'steel', 'sand'];
+  const below: string[] = [];
+  const lowest: Record<string, number> = {};
+  for (const theme of ['dark', 'light']) {
+    for (const accent of accents) {
+      await page.evaluate(([t, a]) => { window.localStorage.setItem('ax-admin:theme', t ?? ''); window.localStorage.setItem('ax-admin:accent', a ?? ''); }, [theme, accent]);
+      await page.goto('/#/agents/overview');
+      await page.reload();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await expect(page.locator('html')).toHaveAttribute('data-accent', accent);
+      await page.getByRole('button', { name: 'Connections' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Connections' });
+      await expect(dialog.getByRole('listbox', { name: 'Saved connections' }).getByRole('option', { selected: true })).toHaveCount(1);
+      // Out of the way: a hovered row is drawn the same, but the pointer should not decide it.
+      await page.mouse.move(0, 0);
+      for (const entry of await selectedRowContrast(page)) {
+        const key = `${theme}/${accent}: ${entry.what}`;
+        lowest[`${theme} ${entry.what.split(' ')[0]}`] = Math.min(lowest[`${theme} ${entry.what.split(' ')[0]}`] ?? Infinity, entry.ratio);
+        if (entry.ratio < entry.need) below.push(`${key} is ${entry.ratio}:1, needs ${entry.need}:1`);
+      }
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+    }
+  }
+  console.log(`fix 10-A4 lowest ratios: ${JSON.stringify(lowest)}`);
+  expect(below).toEqual([]);
+});
+
 // Last: it stops the remote server.
 test('with the server stopped a page says the environment cannot be reached, naming the connection', async ({ page }) => {
   await connect(page);
@@ -2644,10 +2786,17 @@ test('with the server stopped a page says the environment cannot be reached, nam
   await expect(page.getByRole('table', { name: 'Runs' })).toBeVisible();
   const config = env('AX_E2E_REMOTE_CONFIG');
   execFileSync('pkill', ['-f', `mcp remote serve --config ${config}`]);
-  // The page's next read fails: its view says so, with the connection's name, not an empty list.
-  const view = page.getByRole('main').getByRole('alert').filter({ hasText: `${NAME} could not be reached for the runs` });
-  await expect(view).toBeVisible({ timeout: 30_000 });
+  // The page's next read fails: the Runs list keeps its last read and says why (fix 10-A2), never an empty list.
+  const kept = page.getByRole('main').locator('[data-field="stale-read"]').filter({ hasText: 'The runs could not be read again' });
+  await expect(kept).toBeVisible({ timeout: 30_000 });
+  await expect(kept).toHaveAttribute('role', 'alert');
+  await expect(page.getByRole('table', { name: 'Runs' })).toBeVisible();
   await expect(page.getByRole('main').getByText('No runs yet.')).toHaveCount(0);
+  // A page read for the first time says the environment cannot be reached, with the connection's name.
+  await page.evaluate(() => { location.hash = '#/agents/audit'; });
+  const view = page.getByRole('main').getByRole('alert').filter({ hasText: `${NAME} could not be reached for the audit trail` });
+  await expect(view).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('main').getByText('The audit trail is empty.')).toHaveCount(0);
   await page.screenshot({ path: path.join(SHOTS, 'unavailable-runs-1280.jpg'), type: 'jpeg', quality: 70 });
   // A fresh load cannot connect at all: the shell says which environment is unavailable.
   await page.reload();

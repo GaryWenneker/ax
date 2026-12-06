@@ -130,12 +130,16 @@ Below-bar findings, paused until the owner decides what to do with them. None is
 
 ## For the after-phase fix batch
 
-Real defects outside phase 10's pages that predate it, found during its review loop. Under the new cadence they are fixed in one batch after a phase, not inside one:
+Real defects outside phase 10's pages that predate it, found during its review loop. Under the new cadence they were fixed in one batch after the phase (2026-12-06). Each test was seen failing before its fix:
 
-- The command palette leaves the focus on `<body>` after it navigates (a focus loss in a main flow).
-- The Runs list and the run log still replace their view with the error when a later poll fails (phase 10 fixed this for the run view and Workflow runs list only, r10).
-- `ax` panics on a broken pipe (for example `ax … | head`).
-- `.admin-row--selected` contrast is to be measured against AA; if below, it is a WCAG failure.
+| # | Defect | Fix | Test |
+|---|---|---|---|
+| A1 | The command palette left the focus on `<body>` when closed with Escape or by a command that stays on the page (choosing another page already focused `#main-content`). | `ui/CommandPalette.tsx` gives the focus back to what had it when the palette opened, else `#main-content`. | e2e "fix 10-A1" (`orchestration-views.spec.ts`) |
+| A2 | The Runs list, the agent Logs tab's runs and the run log replaced their view with the error when a later poll failed. | `keepLastRead` on both lists; `RunDetail` keeps state, events and lines with a `stale-read` alert, polls on and clears it on recovery; a failed first read still shows the error. The "server stopped" story now expects the kept read on Runs and the unreachable error on a page read for the first time. | e2e "fix 10-A2" (`orchestration.spec.ts`) |
+| A3 | `ax … \| head -1` panicked with "failed printing to stdout: Broken pipe". | A panic hook in `crates/ax-cli/src/main.rs` exits with status 141 and prints nothing for that panic only; SIGPIPE stays ignored so the daemon and servers get errors, not signals. | `crates/ax-cli/tests/broken_pipe.rs` |
+| A4 | On a selected option-list row, the second line (`.admin-row-sub`) measured 4.43:1 in dark with the lime accent. | It takes `var(--text)` on a selected row. Lowest measured after: text 8.57 (dark) and 10.49 (light), icon, border and outline at least 5.2. | e2e "fix 10-A4" (`orchestration-views.spec.ts`) |
+
+Gates on the batch: fmt, clippy (0), Rust 1602 passed with the known root-only failure, parity 22, `broken_pipe` 1, npm 643, typecheck, e2e 79, 30, 3 and 60. Not run: the palette stories in `admin.spec.ts` (serial; not part of the gates).
 
 ## Not verified and not in scope
 
@@ -169,7 +173,7 @@ Fresh run on `395dbf8f` (2026-12-06), the gated round-24 commit, with the workin
 - The release rebuild waits for the owner's yes.
 - The deviations above wait for the owner's review in [SPEC-10-revision-note.md](SPEC-10-revision-note.md).
 - The pink-gate items P1 to P8 are paused for the owner.
-- The after-phase fix batch above.
+- The after-phase fix batch above is done; the palette stories in `admin.spec.ts` were not run.
 - The screenshots in `evidence/10` were taken during the build and early review rounds (`822de221` to `308f5a2f`); they were not retaken after rounds 11 to 24, which changed focus rings, contrast and selection styles.
 - The known root-only failure `ax-policy agents::tests::a_policy_file_that_cannot_be_removed_is_named`.
 - The accepted limits above, and the open items of phases 07 to 09.
