@@ -91,3 +91,4 @@
 {"ts":"2026-12-06T19:44:14Z","event":"round.integrated","round":"P05-R03","commits":["2e062325","937a76ab","23f6e436","ae84c1d2","c8d987b2","5baedf68"]}
 {"ts":"2026-12-06T19:57:21Z","event":"round.integrated","round":"P05-R05"}
 {"ts":"2026-12-06T20:10:02Z","event":"audit.fail","round":"P05-R06","counts":{"P2":1,"P3":3,"P4":5,"P5":5},"report":"execution/audits/P05-R06-audit.md"}
+{"ts":"2026-12-06T20:30:35Z","event":"owner.decision","id":"OD-18","finding":"P05-R06-F08"}

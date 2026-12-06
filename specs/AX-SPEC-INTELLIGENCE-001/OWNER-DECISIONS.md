@@ -50,3 +50,7 @@ One build of the full P04 boundary set at `d61348d7`: fmt, clippy with and witho
 ## OD-17 (2026-12-06): P04-C02 recheck and the tools/list ceiling
 
 One recheck at `2e992017`, building incrementally on the OD-16 output: clippy with and without intelligence, plus the ax-offline, ax-mcp and ax-cli tests. The default `tools/list` ceiling is raised from 24,000 to 24,500 characters for the P04 parameters. All build output is deleted afterwards. The approval covers this run only.
+
+## OD-18 (2026-12-06): a broken project ax.json fails closed for transports
+
+Answer to P05-R06-F08. When the project's `ax.json` cannot be parsed, its transport restrictions are not dropped. Every transport except the CLI is forbidden, with a warning naming the file, until the file is fixed. The offline settings read a broken project file the same way. A broken machine file still forbids every transport. This replaces the P04-C01-F03 fallback to the machine settings.
