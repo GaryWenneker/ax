@@ -277,3 +277,13 @@ R01:
 - C03-A-F01: the legacy rule is removed only when it is inside the project.
 - C03-A-F02: install history counts only files inside the project.
 - A test covers both.
+
+### P03-C04 recheck at `aaf9f92` (OD-12)
+
+- **ax-policy + ax-installer tests: 736 passed, 0 failed.** This includes the new linked-dotfiles test.
+- **Clippy, exit 101.** The same two lint kinds turned up in two more files: the char pattern in `ax-mcp/tests/instructions_transports.rs:380`, and the `cfg!` match in `ax-cli/src/commands/instructions_cmd.rs` `built`. This time clippy reached every crate in the set and reported nothing else.
+- **Recheck audit of `aaf9f92`: PASS.** Three P5 findings (C04-A-F01 to F03) are carried to P05.
+
+### P03-C05 corrective phase (clippy only)
+
+R01: both remaining lints are fixed the same way as in C04. A sweep of every file P03 changed found no other instance of either pattern. The `cfg!` matches whose last arm panics are not flagged. The recheck is clippy only and needs the owner's yes.

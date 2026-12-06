@@ -1,0 +1,14 @@
+== clippy_plain
+error: this manual char comparison can be written more succinctly
+   --> crates/ax-mcp/tests/instructions_transports.rs:380:46
+error: could not compile `ax-mcp` (test "instructions_transports") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+== clippy_intel
+error: this manual char comparison can be written more succinctly
+   --> crates/ax-mcp/tests/instructions_transports.rs:380:46
+error: could not compile `ax-mcp` (test "instructions_transports") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: match expression looks like `matches!` macro
+  --> crates/ax-cli/src/commands/instructions_cmd.rs:13:5
+error: could not compile `ax-cli` (bin "ax") due to 1 previous error
+error: could not compile `ax-cli` (bin "ax" test) due to 1 previous error

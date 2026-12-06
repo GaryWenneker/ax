@@ -377,7 +377,7 @@ fn named_routes() -> BTreeMap<String, BTreeSet<String>> {
     // Bare paths in the REST reference (bullets that discuss a route).
     for word in rest.split(|c: char| c.is_whitespace() || c == '`' || c == '(') {
         if word.starts_with('/') {
-            let word = word.trim_end_matches(|c: char| matches!(c, ',' | '.' | ':' | ';' | ')'));
+            let word = word.trim_end_matches([',', '.', ':', ';', ')']);
             routes.entry(word.to_string()).or_default();
         }
     }

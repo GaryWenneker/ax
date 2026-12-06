@@ -9,6 +9,8 @@
 use ax_policy::instructions::{self, managed, reference, Transport};
 
 /// The Cargo features the capability registry names, as built into this binary.
+/// Each arm is a `cfg!` constant; the match keeps one line per feature.
+#[allow(clippy::match_like_matches_macro)]
 fn built(feature: &str) -> bool {
     match feature {
         "intelligence" => cfg!(feature = "intelligence"),
