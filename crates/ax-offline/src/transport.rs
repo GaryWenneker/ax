@@ -219,10 +219,15 @@ impl Failure {
     }
 
     /// Classify a finished CLI call by its exit code first: the taxonomy exit
-    /// codes (3 to 11, [`ErrorCode::cli_exit_code`]) are exact. Any other
-    /// code (1 generic, 2 usage) falls back to the stderr text
-    /// ([`Failure::from_cli`]).
+    /// codes (3 to 11, [`ErrorCode::cli_exit_code`]) are exact. A shell's
+    /// 127 ("command not found") means no executable. Any other code (1
+    /// generic, 2 usage) is classified by the stderr text
+    /// ([`Failure::from_cli`]), which fails closed: a text it does not know
+    /// stops the chain.
     pub fn from_cli_exit(exit_code: i32, stderr: &str) -> Self {
+        if exit_code == SHELL_COMMAND_NOT_FOUND {
+            return Self::MissingExecutable;
+        }
         match error_code_from_cli_exit(exit_code) {
             Some(code) => Self::from_error_code(code, "cli exit code"),
             None => Self::from_cli(None, stderr),
@@ -230,8 +235,15 @@ impl Failure {
     }
 
     /// Classify a CLI exit: no process (spawn error `NotFound`), a known exit
-    /// text, or a plain failure. Stderr text is matched case-insensitively and
+    /// text, or anything else. Stderr text is matched case-insensitively and
     /// never stored.
+    ///
+    /// Fails closed (T7): only a spawn error, "command not found" and the
+    /// known availability texts (busy, not initialized) let the chain try
+    /// another transport. An `ax policy guard` refusal (`<rule>: <message>`
+    /// lines, exit 1) is `prohibited`. A text this function does not
+    /// recognise is [`Failure::Internal`]: the call may have been refused or
+    /// may have done part of its work, so it is never repeated elsewhere.
     pub fn from_cli(spawn_error: Option<std::io::ErrorKind>, stderr: &str) -> Self {
         if let Some(kind) = spawn_error {
             return match kind {
@@ -243,7 +255,12 @@ impl Failure {
             };
         }
         let lower = stderr.to_ascii_lowercase();
-        if lower.contains("database is locked") || lower.contains("index is busy") {
+        if lower.contains("command not found") {
+            Self::MissingExecutable
+        } else if is_guard_refusal(&lower) {
+            // Before the scope texts: guard messages say "forbidden".
+            Self::PolicyDenied("cli policy guard".into())
+        } else if lower.contains("database is locked") || lower.contains("index is busy") {
             Self::Busy
         } else if lower.contains("unrecognized subcommand") || lower.contains("unexpected argument")
         {
@@ -262,7 +279,7 @@ impl Failure {
         } else if lower.contains("not initialized") || lower.contains("no .ax") {
             Self::Unavailable("project not initialized".into())
         } else {
-            Self::Unavailable("cli failed".into())
+            Self::Internal("cli failed".into())
         }
     }
 
@@ -285,6 +302,28 @@ impl Failure {
             Self::WrongProject => "wrong_project",
         }
     }
+}
+
+/// The exit code of a POSIX shell that could not find the command.
+pub const SHELL_COMMAND_NOT_FOUND: i32 = 127;
+
+/// Texts of the violations `ax policy guard` prints, one `<rule>: <message>`
+/// line each on stderr with exit 1 (`ax_policy::guard`), lower-cased. Any of
+/// them means a CRITICAL rule refused the operation.
+const GUARD_REFUSAL_MARKERS: &[&str] = &[
+    "blocked by rule ",
+    "forbidden by rule ",
+    "required by rule ",
+    "matches forbidden pattern",
+    "violates utf-8 policy",
+    "has an invalid guard",
+    "ax_guard only allows paths inside",
+    "(rule ",
+];
+
+/// Whether lower-cased stderr text is an `ax policy guard` refusal.
+fn is_guard_refusal(lower: &str) -> bool {
+    GUARD_REFUSAL_MARKERS.iter().any(|m| lower.contains(m))
 }
 
 /// The taxonomy code of a CLI exit code. `None` for 0, 1 and 2, which keep
@@ -908,17 +947,11 @@ mod tests {
         for code in ErrorCode::ALL {
             let failure = Failure::from_error_code(code, "detail");
             assert_eq!(failure.error_code(), code, "{code:?}");
+            // Exit code 1 is the generic failure, classified by its text; a
+            // text that says nothing is `internal` (fail closed, P04-R05-F03).
             assert_eq!(
                 Failure::from_cli_exit(code.cli_exit_code(), "").error_code(),
-                {
-                    // Exit code 1 is the generic failure, not only `internal`: it
-                    // is classified by its text, which here says nothing.
-                    if code == ErrorCode::Internal {
-                        ErrorCode::Unavailable
-                    } else {
-                        code
-                    }
-                }
+                code
             );
         }
         assert_eq!(
@@ -1083,9 +1116,83 @@ mod tests {
             Failure::from_cli(None, "write denied by policy"),
             Failure::PolicyDenied(_)
         ));
+        // P04-R05-F03: an exit text nobody knows stops the chain, for a
+        // write and for a read; it never passes for "unavailable".
         assert_eq!(
-            Failure::from_cli(None, "boom").disposition(),
+            Failure::from_cli(None, "boom"),
+            Failure::Internal("cli failed".into())
+        );
+        for writes in [true, false] {
+            assert_eq!(
+                Failure::from_cli_exit(1, "boom").disposition_for(writes),
+                Disposition::Stop
+            );
+        }
+        // Only availability texts and a missing executable fall through.
+        assert_eq!(
+            Failure::from_cli(None, "Error: project not initialized - run ax init").disposition(),
             Disposition::FallBack
         );
+        assert_eq!(
+            Failure::from_cli_exit(127, "sh: ax: command not found"),
+            Failure::MissingExecutable
+        );
+        assert_eq!(
+            Failure::from_cli(None, "bash: ax: command not found"),
+            Failure::MissingExecutable
+        );
+    }
+
+    /// P04-R05-F03: every refusal `ax policy guard` prints (exit 1,
+    /// `<rule>: <message>` on stderr, texts of `ax_policy::guard`) is
+    /// `prohibited` and stops the chain in BLOCKED; a guard refusal never
+    /// falls through to another transport, recognised or not.
+    #[test]
+    fn a_guard_refusal_never_falls_through() {
+        let refusals = [
+            "no-secrets: Writing sensitive path blocked by rule no-secrets",
+            "no-secrets: Deleting sensitive path blocked by rule no-secrets",
+            "no-pem: Path matches forbidden pattern '**/*.pem' (rule no-pem)",
+            "no-eval: Content matches pattern forbidden by rule no-eval",
+            "auth: Missing content required by rule auth for this path",
+            "utf8: File encoding violates UTF-8 policy (UTF-8 BOM detected)",
+            "skills: Required skill 'old-coder' is missing, disabled, not approved, or not alwaysApply (rule skills)",
+            "broken: CRITICAL rule broken has an invalid guard: rule glob '[' is invalid; fix the rule before writing",
+            "outside-project: /etc/x is outside the project /p; ax_guard only allows paths inside it",
+        ];
+        for text in refusals {
+            let failure = Failure::from_cli_exit(1, text);
+            assert_eq!(
+                failure,
+                Failure::PolicyDenied("cli policy guard".into()),
+                "{text}"
+            );
+            assert_eq!(failure.error_code(), ErrorCode::Prohibited, "{text}");
+            assert_eq!(failure.stop_mode(), Mode::Blocked, "{text}");
+            for writes in [true, false] {
+                assert_eq!(failure.disposition_for(writes), Disposition::Stop, "{text}");
+            }
+        }
+        // A guard message of a shape not listed here still stops.
+        let unknown = Failure::from_cli_exit(1, "house-rule: a message this build has never seen");
+        assert_eq!(unknown.disposition_for(true), Disposition::Stop);
+        // The chain never reaches the spool after a guard refusal on the CLI.
+        let mut tried = Vec::new();
+        let outcome = persist_in(
+            &[Transport::Cli, Transport::Spool],
+            Permissions::default(),
+            &mut Availability::default(),
+            |t| {
+                tried.push(t);
+                match t {
+                    Transport::Cli => Err(Failure::from_cli_exit(1, refusals[0])),
+                    _ => Ok(()),
+                }
+            },
+            |_| {},
+        );
+        assert_eq!(tried, vec![Transport::Cli]);
+        assert_eq!(outcome.mode, Mode::Blocked);
+        assert_eq!(outcome.acknowledged_by, None);
     }
 }
