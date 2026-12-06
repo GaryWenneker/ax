@@ -62,19 +62,19 @@ A box is ticked only with the evidence named in `EVIDENCE-11.md`. Ticked at the 
   - no per-version pages;
   - memory stays named as a primary capability (`memory-usp-docs`).
   - *Acceptance:* the doc diff, and the site build passes.
-  - *Not ticked:* the doc diff is in slice 11-F, which is not committed yet; the site build was not run (no `node_modules`, and a build needs the owner's yes). Only the site's `evergreen-docs` test ran (2/2).
-- [ ] **AOO-11-15** The old `docs/specs/agent-orchestration/PLAN.md` status tables are corrected, pointing to this spec. No box in the old SPEC is ticked without evidence.
+  - *Not ticked:* the doc diff is committed in 11-F `db4d5bca`, but the site build was not run (no `node_modules`, and a build needs the owner's yes). Only the site's `evergreen-docs` test ran (2/2).
+- [x] **AOO-11-15** The old `docs/specs/agent-orchestration/PLAN.md` status tables are corrected, pointing to this spec. No box in the old SPEC is ticked without evidence.
   - *Acceptance:* diff.
-  - *Not ticked:* the diff is in slice 11-F, which is not committed yet.
+  - *Evidence:* slice 11-F `db4d5bca` (EVIDENCE-11, requirement table).
 - [ ] **AOO-11-16** (withdrawn: the independent verification is AOO-12-01.)
-- [ ] **AOO-11-17** Follow-up spec drafted for the deferred items, without starting them:
+- [x] **AOO-11-17** Follow-up spec drafted for the deferred items, without starting them:
   - replication of definitions;
   - remote workers;
   - Primary-only scheduling across nodes;
   - new workflow node types;
   - further vendors.
   - *Acceptance:* a draft exists in ax.
-  - *Not ticked:* the draft `agent-orchestration-followup` is stored in ax (version 1) and in `docs/specs/agent-orchestration-followup/SPEC.md`, but slice 11-F is not committed yet.
+  - *Evidence:* the draft `agent-orchestration-followup` is stored in ax (version 1, not execution-ready) and in `docs/specs/agent-orchestration-followup/SPEC.md`, committed in 11-F `db4d5bca`.
 
 - [x] **AOO-11-18** Shared health model: module, service state, scheduler and worker heartbeat, runtime readiness, database health, queue depth, active and blocked runs, all from runtime evidence.
   - *Acceptance:* The health endpoint fields are traced to their sources in tests.
