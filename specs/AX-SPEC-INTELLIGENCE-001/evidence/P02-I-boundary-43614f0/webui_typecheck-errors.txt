@@ -1,0 +1,10 @@
+src/memoryModel.test.ts(381,16): error TS2532: Object is possibly 'undefined'.
+src/memoryModel.test.ts(382,16): error TS2532: Object is possibly 'undefined'.
+src/memoryModel.test.ts(383,16): error TS2532: Object is possibly 'undefined'.
+src/memoryModel.test.ts(384,20): error TS2532: Object is possibly 'undefined'.
+src/memoryModel.test.ts(385,29): error TS2345: Argument of type 'SessionSummary | undefined' is not assignable to parameter of type 'Pick<SessionSummary, "objective" | "notes" | "agent" | "turns"> & { title?: string; }'.
+src/memoryModel.test.ts(386,16): error TS2532: Object is possibly 'undefined'.
+src/memoryModel.test.ts(387,16): error TS2532: Object is possibly 'undefined'.
+src/memoryModel.test.ts(388,20): error TS2532: Object is possibly 'undefined'.
+src/memoryModel.test.ts(402,16): error TS2532: Object is possibly 'undefined'.
+src/memoryModel.test.ts(403,16): error TS2532: Object is possibly 'undefined'.

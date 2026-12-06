@@ -13,9 +13,19 @@ use ax_usage::{ContextBlock, ContextClass};
 use serde_json::{json, Value};
 
 /// Apply the plan with the user configuration at `user_config`.
-pub fn apply_with(user_config: &Path, root: &Path, prompt: &str, blocks: &mut Vec<ContextBlock>) -> Option<Value> {
+pub fn apply_with(
+    user_config: &Path,
+    root: &Path,
+    prompt: &str,
+    blocks: &mut Vec<ContextBlock>,
+) -> Option<Value> {
     let loaded = ax_intelligence::config::load(Some(user_config), root);
-    let on = loaded.config.enabled && loaded.config.capabilities.get("context").is_some_and(|capability| capability.enabled);
+    let on = loaded.config.enabled
+        && loaded
+            .config
+            .capabilities
+            .get("context")
+            .is_some_and(|capability| capability.enabled);
     if !on {
         return None;
     }
@@ -39,7 +49,11 @@ pub fn apply_with(user_config: &Path, root: &Path, prompt: &str, blocks: &mut Ve
     let removed: Vec<(String, &'static str)> = plan
         .dropped
         .iter()
-        .filter(|(id, _)| blocks.iter().any(|block| &block.id == id && block.class == ContextClass::Optional))
+        .filter(|(id, _)| {
+            blocks
+                .iter()
+                .any(|block| &block.id == id && block.class == ContextClass::Optional)
+        })
         .cloned()
         .collect();
     blocks.retain(|block| !removed.iter().any(|(id, _)| id == &block.id));
@@ -62,16 +76,40 @@ mod tests {
     use super::*;
 
     fn block(id: &str, class: ContextClass, text: &str) -> ContextBlock {
-        ContextBlock { id: id.into(), class, text: text.into() }
+        ContextBlock {
+            id: id.into(),
+            class,
+            text: text.into(),
+        }
     }
 
     fn blocks() -> Vec<ContextBlock> {
         vec![
-            block("required", ContextClass::HardRequired, "CRITICAL: never log tokens."),
-            block("rule:auth", ContextClass::HighValue, "Badges are square outline chips."),
-            block("memories", ContextClass::Optional, "The login handler refreshes the session token."),
-            block("memories-copy", ContextClass::Optional, "The login handler refreshes the session token."),
-            block("block:index", ContextClass::Optional, "Index: 400 files, 9000 symbols."),
+            block(
+                "required",
+                ContextClass::HardRequired,
+                "CRITICAL: never log tokens.",
+            ),
+            block(
+                "rule:auth",
+                ContextClass::HighValue,
+                "Badges are square outline chips.",
+            ),
+            block(
+                "memories",
+                ContextClass::Optional,
+                "The login handler refreshes the session token.",
+            ),
+            block(
+                "memories-copy",
+                ContextClass::Optional,
+                "The login handler refreshes the session token.",
+            ),
+            block(
+                "block:index",
+                ContextClass::Optional,
+                "Index: 400 files, 9000 symbols.",
+            ),
         ]
     }
 
@@ -89,7 +127,9 @@ mod tests {
             None,
             Some(json!({"enabled": false, "capabilities": {"context": {"enabled": true}}})),
             Some(json!({"enabled": true, "level": 1})),
-            Some(json!({"enabled": true, "level": 1, "capabilities": {"context": {"enabled": false}}})),
+            Some(
+                json!({"enabled": true, "level": 1, "capabilities": {"context": {"enabled": false}}}),
+            ),
             Some(json!("broken")),
         ] {
             let path = match &value {
@@ -97,7 +137,11 @@ mod tests {
                 None => dir.path().join("missing.json"),
             };
             let mut changed = blocks();
-            assert_eq!(apply_with(&path, dir.path(), prompt, &mut changed), None, "{value:?}");
+            assert_eq!(
+                apply_with(&path, dir.path(), prompt, &mut changed),
+                None,
+                "{value:?}"
+            );
             assert_eq!(changed, blocks(), "{value:?}");
         }
     }
@@ -105,12 +149,28 @@ mod tests {
     #[test]
     fn i2_when_on_only_optional_blocks_are_removed() {
         let dir = tempfile::tempdir().unwrap();
-        let path = config(dir.path(), json!({"enabled": true, "level": 1, "capabilities": {"context": {"enabled": true}}}));
+        let path = config(
+            dir.path(),
+            json!({"enabled": true, "level": 1, "capabilities": {"context": {"enabled": true}}}),
+        );
         let mut changed = blocks();
-        let note = apply_with(&path, dir.path(), "fix the login handler session token", &mut changed).unwrap();
+        let note = apply_with(
+            &path,
+            dir.path(),
+            "fix the login handler session token",
+            &mut changed,
+        )
+        .unwrap();
         let kept: Vec<&str> = changed.iter().map(|b| b.id.as_str()).collect();
-        assert_eq!(kept, ["required", "rule:auth", "memories"], "the copy and the unrelated index line go; the unrelated rule stays");
-        assert_eq!(note["removed"], json!([{"id": "memories-copy", "reason": "duplicate"}, {"id": "block:index", "reason": "not relevant"}]));
+        assert_eq!(
+            kept,
+            ["required", "rule:auth", "memories"],
+            "the copy and the unrelated index line go; the unrelated rule stays"
+        );
+        assert_eq!(
+            note["removed"],
+            json!([{"id": "memories-copy", "reason": "duplicate"}, {"id": "block:index", "reason": "not relevant"}])
+        );
         assert_eq!(note["mode"], "deterministic");
     }
 }

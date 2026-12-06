@@ -124,3 +124,36 @@ Cleanup: `CARGO_TARGET_DIR` (3.9 GiB in the scratchpad) and `slim/dist` deleted;
 | P01-AC06 | PASS | No `crates/` change in P01 |
 
 **P01: VERIFIED** (same-model audits accepted under OD-03).
+
+## P02: Shared capability and memory provider architecture (in progress)
+
+### P02-I boundary run at `43614f0` (OD-05: build here, once), 2026-12-06
+
+Raw output: [`evidence/P02-I-boundary-43614f0/`](evidence/P02-I-boundary-43614f0/) (`summary.txt`, `env.txt`, `clippy_intel-errors.txt`, `webui_typecheck-errors.txt`, `fmt-diffs.txt`).
+
+| Check | Exit | Result |
+|---|---|---|
+| `cargo fmt --all --check` | **1** | Diffs in 16 files: 8 are origin/main's own (pre-existing, P02-I-F010), 8 come from the merge |
+| slim check with intelligence / without / without replication | 0 / 0 / 0 | compiles |
+| ax-intelligence tests | 0 | 209 passed |
+| ax-mcp tests (default / with intelligence) | 0 / 0 | 626 / 632 passed |
+| ax-cli intelligence tests | 0 | 5 passed |
+| ax-orchestrator tests | 0 | 183 passed |
+| clippy with intelligence, `-D warnings` | **101** | `items_after_test_module` in `crates/ax-mcp/src/tools.rs` (P02-I-F011) |
+| default-feature check | 0 | old ax still compiles; its build script wrote into `crates/ax-web/web-ui` (P02-I-F012) |
+| ax-admin web-ui typecheck | **2** | 10 errors in `src/memoryModel.test.ts`, identical on origin/main (P02-I-F009, pre-existing) |
+| ax-admin web-ui tests | 0 | pass |
+| slim release with intelligence | 0 | 48,287,952 bytes (+965,376 vs P01's 47,322,576) |
+| dep_age | 0 | pass |
+
+Cleanup: the 53 GiB target directory, the scratch worktree and the `p02-int` branch are deleted. Tracked old-ax files that the default check rewrote are restored with `git checkout`. Deleting the untracked old-ax build output (`dist/assets`, `node_modules`, `public/material-icons`) was refused by the session permission classifier. It stays uncommitted in the working tree for the owner to remove.
+
+### P02-I-C01 corrective phase (budget: 1 fix round + 1 recheck)
+
+R01 ([round record](execution/rounds/P02-I-C01-R01.json)):
+
+- F011: moved `intelligence_writes` and `intelligence_tool` above `mod tests`.
+- F010: formatted the 9 integration-owned files.
+- After R01, `cargo fmt --all --check` (no build output) reports only origin/main's own 8 files. For `tools.rs` the remaining diff is byte-identical to main's.
+- F009 and the main part of F010 are pre-existing and out of scope.
+- Recheck (clippy with intelligence plus ax-mcp intelligence tests) needs a build and awaits the owner's yes.

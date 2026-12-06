@@ -1,0 +1,13 @@
+{"round":"P02-I-C01-R01","phase":"P02-I-C01","kind":"corrective fix round","spec_revision":"1.1","agent":"orchestrator",
+ "trigger":"P02-I boundary run at candidate 43614f0636dfeaa5f7b75b8de5e8df66a71eec0b (OD-05): clippy_intel exit 101, fmt exit 1, webui_typecheck exit 2",
+ "budget":"1 fix round + 1 recheck",
+ "findings":{
+  "P02-I-F009":{"class":"P3","status":"PRE_EXISTING, out of scope","detail":"crates/ax-admin/web-ui typecheck: 10 TS errors in src/memoryModel.test.ts; the file is identical on origin/main, so the failure predates the merge. Not fixed here (no ax-admin memory work in P02-I)."},
+  "P02-I-F010":{"class":"P1 (integration part) / P3 (main part)","status":"FIXED (integration part); PRE_EXISTING (main part)","detail":"cargo fmt --all --check fails on origin/main itself in 8 files (ax-cli commands/mod.rs, main.rs; ax-mcp tools.rs; ax-usage lib.rs, replication.rs, session_recovery.rs, session_registry.rs, turn_lifecycle.rs). The merge added fmt defects in 9 integration-owned files; these are formatted. The remaining fmt diff is exactly main's set; for tools.rs the remaining diff is byte-identical to main's (rustfmt --check, skip_children). Correction: the boundary note that main's ax-cli files were clean was wrong."},
+  "P02-I-F011":{"class":"P1","status":"FIXED","detail":"clippy items_after_test_module: intelligence_writes and intelligence_tool were appended after mod tests in crates/ax-mcp/src/tools.rs; moved above it."},
+  "P02-I-F012":{"class":"P2 (process)","status":"OPEN","detail":"The default-feature boundary check (cargo check with default features) runs the old-ax ax-web build script, which ran npm/vite in crates/ax-web/web-ui and rewrote tracked dist files plus created untracked dist assets, node_modules and public/material-icons. Tracked files restored with git checkout; deleting the untracked build output was refused by the session's permission classifier, so it remains in the working tree, uncommitted. Future boundaries must not build ax-web (drop check_default or skip its web build)."}
+ },
+ "files_changed":["crates/ax-mcp/src/tools.rs","crates/ax-mcp/src/lib.rs","crates/ax-mcp/src/intelligence_hook.rs","crates/ax-mcp/src/orchestration_host.rs","crates/ax-mcp/src/remote/intelligence_rest.rs","crates/ax-mcp/src/remote/server.rs","crates/ax-mcp/tests/new_tools_smoke.rs","crates/ax-mcp/tests/remote_intelligence.rs","crates/ax-cli/tests/intelligence_cli.rs"],
+ "checks_run":[{"cmd":"cargo fmt --all --check","writes_build_output":false,"result":"exit 1; remaining diffs = origin/main's own 8 files only"}],
+ "builds_run":[],
+ "recheck":"clippy-with-intelligence (and the ax-mcp intelligence tests) needs a build: awaits the owner's yes (slim-ax-only L1)."}

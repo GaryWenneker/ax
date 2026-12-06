@@ -563,7 +563,11 @@ async fn intelligence_tick(roots: &[PathBuf], owner: &str) {
     // without the feature. Only configuration files are read.
     let enabled: Vec<&PathBuf> = roots
         .iter()
-        .filter(|root| ax_intelligence::config::load(Some(&paths.user_config), root).config.enabled)
+        .filter(|root| {
+            ax_intelligence::config::load(Some(&paths.user_config), root)
+                .config
+                .enabled
+        })
         .collect();
     if enabled.is_empty() || !machine_may_run_jobs().await {
         return;
@@ -577,7 +581,8 @@ async fn intelligence_tick(roots: &[PathBuf], owner: &str) {
             continue;
         };
         let now = ax_intelligence::storage::now_ms();
-        if let Err(error) = ax_intelligence::runner::tick(root, db.pool(), &paths, owner, now).await {
+        if let Err(error) = ax_intelligence::runner::tick(root, db.pool(), &paths, owner, now).await
+        {
             tracing::warn!(
                 "AX Intelligence jobs for {}: {}",
                 root.display(),

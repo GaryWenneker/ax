@@ -14,6 +14,8 @@ pub mod engine;
 pub mod event_source;
 pub mod exe_identity;
 pub mod graph_view;
+#[cfg(feature = "intelligence")]
+pub mod intelligence_hook;
 pub mod invoke;
 pub mod links;
 pub mod liveness_watchdog;
@@ -28,8 +30,6 @@ pub mod protocol;
 pub mod proxy;
 pub mod proxy_pump;
 pub mod remote;
-#[cfg(feature = "intelligence")]
-pub mod intelligence_hook;
 pub mod request_context;
 pub mod server;
 pub mod settings_tool;

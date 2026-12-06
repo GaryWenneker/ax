@@ -5444,6 +5444,37 @@ pub fn server_instructions(has_policy: bool) -> String {
     s
 }
 
+/// Whether an `ax_intelligence` call changes something. A build without the
+/// feature has no such tool, so nothing it could change.
+pub fn intelligence_writes(args: &Value) -> bool {
+    #[cfg(feature = "intelligence")]
+    {
+        args.get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|action| {
+                ax_intelligence::dispatch::WRITE_ACTIONS.contains(&action)
+                    || ax_intelligence::actions::WRITE_ACTIONS.contains(&action)
+            })
+    }
+    #[cfg(not(feature = "intelligence"))]
+    {
+        let _ = args;
+        false
+    }
+}
+
+/// `ax_intelligence`: one tool, one `action`. The same JSON as `ax intelligence`.
+#[cfg(feature = "intelligence")]
+async fn intelligence_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "action is required".to_string())?;
+    let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
+    ax_intelligence::dispatch::handle_for_root(ax.project_root(), action, &args, Some(ax.db_pool()))
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7544,40 +7575,4 @@ mod tests {
         .await
         .is_err());
     }
-}
-
-/// Whether an `ax_intelligence` call changes something. A build without the
-/// feature has no such tool, so nothing it could change.
-pub fn intelligence_writes(args: &Value) -> bool {
-    #[cfg(feature = "intelligence")]
-    {
-        args.get("action")
-            .and_then(Value::as_str)
-            .is_some_and(|action| {
-                ax_intelligence::dispatch::WRITE_ACTIONS.contains(&action)
-                    || ax_intelligence::actions::WRITE_ACTIONS.contains(&action)
-            })
-    }
-    #[cfg(not(feature = "intelligence"))]
-    {
-        let _ = args;
-        false
-    }
-}
-
-/// `ax_intelligence`: one tool, one `action`. The same JSON as `ax intelligence`.
-#[cfg(feature = "intelligence")]
-async fn intelligence_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
-    let action = params
-        .get("action")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "action is required".to_string())?;
-    let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
-    ax_intelligence::dispatch::handle_for_root(
-        ax.project_root(),
-        action,
-        &args,
-        Some(ax.db_pool()),
-    )
-    .await
 }

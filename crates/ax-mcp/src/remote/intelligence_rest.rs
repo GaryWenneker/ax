@@ -38,13 +38,18 @@ pub fn is_known(action: &str) -> bool {
 pub fn status_of(code: &str) -> StatusCode {
     match code {
         "permission_denied" => StatusCode::FORBIDDEN,
-        "config_invalid" | "config_escalation" | "unsupported_schema_version" => StatusCode::BAD_REQUEST,
+        "config_invalid" | "config_escalation" | "unsupported_schema_version" => {
+            StatusCode::BAD_REQUEST
+        }
         "too_large" => StatusCode::PAYLOAD_TOO_LARGE,
         "timeout" => StatusCode::GATEWAY_TIMEOUT,
-        "budget_exceeded" | "price_unknown" | "currency_rate_missing" | "budget_coordination_unavailable" => {
-            StatusCode::CONFLICT
+        "budget_exceeded"
+        | "price_unknown"
+        | "currency_rate_missing"
+        | "budget_coordination_unavailable" => StatusCode::CONFLICT,
+        "offline_mode" | "disabled" | "provider_not_allowed" | "blocked_secret" => {
+            StatusCode::UNPROCESSABLE_ENTITY
         }
-        "offline_mode" | "disabled" | "provider_not_allowed" | "blocked_secret" => StatusCode::UNPROCESSABLE_ENTITY,
         "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
         "storage" | "credential_store_unavailable" => StatusCode::INTERNAL_SERVER_ERROR,
         _ => StatusCode::BAD_GATEWAY,
@@ -129,11 +134,18 @@ pub fn openapi() -> Value {
 /// anything else as text.
 pub fn query_args(query: Option<&str>) -> Value {
     let mut args = serde_json::Map::new();
-    for pair in query.unwrap_or("").split('&').filter(|pair| !pair.is_empty()) {
+    for pair in query
+        .unwrap_or("")
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+    {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let value = percent_decode(value);
         let parsed = match key {
-            "limit" | "cursor" | "fromMs" | "toMs" => value.parse::<i64>().map(Value::from).unwrap_or(Value::String(value)),
+            "limit" | "cursor" | "fromMs" | "toMs" => value
+                .parse::<i64>()
+                .map(Value::from)
+                .unwrap_or(Value::String(value)),
             _ => Value::String(value),
         };
         args.insert(percent_decode(key), parsed);
@@ -147,7 +159,8 @@ fn percent_decode(text: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(&String::from_utf8_lossy(&bytes[i + 1..i + 3]), 16) {
+            if let Ok(byte) = u8::from_str_radix(&String::from_utf8_lossy(&bytes[i + 1..i + 3]), 16)
+            {
                 out.push(byte);
                 i += 3;
                 continue;

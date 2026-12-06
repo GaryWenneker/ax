@@ -1,341 +1,352 @@
 {
-  "schema_version": 1,
-  "spec_id": "AX-SPEC-INTELLIGENCE-001",
-  "spec_revision": "1.1",
-  "spec_sha256": "23a05ed7316417e1a3c871c7cb249b541813b4a8ebf67e67308e219543b495e7",
-  "spec_status": "PROPOSED (received from owner 2026-12-06; execution of P00-P01 authorised by the assignment text)",
-  "integration_base": "origin/main",
-  "writing_branch": "claude/new-session-ei5m3p",
-  "base_sha_at_start": "a7a5a83ad1fc44992b040e45311fd3044090b6a3",
-  "ax_mode": "DEGRADED/OFFLINE: no ax MCP server and no ax CLI in the execution container; state persisted in this directory",
-  "governance": {
-    "routine_waits": false,
-    "build_policy": "phase_boundary",
-    "remediation_policy": "phase_boundary",
-    "rebase_after_every_round": true,
-    "persistent_evidence": true,
-    "build_requires_owner_approval": true,
-    "build_requires_owner_approval_source": ".agents/rules/slim-ax-only.mdc",
-    "l5_exception": "OD-03: same-model audits accepted for VERIFIED"
+ "schema_version": 1,
+ "spec_id": "AX-SPEC-INTELLIGENCE-001",
+ "spec_revision": "1.1",
+ "spec_sha256": "23a05ed7316417e1a3c871c7cb249b541813b4a8ebf67e67308e219543b495e7",
+ "spec_status": "PROPOSED (received from owner 2026-12-06; execution of P00-P01 authorised by the assignment text)",
+ "integration_base": "origin/main",
+ "writing_branch": "claude/new-session-ei5m3p",
+ "base_sha_at_start": "a7a5a83ad1fc44992b040e45311fd3044090b6a3",
+ "ax_mode": "DEGRADED/OFFLINE: no ax MCP server and no ax CLI in the execution container; state persisted in this directory",
+ "governance": {
+  "routine_waits": false,
+  "build_policy": "phase_boundary",
+  "remediation_policy": "phase_boundary",
+  "rebase_after_every_round": true,
+  "persistent_evidence": true,
+  "build_requires_owner_approval": true,
+  "build_requires_owner_approval_source": ".agents/rules/slim-ax-only.mdc",
+  "l5_exception": "OD-03: same-model audits accepted for VERIFIED"
+ },
+ "pink_gate": {
+  "status": "PAUSED",
+  "threshold": null,
+  "scoring_enabled": false,
+  "automatic_activation": false,
+  "automatic_corrective_rounds": false,
+  "evidence_collection": true
+ },
+ "phases": {
+  "P00": {
+   "title": "Development governance and evidence infrastructure",
+   "status": "VERIFIED",
+   "steps": {
+    "A": "VERIFIED",
+    "B": "VERIFIED",
+    "C": "VERIFIED",
+    "D": "VERIFIED",
+    "E": "VERIFIED",
+    "F": "VERIFIED",
+    "G": "VERIFIED",
+    "H": "VERIFIED"
+   },
+   "rounds": [
+    "P00-R01",
+    "P00-R02",
+    "P00-C01-R01"
+   ],
+   "last_audit": {
+    "id": "P00-C01-R02",
+    "audited_sha": "cd8cd7a5986f2fc43d315d1a5b8ce4aa57d8bfe8",
+    "result": "PASS (L5: same-model auditor)"
+   },
+   "corrective": {
+    "id": "P00-C01",
+    "budget": {
+     "implementation_rounds": 1,
+     "re_audits": 1
+    },
+    "scope": [
+     "P00-F001",
+     "P00-F002",
+     "P00-F003",
+     "P00-F004",
+     "P00-F007",
+     "P00-F005",
+     "P00-F006",
+     "P00-F009",
+     "P00-F010",
+     "P00-F011",
+     "P00-F012"
+    ]
+   },
+   "verification_blocker": "L5: VERIFIED needs a model-independent reviewer or the owner's recorded exception"
   },
-  "pink_gate": {
-    "status": "PAUSED",
-    "threshold": null,
-    "scoring_enabled": false,
-    "automatic_activation": false,
-    "automatic_corrective_rounds": false,
-    "evidence_collection": true
+  "P01": {
+   "title": "Architecture assessment and baseline",
+   "status": "VERIFIED",
+   "steps": {
+    "A": "VERIFIED",
+    "B": "VERIFIED",
+    "C": "VERIFIED",
+    "D": "VERIFIED",
+    "E": "VERIFIED",
+    "F": "VERIFIED",
+    "G": "VERIFIED",
+    "H": "VERIFIED"
+   },
+   "notes": "P01-R01 read-only audits started concurrently with P00 (spec section 0: \"Begin with P00 and P01\"); P01 will not be marked VERIFIED before P00. P01.F build-dependent measurement BLOCKED on owner build approval (L1).",
+   "acceptance": {
+    "P01-AC01": "PASS",
+    "P01-AC02": "PASS",
+    "P01-AC03": "PASS",
+    "P01-AC04": "PASS",
+    "P01-AC05": "PASS",
+    "P01-AC06": "PASS"
+   },
+   "last_audit": {
+    "id": "P01-C01-R02",
+    "audited_sha": "beab535c4e839932c2665f4762fb984d6a55735e",
+    "result": "PASS except owner-blocked AC04/AC05 (L5)"
+   },
+   "rounds": [
+    "P01-R01",
+    "P01-R02",
+    "P01-R03",
+    "P01-R04",
+    "P01-C01-R01",
+    "P01-C01-R02"
+   ],
+   "boundary": {
+    "candidate": "db04d5bb50c5fa16f03ca9a71d109c6cf466bdcb",
+    "evidence": "evidence/P01-baseline-db04d5b/"
+   }
   },
-  "phases": {
-    "P00": {
-      "title": "Development governance and evidence infrastructure",
-      "status": "VERIFIED",
-      "steps": {
-        "A": "VERIFIED",
-        "B": "VERIFIED",
-        "C": "VERIFIED",
-        "D": "VERIFIED",
-        "E": "VERIFIED",
-        "F": "VERIFIED",
-        "G": "VERIFIED",
-        "H": "VERIFIED"
-      },
-      "rounds": [
-        "P00-R01",
-        "P00-R02",
-        "P00-C01-R01"
-      ],
-      "last_audit": {
-        "id": "P00-C01-R02",
-        "audited_sha": "cd8cd7a5986f2fc43d315d1a5b8ce4aa57d8bfe8",
-        "result": "PASS (L5: same-model auditor)"
-      },
-      "corrective": {
-        "id": "P00-C01",
-        "budget": {
-          "implementation_rounds": 1,
-          "re_audits": 1
-        },
-        "scope": [
-          "P00-F001",
-          "P00-F002",
-          "P00-F003",
-          "P00-F004",
-          "P00-F007",
-          "P00-F005",
-          "P00-F006",
-          "P00-F009",
-          "P00-F010",
-          "P00-F011",
-          "P00-F012"
-        ]
-      },
-      "verification_blocker": "L5: VERIFIED needs a model-independent reviewer or the owner's recorded exception"
-    },
-    "P01": {
-      "title": "Architecture assessment and baseline",
-      "status": "VERIFIED",
-      "steps": {
-        "A": "VERIFIED",
-        "B": "VERIFIED",
-        "C": "VERIFIED",
-        "D": "VERIFIED",
-        "E": "VERIFIED",
-        "F": "VERIFIED",
-        "G": "VERIFIED",
-        "H": "VERIFIED"
-      },
-      "notes": "P01-R01 read-only audits started concurrently with P00 (spec section 0: \"Begin with P00 and P01\"); P01 will not be marked VERIFIED before P00. P01.F build-dependent measurement BLOCKED on owner build approval (L1).",
-      "acceptance": {
-        "P01-AC01": "PASS",
-        "P01-AC02": "PASS",
-        "P01-AC03": "PASS",
-        "P01-AC04": "PASS",
-        "P01-AC05": "PASS",
-        "P01-AC06": "PASS"
-      },
-      "last_audit": {
-        "id": "P01-C01-R02",
-        "audited_sha": "beab535c4e839932c2665f4762fb984d6a55735e",
-        "result": "PASS except owner-blocked AC04/AC05 (L5)"
-      },
-      "rounds": [
-        "P01-R01",
-        "P01-R02",
-        "P01-R03",
-        "P01-R04",
-        "P01-C01-R01",
-        "P01-C01-R02"
-      ],
-      "boundary": {
-        "candidate": "db04d5bb50c5fa16f03ca9a71d109c6cf466bdcb",
-        "evidence": "evidence/P01-baseline-db04d5b/"
-      }
-    },
-    "P02": {
-      "title": "Shared capability and memory provider architecture",
-      "status": "IN_PROGRESS",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      },
-      "blocked_by": [],
-      "integration": {
-        "id": "P02-I",
-        "plan": "plans/P02-I-integration-plan.md",
-        "rounds": [
-          "P02-I-R01 (merge 07839f39)",
-          "P02-I-R02 (static review)",
-          "P02-I-R03 (b6fddf83)"
-        ],
-        "open_findings": [
-          "P02-I-F003 (client token scope on ax_intelligence, P2, P02)"
-        ]
-      }
-    },
-    "P03": {
-      "title": "Universal agent seeding foundation",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P04": {
-      "title": "Interface resolution, fallback and offline operation",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P05": {
-      "title": "Selective seeding and vendor integration",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P06": {
-      "title": "Knowledge consolidation engine",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P07": {
-      "title": "Reflection dataset generation",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P08": {
-      "title": "Optional training runtime and MeMo research prototype",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P09": {
-      "title": "Versioned memory model registry",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P10": {
-      "title": "Hybrid intelligence router and evidence verification",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P11": {
-      "title": "Continuous learning scheduler",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P12": {
-      "title": "Complete MCP, CLI and REST integration",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P13": {
-      "title": "AX Admin, settings and management interface",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P14": {
-      "title": "Security, replication and model revocation",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P15": {
-      "title": "Benchmarking, optimisation and release gates",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
-    },
-    "P16": {
-      "title": "Distribution, documentation and production release",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
+  "P02": {
+   "title": "Shared capability and memory provider architecture",
+   "status": "IN_PROGRESS",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   },
+   "blocked_by": [],
+   "integration": {
+    "id": "P02-I",
+    "plan": "plans/P02-I-integration-plan.md",
+    "rounds": [
+     "P02-I-R01 (merge 07839f39)",
+     "P02-I-R02 (static review)",
+     "P02-I-R03 (b6fddf83)",
+     "P02-I boundary at 43614f06 (OD-05): FAIL fmt/clippy/typecheck",
+     "P02-I-C01-R01 (corrective fixes)"
+    ],
+    "open_findings": [
+     "P02-I-F003 (client token scope on ax_intelligence, P2, P02)",
+     "P02-I-F009 (pre-existing web-ui typecheck on main, P3, out of scope)",
+     "P02-I-F010 main part (pre-existing fmt debt on main, P3, out of scope)",
+     "P02-I-F012 (boundary default check builds old-ax web UI, P2 process)"
+    ],
+    "status": "AWAITING_VERIFICATION",
+    "corrective": {
+     "id": "P02-I-C01",
+     "status": "AWAITING_VERIFICATION",
+     "recheck": "clippy with intelligence; awaits owner build yes"
     }
+   }
   },
-  "integration_base_source": "git remote show origin -> HEAD branch: main (2026-12-06); no other base assigned",
-  "owner_decisions": "OWNER-DECISIONS.md"
+  "P03": {
+   "title": "Universal agent seeding foundation",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P04": {
+   "title": "Interface resolution, fallback and offline operation",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P05": {
+   "title": "Selective seeding and vendor integration",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P06": {
+   "title": "Knowledge consolidation engine",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P07": {
+   "title": "Reflection dataset generation",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P08": {
+   "title": "Optional training runtime and MeMo research prototype",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P09": {
+   "title": "Versioned memory model registry",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P10": {
+   "title": "Hybrid intelligence router and evidence verification",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P11": {
+   "title": "Continuous learning scheduler",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P12": {
+   "title": "Complete MCP, CLI and REST integration",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P13": {
+   "title": "AX Admin, settings and management interface",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P14": {
+   "title": "Security, replication and model revocation",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P15": {
+   "title": "Benchmarking, optimisation and release gates",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  },
+  "P16": {
+   "title": "Distribution, documentation and production release",
+   "status": "NOT_STARTED",
+   "steps": {
+    "A": "NOT_STARTED",
+    "B": "NOT_STARTED",
+    "C": "NOT_STARTED",
+    "D": "NOT_STARTED",
+    "E": "NOT_STARTED",
+    "F": "NOT_STARTED",
+    "G": "NOT_STARTED",
+    "H": "NOT_STARTED"
+   }
+  }
+ },
+ "integration_base_source": "git remote show origin -> HEAD branch: main (2026-12-06); no other base assigned",
+ "owner_decisions": "OWNER-DECISIONS.md"
 }

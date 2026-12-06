@@ -1,0 +1,19 @@
+error: items after a test module
+    --> crates/ax-mcp/src/tools.rs:5448:1
+     |
+5448 | mod tests {
+     | ^^^^^^^^^
+...
+7551 | pub fn intelligence_writes(args: &Value) -> bool {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+7570 | async fn intelligence_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#items_after_test_module
+     = note: `-D clippy::items-after-test-module` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::items_after_test_module)]`
+     = help: move the items to before the test module was defined
+
+error: could not compile `ax-mcp` (lib test) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...

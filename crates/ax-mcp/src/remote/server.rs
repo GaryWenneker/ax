@@ -381,7 +381,9 @@ fn intelligence_routes() -> Router<RemoteState> {
             )
             .route(
                 "/v1/openapi/intelligence.json",
-                get(|| async { no_store(Json(super::intelligence_rest::openapi()).into_response()) }),
+                get(|| async {
+                    no_store(Json(super::intelligence_rest::openapi()).into_response())
+                }),
             )
     }
     #[cfg(not(feature = "intelligence"))]
@@ -405,7 +407,11 @@ async fn intelligence_rest(
     };
     let (principal, project, _client) = {
         let Ok(_authenticating) = state.authenticating.clone().try_acquire_owned() else {
-            return fail(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "Server is busy");
+            return fail(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "Server is busy",
+            );
         };
         match authorize(&state, &headers, &project_id).await {
             Ok(v) => v,
@@ -413,22 +419,50 @@ async fn intelligence_rest(
         }
     };
     if !principal.can_admin(&project) {
-        return fail(StatusCode::FORBIDDEN, "permission_denied", "AX Intelligence needs ax:admin and an admin grant on this project");
+        return fail(
+            StatusCode::FORBIDDEN,
+            "permission_denied",
+            "AX Intelligence needs ax:admin and an admin grant on this project",
+        );
     }
     if !rest::is_known(&action) {
-        return fail(StatusCode::NOT_FOUND, "not_found", "Not an action of AX Intelligence");
+        return fail(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Not an action of AX Intelligence",
+        );
     }
     let write = rest::is_write(&action);
     if method == axum::http::Method::GET && write {
-        return fail(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "This action changes something; use POST");
+        return fail(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+            "This action changes something; use POST",
+        );
     }
     let args = if method == axum::http::Method::POST && !body.is_empty() {
-        if headers.get("content-type").and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next()).map(str::trim) != Some("application/json") {
-            return fail(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type", "Content-Type must be application/json");
+        if headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .map(str::trim)
+            != Some("application/json")
+        {
+            return fail(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type",
+                "Content-Type must be application/json",
+            );
         }
         match serde_json::from_slice::<Value>(&body) {
             Ok(value @ Value::Object(_)) => value,
-            _ => return fail(StatusCode::BAD_REQUEST, "config_invalid", "The body must be a JSON object of arguments"),
+            _ => {
+                return fail(
+                    StatusCode::BAD_REQUEST,
+                    "config_invalid",
+                    "The body must be a JSON object of arguments",
+                )
+            }
         }
     } else if method == axum::http::Method::GET {
         super::intelligence_rest::query_args(uri.query())
@@ -436,10 +470,18 @@ async fn intelligence_rest(
         json!({})
     };
     let Ok(_principal_permit) = state.principal_slots(&principal.id).try_acquire_owned() else {
-        return fail(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "Too many requests in flight for this connection");
+        return fail(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "Too many requests in flight for this connection",
+        );
     };
     let Ok(_permit) = state.concurrency.clone().try_acquire_owned() else {
-        return fail(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "Server is busy");
+        return fail(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "Server is busy",
+        );
     };
     // A write runs alone on the project, as an index-changing MCP call does.
     let mut _slot = None;
@@ -448,7 +490,11 @@ async fn intelligence_rest(
     let _read_guard;
     if write {
         let Ok(slot) = state.admin_slots.clone().try_acquire_owned() else {
-            return fail(StatusCode::TOO_MANY_REQUESTS, "rate_limited", "Too many changing operations are running; try again later");
+            return fail(
+                StatusCode::TOO_MANY_REQUESTS,
+                "rate_limited",
+                "Too many changing operations are running; try again later",
+            );
         };
         _slot = Some(slot);
         _write_guard = Some(lock.clone().write_owned().await);
@@ -458,22 +504,50 @@ async fn intelligence_rest(
         _write_guard = None;
     }
     let db_path = project.root.join(".ax").join("ax.db");
-    let db = if db_path.is_file() { ax_db::Database::open(&db_path).await.ok() } else { None };
-    let run = ax_intelligence::dispatch::handle_for_root(&project.root, &action, &args, db.as_ref().map(ax_db::Database::pool));
+    let db = if db_path.is_file() {
+        ax_db::Database::open(&db_path).await.ok()
+    } else {
+        None
+    };
+    let run = ax_intelligence::dispatch::handle_for_root(
+        &project.root,
+        &action,
+        &args,
+        db.as_ref().map(ax_db::Database::pool),
+    );
     let outcome = match tokio::time::timeout(state.admin_timeout, run).await {
         Ok(outcome) => outcome,
-        Err(_) => return fail(StatusCode::GATEWAY_TIMEOUT, "timeout", "The action did not finish in time"),
+        Err(_) => {
+            return fail(
+                StatusCode::GATEWAY_TIMEOUT,
+                "timeout",
+                "The action did not finish in time",
+            )
+        }
     };
     match outcome {
         Ok(value) => {
             if write {
-                admin_audit(&principal, _client.as_ref(), "intelligence_action", &action, "intelligence_change", json!({ "project": project.id })).await;
+                admin_audit(
+                    &principal,
+                    _client.as_ref(),
+                    "intelligence_action",
+                    &action,
+                    "intelligence_change",
+                    json!({ "project": project.id }),
+                )
+                .await;
             }
             no_store(Json(value).into_response())
         }
         Err(body) => {
-            let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| rest::error_body("storage", &body));
-            let code = parsed.pointer("/error/code").and_then(Value::as_str).unwrap_or("storage").to_string();
+            let parsed: Value =
+                serde_json::from_str(&body).unwrap_or_else(|_| rest::error_body("storage", &body));
+            let code = parsed
+                .pointer("/error/code")
+                .and_then(Value::as_str)
+                .unwrap_or("storage")
+                .to_string();
             no_store((rest::status_of(&code), Json(parsed)).into_response())
         }
     }
