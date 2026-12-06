@@ -1,0 +1,25 @@
+[package]
+name = "ax-intelligence"
+version = "2026.3.0"
+edition = "2021"
+description = "Optional AX Intelligence layer: model gateway, policy, budget, cache and capabilities. Off by default; ax runs without it."
+
+[dependencies]
+ax-db = { workspace = true }
+ax-utils = { workspace = true }
+async-trait = { workspace = true }
+blake3 = { workspace = true }
+## OS credential store, same features as ax-admin and ax-replication-setup.
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+regex = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+## Already in the tree through keyring; clears a secret from memory on drop.
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"

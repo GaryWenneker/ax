@@ -409,6 +409,10 @@ pub fn service_options(root: &Path, host: &str) -> ServiceOptions {
 #[derive(Default)]
 pub struct Services {
     running: Vec<Supervisor>,
+    /// AX Intelligence jobs (ADR-000, D11 reconciled): one loop per host,
+    /// driven from here instead of a second loop in each server.
+    #[cfg(feature = "intelligence")]
+    intelligence: Option<IntelligenceLoop>,
 }
 
 impl Services {
@@ -428,7 +432,14 @@ impl Services {
                 ),
             }
         }
-        Self { running }
+        Self {
+            running,
+            #[cfg(feature = "intelligence")]
+            intelligence: Some(IntelligenceLoop::start(
+                roots.to_vec(),
+                format!("{host}:{}", std::process::id()),
+            )),
+        }
     }
 
     /// The health of each supervisor, for status answers.
@@ -439,13 +450,29 @@ impl Services {
     /// A handle that asks every supervisor to stop at once; a host fires it
     /// as soon as its shutdown signal arrives.
     pub fn stopper(&self) -> Stopper {
-        Stopper(self.running.iter().map(Supervisor::stopper).collect())
+        Stopper {
+            supervisors: self.running.iter().map(Supervisor::stopper).collect(),
+            #[cfg(feature = "intelligence")]
+            intelligence: self.intelligence.as_ref().map(|jobs| jobs.stop.clone()),
+        }
     }
 
     /// Stop every supervisor together: no new claims anywhere, running runs
     /// get their grace period in parallel, leases are released.
     pub async fn stop(self) {
         self.stopper().signal();
+        // A tick in a provider call gets the same kind of grace period as a
+        // run; after it the loop is cancelled.
+        #[cfg(feature = "intelligence")]
+        if let Some(jobs) = self.intelligence {
+            let abort = jobs.join.abort_handle();
+            if tokio::time::timeout(std::time::Duration::from_secs(10), jobs.join)
+                .await
+                .is_err()
+            {
+                abort.abort();
+            }
+        }
         let joins = self.running.into_iter().map(Supervisor::join);
         futures_join_all(joins).await;
     }
@@ -453,12 +480,109 @@ impl Services {
 
 /// Stops all supervisors of a host.
 #[derive(Clone, Default)]
-pub struct Stopper(Vec<ax_orchestrator::service::Stopper>);
+pub struct Stopper {
+    supervisors: Vec<ax_orchestrator::service::Stopper>,
+    #[cfg(feature = "intelligence")]
+    intelligence: Option<Arc<tokio::sync::watch::Sender<bool>>>,
+}
 
 impl Stopper {
     pub fn signal(&self) {
-        for stopper in &self.0 {
+        for stopper in &self.supervisors {
             stopper.signal();
+        }
+        #[cfg(feature = "intelligence")]
+        if let Some(stop) = &self.intelligence {
+            let _ = stop.send(true);
+        }
+    }
+}
+
+/// The AX Intelligence job loop of one host: once a minute, one runner tick
+/// per project. The runner does nothing while intelligence is off.
+#[cfg(feature = "intelligence")]
+struct IntelligenceLoop {
+    stop: Arc<tokio::sync::watch::Sender<bool>>,
+    join: tokio::task::JoinHandle<()>,
+}
+
+#[cfg(feature = "intelligence")]
+impl IntelligenceLoop {
+    fn start(roots: Vec<PathBuf>, owner: String) -> Self {
+        let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let join = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = interval.tick() => {}
+                    changed = stopped.changed() => {
+                        // Every sender gone without a stop: stop as well,
+                        // rather than tick back to back.
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                }
+                if *stopped.borrow() {
+                    break;
+                }
+                intelligence_tick(&roots, &owner).await;
+            }
+        });
+        Self {
+            stop: Arc::new(stop),
+            join,
+        }
+    }
+}
+
+/// Same rule as the orchestration supervisor: a Replica runs no jobs, and
+/// neither does a machine whose replication role cannot be read.
+#[cfg(feature = "intelligence")]
+async fn machine_may_run_jobs() -> bool {
+    let Ok(path) = ax_global_db::global_db_path() else {
+        return false;
+    };
+    let Ok(global) = ax_global_db::open_and_init(&path).await else {
+        return false;
+    };
+    match ax_orchestrator::service::replication_role(&global).await {
+        Ok(Some(role)) => !role.eq_ignore_ascii_case("replica"),
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
+#[cfg(feature = "intelligence")]
+async fn intelligence_tick(roots: &[PathBuf], owner: &str) {
+    let Some(paths) = ax_intelligence::dispatch::Paths::from_env() else {
+        return;
+    };
+    // While intelligence is off nothing is opened: ax works as it does
+    // without the feature. Only configuration files are read.
+    let enabled: Vec<&PathBuf> = roots
+        .iter()
+        .filter(|root| ax_intelligence::config::load(Some(&paths.user_config), root).config.enabled)
+        .collect();
+    if enabled.is_empty() || !machine_may_run_jobs().await {
+        return;
+    }
+    for root in enabled {
+        let db_path = root.join(".ax").join("ax.db");
+        if !db_path.is_file() {
+            continue;
+        }
+        let Ok(db) = ax_db::Database::open(&db_path).await else {
+            continue;
+        };
+        let now = ax_intelligence::storage::now_ms();
+        if let Err(error) = ax_intelligence::runner::tick(root, db.pool(), &paths, owner, now).await {
+            tracing::warn!(
+                "AX Intelligence jobs for {}: {}",
+                root.display(),
+                error.code()
+            );
         }
     }
 }

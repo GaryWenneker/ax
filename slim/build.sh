@@ -24,7 +24,7 @@ if [ "$platform" = native ]; then
     target_dir="${CARGO_TARGET_DIR:-$root/target-slim}"
     [ -n "${AX_LTO:-}" ] && export CARGO_PROFILE_RELEASE_SLIM_LTO="$AX_LTO"
     (cd "$root" && CARGO_TARGET_DIR="$target_dir" cargo build --locked -p ax-cli \
-        --no-default-features --features "${AX_FEATURES-minimal-grammars mimalloc replication}" \
+        --no-default-features --features "${AX_FEATURES-minimal-grammars mimalloc replication intelligence}" \
         --profile release-slim)
     out="$root/slim/dist/ax-$system-$(uname -m)"
     mkdir -p "$root/slim/dist"
@@ -43,7 +43,7 @@ if [ -z "$platform" ] && [ "$engine" = podman ]; then
     platform="linux/$(podman info --format '{{.Host.Arch}}')"
 fi
 [ -n "$platform" ] && set -- "$@" --platform "$platform"
-# AX_FEATURES overrides the Dockerfile default ("minimal-grammars mimalloc replication").
+# AX_FEATURES overrides the Dockerfile default ("minimal-grammars mimalloc replication intelligence").
 [ -n "${AX_FEATURES+set}" ] && set -- "$@" --build-arg "AX_FEATURES=$AX_FEATURES"
 # AX_LTO=thin for container engines with less than ~6 GB of memory.
 [ -n "${AX_LTO:-}" ] && set -- "$@" --build-arg "AX_LTO=$AX_LTO"

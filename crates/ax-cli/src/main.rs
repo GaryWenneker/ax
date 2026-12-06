@@ -760,6 +760,21 @@ enum Commands {
         #[command(subcommand)]
         action: Option<OffloadCommands>,
     },
+    /// AX Intelligence. Optional, off by default.
+    #[cfg(feature = "intelligence")]
+    #[command(long_about = help_text::INTELLIGENCE_LONG)]
+    Intelligence {
+        #[arg(long, help = "Project root. Defaults to the current directory")]
+        path: Option<String>,
+        #[arg(long, help = "Print the JSON the MCP tool returns")]
+        json: bool,
+        #[arg(long = "set", value_name = "KEY=VALUE", help = "One argument of the action; a value that parses as JSON is JSON")]
+        set: Vec<String>,
+        #[arg(long, value_name = "FILE", help = "Arguments as a JSON object from a file, or '-' for standard input")]
+        input: Option<String>,
+        #[arg(value_name = "ACTION", help = "The action, as words: status, provider list, budget set, spec validate")]
+        words: Vec<String>,
+    },
     /// Neural Intelligence. Required. ax.json cannot turn it off.
     Neural {
         #[arg(long, help = "Project root. Defaults to the current directory")]
@@ -3568,6 +3583,14 @@ async fn async_main() {
             }
             None => commands::offload::run(Some("status".into()), None, None),
         },
+        #[cfg(feature = "intelligence")]
+        Some(Commands::Intelligence {
+            path,
+            json,
+            set,
+            input,
+            words,
+        }) => commands::intelligence::run(path, words, set, input, json).await,
         Some(Commands::Neural { path, action }) => match commands::neural::project_root(path) {
             Err(error) => Err(error),
             Ok(root) => match action {
@@ -3905,6 +3928,8 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Global { .. }) => Some("global".into()),
         Some(Commands::Mcp { .. }) => Some("mcp".into()),
         Some(Commands::Offload { .. }) => Some("offload".into()),
+        #[cfg(feature = "intelligence")]
+        Some(Commands::Intelligence { .. }) => Some("intelligence".into()),
         Some(Commands::Neural { .. }) => Some("neural".into()),
         Some(Commands::Web { .. }) => Some("web".into()),
         Some(Commands::Desktop { .. }) => Some("desktop".into()),

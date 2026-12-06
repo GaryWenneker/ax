@@ -28,6 +28,8 @@ pub mod protocol;
 pub mod proxy;
 pub mod proxy_pump;
 pub mod remote;
+#[cfg(feature = "intelligence")]
+pub mod intelligence_hook;
 pub mod request_context;
 pub mod server;
 pub mod settings_tool;

@@ -98,3 +98,13 @@ Task: AX-SPEC-INTELLIGENCE-001/P01/G, round P01-R03; amended in corrective round
 |---|---|---|---|
 | P01-F601 | ADR-000 needs an owner decision before P02 can be planned without duplication. | P1 | Yes, P02+ |
 | P01-F602 | Every ADR is PROPOSED; none is approved. | P2 | Yes, for VERIFIED of P01-AC05 ("interface ownership clear") |
+
+## ADR-000 outcome: integration P02-I (2026-12-06)
+
+Applied in the merge of `891c8200` into the writing branch ([plan](../plans/P02-I-integration-plan.md)).
+
+- **D11 job runner: kept, re-driven.** `jobs.rs` and `runner.rs` stay. The per-server 60 s loop in `remote/server.rs` is removed. One `IntelligenceLoop` per host is started from `ax_mcp::orchestration_host::Services`, so it now runs under both `ax mcp remote serve` and `ax server run`, and it stops through the same `Stopper`. A Replica (by `ax_orchestrator::service::replication_role`), or a machine whose role cannot be read, runs no intelligence jobs. That is the orchestration supervisor's rule, on top of the runner's own node-file check. Follow-up (P04): intelligence job kinds become non-agent orchestrator jobs.
+- **D4 `~/.ax/intelligence.db`: kept.** It resolves through `ax_utils::paths::home_dir()` (`AX_HOME_DIR`), the same as `~/.ax/global.db`. No change was needed.
+- **Learning: kept as settings-profile versioning plus the human-approved promotion gate.** The test `adr_006_no_intelligence_table_records_a_model_artifact` (`crates/ax-intelligence/tests/storage.rs`) forbids model, adapter or weight columns. Model lifecycle stays in `ax-neural` (ADR-006).
+- **D5 feature defaults: kept.** The ax-intelligence spec (approved 2026-11-29) puts `intelligence` in the slim build, the slim Dockerfile, the release headless build and the CI headless check, with a CI check without it. It is off at run time until enabled.
+- **Crate version** aligned to the workspace (`2026.3.0`).

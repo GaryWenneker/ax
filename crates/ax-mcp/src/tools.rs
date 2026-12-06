@@ -438,6 +438,8 @@ impl ToolHandler {
                 ax_neural::dispatch::handle(ax.project_root(), name, &params, Some(ax.db_pool()))
                     .await
             }
+            #[cfg(feature = "intelligence")]
+            "ax_intelligence" => intelligence_tool(ax, params).await,
             _ => Err(format!("unknown tool: {}", name)),
         }
     }
@@ -1459,6 +1461,11 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     {
         blocks.push(block);
     }
+    #[cfg(feature = "intelligence")]
+    let intelligence_note =
+        crate::intelligence_hook::apply(ax.project_root(), &prompt, &mut blocks);
+    #[cfg(feature = "intelligence")]
+    stages.lap("intelligence");
     let ranked = crate::neural_tool::maybe_reorder(ax.project_root(), &prompt, &mut blocks);
     stages.lap("neural");
     out = match &ranked {
@@ -1473,6 +1480,10 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     };
     if let Some(outcome) = &ranked {
         crate::neural_tool::record_totals(ax.db_pool(), ax.project_root(), outcome).await;
+    }
+    #[cfg(feature = "intelligence")]
+    if let (Some(note), Some(object)) = (intelligence_note, out.as_object_mut()) {
+        object.insert("intelligence".to_string(), note);
     }
     let included: Vec<String> = out["contextBudget"]["included"]
         .as_array()
@@ -7533,4 +7544,40 @@ mod tests {
         .await
         .is_err());
     }
+}
+
+/// Whether an `ax_intelligence` call changes something. A build without the
+/// feature has no such tool, so nothing it could change.
+pub fn intelligence_writes(args: &Value) -> bool {
+    #[cfg(feature = "intelligence")]
+    {
+        args.get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|action| {
+                ax_intelligence::dispatch::WRITE_ACTIONS.contains(&action)
+                    || ax_intelligence::actions::WRITE_ACTIONS.contains(&action)
+            })
+    }
+    #[cfg(not(feature = "intelligence"))]
+    {
+        let _ = args;
+        false
+    }
+}
+
+/// `ax_intelligence`: one tool, one `action`. The same JSON as `ax intelligence`.
+#[cfg(feature = "intelligence")]
+async fn intelligence_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "action is required".to_string())?;
+    let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
+    ax_intelligence::dispatch::handle_for_root(
+        ax.project_root(),
+        action,
+        &args,
+        Some(ax.db_pool()),
+    )
+    .await
 }
