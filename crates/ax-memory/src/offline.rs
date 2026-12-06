@@ -23,6 +23,16 @@
 //! are mapped to canonical ids once (`offline_id_map`); later events that
 //! name the same provisional id resolve to the same canonical id.
 //!
+//! Times: a memory, session or turn keeps the event's `created_at` (the
+//! moment the agent captured it, clamped to this machine's clock), or the
+//! import time when the event has none. The import time itself is
+//! `offline_applied.applied_at` of the event.
+//!
+//! Permissions are those in force at import ([`Importer::permitted`]), not
+//! those of the moment of capture: a memory that names files outside the
+//! project is refused as `ax_remember` refuses it (`foreign_memory_path`),
+//! and the event waits in `conflicts/` with receipt `unauthorized`.
+//!
 //! [`sync_offline`] is the bounded entry point for triggers (startup,
 //! preflight, recovery of a transport, session boundaries).
 
@@ -276,6 +286,13 @@ fn store_error(e: impl std::fmt::Display) -> ImportError {
     ImportError::new(e.to_string())
 }
 
+/// When the event happened, in Unix milliseconds: its `created_at` (never
+/// later than now), else now.
+fn event_time(event: &Validated) -> i64 {
+    let now = now_ms_pub();
+    ax_offline::validate::capture_time_ms(&event.event, now).unwrap_or(now)
+}
+
 fn text(payload: &Value, key: &str) -> Option<String> {
     payload
         .get(key)
@@ -418,7 +435,8 @@ fn new_memory(event: &Validated) -> Option<NewMemory> {
             .take(120)
             .collect()
     });
-    let now = now_ms_pub();
+    // The capture time, not the import time (P04 decision 4).
+    let at = event_time(event);
     Some(NewMemory {
         row: MemoryRow {
             id: event.event.event_id.clone(),
@@ -431,8 +449,8 @@ fn new_memory(event: &Validated) -> Option<NewMemory> {
             confidence: 1.0,
             source: OFFLINE_SOURCE.into(),
             enabled: true,
-            created_at: now,
-            updated_at: now,
+            created_at: at,
+            updated_at: at,
         },
         triggers: list(payload, "triggers"),
     })
@@ -518,16 +536,7 @@ async fn insert_tx(
         return Ok(TxOutcome::Recorded(hash, ids));
     }
     let (session, turn) = event_ids(&mut tx, event).await?;
-    if !insert_memory_in(
-        &mut tx,
-        event,
-        row,
-        embedding,
-        session.as_deref(),
-        turn.as_deref(),
-    )
-    .await?
-    {
+    if !insert_memory_in(&mut tx, row, embedding, session.as_deref(), turn.as_deref()).await? {
         return Ok(TxOutcome::Conflict("memory_id_taken"));
     }
     record_applied(&mut tx, event, canonical).await?;
@@ -539,7 +548,6 @@ async fn insert_tx(
 /// taken (an existing or purged memory); nothing is written then.
 async fn insert_memory_in(
     tx: &mut sqlx::SqliteConnection,
-    _event: &Validated,
     row: &MemoryRow,
     embedding: &[u8],
     session: Option<&str>,
@@ -598,16 +606,19 @@ async fn activity_tx(
     let Some(session) = session else {
         return Ok((TxOutcome::Conflict("missing_session_id"), ids));
     };
-    let now = now_ms_pub();
+    // When the agent did this, not when ax imported it. An event that
+    // arrives late can only move `created_at` earlier and `updated_at` later.
+    let at = event_time(event);
     sqlx::query(
         "INSERT INTO agent_sessions (id, project_id, created_at, updated_at, cache_namespace)
          VALUES (?, ?, ?, ?, '')
-         ON CONFLICT(id) DO UPDATE SET updated_at = MAX(updated_at, excluded.updated_at)",
+         ON CONFLICT(id) DO UPDATE SET created_at = MIN(created_at, excluded.created_at),
+                                       updated_at = MAX(updated_at, excluded.updated_at)",
     )
     .bind(&session)
     .bind(project)
-    .bind(now)
-    .bind(now)
+    .bind(at)
+    .bind(at)
     .execute(&mut *tx)
     .await?;
     ids.insert("session_id".to_string(), session.clone());
@@ -640,7 +651,7 @@ async fn activity_tx(
                     .bind(&turn)
                     .bind(&session)
                     .bind(&session)
-                    .bind(now)
+                    .bind(at)
                     .bind(prompt)
                     .execute(&mut *tx)
                     .await?;
@@ -660,7 +671,7 @@ async fn activity_tx(
                     "UPDATE agent_turns SET ended_at = ?, outcome = COALESCE(?, outcome),
                      files = CASE WHEN ? = '[]' THEN files ELSE ? END WHERE id = ?",
                 )
-                .bind(now)
+                .bind(at)
                 .bind(outcome.map(|o| o.chars().take(20_000).collect::<String>()))
                 .bind(serde_json::to_string(&files).unwrap_or_else(|_| "[]".into()))
                 .bind(serde_json::to_string(&files).unwrap_or_else(|_| "[]".into()))
@@ -674,16 +685,7 @@ async fn activity_tx(
     }
     if let Some((row, embedding)) = memory {
         let turn = ids.get("turn_id").cloned();
-        if insert_memory_in(
-            &mut tx,
-            event,
-            row,
-            embedding,
-            Some(&session),
-            turn.as_deref(),
-        )
-        .await?
-        {
+        if insert_memory_in(&mut tx, row, embedding, Some(&session), turn.as_deref()).await? {
             ids.insert("memory_id".to_string(), row.id.clone());
         }
     }
@@ -732,7 +734,9 @@ async fn update_tx(
         source: OFFLINE_SOURCE.into(),
         enabled: true,
         created_at: 0,
-        updated_at: now_ms_pub().max(updated_at + 1),
+        // The edit's capture time, kept after the stored revision so the
+        // revision check of a later edit still sees a newer value.
+        updated_at: event_time(event).max(updated_at + 1),
     };
     let (vector, model) = crate::embed::embed_labeled(&format!(
         "{} {} {}",
@@ -782,7 +786,35 @@ fn decide(outcome: TxOutcome, event: &Validated, ids: BTreeMap<String, String>) 
     }
 }
 
+/// Why the permissions in force now deny `event`, or `None` when they allow
+/// it. The same checks the online writes make (`ax_remember` refuses a
+/// memory that names files outside the project). Without a project root
+/// there is nothing to check paths against, and nothing is denied.
+pub fn denied_now(project_root: Option<&Path>, event: &Validated) -> Option<String> {
+    let writes_memory_files = matches!(
+        event.event_type,
+        EventType::MemoryCreated
+            | EventType::DecisionRecorded
+            | EventType::LessonLearned
+            | EventType::MemoryUpdated
+    );
+    if !writes_memory_files {
+        return None;
+    }
+    let root = project_root?;
+    let files = list(&event.event.payload, "files");
+    if crate::scope::scope_paths(root, &files).is_empty() {
+        None
+    } else {
+        Some("foreign_memory_path".into())
+    }
+}
+
 impl Importer for DbImporter<'_> {
+    async fn permitted(&mut self, event: &Validated) -> Result<Option<String>, ImportError> {
+        Ok(denied_now(self.project_root.as_deref(), event))
+    }
+
     async fn applied(&mut self, event_id: &str) -> Result<Option<AppliedRecord>, ImportError> {
         let row: Option<(String, String)> = retry_locked(|| {
             sqlx::query_as(
@@ -945,9 +977,11 @@ impl Importer for DbImporter<'_> {
 /// `replayed = true` instead of a second memory, and a spooled copy of it is
 /// later recognised as `already_imported`.
 ///
-/// Not one transaction: a crash between the memory and its
-/// `offline_applied` row leaves a memory without the row; a spooled copy of
-/// it then becomes a `memory_id_taken` conflict, never a duplicate.
+/// The memory and its `offline_applied` row are written in one
+/// transaction, so a crash leaves both or neither. Enrichment (the current
+/// turn, embedding model, cues and anchors) follows the commit, as in the
+/// offline importer; a failure there leaves the stored memory, and a retry
+/// of the same operation returns it with `replayed = true`.
 pub async fn remember_operation(
     pool: &SqlitePool,
     operation_id: &str,
@@ -962,25 +996,96 @@ pub async fn remember_operation(
     if let Some(existing) = crate::store::get(pool, operation_id).await? {
         return Ok((existing, true));
     }
-    let row = crate::store::remember_with_id(pool, operation_id.to_string(), input).await?;
-    crate::brain::register_cues(pool, &row, triggers).await?;
+    let row = operation_row(operation_id, input);
+    let (vector, model) = crate::embed::embed_labeled(&format!(
+        "{} {} {}",
+        row.title,
+        row.body,
+        row.tags.join(" ")
+    ));
+    let embedding = crate::embed::embedding_to_blob(&vector);
     let project = project_identity(pool).await?;
     let ids = serde_json::json!({ "memory_id": row.id }).to_string();
-    retry_locked(|| {
-        sqlx::query(
-            "INSERT OR IGNORE INTO offline_applied (event_id, content_hash, event_type, project_id, canonical_ids, applied_at)
-             VALUES (?, ?, 'memory.created', ?, ?, ?)",
-        )
-        .bind(operation_id)
-        .bind(ax_offline::ONLINE_CONTENT_HASH)
-        .bind(&project)
-        .bind(&ids)
-        .bind(now_ms_pub())
-        .execute(pool)
-    })
-    .await
-    .map_err(|e| crate::store::db_err_pub(pool, e))?;
+    let inserted = retry_locked(|| remember_operation_tx(pool, &row, &embedding, &project, &ids))
+        .await
+        .map_err(|e| crate::store::db_err_pub(pool, e))?;
+    if !inserted {
+        // Another writer stored this operation first, or a deleted memory
+        // holds the id.
+        return match crate::store::get(pool, operation_id).await? {
+            Some(existing) => Ok((existing, true)),
+            None => Err(AxError::Other(format!(
+                "operation id {operation_id:?} belongs to a deleted memory; use a new operation id"
+            ))),
+        };
+    }
+    crate::store::stamp_current_turn(pool, &row.id).await?;
+    crate::brain::stamp_memory(pool, &row.id, &row.kind, model).await?;
+    crate::brain::register_cues(pool, &row, triggers).await?;
+    let _ = crate::anchors::auto_attach_memory(pool, &row.id).await;
     Ok((row, false))
+}
+
+/// The memory `remember_operation` stores: what `ax remember` stores for
+/// `input`, with the operation id as its id.
+fn operation_row(operation_id: &str, input: crate::RememberInput) -> MemoryRow {
+    let now = now_ms_pub();
+    let title = if input.title.trim().is_empty() {
+        // First line of the body doubles as the title.
+        input
+            .body
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect()
+    } else {
+        input.title.trim().to_string()
+    };
+    let kind = input.kind.unwrap_or_else(|| "note".into());
+    MemoryRow {
+        id: operation_id.to_string(),
+        tier: crate::brain::tier_for_kind(&kind).into(),
+        kind,
+        title,
+        body: input.body,
+        tags: input.tags,
+        files: input.files,
+        confidence: 1.0,
+        source: input.source.unwrap_or_else(|| "manual".into()),
+        enabled: true,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+/// The memory and its `offline_applied` row in one transaction. False when
+/// the id is taken (nothing is written then).
+async fn remember_operation_tx(
+    pool: &SqlitePool,
+    row: &MemoryRow,
+    embedding: &[u8],
+    project: &str,
+    canonical: &str,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if !insert_memory_in(&mut tx, row, embedding, None, None).await? {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT OR IGNORE INTO offline_applied (event_id, content_hash, event_type, project_id, canonical_ids, applied_at)
+         VALUES (?, ?, 'memory.created', ?, ?, ?)",
+    )
+    .bind(&row.id)
+    .bind(ax_offline::ONLINE_CONTENT_HASH)
+    .bind(project)
+    .bind(canonical)
+    .bind(now_ms_pub())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Limits for one automatic sync, so preflight and startup stay fast.

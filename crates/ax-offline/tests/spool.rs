@@ -620,3 +620,32 @@ fn uploaded_marker_bytes_are_complete_without_the_agents_marker() {
     assert!(spool.publish_bytes(&e.event_id, &bytes).is_ok());
     assert_eq!(spool.discover(SystemTime::now()).unwrap().len(), 1);
 }
+
+// P04.F: credentials are refused at capture, not only quarantined at import.
+#[test]
+fn publish_refuses_an_event_with_a_credential_and_writes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let spool = init(tmp.path());
+    let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut e = decision(0);
+    e.payload = json!({"body": format!("deploy with {secret}")});
+    let err = spool.publish(&e).unwrap_err();
+    assert!(err.is_credential_refusal(), "{err}");
+    assert!(err.to_string().contains("$.payload.body"), "{err}");
+    assert!(!err.to_string().contains(secret));
+    assert!(!spool.has_pending());
+    assert!(!spool
+        .dir(SpoolDir::Pending)
+        .join(format!("{}.json", e.event_id))
+        .exists());
+
+    // A credential named by its key is refused as well.
+    let mut keyed = decision(1);
+    keyed.payload = json!({"body": "b", "api_key": "x"});
+    assert!(spool.publish(&keyed).unwrap_err().is_credential_refusal());
+
+    // Other refusals are not mistaken for one, and clean events still go in.
+    assert!(!SpoolError::Disabled.is_credential_refusal());
+    spool.publish(&decision(2)).unwrap();
+    assert_eq!(spool.status(SystemTime::now()).unwrap().pending, 1);
+}

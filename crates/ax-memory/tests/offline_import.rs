@@ -505,3 +505,197 @@ async fn a_spool_an_agent_started_with_only_pending_is_completed_and_imported() 
         Some(project.as_str())
     );
 }
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+// P04 decision 4: the capture time survives the import; the import time is
+// kept apart, in `offline_applied.applied_at`.
+#[tokio::test]
+async fn memories_sessions_and_turns_keep_the_time_the_agent_captured_them() {
+    let (tmp, db, spool, project) = open().await;
+    let captured = "2026-11-20T09:00:00Z";
+    let ended = "2026-11-20T09:05:00Z";
+    let at = ax_offline::validate::parse_created_at(captured).unwrap();
+    let end_at = ax_offline::validate::parse_created_at(ended).unwrap();
+
+    let mut decision = event(
+        &project,
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "Captured offline weeks ago."}),
+    );
+    decision.created_at = Some(captured.into());
+    let mut started = event(
+        &project,
+        EventType::SessionStarted,
+        1,
+        json!({"objective": "Ship the offline import."}),
+    );
+    started.created_at = Some(captured.into());
+    started.session_id = Some("offline:chat-1".into());
+    let mut turn = event(
+        &project,
+        EventType::TurnCompleted,
+        2,
+        json!({"outcome": "done"}),
+    );
+    turn.created_at = Some(ended.into());
+    turn.session_id = Some("offline:chat-1".into());
+    turn.turn_id = Some("offline:turn-1".into());
+    for e in [&decision, &started, &turn] {
+        spool.publish(e).unwrap();
+    }
+    let before = now_ms();
+    let report = sync(tmp.path(), &db).await;
+    assert_eq!(report.accepted, 3, "{report:?}");
+
+    let memory = ax_memory::get(db.pool(), &decision.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((memory.created_at, memory.updated_at), (at, at));
+
+    let ids = spool
+        .receipt(&turn.event_id)
+        .unwrap()
+        .unwrap()
+        .canonical_ids;
+    let (created, updated): (i64, i64) =
+        sqlx::query_as("SELECT created_at, updated_at FROM agent_sessions WHERE id = ?")
+            .bind(&ids["session_id"])
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!((created, updated), (at, end_at));
+    let (started_at, ended_at): (Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT started_at, ended_at FROM agent_turns WHERE id = ?")
+            .bind(&ids["turn_id"])
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!((started_at, ended_at), (Some(end_at), Some(end_at)));
+
+    let applied_at: i64 =
+        sqlx::query_scalar("SELECT applied_at FROM offline_applied WHERE event_id = ?")
+            .bind(&decision.event_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(applied_at >= before, "{applied_at} < {before}");
+}
+
+#[tokio::test]
+async fn an_event_without_a_time_gets_the_import_time() {
+    let (tmp, db, spool, project) = open().await;
+    let mut e = event(&project, EventType::LessonLearned, 0, json!({"body": "b"}));
+    e.created_at = None;
+    spool.publish(&e).unwrap();
+    let before = now_ms();
+    sync(tmp.path(), &db).await;
+    let memory = ax_memory::get(db.pool(), &e.event_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(memory.created_at >= before);
+}
+
+// P04 decision 5: the permissions in force at import decide. A memory that
+// names a file outside the project is refused as `ax_remember` refuses it.
+#[tokio::test]
+async fn a_denied_memory_is_unauthorized_kept_for_review_and_not_retried() {
+    let (tmp, db, spool, project) = open().await;
+    let foreign = event(
+        &project,
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "Change the hosts file.", "files": ["/etc/hosts"]}),
+    );
+    let inside = event(
+        &project,
+        EventType::DecisionRecorded,
+        1,
+        json!({"body": "Change the config provider.", "files": ["src/config.rs"]}),
+    );
+    spool.publish(&foreign).unwrap();
+    spool.publish(&inside).unwrap();
+
+    let report = sync(tmp.path(), &db).await;
+    assert_eq!(
+        (report.accepted, report.unauthorized, report.conflicts),
+        (1, 1, 0),
+        "{report:?}"
+    );
+    assert!(ax_memory::get(db.pool(), &foreign.event_id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(ax_memory::get(db.pool(), &inside.event_id)
+        .await
+        .unwrap()
+        .is_some());
+    let receipt = spool.receipt(&foreign.event_id).unwrap().unwrap();
+    assert_eq!(receipt.status, ReceiptStatus::Unauthorized);
+    assert_eq!(receipt.reason.as_deref(), Some("foreign_memory_path"));
+    assert_eq!(files_in(&spool, SpoolDir::Conflicts), 1);
+    assert_eq!(files_in(&spool, SpoolDir::Pending), 0);
+    assert_eq!(applied_rows(&db).await, 1);
+    let status = spool.status(std::time::SystemTime::now()).unwrap();
+    assert_eq!(
+        (status.unauthorized, status.conflicts, status.committed),
+        (1, 1, 1)
+    );
+
+    // The next sync does not pick it up again.
+    let outcome = sync_offline(tmp.path(), db.pool(), "test", SyncBudget::FULL)
+        .await
+        .unwrap();
+    assert_eq!(outcome, SyncOutcome::Idle);
+    assert_eq!(files_in(&spool, SpoolDir::Conflicts), 1);
+}
+
+#[tokio::test]
+async fn an_operation_writes_its_memory_and_record_together() {
+    let (_tmp, db, _spool, _project) = open().await;
+    let op = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    let (row, replayed) = ax_memory::offline::remember_operation(
+        db.pool(),
+        op,
+        ax_memory::RememberInput {
+            title: "".into(),
+            body: "One transaction.\nSecond line.".into(),
+            kind: None,
+            tags: vec!["t".into()],
+            files: vec![],
+            source: Some("cli".into()),
+        },
+        &["atomic-operation-record".to_string()],
+    )
+    .await
+    .unwrap();
+    assert!(!replayed);
+    assert_eq!(row.title, "One transaction.");
+    assert_eq!(row.kind, "note");
+    let stored = ax_memory::get(db.pool(), op).await.unwrap().unwrap();
+    assert_eq!(stored.source, "cli");
+    let (hash, kind): (String, String) =
+        sqlx::query_as("SELECT content_hash, event_type FROM offline_applied WHERE event_id = ?")
+            .bind(op)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(hash, ax_offline::ONLINE_CONTENT_HASH);
+    assert_eq!(kind, "memory.created");
+    let cue: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM memory_cues WHERE memory_id = ? AND source = 'trigger'",
+    )
+    .bind(op)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(cue, 1);
+}

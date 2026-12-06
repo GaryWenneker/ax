@@ -90,7 +90,18 @@ async fn a_credential_is_quarantined_and_never_copied_outside_its_file() {
         0,
         json!({"body": format!("deploy with {secret}")}),
     );
-    spool.publish(&e).unwrap();
+    // `Spool::publish` refuses it at capture; a file-only agent can still
+    // write the bytes itself, and the import must quarantine them.
+    let refused = spool.publish(&e).unwrap_err();
+    assert!(refused.is_credential_refusal(), "{refused}");
+    assert!(!refused.to_string().contains(secret));
+    assert!(!Spool::root_for(&p.root)
+        .join("pending")
+        .join(format!("{}.json", e.event_id))
+        .exists());
+    spool
+        .publish_bytes(&e.event_id, &serde_json::to_vec_pretty(&e).unwrap())
+        .unwrap();
     ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual)
         .await
         .unwrap();

@@ -52,6 +52,12 @@ pub enum Decision {
     /// Not applied now, tried again later (for example
     /// `importer_unavailable` for a type this ax cannot apply yet).
     Deferred { reason: String },
+    /// Not applied: the permissions in force at import deny this write
+    /// (decision 5 of the P04 plan: current permissions apply at import, not
+    /// at capture). Kept in `conflicts/` with receipt `unauthorized` for a
+    /// person to review; never retried automatically. `reason` is a short
+    /// code such as `foreign_memory_path`.
+    Unauthorized { reason: String },
 }
 
 /// The store failed (locked, full, unreachable). The event is deferred and
@@ -85,6 +91,15 @@ pub trait Importer {
     /// event returns `AlreadyImported`, and the same id with another
     /// `content_hash` returns `Conflict { reason: "event_id_reused" }`.
     async fn apply(&mut self, event: &Validated) -> Result<Decision, ImportError>;
+    /// Whether the permissions in force now allow this write: `Some(reason)`
+    /// denies it, and the engine records [`Decision::Unauthorized`] without
+    /// calling [`Importer::apply`]. Asked only for an event that is not
+    /// applied yet, so a replay of an applied event stays `already_imported`
+    /// whatever changed since. The default allows everything.
+    async fn permitted(&mut self, event: &Validated) -> Result<Option<String>, ImportError> {
+        let _ = event;
+        Ok(None)
+    }
 }
 
 /// Bounds for one run, so a trigger in preflight stays cheap.
@@ -116,6 +131,9 @@ pub struct RunReport {
     pub deferred: usize,
     pub conflicts: usize,
     pub rejected: usize,
+    /// Denied by the permissions in force at import; kept in `conflicts/`
+    /// with receipt `unauthorized` (not counted in `conflicts`).
+    pub unauthorized: usize,
     /// Claims of crashed workers returned to `pending/` at the start.
     pub released_claims: usize,
     /// Events another worker claimed first; not touched.
@@ -128,7 +146,12 @@ pub struct RunReport {
 
 impl RunReport {
     pub fn decided(&self) -> usize {
-        self.accepted + self.already_imported + self.deferred + self.conflicts + self.rejected
+        self.accepted
+            + self.already_imported
+            + self.deferred
+            + self.conflicts
+            + self.rejected
+            + self.unauthorized
     }
 }
 
@@ -401,7 +424,12 @@ async fn process<I: Importer>(
         Ok(Some(_)) => Ok(Decision::Conflict {
             reason: "event_id_reused".into(),
         }),
-        Ok(None) => importer.apply(&validated).await,
+        // Current permissions decide, not those of the moment of capture.
+        Ok(None) => match importer.permitted(&validated).await {
+            Ok(Some(reason)) => Ok(Decision::Unauthorized { reason }),
+            Ok(None) => importer.apply(&validated).await,
+            Err(e) => Err(e),
+        },
         Err(e) => Err(e),
     };
     let decision = match decision {
@@ -448,6 +476,15 @@ async fn process<I: Importer>(
                 None,
             )
         }
+        // Pending review, like a conflict: visible in `conflicts/`, never
+        // deleted and never picked up again until a person retries it.
+        Decision::Unauthorized { reason } => {
+            report.unauthorized += 1;
+            (
+                receipt_for(&claimed, project, ReceiptStatus::Unauthorized).with_reason(reason),
+                Some(SpoolDir::Conflicts),
+            )
+        }
     };
     match destination {
         Some(dir) => {
@@ -488,9 +525,17 @@ mod tests {
         order: Vec<String>,
         fail_after: Option<usize>,
         defer_types: Vec<EventType>,
+        /// Types the current permissions deny.
+        deny_types: Vec<EventType>,
     }
 
     impl Importer for Fake {
+        async fn permitted(&mut self, event: &Validated) -> Result<Option<String>, ImportError> {
+            Ok(self
+                .deny_types
+                .contains(&event.event_type)
+                .then(|| "denied_by_test".to_string()))
+        }
         async fn applied(&mut self, event_id: &str) -> Result<Option<AppliedRecord>, ImportError> {
             Ok(self.applied.get(event_id).cloned())
         }
@@ -580,6 +625,61 @@ mod tests {
         // A second run finds nothing to do.
         let again = block_on(run(&spool, &mut db, &RunOptions::new("w"))).unwrap();
         assert_eq!(again.decided(), 0);
+        assert_eq!(db.order.len(), 1);
+    }
+
+    #[test]
+    fn a_denied_event_is_kept_for_review_and_not_retried() {
+        let (_d, spool) = spool();
+        let a = event("offline:s1", 0, vec![]);
+        publish(&spool, &a);
+        let mut db = Fake {
+            deny_types: vec![EventType::DecisionRecorded],
+            ..Fake::default()
+        };
+        let report = block_on(run(&spool, &mut db, &RunOptions::new("w"))).unwrap();
+        assert_eq!((report.unauthorized, report.conflicts), (1, 0));
+        assert!(db.order.is_empty(), "a denied event is never applied");
+        let receipt = spool.receipt(&a.event_id).unwrap().unwrap();
+        assert_eq!(receipt.status, ReceiptStatus::Unauthorized);
+        assert_eq!(receipt.reason.as_deref(), Some("denied_by_test"));
+        assert!(!receipt.status.permits_cleanup());
+        assert_eq!(count(&spool, SpoolDir::Conflicts), 1);
+        let status = spool.status(SystemTime::now()).unwrap();
+        assert_eq!(
+            (
+                status.pending,
+                status.conflicts,
+                status.unauthorized,
+                status.committed
+            ),
+            (0, 1, 1, 0)
+        );
+        // Not picked up again: no loop.
+        let again = block_on(run(&spool, &mut db, &RunOptions::new("w"))).unwrap();
+        assert_eq!(again.decided(), 0);
+        assert_eq!(count(&spool, SpoolDir::Conflicts), 1);
+    }
+
+    #[test]
+    fn an_applied_event_replays_as_already_imported_even_when_now_denied() {
+        let (_d, spool) = spool();
+        let a = event("offline:s1", 0, vec![]);
+        publish(&spool, &a);
+        let mut db = Fake::default();
+        block_on(run(&spool, &mut db, &RunOptions::new("w"))).unwrap();
+        std::fs::rename(
+            spool
+                .dir(SpoolDir::Synced)
+                .join(format!("{}.json", a.event_id)),
+            spool
+                .dir(SpoolDir::Pending)
+                .join(format!("{}.json", a.event_id)),
+        )
+        .unwrap();
+        db.deny_types = vec![EventType::DecisionRecorded];
+        let report = block_on(run(&spool, &mut db, &RunOptions::new("w"))).unwrap();
+        assert_eq!((report.already_imported, report.unauthorized), (1, 0));
         assert_eq!(db.order.len(), 1);
     }
 

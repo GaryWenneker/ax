@@ -271,14 +271,52 @@ fn check_envelope(event: &Event, file_stem: &str, limits: &Limits) -> Result<(),
     if event.source.reason.as_ref().is_some_and(|r| r.len() > 256) {
         return invalid("source.reason is longer than 256 characters".into());
     }
-    if event
-        .created_at
-        .as_ref()
-        .is_some_and(|t| t.len() > 64 || chrono::DateTime::parse_from_rfc3339(t).is_err())
-    {
-        return invalid("created_at is not an RFC 3339 timestamp".into());
+    if let Some(created_at) = &event.created_at {
+        let Some(ms) = parse_created_at(created_at) else {
+            return invalid("created_at is not an RFC 3339 timestamp".into());
+        };
+        if ms < EARLIEST_CREATED_AT_MS {
+            return invalid("created_at is before the year 2000".into());
+        }
+        let latest = chrono::Utc::now()
+            .timestamp_millis()
+            .saturating_add(MAX_CLOCK_SKEW_MS);
+        if ms > latest {
+            return invalid("created_at is more than a day in the future".into());
+        }
     }
     Ok(())
+}
+
+/// `created_at` earlier than this (2000-01-01T00:00:00Z) is not a real
+/// capture time; the event is invalid.
+pub const EARLIEST_CREATED_AT_MS: i64 = 946_684_800_000;
+
+/// How far `created_at` may lie ahead of this machine's clock (a writer on
+/// another machine may run fast). Beyond it the event is invalid; within it,
+/// importers clamp the time to their own clock ([`capture_time_ms`]).
+pub const MAX_CLOCK_SKEW_MS: i64 = 24 * 3600 * 1000;
+
+/// `created_at` as Unix milliseconds: an RFC 3339 time of at most 64 bytes.
+pub fn parse_created_at(value: &str) -> Option<i64> {
+    if value.len() > 64 {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|t| t.timestamp_millis())
+}
+
+/// The capture time of an event in Unix milliseconds, never later than
+/// `now_ms` (skew within [`MAX_CLOCK_SKEW_MS`] is clamped). `None` when the
+/// event carries no readable `created_at`; importers then use the import
+/// time. Validation has already rejected unreadable and far-off values.
+pub fn capture_time_ms(event: &Event, now_ms: i64) -> Option<i64> {
+    event
+        .created_at
+        .as_deref()
+        .and_then(parse_created_at)
+        .map(|ms| ms.min(now_ms))
 }
 
 fn check_shape(value: &Value, path: &str, depth: usize, limits: &Limits) -> Result<(), Rejection> {
@@ -484,6 +522,15 @@ fn opt_text_list(payload: &Map<String, Value>, keys: &[&str]) -> Result<(), Reje
 /// writers outside the spool (snapshots). Never returns the value itself.
 pub fn find_credential(value: &Value) -> Option<String> {
     check_credentials(value, "").err().map(|r| r.detail)
+}
+
+/// The same detector over a whole event envelope, with the paths validation
+/// reports (`$.payload.…`). [`crate::Spool::publish`] uses it so a
+/// credential is refused at capture, before it is written, and not only
+/// quarantined at import. Never returns the value itself.
+pub fn find_event_credential(event: &Event) -> Option<String> {
+    let value = serde_json::to_value(event).ok()?;
+    check_credentials(&value, "$").err().map(|r| r.detail)
 }
 
 fn check_credentials(value: &Value, path: &str) -> Result<(), Rejection> {
@@ -783,5 +830,58 @@ mod tests {
         let err = check(&v).unwrap_err();
         assert_eq!(err.code, RejectionCode::InvalidEnvelope);
         assert!(!err.detail.contains("hunter2"));
+    }
+
+    #[test]
+    fn created_at_must_be_a_plausible_time() {
+        let mut v = base("decision.recorded", json!({"body": "b"}));
+        v["created_at"] = json!("2026-12-03T11:48:00Z");
+        assert!(check(&v).is_ok(), "{:?}", check(&v).err());
+        for bad in [
+            "yesterday",
+            "1999-12-31T23:59:59Z",
+            "0001-01-01T00:00:00Z",
+            "9999-01-01T00:00:00Z",
+        ] {
+            v["created_at"] = json!(bad);
+            assert_eq!(code(&v), RejectionCode::InvalidEnvelope, "{bad}");
+        }
+        // A writer whose clock runs an hour fast is accepted.
+        let soon = (chrono::Utc::now() + chrono::Duration::hours(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        v["created_at"] = json!(soon);
+        assert!(check(&v).is_ok(), "{:?}", check(&v).err());
+        let late = (chrono::Utc::now() + chrono::Duration::days(3))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        v["created_at"] = json!(late);
+        assert_eq!(code(&v), RejectionCode::InvalidEnvelope);
+    }
+
+    #[test]
+    fn the_capture_time_is_kept_and_clamped_to_now() {
+        let mut v = base("decision.recorded", json!({"body": "b"}));
+        v["created_at"] = json!("2026-12-03T11:48:00Z");
+        let event = check(&v).unwrap().event;
+        let expected = parse_created_at("2026-12-03T11:48:00Z").unwrap();
+        assert_eq!(capture_time_ms(&event, i64::MAX), Some(expected));
+        assert_eq!(capture_time_ms(&event, expected - 5), Some(expected - 5));
+        v.as_object_mut().unwrap().remove("created_at");
+        let event = check(&v).unwrap().event;
+        assert_eq!(capture_time_ms(&event, 1), None);
+    }
+
+    #[test]
+    fn an_event_credential_is_named_by_its_path() {
+        let v = base(
+            "decision.recorded",
+            json!({"body": "token ghp_abcdefghijklmnopqrstuvwxyz0123456789"}),
+        );
+        let event: Event = serde_json::from_value(v).unwrap();
+        let found = find_event_credential(&event).unwrap();
+        assert!(found.starts_with("$.payload.body"), "{found}");
+        assert!(!found.contains("ghp_"));
+        let clean: Event =
+            serde_json::from_value(base("decision.recorded", json!({"body": "b"}))).unwrap();
+        assert_eq!(find_event_credential(&clean), None);
     }
 }

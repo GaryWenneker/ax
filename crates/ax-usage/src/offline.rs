@@ -356,20 +356,62 @@ impl<'a> FullImporter<'a> {
     }
 }
 
+impl FullImporter<'_> {
+    /// Keep the agent's own chat id the way the online tools keep it: on the
+    /// session in the session registry (`register_session`, its
+    /// `external_chat_id`), with the event's capture time. Visibility only,
+    /// as online: a failure is logged and never undoes the import.
+    async fn register_agent_chat(&self, event: &Validated) {
+        let (Some(session), Some(chat)) = (
+            event.event.session_id.as_deref(),
+            event.event.agent_chat_id.as_deref(),
+        ) else {
+            return;
+        };
+        let session = match self.resolve(IdKind::Session, session, event).await {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::warn!(target: "ax::offline", "agent chat id not kept: {e}");
+                return;
+            }
+        };
+        let now = crate::session_registry::now_ms();
+        let input = crate::RegisterSession {
+            session_id: session.clone(),
+            source: "offline".into(),
+            agent: Some(event.event.source.agent.clone()),
+            external_chat_id: Some(chat.to_string()),
+            at_ms: Some(ax_offline::validate::capture_time_ms(&event.event, now).unwrap_or(now)),
+            ..crate::RegisterSession::default()
+        };
+        if let Err(e) = crate::register_session(&self.root, input).await {
+            tracing::warn!(target: "ax::offline", "session registry: {session} not registered ({e})");
+        }
+    }
+}
+
 impl Importer for FullImporter<'_> {
     async fn applied(&mut self, event_id: &str) -> Result<Option<AppliedRecord>, ImportError> {
         self.inner.applied(event_id).await
     }
 
+    async fn permitted(&mut self, event: &Validated) -> Result<Option<String>, ImportError> {
+        self.inner.permitted(event).await
+    }
+
     async fn apply(&mut self, event: &Validated) -> Result<Decision, ImportError> {
-        match event.event_type {
+        let decision = match event.event_type {
             EventType::SpecCreated => self.spec_created(event).await,
             EventType::SpecUpdated => self.revised(event, true).await,
             EventType::PlanCreated => self.plan_created(event).await,
             EventType::PlanUpdated => self.revised(event, false).await,
             EventType::ContextUpdated => self.context_updated(event).await,
             _ => self.inner.apply(event).await,
+        }?;
+        if matches!(decision, Decision::Accepted { .. }) {
+            self.register_agent_chat(event).await;
         }
+        Ok(decision)
     }
 }
 
@@ -744,6 +786,7 @@ pub fn result_json(result: &SyncResult) -> Value {
             "alreadyImported": r.already_imported,
             "deferred": r.deferred,
             "conflicts": r.conflicts,
+            "unauthorized": r.unauthorized,
             "rejected": r.rejected,
         }),
     };
@@ -782,6 +825,7 @@ pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
         "databaseProject": database,
         "status": status.as_ref().ok(),
         "statusError": status.as_ref().err(),
+        "lifecycle": status.as_ref().ok().map(lifecycle_json),
         "snapshot": view.as_ref().map(|v| json!({
             "present": v.snapshot.is_some(),
             "stale": v.stale,
@@ -797,6 +841,24 @@ pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
             "reconnect": loaded.config.trigger_allowed(Trigger::Reconnect),
             "periodicSeconds": if loaded.config.trigger_allowed(Trigger::Periodic) { loaded.config.sync_interval_seconds } else { 0 },
         },
+    })
+}
+
+/// Where the spool's events stand, each event in exactly one count:
+/// `pending` is spooled and not applied (waiting, incomplete or being
+/// imported right now), `committed` is applied to ax (receipt `accepted` or
+/// `already_imported`, still archived in `synced/`), `unauthorized` was
+/// denied by the permissions in force at import, `conflicts` waits for a
+/// person for another reason, and `rejected` is invalid. `unauthorized` and
+/// `conflicts` both wait in `conflicts/` and are never applied without a
+/// person's decision.
+fn lifecycle_json(s: &ax_offline::SpoolStatus) -> Value {
+    json!({
+        "pending": s.pending + s.pending_incomplete + s.processing,
+        "committed": s.committed,
+        "unauthorized": s.unauthorized,
+        "conflicts": s.conflicts.saturating_sub(s.unauthorized),
+        "rejected": s.rejected,
     })
 }
 

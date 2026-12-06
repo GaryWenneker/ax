@@ -329,3 +329,93 @@ async fn status_reports_counts_project_and_config_warnings() {
     let doctor = ops::doctor(&p.spool(), Some(&p.project), SystemTime::now());
     assert!(doctor.iter().all(|f| f.level != "error"), "{doctor:?}");
 }
+
+// P04 decision 4: the agent's chat id is kept the way the online tools keep
+// it (the session registry's external chat id), with the capture time.
+#[tokio::test]
+async fn the_agent_chat_id_and_capture_time_are_kept_with_the_session() {
+    let p = project(None).await;
+    let spool = p.spool();
+    let captured = "2026-11-20T09:00:00Z";
+    let mut e = p.event(
+        EventType::SessionStarted,
+        0,
+        json!({"objective": "Keep working without ax."}),
+    );
+    e.session_id = Some("offline:chat-77".into());
+    e.agent_chat_id = Some("agent-chat-77".into());
+    e.created_at = Some(captured.into());
+    spool.publish(&e).unwrap();
+    let result = ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual)
+        .await
+        .unwrap();
+    assert!(
+        matches!(result.outcome, SyncOutcome::Ran(ref r) if r.accepted == 1),
+        "{:?}",
+        result.outcome
+    );
+    let session = spool.receipt(&e.event_id).unwrap().unwrap().canonical_ids["session_id"].clone();
+    assert!(!session.starts_with("offline:"), "{session}");
+    let record = ax_usage::get_session(&p.root, &session)
+        .await
+        .unwrap()
+        .expect("the session is registered");
+    assert_eq!(record.external_chat_id.as_deref(), Some("agent-chat-77"));
+    assert_eq!(record.source, "offline");
+    assert_eq!(record.agent.as_deref(), Some("agent"));
+    assert_eq!(
+        record.created_at_ms,
+        ax_offline::validate::parse_created_at(captured).unwrap()
+    );
+}
+
+// P04.G: status tells pending, committed, unauthorized and conflicting
+// events apart, each event in one count.
+#[tokio::test]
+async fn status_tells_pending_committed_unauthorized_and_conflicts_apart() {
+    let p = project(None).await;
+    let spool = p.spool();
+    let ok = p.event(EventType::DecisionRecorded, 0, json!({"body": "inside"}));
+    let denied = p.event(
+        EventType::DecisionRecorded,
+        1,
+        json!({"body": "outside", "files": ["/etc/hosts"]}),
+    );
+    let conflict = p.event(
+        EventType::MemoryUpdated,
+        2,
+        json!({"memory_id": "nope", "body": "x"}),
+    );
+    for e in [&ok, &denied, &conflict] {
+        spool.publish(e).unwrap();
+    }
+    let result = ax_usage::offline::sync_for(&p.root, p.db.pool(), Trigger::Manual)
+        .await
+        .unwrap();
+    let import = ax_usage::offline::result_json(&result)["import"].clone();
+    assert_eq!(
+        (
+            import["accepted"].clone(),
+            import["unauthorized"].clone(),
+            import["conflicts"].clone()
+        ),
+        (json!(1), json!(1), json!(1)),
+        "{import}"
+    );
+    assert_eq!(
+        spool.receipt(&denied.event_id).unwrap().unwrap().status,
+        ReceiptStatus::Unauthorized
+    );
+    // Written after the import: spooled, not applied.
+    spool
+        .publish(&p.event(EventType::DecisionRecorded, 3, json!({"body": "later"})))
+        .unwrap();
+    let status = ax_usage::offline::status_json(&p.root, Some(p.db.pool())).await;
+    assert_eq!(
+        status["lifecycle"],
+        json!({"pending": 1, "committed": 1, "unauthorized": 1, "conflicts": 1, "rejected": 0}),
+        "{status}"
+    );
+    assert_eq!(status["status"]["conflicts"], 2, "{status}");
+    assert_eq!(status["status"]["unauthorized"], 1, "{status}");
+}

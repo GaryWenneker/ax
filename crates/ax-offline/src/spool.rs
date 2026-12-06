@@ -130,6 +130,28 @@ impl std::fmt::Display for SpoolError {
 
 impl std::error::Error for SpoolError {}
 
+/// Start of the message of a [`SpoolError`] that refused an event because
+/// it contains a credential.
+pub const CREDENTIAL_REFUSAL: &str = "credential_detected";
+
+impl SpoolError {
+    /// The refusal of an event that contains a credential at `field` (a
+    /// path such as `$.payload.body`, never the value). Carried as
+    /// [`SpoolError::Json`] so existing matches on `SpoolError` keep
+    /// compiling and the transport chain treats it as an invalid event.
+    fn credential(field: &str) -> Self {
+        Self::Json(<serde_json::Error as serde::de::Error>::custom(format!(
+            "{CREDENTIAL_REFUSAL}: {field}; events must not contain credentials"
+        )))
+    }
+
+    /// True when publishing refused the event because it contains a
+    /// credential.
+    pub fn is_credential_refusal(&self) -> bool {
+        matches!(self, Self::Json(e) if e.to_string().starts_with(CREDENTIAL_REFUSAL))
+    }
+}
+
 impl From<serde_json::Error> for SpoolError {
     fn from(e: serde_json::Error) -> Self {
         Self::Json(e)
@@ -197,7 +219,17 @@ pub struct SpoolStatus {
     pub processing: usize,
     pub synced: usize,
     pub rejected: usize,
+    /// Every event in `conflicts/`: each waits for a person. Includes the
+    /// `unauthorized` ones.
     pub conflicts: usize,
+    /// Events in `conflicts/` whose receipt is `unauthorized`: current
+    /// permissions denied them at import. Not applied, not retried
+    /// automatically; a person retries or dismisses them.
+    pub unauthorized: usize,
+    /// Events in `synced/`: applied to ax (receipt `accepted` or
+    /// `already_imported`) and still archived. `pending` is spooled and not
+    /// applied yet.
+    pub committed: usize,
     pub receipts: usize,
     /// Entries in `pending/` skipped because of their name or type.
     pub ignored: usize,
@@ -361,11 +393,20 @@ impl Spool {
     }
 
     /// Publish an event atomically (SPEC.md section 4, mode `atomic`).
+    ///
+    /// An event that contains a credential is refused before anything is
+    /// written ([`SpoolError::is_credential_refusal`]), with the detector
+    /// that validation uses at import. [`Spool::publish_bytes`] does not
+    /// scan: it carries bytes another writer already published (a remote
+    /// upload), which validation quarantines with a receipt instead.
     pub fn publish(&self, event: &Event) -> Result<PublishOutcome> {
         if event.publication != Publication::Atomic {
             let mut atomic = event.clone();
             atomic.publication = Publication::Atomic;
             return self.publish(&atomic);
+        }
+        if let Some(field) = crate::validate::find_event_credential(event) {
+            return Err(SpoolError::credential(&field));
         }
         let bytes = serde_json::to_vec_pretty(event)?;
         self.publish_bytes(&event.event_id, &bytes)
@@ -932,9 +973,31 @@ impl Spool {
         status.synced = self.count_events(SpoolDir::Synced)?;
         status.rejected = self.count_events(SpoolDir::Rejected)?;
         status.conflicts = self.count_events(SpoolDir::Conflicts)?;
+        status.unauthorized = self.count_unauthorized()?;
+        status.committed = status.synced;
         status.receipts = self.count_events(SpoolDir::Receipts)?;
         status.storage_bytes = self.storage_bytes()?;
         Ok(status)
+    }
+
+    /// Events in `conflicts/` whose receipt says `unauthorized`. Reads only
+    /// the receipts of that folder, which a person keeps small.
+    fn count_unauthorized(&self) -> Result<usize> {
+        let path = self.dir(SpoolDir::Conflicts);
+        if !path.exists() {
+            return Ok(0);
+        }
+        Ok(fs::read_dir(&path)
+            .map_err(io_at(&path))?
+            .filter_map(|e| e.ok())
+            .filter_map(|e| event_stem(&e.file_name()))
+            .filter(|id| {
+                self.receipt(id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| r.status == crate::model::ReceiptStatus::Unauthorized)
+            })
+            .count())
     }
 
     fn count_events(&self, dir: SpoolDir) -> Result<usize> {

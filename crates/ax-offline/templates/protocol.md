@@ -1,7 +1,10 @@
 # ax offline memory: how to write an event
 
-Use this only when **both** the ax MCP tools **and** the `ax` command are
-unavailable (or the command fails to start). If either works, use it instead.
+Use this only when no transport works: not the ax MCP tools, not the `ax`
+command (the CLI, or it fails to start), and not REST, which counts only
+where a remote ax host is configured and then must not answer either. If
+any of them works, use it instead. A policy or authorization refusal is not
+a reason to write here: report it as `AX: BLOCKED`.
 You need nothing but the ability to create files. ax imports what you write
 the next time it runs, exactly once.
 Read section 6 first to know what ax last knew.
@@ -66,8 +69,12 @@ something, write a new event. Never touch `processing/`, `synced/`,
 }
 ```
 
-`created_at` is optional. `depends_on` (a list of earlier `event_id`s) is
-optional. Unknown top-level fields make the event invalid.
+`created_at` is optional; set it to the moment you write the event (UTC,
+RFC 3339). ax keeps it as the time of the memory, session or turn. A time
+before 2000 or more than a day ahead makes the event invalid. `agent_chat_id`
+(your own chat id) is optional and kept with the session. `depends_on` (a
+list of earlier `event_id`s) is optional. Unknown top-level fields make the
+event invalid.
 
 ## 4. Event types and their payloads
 
@@ -92,13 +99,18 @@ optional. Unknown top-level fields make the event invalid.
 ## 5. Rules
 
 - Never put passwords, tokens, API keys, cookies or other credentials in an
-  event. An event that contains one is quarantined, not imported.
+  event. ax refuses to write one, and an event file that contains one is
+  quarantined, not imported.
 - One event is at most 1 MiB.
 - Report your state to the user once: `AX: OFFLINE` — memory persistence:
   local event published; synchronization: pending. If you cannot write here
   either, say `AX: UNPERSISTED`.
 - Writing an event does not give you permission for anything. Rules, plans and
-  approvals you read earlier may be stale while ax is offline.
+  approvals you read earlier may be stale while ax is offline. ax checks the
+  permissions in force when it imports: an event they deny is not applied
+  and waits in `conflicts/` with receipt `unauthorized` for a person.
+- Pending is not committed: an event counts as stored in ax only once its
+  receipt in `receipts/` says `accepted` or `already_imported`.
 
 ## 6. What ax last knew
 

@@ -274,6 +274,8 @@ pub enum ReceiptStatus {
     Deferred,
     Conflict,
     Rejected,
+    /// The permissions in force at import denied the write. The event waits
+    /// in `conflicts/` for a person and is not retried automatically.
     Unauthorized,
     UnsupportedVersion,
     InvalidProject,
