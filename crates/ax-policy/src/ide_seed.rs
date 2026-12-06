@@ -324,10 +324,8 @@ fn replace_or_append_marked_section(
 ) -> std::io::Result<(UpsertAction, usize)> {
     // P03-C01-F02: a shared file that links outside the project is the
     // user's; it is reported and left alone, and the seed goes on.
-    if let Err(e) = managed::resolve_within(project_root, path) {
-        if managed::is_outside_project(&e) {
-            return Ok((UpsertAction::Kept(e.to_string()), 0));
-        }
+    if let Some(reason) = outside_project(project_root, path) {
+        return Ok((UpsertAction::Kept(reason), 0));
     }
     let block = managed::stamped_block(template, &AX_MARKERS);
     if !path.exists() {
@@ -516,6 +514,10 @@ fn write_if_missing_or_stale(
     force: bool,
 ) -> std::io::Result<()> {
     let rel = file.rel.as_str();
+    if let Some(reason) = outside_project(project_root, &file.path) {
+        result.record_kept(rel, &reason);
+        return Ok(());
+    }
     if file.path.exists() {
         let content = std::fs::read_to_string(&file.path)?;
         if !(file.stale)(&content, file.body) {
@@ -646,6 +648,17 @@ const MARKED_FILES: &[MarkedFile] = &[
     },
 ];
 
+/// Why ax leaves `path` alone: it is, or lies under, a link that leads
+/// outside the project (P03-C01-F02, P03-C02-A-F01). Such a file is the
+/// user's; the seed reports it and goes on. Other errors are left to the
+/// write itself.
+fn outside_project(project_root: &Path, path: &Path) -> Option<String> {
+    match managed::resolve_within(project_root, path) {
+        Err(e) if managed::is_outside_project(&e) => Some(e.to_string()),
+        _ => None,
+    }
+}
+
 /// Create, append or refresh the ax block of one shared file.
 /// `force_blocks` replaces a block the user edited; `force` re-creates a
 /// file the user deleted on purpose.
@@ -707,6 +720,11 @@ fn seed_cline_bootstrap(
     // to the user and is never touched.
     if path.is_dir() {
         result.record_skipped(rel);
+        return Ok(());
+    }
+
+    if let Some(reason) = outside_project(project_root, &path) {
+        result.record_kept(rel, &reason);
         return Ok(());
     }
 
@@ -2133,6 +2151,33 @@ mod tests {
         assert!(content.contains("<!-- ax:instructions v="));
         assert!(content.ends_with("\n\n## Our own section\nKeep me.\n"));
         assert!(content.contains("ax_preflight"));
+    }
+
+    /// P03-C02-A-F01: a project whose `.claude` folder links outside it
+    /// (dotfiles) seeds everything else; nothing is written outside, and
+    /// the files under the link are reported as kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_linked_outside_the_project_is_left_alone_and_the_seed_continues() {
+        let dir = tempdir().unwrap();
+        let elsewhere = tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), dir.path().join(".claude")).unwrap();
+        let result = seed_ide_agent_workflow(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_dir(elsewhere.path()).unwrap().count(),
+            0,
+            "written outside the project"
+        );
+        assert!(
+            result
+                .kept
+                .iter()
+                .any(|k| k.starts_with(".claude/") && k.contains("outside the project")),
+            "{:?}",
+            result.kept
+        );
+        assert!(dir.path().join("AGENTS.md").is_file());
+        assert!(dir.path().join(".clinerules").is_file());
     }
 
     #[test]

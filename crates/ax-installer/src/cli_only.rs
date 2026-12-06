@@ -413,6 +413,15 @@ fn write_file(
     path: PathBuf,
     body: &str,
 ) -> Result<(), String> {
+    // P03-C02-A-F01: a file under a link that leads outside the project is
+    // the user's; it is noted and left alone.
+    if let Err(e) = managed::resolve_within(project_root, &path) {
+        if managed::is_outside_project(&e) {
+            report.note(e.to_string());
+            report.push_file(path, FileAction::Unchanged);
+            return Ok(());
+        }
+    }
     let action = if path.exists() {
         FileAction::Updated
     } else {
@@ -594,6 +603,34 @@ mod tests {
         assert!(!root.join(".cursor").join("mcp.json").exists());
         assert!(!root.join(".vscode").join("mcp.json").exists());
         assert!(!root.join(".mcp.json").exists());
+    }
+
+    /// P03-C02-A-F01: a `.claude` folder that links outside the project is
+    /// left alone; the other files are written and nothing lands outside.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_linked_outside_the_project_is_noted_and_left_alone() {
+        let dir = tempdir().unwrap();
+        let elsewhere = tempdir().unwrap();
+        let root = dir.path();
+        std::os::unix::fs::symlink(elsewhere.path(), root.join(".claude")).unwrap();
+        let report = install_one(root, "claude", false).unwrap();
+        assert_eq!(
+            fs::read_dir(elsewhere.path()).unwrap().count(),
+            0,
+            "written outside the project"
+        );
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("outside the project")),
+            "{:?}",
+            report.notes
+        );
+        let shared = install_shared(root, false).unwrap();
+        assert!(shared.notes.iter().all(|n| !n.contains("outside")));
+        assert!(root.join("AGENTS.md").is_file());
     }
 
     #[test]

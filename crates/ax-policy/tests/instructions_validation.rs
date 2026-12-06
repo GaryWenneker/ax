@@ -204,11 +204,14 @@ fn rest_grant_lists_cover_every_remotely_served_tool_once() {
     );
 }
 
+/// Whether a cargo feature is on, as the reference renderers take it.
+type FeatureCheck<'a> = &'a dyn Fn(&str) -> bool;
+
 #[test]
 fn every_registered_tool_is_named_once_as_reachable_or_as_an_exception() {
     let registry: BTreeSet<String> = CAPABILITIES.iter().map(|c| c.id.to_string()).collect();
     assert_eq!(registry.len(), CAPABILITIES.len(), "duplicate registry ids");
-    let feature_sets: [(&dyn Fn(&str) -> bool, &str); 2] = [(&none, "off"), (&all, "on")];
+    let feature_sets: [(FeatureCheck, &str); 2] = [(&none, "off"), (&all, "on")];
     for transport in Transport::ALL {
         for (features, name) in feature_sets {
             let text = reference::reference(transport, features);
