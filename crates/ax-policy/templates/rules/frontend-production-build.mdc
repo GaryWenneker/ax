@@ -6,6 +6,7 @@ scope: company
 tags: ["frontend", "vite", "build", "imports"]
 priority: 80
 seedVersion: 1
+group: cicd
 ---
 
 # Frontend production build

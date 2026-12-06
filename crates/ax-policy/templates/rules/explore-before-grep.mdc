@@ -6,6 +6,7 @@ triggers: ["grep", "read file", "how does", "architecture", "call path", "who ca
 tags: ["mcp", "tokens", "explore", "quality"]
 priority: 95
 seedVersion: 7
+group: exploration
 ---
 # Explore before Grep/Read
 

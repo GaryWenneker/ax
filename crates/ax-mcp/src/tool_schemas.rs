@@ -323,11 +323,11 @@ fn base_extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_seeding",
-            "description": "Which optional bundled skills and rules this project uses. ax works without any of them. list (default): every bundled item with its state (enabled, disabled, available), modified/missing/conflict flags, dependencies and the profile. plan: what a request would change, without changing anything. apply: carry the request out (writes or removes files, re-indexes; a file the user changed is moved to .ax/policy-inactive/, never deleted). export: the selection as JSON. import: plan (dryRun) or apply an exported selection. list also names orphaned internal items (internal, no longer managed for this audience); disable switches one off, and remove_internal removes the unchanged copies ax wrote of them (dryRun: only report; a changed file is kept). A request is a profile (clean, recommended, full, custom, existing) or select (exact ids), then enable/disable ids, enableAll/disableAll (rule, skill or all), withDeps, cascade.",
+            "description": "Which optional bundled skills and rules this project uses. ax works without any of them. list (default): every bundled item with its state (enabled, disabled, available), modified/missing/conflict flags, dependencies and the profile. plan: what a request would change, without changing anything. apply: carry the request out (writes or removes files, re-indexes; a file the user changed is moved to .ax/policy-inactive/, never deleted). export: the selection as JSON. import: plan (dryRun) or apply an exported selection. list also names orphaned internal items (internal, no longer managed for this audience); disable switches one off, and remove_internal removes the unchanged copies ax wrote of them (dryRun: only report; a changed file is kept). A request is a profile (clean, recommended, full, custom, existing) or select (exact ids), then enable/disable ids, enableAll/disableAll (rule, skill or all), enableGroups/disableGroups (list shows the groups), withDeps, cascade. integrations: the project's integrations (ides, mode); apply with ides and/or mode records them.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "plan", "apply", "export", "import", "remove_internal"] },
+                    "action": { "type": "string", "enum": ["list", "plan", "apply", "export", "import", "remove_internal", "integrations"] },
                     "scope": { "type": "string", "enum": ["project", "machine"], "description": "project (default) or this machine's ~/.ax" },
                     "kind": { "type": "string", "enum": ["rule", "skill"], "description": "list: only this kind; plan/apply: how bare ids resolve" },
                     "profile": { "type": "string", "enum": ["clean", "recommended", "full", "custom", "existing"] },
@@ -336,6 +336,10 @@ fn base_extra_tools() -> Vec<Value> {
                     "disable": { "type": "array", "items": { "type": "string" } },
                     "enableAll": { "type": "string", "enum": ["rule", "skill", "all"] },
                     "disableAll": { "type": "string", "enum": ["rule", "skill", "all"] },
+                    "enableGroups": { "type": "array", "items": { "type": "string" }, "description": "Enable these groups and what they need" },
+                    "disableGroups": { "type": "array", "items": { "type": "string" } },
+                    "ides": { "type": "array", "items": { "type": "string" }, "description": "apply: record these integration ids" },
+                    "mode": { "type": "string", "enum": ["mcp", "cli-only"], "description": "apply: record how agents reach ax" },
                     "withDeps": { "type": "boolean", "description": "Enable what newly enabled items need" },
                     "cascade": { "type": "boolean", "description": "Switch off what needs an item that is switched off" },
                     "selection": { "type": "object", "description": "import: an object written by export" },

@@ -6,6 +6,7 @@ triggers: ["new feature", "new command", "MCP tool", "ax web", "CLI", "release",
 tags: ["docs", "site", "release"]
 priority: 95
 audience: internal
+group: documentation
 ---
 # Ship docs and site with every new feature
 

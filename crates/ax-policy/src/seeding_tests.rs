@@ -1168,3 +1168,287 @@ fn only_startup_has_a_core_notice() {
     assert!(notice.contains("ax_preflight"));
     assert!(core_skill_notice("tdd").is_none());
 }
+
+// ---------------------------------------------------------------------------
+// Groups and essential instructions (P05 decision 2)
+
+#[test]
+fn every_bundled_component_names_a_reviewed_group() {
+    for scope in [SeedScope::Project, SeedScope::Machine] {
+        for c in catalog_for(scope, Audiences::WITH_INTERNAL) {
+            assert!(
+                GROUPS.contains(&c.category.as_str()),
+                "{} is in group {:?}, not in GROUPS",
+                c.key,
+                c.category
+            );
+            if c.origin != Origin::ArchitectureSeed {
+                let fm = frontmatter_lines(&c.primary().body);
+                assert!(
+                    fm_value(&fm, "group").is_some(),
+                    "{}: the template has no group: line",
+                    c.key
+                );
+            }
+        }
+    }
+    // The groups are the Command Center skill groups, so an item shows in
+    // the same group there; supply-chain predates P05.
+    for group in GROUPS.iter().filter(|g| **g != "supply-chain") {
+        assert!(
+            crate::skill_groups::catalog()
+                .iter()
+                .any(|g| g.id == *group),
+            "{group} is not a Command Center skill group"
+        );
+    }
+    // `internal` templates keep their audience.
+    for key in INTERNAL_KEYS {
+        let scope = if key == "rule:old-coder-mandatory" {
+            SeedScope::Machine
+        } else {
+            SeedScope::Project
+        };
+        let c = find_for(scope, Audiences::WITH_INTERNAL, key).unwrap();
+        assert_eq!(c.audience, Audience::Internal, "{key}");
+    }
+}
+
+#[test]
+fn the_essential_bootstrap_is_never_a_catalog_item() {
+    for scope in [SeedScope::Project, SeedScope::Machine] {
+        for c in catalog_for(scope, Audiences::WITH_INTERNAL) {
+            assert!(!ESSENTIAL_IDS.contains(&c.id.as_str()), "{}", c.key);
+        }
+    }
+    let essential = finish_catalog(vec![component_from_files(
+        "skills/ax-cli/SKILL.md",
+        vec![ComponentFile {
+            rel: "skills/ax-cli/SKILL.md".into(),
+            body: "---\nname: ax-cli\n---\n# ax CLI\n".into(),
+        }],
+        Origin::Template,
+        SeedScope::Project,
+        false,
+    )
+    .unwrap()]);
+    assert!(essential.is_empty(), "an ax-cli component is dropped");
+}
+
+#[test]
+fn clean_after_full_leaves_only_the_essential_bootstrap() {
+    let (_dir, target) = project();
+    let root = target.policy_root();
+    // An essential file the IDE bootstrap (CLI-only mode) owns.
+    let cli_skill = root.join("skills/ax-cli/SKILL.md");
+    std::fs::create_dir_all(cli_skill.parent().unwrap()).unwrap();
+    std::fs::write(&cli_skill, "---\nname: ax-cli\n---\n# ax CLI\n").unwrap();
+    select_profile(&target, Profile::Full).unwrap();
+    reconcile(&target).unwrap();
+    assert!(active_files(&target) > 1);
+    let plan = plan_request(
+        &target,
+        &Request {
+            profile: Some("clean".into()),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert!(!plan.is_blocked(), "{:?}", plan.blocked);
+    apply(&target, &plan).unwrap();
+    assert_eq!(active_files(&target), 1, "{:?}", walk(&root));
+    assert!(cli_skill.is_file());
+    assert!(read_selection(&target).unwrap().enabled_keys().is_empty());
+}
+
+#[test]
+fn a_group_is_switched_on_and_off_as_a_whole() {
+    let (_dir, target) = project();
+    let testing: BTreeSet<String> = catalog(SeedScope::Project)
+        .iter()
+        .filter(|c| c.category == "testing")
+        .map(|c| c.key.clone())
+        .collect();
+    assert!(testing.contains("skill:tdd"), "{testing:?}");
+    let on = plan_request(
+        &target,
+        &Request {
+            enable_groups: vec!["Testing".into()],
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        on.activate.iter().cloned().collect::<BTreeSet<_>>(),
+        testing
+    );
+    apply(&target, &on).unwrap();
+    for key in &testing {
+        assert!(file_of(&target, key).is_file(), "{key}");
+    }
+    let state = status(&target).unwrap();
+    let group = state.groups.iter().find(|g| g.name == "testing").unwrap();
+    assert_eq!((group.enabled, group.total), (testing.len(), testing.len()));
+
+    // Later: another group on, this one off, in one request.
+    let swap = plan_request(
+        &target,
+        &Request {
+            enable_groups: vec!["debugging".into()],
+            disable_groups: vec!["testing".into()],
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert!(swap
+        .activate
+        .contains(&"skill:systematic-debugging".to_string()));
+    assert_eq!(
+        swap.deactivate.iter().cloned().collect::<BTreeSet<_>>(),
+        testing
+    );
+    apply(&target, &swap).unwrap();
+    for key in &testing {
+        assert!(!file_of(&target, key).exists(), "{key}");
+    }
+    assert!(file_of(&target, "skill:systematic-debugging").is_file());
+
+    // A kind narrows a group; an unknown group names the valid ones.
+    let rules_only = plan_request(
+        &target,
+        &Request {
+            enable_groups: vec!["conventions".into()],
+            ..Default::default()
+        },
+        Some(ComponentKind::Rule),
+    )
+    .unwrap();
+    assert!(rules_only.activate.iter().all(|k| k.starts_with("rule:")));
+    assert!(rules_only.activate.contains(&RULE.to_string()));
+    let err = plan_request(
+        &target,
+        &Request {
+            enable_groups: vec!["frontend-magic".into()],
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("unknown group") && err.contains("testing"),
+        "{err}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Bundles and the lock (C01-F04)
+
+const BUNDLE: &str = "skill:old-coder";
+
+#[test]
+fn a_skill_bundle_is_removed_whole_or_kept_whole() {
+    let (_dir, target) = project();
+    set(&target, &[BUNDLE], PlanOptions::default());
+    let c = find(SeedScope::Project, BUNDLE).unwrap();
+    assert!(c.bodies.len() > 1, "old-coder is a multi-file bundle");
+    let root = target.policy_root();
+    let lock = read_lock(&target);
+    let (ours, kept) = whole_removal(&root, c, lock.components.get(BUNDLE));
+    assert_eq!(ours.len(), c.bodies.len());
+    assert!(kept.is_empty());
+    // Without a lock record nothing is provably ax's.
+    let (ours, kept) = whole_removal(&root, c, None);
+    assert!(ours.is_empty());
+    assert_eq!(kept.len(), c.bodies.len());
+    // One changed reference keeps the whole bundle.
+    std::fs::write(root.join(&c.bodies[1].rel), "our notes\n").unwrap();
+    let (ours, kept) = whole_removal(&root, c, lock.components.get(BUNDLE));
+    assert!(ours.is_empty(), "{ours:?}");
+    assert_eq!(kept.len(), c.bodies.len());
+}
+
+#[test]
+fn an_upgrade_never_records_a_sibling_the_user_changed() {
+    let (_dir, target) = project();
+    set(&target, &[BUNDLE], PlanOptions::default());
+    let c = find(SeedScope::Project, BUNDLE).unwrap();
+    let root = target.policy_root();
+    let primary = &c.bodies[0];
+    let sibling = &c.bodies[1];
+    // An older ax wrote the primary file; the user then changed a sibling.
+    let old = "---\nname: old-coder\n---\nolder seed\n";
+    std::fs::write(root.join(&primary.rel), old).unwrap();
+    let mut lock = read_lock(&target);
+    lock.components
+        .get_mut(BUNDLE)
+        .unwrap()
+        .files
+        .insert(primary.rel.clone(), content_hash(old));
+    write_lock(&target, &lock).unwrap();
+    let edited = format!("{}\nOur own line.\n", sibling.body);
+    std::fs::write(root.join(&sibling.rel), &edited).unwrap();
+
+    let report = reconcile(&target).unwrap();
+    assert_eq!(report.upgraded, vec![BUNDLE.to_string()]);
+    let entry = read_lock(&target).components.get(BUNDLE).cloned().unwrap();
+    assert_eq!(
+        entry.files.get(&sibling.rel),
+        Some(&content_hash(&sibling.body)),
+        "the lock keeps what ax wrote, not the user's change"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join(&sibling.rel)).unwrap(),
+        edited
+    );
+
+    // Switching it off keeps the whole bundle, with the user's change.
+    let report = set(&target, &[], PlanOptions::default());
+    assert_eq!(report.kept_inactive, vec![BUNDLE.to_string()]);
+    let inactive = target.inactive_root();
+    for file in &c.bodies {
+        assert!(!root.join(&file.rel).exists(), "{}", file.rel);
+        assert!(inactive.join(&file.rel).is_file(), "{}", file.rel);
+    }
+    assert_eq!(
+        std::fs::read_to_string(inactive.join(&sibling.rel)).unwrap(),
+        edited
+    );
+}
+
+#[test]
+fn a_copy_of_the_template_before_its_group_line_is_still_ax_s_own() {
+    let (_dir, target) = project();
+    set(&target, &[RULE], PlanOptions::default());
+    let c = find(SeedScope::Project, RULE).unwrap();
+    let previous = pre_group_body(&c.primary().body).expect("the template has a group line");
+    assert!(!previous.contains("\ngroup:"));
+    assert_eq!(
+        previous.len() + "group: conventions\n".len(),
+        c.primary().body.len()
+    );
+    // A copy from before P05, written before the lock existed.
+    std::fs::write(file_of(&target, RULE), &previous).unwrap();
+    let mut lock = read_lock(&target);
+    lock.components.remove(RULE);
+    write_lock(&target, &lock).unwrap();
+    let state = status(&target).unwrap();
+    let row = state
+        .components
+        .iter()
+        .find(|r| r.component.key == RULE)
+        .unwrap();
+    assert!(
+        !row.modified,
+        "unchanged bundled content is not a user edit"
+    );
+    let report = reconcile(&target).unwrap();
+    assert_eq!(report.upgraded, vec![RULE.to_string()]);
+    assert_eq!(
+        std::fs::read_to_string(file_of(&target, RULE)).unwrap(),
+        c.primary().body
+    );
+    assert!(pre_group_body("---\nid: x\n---\nbody\ngroup: not frontmatter\n").is_none());
+}

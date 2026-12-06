@@ -6,6 +6,7 @@ globs: []
 triggers: ["je moet", "you must", "always use", "never use", "@rule", "#rule", "voortaan", "from now on", "capture rule", "save as rule"]
 tags: ["policy", "capture"]
 priority: 70
+group: session-protocol
 ---
 # Policy capture from user directives
 

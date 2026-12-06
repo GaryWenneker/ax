@@ -5,6 +5,7 @@ alwaysApply: true
 triggers: ["implement", "feature", "fix", "bug", "refactor", "test", "tdd", "api", "endpoint", "gauntlet", "evidence", "spec", "old-coder", "prove it works", "reliable"]
 tags: ["old-coder", "evidence", "tdd", "quality"]
 priority: 90
+group: implementation-quality
 ---
 
 # Old Coder: Reliable Coding Under Constraint and Test

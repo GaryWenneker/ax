@@ -119,6 +119,7 @@ async fn run_inner(
 ) -> Result<(), String> {
     let root = resolve_target_dir(path);
     check_unsafe_root(&root)?;
+    let mode = seeding.mode()?;
 
     if workspace {
         let members = ax_core::discover_members(&root);
@@ -433,7 +434,7 @@ async fn run_inner(
     }
     ax_telemetry::flush_global(ax_telemetry::DEFAULT_FLUSH_TIMEOUT_MS).await;
 
-    apply_ide_choice(&root, ides)?;
+    apply_ide_choice(&root, ides, mode)?;
     if savings {
         run_savings_setup().await;
     }
@@ -879,9 +880,28 @@ fn choose_ides_for_init(root: &std::path::Path, interactive: bool) -> Result<Ide
 }
 
 /// Save the answer, remove ax from IDEs that were dropped, and connect the chosen ones.
-fn apply_ide_choice(root: &std::path::Path, choice: IdeChoice) -> Result<(), String> {
+///
+/// The answer and the mode are the project's integrations (`agents.ides`,
+/// `agents.mode`, P05). A run that asked nothing records only a mode given
+/// with `--mode`; the mode a project recorded is kept unless `--mode` says
+/// otherwise, and decides how the chosen IDEs are connected.
+fn apply_ide_choice(
+    root: &std::path::Path,
+    choice: IdeChoice,
+    mode: Option<ax_policy::config::Mode>,
+) -> Result<(), String> {
+    let mut integrations = ax_policy::config::integrations(root);
     if choice.asked {
-        ax_policy::write_project_ides(root, &choice.chosen)?;
+        integrations.ides = choice.chosen.clone();
+        integrations.recorded = true;
+    }
+    if let Some(mode) = mode {
+        integrations.mode = mode;
+    }
+    if choice.asked || mode.is_some() {
+        ax_policy::config::record_integrations(root, &integrations)?;
+    }
+    if choice.asked {
         let configured: Vec<String> = ax_installer::agent_status(root)?
             .into_iter()
             .filter(|s| s.configured)
@@ -923,7 +943,7 @@ fn apply_ide_choice(root: &std::path::Path, choice: IdeChoice) -> Result<(), Str
             yes: true,
             install_all: false,
             targets: choice.chosen,
-            cli_only: false,
+            cli_only: integrations.mode == ax_policy::config::Mode::CliOnly,
         },
     )
 }

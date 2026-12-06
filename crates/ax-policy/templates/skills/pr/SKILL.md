@@ -4,6 +4,7 @@ description: Create a GitHub or Azure DevOps draft PR with a concise, plain-lang
 triggers: ["pr", "pull request", "draft pr"]
 tags: ["pr", "review"]
 seedVersion: 2
+group: pull-requests
 ---
 
 # PR

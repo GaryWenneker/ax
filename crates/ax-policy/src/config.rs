@@ -572,6 +572,138 @@ pub fn write_project_ides(project_root: &Path, ides: &[String]) -> Result<(), St
     })
 }
 
+/// How the project's agents reach ax: through the MCP server, or through the
+/// `ax` command only (`agents.mode` in `ax.json`, P05 decision 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    #[default]
+    Mcp,
+    CliOnly,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mcp => "mcp",
+            Self::CliOnly => "cli-only",
+        }
+    }
+
+    /// `mcp` or `cli-only` (also `cli_only`, `cli`), any case.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mcp" => Some(Self::Mcp),
+            "cli-only" | "cli_only" | "cli" => Some(Self::CliOnly),
+            _ => None,
+        }
+    }
+}
+
+/// The integrations a project selected: `agents.ides` and `agents.mode` of
+/// its `ax.json`. The seeding of IDE instruction surfaces reads this.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Integrations {
+    /// Integration ids (installer target ids), in the saved order.
+    pub ides: Vec<String>,
+    pub mode: Mode,
+    /// Whether `agents.ides` exists. A project from before P05 has none: it
+    /// keeps the surfaces it already has until a selection is recorded.
+    pub recorded: bool,
+}
+
+/// The integration ids ax knows: the installer's target list
+/// (`ax_installer::TARGETS`, which a test in ax-cli keeps equal to this).
+/// ax-policy cannot depend on the installer, so the list lives here too.
+pub const KNOWN_INTEGRATIONS: &[&str] = &[
+    "claude",
+    "cursor",
+    "codex",
+    "opencode",
+    "hermes",
+    "gemini",
+    "antigravity",
+    "kiro",
+    "vscode",
+    "windsurf",
+    "zed",
+    "continue",
+    "jetbrains",
+];
+
+/// Typed integration ids, normalised (trimmed, lower case, without
+/// duplicates, in the given order) and checked against `known`. An unknown id
+/// is an error that names the valid ones; `none` alone is the empty list.
+pub fn validate_integrations(ids: &[String], known: &[&str]) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
+    for id in ids
+        .iter()
+        .flat_map(|raw| raw.split(|c: char| c == ',' || c.is_whitespace()))
+        .map(|id| id.trim().to_ascii_lowercase())
+        .filter(|id| !id.is_empty())
+    {
+        if id == "none" {
+            continue;
+        }
+        if !known.contains(&id.as_str()) {
+            unknown.push(id);
+        } else if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown integration(s) {}; choose from: {}",
+            unknown.join(", "),
+            known.join(", ")
+        ));
+    }
+    Ok(out)
+}
+
+/// The project's integrations. Without `agents.ides` the list is empty and
+/// `recorded` is false; without `agents.mode` (or with an unknown value) the
+/// mode is [`Mode::Mcp`].
+pub fn integrations(project_root: &Path) -> Integrations {
+    let agents = std::fs::read_to_string(config_path(project_root))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|root| root.get("agents").cloned());
+    let mode = agents
+        .as_ref()
+        .and_then(|a| a.get("mode"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(Mode::parse)
+        .unwrap_or_default();
+    let ides = read_project_ides(project_root);
+    Integrations {
+        recorded: ides.is_some(),
+        ides: ides.unwrap_or_default(),
+        mode,
+    }
+}
+
+/// Save the integrations in the project `ax.json`, keeping every other key:
+/// `agents.mode` always, and `agents.ides` only when `recorded` is true (so a
+/// project from before P05 can get a mode without a list of integrations).
+pub fn record_integrations(project_root: &Path, integrations: &Integrations) -> Result<(), String> {
+    let path = config_path(project_root);
+    update_config(&path, |root| {
+        let agents = root
+            .entry("agents")
+            .or_insert_with(|| serde_json::json!({}));
+        if !agents.is_object() {
+            *agents = serde_json::json!({});
+        }
+        agents["mode"] = serde_json::json!(integrations.mode.as_str());
+        if integrations.recorded {
+            agents["ides"] = serde_json::json!(integrations.ides);
+        }
+    })
+}
+
 pub const DEFAULT_AGENTS_DIR: &str = ".agents";
 
 /// `policy.agentsDir` when the project `ax.json` defines it. A value that
@@ -670,6 +802,81 @@ mod tests {
 
         std::fs::write(&path, r#"{"agents":{"ides":"cursor"}}"#).unwrap();
         assert_eq!(read_project_ides(dir.path()), None);
+    }
+
+    #[test]
+    fn integrations_round_trip_and_absent_reads_unrecorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let absent = integrations(p);
+        assert!(!absent.recorded);
+        assert!(absent.ides.is_empty());
+        assert_eq!(absent.mode, Mode::Mcp);
+
+        std::fs::write(
+            p.join(CONFIG_FILENAME),
+            r#"{"policy":{"stacks":["rust"]},"agents":{"other":1}}"#,
+        )
+        .unwrap();
+        // A mode alone does not record a list of integrations.
+        record_integrations(
+            p,
+            &Integrations {
+                ides: vec!["cursor".into()],
+                mode: Mode::CliOnly,
+                recorded: false,
+            },
+        )
+        .unwrap();
+        let mode_only = integrations(p);
+        assert!(!mode_only.recorded);
+        assert_eq!(mode_only.mode, Mode::CliOnly);
+
+        let wanted = Integrations {
+            ides: vec!["claude".into(), "codex".into()],
+            mode: Mode::Mcp,
+            recorded: true,
+        };
+        record_integrations(p, &wanted).unwrap();
+        assert_eq!(integrations(p), wanted);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(p.join(CONFIG_FILENAME)).unwrap())
+                .unwrap();
+        assert_eq!(saved["agents"]["mode"], "mcp");
+        assert_eq!(saved["agents"]["other"], 1);
+        assert_eq!(saved["policy"]["stacks"][0], "rust");
+
+        // An empty list is a recorded choice; an unknown mode reads as mcp.
+        std::fs::write(
+            p.join(CONFIG_FILENAME),
+            r#"{"agents":{"ides":[],"mode":"telepathy"}}"#,
+        )
+        .unwrap();
+        let empty = integrations(p);
+        assert!(empty.recorded && empty.ides.is_empty());
+        assert_eq!(empty.mode, Mode::Mcp);
+    }
+
+    #[test]
+    fn modes_and_integration_ids_parse_and_validate() {
+        assert_eq!(Mode::parse("CLI-only"), Some(Mode::CliOnly));
+        assert_eq!(Mode::parse(" mcp "), Some(Mode::Mcp));
+        assert_eq!(Mode::parse("rest"), None);
+        assert_eq!(
+            serde_json::to_value(Mode::CliOnly).unwrap(),
+            serde_json::json!("cli-only")
+        );
+        let ids = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
+        assert_eq!(
+            validate_integrations(&ids(&["Cursor,claude", "cursor"]), KNOWN_INTEGRATIONS).unwrap(),
+            ids(&["cursor", "claude"])
+        );
+        assert!(validate_integrations(&ids(&["none"]), KNOWN_INTEGRATIONS)
+            .unwrap()
+            .is_empty());
+        let err =
+            validate_integrations(&ids(&["cursor", "notepad"]), KNOWN_INTEGRATIONS).unwrap_err();
+        assert!(err.contains("notepad") && err.contains("claude"), "{err}");
     }
 
     #[test]

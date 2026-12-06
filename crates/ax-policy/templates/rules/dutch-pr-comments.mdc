@@ -5,6 +5,7 @@ alwaysApply: true
 tags: ["language", "pull-request"]
 priority: 110
 audience: internal
+group: conventions
 ---
 
 # Pull request comment language

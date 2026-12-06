@@ -5,6 +5,7 @@ triggers: ["session start", "new message", "preflight", "startup", "turn start"]
 tags: ["workflow", "preflight"]
 priority: 100
 seedVersion: 9
+group: session-protocol
 ---
 # ax Startup Protocol
 

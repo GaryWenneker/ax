@@ -13,6 +13,7 @@ triggers: [
 ]
 tags: ["ax-web", "ui", "modal", "forms"]
 priority: 92
+group: design
 ---
 # ax web UI — modals for forms and edit screens
 

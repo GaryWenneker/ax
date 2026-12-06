@@ -4,6 +4,7 @@ description: Design before code. Use when building new features or components â€
 triggers: ["build", "create", "new feature", "design", "architect", "plan", "implement from scratch"]
 tags: ["design", "methodology"]
 priority: 65
+group: design
 ---
 # Design Before Code
 

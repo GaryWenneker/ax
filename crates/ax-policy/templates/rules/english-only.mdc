@@ -4,6 +4,7 @@ level: CRITICAL
 alwaysApply: true
 tags: ["language", "english"]
 priority: 100
+group: conventions
 ---
 # English only
 

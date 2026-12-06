@@ -234,6 +234,132 @@ fn export_then_import_into_another_project() {
     assert_eq!(enabled(&b), enabled(&a));
 }
 
+fn agents(p: &Project) -> Value {
+    let text = std::fs::read_to_string(p.root.join("ax.json")).unwrap();
+    serde_json::from_str::<Value>(&text).unwrap()["agents"].clone()
+}
+
+/// The status code of a command error that carries `ErrorCode::Invalid`.
+const INVALID: i32 = 9;
+
+#[test]
+fn the_policy_list_of_integrations_is_the_installer_target_list() {
+    assert_eq!(
+        ax_policy::config::KNOWN_INTEGRATIONS,
+        ax_installer::TARGETS,
+        "ax-policy cannot depend on the installer; keep the two lists equal"
+    );
+}
+
+#[test]
+fn init_records_the_integrations_and_the_mode() {
+    // AX_INIT_IDES=none answers the IDE question: an empty, recorded list.
+    let p = init(&["--clean"]);
+    let saved = agents(&p);
+    assert_eq!(saved["ides"], serde_json::json!([]), "{saved}");
+    assert_eq!(saved["mode"], "mcp");
+
+    ok(&p, &["init", "--non-interactive", "--mode", "cli-only"]);
+    assert_eq!(agents(&p)["mode"], "cli-only");
+    // A later init without --mode keeps the recorded mode.
+    ok(&p, &["init", "--non-interactive"]);
+    assert_eq!(agents(&p)["mode"], "cli-only");
+
+    let bad = ax(&p, &["init", "--non-interactive", "--mode", "telepathy"]);
+    assert_eq!(bad.status.code(), Some(INVALID), "{}", text(&bad));
+}
+
+#[test]
+fn configure_changes_integrations_and_mode_and_refuses_unknown_values() {
+    let p = init(&["--clean"]);
+    let shown = json(
+        &p,
+        &[
+            "configure",
+            "--integrations",
+            "claude,Codex",
+            "--mode",
+            "cli-only",
+            "--json",
+        ],
+    );
+    assert_eq!(shown["applied"], true, "{shown}");
+    let saved = agents(&p);
+    assert_eq!(saved["ides"], serde_json::json!(["claude", "codex"]));
+    assert_eq!(saved["mode"], "cli-only");
+    assert!(enabled(&p).is_empty(), "skills and rules are left alone");
+
+    let unknown = ax(&p, &["configure", "--integrations", "claude,notepad"]);
+    assert_eq!(unknown.status.code(), Some(INVALID), "{}", text(&unknown));
+    assert!(text(&unknown).contains("notepad"), "{}", text(&unknown));
+    let mode = ax(&p, &["configure", "--mode", "rest"]);
+    assert_eq!(mode.status.code(), Some(INVALID), "{}", text(&mode));
+    assert_eq!(agents(&p), saved, "a refused change writes nothing");
+
+    ok(
+        &p,
+        &["configure", "--integrations", "none", "--mode", "mcp"],
+    );
+    let cleared = agents(&p);
+    assert_eq!(cleared["ides"], serde_json::json!([]));
+    assert_eq!(cleared["mode"], "mcp");
+}
+
+#[test]
+fn groups_are_toggled_at_init_and_later() {
+    let p = init(&["--enable-group", "testing"]);
+    assert_eq!(enabled(&p), ["skill:tdd"]);
+    assert!(p.root.join(".agents/skills/tdd/SKILL.md").is_file());
+
+    ok(
+        &p,
+        &[
+            "configure",
+            "--enable-group",
+            "debugging",
+            "--disable-group",
+            "testing",
+            "--yes",
+        ],
+    );
+    assert_eq!(enabled(&p), ["skill:systematic-debugging"]);
+    assert!(!p.root.join(".agents/skills/tdd").exists());
+
+    // An existing project keeps what it has when init only names a group.
+    ok(
+        &p,
+        &["init", "--non-interactive", "--enable-group", "conventions"],
+    );
+    let now = enabled(&p);
+    assert!(now.contains(&"skill:systematic-debugging".to_string()));
+    assert!(now.contains(&"rule:utf8-no-bom".to_string()), "{now:?}");
+
+    let list = json(&p, &["configure", "--json"]);
+    assert!(
+        list["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["name"] == "testing"),
+        "{list}"
+    );
+    let unknown = ax(&p, &["configure", "--enable-group", "nope", "--yes"]);
+    assert_eq!(unknown.status.code(), Some(INVALID), "{}", text(&unknown));
+}
+
+#[test]
+fn clean_leaves_only_the_essential_bootstrap() {
+    let p = init(&["--profile", "full"]);
+    assert!(files_under(&p.root.join(".agents")) > 0);
+    ok(&p, &["configure", "--profile", "clean", "--yes"]);
+    assert_eq!(files_under(&p.root.join(".agents/rules")), 0);
+    assert_eq!(files_under(&p.root.join(".agents/skills")), 0);
+    // The IDE bootstrap (AGENTS.md is essential for every integration) is not
+    // a catalog item and stays.
+    let agents_md = std::fs::read_to_string(p.root.join("AGENTS.md")).unwrap();
+    assert!(agents_md.contains("ax_preflight"), "{agents_md}");
+}
+
 #[test]
 fn a_dependency_is_refused_without_with_deps_on_the_machine() {
     let p = init(&["--clean"]);

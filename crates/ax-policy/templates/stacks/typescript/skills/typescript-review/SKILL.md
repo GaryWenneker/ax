@@ -8,6 +8,7 @@ enabled: true
 status: approved
 scope: project
 share: true
+group: code-review
 ---
 
 # TypeScript review

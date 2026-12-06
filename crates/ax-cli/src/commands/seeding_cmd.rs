@@ -5,6 +5,8 @@
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
+use ax_mcp::tools::ErrorCode;
+use ax_policy::config::Mode;
 use ax_policy::seeding::{
     self, Activation, ApplyReport, ComponentKind, ComponentState, Profile, Request, SeedScope,
     SeedingPlan, SelectionExport, Target,
@@ -34,6 +36,25 @@ pub struct InitSeeding {
     /// Apply a selection saved with `ax configure --export`
     #[arg(long, value_name = "FILE")]
     pub import: Option<PathBuf>,
+    /// Also enable every skill and rule of these groups (comma-separated)
+    #[arg(
+        long,
+        value_name = "GROUPS",
+        value_delimiter = ',',
+        conflicts_with = "import"
+    )]
+    pub enable_group: Vec<String>,
+    /// Switch every skill and rule of these groups off (comma-separated)
+    #[arg(
+        long,
+        value_name = "GROUPS",
+        value_delimiter = ',',
+        conflicts_with = "import"
+    )]
+    pub disable_group: Vec<String>,
+    /// How agents reach ax: mcp (default) or cli-only; recorded in ax.json
+    #[arg(long, value_name = "MODE")]
+    pub mode: Option<String>,
     /// Never prompt; a new project without other options starts clean
     #[arg(long)]
     pub non_interactive: bool,
@@ -41,7 +62,17 @@ pub struct InitSeeding {
 
 impl InitSeeding {
     fn given(&self) -> bool {
-        self.clean || self.profile.is_some() || !self.select.is_empty() || self.import.is_some()
+        self.clean
+            || self.profile.is_some()
+            || !self.select.is_empty()
+            || self.import.is_some()
+            || !self.enable_group.is_empty()
+            || !self.disable_group.is_empty()
+    }
+
+    /// `--mode`, checked: an unknown value is an invalid-argument error.
+    pub fn mode(&self) -> Result<Option<Mode>, String> {
+        self.mode.as_deref().map(parse_mode).transpose()
     }
 }
 
@@ -60,6 +91,18 @@ pub struct ConfigureArgs {
     /// Switch these ids off (comma-separated)
     #[arg(long, value_name = "IDS", value_delimiter = ',')]
     pub disable: Vec<String>,
+    /// Also enable every item of these groups, and what they need (comma-separated)
+    #[arg(long, value_name = "GROUPS", value_delimiter = ',')]
+    pub enable_group: Vec<String>,
+    /// Switch every item of these groups off (comma-separated)
+    #[arg(long, value_name = "GROUPS", value_delimiter = ',')]
+    pub disable_group: Vec<String>,
+    /// Record the selected integrations (comma-separated ids, or `none`)
+    #[arg(long, value_name = "IDS", conflicts_with = "machine")]
+    pub integrations: Option<String>,
+    /// Record how agents reach ax: mcp or cli-only
+    #[arg(long, value_name = "MODE", conflicts_with = "machine")]
+    pub mode: Option<String>,
     /// Enable what newly enabled items need
     #[arg(long)]
     pub with_deps: bool,
@@ -167,7 +210,7 @@ pub fn configure_for_init(
 ) -> Result<ApplyReport, String> {
     let target = Target::project(root);
     let request = if options.given() {
-        Some(init_request(options, &target)?)
+        Some(init_request(options, &target, already_initialized)?)
     } else if already_initialized {
         None
     } else if interactive && !options.non_interactive && is_terminal() {
@@ -195,7 +238,11 @@ pub fn configure_for_init(
     Ok(report)
 }
 
-fn init_request(options: &InitSeeding, target: &Target) -> Result<Request, String> {
+fn init_request(
+    options: &InitSeeding,
+    target: &Target,
+    already_initialized: bool,
+) -> Result<Request, String> {
     if let Some(file) = &options.import {
         return import_request(file, target);
     }
@@ -204,19 +251,33 @@ fn init_request(options: &InitSeeding, target: &Target) -> Result<Request, Strin
     } else {
         options.profile.clone()
     };
-    Ok(if profile.is_some() {
+    let groups_only = profile.is_none() && options.select.is_empty();
+    let base = if profile.is_some() {
         Request {
             profile,
             enable: options.select.clone(),
-            with_deps: true,
+            ..Default::default()
+        }
+    } else if groups_only && already_initialized {
+        // Only group toggles on an existing project: on top of what it has.
+        Request::default()
+    } else if groups_only {
+        // A new project starts clean, then the groups.
+        Request {
+            profile: Some(Profile::Clean.as_str().into()),
             ..Default::default()
         }
     } else {
         Request {
             select: Some(options.select.clone()),
-            with_deps: true,
             ..Default::default()
         }
+    };
+    Ok(Request {
+        enable_groups: options.enable_group.clone(),
+        disable_groups: options.disable_group.clone(),
+        with_deps: true,
+        ..base
     })
 }
 
@@ -247,6 +308,16 @@ fn import_request(file: &Path, target: &Target) -> Result<Request, String> {
 
 pub async fn run_configure(args: ConfigureArgs) -> Result<(), String> {
     let target = target_of(args.path.clone(), args.machine)?;
+    let integrations_asked = args.integrations.is_some() || args.mode.is_some();
+    if integrations_asked {
+        let Target::Project(root) = &target else {
+            return Err(crate::coded_error(
+                ErrorCode::Invalid,
+                "--integrations and --mode apply to a project, not --machine",
+            ));
+        };
+        configure_integrations(root, &args)?;
+    }
     if args.remove_internal {
         return remove_internal(&target, args.dry_run, args.json).await;
     }
@@ -268,7 +339,13 @@ pub async fn run_configure(args: ConfigureArgs) -> Result<(), String> {
         || !args.select.is_empty()
         || !args.enable.is_empty()
         || !args.disable.is_empty()
+        || !args.enable_group.is_empty()
+        || !args.disable_group.is_empty()
         || args.import.is_some();
+    if integrations_asked && !asked {
+        // Only the integrations changed; the skills and rules stay as they are.
+        return Ok(());
+    }
     let request = if let Some(file) = &args.import {
         let mut r = import_request(file, &target)?;
         r.with_deps |= args.with_deps;
@@ -280,6 +357,8 @@ pub async fn run_configure(args: ConfigureArgs) -> Result<(), String> {
             select: (!args.select.is_empty()).then(|| args.select.clone()),
             enable: args.enable.clone(),
             disable: args.disable.clone(),
+            enable_groups: args.enable_group.clone(),
+            disable_groups: args.disable_group.clone(),
             with_deps: args.with_deps,
             cascade: args.cascade,
             ..Default::default()
@@ -296,8 +375,75 @@ pub async fn run_configure(args: ConfigureArgs) -> Result<(), String> {
         // Nothing asked and nobody to ask: show where things stand.
         return print_list(&target, None, Filter::All, args.json);
     };
-    let plan = seeding::plan_request(&target, &request, None)?;
+    let plan = seeding::plan_request(&target, &request, None).map_err(|e| {
+        if e.starts_with("unknown group") {
+            crate::coded_error(ErrorCode::Invalid, e)
+        } else {
+            e
+        }
+    })?;
     run_plan(&target, plan, args.dry_run, args.json, args.yes || !asked).await
+}
+
+/// `--mode`: `mcp` or `cli-only`; anything else is an invalid argument (exit 9).
+fn parse_mode(raw: &str) -> Result<Mode, String> {
+    Mode::parse(raw).ok_or_else(|| {
+        crate::coded_error(
+            ErrorCode::Invalid,
+            format!("unknown mode '{}': use mcp or cli-only", raw.trim()),
+        )
+    })
+}
+
+/// Typed integration ids checked against the installer's targets; an
+/// unknown id is an invalid argument (exit 9).
+pub fn parse_integrations(raw: &str) -> Result<Vec<String>, String> {
+    ax_policy::config::validate_integrations(&[raw.to_string()], ax_installer::TARGETS)
+        .map_err(|e| crate::coded_error(ErrorCode::Invalid, e))
+}
+
+/// `ax configure --integrations/--mode`: record them in `ax.json`. Only the
+/// record changes here; the instruction surfaces follow on the next seed.
+fn configure_integrations(root: &Path, args: &ConfigureArgs) -> Result<(), String> {
+    let mut integrations = ax_policy::config::integrations(root);
+    if let Some(raw) = &args.integrations {
+        integrations.ides = parse_integrations(raw)?;
+        integrations.recorded = true;
+    }
+    if let Some(raw) = &args.mode {
+        integrations.mode = parse_mode(raw)?;
+    }
+    if args.dry_run {
+        if !args.json {
+            println!("{}", dim("Dry run: the integrations were not changed."));
+        }
+    } else {
+        ax_policy::config::record_integrations(root, &integrations)?;
+    }
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "integrations": integrations,
+                "applied": !args.dry_run,
+            }))
+            .unwrap_or_default()
+        );
+    } else {
+        println!(
+            "{}",
+            ok_line(format!(
+                "Integrations: {} (mode {})",
+                if integrations.ides.is_empty() {
+                    "none".to_string()
+                } else {
+                    integrations.ides.join(", ")
+                },
+                integrations.mode.as_str()
+            ))
+        );
+    }
+    Ok(())
 }
 
 /// `ax configure --remove-internal`: remove the unchanged, ax-written copies
@@ -553,6 +699,7 @@ fn print_list(
                 "counts": status.counts,
                 "items": rows,
                 "orphaned": status.orphaned,
+                "groups": status.groups,
             }))
             .unwrap_or_default()
         );
@@ -570,6 +717,20 @@ fn print_list(
             status.counts.skills_total
         ))
     );
+    if kind.is_none() && !status.groups.is_empty() {
+        let groups: Vec<String> = status
+            .groups
+            .iter()
+            .map(|g| format!("{} {}/{}", g.name, g.enabled, g.total))
+            .collect();
+        println!(
+            "  {}",
+            dim(format!(
+                "Groups (--enable-group / --disable-group): {}",
+                groups.join(", ")
+            ))
+        );
+    }
     let mut last = String::new();
     for row in rows {
         let group = format!(

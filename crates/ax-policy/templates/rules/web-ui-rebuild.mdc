@@ -7,6 +7,7 @@ triggers: ["ax web", "web-ui", "web ui", "settings page", "vite", "npm run build
 tags: ["ax-web", "ui", "build"]
 priority: 90
 audience: internal
+group: cicd
 ---
 # ax web UI — rebuild required after changes
 

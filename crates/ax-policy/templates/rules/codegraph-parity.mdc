@@ -7,6 +7,7 @@ triggers: ["codegraph", "compare matrix", "parity", "EXTRACTION_VERSION"]
 tags: ["codegraph", "parity"]
 priority: 85
 audience: internal
+group: tooling
 ---
 # ax ↔ CodeGraph parity (mandatory)
 

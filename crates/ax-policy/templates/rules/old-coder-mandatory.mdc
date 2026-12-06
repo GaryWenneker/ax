@@ -7,6 +7,7 @@ tags: ["old-coder", "evidence", "tdd", "quality"]
 priority: 90
 seedVersion: 4
 audience: internal
+group: implementation-quality
 ---
 
 # Old Coder — mandatory for implementation work

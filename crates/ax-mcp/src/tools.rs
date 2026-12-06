@@ -3791,7 +3791,25 @@ async fn seeding_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
         None => None,
         Some(k) => Some(ComponentKind::parse(k).ok_or("kind must be rule or skill")?),
     };
+    // P05: the project's integrations (`agents.ides`, `agents.mode`). The
+    // `integrations` action only reads them; `apply` with `ides` / `mode`
+    // records them, so the remote write gate (an apply) covers the change.
+    let integrations_change = ["ides", "mode"]
+        .iter()
+        .any(|k| params.get(*k).is_some_and(|v| !v.is_null()));
+    if integrations_change && action != "apply" {
+        return Err("ides and mode are recorded with action apply".into());
+    }
     match action {
+        "integrations" => {
+            let Target::Project(root) = &target else {
+                return Err("integrations belong to a project, not the machine scope".into());
+            };
+            Ok(json!({
+                "integrations": ax_policy::config::integrations(root),
+                "known": ax_policy::config::KNOWN_INTEGRATIONS,
+            }))
+        }
         "list" => {
             let mut status = seeding::status(&target)?;
             if let Some(kind) = kind {
@@ -3844,16 +3862,46 @@ async fn seeding_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             if dry || plan.is_blocked() {
                 return Ok(json!({ "plan": plan, "applied": false, "unknown": unknown }));
             }
+            let integrations = if integrations_change {
+                let Target::Project(root) = &target else {
+                    return Err("ides and mode belong to a project, not the machine scope".into());
+                };
+                let mut integrations = ax_policy::config::integrations(root);
+                if let Some(ides) = params.get("ides").filter(|v| !v.is_null()) {
+                    let ides: Vec<String> = serde_json::from_value(ides.clone())
+                        .map_err(|_| "ides must be an array of integration ids")?;
+                    integrations.ides = ax_policy::config::validate_integrations(
+                        &ides,
+                        ax_policy::config::KNOWN_INTEGRATIONS,
+                    )?;
+                    integrations.recorded = true;
+                }
+                if let Some(mode) = params.get("mode").filter(|v| !v.is_null()) {
+                    integrations.mode = mode
+                        .as_str()
+                        .and_then(ax_policy::config::Mode::parse)
+                        .ok_or("mode must be mcp or cli-only")?;
+                }
+                ax_policy::config::record_integrations(root, &integrations)?;
+                Some(integrations)
+            } else {
+                None
+            };
             let report = match &target {
                 Target::Project(root) => {
                     seeding::apply_and_index(ax.db_pool(), root, &plan).await?
                 }
                 Target::Machine { .. } => seeding::apply(&target, &plan)?,
             };
-            Ok(json!({ "plan": plan, "applied": true, "report": report, "unknown": unknown }))
+            let mut out =
+                json!({ "plan": plan, "applied": true, "report": report, "unknown": unknown });
+            if let Some(integrations) = integrations {
+                out["integrations"] = json!(integrations);
+            }
+            Ok(out)
         }
         other => Err(format!(
-            "unknown action '{other}': use list, plan, apply, export, import or remove_internal"
+            "unknown action '{other}': use list, plan, apply, export, import, remove_internal or integrations"
         )),
     }
 }
@@ -8181,6 +8229,67 @@ mod tests {
         )
         .await
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn seeding_reads_integrations_and_records_them_on_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let read = ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "integrations"}))
+            .await
+            .unwrap();
+        assert_eq!(read["integrations"]["recorded"], false, "{read}");
+        assert_eq!(read["integrations"]["mode"], "mcp");
+        assert!(read["known"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "claude"));
+        // The read action never writes.
+        assert!(ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "integrations", "ides": ["cursor"]})
+        )
+        .await
+        .is_err());
+        assert!(ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "apply", "ides": ["cursor", "notepad"]})
+        )
+        .await
+        .is_err());
+        assert!(!ax_policy::config::integrations(dir.path()).recorded);
+
+        let applied = ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "apply", "ides": ["claude", "codex"], "mode": "cli-only"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(applied["integrations"]["ides"], json!(["claude", "codex"]));
+        let saved = ax_policy::config::integrations(dir.path());
+        assert!(saved.recorded);
+        assert_eq!(saved.mode, ax_policy::config::Mode::CliOnly);
+        assert_eq!(saved.ides, vec!["claude".to_string(), "codex".to_string()]);
+
+        let grouped = ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "plan", "enableGroups": ["testing"]}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            grouped["plan"]["activate"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k == "skill:tdd"),
+            "{grouped}"
+        );
     }
 }
 

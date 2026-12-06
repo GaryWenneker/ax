@@ -49,6 +49,38 @@ const RECOMMENDED: &[&str] = &[
     "skill:pr-review-comments",
 ];
 
+/// The reviewed list of groups (P05 decision 2): the Command Center skill
+/// group ids (`data/skill-groups.json`) the bundled templates use, plus
+/// `supply-chain`, which a template named before P05. Every bundled template
+/// names one in its `group:` frontmatter; the architecture seed is
+/// `architecture`. A group is a toggle: [`Request::enable_groups`] /
+/// [`Request::disable_groups`].
+pub const GROUPS: &[&str] = &[
+    "session-protocol",
+    "agent-orchestration",
+    "exploration",
+    "architecture",
+    "design",
+    "implementation-quality",
+    "apis-contracts",
+    "testing",
+    "debugging",
+    "conventions",
+    "documentation",
+    "code-review",
+    "pull-requests",
+    "cicd",
+    "release",
+    "deploy-ops",
+    "tooling",
+    "supply-chain",
+];
+
+/// Names that belong to the essential IDE bootstrap (`ax.mdc`, `ax.md`, the
+/// CLI-only `ax-cli` rule and skill). Essential instructions are not catalog
+/// items, so no profile, toggle or `--clean` can remove them (P05 decision 2).
+const ESSENTIAL_IDS: &[&str] = &["ax", "ax-cli"];
+
 // ---------------------------------------------------------------------------
 // Catalog
 
@@ -214,6 +246,50 @@ pub fn find_for(scope: SeedScope, audiences: Audiences, key: &str) -> Option<&'s
     catalog_for(scope, audiences).iter().find(|c| c.key == key)
 }
 
+/// The groups of the catalog `audiences` may see: those of [`GROUPS`] in its
+/// order, then any other value a component names.
+pub fn group_names(scope: SeedScope, audiences: Audiences) -> Vec<String> {
+    let present: BTreeSet<&str> = catalog_for(scope, audiences)
+        .iter()
+        .map(|c| c.category.as_str())
+        .collect();
+    let mut out: Vec<String> = GROUPS
+        .iter()
+        .filter(|g| present.contains(**g))
+        .map(|g| g.to_string())
+        .collect();
+    out.extend(
+        present
+            .iter()
+            .filter(|g| !GROUPS.contains(*g))
+            .map(|g| g.to_string()),
+    );
+    out
+}
+
+/// The keys of one group (of `kind`, when given) in the catalog `audiences`
+/// may see. A group no component names is an error that lists the groups.
+fn group_keys(
+    scope: SeedScope,
+    audiences: Audiences,
+    kind: Option<ComponentKind>,
+    group: &str,
+) -> Result<BTreeSet<String>, String> {
+    let group = group.trim().to_ascii_lowercase();
+    let catalog = catalog_for(scope, audiences);
+    if !catalog.iter().any(|c| c.category == group) {
+        return Err(format!(
+            "unknown group '{group}': use one of {}",
+            group_names(scope, audiences).join(", ")
+        ));
+    }
+    Ok(catalog
+        .iter()
+        .filter(|c| c.category == group && kind.is_none_or(|k| k == c.kind))
+        .map(|c| c.key.clone())
+        .collect())
+}
+
 /// Turn a user-typed id into a customer catalog key. `kind` comes from the
 /// command (`ax skills …`); a bare id that names both a rule and a skill is
 /// refused.
@@ -342,6 +418,7 @@ fn build_machine_catalog() -> Vec<Component> {
 }
 
 fn finish_catalog(mut out: Vec<Component>) -> Vec<Component> {
+    out.retain(|c| !ESSENTIAL_IDS.contains(&c.id.as_str()));
     out.sort_by(|a, b| (a.kind, &a.id).cmp(&(b.kind, &b.id)));
     out.dedup_by(|a, b| a.key == b.key);
     out
@@ -368,7 +445,7 @@ fn bundle_component(
     let primary = files.first()?.rel.clone();
     let mut c = component_from_files(&primary, files, origin, scope, bundle.global_db)?;
     if c.category == "general" {
-        c.category = "review".into();
+        c.category = "code-review".into();
     }
     Some(c)
 }
@@ -899,10 +976,27 @@ fn file_hash(path: &Path) -> Option<String> {
         .map(|bytes| content_hash(&String::from_utf8_lossy(&bytes)))
 }
 
+/// The template as it was before P05 gave every bundled template a `group:`
+/// frontmatter line (the only change to those bytes): a copy an older ax wrote
+/// from it is still unchanged bundled content. `None` without such a line.
+fn pre_group_body(body: &str) -> Option<String> {
+    let rest = body.strip_prefix("---")?;
+    let front_end = 3 + rest.find("\n---")?;
+    let start = body[..front_end].find("\ngroup:")? + 1;
+    let end = body[start..]
+        .find('\n')
+        .map_or(body.len(), |i| start + i + 1);
+    Some(format!("{}{}", &body[..start], &body[end..]))
+}
+
 fn known_hashes(file: &ComponentFile, lock: Option<&LockEntry>) -> BTreeSet<String> {
     let mut known = BTreeSet::new();
     known.insert(content_hash(&file.body));
     known.insert(content_hash(&set_enabled_line(&file.body, false)));
+    if let Some(previous) = pre_group_body(&file.body) {
+        known.insert(content_hash(&set_enabled_line(&previous, false)));
+        known.insert(content_hash(&previous));
+    }
     if let Some(hash) = lock.and_then(|l| l.files.get(&file.rel)) {
         known.insert(hash.clone());
     }
@@ -979,12 +1073,23 @@ pub struct SeedingStatus {
     pub config_path: String,
     pub components: Vec<ComponentState>,
     pub counts: Counts,
+    /// Each group with how many of its components are enabled.
+    pub groups: Vec<GroupState>,
     /// `internal` components this target no longer receives (it did not opt
     /// in) that are still on disk, in the lock or in the selection
     /// (P03-R05-F06). ax no longer manages them here: `disable` and
     /// [`remove_internal`] are the ways out.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub orphaned: Vec<OrphanState>,
+}
+
+/// One group of the catalog a target sees ([`GROUPS`]).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupState {
+    pub name: String,
+    pub enabled: usize,
+    pub total: usize,
 }
 
 /// The note every orphaned component carries.
@@ -1119,6 +1224,20 @@ fn status_of(target: &Target, selection: &Selection) -> SeedingStatus {
             }
         })
         .collect();
+    let groups = group_names(target.scope(), audiences(target))
+        .into_iter()
+        .map(|name| {
+            let members = components.iter().filter(|c| c.component.category == name);
+            GroupState {
+                enabled: members
+                    .clone()
+                    .filter(|c| c.state == Activation::Enabled)
+                    .count(),
+                total: members.count(),
+                name,
+            }
+        })
+        .collect();
     SeedingStatus {
         scope: target.scope(),
         profile: selection.profile.clone(),
@@ -1126,6 +1245,7 @@ fn status_of(target: &Target, selection: &Selection) -> SeedingStatus {
         config_path: target.config_path().display().to_string(),
         components,
         counts,
+        groups,
         orphaned: orphaned_with(target, selection, &lock),
     }
 }
@@ -1410,6 +1530,12 @@ pub struct Request {
     pub enable_all: Option<String>,
     /// Disable every component of this kind (`rule`, `skill` or `all`).
     pub disable_all: Option<String>,
+    /// Enable every component of these groups ([`GROUPS`]), and what they
+    /// need (as with `with_deps`).
+    pub enable_groups: Vec<String>,
+    /// Disable every component of these groups; a disable wins over an
+    /// enable of the same component.
+    pub disable_groups: Vec<String>,
     pub with_deps: bool,
     pub cascade: bool,
 }
@@ -1482,6 +1608,12 @@ pub fn plan_request(
     if let Some(which) = &request.disable_all {
         disable.extend(every(which)?);
     }
+    for group in &request.enable_groups {
+        enable.extend(group_keys(scope, audiences, kind, group)?);
+    }
+    for group in &request.disable_groups {
+        disable.extend(group_keys(scope, audiences, kind, group)?);
+    }
     desired.extend(enable.iter().cloned());
     for key in &disable {
         desired.remove(key);
@@ -1504,7 +1636,8 @@ pub fn plan_request(
         &desired,
         &label,
         PlanOptions {
-            with_deps: request.with_deps,
+            // A group switched on brings what its components need.
+            with_deps: request.with_deps || !request.enable_groups.is_empty(),
             cascade: request.cascade,
         },
     )?;
@@ -1666,7 +1799,8 @@ pub struct OrphanRemoval {
     /// lock recorded, or the bundled template's).
     pub removed: Vec<String>,
     /// Files kept because they differ from what ax wrote, or ax has no lock
-    /// record for them. Never removed.
+    /// record for them, and every other file of the same component (a skill
+    /// bundle is removed whole or kept whole). Never removed.
     pub kept: Vec<String>,
     /// Components whose every ax-written file is gone; their lock and
     /// selection entries are dropped.
@@ -1699,19 +1833,12 @@ pub fn remove_internal(target: &Target, dry_run: bool) -> Result<OrphanRemoval, 
     let orphans: Vec<&'static Component> = internal_outside(target).collect();
     for c in orphans {
         let entry = lock.components.get(&c.key).cloned();
-        let mut kept_any = false;
+        let (removable, kept) = whole_removal(&root, c, entry.as_ref());
+        let mut kept_any = !kept.is_empty();
         let mut removed_any = false;
-        for file in &c.bodies {
-            let path = root.join(&file.rel);
-            let Some(hash) = file_hash(&path) else {
-                continue;
-            };
-            let ours = entry.is_some() && known_hashes(file, entry.as_ref()).contains(&hash);
-            if !ours {
-                kept_any = true;
-                out.kept.push(path.display().to_string());
-                continue;
-            }
+        out.kept
+            .extend(kept.iter().map(|path| path.display().to_string()));
+        for path in removable {
             if !dry_run {
                 if let Err(e) = std::fs::remove_file(&path) {
                     kept_any = true;
@@ -1751,6 +1878,37 @@ pub fn remove_internal(target: &Target, dry_run: bool) -> Result<OrphanRemoval, 
         }
     }
     Ok(out)
+}
+
+/// Split the existing files of `c` under `root` into the ones ax may remove
+/// and the ones it keeps. A component is removed whole or kept whole
+/// (C01-F04): when any file differs from what ax wrote (the lock, or the
+/// bundled template), or ax has no lock record, every file is kept, so a
+/// skill bundle is never left half removed.
+fn whole_removal(
+    root: &Path,
+    c: &Component,
+    entry: Option<&LockEntry>,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut ours = Vec::new();
+    let mut theirs = Vec::new();
+    for file in &c.bodies {
+        let path = root.join(&file.rel);
+        let Some(hash) = file_hash(&path) else {
+            continue;
+        };
+        if entry.is_some() && known_hashes(file, entry).contains(&hash) {
+            ours.push(path);
+        } else {
+            theirs.push(path);
+        }
+    }
+    if theirs.is_empty() {
+        (ours, theirs)
+    } else {
+        theirs.extend(ours);
+        (Vec::new(), theirs)
+    }
 }
 
 /// Make the files follow the saved selection. Never writes a component the
@@ -1907,7 +2065,8 @@ fn upgrade_files(
         if hash == content_hash(&file.body) {
             continue;
         }
-        let ours = entry.and_then(|e| e.files.get(&file.rel)) == Some(&hash);
+        let ours = entry.and_then(|e| e.files.get(&file.rel)) == Some(&hash)
+            || pre_group_body(&file.body).is_some_and(|previous| content_hash(&previous) == hash);
         let legacy_due = legacy
             && entry.is_none()
             && crate::seed::seeded_content_needs_upgrade(&existing, &file.body);
@@ -1976,11 +2135,22 @@ fn ensure_inactive(
     Ok(())
 }
 
+/// Record what ax wrote for `c`. Only a file whose bytes are ax's own (the
+/// template, or what the lock already holds) is recorded with its current
+/// hash; for a file the user changed the earlier record is kept, or none is
+/// made (C01-F04), so a changed sibling of an upgraded file never counts as
+/// ax's own and is never removed or overwritten later.
 fn record_lock(lock: &mut LockFile, c: &Component, root: &Path) {
+    let previous = lock.components.get(&c.key).cloned();
     let mut files = BTreeMap::new();
     for file in &c.bodies {
-        if let Some(hash) = file_hash(&root.join(&file.rel)) {
+        let Some(hash) = file_hash(&root.join(&file.rel)) else {
+            continue;
+        };
+        if known_hashes(file, previous.as_ref()).contains(&hash) {
             files.insert(file.rel.clone(), hash);
+        } else if let Some(wrote) = previous.as_ref().and_then(|p| p.files.get(&file.rel)) {
+            files.insert(file.rel.clone(), wrote.clone());
         }
     }
     lock.components.insert(
