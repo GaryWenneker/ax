@@ -419,17 +419,19 @@
   },
   "P05": {
    "title": "Selective seeding and vendor integration",
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "steps": {
-    "A": "NOT_STARTED",
-    "B": "NOT_STARTED",
-    "C": "NOT_STARTED",
-    "D": "NOT_STARTED",
-    "E": "NOT_STARTED",
-    "F": "NOT_STARTED",
-    "G": "NOT_STARTED",
-    "H": "NOT_STARTED"
-   }
+    "A": "PLANNED",
+    "B": "PLANNED",
+    "C": "PLANNED",
+    "D": "PLANNED",
+    "E": "PLANNED",
+    "F": "PLANNED",
+    "G": "PLANNED",
+    "H": "PLANNED"
+   },
+   "plan": "plans/P05-plan.md",
+   "rounds": []
   },
   "P06": {
    "title": "Knowledge consolidation engine",
