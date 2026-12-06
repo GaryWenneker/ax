@@ -614,6 +614,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ax-capability"
+version = "2026.3.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ax-cli"
 version = "2026.3.0"
 dependencies = [
@@ -1171,6 +1178,7 @@ dependencies = [
 name = "ax-remote-client"
 version = "2026.3.0"
 dependencies = [
+ "ax-capability",
  "ax-utils",
  "axum",
  "fs2",

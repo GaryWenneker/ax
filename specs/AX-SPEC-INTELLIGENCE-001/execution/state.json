@@ -190,22 +190,26 @@
     "P02-R05-F06 (P03.A/P12)",
     "P02-R05-F07 (draft ADR-004 note, owner review)",
     "P02-R05-F10 (P14.A)",
-    "P02-I-F012 (boundary process)"
+    "P02-I-F012 (remedy found: AX_SKIP_WEB_BUILD=1; apply at P03 boundary)"
    ]
   },
   "P03": {
    "title": "Universal agent seeding foundation",
-   "status": "NOT_STARTED",
+   "status": "IN_PROGRESS",
    "steps": {
-    "A": "NOT_STARTED",
-    "B": "NOT_STARTED",
-    "C": "NOT_STARTED",
-    "D": "NOT_STARTED",
-    "E": "NOT_STARTED",
+    "A": "IN_PROGRESS",
+    "B": "IN_PROGRESS",
+    "C": "IN_PROGRESS",
+    "D": "IN_PROGRESS",
+    "E": "IN_PROGRESS",
     "F": "NOT_STARTED",
     "G": "NOT_STARTED",
     "H": "NOT_STARTED"
-   }
+   },
+   "plan": "plans/P03-plan.md",
+   "rounds": [
+    "P03-R00 (orchestrator: ax-capability crate, lockfile, gauntlet script)"
+   ]
   },
   "P04": {
    "title": "Interface resolution, fallback and offline operation",

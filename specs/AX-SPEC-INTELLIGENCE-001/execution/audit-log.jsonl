@@ -50,3 +50,5 @@
 {"ts":"2026-12-06T13:00:07Z","event":"owner.decision","id":"OD-08"}
 {"ts":"2026-12-06T13:02:04Z","event":"round.end","round":"P02-C02-R02","candidate":"6042d86c","result":"PASS"}
 {"ts":"2026-12-06T13:02:04Z","event":"phase.verified","phase":"P02"}
+{"ts":"2026-12-06T13:04:21Z","event":"phase.start","phase":"P03"}
+{"ts":"2026-12-06T13:04:21Z","event":"round.end","round":"P03-R00","note":"ax-capability crate; Cargo.lock via cargo update -w --offline (no compile)"}

@@ -1,0 +1,9 @@
+[package]
+name = "ax-capability"
+version = "2026.3.0"
+license = "MIT"
+edition = "2021"
+description = "The authoritative ax capability registry and error taxonomy (pure data, no I/O)"
+
+[dependencies]
+serde_json = { workspace = true }

@@ -10,6 +10,7 @@ members = [
     "crates/ax-sync",
     "crates/ax-core",
     "crates/ax-mcp",
+    "crates/ax-capability",
     "crates/ax-remote-client",
     "crates/ax-replication-setup",
     "crates/ax-admin",
@@ -95,6 +96,7 @@ ax-context = { path = "crates/ax-context" }
 ax-sync = { path = "crates/ax-sync" }
 ax-core = { path = "crates/ax-core" }
 ax-mcp = { path = "crates/ax-mcp" }
+ax-capability = { path = "crates/ax-capability" }
 ax-remote-client = { path = "crates/ax-remote-client" }
 ax-replication-setup = { path = "crates/ax-replication-setup" }
 ax-memory = { path = "crates/ax-memory" }

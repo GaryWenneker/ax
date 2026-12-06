@@ -6,6 +6,7 @@ edition = "2021"
 description = "Browser sign-in and token store for Ax remote MCP"
 
 [dependencies]
+ax-capability = { workspace = true }
 ax-utils = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

@@ -54,8 +54,8 @@ printf "  expect(page.getByText('x')).toHaveCount(0);\n" | grep -qE "$FLOATING" 
 echo "browser story: every locator assertion is awaited"
 (cd "$UI" && show 'built in|error' npx vite build)
 
-step "L2 Rust tests: ax-admin, ax-remote-client"
-AX_SKIP_WEB_BUILD=1 show "$RESULT" cargo test -p ax-admin -p ax-remote-client
+step "L2 Rust tests: ax-admin, ax-remote-client, ax-capability"
+AX_SKIP_WEB_BUILD=1 show "$RESULT" cargo test -p ax-admin -p ax-remote-client -p ax-capability
 
 step "L3 Rust tests: remote MCP (new admin tests and the existing suite)"
 show "$RESULT" cargo test -p ax-mcp --test remote_admin --test remote_mcp
@@ -88,7 +88,7 @@ AX_SKIP_WEB_BUILD=1 show '^error|Finished' cargo check -p ax-web -p ax-cli
 AX_SKIP_WEB_BUILD=1 show "$RESULT" cargo test -p ax-web remote
 
 step "L6 Clippy, warnings are errors"
-AX_SKIP_WEB_BUILD=1 show '^error|Finished' cargo clippy -p ax-admin -p ax-remote-client -p ax-mcp -p ax-usage --all-targets -- -D warnings
+AX_SKIP_WEB_BUILD=1 show '^error|Finished' cargo clippy -p ax-admin -p ax-remote-client -p ax-capability -p ax-mcp -p ax-usage --all-targets -- -D warnings
 
 step "L7 D1: ax-admin does not link the indexing engine"
 TREE="$(cargo tree -p ax-admin -e normal --prefix none | sort -u)"

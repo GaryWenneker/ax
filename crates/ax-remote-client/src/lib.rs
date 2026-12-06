@@ -1,7 +1,10 @@
 //! Client side of Ax remote MCP: browser sign-in (OAuth with PKCE) and the token
 //! store. It has no dependency on the indexing engine, so a small tool such as
 //! `ax-admin` can sign in to a remote Ax without linking it.
-pub mod capability;
+/// The capability registry lives in the slim `ax-capability` crate so that
+/// crates without a network stack (such as `ax-policy`) can read it; this
+/// re-export keeps the `ax_remote_client::capability` path.
+pub use ax_capability as capability;
 pub mod client;
 pub mod credentials;
 pub mod mcp_versions;

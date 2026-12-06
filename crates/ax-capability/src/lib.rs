@@ -1,13 +1,15 @@
 //! The capability registry: one data entry per ax tool (ADR-001 of
 //! AX-SPEC-INTELLIGENCE-001), and the stable error taxonomy (ADR-002).
 //!
-//! This module is pure data. It decides nothing by itself: `ax-mcp` derives its
+//! This crate is pure data. It decides nothing by itself: `ax-mcp` derives its
 //! discovery tiers (`tool_filter`) and its remote permission tiers
 //! (`remote::server`) from [`CAPABILITIES`], and snapshot tests there pin the
 //! derived lists to the literal lists they replaced.
 //!
-//! It lives in `ax-remote-client` because that crate is already linked by
-//! `ax-mcp` and `ax-admin` and does not pull in the indexing engine.
+//! It is its own crate, with no dependency but `serde_json`, so that every
+//! consumer can read it: `ax-mcp` and `ax-admin` through the re-export
+//! `ax_remote_client::capability` (ADR-001's home), and `ax-policy`, which
+//! generates agent instructions from it (spec P03.A), without a network stack.
 
 use serde_json::{json, Value};
 
