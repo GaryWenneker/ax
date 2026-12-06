@@ -32,8 +32,8 @@ ax install --mode cli-only --target zed   # shared AGENTS.md only
 | continue | `.continue/rules/ax-cli.md` (no `mcpServers/ax.json`) |
 | claude | `.claude/rules/ax-cli.md`, `.claude/CLAUDE.md` |
 | gemini | `GEMINI.md` |
-| cline / antigravity | `.clinerules` |
-| zed / jetbrains / kiro / codex / hermes / opencode | `AGENTS.md` + `.agents/skills/ax-cli/SKILL.md` |
+| cline (instructions only; no MCP target) | `.clinerules` (or `.clinerules/ax-cli.md` when `.clinerules` is a folder) |
+| zed / jetbrains / kiro / codex / hermes / opencode / antigravity | `AGENTS.md` + `.agents/skills/ax-cli/SKILL.md` |
 | always | `AGENTS.md`, `.agents/skills/ax-cli/SKILL.md` |
 
 ## Agent loop

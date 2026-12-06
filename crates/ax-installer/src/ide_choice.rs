@@ -11,13 +11,15 @@ const EDITORS: &[&str] = &[
     "antigravity",
     "continue",
     "jetbrains",
+    "cline",
 ];
 
-/// Every installer target with its menu group, editors first.
+/// Every installer target, and every instruction-only integration (Cline,
+/// P05-R06-F04), with its menu group, editors first.
 pub fn ide_groups() -> Vec<(&'static str, &'static str)> {
     let editors = EDITORS
         .iter()
-        .filter(|id| TARGETS.contains(id))
+        .filter(|id| is_known(id))
         .map(|id| ("Editors", *id));
     let agents = TARGETS
         .iter()
@@ -26,8 +28,20 @@ pub fn ide_groups() -> Vec<(&'static str, &'static str)> {
     editors.chain(agents).collect()
 }
 
+/// An installer target, or an instruction-only integration ax records and
+/// seeds instructions for but connects no MCP server to.
 fn is_known(id: &str) -> bool {
-    TARGETS.contains(&id)
+    TARGETS.contains(&id) || ax_policy::config::INSTRUCTION_ONLY_INTEGRATIONS.contains(&id)
+}
+
+/// Every id the IDE question accepts, for error messages.
+fn known_list() -> String {
+    TARGETS
+        .iter()
+        .chain(ax_policy::config::INSTRUCTION_ONLY_INTEGRATIONS)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Pre-checked ids: the saved list when there is one (even empty), otherwise the detected ones.
@@ -54,10 +68,7 @@ pub fn parse_ide_choice(line: &str, defaults: &[String]) -> Result<Vec<String>, 
         .map(str::to_ascii_lowercase)
     {
         if !is_known(&id) {
-            return Err(format!(
-                "unknown IDE '{id}'; choose from: {}",
-                TARGETS.join(", ")
-            ));
+            return Err(format!("unknown IDE '{id}'; choose from: {}", known_list()));
         }
         if !chosen.contains(&id) {
             chosen.push(id);
@@ -100,7 +111,11 @@ mod tests {
     #[test]
     fn groups_cover_every_target_once_with_editors_first() {
         let groups = ide_groups();
-        assert_eq!(groups.len(), TARGETS.len());
+        assert_eq!(
+            groups.len(),
+            TARGETS.len() + ax_policy::config::INSTRUCTION_ONLY_INTEGRATIONS.len()
+        );
+        assert!(groups.contains(&("Editors", "cline")));
         for t in TARGETS {
             assert_eq!(groups.iter().filter(|(_, id)| id == t).count(), 1, "{t}");
         }
@@ -147,6 +162,11 @@ mod tests {
         );
         let err = parse_ide_choice("cursor notepad", &defaults).unwrap_err();
         assert!(err.contains("notepad") && err.contains("vscode"), "{err}");
+        assert!(err.contains("cline"), "{err}");
+        assert_eq!(
+            parse_ide_choice("cline cursor", &defaults).unwrap(),
+            ids(&["cline", "cursor"])
+        );
     }
 
     #[test]
@@ -195,8 +215,8 @@ mod tests {
     #[test]
     fn unknown_saved_ids_are_split_out() {
         assert_eq!(
-            known_ides(&ids(&["cursor", "notepad", "zed"])),
-            (ids(&["cursor", "zed"]), ids(&["notepad"]))
+            known_ides(&ids(&["cursor", "notepad", "zed", "cline"])),
+            (ids(&["cursor", "zed", "cline"]), ids(&["notepad"]))
         );
     }
 }

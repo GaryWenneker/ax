@@ -613,9 +613,12 @@ pub struct Integrations {
     pub recorded: bool,
 }
 
-/// The integration ids ax knows: the installer's target list
-/// (`ax_installer::TARGETS`, which a test in ax-cli keeps equal to this).
-/// ax-policy cannot depend on the installer, so the list lives here too.
+/// The integration ids ax knows: the installer's MCP targets
+/// (`ax_installer::TARGETS`) plus the instruction-only integrations
+/// ([`INSTRUCTION_ONLY_INTEGRATIONS`]). A test in ax-cli keeps the installer
+/// targets a subset of this list whose difference is exactly the
+/// instruction-only ids. ax-policy cannot depend on the installer, so the
+/// list lives here too.
 pub const KNOWN_INTEGRATIONS: &[&str] = &[
     "claude",
     "cursor",
@@ -630,7 +633,13 @@ pub const KNOWN_INTEGRATIONS: &[&str] = &[
     "zed",
     "continue",
     "jetbrains",
+    "cline",
 ];
+
+/// Integrations ax seeds instructions for but has no MCP target for: the
+/// installer connects no MCP server for them (configure the ax server in
+/// the agent by hand) and skips them without an error.
+pub const INSTRUCTION_ONLY_INTEGRATIONS: &[&str] = &["cline"];
 
 /// Typed integration ids, normalised (trimmed, lower case, without
 /// duplicates, in the given order) and checked against `known`. An unknown id
@@ -877,6 +886,14 @@ mod tests {
         let err =
             validate_integrations(&ids(&["cursor", "notepad"]), KNOWN_INTEGRATIONS).unwrap_err();
         assert!(err.contains("notepad") && err.contains("claude"), "{err}");
+        // P05-R06-F04: Cline is an instruction-only integration ax records.
+        assert_eq!(
+            validate_integrations(&ids(&["Cline"]), KNOWN_INTEGRATIONS).unwrap(),
+            ids(&["cline"])
+        );
+        for id in INSTRUCTION_ONLY_INTEGRATIONS {
+            assert!(KNOWN_INTEGRATIONS.contains(id), "{id}");
+        }
     }
 
     #[test]

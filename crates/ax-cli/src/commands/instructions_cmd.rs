@@ -127,7 +127,7 @@ pub fn run_integration(name: &str, mode: Option<&str>, json: bool) -> Result<(),
             )
         })?,
         None => std::env::current_dir()
-            .map(|cwd| ax_policy::config::integrations(&cwd).mode)
+            .map(|cwd| ax_policy::ide_seed::project_mode(&cwd))
             .unwrap_or_default(),
     };
     let Some(list) = integration_surfaces(name, mode) else {

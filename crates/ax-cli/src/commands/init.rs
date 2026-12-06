@@ -247,6 +247,13 @@ async fn run_inner(
         ax_ship::seed_ship_config(&ax_dir, project_name),
     );
     let ide = seed_step("IDE bootstrap", ax_policy::seed_ide_agent_workflow(&root));
+    // P05-R06-F06: in a cli-only project the seed above only withdraws the
+    // MCP family; the CLI-only surfaces of the recorded integrations are
+    // written or refreshed here.
+    let cli = seed_step(
+        "CLI-only instructions",
+        crate::installer::reseed_cli_only(&root, false),
+    );
     let sync = seed_step(
         "Startup protocol",
         ax_policy::sync_instructions(&ax_dir, true),
@@ -315,6 +322,26 @@ async fn run_inner(
                 "",
             );
         }
+    }
+    if let Some(c) = &cli {
+        print_files(
+            format!("Seeded {} CLI-only instruction file(s)", c.created.len()),
+            &c.created,
+            "",
+        );
+        print_files(
+            format!("Updated {} CLI-only instruction file(s)", c.updated.len()),
+            &c.updated,
+            "",
+        );
+        print_files(
+            format!(
+                "Kept {} CLI-only instruction file(s); `ax policy sync --fix --force` replaces edited ones",
+                c.kept.len()
+            ),
+            &c.kept,
+            "",
+        );
     }
     if let Some(s) = &sync {
         print_files(
@@ -886,9 +913,12 @@ fn choose_ides_for_init(root: &std::path::Path, interactive: bool) -> Result<Ide
 /// `agents.mode`, P05) and return them.
 ///
 /// A run that asked nothing (no terminal answer and no `AX_INIT_IDES`)
-/// records only a mode given with `--mode`; the mode a project recorded is
-/// kept unless `--mode` says otherwise. This runs before the IDE bootstrap is
-/// seeded, so the first `ax init` writes the surfaces of the chosen IDEs.
+/// records only a mode given with `--mode`. Without `--mode` the project's
+/// mode stays (P05-R06-F03): the recorded one, or `cli-only` for an
+/// `ax install --mode cli-only` from before the mode was recorded
+/// (`ax_policy::ide_seed::project_mode`); only `--mode mcp` switches a
+/// cli-only project to MCP. This runs before the IDE bootstrap is seeded, so
+/// the first `ax init` writes the surfaces of the chosen IDEs.
 fn record_ide_choice(
     root: &std::path::Path,
     choice: &IdeChoice,
@@ -899,9 +929,7 @@ fn record_ide_choice(
         integrations.ides = choice.chosen.clone();
         integrations.recorded = true;
     }
-    if let Some(mode) = mode {
-        integrations.mode = mode;
-    }
+    integrations.mode = mode.unwrap_or_else(|| ax_policy::ide_seed::project_mode(root));
     if choice.asked || mode.is_some() {
         ax_policy::config::record_integrations(root, &integrations)?;
     }

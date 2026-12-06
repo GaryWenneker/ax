@@ -125,7 +125,11 @@ pub struct ConfigureArgs {
     #[arg(long)]
     pub non_interactive: bool,
     /// Write the selection as JSON to FILE (`-` for stdout)
-    #[arg(long, value_name = "FILE", conflicts_with = "import")]
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["import", "integrations", "mode"]
+    )]
     pub export: Option<String>,
     /// Apply a selection written by --export
     #[arg(long, value_name = "FILE")]
@@ -308,18 +312,11 @@ fn import_request(file: &Path, target: &Target) -> Result<Request, String> {
 
 pub async fn run_configure(args: ConfigureArgs) -> Result<(), String> {
     let target = target_of(args.path.clone(), args.machine)?;
-    let integrations_asked = args.integrations.is_some() || args.mode.is_some();
-    if integrations_asked {
-        let Target::Project(root) = &target else {
-            return Err(crate::coded_error(
-                ErrorCode::Invalid,
-                "--integrations and --mode apply to a project, not --machine",
-            ));
-        };
-        configure_integrations(root, &args)?;
-    }
+    // P05-R06-F11: `--integrations` / `--mode` are checked here and recorded
+    // only once the rest of the command passed its checks too.
+    let change = IntegrationsChange::parse(&target, &args)?;
     if args.remove_internal {
-        return remove_internal(&target, args.dry_run, args.json).await;
+        return remove_internal(&target, args.dry_run, args.json, change.as_ref()).await;
     }
     if let Some(dest) = &args.export {
         let export = seeding::export(&target)?;
@@ -342,9 +339,9 @@ pub async fn run_configure(args: ConfigureArgs) -> Result<(), String> {
         || !args.enable_group.is_empty()
         || !args.disable_group.is_empty()
         || args.import.is_some();
-    if integrations_asked && !asked {
-        // Only the integrations changed; the skills and rules stay as they are.
-        return Ok(());
+    if let (Some(change), false) = (&change, asked) {
+        // Only the integrations change; the skills and rules stay as they are.
+        return change.apply_alone(args.dry_run, args.json);
     }
     let request = if let Some(file) = &args.import {
         let mut r = import_request(file, &target)?;
@@ -382,7 +379,15 @@ pub async fn run_configure(args: ConfigureArgs) -> Result<(), String> {
             e
         }
     })?;
-    run_plan(&target, plan, args.dry_run, args.json, args.yes || !asked).await
+    run_plan(
+        &target,
+        plan,
+        args.dry_run,
+        args.json,
+        args.yes || !asked,
+        change.as_ref(),
+    )
+    .await
 }
 
 /// `--mode`: `mcp` or `cli-only`; anything else is an invalid argument (exit 9).
@@ -395,64 +400,118 @@ fn parse_mode(raw: &str) -> Result<Mode, String> {
     })
 }
 
-/// Typed integration ids checked against the installer's targets; an
-/// unknown id is an invalid argument (exit 9).
+/// Typed integration ids checked against every integration ax knows
+/// (installer targets and instruction-only ones such as Cline, P05-R06-F04);
+/// an unknown id is an invalid argument (exit 9).
 pub fn parse_integrations(raw: &str) -> Result<Vec<String>, String> {
-    ax_policy::config::validate_integrations(&[raw.to_string()], ax_installer::TARGETS)
-        .map_err(|e| crate::coded_error(ErrorCode::Invalid, e))
+    ax_policy::config::validate_integrations(
+        &[raw.to_string()],
+        ax_policy::config::KNOWN_INTEGRATIONS,
+    )
+    .map_err(|e| crate::coded_error(ErrorCode::Invalid, e))
 }
 
-/// `ax configure --integrations/--mode`: record them in `ax.json`. Only the
-/// record changes here; the instruction surfaces follow on the next seed.
-fn configure_integrations(root: &Path, args: &ConfigureArgs) -> Result<(), String> {
-    let mut integrations = ax_policy::config::integrations(root);
-    if let Some(raw) = &args.integrations {
-        integrations.ides = parse_integrations(raw)?;
-        integrations.recorded = true;
-    }
-    if let Some(raw) = &args.mode {
-        integrations.mode = parse_mode(raw)?;
-    }
-    if args.dry_run {
-        if !args.json {
-            println!("{}", dim("Dry run: the integrations were not changed."));
+/// `ax configure --integrations/--mode`, parsed and checked but not yet
+/// recorded (P05-R06-F11): `ax.json` changes only after every other check
+/// of the command passed. Only the record changes; the instruction surfaces
+/// follow on the next seed (`ax policy sync --fix`).
+struct IntegrationsChange {
+    root: PathBuf,
+    integrations: ax_policy::config::Integrations,
+}
+
+impl IntegrationsChange {
+    /// `None` when neither flag was given; an unknown id or mode, or
+    /// `--machine`, is an invalid argument (exit 9).
+    fn parse(target: &Target, args: &ConfigureArgs) -> Result<Option<Self>, String> {
+        if args.integrations.is_none() && args.mode.is_none() {
+            return Ok(None);
         }
-    } else {
-        ax_policy::config::record_integrations(root, &integrations)?;
+        let Target::Project(root) = target else {
+            return Err(crate::coded_error(
+                ErrorCode::Invalid,
+                "--integrations and --mode apply to a project, not --machine",
+            ));
+        };
+        let mut integrations = ax_policy::config::integrations(root);
+        if let Some(raw) = &args.integrations {
+            integrations.ides = parse_integrations(raw)?;
+            integrations.recorded = true;
+        }
+        if let Some(raw) = &args.mode {
+            integrations.mode = parse_mode(raw)?;
+        }
+        Ok(Some(Self {
+            root: root.clone(),
+            integrations,
+        }))
     }
-    if args.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "integrations": integrations,
-                "applied": !args.dry_run,
-            }))
-            .unwrap_or_default()
-        );
-    } else {
-        println!(
-            "{}",
-            ok_line(format!(
-                "Integrations: {} (mode {})",
-                if integrations.ides.is_empty() {
-                    "none".to_string()
-                } else {
-                    integrations.ides.join(", ")
-                },
-                integrations.mode.as_str()
-            ))
-        );
+
+    fn record(&self) -> Result<(), String> {
+        ax_policy::config::record_integrations(&self.root, &self.integrations)
     }
-    Ok(())
+
+    fn line(&self) -> String {
+        ok_line(format!(
+            "Integrations: {} (mode {})",
+            if self.integrations.ides.is_empty() {
+                "none".to_string()
+            } else {
+                self.integrations.ides.join(", ")
+            },
+            self.integrations.mode.as_str()
+        ))
+    }
+
+    /// Add the change to a command's one JSON document.
+    fn merge_into(&self, doc: &mut serde_json::Value, recorded: bool) {
+        if let Some(map) = doc.as_object_mut() {
+            map.insert("integrations".into(), serde_json::json!(self.integrations));
+            map.insert("integrationsApplied".into(), serde_json::json!(recorded));
+        }
+    }
+
+    /// The command changes only the integrations.
+    fn apply_alone(&self, dry_run: bool, json: bool) -> Result<(), String> {
+        if !dry_run {
+            self.record()?;
+        }
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "integrations": self.integrations,
+                    "applied": !dry_run,
+                }))
+                .unwrap_or_default()
+            );
+        } else {
+            if dry_run {
+                println!("{}", dim("Dry run: the integrations were not changed."));
+            }
+            println!("{}", self.line());
+        }
+        Ok(())
+    }
 }
 
 /// `ax configure --remove-internal`: remove the unchanged, ax-written copies
-/// of internal items this target no longer receives (P03-R05-F06).
-async fn remove_internal(target: &Target, dry_run: bool, json: bool) -> Result<(), String> {
+/// of internal items this target no longer receives (P03-R05-F06). A
+/// `change` of the integrations is recorded after the removal (not on a
+/// dry run) and joins the one JSON document.
+async fn remove_internal(
+    target: &Target,
+    dry_run: bool,
+    json: bool,
+    change: Option<&IntegrationsChange>,
+) -> Result<(), String> {
     let out = seeding::remove_internal(target, dry_run)?;
     // P03-C01-F01: the policy index follows the files, as after an apply and
     // as the MCP `remove_internal` action does. Without an index there is
     // nothing to update; `ax init` / `ax index` reads the files.
+    // P03-C02-A-F06: the files are already gone, so the report is printed
+    // before a reindex error is returned.
+    let mut reindexed: Result<(), String> = Ok(());
     if !dry_run && !out.released.is_empty() {
         if let Target::Project(root) = target {
             if let Ok(ax) = ax_core::Ax::open(root).await {
@@ -460,20 +519,39 @@ async fn remove_internal(target: &Target, dry_run: bool, json: bool) -> Result<(
                     removed: out.released.clone(),
                     ..Default::default()
                 };
-                seeding::reindex(ax.db_pool(), root, &report).await?;
+                reindexed = seeding::reindex(ax.db_pool(), root, &report).await;
             }
         }
     }
+    let recorded: Result<bool, String> = match change {
+        Some(change) if !dry_run => change.record().map(|()| true),
+        _ => Ok(false),
+    };
     if json {
+        let mut doc = serde_json::to_value(&out).map_err(|e| e.to_string())?;
+        if let Some(change) = change {
+            change.merge_into(&mut doc, matches!(recorded, Ok(true)));
+        }
         println!(
             "{}",
-            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+            serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?
         );
-        return Ok(());
+    } else {
+        print_internal_removal(&out, dry_run);
+        if let (Some(change), Ok(true)) = (change, &recorded) {
+            println!("{}", change.line());
+        }
     }
+    reindexed?;
+    recorded?;
+    Ok(())
+}
+
+/// The text report of `ax configure --remove-internal`.
+fn print_internal_removal(out: &seeding::OrphanRemoval, dry_run: bool) {
     if out.removed.is_empty() && out.kept.is_empty() && out.released.is_empty() {
         println!("{}", dim("No internal items to remove."));
-        return Ok(());
+        return;
     }
     let verb = if dry_run { "Would remove" } else { "Removed" };
     for path in &out.removed {
@@ -493,45 +571,56 @@ async fn remove_internal(target: &Target, dry_run: bool, json: bool) -> Result<(
     if dry_run {
         println!("{}", dim("Dry run: nothing was changed."));
     }
-    Ok(())
+}
+
+/// The one JSON document of a plan run: the plan, whether it was applied
+/// (with the report), and a `change` of the integrations with whether it
+/// was recorded.
+fn plan_doc(
+    plan: &SeedingPlan,
+    report: Option<&ApplyReport>,
+    change: Option<&IntegrationsChange>,
+    recorded: bool,
+) -> String {
+    let mut doc = serde_json::json!({ "plan": plan, "applied": report.is_some() });
+    if let (Some(report), Some(map)) = (report, doc.as_object_mut()) {
+        map.insert("report".into(), serde_json::json!(report));
+    }
+    if let Some(change) = change {
+        change.merge_into(&mut doc, recorded);
+    }
+    serde_json::to_string_pretty(&doc).unwrap_or_default()
 }
 
 /// Print a plan, then apply it unless it is a dry run, blocked or declined.
-/// `confirmed` skips the question (the picker already asked).
+/// `confirmed` skips the question (the picker already asked). A `change` of
+/// the integrations is recorded only when the plan is applied (P05-R06-F11).
 async fn run_plan(
     target: &Target,
     plan: SeedingPlan,
     dry_run: bool,
     json: bool,
     confirmed: bool,
+    change: Option<&IntegrationsChange>,
 ) -> Result<(), String> {
-    if json && (dry_run || plan.is_blocked() || plan.is_noop()) {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({ "plan": plan, "applied": false }))
-                .unwrap_or_default()
-        );
-    } else if !json {
+    if !json {
         print_plan(&plan);
     }
     if plan.is_blocked() {
+        if json {
+            println!("{}", plan_doc(&plan, None, change, false));
+        }
         return Err("nothing was changed: resolve the blocked items first".into());
     }
     if dry_run {
-        if !json {
+        if json {
+            println!("{}", plan_doc(&plan, None, change, false));
+        } else {
             println!("{}", dim("Dry run: nothing was changed."));
         }
         return Ok(());
     }
-    if plan.is_noop() {
-        // Still reconcile: an interrupted earlier apply finishes here.
-        let report = apply_plan(target, &plan).await?;
-        if !json && report.changed() {
-            print_report(&report);
-        }
-        return Ok(());
-    }
-    if !confirmed && !json && is_terminal() {
+    if !plan.is_noop() && !confirmed && !json && is_terminal() {
         let go = dialoguer::Confirm::new()
             .with_prompt("Apply these changes?")
             .default(true)
@@ -542,15 +631,24 @@ async fn run_plan(
             return Ok(());
         }
     }
+    if let Some(change) = change {
+        change.record()?;
+        if !json {
+            println!("{}", change.line());
+        }
+    }
+    // A no-op plan still reconciles: an interrupted earlier apply finishes here.
     let report = apply_plan(target, &plan).await?;
+    if plan.is_noop() {
+        if json {
+            println!("{}", plan_doc(&plan, None, change, true));
+        } else if report.changed() {
+            print_report(&report);
+        }
+        return Ok(());
+    }
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &serde_json::json!({ "plan": plan, "applied": true, "report": report })
-            )
-            .unwrap_or_default()
-        );
+        println!("{}", plan_doc(&plan, Some(&report), change, true));
     } else {
         print_report(&report);
         print_summary(target);
@@ -634,7 +732,7 @@ pub async fn run_items(kind: ComponentKind, command: ItemCommands) -> Result<(),
                 ..Default::default()
             };
             let plan = seeding::plan_request(&target, &request, Some(kind))?;
-            run_plan(&target, plan, dry_run, json, true).await
+            run_plan(&target, plan, dry_run, json, true, None).await
         }
         ItemCommands::Disable {
             ids,
@@ -659,7 +757,7 @@ pub async fn run_items(kind: ComponentKind, command: ItemCommands) -> Result<(),
                 ..Default::default()
             };
             let plan = seeding::plan_request(&target, &request, Some(kind))?;
-            run_plan(&target, plan, dry_run, json, true).await
+            run_plan(&target, plan, dry_run, json, true, None).await
         }
     }
 }

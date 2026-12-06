@@ -76,14 +76,14 @@ fn describe(ax_dir: &Path) -> String {
 /// What [`remove_instructions`] did: the files whose ax content went and
 /// the ones kept, each with the reason.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct InstructionRemoval {
+pub(crate) struct InstructionRemoval {
     removed: Vec<String>,
     kept: Vec<String>,
 }
 
 impl InstructionRemoval {
     /// The report, one entry per line; empty when nothing was found.
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         let mut out = String::new();
         if !self.removed.is_empty() {
             out.push_str("Removed ax's agent instructions from:\n");
@@ -106,8 +106,9 @@ impl InstructionRemoval {
 /// Remove ax's agent instructions from the project: the MCP-mode surfaces
 /// (`ax_policy::remove_ide_surfaces`) and the CLI-only ones
 /// (`ax_installer::cli_only::remove_cli_surfaces`), only while they are
-/// unmodified ax content.
-fn remove_instructions(root: &Path) -> Result<InstructionRemoval, String> {
+/// unmodified ax content. `ax uninit` and `ax uninstall` (P05-R06-F05)
+/// share it.
+pub(crate) fn remove_instructions(root: &Path) -> Result<InstructionRemoval, String> {
     let ide = ax_policy::remove_ide_surfaces(root, false).map_err(|e| e.to_string())?;
     let cli = ax_installer::cli_only::remove_cli_surfaces(root, false)?;
     let mut out = InstructionRemoval {

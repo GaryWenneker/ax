@@ -8242,6 +8242,9 @@ mod tests {
 
     #[tokio::test]
     async fn seeding_switches_bundled_items_in_and_out_of_context() {
+        // P05-R06-F14: the seeded text never depends on the machine's
+        // Learned Memory setting.
+        ax_policy::instructions::sections::set_test_machine_config(Some(None));
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let list = ToolHandler::call_tool(&mut ax, "ax_seeding", json!({}))
@@ -8330,6 +8333,9 @@ mod tests {
 
     #[tokio::test]
     async fn seeding_reads_integrations_and_records_them_on_apply() {
+        // P05-R06-F14: the seeded text never depends on the machine's
+        // Learned Memory setting.
+        ax_policy::instructions::sections::set_test_machine_config(Some(None));
         let dir = tempfile::tempdir().unwrap();
         let mut ax = Ax::init(dir.path()).await.unwrap();
         let read = ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "integrations"}))

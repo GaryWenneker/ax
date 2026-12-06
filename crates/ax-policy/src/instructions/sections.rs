@@ -276,7 +276,6 @@ pub const LEARNED_MEMORY_SECTION: &str = "**Learned Memory:** This project enabl
 /// The heading that marks [`LEARNED_MEMORY_SECTION`] in a seeded text.
 pub const LEARNED_MEMORY_HEADING: &str = "**Learned Memory:**";
 
-#[cfg(test)]
 thread_local! {
     /// The machine configuration the tests let [`learned_memory_enabled`]
     /// read instead of `~/.ax/config.json` (`Some(None)`: no machine file).
@@ -285,19 +284,19 @@ thread_local! {
 }
 
 /// Read the machine configuration from `path` (`None`: no machine file) in
-/// this thread's tests instead of `~/.ax/config.json`.
-#[cfg(test)]
-pub(crate) fn set_test_machine_config(path: Option<Option<std::path::PathBuf>>) {
+/// this thread instead of `~/.ax/config.json`; `None` restores the real
+/// file. For tests, in this crate and in the crates that assert seeded text
+/// (P05-R06-F14), so the developer's own Learned Memory setting never
+/// changes what they see. Only the calling thread is affected.
+#[doc(hidden)]
+pub fn set_test_machine_config(path: Option<Option<std::path::PathBuf>>) {
     TEST_MACHINE_CONFIG.with(|c| *c.borrow_mut() = path);
 }
 
 /// The machine configuration file (`~/.ax/config.json`).
 fn machine_config_path() -> Option<std::path::PathBuf> {
-    #[cfg(test)]
-    {
-        if let Some(path) = TEST_MACHINE_CONFIG.with(|c| c.borrow().clone()) {
-            return path;
-        }
+    if let Some(path) = TEST_MACHINE_CONFIG.with(|c| c.borrow().clone()) {
+        return path;
     }
     ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json"))
 }

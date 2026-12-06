@@ -2,9 +2,11 @@
 
 use std::path::Path;
 
+use ax_policy::config::Mode;
 use ax_policy::instructions::managed::{
     self, Markers, StampState, AX_CLI_MARKERS, AX_MARKERS, INSTRUCTIONS_VERSION,
 };
+use ax_policy::instructions::reference::vendors::{self, SurfaceKind};
 use serde_json::json;
 
 use crate::commands::resolve_project_root;
@@ -327,67 +329,90 @@ enum Surface {
     Json,
 }
 
-/// `agents.ides` and `agents.mode` read straight from the project `ax.json`
-/// (the raw keys; no typed config API). The list is `None` when the project
-/// never recorded one (created before P05); the flag is whether the mode is
-/// `cli-only`.
-fn recorded_integrations(root: &Path) -> (Option<Vec<String>>, bool) {
-    let value: Option<serde_json::Value> =
-        std::fs::read_to_string(ax_policy::config::config_path(root))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok());
-    let agents = value.as_ref().and_then(|v| v.get("agents"));
-    let ides: Option<Vec<String>> = agents
-        .and_then(|a| a.get("ides"))
-        .and_then(|v| v.as_array())
-        .map(|list| {
-            list.iter()
-                .filter_map(|v| v.as_str())
-                .map(|id| id.trim().to_ascii_lowercase())
-                .filter(|id| !id.is_empty())
-                .collect()
-        });
-    let cli_only = agents
-        .and_then(|a| a.get("mode"))
-        .and_then(|v| v.as_str())
-        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("cli-only"));
-    (ides, cli_only)
+/// The project's integrations as the seed reads them
+/// (`ax_policy::config::integrations`, P05-R06-F09): the recorded ids,
+/// trimmed, lower case and without duplicates (`None` when the project never
+/// recorded a list, before P05), and the mode the seed acts on
+/// (`ax_policy::ide_seed::project_mode`: the recorded one, else `cli-only`
+/// for a CLI-only install from before the mode was recorded).
+fn recorded_integrations(root: &Path) -> (Option<Vec<String>>, Mode) {
+    let integrations = ax_policy::config::integrations(root);
+    let mode = ax_policy::ide_seed::project_mode(root);
+    if !integrations.recorded {
+        return (None, mode);
+    }
+    let mut ides: Vec<String> = Vec::new();
+    for id in integrations
+        .ides
+        .iter()
+        .map(|id| id.trim().to_ascii_lowercase())
+    {
+        if !id.is_empty() && !ides.contains(&id) {
+            ides.push(id);
+        }
+    }
+    (Some(ides), mode)
+}
+
+/// How a row of the vendor table holds the ax text in `mode`.
+fn surface_of(kind: SurfaceKind, mode: Mode) -> Surface {
+    match kind {
+        SurfaceKind::Block => Surface::Block(match mode {
+            Mode::CliOnly => AX_CLI_MARKERS,
+            Mode::Mcp => AX_MARKERS,
+        }),
+        SurfaceKind::File => Surface::File,
+        SurfaceKind::Json => Surface::Json,
+    }
+}
+
+/// Whether the `.clinerules` row at `rel` applies: the file row while
+/// `.clinerules` is not a folder, the folder rows while it is one; every
+/// other row applies.
+fn cline_variant_applies(root: &Path, rel: &str) -> bool {
+    let folder = root.join(".clinerules").is_dir();
+    if rel == ".clinerules" {
+        !folder
+    } else if rel.starts_with(".clinerules/") {
+        folder
+    } else {
+        true
+    }
+}
+
+/// `rows` of the vendor table (`vendors::SURFACES`, the table the seed
+/// writes from; P05-R06-F09) as doctor surfaces in `mode`, with the
+/// `.clinerules` variant that matches the disk.
+fn table_surfaces(
+    root: &Path,
+    rows: Vec<&'static vendors::VendorSurface>,
+    mode: Mode,
+) -> Vec<(&'static str, Surface)> {
+    rows.into_iter()
+        .filter(|row| cline_variant_applies(root, row.path))
+        .map(|row| (row.path, surface_of(row.kind, mode)))
+        .collect()
+}
+
+/// The surfaces every integration reads in `mode` (`AGENTS.md`, and the
+/// shared CLI skill in cli-only mode).
+fn baseline_surfaces(root: &Path, mode: Mode) -> Vec<(&'static str, Surface)> {
+    let rows = vendors::SURFACES
+        .iter()
+        .filter(|row| row.mode == mode && row.baseline())
+        .collect();
+    table_surfaces(root, rows, mode)
 }
 
 /// The instruction surfaces ax writes for one integration in one mode,
-/// besides the `AGENTS.md` baseline. Empty for an integration that reads
-/// `AGENTS.md` only (Codex, Zed, …).
-fn surfaces(ide: &str, cli_only: bool) -> Vec<(&'static str, Surface)> {
-    let block = Surface::Block(if cli_only { AX_CLI_MARKERS } else { AX_MARKERS });
-    match (ide, cli_only) {
-        ("claude", false) => vec![
-            (".claude/CLAUDE.md", block),
-            (".claude/rules/ax.md", Surface::File),
-        ],
-        ("claude", true) => vec![
-            (".claude/CLAUDE.md", block),
-            (".claude/rules/ax-cli.md", Surface::File),
-        ],
-        ("cursor", false) => vec![
-            (".cursor/rules/ax.mdc", Surface::File),
-            (".cursor/rules/mcp-callmcp-shape.mdc", Surface::File),
-        ],
-        ("cursor", true) => vec![(".cursor/rules/ax-cli.mdc", Surface::File)],
-        ("continue", false) => vec![
-            (".continue/rules/ax.md", Surface::File),
-            (".continue/mcpServers/ax.json", Surface::Json),
-        ],
-        ("continue", true) => vec![(".continue/rules/ax-cli.md", Surface::File)],
-        ("vscode" | "copilot", false) => vec![(".github/copilot-instructions.md", block)],
-        ("vscode" | "copilot", true) => vec![
-            (".github/copilot-instructions.md", block),
-            (".github/skills/ax-cli/SKILL.md", Surface::File),
-        ],
-        ("windsurf", _) => vec![(".windsurfrules", block)],
-        ("gemini", _) => vec![("GEMINI.md", block)],
-        ("cline" | "antigravity", _) => vec![(".clinerules", block)],
-        _ => Vec::new(),
-    }
+/// besides the baseline (`vendors::surfaces_for`). Empty for an integration
+/// that reads the baseline only (Codex, Zed, …).
+fn surfaces(root: &Path, ide: &str, mode: Mode) -> Vec<(&'static str, Surface)> {
+    let rows = vendors::surfaces_for(ide, mode)
+        .into_iter()
+        .filter(|row| !row.baseline())
+        .collect();
+    table_surfaces(root, rows, mode)
 }
 
 /// The state of one surface and a short detail: `outside` (kept, ax never
@@ -441,9 +466,13 @@ fn surface_status(
             );
         }
         StampState::Unmodified { version } if *version > INSTRUCTIONS_VERSION => {
+            // P05-R06-F07: advisory; ax keeps the text (removal is unchanged).
             return (
                 "kept-newer",
-                format!("written by a newer ax (instructions v{version}); kept"),
+                format!(
+                    "claims a newer ax; review the text (instructions v{version}, this ax \
+                     writes v{INSTRUCTIONS_VERSION})"
+                ),
             );
         }
         _ => {}
@@ -456,7 +485,10 @@ fn surface_status(
     }
 }
 
-/// One doctor check for the surfaces of one integration.
+/// One doctor check for the surfaces of one integration. A surface that is
+/// missing, stale or unreadable degrades it (`repair` fixes that); so does
+/// one that claims a newer ax than this binary (P05-R06-F07): advisory, ax
+/// keeps it as it is, and the user reviews the text.
 fn integration_check(
     root: &Path,
     id: &str,
@@ -465,65 +497,67 @@ fn integration_check(
     verified: &[ax_policy::InstructionCheck],
     repair: &str,
 ) -> serde_json::Value {
-    let mut degraded = false;
+    let mut fixable = false;
+    let mut newer = false;
     let mut parts = Vec::new();
     let mut rows = Vec::new();
     for (rel, surface) in list {
         let (status, detail) = surface_status(root, rel, *surface, verified);
-        degraded |= matches!(status, "missing" | "stale" | "no-ax-block" | "unreadable");
+        fixable |= matches!(status, "missing" | "stale" | "no-ax-block" | "unreadable");
+        newer |= status == "kept-newer";
         parts.push(format!("{rel} {status}"));
         rows.push(json!({ "path": rel, "status": status, "detail": detail }));
     }
+    let repair = match (fixable, newer) {
+        (false, false) => None,
+        (true, false) => Some(repair.to_string()),
+        (false, true) => Some(NEWER_REPAIR.to_string()),
+        (true, true) => Some(format!("{repair}; {NEWER_REPAIR}")),
+    };
     let mut value = check(
         id,
-        if degraded { "degraded" } else { "operational" },
+        if fixable || newer {
+            "degraded"
+        } else {
+            "operational"
+        },
         format!("{name}: {}", parts.join(", ")),
-        degraded.then(|| repair.to_string()),
+        repair,
     );
     value["surfaces"] = json!(rows);
     value
 }
 
+/// The advice for a surface a newer ax wrote (P05-R06-F07).
+const NEWER_REPAIR: &str = "review the text a newer ax wrote: upgrade this ax (`ax upgrade`), \
+     or replace it with this version's (`ax policy sync --fix --force-ide`)";
+
 /// The IDE / instructions bootstrap check (P05.G): for each integration
-/// recorded in `ax.json` (`agents.ides`, in `agents.mode`), whether its
+/// recorded in `ax.json` (`agents.ides`, in the project's mode), whether its
 /// instruction surfaces exist and are current, kept because the user edited
 /// them or a newer ax wrote them, or outside the project; then the vendor
-/// discovery limitation (decision 6).
+/// discovery limitation (decision 6). The surfaces come from the vendor
+/// table the seed writes from, and the verdicts from the seed's own verify
+/// in both modes (P05-R06-F09).
 fn ide_bootstrap_checks(root: &Path) -> Vec<serde_json::Value> {
-    let (ides, cli_only) = recorded_integrations(root);
-    let verified: Vec<ax_policy::InstructionCheck> = if cli_only {
-        ax_installer::cli_only::verify_cli_only(root)
-            .into_iter()
-            .map(|(rel, issue)| ax_policy::InstructionCheck {
-                path: root.join(&rel),
-                label: rel,
-                ok: false,
-                issues: vec![issue],
-                optional: false,
-            })
-            .collect()
-    } else {
-        ax_policy::verify_ide_bootstrap(root)
-    };
-    let (mode, repair, markers) = if cli_only {
-        ("cli-only", "ax install --mode cli-only", AX_CLI_MARKERS)
-    } else {
-        ("mcp", "ax policy sync --fix", AX_MARKERS)
-    };
-    let baseline = [("AGENTS.md", Surface::Block(markers))];
+    let (ides, mode) = recorded_integrations(root);
+    let verified = ax_policy::verify_ide_bootstrap(root);
+    let repair = "ax policy sync --fix";
+    let baseline = baseline_surfaces(root, mode);
+    let mode_name = mode.as_str();
     let mut out = Vec::new();
     match ides {
         Some(ides) => {
             out.push(integration_check(
                 root,
                 "ide_bootstrap",
-                &format!("baseline ({mode} mode, {} integration(s))", ides.len()),
+                &format!("baseline ({mode_name} mode, {} integration(s))", ides.len()),
                 &baseline,
                 &verified,
                 repair,
             ));
             for ide in &ides {
-                let list = surfaces(ide, cli_only);
+                let list = surfaces(root, ide, mode);
                 let id = format!("ide_bootstrap.{ide}");
                 if list.is_empty() {
                     out.push(check(
@@ -540,8 +574,10 @@ fn ide_bootstrap_checks(root: &Path) -> Vec<serde_json::Value> {
         None => out.push(integration_check(
             root,
             "ide_bootstrap",
-            "no integrations recorded in ax.json (agents.ides); the project keeps the \
-             instruction surfaces it already has; baseline",
+            &format!(
+                "no integrations recorded in ax.json (agents.ides); the project keeps the \
+                 instruction surfaces it already has; baseline ({mode_name} mode)"
+            ),
             &baseline,
             &verified,
             repair,
@@ -878,18 +914,55 @@ mod tests {
     }
 
     #[test]
-    fn recorded_integrations_reads_the_raw_keys() {
+    fn recorded_integrations_read_the_typed_config() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(recorded_integrations(dir.path()), (None, false));
+        assert_eq!(recorded_integrations(dir.path()), (None, Mode::Mcp));
         std::fs::write(
             dir.path().join("ax.json"),
-            r#"{"agents":{"ides":["Claude"," cursor",""],"mode":"cli-only"}}"#,
+            r#"{"agents":{"ides":["Claude"," cursor","","claude"],"mode":"cli-only"}}"#,
         )
         .unwrap();
         assert_eq!(
             recorded_integrations(dir.path()),
-            (Some(vec!["claude".to_string(), "cursor".to_string()]), true)
+            (
+                Some(vec!["claude".to_string(), "cursor".to_string()]),
+                Mode::CliOnly
+            )
         );
+    }
+
+    /// P05-R06-F09: doctor's surfaces are the vendor table's rows, the
+    /// `.clinerules` variant following the disk.
+    #[test]
+    fn the_surfaces_come_from_the_vendor_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for mode in [Mode::Mcp, Mode::CliOnly] {
+            for ide in ax_policy::config::KNOWN_INTEGRATIONS {
+                let expected: Vec<&str> = vendors::surfaces_for(ide, mode)
+                    .into_iter()
+                    .filter(|row| !row.baseline() && !row.path.starts_with(".clinerules/"))
+                    .map(|row| row.path)
+                    .collect();
+                let got: Vec<&str> = surfaces(root, ide, mode).iter().map(|s| s.0).collect();
+                assert_eq!(got, expected, "{ide} in {mode:?}");
+            }
+        }
+        let cli_baseline: Vec<&str> = baseline_surfaces(root, Mode::CliOnly)
+            .iter()
+            .map(|s| s.0)
+            .collect();
+        assert_eq!(
+            cli_baseline,
+            vec!["AGENTS.md", ".agents/skills/ax-cli/SKILL.md"]
+        );
+        assert!(surfaces(root, "antigravity", Mode::Mcp).is_empty());
+        std::fs::create_dir(root.join(".clinerules")).unwrap();
+        let cline: Vec<&str> = surfaces(root, "cline", Mode::CliOnly)
+            .iter()
+            .map(|s| s.0)
+            .collect();
+        assert_eq!(cline, vec![".clinerules/ax-cli.md"]);
     }
 
     #[test]
@@ -955,6 +1028,50 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("no integrations recorded"));
+        // P05-R06-F07: advisory, so the check is degraded and says why.
+        assert_eq!(baseline["status"], "degraded", "{baseline}");
+        let row = baseline["surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["path"] == "AGENTS.md")
+            .unwrap();
+        assert!(row["detail"]
+            .as_str()
+            .unwrap()
+            .contains("claims a newer ax; review the text"));
+        assert!(baseline["repair"]
+            .as_str()
+            .unwrap()
+            .contains("review the text"));
+    }
+
+    /// P05-R06-F06/F09: in cli-only mode doctor checks the CLI-only surfaces
+    /// with the seed's verify, and `ax policy sync --fix` is the repair.
+    #[test]
+    fn a_cli_only_project_is_checked_against_its_cli_surfaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("ax.json"),
+            r#"{"agents":{"ides":["claude"],"mode":"cli-only"}}"#,
+        )
+        .unwrap();
+        let checks = ide_bootstrap_checks(root);
+        let baseline = find(&checks, "ide_bootstrap");
+        assert!(baseline["detail"]
+            .as_str()
+            .unwrap()
+            .contains("cli-only mode"));
+        assert_eq!(surface(baseline, "AGENTS.md"), "missing");
+        assert_eq!(
+            surface(baseline, ".agents/skills/ax-cli/SKILL.md"),
+            "missing"
+        );
+        let claude = find(&checks, "ide_bootstrap.claude");
+        assert_eq!(surface(claude, ".claude/rules/ax-cli.md"), "missing");
+        assert_eq!(claude["status"], "degraded");
+        assert_eq!(claude["repair"], "ax policy sync --fix");
     }
 
     #[cfg(unix)]

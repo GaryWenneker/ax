@@ -242,13 +242,125 @@ fn agents(p: &Project) -> Value {
 /// The status code of a command error that carries `ErrorCode::Invalid`.
 const INVALID: i32 = 9;
 
+/// P05-R06-F04: ax-policy cannot depend on the installer, so it keeps its
+/// own list. Every installer target is on it, and what it has beyond them
+/// is exactly the instruction-only integrations (no MCP target).
 #[test]
-fn the_policy_list_of_integrations_is_the_installer_target_list() {
+fn the_policy_list_of_integrations_is_the_installer_targets_plus_instruction_only() {
+    let known = ax_policy::config::KNOWN_INTEGRATIONS;
+    for target in ax_installer::TARGETS {
+        assert!(
+            known.contains(target),
+            "{target} is missing from KNOWN_INTEGRATIONS"
+        );
+    }
+    let extra: Vec<&str> = known
+        .iter()
+        .copied()
+        .filter(|id| !ax_installer::TARGETS.contains(id))
+        .collect();
     assert_eq!(
-        ax_policy::config::KNOWN_INTEGRATIONS,
-        ax_installer::TARGETS,
-        "ax-policy cannot depend on the installer; keep the two lists equal"
+        extra,
+        ax_policy::config::INSTRUCTION_ONLY_INTEGRATIONS,
+        "an id beyond the installer targets must be instruction-only"
     );
+}
+
+/// P05-R06-F04: Cline is recorded and described although the installer has
+/// no MCP target for it.
+#[test]
+fn cline_is_an_instruction_only_integration() {
+    let p = init(&["--clean"]);
+    let shown = json(&p, &["configure", "--integrations", "cline", "--json"]);
+    assert_eq!(shown["applied"], true, "{shown}");
+    assert_eq!(agents(&p)["ides"], serde_json::json!(["cline"]));
+
+    let described = json(&p, &["instructions", "--integration", "cline", "--json"]);
+    let paths: Vec<&str> = described["surfaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["path"].as_str())
+        .collect();
+    assert!(paths.contains(&".clinerules"), "{described}");
+    let antigravity = json(
+        &p,
+        &["instructions", "--integration", "antigravity", "--json"],
+    );
+    assert!(
+        !antigravity.to_string().contains(".clinerules"),
+        "{antigravity}"
+    );
+}
+
+/// The JSON values on stdout, in order.
+fn json_docs(out: &Output) -> Vec<Value> {
+    serde_json::Deserializer::from_slice(&out.stdout)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap_or_else(|e| panic!("{e}: {}", text(out)))
+}
+
+/// P05-R06-F11: `--integrations` is recorded only once the whole command
+/// passed its checks, and `--json` prints one document.
+#[test]
+fn configure_records_the_integrations_only_with_a_valid_command() {
+    let p = init(&["--clean"]);
+    let before = agents(&p);
+    let refused = ax(
+        &p,
+        &[
+            "configure",
+            "--integrations",
+            "claude",
+            "--enable-group",
+            "bogus",
+            "--json",
+        ],
+    );
+    assert_eq!(refused.status.code(), Some(INVALID), "{}", text(&refused));
+    assert_eq!(agents(&p), before, "a refused command records nothing");
+    assert!(json_docs(&refused).len() <= 1, "{}", text(&refused));
+
+    let dry = ax(
+        &p,
+        &[
+            "configure",
+            "--integrations",
+            "claude",
+            "--enable-group",
+            "testing",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    assert!(dry.status.success(), "{}", text(&dry));
+    let docs = json_docs(&dry);
+    assert_eq!(docs.len(), 1, "{}", text(&dry));
+    assert_eq!(docs[0]["integrationsApplied"], false, "{}", docs[0]);
+    assert_eq!(agents(&p), before, "a dry run records nothing");
+
+    let applied = ok(
+        &p,
+        &[
+            "configure",
+            "--integrations",
+            "claude",
+            "--enable-group",
+            "testing",
+            "--yes",
+            "--json",
+        ],
+    );
+    let docs = json_docs(&applied);
+    assert_eq!(docs.len(), 1, "{}", text(&applied));
+    assert_eq!(docs[0]["applied"], true, "{}", docs[0]);
+    assert_eq!(docs[0]["integrationsApplied"], true, "{}", docs[0]);
+    assert_eq!(
+        docs[0]["integrations"]["ides"],
+        serde_json::json!(["claude"])
+    );
+    assert_eq!(agents(&p)["ides"], serde_json::json!(["claude"]));
 }
 
 #[test]

@@ -33,6 +33,11 @@ pub struct TargetReport {
     pub display_name: &'static str,
     pub files: Vec<InstalledFile>,
     pub notes: Vec<String>,
+    /// Instruction files ax left as they are although their text is not
+    /// current (edited, written by a newer ax, extra copies, or outside the
+    /// project), each with the reason. Also named in `notes`; callers that
+    /// group kept files (`ax policy sync --fix`, `ax upgrade`) read this.
+    pub kept: Vec<(PathBuf, String)>,
 }
 
 impl TargetReport {
@@ -42,6 +47,7 @@ impl TargetReport {
             display_name,
             files: Vec::new(),
             notes: Vec::new(),
+            kept: Vec::new(),
         }
     }
 

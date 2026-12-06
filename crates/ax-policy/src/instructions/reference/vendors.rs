@@ -99,10 +99,12 @@ impl VendorSurface {
     }
 }
 
-/// Cline has no installer target of its own: the Cline rule surfaces follow
-/// `antigravity` (as the CLI-only installer has always aliased it) and a
-/// `cline` id once one is recorded.
-const CLINE: &[&str] = &["antigravity", "cline"];
+/// The Cline rule surfaces follow a recorded `cline`, an instruction-only
+/// integration ([`crate::config::INSTRUCTION_ONLY_INTEGRATIONS`]: no MCP
+/// target). Earlier they also followed `antigravity`, only because `cline`
+/// could not be recorded; Antigravity documents no `.clinerules`, so it
+/// reads the baseline (P05-R06-F04).
+const CLINE: &[&str] = &["cline"];
 const AGENTS_MD: &str = "https://agents.md";
 const CLAUDE_MEMORY: &str = "https://docs.anthropic.com/en/docs/claude-code/memory";
 const CURSOR_RULES: &str = "https://docs.cursor.com/context/rules";
@@ -338,12 +340,10 @@ pub fn canonical(id: &str) -> &str {
     }
 }
 
-/// The integration names ax can describe: every installer target id
-/// ([`crate::config::KNOWN_INTEGRATIONS`]) and `cline`.
+/// The integration names ax can describe: every integration id ax records
+/// ([`crate::config::KNOWN_INTEGRATIONS`], `cline` included).
 pub fn integration_names() -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = crate::config::KNOWN_INTEGRATIONS.to_vec();
-    names.push("cline");
-    names
+    crate::config::KNOWN_INTEGRATIONS.to_vec()
 }
 
 /// Whether ax can describe `name` (any case).
@@ -474,6 +474,15 @@ mod tests {
         let copilot = surface(".github/copilot-instructions.md", Mode::Mcp).unwrap();
         assert!(copilot.selected_by(&["copilot".to_string()]));
         let cline = surface(".clinerules", Mode::Mcp).unwrap();
-        assert!(cline.selected_by(&["antigravity".to_string()]));
+        assert!(cline.selected_by(&["cline".to_string()]));
+        // P05-R06-F04: only a recorded `cline` selects the Cline rules.
+        assert!(!cline.selected_by(&["antigravity".to_string()]));
+        assert!(!cline.selected_by(&["claude".to_string()]));
+        assert!(surfaces_for("cline", Mode::CliOnly)
+            .iter()
+            .any(|s| s.path == ".clinerules"));
+        assert!(!surfaces_for("antigravity", Mode::Mcp)
+            .iter()
+            .any(|s| s.path.starts_with(".clinerules")));
     }
 }

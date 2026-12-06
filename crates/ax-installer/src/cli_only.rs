@@ -141,7 +141,17 @@ const DEFAULT_CLI_ONLY_TARGETS: &[&str] = &[
 ];
 
 /// Targets that only get the shared `AGENTS.md` + `.agents/skills/ax-cli` skill.
-const SHARED_ONLY_TARGETS: &[&str] = &["zed", "jetbrains", "kiro", "codex", "hermes", "opencode"];
+/// Antigravity documents no `.clinerules`; the Cline rules follow `cline`
+/// (P05-R06-F04, the vendor table).
+const SHARED_ONLY_TARGETS: &[&str] = &[
+    "zed",
+    "jetbrains",
+    "kiro",
+    "codex",
+    "hermes",
+    "opencode",
+    "antigravity",
+];
 
 /// The rendered CLI-only block for `text` with the Learned Memory section
 /// before its end marker when the learned memory provider is enabled for
@@ -215,8 +225,13 @@ pub fn install_cli_only_with_force(
     };
 
     let mut reports = Vec::new();
+    // P05-R06-F03: the project records cli-only mode, so a later `ax init`,
+    // `ax upgrade` or `ax policy sync --fix` keeps it CLI-only.
+    if let Some(report) = record_cli_only_mode(project_root) {
+        reports.push(report);
+    }
     for target in &targets {
-        reports.push(install_one(project_root, target, force)?);
+        reports.push(install_one(project_root, target, force, true)?);
     }
     let shared = install_shared(project_root, force)?;
     // P03-C03-A-F05: name only the shared files that were written.
@@ -238,6 +253,97 @@ pub fn install_cli_only_with_force(
         reports.push(report);
     }
     Ok(InstallSummary { reports })
+}
+
+/// Record `agents.mode = "cli-only"` in the project's `ax.json`, keeping the
+/// recorded integrations (`agents.ides`) and their recorded flag as they
+/// are (P05-R06-F03). Reported as notes only; `None` when the mode was
+/// already recorded. A failure to record is noted, not fatal: the CLI-only
+/// files are written either way.
+fn record_cli_only_mode(project_root: &Path) -> Option<TargetReport> {
+    use ax_policy::config::Mode;
+    let mut integrations = ax_policy::config::integrations(project_root);
+    if integrations.mode == Mode::CliOnly {
+        return None;
+    }
+    integrations.mode = Mode::CliOnly;
+    let mut report = TargetReport::new("mode", "Agent mode");
+    match ax_policy::config::record_integrations(project_root, &integrations) {
+        Ok(()) => report.note(
+            "Recorded agents.mode = cli-only in ax.json: `ax init`, `ax upgrade` and \
+             `ax policy sync --fix` keep this project CLI-only (`ax configure --mode mcp` \
+             switches back).",
+        ),
+        Err(e) => report.note(format!(
+            "agents.mode was not recorded ({e}); run `ax configure --mode cli-only`, or a \
+             later `ax init` or `ax policy sync --fix` writes the MCP-mode instructions again."
+        )),
+    }
+    Some(report)
+}
+
+/// Write or refresh the CLI-only surfaces of a project in cli-only mode
+/// ([`ax_policy::ide_seed::project_mode`]) after `ax_policy`'s IDE seed,
+/// which only withdraws the MCP family there (P05-R06-F06). `ax init`,
+/// `ax upgrade` and `ax policy sync --fix` call this; ax-policy cannot call
+/// the installer.
+///
+/// The targets are the recorded integrations (`agents.ides`); without a
+/// recorded list, the integrations whose CLI-only surfaces ax already wrote.
+/// The baseline (`AGENTS.md`, the shared CLI skill) is always written.
+/// Unlike `ax install --mode cli-only` it installs no agent hooks in the
+/// home folder and changes no MCP config. `force` replaces an edited ax
+/// block or file. `None` when the project is in MCP mode.
+pub fn reseed_cli_only(project_root: &Path, force: bool) -> Result<Option<InstallSummary>, String> {
+    use ax_policy::config::Mode;
+    if ax_policy::ide_seed::project_mode(project_root) != Mode::CliOnly {
+        return Ok(None);
+    }
+    let integrations = ax_policy::config::integrations(project_root);
+    let selected = if integrations.recorded {
+        integrations.ides
+    } else {
+        existing_cli_targets(project_root)
+    };
+    let mut targets: Vec<String> = Vec::new();
+    for raw in &selected {
+        let id = normalize_target(raw);
+        if !id.is_empty() && !targets.contains(&id) {
+            targets.push(id);
+        }
+    }
+    let mut reports = Vec::new();
+    for target in &targets {
+        reports.push(install_one(project_root, target, force, false)?);
+    }
+    reports.push(install_shared(project_root, force)?);
+    Ok(Some(InstallSummary { reports }))
+}
+
+/// The integrations whose own CLI-only surfaces are in the project: a whole
+/// CLI-only file, or a shared file holding the ax CLI-only block (a file of
+/// the user's without the block is no evidence).
+fn existing_cli_targets(project_root: &Path) -> Vec<String> {
+    use ax_policy::config::Mode;
+    use ax_policy::instructions::reference::vendors::{self, SurfaceKind};
+    ax_policy::config::KNOWN_INTEGRATIONS
+        .iter()
+        .filter(|id| {
+            vendors::surfaces_for(id, Mode::CliOnly)
+                .iter()
+                .filter(|surface| !surface.baseline())
+                .any(|surface| {
+                    let path = project_root.join(surface.path);
+                    match surface.kind {
+                        SurfaceKind::Block => fs::read_to_string(&path).is_ok_and(|content| {
+                            managed::block_range(&content, &AX_CLI_MARKERS).is_some()
+                        }),
+                        SurfaceKind::File | SurfaceKind::Json => path.is_file(),
+                    }
+                })
+        })
+        .map(|id| (*id).to_string())
+        .collect()
 }
 
 /// The note for a target that reads only the shared files.
@@ -298,12 +404,18 @@ fn normalize_target(raw: &str) -> String {
     let id = raw.trim().to_ascii_lowercase();
     match id.as_str() {
         "vscode" | "copilot" => "vscode".into(),
-        "antigravity" => "cline".into(),
         other => other.into(),
     }
 }
 
-fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetReport, String> {
+/// Install the CLI-only surfaces of one target. `hooks`: also install the
+/// agent hooks in the home folder (`ax install`; not the reseed).
+fn install_one(
+    project_root: &Path,
+    target: &str,
+    force: bool,
+    hooks: bool,
+) -> Result<TargetReport, String> {
     let (id, label): (&'static str, &'static str) = match target {
         "vscode" => ("vscode", display_name("vscode")),
         "cursor" => ("cursor", display_name("cursor")),
@@ -311,7 +423,8 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
         "continue" => ("continue", display_name("continue")),
         "claude" => ("claude", display_name("claude")),
         "gemini" => ("gemini", display_name("gemini")),
-        "cline" => ("cline", "Cline / Antigravity"),
+        "cline" => ("cline", "Cline"),
+        "antigravity" => ("antigravity", display_name("antigravity")),
         "zed" => ("zed", display_name("zed")),
         "jetbrains" => ("jetbrains", display_name("jetbrains")),
         "kiro" => ("kiro", display_name("kiro")),
@@ -361,7 +474,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
                 legacy::CLI_CURSOR_RULE,
                 force,
             )?;
-            if let Some(home) = hooks_home() {
+            if let Some(home) = hooks.then(hooks_home).flatten() {
                 crate::targets::install_cursor_agent_hooks(
                     &mut report,
                     home.join(".cursor").join("hooks.json"),
@@ -403,7 +516,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
                 legacy::CLI_CLAUDE_RULE,
                 force,
             )?;
-            if let Some(home) = hooks_home() {
+            if let Some(home) = hooks.then(hooks_home).flatten() {
                 crate::targets::install_claude_agent_hooks(
                     &mut report,
                     &home.join(".claude").join("settings.json"),
@@ -518,6 +631,7 @@ fn write_file(
     // the user's; it is noted and left alone.
     let outside = |report: &mut TargetReport, path: PathBuf, e: std::io::Error| {
         report.note(e.to_string());
+        report.kept.push((path.clone(), e.to_string()));
         report.push_file(path, FileAction::Skipped);
     };
     match managed::refresh_file(
@@ -559,6 +673,9 @@ fn write_file(
                 path.display(),
                 cli_kept_file_reason(&kept).unwrap_or_default()
             ));
+            report
+                .kept
+                .push((path.clone(), kept.file_reason().unwrap_or_default()));
             report.push_file(path, FileAction::Unchanged);
             Ok(true)
         }
@@ -610,6 +727,7 @@ fn upsert_marked_file(
     if let Err(e) = managed::resolve_within(project_root, &path) {
         if managed::is_outside_project(&e) {
             report.note(e.to_string());
+            report.kept.push((path.clone(), e.to_string()));
             report.push_file(path, FileAction::Skipped);
             return Ok(false);
         }
@@ -620,11 +738,13 @@ fn upsert_marked_file(
             Ok(()) => {}
             Err(e) if managed::is_outside_project(&e) => {
                 report.note(e.to_string());
+                report.kept.push((path.clone(), e.to_string()));
                 report.push_file(path, FileAction::Skipped);
                 return Ok(false);
             }
             Err(e) => return Err(e.to_string()),
         }
+        note_created(project_root, &path);
         report.push_file(path, FileAction::Created);
         return Ok(true);
     }
@@ -649,6 +769,13 @@ fn upsert_marked_file(
             path.display(),
             outcome.duplicates
         ));
+        report.kept.push((
+            path.clone(),
+            format!(
+                "{} more ax CLI-only block(s) left as they are; remove the extra copies by hand",
+                outcome.duplicates
+            ),
+        ));
     }
     let written = match outcome.state {
         Refresh::Absent => match whole {
@@ -671,6 +798,9 @@ fn upsert_marked_file(
                 path.display(),
                 cli_kept_reason(&kept).unwrap_or_default()
             ));
+            report
+                .kept
+                .push((path.clone(), kept.reason().unwrap_or_default()));
             None
         }
     };
@@ -682,6 +812,48 @@ fn upsert_marked_file(
         None => report.push_file(path, FileAction::Unchanged),
     }
     Ok(true)
+}
+
+/// `path` relative to `project_root`, with `/` separators (the install
+/// history's ids).
+fn relative_id(project_root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(project_root).ok()?;
+    Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+/// The install history, when the project has an `.ax` folder (recording
+/// the mode creates it) and the history lies inside the project
+/// (P03-C04-A-F02: a linked `.ax` is not this project's evidence).
+fn history_path(project_root: &Path) -> Option<PathBuf> {
+    let history = ax_policy::history::project_history_path(project_root);
+    (project_root.join(".ax").is_dir() && managed::outside_reason(project_root, &history).is_none())
+        .then_some(history)
+}
+
+/// P05-R06-F10: record that ax created the shared file at `path`, as the
+/// MCP-mode seed does, so a later removal may delete it once only
+/// whitespace is left. Best effort: without a history nothing is recorded,
+/// and the file is then only emptied on removal.
+fn note_created(project_root: &Path, path: &Path) {
+    let (Some(history), Some(rel)) = (history_path(project_root), relative_id(project_root, path))
+    else {
+        return;
+    };
+    let _ = ax_policy::history::note_written(&history, "ide", &rel, false);
+}
+
+/// Whether the install history says ax created the shared file `rel` (the
+/// same rule as the MCP-mode seed's): only then may a removal delete the
+/// file once nothing but whitespace is left.
+fn created_by_ax(project_root: &Path, rel: &str) -> bool {
+    let Some(history) = history_path(project_root) else {
+        return false;
+    };
+    let events = ax_policy::history::read_events(&history).unwrap_or_default();
+    matches!(
+        ax_policy::history::latest(&events, "ide", rel),
+        Some("present" | "restored")
+    )
 }
 
 /// Why a CLI-only block was kept, in words that fit `ax install` (which has
@@ -804,8 +976,8 @@ pub struct CliRemoval {
 /// ax's (stamped and unmodified, or an unstamped text an ax wrote) unless
 /// `force`. Edited content, links and files outside the project are kept
 /// and listed. A shared file left with nothing but whitespace is deleted
-/// (CLI-only installs keep no install history; such a file held only ax's
-/// block).
+/// only when the install history says ax created it (P05-R06-F10); else
+/// it is emptied and stays.
 pub fn remove_cli_surfaces(project_root: &Path, force: bool) -> Result<CliRemoval, String> {
     let learned = learned(project_root);
     let cline_folder = project_root.join(".clinerules").is_dir();
@@ -865,7 +1037,7 @@ fn remove_cli_block(
     let options = managed::RemoveOptions {
         template: Some(template),
         legacy: LEGACY_CLI_BLOCK_FINGERPRINTS,
-        created_by_ax: true,
+        created_by_ax: created_by_ax(project_root, rel),
         force,
     };
     if managed::outside_reason(project_root, path).is_none() {
@@ -932,7 +1104,14 @@ fn cli_kept_file_reason(state: &Refresh) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
+
+    /// A temporary folder, with this thread's machine configuration
+    /// isolated (P05-R06-F14): the developer's `~/.ax/config.json` (Learned
+    /// Memory) never changes the seeded text these tests assert.
+    fn tempdir() -> std::io::Result<tempfile::TempDir> {
+        ax_policy::instructions::sections::set_test_machine_config(Some(None));
+        tempfile::tempdir()
+    }
 
     fn assert_cli_content(path: &Path) {
         let body = fs::read_to_string(path).unwrap_or_else(|_| String::new());
@@ -992,7 +1171,7 @@ mod tests {
         let elsewhere = tempdir().unwrap();
         let root = dir.path();
         std::os::unix::fs::symlink(elsewhere.path(), root.join(".claude")).unwrap();
-        let report = install_one(root, "claude", false).unwrap();
+        let report = install_one(root, "claude", false, false).unwrap();
         assert_eq!(
             fs::read_dir(elsewhere.path()).unwrap().count(),
             0,
@@ -1065,13 +1244,34 @@ mod tests {
         );
     }
 
+    /// P05-R06-F04: the Cline rules follow `cline`; Antigravity reads the
+    /// shared files.
     #[test]
-    fn antigravity_aliases_to_cline_rules() {
+    fn cline_gets_the_cline_rules_and_antigravity_the_shared_files() {
         let dir = tempdir().unwrap();
         let root = dir.path();
-        install_cli_only(root, &["antigravity".into()]).unwrap();
+        install_cli_only(root, &["cline".into()]).unwrap();
         assert!(root.join(".clinerules").is_file());
         assert_cli_content(&root.join(".clinerules"));
+
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let summary = install_cli_only(root, &["antigravity".into()]).unwrap();
+        assert!(!root.join(".clinerules").exists());
+        assert!(root.join("AGENTS.md").is_file());
+        let antigravity = summary
+            .reports
+            .iter()
+            .find(|r| r.id == "antigravity")
+            .expect("antigravity report");
+        assert!(
+            antigravity
+                .notes
+                .iter()
+                .any(|n| n.contains("shared AGENTS.md")),
+            "{:?}",
+            antigravity.notes
+        );
     }
 
     #[test]
@@ -1687,6 +1887,8 @@ mod tests {
     fn removing_the_cli_surfaces_keeps_edited_content_and_user_text() {
         let dir = tempdir().unwrap();
         let root = dir.path();
+        // An ax project: the install history records the files ax created.
+        fs::create_dir(root.join(".ax")).unwrap();
         fs::write(root.join("GEMINI.md"), "# Our Gemini notes\n").unwrap();
         install_cli_only(root, &[]).unwrap();
         let rule = root.join(".claude/rules/ax-cli.md");
@@ -1717,6 +1919,130 @@ mod tests {
             assert!(!root.join(rel).exists(), "{rel}: {removal:?}");
             assert!(removal.removed.iter().any(|r| r == rel), "{rel}");
         }
+    }
+
+    /// P05-R06-F10: a shared file ax did not create (by the install history)
+    /// is emptied, never deleted, when its ax block goes; one ax created is
+    /// deleted.
+    #[test]
+    fn a_shared_file_is_deleted_only_when_the_history_says_ax_created_it() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join(".ax")).unwrap();
+        // The user's AGENTS.md, holding only whitespace before ax's block.
+        fs::write(root.join("AGENTS.md"), "\n").unwrap();
+        install_cli_only(root, &["gemini".into()]).unwrap();
+        assert!(fs::read_to_string(root.join("AGENTS.md"))
+            .unwrap()
+            .contains(AX_CLI_START));
+        assert!(root.join("GEMINI.md").is_file());
+
+        let removal = remove_cli_surfaces(root, false).unwrap();
+        assert!(
+            removal.removed.iter().any(|r| r == "AGENTS.md"),
+            "{removal:?}"
+        );
+        let agents = fs::read_to_string(root.join("AGENTS.md")).expect("the user's file stays");
+        assert!(agents.trim().is_empty(), "{agents:?}");
+        assert!(!root.join("GEMINI.md").exists(), "ax created GEMINI.md");
+
+        // Without an install history nothing proves ax created a file.
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        install_cli_only(root, &["gemini".into()]).unwrap();
+        let history = ax_policy::history::project_history_path(root);
+        assert!(history.is_file(), "the install recorded what it created");
+        fs::remove_file(&history).unwrap();
+        remove_cli_surfaces(root, false).unwrap();
+        let gemini = fs::read_to_string(root.join("GEMINI.md")).expect("emptied, not deleted");
+        assert!(gemini.trim().is_empty(), "{gemini:?}");
+    }
+
+    /// P05-R06-F03: `ax install --mode cli-only` records the mode and keeps
+    /// the recorded integrations.
+    #[test]
+    fn a_cli_only_install_records_the_mode_and_keeps_the_integrations() {
+        use ax_policy::config::{Integrations, Mode};
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        ax_policy::config::record_integrations(
+            root,
+            &Integrations {
+                ides: vec!["claude".into()],
+                mode: Mode::Mcp,
+                recorded: true,
+            },
+        )
+        .unwrap();
+        let summary = install_cli_only(root, &["claude".into()]).unwrap();
+        let recorded = ax_policy::config::integrations(root);
+        assert_eq!(recorded.mode, Mode::CliOnly);
+        assert_eq!(recorded.ides, vec!["claude".to_string()]);
+        assert!(recorded.recorded);
+        assert!(notes(&summary)
+            .iter()
+            .any(|n| n.contains("agents.mode = cli-only")));
+        // Already recorded: no second note.
+        let again = install_cli_only(root, &["claude".into()]).unwrap();
+        assert!(!again.reports.iter().any(|r| r.id == "mode"));
+
+        // A project without a list keeps having none.
+        let dir = tempdir().unwrap();
+        install_cli_only(dir.path(), &[]).unwrap();
+        let recorded = ax_policy::config::integrations(dir.path());
+        assert_eq!(recorded.mode, Mode::CliOnly);
+        assert!(!recorded.recorded);
+    }
+
+    /// P05-R06-F06: the reseed writes the CLI-only surfaces of the recorded
+    /// integrations (and the baseline), installs no hooks and leaves the
+    /// project alone in MCP mode.
+    #[test]
+    fn the_reseed_writes_the_recorded_cli_only_surfaces() {
+        use ax_policy::config::{Integrations, Mode};
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        assert!(reseed_cli_only(root, false).unwrap().is_none(), "MCP mode");
+        assert!(!root.join("AGENTS.md").exists());
+
+        ax_policy::config::record_integrations(
+            root,
+            &Integrations {
+                ides: vec!["cursor".into(), "cline".into()],
+                mode: Mode::CliOnly,
+                recorded: true,
+            },
+        )
+        .unwrap();
+        let home = tempdir().unwrap();
+        TEST_HOOKS_HOME.with(|h| *h.borrow_mut() = Some(home.path().to_path_buf()));
+        let summary = reseed_cli_only(root, false)
+            .unwrap()
+            .expect("cli-only mode");
+        TEST_HOOKS_HOME.with(|h| *h.borrow_mut() = None);
+        assert!(summary.reports.iter().all(|r| r.id != "mcp-mode"));
+        for rel in [
+            "AGENTS.md",
+            ".agents/skills/ax-cli/SKILL.md",
+            ".cursor/rules/ax-cli.mdc",
+            ".clinerules",
+        ] {
+            assert!(root.join(rel).is_file(), "{rel}");
+        }
+        assert!(!root.join(".claude/rules/ax-cli.md").exists());
+        assert_eq!(
+            fs::read_dir(home.path()).unwrap().count(),
+            0,
+            "no hooks in the home folder"
+        );
+        assert!(verify_cli_only(root).is_empty());
+        // Idempotent.
+        let again = reseed_cli_only(root, false).unwrap().unwrap();
+        assert!(again
+            .reports
+            .iter()
+            .flat_map(|r| r.files.iter())
+            .all(|f| f.action == FileAction::Unchanged));
     }
 
     /// P05 decision 6: the CLI-only text and locations for one integration

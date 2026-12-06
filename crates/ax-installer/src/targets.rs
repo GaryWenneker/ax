@@ -43,6 +43,7 @@ pub fn display_name(target: &str) -> &'static str {
         "zed" => "Zed",
         "continue" => "Continue",
         "jetbrains" => "JetBrains IDEs",
+        "cline" => "Cline",
         _ => "Unknown",
     }
 }
@@ -317,8 +318,25 @@ pub fn uninstall_all(project_root: &Path) -> Result<Vec<TargetReport>, String> {
     Ok(reports)
 }
 
+/// The report for an instruction-only integration
+/// (`ax_policy::config::INSTRUCTION_ONLY_INTEGRATIONS`, P05-R06-F04): ax
+/// seeds its instructions but has no MCP target for it, so nothing is
+/// written here and nothing fails.
+fn instruction_only_report(id: &'static str) -> TargetReport {
+    let name = display_name(id);
+    let mut report = TargetReport::new(id, name);
+    report.note(format!(
+        "{name}: instructions only. ax has no MCP target for {name}; its instruction files \
+         follow the recorded integrations (`ax policy sync --fix`). Configure the ax MCP \
+         server in {name} by hand if you want it; `ax instructions --integration {id}` \
+         prints the instructions."
+    ));
+    report
+}
+
 fn install_target(target: &str, project_root: &Path) -> Result<Option<TargetReport>, String> {
     let mut report = match target {
+        "cline" => return Ok(Some(instruction_only_report("cline"))),
         "cursor" => install_cursor_mcp(project_root)?,
         "claude" => install_claude_mcp(project_root)?,
         "codex" => install_codex_mcp(project_root)?,
@@ -2045,6 +2063,32 @@ mod unparsable_config_tests {
         let v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert!(v["mcpServers"]["ax"].is_object());
         let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod instruction_only_tests {
+    use super::*;
+
+    /// P05-R06-F04: every instruction-only integration is skipped by the MCP
+    /// install with a note, without an error and without writing anything.
+    #[test]
+    fn an_instruction_only_integration_gets_a_note_and_no_mcp_config() {
+        let dir = tempfile::tempdir().unwrap();
+        for id in ax_policy::config::INSTRUCTION_ONLY_INTEGRATIONS {
+            assert!(!TARGETS.contains(id), "{id} has no MCP target");
+            let summary = install_targets(dir.path(), &[id.to_string()]).unwrap();
+            assert_eq!(summary.reports.len(), 1, "{id}");
+            let report = &summary.reports[0];
+            assert!(report.files.is_empty(), "{id}: {:?}", report.files);
+            assert!(
+                report.notes.iter().any(|n| n.contains("instructions only")),
+                "{id}: {:?}",
+                report.notes
+            );
+            assert!(summary.configured_targets().is_empty());
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }
 

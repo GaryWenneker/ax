@@ -95,9 +95,14 @@ enum Commands {
         )]
         path: Option<String>,
     },
-    /// Remove ax from agent configs
+    /// Remove ax from agent configs and this project's agent instructions
     #[command(long_about = help_text::UNINSTALL_LONG)]
-    Uninstall,
+    Uninstall {
+        /// Leave ax's instruction blocks and files (AGENTS.md, IDE rules) in
+        /// place. Without it ax removes only the ax content nobody edited
+        #[arg(long)]
+        keep_instructions: bool,
+    },
     /// Initialize project and index
     #[command(long_about = help_text::INIT_LONG)]
     Init {
@@ -2627,7 +2632,9 @@ async fn async_main() {
             mode,
             path,
         }) => commands::install::run(yes, all, target, mode, path),
-        Some(Commands::Uninstall) => commands::uninstall::run(),
+        Some(Commands::Uninstall { keep_instructions }) => {
+            commands::uninstall::run(keep_instructions)
+        }
         Some(Commands::Init {
             path,
             workspace,
@@ -3813,7 +3820,7 @@ fn wants_busy_notice(cmd: &Option<Commands>) -> bool {
                 | Some(Commands::Version)
                 | Some(Commands::Instructions { .. })
                 | Some(Commands::Install { .. })
-                | Some(Commands::Uninstall)
+                | Some(Commands::Uninstall { .. })
                 | Some(Commands::Upgrade { .. })
                 | Some(Commands::Index { quiet: true, .. })
                 | Some(Commands::Sync { quiet: true, .. })
@@ -3868,7 +3875,7 @@ fn should_refresh_ide_files(cmd: &Option<Commands>) -> bool {
             cmd,
             Some(Commands::Version)
                 | Some(Commands::Instructions { .. })
-                | Some(Commands::Uninstall)
+                | Some(Commands::Uninstall { .. })
                 | Some(Commands::Uninit { .. })
         )
 }
@@ -3936,7 +3943,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
     match cmd {
         None => Some("welcome".into()),
         Some(Commands::Install { .. }) => Some("install".into()),
-        Some(Commands::Uninstall) => Some("uninstall".into()),
+        Some(Commands::Uninstall { .. }) => Some("uninstall".into()),
         Some(Commands::Init { .. }) => Some("init".into()),
         Some(Commands::Configure(_)) => Some("configure".into()),
         Some(Commands::Skills { .. }) => Some("skills".into()),

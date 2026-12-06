@@ -2087,11 +2087,15 @@ fn ensure_inactive(
     report: &mut ApplyReport,
 ) -> Result<(), String> {
     remove_mirror(target, c, lock, report)?;
-    if !disk.active {
+    let root = target.policy_root();
+    // P03-C01-F04: the component goes whole or stays whole, as in
+    // `whole_removal`. A bundle whose primary file is gone still has its
+    // other files handled together, so no half bundle stays active.
+    let any_active = c.bodies.iter().any(|file| root.join(&file.rel).is_file());
+    if !disk.active && !any_active {
         lock.components.remove(&c.key);
         return Ok(());
     }
-    let root = target.policy_root();
     let history = target.history_path();
     if disk.active_managed {
         // Every file is what ax wrote: it can be written again on activation.

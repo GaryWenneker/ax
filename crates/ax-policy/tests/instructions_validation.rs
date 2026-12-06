@@ -456,9 +456,18 @@ fn select_all(root: &Path) {
     .unwrap();
 }
 
+/// A temporary project directory. The seeded text depends on the machine's
+/// Learned Memory setting (`~/.ax/config.json`), so this thread reads no
+/// machine configuration (P05-R06-F14): the developer's own setting never
+/// changes what these tests see.
+fn isolated_tempdir() -> tempfile::TempDir {
+    ax_policy::instructions::sections::set_test_machine_config(Some(None));
+    tempfile::tempdir().unwrap()
+}
+
 /// A project that selected every integration.
 fn project() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = isolated_tempdir();
     select_all(dir.path());
     dir
 }
@@ -558,7 +567,7 @@ fn no_surface_of_a_customer_project_carries_internal_governance() {
 
 #[test]
 fn every_shared_surface_of_an_opted_in_project_carries_the_governance() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = isolated_tempdir();
     std::fs::write(
         dir.path().join("ax.json"),
         r#"{"instructions": {"audience": ["customer", "internal"]}}"#,

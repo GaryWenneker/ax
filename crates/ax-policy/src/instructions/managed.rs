@@ -742,6 +742,17 @@ impl Refresh {
             _ => None,
         }
     }
+
+    /// [`Refresh::reason`] for a whole file ax owns, which has no ax block
+    /// to be edited inside (P05-R06-F12).
+    pub fn file_reason(&self) -> Option<String> {
+        match self {
+            Refresh::KeptModified { .. } => {
+                Some("edited by you; kept until a forced refresh (--force)".to_string())
+            }
+            other => other.reason(),
+        }
+    }
 }
 
 /// The result of [`refresh`]: the state, and the new file content when the

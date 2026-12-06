@@ -1370,6 +1370,24 @@ fn a_skill_bundle_is_removed_whole_or_kept_whole() {
     assert_eq!(kept.len(), c.bodies.len());
 }
 
+/// P03-C01-F04: a bundle whose primary file the user deleted still goes
+/// whole when it is switched off; its other files are not left active.
+#[test]
+fn a_bundle_without_its_primary_file_is_still_switched_off_whole() {
+    let (_dir, target) = project();
+    set(&target, &[BUNDLE], PlanOptions::default());
+    let c = find(SeedScope::Project, BUNDLE).unwrap();
+    let root = target.policy_root();
+    std::fs::remove_file(root.join(&c.primary().rel)).unwrap();
+    assert!(root.join(&c.bodies[1].rel).is_file());
+
+    set(&target, &[], PlanOptions::default());
+    for file in &c.bodies {
+        assert!(!root.join(&file.rel).exists(), "{} left active", file.rel);
+    }
+    assert!(!read_lock(&target).components.contains_key(BUNDLE));
+}
+
 #[test]
 fn an_upgrade_never_records_a_sibling_the_user_changed() {
     let (_dir, target) = project();

@@ -35,18 +35,11 @@ pub fn refresh_cwd_ide_files() {
 }
 
 /// Everything a seed left as it is although its text is not current: the
-/// blocks and files in [`ax_policy::IdeSeedResult::kept`], and the whole
-/// ax files it skipped because the user edited them (P05.F: modified whole
-/// files are reported, not overwritten).
+/// blocks and whole files in [`ax_policy::IdeSeedResult::kept`] (P05.F:
+/// modified whole files are reported there, not overwritten). `skipped`
+/// holds only paths the seed had no reason to touch (P05-R06-F12).
 pub fn kept_entries(seed: &ax_policy::IdeSeedResult) -> Vec<String> {
-    let mut out = seed.kept.clone();
-    out.extend(
-        seed.skipped
-            .iter()
-            .filter(|entry| entry.contains("(edited; kept"))
-            .cloned(),
-    );
-    out
+    seed.kept.clone()
 }
 
 /// Which group of [`kept_blocks_notice`] a kept entry belongs to, from the
@@ -119,7 +112,8 @@ fn refresh_ide_files_once_per_version(project_root: &Path, version: &str) -> boo
 /// Seed the managed IDE files of `project_root` when its `.ax/` stamp names a
 /// different ax version than `version`. `None` when the seed did not run;
 /// otherwise its result, with the blocks it kept (empty when the seed ran
-/// and failed).
+/// and failed). In a cli-only project the CLI-only surfaces are refreshed
+/// too and join the result (P05-R06-F06).
 fn refresh_ide_files_for_version(
     project_root: &Path,
     version: &str,
@@ -136,7 +130,15 @@ fn refresh_ide_files_for_version(
         return None;
     }
     match ax_policy::seed_ide_agent_workflow(project_root) {
-        Ok(seed) => {
+        Ok(mut seed) => {
+            match crate::installer::reseed_cli_only(project_root, false) {
+                Ok(cli) => {
+                    seed.created.extend(cli.created);
+                    seed.updated.extend(cli.updated);
+                    seed.kept.extend(cli.kept);
+                }
+                Err(e) => eprintln!("ax could not refresh the CLI-only instructions: {e}"),
+            }
             let _ = ax_utils::atomic_write(&stamp, version.as_bytes());
             Some(seed)
         }
@@ -1432,17 +1434,20 @@ mod tests {
         assert!(at("GEMINI.md") < at("outside the project (ax never"));
         assert!(at("outside the project (ax never") < at(".claude/CLAUDE.md"));
 
+        // P05-R06-F12: the seed reports an edited whole file in `kept`, with a
+        // reason that does not speak of an ax block; `skipped` is not kept.
         let seed = ax_policy::IdeSeedResult {
-            skipped: vec![
-                "AGENTS.md".to_string(),
-                ".continue/mcpServers/ax.json (edited; kept, use --force to replace)".to_string(),
+            skipped: vec!["AGENTS.md".to_string()],
+            kept: vec![
+                ".continue/mcpServers/ax.json (edited by you; kept until a forced refresh (--force))"
+                    .to_string(),
             ],
             ..Default::default()
         };
-        assert_eq!(
-            kept_entries(&seed),
-            vec![".continue/mcpServers/ax.json (edited; kept, use --force to replace)".to_string()]
-        );
+        let kept = kept_entries(&seed);
+        assert_eq!(kept, seed.kept);
+        assert!(!kept[0].contains("inside the ax block"), "{kept:?}");
+        assert_eq!(kept_kind(&kept[0]), KeptKind::Edited);
     }
 
     #[test]

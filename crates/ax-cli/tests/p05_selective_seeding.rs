@@ -436,6 +436,109 @@ fn switching_to_cli_only_leaves_only_the_cli_family_and_keeps_an_edited_block() 
     assert_eq!(p.snapshot(), before, "a cli-only reseed changed a file");
 }
 
+/// No MCP-mode surface carries ax content: the ax-owned MCP files are
+/// absent, no shared file has the MCP block, and `.mcp.json` has no ax
+/// entry.
+fn assert_no_mcp_surfaces(p: &Project, context: &str) {
+    for rel in mcp_surfaces() {
+        if !p.path(rel).is_file() {
+            continue;
+        }
+        let surface = vendors::surface(rel, Mode::Mcp).unwrap();
+        match surface.kind {
+            SurfaceKind::Block => assert!(
+                !p.read(rel).contains(AX_MARKERS.start),
+                "{rel} has the MCP block ({context})"
+            ),
+            SurfaceKind::File | SurfaceKind::Json => {
+                panic!("{rel} was written in cli-only mode ({context})")
+            }
+        }
+    }
+    assert!(
+        !p.read("AGENTS.md").contains(AX_MARKERS.start),
+        "AGENTS.md has the MCP block ({context})"
+    );
+    if p.exists(".mcp.json") {
+        let mcp: Value = serde_json::from_str(&p.read(".mcp.json")).unwrap();
+        assert!(mcp["mcpServers"].get("ax").is_none(), "{mcp} ({context})");
+    }
+}
+
+/// The CLI-only surfaces of Claude Code and the baseline are there.
+fn assert_cli_surfaces_of_claude(p: &Project, context: &str) {
+    assert!(
+        p.read("AGENTS.md").contains(AX_CLI_MARKERS.start),
+        "AGENTS.md has no CLI-only block ({context})"
+    );
+    assert!(
+        p.read(".claude/CLAUDE.md").contains(AX_CLI_MARKERS.start),
+        "({context})"
+    );
+    for rel in [".claude/rules/ax-cli.md", ".agents/skills/ax-cli/SKILL.md"] {
+        assert!(p.exists(rel), "{rel} missing ({context})");
+    }
+}
+
+/// P05-R06-F03: `ax install --mode cli-only` records the mode, and a later
+/// `ax init` without `--mode`, `ax policy sync --fix` and the version
+/// refresh of `ax upgrade` keep the project CLI-only: the CLI-only surfaces
+/// stay and no MCP surface is written.
+#[test]
+fn a_cli_only_install_stays_cli_only_through_init_sync_and_a_version_refresh() {
+    let p = Project::new();
+    p.ok(
+        &[
+            "install", "--mode", "cli-only", "--target", "claude", "--yes",
+        ],
+        None,
+    );
+    assert_eq!(p.agents()["mode"], "cli-only", "{}", p.agents());
+    assert_cli_surfaces_of_claude(&p, "after install");
+
+    p.init("claude", &[]);
+    assert_eq!(p.agents()["mode"], "cli-only", "init kept the mode");
+    assert_eq!(p.agents()["ides"], serde_json::json!(["claude"]));
+    assert_no_mcp_surfaces(&p, "after init");
+    assert_cli_surfaces_of_claude(&p, "after init");
+
+    p.reseed();
+    assert_no_mcp_surfaces(&p, "after policy sync --fix");
+    assert_cli_surfaces_of_claude(&p, "after policy sync --fix");
+    let once = p.snapshot();
+
+    // The refresh a new ax version runs once (`ax upgrade`, then any command).
+    let stamp = p.root.join(".ax").join("ide-seed-version");
+    if stamp.exists() {
+        std::fs::remove_file(&stamp).unwrap();
+    }
+    p.ok(&["policy", "sync"], None);
+    assert_eq!(p.agents()["mode"], "cli-only");
+    assert_eq!(p.snapshot(), once, "the version refresh changed a file");
+}
+
+/// P05-R06-F06: switching a project to cli-only through `ax configure`
+/// and reseeding with `ax policy sync --fix` writes the CLI-only surfaces of
+/// the recorded integrations; the verify then passes.
+#[test]
+fn a_reseed_in_recorded_cli_only_mode_writes_the_cli_surfaces() {
+    let p = Project::new();
+    p.init("claude", &[]);
+    assert!(!p.exists(".claude/rules/ax-cli.md"));
+    p.ok(&["configure", "--mode", "cli-only"], None);
+    let out = p.reseed();
+    assert_cli_surfaces_of_claude(&p, "after the reseed");
+    assert_no_mcp_surfaces(&p, "after the reseed");
+    assert!(
+        text(&out).contains(".claude/rules/ax-cli.md"),
+        "{}",
+        text(&out)
+    );
+    // The verify checks the CLI surfaces and finds them current.
+    let verify = p.ok(&["policy", "sync"], None);
+    assert!(!text(&verify).contains("FAIL"), "{}", text(&verify));
+}
+
 // ---------------------------------------------------------------------------
 // Idempotence, Learned Memory and a project from before P05
 
@@ -615,6 +718,44 @@ fn uninit_keep_instructions_leaves_every_instruction_file() {
     assert!(!p.exists(".ax"), "{}", text(&out));
     assert!(text(&out).contains("--keep-instructions"), "{}", text(&out));
     assert_eq!(p.surfaces(), before);
+}
+
+/// P05-R06-F05: `ax uninstall` also removes the unmodified ax instructions
+/// of the project, keeps the user's text, and `--keep-instructions` leaves
+/// them all.
+#[test]
+fn uninstall_removes_unmodified_instructions_unless_kept() {
+    let p = Project::new();
+    p.init("claude", &[]);
+    let agents = format!("# Our agents\n\n{}", p.read("AGENTS.md"));
+    p.write("AGENTS.md", &agents);
+    let before = p.surfaces();
+
+    let kept = p.ok(&["uninstall", "--keep-instructions"], None);
+    assert!(
+        text(&kept).contains("--keep-instructions"),
+        "{}",
+        text(&kept)
+    );
+    assert_eq!(p.surfaces(), before);
+
+    let out = p.ok(&["uninstall"], None);
+    let after = p.read("AGENTS.md");
+    assert!(after.contains("# Our agents"), "{after}");
+    assert!(!after.contains(AX_MARKERS.start), "{}", text(&out));
+    assert!(!p.exists(".claude/rules/ax.md"), "{}", text(&out));
+}
+
+#[test]
+fn uninstall_help_names_keep_instructions() {
+    let p = Project::new();
+    let out = p.ok(&["uninstall", "--help"], None);
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(help.contains("--keep-instructions"), "{help}");
+    assert!(
+        help.contains("ax content nobody edited is removed"),
+        "{help}"
+    );
 }
 
 #[test]

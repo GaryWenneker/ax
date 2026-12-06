@@ -547,12 +547,26 @@ fn sync_policy_and_ide(
     let ax_dir = root.join(".ax");
     let policy =
         ax_policy::sync_instructions_with_force(&ax_dir, fix, force).map_err(|e| e.to_string())?;
-    let ide = if fix && force_ide && !force {
+    // P05-R06-F06: in a cli-only project the fix writes or refreshes the
+    // CLI-only surfaces first, so the verify below (which checks them in
+    // that mode) sees the result. Nothing happens in MCP mode.
+    let cli = if fix {
+        crate::installer::reseed_cli_only(root, force)?
+    } else {
+        crate::installer::CliReseed::default()
+    };
+    let mut ide = if fix && force_ide && !force {
         ax_policy::sync_ide_bootstrap_forcing_blocks(root)
     } else {
         ax_policy::sync_ide_bootstrap_with_force(root, fix, force)
     }
     .map_err(|e| e.to_string())?;
+    for rel in cli.created.into_iter().chain(cli.updated) {
+        if !ide.fixed.contains(&rel) {
+            ide.fixed.push(rel);
+        }
+    }
+    ide.kept.extend(cli.kept);
     Ok((policy, ide))
 }
 

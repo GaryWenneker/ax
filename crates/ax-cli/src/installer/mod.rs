@@ -108,9 +108,68 @@ pub fn run_installer(project_root: &Path, opts: InstallOptions) -> Result<(), St
     Ok(())
 }
 
-pub fn run_uninstall() -> Result<(), String> {
+/// `ax uninstall`: ax's MCP entries from every agent config, then
+/// (P05-R06-F05, plan decision 5) ax's agent instructions in the current
+/// project, as `ax uninit` removes them: only ax content nobody edited goes,
+/// everything kept is listed. `keep_instructions` leaves the instructions.
+pub fn run_uninstall(keep_instructions: bool) -> Result<(), String> {
     let root = std::env::current_dir().map_err(|e| e.to_string())?;
     let reports = ax_installer::uninstall_all(&root)?;
     install_log::render_uninstall(&reports, env!("CARGO_PKG_VERSION"));
+    if keep_instructions {
+        eprintln!("Kept ax's agent instructions (--keep-instructions).");
+        return Ok(());
+    }
+    let removal = crate::commands::uninit::remove_instructions(&root)?;
+    eprint!("{}", removal.describe());
     Ok(())
+}
+
+/// What the CLI-only half of an IDE reseed did, as project-relative paths;
+/// `kept` entries read `path (reason)`, as `ax_policy::IdeSeedResult::kept`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CliReseed {
+    pub created: Vec<String>,
+    pub updated: Vec<String>,
+    pub kept: Vec<String>,
+}
+
+/// The CLI-only half of the IDE reseed (P05-R06-F06). `ax_policy`'s IDE
+/// seed only withdraws the MCP family from a cli-only project and cannot
+/// call the installer, so `ax init`, `ax upgrade` and `ax policy sync --fix`
+/// call this next to it: it writes or refreshes the CLI-only surfaces of
+/// the recorded integrations (`ax_installer::cli_only::reseed_cli_only`).
+/// Empty for a project in MCP mode. `force` also replaces edited ax blocks
+/// and files.
+pub fn reseed_cli_only(project_root: &Path, force: bool) -> Result<CliReseed, String> {
+    let Some(summary) = ax_installer::cli_only::reseed_cli_only(project_root, force)? else {
+        return Ok(CliReseed::default());
+    };
+    let rel = |path: &Path| -> String {
+        path.strip_prefix(project_root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    let mut out = CliReseed::default();
+    for report in &summary.reports {
+        for file in &report.files {
+            let list = match file.action {
+                ax_installer::FileAction::Created => &mut out.created,
+                ax_installer::FileAction::Updated => &mut out.updated,
+                ax_installer::FileAction::Unchanged | ax_installer::FileAction::Skipped => continue,
+            };
+            let path = rel(&file.path);
+            if !list.contains(&path) {
+                list.push(path);
+            }
+        }
+        for (path, reason) in &report.kept {
+            let entry = format!("{} ({reason})", rel(path));
+            if !out.kept.contains(&entry) {
+                out.kept.push(entry);
+            }
+        }
+    }
+    Ok(out)
 }

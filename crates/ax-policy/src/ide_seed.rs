@@ -780,15 +780,24 @@ fn cli_only_install(project_root: &Path) -> bool {
     })
 }
 
+/// The mode the seed acts on for `project_root`: the recorded `agents.mode`,
+/// else `cli-only` for a project whose `AGENTS.md` carries only the CLI-only
+/// block (an `ax install --mode cli-only` from before the mode was recorded),
+/// else MCP. `ax init`, `ax doctor` and the CLI-only reseed of the ax
+/// commands read the mode through this, so they agree with the seed.
+pub fn project_mode(project_root: &Path) -> Mode {
+    match recorded_mode(project_root) {
+        Some(mode) => mode,
+        None if cli_only_install(project_root) => Mode::CliOnly,
+        None => Mode::Mcp,
+    }
+}
+
 impl Plan {
     fn read(project_root: &Path) -> Plan {
         let integrations = crate::config::integrations(project_root);
         let recorded = recorded_mode(project_root);
-        let mode = match recorded {
-            Some(mode) => mode,
-            None if cli_only_install(project_root) => Mode::CliOnly,
-            None => integrations.mode,
-        };
+        let mode = project_mode(project_root);
         let history = crate::history::project_history_path(project_root);
         Plan {
             ides: integrations.ides,
@@ -1015,7 +1024,8 @@ fn seed_owned_file(
             return Ok(());
         }
         Ok(kept) => {
-            result.record_kept(rel, &kept.reason().unwrap_or_default());
+            // P05-R06-F12: a whole file has no ax block to be edited in.
+            result.record_kept(rel, &kept.file_reason().unwrap_or_default());
             return Ok(());
         }
     }
@@ -1758,12 +1768,74 @@ fn verified(plan: &Plan, project_root: &Path, rel: &str) -> bool {
     }
 }
 
+/// Issues of one CLI-only surface: a shared file needs the ax CLI-only
+/// block, and the block (or the whole file) must teach the CLI memory
+/// procedure, as `ax_installer::cli_only::verify_cli_only` asks.
+fn cli_surface_issues(content: &str, kind: vendors::SurfaceKind) -> Vec<String> {
+    let section = match kind {
+        vendors::SurfaceKind::Block => match managed::block_range(content, &AX_CLI_MARKERS) {
+            Some((start, end)) => &content[start..end],
+            None => return vec!["missing AX CLI-only block".to_string()],
+        },
+        vendors::SurfaceKind::File | vendors::SurfaceKind::Json => content,
+    };
+    if section.contains(crate::instructions::workflow::MEMORY_PROCEDURE_CLI) {
+        Vec::new()
+    } else {
+        vec![MISSING_MEMORY_PROCEDURE.to_string()]
+    }
+}
+
+/// Verify the CLI-only surfaces of a project in cli-only mode
+/// (P05-R06-F06): the baseline (`AGENTS.md`, the shared CLI skill) and each
+/// selected integration's CLI-only surfaces, or, without recorded
+/// integrations, every CLI-only surface that exists. The text is the
+/// installer's (`ax_installer::cli_only`), which this crate cannot render,
+/// so a surface is checked for its block and the CLI memory procedure; the
+/// ax commands that reseed (`ax init`, `ax upgrade`, `ax policy sync --fix`)
+/// write it through the installer.
+fn verify_cli_family(plan: &Plan, project_root: &Path) -> Vec<InstructionCheck> {
+    let cline_folder = project_root.join(CLINE_FILE).is_dir();
+    let mut checks = Vec::new();
+    for surface in vendors::SURFACES.iter().filter(|s| s.mode == Mode::CliOnly) {
+        let rel = surface.path;
+        let in_folder = rel.starts_with(".clinerules/");
+        if (rel == CLINE_FILE && cline_folder) || (in_folder && !cline_folder) {
+            continue;
+        }
+        let path = project_root.join(rel);
+        let selected = if plan.recorded {
+            surface.selected_by(&plan.ides)
+        } else {
+            surface.baseline() || std::fs::symlink_metadata(&path).is_ok()
+        };
+        if !selected {
+            continue;
+        }
+        if let Some(reason) = managed::outside_reason(project_root, &path) {
+            checks.push(outside_check(rel, path, reason));
+            continue;
+        }
+        let issues = match std::fs::read_to_string(&path) {
+            Ok(content) => cli_surface_issues(&content, surface.kind),
+            Err(_) => vec!["missing".to_string()],
+        };
+        checks.push(check_instruction(rel, path, issues, false));
+    }
+    checks
+}
+
 /// Verify the per-IDE bootstrap instruction files the project selected
-/// (P05): `AGENTS.md`, and each selected integration's surfaces in MCP mode.
-/// A project in cli-only mode has none to check here
-/// (`ax_installer::cli_only::verify_cli_only` checks its family).
+/// (P05): `AGENTS.md`, and each selected integration's surfaces, in the
+/// project's mode. In cli-only mode these are the CLI-only surfaces
+/// ([`verify_cli_family`], P05-R06-F06).
 pub fn verify_ide_bootstrap(project_root: &Path) -> Vec<InstructionCheck> {
     let plan = Plan::read(project_root);
+    if plan.mode == Mode::CliOnly {
+        let mut checks = verify_cli_family(&plan, project_root);
+        forgive_removed_ide(&plan, &mut checks);
+        return checks;
+    }
     let mut checks = Vec::new();
     for file in owned_files(plan.learned) {
         if verified(&plan, project_root, file.rel) {
@@ -2840,6 +2912,36 @@ mod tests {
         assert!(dir.path().join("AGENTS.md").is_file(), "{result:?}");
         assert!(dir.path().join("GEMINI.md").is_file(), "{result:?}");
         assert!(dir.path().join(".clinerules").is_file(), "{result:?}");
+        // P03-C04-A-F03: nothing was written into the linked folders; each
+        // still holds exactly the one file the user put there.
+        for (folder, only) in [
+            (claude.path(), "ax.md"),
+            (cursor.path(), LEGACY_CURSOR_RULE_FILE),
+        ] {
+            let names = |path: &Path| -> Vec<std::ffi::OsString> {
+                std::fs::read_dir(path)
+                    .unwrap()
+                    .flatten()
+                    .map(|entry| entry.file_name())
+                    .collect()
+            };
+            assert_eq!(
+                names(folder),
+                vec![std::ffi::OsString::from("rules")],
+                "{}",
+                folder.display()
+            );
+            assert_eq!(
+                names(&folder.join("rules")),
+                vec![std::ffi::OsString::from(only)],
+                "{}",
+                folder.display()
+            );
+            assert_eq!(
+                std::fs::read_to_string(folder.join("rules").join(only)).unwrap(),
+                "theirs\n"
+            );
+        }
     }
 
     /// P05: Cline also reads a `.clinerules/` folder of rule files. ax
@@ -3286,7 +3388,65 @@ mod tests {
             .kept
             .iter()
             .any(|k| k.starts_with(".claude/CLAUDE.md (")));
-        assert!(verify_ide_bootstrap(root).is_empty());
+        // P05-R06-F06: verify asks for the CLI-only family, which this
+        // crate does not write (the ax commands write it through the
+        // installer); nothing of the MCP family is checked.
+        let checks = verify_ide_bootstrap(root);
+        assert!(!checks.is_empty());
+        for check in &checks {
+            assert!(
+                vendors::surface(&check.label, Mode::CliOnly).is_some(),
+                "{}",
+                check.label
+            );
+        }
+        let agents = checks.iter().find(|c| c.label == "AGENTS.md").unwrap();
+        assert_eq!(agents.issues, vec!["missing AX CLI-only block".to_string()]);
+        let skill = checks
+            .iter()
+            .find(|c| c.label == ".agents/skills/ax-cli/SKILL.md")
+            .unwrap();
+        assert_eq!(skill.issues, vec!["missing".to_string()]);
+        assert!(checks.iter().any(|c| c.label == ".clinerules"));
+    }
+
+    /// P05-R06-F06: in cli-only mode a CLI-only surface that teaches the
+    /// memory procedure passes; one without the procedure is named.
+    #[test]
+    fn cli_only_verify_checks_the_block_and_the_memory_procedure() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        select(root, &["claude"], Mode::CliOnly);
+        let procedure = crate::instructions::workflow::MEMORY_PROCEDURE_CLI;
+        let block = managed::stamped_block(
+            &format!("<!-- AX_CLI_START -->\n## ax (CLI-only)\n\n{procedure}\n<!-- AX_CLI_END -->"),
+            &AX_CLI_MARKERS,
+        );
+        std::fs::write(root.join("AGENTS.md"), format!("# Team\n\n{block}\n")).unwrap();
+        std::fs::create_dir_all(root.join(".claude/rules")).unwrap();
+        std::fs::write(root.join(".claude/CLAUDE.md"), format!("{block}\n")).unwrap();
+        std::fs::write(root.join(".claude/rules/ax-cli.md"), "# ax CLI\n").unwrap();
+        let checks = verify_ide_bootstrap(root);
+        let issues = |rel: &str| {
+            checks
+                .iter()
+                .find(|c| c.label == rel)
+                .unwrap_or_else(|| panic!("no {rel} in {checks:?}"))
+                .issues
+                .clone()
+        };
+        assert!(issues("AGENTS.md").is_empty());
+        assert!(issues(".claude/CLAUDE.md").is_empty());
+        assert_eq!(
+            issues(".claude/rules/ax-cli.md"),
+            vec![MISSING_MEMORY_PROCEDURE.to_string()]
+        );
+        assert_eq!(
+            issues(".agents/skills/ax-cli/SKILL.md"),
+            vec!["missing".to_string()]
+        );
+        // Not selected: no check for another integration's surfaces.
+        assert!(!checks.iter().any(|c| c.label == ".cursor/rules/ax-cli.mdc"));
     }
 
     /// P05: recorded MCP mode removes the CLI-only family's unmodified blocks

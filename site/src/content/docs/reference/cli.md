@@ -106,10 +106,15 @@ ax install --mode cli-only --target windsurf
 
 ### `ax uninstall`
 
-Remove ax entries from agent MCP configuration files. Does not delete `~/.ax` or project `.ax/` indexes.
+Remove ax entries from agent MCP configuration files, then the agent instructions of the project in the current directory (the `AGENTS.md` block, IDE rule files and blocks). As with `ax uninit`, only the ax content nobody edited is removed; edited files and your own text are kept and listed. Does not delete `~/.ax` or project `.ax/` indexes.
+
+| Flag | Description |
+|------|-------------|
+| `--keep-instructions` | Leave every ax instruction block and file in place |
 
 ```bash
 ax uninstall
+ax uninstall --keep-instructions
 ```
 
 ---

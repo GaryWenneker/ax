@@ -48,12 +48,20 @@ Examples:
   ax install --yes         Non-interactive (detected agents)
   ax install --yes --all   Configure every supported agent";
 
-pub const UNINSTALL_LONG: &str = "Remove ax entries from agent MCP configuration files.
+pub const UNINSTALL_LONG: &str =
+    "Remove ax entries from agent MCP configuration files, and ax's agent
+instructions from the project in the current directory.
+
+Agent instructions (the AGENTS.md block, IDE rule files and blocks): only the
+ax content nobody edited is removed, as `ax uninit` does; edited files and
+your own text are kept and listed. --keep-instructions leaves all of them in
+place.
 
 Does not delete ~/.ax or project .ax/ indexes. Use `ax uninit` per project.
 
 Examples:
-  ax uninstall             Remove ax from all detected agent configs";
+  ax uninstall             Remove ax from all detected agent configs and this project's instructions
+  ax uninstall --keep-instructions   Keep AGENTS.md and IDE rules as they are";
 
 pub const INIT_LONG: &str = "Initialize ax in a project directory and build the index.
 
