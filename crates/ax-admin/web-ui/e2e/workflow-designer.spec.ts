@@ -2090,3 +2090,47 @@ test('10-R14 A1: a rename applied by a click on page text leaves focus where the
   await page.keyboard.type('zz');
   await expect(panel(page).getByRole('textbox', { name: 'Node id' })).toHaveValue('pause');
 });
+
+test('10-R15 A1, A2, A3: a press that moves no focus keeps the designer keys; a click on a panel control works with a rename pending and where a click does not focus a button', async ({ page }) => {
+  test.setTimeout(120_000);
+  await newWorkflow(page);
+  const tools = page.getByRole('toolbar', { name: 'Designer tools' });
+  for (let i = 0; i < 3; i += 1) await tools.getByRole('button', { name: /^Wait/ }).click();
+  const focusedInPanel = page.locator('.wf-panel :focus');
+
+  // A1: a drag from a port (which moves no focus) while a panel field has focus: the new connection's
+  // panel takes focus, and Delete removes the connection.
+  await nodeOn(page, 'wait-1').click();
+  await panel(page).getByRole('textbox', { name: 'Wait (seconds)' }).fill('30');
+  await dragBetween(page, await centre(page.locator('[data-port="wait-1"]')), await centre(nodeOn(page, 'wait-2').locator('.wf-node-box')));
+  await expect(status(page)).toHaveText('Connected: wait-2 needs wait-1.');
+  await expect(panel(page).getByRole('heading', { name: 'Connection wait-1 to wait-2' })).toBeVisible();
+  await expect(focusedInPanel).toHaveCount(1);
+  await page.keyboard.press('Delete');
+  await expect(status(page)).toHaveText('Removed the connection from wait-1 to wait-2.');
+
+  // A3: with a rename pending, a click on a panel button does what it says: the rename is applied
+  // and the button acts, as the panel is not built again by the rename.
+  await nodeOn(page, 'wait-3').click();
+  await panel(page).getByRole('textbox', { name: 'Node id' }).fill('gone');
+  await panel(page).getByRole('button', { name: 'Remove node' }).click();
+  await expect(nodeOn(page, 'gone')).toHaveCount(0);
+  await expect(nodeOn(page, 'wait-3')).toHaveCount(0);
+
+  // A2: where a press on a button moves no focus (Safari, Firefox on macOS), emulated: a click on
+  // Add need still leaves focus in the new connection's panel.
+  await page.evaluate(() => document.addEventListener('mousedown', (event) => {
+    if (event.target instanceof Element && event.target.closest('button')) {
+      event.preventDefault();
+      (document.activeElement as HTMLElement | null)?.blur();
+    }
+  }, true));
+  await nodeOn(page, 'wait-2').click();
+  await panel(page).getByRole('combobox', { name: 'Add a need' }).selectOption('wait-1');
+  await panel(page).getByRole('button', { name: 'Add need' }).click();
+  await expect(status(page)).toHaveText('Connected: wait-2 needs wait-1.');
+  await expect(panel(page).getByRole('heading', { name: 'Connection wait-1 to wait-2' })).toBeVisible();
+  await expect(focusedInPanel).toHaveCount(1);
+  await page.keyboard.press('Delete');
+  await expect(status(page)).toHaveText('Removed the connection from wait-1 to wait-2.');
+});

@@ -136,15 +136,19 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
   const selectedEdge = selected?.type === 'edge' ? edges.find((e) => e.from === selected.from && e.to === selected.to) ?? null : null;
 
   // Review 10-R12 A1, A2: the panel is keyed by what it shows, so a selection changed from inside it (a
-  // rename applied on Tab, a Needs item, Add need) remounts it and takes the focused control, or the
+  // Needs item, Add need, a new connection) remounts it and takes the focused control, or the
   // one Tab was moving to, away; focus would drop to <body> and the designer's keys would stop. One
   // rule for every such path: while focus is in the panel, the control it is on (or moving to) is
   // kept by what it is; after a remount that left focus on <body>, the same control in the new panel
   // takes it, else the new panel's heading. The key stays, so a draft typed for one node never shows
   // on the next one.
-  const panelKey = selectedNode ? `node:${selectedNode.id}` : selectedEdge ? `edge:${edgeKey(selectedEdge.from, selectedEdge.to)}` : 'workflow';
+  // A rename keeps the panel (10-R15 A3): it is the same node, and a remount would detach the control
+  // the click that applied the rename was pressing, so that click would be lost.
+  const [renamed, setRenamed] = useState<{ id: string; key: string } | null>(null);
+  const panelKey = selectedNode ? (renamed?.id === selectedNode.id ? renamed.key : `node:${selectedNode.id}`) : selectedEdge ? `edge:${edgeKey(selectedEdge.from, selectedEdge.to)}` : 'workflow';
   const panelFocus = useRef<{ inside: boolean; field: string | null; seq: number }>({ inside: false, field: null, seq: 0 });
   const shownPanel = useRef(panelKey);
+  const press = useRef<'panel' | 'outside' | null>(null);
   const inPanel = (el: EventTarget | null): el is Element => el instanceof Element && el.closest('.wf-panel') !== null && rootRef.current?.contains(el) === true;
   const onFocusIn = (event: ReactFocusEvent<HTMLDivElement>) => {
     const el = event.target;
@@ -159,24 +163,42 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
       panelFocus.current = { inside, field: inside ? panelFieldOf(next) : null, seq: panelFocus.current.seq + 1 };
       return;
     }
-    // Focus went nowhere: the control was removed (it stays in the panel), or a click on something that
-    // takes no focus (it left), which a later check tells apart by the control still being there.
+    // Focus went nowhere. A press on a panel control keeps the panel, also where a click on a button
+    // does not focus it (10-R15 A2); a press elsewhere left it, decided now, before what the blur applies
+    // is drawn (10-R14 A1). Else the control was removed (it stays in the panel), or focus went to no
+    // element, which a later check tells apart by the control still being there.
+    if (press.current === 'panel') return;
+    if (press.current === 'outside') {
+      panelFocus.current = { inside: false, field: null, seq: panelFocus.current.seq + 1 };
+      return;
+    }
     const left = event.target;
     const seq = panelFocus.current.seq;
     window.setTimeout(() => { if (left.isConnected && panelFocus.current.seq === seq) panelFocus.current = { inside: false, field: null, seq }; }, 0);
   };
-  // A press anywhere but on a panel control leaves the panel at once (10-R14 A1). The blur it causes
-  // can apply a rename and remount the panel before the check above runs, which would give focus back
-  // to the field the person clicked away from. A press on a panel control keeps it, also in a browser
-  // where a click on a button does not focus it.
+  // What the pointer pressed, until its click is handled: a press only says where a blur it causes goes.
+  // A press that moves no focus (a port, a touch scroll) changes nothing (10-R15 A1). A press on a panel
+  // control is where focus goes back to after a remount, as a focus there would be.
   useEffect(() => {
     const onPress = (event: PointerEvent) => {
       const control = event.target instanceof Element ? event.target.closest(PANEL_FOCUSABLE) : null;
-      if (control && inPanel(control)) return;
-      panelFocus.current = { inside: false, field: null, seq: panelFocus.current.seq + 1 };
+      if (control && inPanel(control)) {
+        press.current = 'panel';
+        panelFocus.current = { inside: true, field: panelFieldOf(control), seq: panelFocus.current.seq + 1 };
+      } else {
+        press.current = 'outside';
+      }
     };
+    // After the click that follows the release, which runs in the same task.
+    const onRelease = () => { window.setTimeout(() => { press.current = null; }, 0); };
     document.addEventListener('pointerdown', onPress, true);
-    return () => document.removeEventListener('pointerdown', onPress, true);
+    document.addEventListener('pointerup', onRelease, true);
+    document.addEventListener('pointercancel', onRelease, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPress, true);
+      document.removeEventListener('pointerup', onRelease, true);
+      document.removeEventListener('pointercancel', onRelease, true);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- inPanel reads refs only
   }, []);
   useEffect(() => {
@@ -560,7 +582,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
           <ConfigPanel key={panelKey}
             doc={doc} node={selectedNode} edge={selectedEdge} disabled={disabled} storedId={storedId} onChange={onChange}
             onSelect={setSelection} onRemove={removeSelection} onStatus={setStatus} onConnect={link}
-            onRenamed={() => { focusNext.current = { type: 'node-id' }; }} />
+            onRenamed={(id, byEnter) => { setRenamed({ id, key: panelKey }); if (byEnter) focusNext.current = { type: 'node-id' }; }} />
         </DraftContext.Provider>
         <GraphList nodes={nodes} edges={edges} selected={selected} problemsByNode={problemsByNode} onSelect={(s) => { if (s?.type === 'node') activateNode(s.id); else setSelection(s); }} />
       </div>
@@ -837,8 +859,8 @@ function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, 
   onRemove: () => void;
   onStatus: (text: string) => void;
   onConnect: (from: string, to: string) => void;
-  /** A rename with Enter: the remounted panel's Node id field takes focus (review 10-R11 A2). */
-  onRenamed: () => void;
+  /** A rename: the panel stays (10-R15 A3); with Enter, the Node id field keeps focus (review 10-R11 A2). */
+  onRenamed: (id: string, byEnter: boolean) => void;
 }) {
   const [idDraft, setIdDraft] = useState(node?.id ?? '');
   const [idProblem, setIdProblem] = useState<string | null>(null);
@@ -885,7 +907,7 @@ function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, 
     if ('error' in result) { setIdProblem(result.error); return; }
     setIdProblem(null);
     if (idDraft.trim() !== node.id) {
-      if (byEnter) onRenamed();
+      onRenamed(idDraft.trim(), byEnter);
       onChange(result.doc);
       onSelect({ type: 'node', id: idDraft.trim() });
       onStatus(`Renamed ${node.id} to ${idDraft.trim()}.`);
