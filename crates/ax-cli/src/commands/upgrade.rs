@@ -28,25 +28,84 @@ pub fn refresh_cwd_ide_files() {
         return;
     };
     if let Some(seed) = refresh_ide_files_for_version(&cwd, env!("CARGO_PKG_VERSION")) {
-        for line in kept_blocks_notice(&seed.kept) {
+        for line in kept_blocks_notice(&kept_entries(&seed)) {
             eprintln!("{line}");
         }
     }
 }
 
-/// The lines that tell the user which ax blocks a refresh left as they are
-/// (edited by them, written by a newer ax, or extra copies), and how to
-/// replace them. Empty when nothing was kept.
+/// Everything a seed left as it is although its text is not current: the
+/// blocks and files in [`ax_policy::IdeSeedResult::kept`], and the whole
+/// ax files it skipped because the user edited them (P05.F: modified whole
+/// files are reported, not overwritten).
+pub fn kept_entries(seed: &ax_policy::IdeSeedResult) -> Vec<String> {
+    let mut out = seed.kept.clone();
+    out.extend(
+        seed.skipped
+            .iter()
+            .filter(|entry| entry.contains("(edited; kept"))
+            .cloned(),
+    );
+    out
+}
+
+/// Which group of [`kept_blocks_notice`] a kept entry belongs to, from the
+/// reason the seed recorded (`managed::Refresh::reason`, the outside
+/// refusal, or the extra-copies note).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeptKind {
+    /// Edited by the user, or an extra copy of the block.
+    Edited,
+    /// Unmodified, but written by a newer ax (decision 7).
+    Newer,
+    /// Outside the project; ax never writes it.
+    Outside,
+}
+
+fn kept_kind(entry: &str) -> KeptKind {
+    if entry.contains("written by a newer ax") {
+        KeptKind::Newer
+    } else if entry.contains("outside the project") {
+        KeptKind::Outside
+    } else {
+        KeptKind::Edited
+    }
+}
+
+/// The lines that tell the user which ax blocks and files a refresh left as
+/// they are, grouped by why: edited by them (or extra copies), written by a
+/// newer ax (reported on every run, decision 7), or outside the project;
+/// and how to replace them. Empty when nothing was kept.
 pub fn kept_blocks_notice(kept: &[String]) -> Vec<String> {
     if kept.is_empty() {
         return Vec::new();
     }
     let mut lines = vec![format!(
-        "ax kept {} ax instruction block(s) it did not refresh; \
-         `ax policy sync --fix --force-ide` replaces them:",
+        "ax kept {} ax instruction block(s) or file(s) it did not refresh; \
+         `ax policy sync --fix --force-ide` replaces edited and newer blocks, \
+         `--force` also whole files:",
         kept.len()
     )];
-    lines.extend(kept.iter().map(|entry| format!("  {entry}")));
+    let groups = [
+        (KeptKind::Edited, "edited (or extra copies):"),
+        (
+            KeptKind::Newer,
+            "written by a newer ax (reported on every run until this ax is upgraded or the \
+             text is replaced):",
+        ),
+        (
+            KeptKind::Outside,
+            "outside the project (ax never writes there; nothing to do):",
+        ),
+    ];
+    for (kind, heading) in groups {
+        let entries: Vec<&String> = kept.iter().filter(|e| kept_kind(e) == kind).collect();
+        if entries.is_empty() {
+            continue;
+        }
+        lines.push(format!("  {heading}"));
+        lines.extend(entries.iter().map(|entry| format!("    {entry}")));
+    }
     lines
 }
 
@@ -1315,6 +1374,75 @@ mod tests {
         );
         assert!(notice.iter().any(|line| line.contains("AGENTS.md")));
         assert!(kept_blocks_notice(&[]).is_empty());
+    }
+
+    /// Decision 7: a block a newer ax wrote is kept and reported on every
+    /// new version, in its own group.
+    #[test]
+    fn a_new_version_reports_a_block_written_by_a_newer_ax() {
+        use ax_policy::instructions::managed::INSTRUCTIONS_VERSION;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join(".ax")).unwrap();
+        refresh_ide_files_for_version(root, "1.0.0").expect("the seed runs");
+        let agents = root.join("AGENTS.md");
+        let seeded = std::fs::read_to_string(&agents).unwrap();
+        let ours = format!("<!-- ax:instructions v={INSTRUCTIONS_VERSION} sha=");
+        let newer = seeded.replacen(
+            &ours,
+            &format!("<!-- ax:instructions v={} sha=", INSTRUCTIONS_VERSION + 1),
+            1,
+        );
+        assert_ne!(newer, seeded);
+        std::fs::write(&agents, &newer).unwrap();
+
+        for version in ["1.1.0", "1.2.0"] {
+            let seed = refresh_ide_files_for_version(root, version).expect("the seed runs");
+            let kept = kept_entries(&seed);
+            assert!(
+                kept.iter()
+                    .any(|e| e.starts_with("AGENTS.md") && e.contains("newer ax")),
+                "{version}: {kept:?}"
+            );
+            let notice = kept_blocks_notice(&kept);
+            assert!(
+                notice
+                    .iter()
+                    .any(|l| l.contains("written by a newer ax (reported")),
+                "{notice:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&agents).unwrap(), newer);
+        }
+    }
+
+    #[test]
+    fn the_kept_notice_groups_entries_by_reason() {
+        let kept = vec![
+            "AGENTS.md (edited inside the ax block; kept until a forced refresh)".to_string(),
+            "GEMINI.md (written by a newer ax (instructions v9); kept)".to_string(),
+            ".claude/CLAUDE.md (/p/.claude/CLAUDE.md leads to /x, outside the project; not written)"
+                .to_string(),
+        ];
+        let notice = kept_blocks_notice(&kept);
+        let at = |needle: &str| notice.iter().position(|l| l.contains(needle)).unwrap();
+        assert!(notice[0].contains("ax kept 3"), "{notice:?}");
+        assert!(at("edited (or extra") < at("AGENTS.md"));
+        assert!(at("AGENTS.md") < at("written by a newer ax (reported"));
+        assert!(at("written by a newer ax (reported") < at("GEMINI.md"));
+        assert!(at("GEMINI.md") < at("outside the project (ax never"));
+        assert!(at("outside the project (ax never") < at(".claude/CLAUDE.md"));
+
+        let seed = ax_policy::IdeSeedResult {
+            skipped: vec![
+                "AGENTS.md".to_string(),
+                ".continue/mcpServers/ax.json (edited; kept, use --force to replace)".to_string(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            kept_entries(&seed),
+            vec![".continue/mcpServers/ax.json (edited; kept, use --force to replace)".to_string()]
+        );
     }
 
     #[test]

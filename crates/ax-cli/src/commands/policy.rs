@@ -556,6 +556,33 @@ fn sync_policy_and_ide(
     Ok((policy, ide))
 }
 
+/// The failing IDE checks whose file ax leaves alone because it lies
+/// outside the project (a link, or a linked folder, that leads elsewhere,
+/// or a link chain ax cannot follow safely), with the reason. Such a file
+/// is kept, not a failure (P03-C03-A-F04): the seed never writes it, so a
+/// fix could never make the check pass.
+fn kept_outside(root: &std::path::Path, ide: &ax_policy::SyncResult) -> Vec<(String, String)> {
+    ide.checks
+        .iter()
+        .filter(|check| !check.ok)
+        .filter_map(|check| {
+            ax_policy::instructions::managed::outside_reason(root, &check.path)
+                .map(|reason| (check.label.clone(), reason))
+        })
+        .collect()
+}
+
+/// The IDE failures that count for the exit status: every failing,
+/// non-optional check except those kept because they lie outside the
+/// project ([`kept_outside`]).
+fn ide_fail_count(ide: &ax_policy::SyncResult, outside: &[(String, String)]) -> usize {
+    ide.checks
+        .iter()
+        .filter(|check| !check.ok && !check.optional)
+        .filter(|check| !outside.iter().any(|(label, _)| *label == check.label))
+        .count()
+}
+
 pub async fn run_sync(
     path: Option<String>,
     fix: bool,
@@ -586,17 +613,20 @@ pub async fn run_sync(
     all_fixed.extend(policy.fixed);
 
     println!("IDE bootstrap:");
+    let outside = kept_outside(&root, &ide);
     for check in &ide.checks {
         if check.optional && !check.path.exists() {
             continue;
         }
         if check.ok {
             println!("  OK   {}", check.label);
+        } else if let Some((_, reason)) = outside.iter().find(|(label, _)| *label == check.label) {
+            println!("  KEPT {} — {reason}", check.label);
         } else {
             eprintln!("  FAIL {} — {}", check.label, check.issues.join("; "));
         }
     }
-    fail_count += ide.fail_count;
+    fail_count += ide_fail_count(&ide, &outside);
     all_fixed.extend(ide.fixed);
 
     if fix && !all_fixed.is_empty() {
@@ -1999,6 +2029,40 @@ mod tests {
             custom,
             "--force-ide must not touch the .agents templates"
         );
+    }
+
+    /// P03-C03-A-F04: a file kept because its folder links outside the
+    /// project is reported as kept, and does not fail `ax policy sync --fix`.
+    #[cfg(unix)]
+    #[test]
+    fn sync_fix_keeps_files_outside_the_project_without_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".ax")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), root.join(".claude")).unwrap();
+
+        let (_, ide) = super::sync_policy_and_ide(root, true, false, false).unwrap();
+        let outside = super::kept_outside(root, &ide);
+        assert!(
+            outside
+                .iter()
+                .any(|(label, reason)| label == ".claude/CLAUDE.md"
+                    && reason.contains("outside the project")),
+            "{outside:?}"
+        );
+        assert!(ide.fail_count > 0, "the raw check still fails");
+        assert_eq!(
+            super::ide_fail_count(&ide, &outside),
+            0,
+            "{:?}",
+            ide.checks
+                .iter()
+                .filter(|c| !c.ok)
+                .map(|c| (&c.label, &c.issues))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
 
     #[test]
