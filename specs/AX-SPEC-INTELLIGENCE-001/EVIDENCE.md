@@ -94,3 +94,33 @@ Round P01-R01: four read-only agents (P01.A/B architecture, P01.C transport pari
 - Corrective phase P01-C01 (budget 1 fix round + 1 re-audit, both used): re-audit [P01-C01-R02](execution/audits/P01-C01-R02.md) PASS for P01.H; F701–F706 and F801–F807 FIXED; housekeeping F901–F904 applied afterwards.
 - Acceptance: AC01 PASS, AC02 PASS, AC03 PASS, AC04 **BLOCKED** (owner build approval), AC05 **BLOCKED** (owner decisions), AC06 PASS. Every audit is same-model (L5).
 - Phase state: **BLOCKED** on owner decisions. Dependent P02 is blocked; nothing in P03–P16 can start without P02.
+
+### P01 boundary measurement (OD-02: build here, once), 2026-12-06
+
+Candidate `db04d5bb50c5fa16f03ca9a71d109c6cf466bdcb`, clean tree. rustc/cargo 1.97.0 (2026-07-07), Linux x86_64, 4 vCPU Intel Xeon @ 2.30 GHz, 15 GiB RAM. Raw outputs are in [evidence/P01-baseline-db04d5b/](evidence/P01-baseline-db04d5b/); the memory result is in [`benchmarks/memory/results/db04d5b….json`](../../benchmarks/memory/results/db04d5bb50c5fa16f03ca9a71d109c6cf466bdcb.json).
+
+| Step | Command | Exit | Result |
+|---|---|---|---|
+| Memory benchmark | `scripts/memory-bench.sh` | 0 (39 s) | 19 questions: nDCG@10 0.632 (19 scored); Recall@5 0.667 and Recall@10 0.667 (15 scored; 4 have no relevant item); BM25 Recall@5 0.667; 5 abstentions; 17/19 `forbidden_absent`. Public LoCoMo/LongMemEval: `skipped` (no dataset). |
+| Latency budgets | `cargo test -p ax-memory --release --test brain_scale cue_and_archive_search_stay_inside_budget_at_100k_rows -- --ignored` | 0 (112 s) | 100k rows: preflight p95 **4.72 ms** (budget 30 ms), recall p95 **3.88 ms** (budget 80 ms), 50 samples each |
+| ax-neural measurements | `cargo test -p ax-neural -- --ignored --test-threads=1` | **101** | 5 passed. `locomo_recall_affix_against_production` failed: `benchmarks/memory/datasets/locomo10.json` is not checked in (documented in `benchmarks/memory/README.md`). |
+| Rerun without LoCoMo | same with `--no-fail-fast --skip locomo_recall_affix_against_production` | 0 | All remaining measurement tests passed; reports: `SPEED-FRONTS.json`, `code-aware-retrieval-results.json`, `doc-comment-mrr-changes.json`, `docfn-affix.json`, `graph-discovery-results.json` |
+| RSS sampler | `cargo test -p ax-neural rss` | 0 | 5 passed |
+| Slim binary | `slim/build.sh native` (`release-slim`, features `minimal-grammars mimalloc replication`) | 0 (529 s) | `ax 2026.3.0 (headless)`, **47,322,576 bytes** (x86_64-unknown-linux-gnu, glibc, unstripped by the script) |
+
+Notes: this is a cloud VM, not the owner's M4 Pro; latency figures are not comparable across machines. 19 questions are too few for statistical claims (P01-F502). LoCoMo stays unmeasured until the dataset is provided.
+
+Cleanup: `CARGO_TARGET_DIR` (3.9 GiB in the scratchpad) and `slim/dist` deleted; disk use went from 15 GiB to 11 GiB. No binary kept.
+
+### P01 acceptance (final)
+
+| AC | Decision | Basis |
+|---|---|---|
+| P01-AC01 | PASS | P01-R04 architecture audit |
+| P01-AC02 | PASS | P01-R04 security/integration audit |
+| P01-AC03 | PASS | P01-R04 (licences re-verified; artifact licences UNRESOLVED and marked so) |
+| P01-AC04 | PASS | Baselines captured at the boundary (table above); LoCoMo excluded for a missing dataset, recorded |
+| P01-AC05 | PASS | P01-C01-R02 (no documentation defect left) + OD-01/OD-04 (ADRs accepted) |
+| P01-AC06 | PASS | No `crates/` change in P01 |
+
+**P01: VERIFIED** (same-model audits accepted under OD-03).

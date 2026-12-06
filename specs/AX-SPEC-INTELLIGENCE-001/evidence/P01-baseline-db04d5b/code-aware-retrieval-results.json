@@ -1,0 +1,174 @@
+{
+  "arms": {
+    "affix": {
+      "abstained": 6.0,
+      "kinds": {
+        "bug_localization": {
+          "mrr": 0.18333333333333335,
+          "ndcg": 0.3715299971712819,
+          "precisionAt3": 0.0,
+          "recallAt3": 0.0,
+          "tasks": 2.0
+        },
+        "cross_module_call": {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precisionAt3": 0.0,
+          "recallAt3": 0.0,
+          "tasks": 3.0
+        },
+        "function_documentation": {
+          "mrr": 0.14143625192012288,
+          "ndcg": 0.18478022846999717,
+          "precisionAt3": 0.06451612903225806,
+          "recallAt3": 0.1935483870967742,
+          "tasks": 31.0
+        },
+        "multi_file_dependency": {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precisionAt3": 0.0,
+          "recallAt3": 0.0,
+          "tasks": 1.0
+        },
+        "similar_unrelated": {
+          "mrr": 1.0,
+          "ndcg": 1.0,
+          "precisionAt3": 0.3333333333333332,
+          "recallAt3": 1.0,
+          "tasks": 20.0
+        },
+        "symbol_rename": {
+          "mrr": 0.6,
+          "ndcg": 0.6,
+          "precisionAt3": 0.2,
+          "recallAt3": 0.6,
+          "tasks": 5.0
+        }
+      },
+      "latencyMillis": 8808,
+      "mrr": 0.447599846390169,
+      "ndcg": 0.4753426947889109,
+      "negativeQueries": 8.0,
+      "precisionAt3": 0.15591397849462366,
+      "recallAt3": 0.46774193548387094,
+      "rssBytesAfter": 23461888,
+      "rssBytesBefore": 18509824,
+      "tasksWithGold": 62.0
+    },
+    "graph_hybrid": {
+      "abstained": 6.0,
+      "kinds": {
+        "bug_localization": {
+          "mrr": 0.18333333333333335,
+          "ndcg": 0.3715299971712819,
+          "precisionAt3": 0.0,
+          "recallAt3": 0.0,
+          "tasks": 2.0
+        },
+        "cross_module_call": {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precisionAt3": 0.0,
+          "recallAt3": 0.0,
+          "tasks": 3.0
+        },
+        "function_documentation": {
+          "mrr": 0.14143625192012288,
+          "ndcg": 0.18478022846999717,
+          "precisionAt3": 0.06451612903225806,
+          "recallAt3": 0.1935483870967742,
+          "tasks": 31.0
+        },
+        "multi_file_dependency": {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precisionAt3": 0.0,
+          "recallAt3": 0.0,
+          "tasks": 1.0
+        },
+        "similar_unrelated": {
+          "mrr": 0.975,
+          "ndcg": 0.9815464876785729,
+          "precisionAt3": 0.3333333333333332,
+          "recallAt3": 1.0,
+          "tasks": 20.0
+        },
+        "symbol_rename": {
+          "mrr": 0.6,
+          "ndcg": 0.6,
+          "precisionAt3": 0.2,
+          "recallAt3": 0.6,
+          "tasks": 5.0
+        }
+      },
+      "latencyMillis": 271,
+      "mrr": 0.4395353302611367,
+      "ndcg": 0.4693899488787731,
+      "negativeQueries": 8.0,
+      "precisionAt3": 0.15591397849462366,
+      "recallAt3": 0.46774193548387094,
+      "rssBytesAfter": 23461888,
+      "rssBytesBefore": 18509824,
+      "tasksWithGold": 62.0
+    },
+    "production": {
+      "abstained": 6.0,
+      "kinds": {
+        "bug_localization": {
+          "mrr": 0.18333333333333335,
+          "ndcg": 0.3715299971712819,
+          "precisionAt3": 0.0,
+          "recallAt3": 0.0,
+          "tasks": 2.0
+        },
+        "cross_module_call": {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precisionAt3": 0.0,
+          "recallAt3": 0.0,
+          "tasks": 3.0
+        },
+        "function_documentation": {
+          "mrr": 0.14143625192012288,
+          "ndcg": 0.18478022846999717,
+          "precisionAt3": 0.06451612903225806,
+          "recallAt3": 0.1935483870967742,
+          "tasks": 31.0
+        },
+        "multi_file_dependency": {
+          "mrr": 0.0,
+          "ndcg": 0.0,
+          "precisionAt3": 0.0,
+          "recallAt3": 0.0,
+          "tasks": 1.0
+        },
+        "similar_unrelated": {
+          "mrr": 1.0,
+          "ndcg": 1.0,
+          "precisionAt3": 0.3333333333333332,
+          "recallAt3": 1.0,
+          "tasks": 20.0
+        },
+        "symbol_rename": {
+          "mrr": 0.6,
+          "ndcg": 0.6,
+          "precisionAt3": 0.2,
+          "recallAt3": 0.6,
+          "tasks": 5.0
+        }
+      },
+      "latencyMillis": 8395,
+      "mrr": 0.447599846390169,
+      "ndcg": 0.4753426947889109,
+      "negativeQueries": 8.0,
+      "precisionAt3": 0.15591397849462366,
+      "recallAt3": 0.46774193548387094,
+      "rssBytesAfter": 23461888,
+      "rssBytesBefore": 18423808,
+      "tasksWithGold": 62.0
+    }
+  },
+  "promoted": false,
+  "snapshot": "85fa176a9b4b6ce5e33687bee268767d87731c60"
+}

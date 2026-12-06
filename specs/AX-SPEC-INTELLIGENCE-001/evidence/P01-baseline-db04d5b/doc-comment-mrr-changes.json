@@ -1,0 +1,895 @@
+[
+  {
+    "affix": [
+      {
+        "id": "crates/ax-mcp/src/ppid_watchdog.rs:88",
+        "signature": "pub fn spawn_ppid_watchdog<F: Fn() + Send + Sync + 'static>(on_death: F) {"
+      },
+      {
+        "id": "crates/ax-usage/src/reuse_cache.rs:173",
+        "signature": "pub fn snapshot_files(root: &Path, files: &[String]) -> Option<Vec<(String, String)>> {"
+      },
+      {
+        "id": "crates/ax-core/src/lib.rs:482",
+        "signature": "pub async fn watch_and_sync("
+      },
+      {
+        "id": "crates/ax-core/src/lib.rs:324",
+        "signature": "pub async fn index_files("
+      },
+      {
+        "id": "crates/ax-extraction/src/orchestrator.rs:551",
+        "signature": "pub async fn index_files("
+      },
+      {
+        "id": "crates/ax-sync/src/watcher.rs:156",
+        "signature": "pub async fn get_ready_files(&self, debounce_ms: u64) -> Vec<String> {"
+      }
+    ],
+    "affixRank": 3,
+    "affixReciprocal": 0.3333333333333333,
+    "direction": "gain",
+    "id": "crates/ax-core/src/lib.rs:482",
+    "production": [
+      {
+        "id": "crates/ax-mcp/src/ppid_watchdog.rs:88",
+        "signature": "pub fn spawn_ppid_watchdog<F: Fn() + Send + Sync + 'static>(on_death: F) {"
+      },
+      {
+        "id": "crates/ax-usage/src/reuse_cache.rs:173",
+        "signature": "pub fn snapshot_files(root: &Path, files: &[String]) -> Option<Vec<(String, String)>> {"
+      },
+      {
+        "id": "crates/ax-core/src/lib.rs:324",
+        "signature": "pub async fn index_files("
+      },
+      {
+        "id": "crates/ax-extraction/src/orchestrator.rs:551",
+        "signature": "pub async fn index_files("
+      }
+    ],
+    "productionRank": null,
+    "productionReciprocal": 0.0,
+    "query": "Debounced watch loop: re-index files after they stop changing (CG watcher sync).",
+    "signature": "pub async fn watch_and_sync("
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-web/src/dav/folders.rs:20",
+        "signature": "pub async fn blocking<T, F>(op: F) -> FsResult<T>"
+      },
+      {
+        "id": "crates/ax-web/src/share_api.rs:30",
+        "signature": "pub fn unauthorized_gate_html() -> Response {"
+      },
+      {
+        "id": "crates/ax-desktop-client/src/api/sse.rs:14",
+        "signature": "pub fn consume_sse_blocking<R: Read, F>(reader: R, mut on_event: F) -> Result<()>"
+      }
+    ],
+    "affixRank": 3,
+    "affixReciprocal": 0.3333333333333333,
+    "direction": "gain",
+    "id": "crates/ax-desktop-client/src/api/sse.rs:14",
+    "production": [
+      {
+        "id": "crates/ax-web/src/dav/folders.rs:20",
+        "signature": "pub async fn blocking<T, F>(op: F) -> FsResult<T>"
+      },
+      {
+        "id": "crates/ax-web/src/share_api.rs:30",
+        "signature": "pub fn unauthorized_gate_html() -> Response {"
+      }
+    ],
+    "productionRank": null,
+    "productionReciprocal": 0.0,
+    "query": "Blocking SSE consumer over a readable stream (reqwest response bytes).",
+    "signature": "pub fn consume_sse_blocking<R: Read, F>(reader: R, mut on_event: F) -> Result<()>"
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-global-db/src/access.rs:432",
+        "signature": "pub async fn rotate_client_credential("
+      }
+    ],
+    "affixRank": 1,
+    "affixReciprocal": 1.0,
+    "direction": "gain",
+    "id": "crates/ax-global-db/src/access.rs:432",
+    "production": [],
+    "productionRank": null,
+    "productionReciprocal": 0.0,
+    "query": "Immediate rotation: invalidate every previous credential atomically.",
+    "signature": "pub async fn rotate_client_credential("
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-web/src/vault_folders.rs:62",
+        "signature": "pub fn validate(list: Vec<VaultFolder>) -> Result<Vec<VaultFolder>, String> {"
+      },
+      {
+        "id": "crates/ax-global-db/src/sync/mod.rs:247",
+        "signature": "pub fn row_to_policy_json(row: &sqlx::sqlite::SqliteRow, id_col: &str) -> serde_json::Value {"
+      },
+      {
+        "id": "crates/ax-usage/src/cursor_state.rs:441",
+        "signature": "pub async fn upsert_composer_state_row(row: &ComposerStateRow) -> Result<bool, String> {"
+      },
+      {
+        "id": "crates/ax-core/src/lib.rs:920",
+        "signature": "pub async fn policy_rows("
+      },
+      {
+        "id": "crates/ax-global-db/src/policy.rs:464",
+        "signature": "pub fn flatten_list_item(mut v: Value, kind: PolicyKind, item_id: &str) -> Value {"
+      }
+    ],
+    "affixRank": 5,
+    "affixReciprocal": 0.2,
+    "direction": "gain",
+    "id": "crates/ax-global-db/src/policy.rs:464",
+    "production": [
+      {
+        "id": "crates/ax-web/src/vault_folders.rs:62",
+        "signature": "pub fn validate(list: Vec<VaultFolder>) -> Result<Vec<VaultFolder>, String> {"
+      },
+      {
+        "id": "crates/ax-global-db/src/sync/mod.rs:247",
+        "signature": "pub fn row_to_policy_json(row: &sqlx::sqlite::SqliteRow, id_col: &str) -> serde_json::Value {"
+      },
+      {
+        "id": "crates/ax-usage/src/cursor_state.rs:441",
+        "signature": "pub async fn upsert_composer_state_row(row: &ComposerStateRow) -> Result<bool, String> {"
+      }
+    ],
+    "productionRank": null,
+    "productionReciprocal": 0.0,
+    "query": "Nested `PolicyRuleDoc` / `PolicySkillDoc` JSON (from relocate) must look like a list row.",
+    "signature": "pub fn flatten_list_item(mut v: Value, kind: PolicyKind, item_id: &str) -> Value {"
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-db/src/replication.rs:1033",
+        "signature": "pub fn accepts_incoming(&self, incoming: &Self) -> bool {"
+      },
+      {
+        "id": "crates/ax-policy/src/provenance.rs:14",
+        "signature": "pub fn record_pending_origin(path: &Path, incoming: &str, origin: &str) -> Result<(), AxError> {"
+      },
+      {
+        "id": "crates/ax-policy/src/provenance.rs:43",
+        "signature": "pub async fn pending_origin(path: &Path, incoming: &str) -> Option<String> {"
+      },
+      {
+        "id": "crates/ax-graph/src/traversal.rs:212",
+        "signature": "pub async fn get_impact_subgraph("
+      }
+    ],
+    "affixRank": 4,
+    "affixReciprocal": 0.25,
+    "direction": "gain",
+    "id": "crates/ax-graph/src/traversal.rs:212",
+    "production": [
+      {
+        "id": "crates/ax-db/src/replication.rs:1033",
+        "signature": "pub fn accepts_incoming(&self, incoming: &Self) -> bool {"
+      },
+      {
+        "id": "crates/ax-policy/src/provenance.rs:14",
+        "signature": "pub fn record_pending_origin(path: &Path, incoming: &str, origin: &str) -> Result<(), AxError> {"
+      },
+      {
+        "id": "crates/ax-policy/src/provenance.rs:43",
+        "signature": "pub async fn pending_origin(path: &Path, incoming: &str) -> Option<String> {"
+      }
+    ],
+    "productionRank": null,
+    "productionReciprocal": 0.0,
+    "query": "CG: `getImpactSubgraph` — full incoming subgraph for blast-radius.",
+    "signature": "pub async fn get_impact_subgraph("
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-core/src/policy_dedup.rs:145",
+        "signature": "pub async fn run_default(project: Option<(&SqlitePool, &Path)>, dry_run: bool) -> DedupReport {"
+      },
+      {
+        "id": "crates/ax-mcp/src/liveness_watchdog.rs:96",
+        "signature": "pub fn run_watchdog_child(parent_pid: u32, timeout_ms: u64) {"
+      },
+      {
+        "id": "crates/ax-telemetry/src/lib.rs:135",
+        "signature": "pub async fn flush_global(timeout_ms: u64) {"
+      },
+      {
+        "id": "crates/ax-mcp/src/daemon.rs:633",
+        "signature": "pub async fn connect_any(project_root: &Path) -> Option<(DaemonSession, DaemonHello)> {"
+      },
+      {
+        "id": "crates/ax-mcp/src/daemon.rs:622",
+        "signature": "pub async fn try_connect(project_root: &Path) -> Option<(DaemonSession, DaemonHello)> {"
+      },
+      {
+        "id": "crates/ax-mcp/src/proxy.rs:43",
+        "signature": "pub async fn run_stdio_proxy(project_root: &Path, session: DaemonSession) {"
+      }
+    ],
+    "affixRank": null,
+    "affixReciprocal": 0.0,
+    "direction": "loss",
+    "id": "crates/ax-mcp/src/daemon.rs:681",
+    "production": [
+      {
+        "id": "crates/ax-core/src/policy_dedup.rs:145",
+        "signature": "pub async fn run_default(project: Option<(&SqlitePool, &Path)>, dry_run: bool) -> DedupReport {"
+      },
+      {
+        "id": "crates/ax-mcp/src/liveness_watchdog.rs:96",
+        "signature": "pub fn run_watchdog_child(parent_pid: u32, timeout_ms: u64) {"
+      },
+      {
+        "id": "crates/ax-telemetry/src/lib.rs:135",
+        "signature": "pub async fn flush_global(timeout_ms: u64) {"
+      },
+      {
+        "id": "crates/ax-mcp/src/daemon.rs:633",
+        "signature": "pub async fn connect_any(project_root: &Path) -> Option<(DaemonSession, DaemonHello)> {"
+      },
+      {
+        "id": "crates/ax-mcp/src/daemon.rs:622",
+        "signature": "pub async fn try_connect(project_root: &Path) -> Option<(DaemonSession, DaemonHello)> {"
+      },
+      {
+        "id": "crates/ax-mcp/src/daemon.rs:681",
+        "signature": "pub async fn wait_for_any_daemon("
+      },
+      {
+        "id": "crates/ax-mcp/src/proxy.rs:43",
+        "signature": "pub async fn run_stdio_proxy(project_root: &Path, session: DaemonSession) {"
+      },
+      {
+        "id": "crates/ax-cli/src/server_snapshot.rs:174",
+        "signature": "pub async fn export_native(config: &ServerConfig, project_id: &str) -> Result<Snapshot, String> {"
+      },
+      {
+        "id": "crates/ax-mcp/src/proxy.rs:167",
+        "signature": "pub async fn restart_daemon(project_root: &Path) -> Result<DaemonRestartReport, String> {"
+      },
+      {
+        "id": "crates/ax-mcp/src/proxy.rs:129",
+        "signature": "pub fn spawn_daemon_child(project_root: &Path) -> std::io::Result<u32> {"
+      }
+    ],
+    "productionRank": 6,
+    "productionReciprocal": 0.16666666666666666,
+    "query": "Waits up to `timeout_ms` for any daemon to serve the project, whatever its version.",
+    "signature": "pub async fn wait_for_any_daemon("
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-core/src/policy_dedup.rs:145",
+        "signature": "pub async fn run_default(project: Option<(&SqlitePool, &Path)>, dry_run: bool) -> DedupReport {"
+      },
+      {
+        "id": "crates/ax-quality/src/bootstrap.rs:168",
+        "signature": "pub fn canonical_repo_project_key("
+      },
+      {
+        "id": "crates/ax-quality/src/bootstrap.rs:194",
+        "signature": "pub fn resolve_sonar_project(configured_key: &str, project_root: &Path) -> (String, String) {"
+      },
+      {
+        "id": "crates/ax-sync/src/pending_registry.rs:20",
+        "signature": "pub fn project_key(project_root: &Path) -> String {"
+      },
+      {
+        "id": "crates/ax-quality/src/bootstrap.rs:144",
+        "signature": "pub fn workspace_sonar_key(configured_key: &str, project_root: &Path) -> String {"
+      },
+      {
+        "id": "crates/ax-mcp/src/remote/export.rs:39",
+        "signature": "pub fn server_key(p: &Publication) -> String {"
+      },
+      {
+        "id": "crates/ax-sync/src/pending_registry.rs:64",
+        "signature": "pub fn publish_for_test(project_root: &Path, pending: Vec<PendingFile>) {"
+      },
+      {
+        "id": "crates/ax-quality/src/bootstrap.rs:181",
+        "signature": "pub fn legacy_workspace_prefixes(workspace_key: &str, project_root: &Path) -> Vec<String> {"
+      }
+    ],
+    "affixRank": 6,
+    "affixReciprocal": 0.16666666666666666,
+    "direction": "gain",
+    "id": "crates/ax-mcp/src/remote/export.rs:39",
+    "production": [
+      {
+        "id": "crates/ax-core/src/policy_dedup.rs:145",
+        "signature": "pub async fn run_default(project: Option<(&SqlitePool, &Path)>, dry_run: bool) -> DedupReport {"
+      },
+      {
+        "id": "crates/ax-quality/src/bootstrap.rs:168",
+        "signature": "pub fn canonical_repo_project_key("
+      },
+      {
+        "id": "crates/ax-quality/src/bootstrap.rs:194",
+        "signature": "pub fn resolve_sonar_project(configured_key: &str, project_root: &Path) -> (String, String) {"
+      },
+      {
+        "id": "crates/ax-sync/src/pending_registry.rs:20",
+        "signature": "pub fn project_key(project_root: &Path) -> String {"
+      },
+      {
+        "id": "crates/ax-quality/src/bootstrap.rs:144",
+        "signature": "pub fn workspace_sonar_key(configured_key: &str, project_root: &Path) -> String {"
+      },
+      {
+        "id": "crates/ax-quality/src/bootstrap.rs:181",
+        "signature": "pub fn legacy_workspace_prefixes(workspace_key: &str, project_root: &Path) -> Vec<String> {"
+      }
+    ],
+    "productionRank": null,
+    "productionReciprocal": 0.0,
+    "query": "Stable, alphanumeric keys, distinct for publishers with the same project ID.",
+    "signature": "pub fn server_key(p: &Publication) -> String {"
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-core/src/lib.rs:201",
+        "signature": "pub async fn reopen_if_replaced(&mut self) -> Result<bool, ax_utils::errors::AxError> {"
+      },
+      {
+        "id": "crates/ax-core/src/lib.rs:210",
+        "signature": "pub async fn reopen_db(&mut self) -> Result<(), ax_utils::errors::AxError> {"
+      },
+      {
+        "id": "crates/ax-core/src/lib.rs:680",
+        "signature": "pub async fn find_dead_code(&self) -> Result<Vec<ax_types::Node>, ax_utils::errors::AxError> {"
+      },
+      {
+        "id": "crates/ax-graph/src/queries.rs:64",
+        "signature": "pub async fn find_dead_code(&self) -> Result<Vec<ax_types::Node>, ax_utils::errors::AxError> {"
+      },
+      {
+        "id": "crates/ax-pi/src/integration.rs:850",
+        "signature": "pub fn read_guard_ids(db: &Path, fallback_session: &str) -> (String, String) {"
+      }
+    ],
+    "affixRank": 5,
+    "affixReciprocal": 0.2,
+    "direction": "gain",
+    "id": "crates/ax-pi/src/integration.rs:850",
+    "production": [
+      {
+        "id": "crates/ax-core/src/lib.rs:201",
+        "signature": "pub async fn reopen_if_replaced(&mut self) -> Result<bool, ax_utils::errors::AxError> {"
+      },
+      {
+        "id": "crates/ax-core/src/lib.rs:210",
+        "signature": "pub async fn reopen_db(&mut self) -> Result<(), ax_utils::errors::AxError> {"
+      },
+      {
+        "id": "crates/ax-core/src/lib.rs:680",
+        "signature": "pub async fn find_dead_code(&self) -> Result<Vec<ax_types::Node>, ax_utils::errors::AxError> {"
+      },
+      {
+        "id": "crates/ax-graph/src/queries.rs:64",
+        "signature": "pub async fn find_dead_code(&self) -> Result<Vec<ax_types::Node>, ax_utils::errors::AxError> {"
+      }
+    ],
+    "productionRank": null,
+    "productionReciprocal": 0.0,
+    "query": "Record a read-guard recommendation. Missing databases and Ax errors do not change the guard decision.",
+    "signature": "pub fn read_guard_ids(db: &Path, fallback_session: &str) -> (String, String) {"
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-core/src/policy_dedup.rs:145",
+        "signature": "pub async fn run_default(project: Option<(&SqlitePool, &Path)>, dry_run: bool) -> DedupReport {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:256",
+        "signature": "pub fn write_project_policy_sync(project_root: &Path, enabled: bool) -> Result<PathBuf, String> {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:251",
+        "signature": "pub fn policy_sync_enabled(project_root: &Path) -> bool {"
+      },
+      {
+        "id": "crates/ax-policy/src/hierarchy.rs:53",
+        "signature": "pub fn policy_layers(project_root: &Path) -> Vec<PolicyLayer> {"
+      },
+      {
+        "id": "crates/ax-policy/src/index.rs:929",
+        "signature": "pub fn policy_exists(project_root: &Path) -> bool {"
+      },
+      {
+        "id": "crates/ax-policy/src/index.rs:918",
+        "signature": "pub fn policy_tools_enabled(project_root: &Path) -> bool {"
+      },
+      {
+        "id": "crates/ax-policy/src/hierarchy.rs:42",
+        "signature": "pub fn policy_layer_dirs(project_root: &Path) -> Vec<PathBuf> {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:110",
+        "signature": "pub fn load_policy_config(project_root: &Path) -> PolicyConfig {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:367",
+        "signature": "pub fn policy_storage_status(project_root: &Path) -> PolicyStorageStatus {"
+      },
+      {
+        "id": "crates/ax-policy/src/hierarchy.rs:133",
+        "signature": "pub fn policy_dir_for_scope(project_root: &Path, scope: PolicyScope) -> PathBuf {"
+      }
+    ],
+    "affixRank": 3,
+    "affixReciprocal": 0.3333333333333333,
+    "direction": "gain",
+    "id": "crates/ax-policy/src/config.rs:251",
+    "production": [
+      {
+        "id": "crates/ax-core/src/policy_dedup.rs:145",
+        "signature": "pub async fn run_default(project: Option<(&SqlitePool, &Path)>, dry_run: bool) -> DedupReport {"
+      }
+    ],
+    "productionRank": null,
+    "productionReciprocal": 0.0,
+    "query": "True when project `ax.json` has `\"policySync\": true`.",
+    "signature": "pub fn policy_sync_enabled(project_root: &Path) -> bool {"
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-core/src/policy_dedup.rs:145",
+        "signature": "pub async fn run_default(project: Option<(&SqlitePool, &Path)>, dry_run: bool) -> DedupReport {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:367",
+        "signature": "pub fn policy_storage_status(project_root: &Path) -> PolicyStorageStatus {"
+      },
+      {
+        "id": "crates/ax-policy/src/index.rs:918",
+        "signature": "pub fn policy_tools_enabled(project_root: &Path) -> bool {"
+      },
+      {
+        "id": "crates/ax-policy/src/hierarchy.rs:53",
+        "signature": "pub fn policy_layers(project_root: &Path) -> Vec<PolicyLayer> {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:445",
+        "signature": "pub fn read_project_stack_detect(project_root: &Path) -> String {"
+      },
+      {
+        "id": "crates/ax-policy/src/index.rs:929",
+        "signature": "pub fn policy_exists(project_root: &Path) -> bool {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:395",
+        "signature": "pub fn write_project_policy_storage("
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:144",
+        "signature": "pub fn load_policy_roots(project_root: &Path) -> Vec<PolicyRoot> {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:251",
+        "signature": "pub fn policy_sync_enabled(project_root: &Path) -> bool {"
+      },
+      {
+        "id": "crates/ax-policy/src/agents_share.rs:115",
+        "signature": "pub fn migrate_legacy_policy_to_agents(project_root: &Path) -> std::io::Result<Vec<String>> {"
+      }
+    ],
+    "affixRank": 5,
+    "affixReciprocal": 0.2,
+    "direction": "gain",
+    "id": "crates/ax-policy/src/config.rs:445",
+    "production": [
+      {
+        "id": "crates/ax-core/src/policy_dedup.rs:145",
+        "signature": "pub async fn run_default(project: Option<(&SqlitePool, &Path)>, dry_run: bool) -> DedupReport {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:367",
+        "signature": "pub fn policy_storage_status(project_root: &Path) -> PolicyStorageStatus {"
+      },
+      {
+        "id": "crates/ax-policy/src/index.rs:918",
+        "signature": "pub fn policy_tools_enabled(project_root: &Path) -> bool {"
+      },
+      {
+        "id": "crates/ax-policy/src/hierarchy.rs:53",
+        "signature": "pub fn policy_layers(project_root: &Path) -> Vec<PolicyLayer> {"
+      },
+      {
+        "id": "crates/ax-policy/src/index.rs:929",
+        "signature": "pub fn policy_exists(project_root: &Path) -> bool {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:395",
+        "signature": "pub fn write_project_policy_storage("
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:144",
+        "signature": "pub fn load_policy_roots(project_root: &Path) -> Vec<PolicyRoot> {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:251",
+        "signature": "pub fn policy_sync_enabled(project_root: &Path) -> bool {"
+      },
+      {
+        "id": "crates/ax-policy/src/agents_share.rs:115",
+        "signature": "pub fn migrate_legacy_policy_to_agents(project_root: &Path) -> std::io::Result<Vec<String>> {"
+      },
+      {
+        "id": "crates/ax-policy/src/migrate.rs:82",
+        "signature": "pub fn scan_policy_candidates(project_root: &Path) -> MigratePlan {"
+      }
+    ],
+    "productionRank": null,
+    "productionReciprocal": 0.0,
+    "query": "`policy.stackDetect` from the project `ax.json` (`off` or `suggest`).",
+    "signature": "pub fn read_project_stack_detect(project_root: &Path) -> String {"
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-core/src/policy_dedup.rs:145",
+        "signature": "pub async fn run_default(project: Option<(&SqlitePool, &Path)>, dry_run: bool) -> DedupReport {"
+      },
+      {
+        "id": "crates/ax-policy/src/agents_share.rs:115",
+        "signature": "pub fn migrate_legacy_policy_to_agents(project_root: &Path) -> std::io::Result<Vec<String>> {"
+      },
+      {
+        "id": "crates/ax-policy/src/hierarchy.rs:53",
+        "signature": "pub fn policy_layers(project_root: &Path) -> Vec<PolicyLayer> {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:110",
+        "signature": "pub fn load_policy_config(project_root: &Path) -> PolicyConfig {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:256",
+        "signature": "pub fn write_project_policy_sync(project_root: &Path, enabled: bool) -> Result<PathBuf, String> {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:551",
+        "signature": "pub fn write_project_agents_dir(project_root: &Path, raw: &str) -> Result<String, String> {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:144",
+        "signature": "pub fn load_policy_roots(project_root: &Path) -> Vec<PolicyRoot> {"
+      },
+      {
+        "id": "crates/ax-policy/src/agents_share.rs:47",
+        "signature": "pub fn set_agents_dir(project_root: &Path, raw: &str) -> Result<String, String> {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:531",
+        "signature": "pub fn agents_dir_name(project_root: &Path) -> String {"
+      },
+      {
+        "id": "crates/ax-global-db/src/sync/mod.rs:247",
+        "signature": "pub fn row_to_policy_json(row: &sqlx::sqlite::SqliteRow, id_col: &str) -> serde_json::Value {"
+      }
+    ],
+    "affixRank": 6,
+    "affixReciprocal": 0.16666666666666666,
+    "direction": "gain",
+    "id": "crates/ax-policy/src/config.rs:551",
+    "production": [
+      {
+        "id": "crates/ax-core/src/policy_dedup.rs:145",
+        "signature": "pub async fn run_default(project: Option<(&SqlitePool, &Path)>, dry_run: bool) -> DedupReport {"
+      },
+      {
+        "id": "crates/ax-policy/src/agents_share.rs:115",
+        "signature": "pub fn migrate_legacy_policy_to_agents(project_root: &Path) -> std::io::Result<Vec<String>> {"
+      },
+      {
+        "id": "crates/ax-policy/src/hierarchy.rs:53",
+        "signature": "pub fn policy_layers(project_root: &Path) -> Vec<PolicyLayer> {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:110",
+        "signature": "pub fn load_policy_config(project_root: &Path) -> PolicyConfig {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:256",
+        "signature": "pub fn write_project_policy_sync(project_root: &Path, enabled: bool) -> Result<PathBuf, String> {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:144",
+        "signature": "pub fn load_policy_roots(project_root: &Path) -> Vec<PolicyRoot> {"
+      },
+      {
+        "id": "crates/ax-global-db/src/sync/mod.rs:247",
+        "signature": "pub fn row_to_policy_json(row: &sqlx::sqlite::SqliteRow, id_col: &str) -> serde_json::Value {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:251",
+        "signature": "pub fn policy_sync_enabled(project_root: &Path) -> bool {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:367",
+        "signature": "pub fn policy_storage_status(project_root: &Path) -> PolicyStorageStatus {"
+      },
+      {
+        "id": "crates/ax-policy/src/config.rs:395",
+        "signature": "pub fn write_project_policy_storage("
+      }
+    ],
+    "productionRank": null,
+    "productionReciprocal": 0.0,
+    "query": "Save `policy.agentsDir` in the project `ax.json`.",
+    "signature": "pub fn write_project_agents_dir(project_root: &Path, raw: &str) -> Result<String, String> {"
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-web/src/dav/mount.rs:47",
+        "signature": "pub fn free_letter(used: &[char]) -> Option<char> {"
+      },
+      {
+        "id": "crates/ax-core/src/lib.rs:892",
+        "signature": "pub async fn dedup_policy(&self, dry_run: bool) -> policy_dedup::DedupReport {"
+      },
+      {
+        "id": "crates/ax-policy/src/paths.rs:57",
+        "signature": "pub fn ensure_policy_dirs(ax_dir: &Path) -> std::io::Result<()> {"
+      },
+      {
+        "id": "crates/ax-policy/src/seed.rs:734",
+        "signature": "pub fn seed_global_policy() -> std::io::Result<SeedResult> {"
+      },
+      {
+        "id": "crates/ax-policy/src/hierarchy.rs:152",
+        "signature": "pub fn ensure_scope_dirs(project_root: &Path, scope: PolicyScope) -> std::io::Result<PathBuf> {"
+      },
+      {
+        "id": "crates/ax-policy/src/seed.rs:342",
+        "signature": "pub fn seed_default_policy(ax_dir: &Path) -> std::io::Result<SeedResult> {"
+      },
+      {
+        "id": "crates/ax-policy/src/seed.rs:739",
+        "signature": "pub fn seed_global_policy_with_force(force: bool) -> std::io::Result<SeedResult> {"
+      },
+      {
+        "id": "crates/ax-policy/src/index.rs:436",
+        "signature": "pub async fn ensure_policy_ready("
+      },
+      {
+        "id": "crates/ax-mcp/src/engine.rs:185",
+        "signature": "pub async fn ensure_policy_fresh(&mut self) -> Result<(), String> {"
+      },
+      {
+        "id": "crates/ax-policy/src/seed.rs:752",
+        "signature": "pub fn seed_global_policy_skills() -> std::io::Result<SeedResult> {"
+      }
+    ],
+    "affixRank": 3,
+    "affixReciprocal": 0.3333333333333333,
+    "direction": "loss",
+    "id": "crates/ax-policy/src/paths.rs:57",
+    "production": [
+      {
+        "id": "crates/ax-web/src/dav/mount.rs:47",
+        "signature": "pub fn free_letter(used: &[char]) -> Option<char> {"
+      },
+      {
+        "id": "crates/ax-policy/src/paths.rs:57",
+        "signature": "pub fn ensure_policy_dirs(ax_dir: &Path) -> std::io::Result<()> {"
+      },
+      {
+        "id": "crates/ax-policy/src/hierarchy.rs:152",
+        "signature": "pub fn ensure_scope_dirs(project_root: &Path, scope: PolicyScope) -> std::io::Result<PathBuf> {"
+      },
+      {
+        "id": "crates/ax-policy/src/index.rs:436",
+        "signature": "pub async fn ensure_policy_ready("
+      },
+      {
+        "id": "crates/ax-mcp/src/engine.rs:185",
+        "signature": "pub async fn ensure_policy_fresh(&mut self) -> Result<(), String> {"
+      }
+    ],
+    "productionRank": 2,
+    "productionReciprocal": 0.5,
+    "query": "Create `.ax/policy/` directories only — no template seeding (used on import / ensure).",
+    "signature": "pub fn ensure_policy_dirs(ax_dir: &Path) -> std::io::Result<()> {"
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-policy/src/links.rs:187",
+        "signature": "pub fn link_target(&self, item: &LinkItem) -> String {"
+      },
+      {
+        "id": "crates/ax-core/src/stats_format.rs:69",
+        "signature": "pub fn format_index_inject_block(stats: &GraphStats, pending: &[PendingFile]) -> String {"
+      },
+      {
+        "id": "crates/ax-mcp/src/smart_output.rs:77",
+        "signature": "pub fn index_context(stats: &GraphStats, pending: &[PendingFile]) -> String {"
+      },
+      {
+        "id": "crates/ax-mcp/src/staleness.rs:13",
+        "signature": "pub fn annotate_staleness(text: &str, value: &Value, pending: &[PendingFile]) -> String {"
+      },
+      {
+        "id": "crates/ax-sync/src/pending_registry.rs:28",
+        "signature": "pub fn publish(project_root: &Path, pending: &[PendingFile]) {"
+      },
+      {
+        "id": "crates/ax-sync/src/pending_registry.rs:64",
+        "signature": "pub fn publish_for_test(project_root: &Path, pending: Vec<PendingFile>) {"
+      },
+      {
+        "id": "crates/ax-policy/src/links.rs:159",
+        "signature": "pub fn resolve(&self, target: &str) -> Option<&LinkItem> {"
+      },
+      {
+        "id": "crates/ax-policy/src/global_level.rs:60",
+        "signature": "pub fn leader(&self, kind: Kind, name: &str) -> Option<&GlobalItem> {"
+      },
+      {
+        "id": "crates/ax-policy/src/provenance.rs:43",
+        "signature": "pub async fn pending_origin(path: &Path, incoming: &str) -> Option<String> {"
+      },
+      {
+        "id": "crates/ax-usage/src/cursor_state.rs:368",
+        "signature": "pub fn parse_composer_data(session_id: &str, value: &Value) -> Option<ComposerStateRow> {"
+      }
+    ],
+    "affixRank": null,
+    "affixReciprocal": 0.0,
+    "direction": "loss",
+    "id": "crates/ax-policy/src/provenance.rs:63",
+    "production": [
+      {
+        "id": "crates/ax-policy/src/links.rs:187",
+        "signature": "pub fn link_target(&self, item: &LinkItem) -> String {"
+      },
+      {
+        "id": "crates/ax-core/src/stats_format.rs:69",
+        "signature": "pub fn format_index_inject_block(stats: &GraphStats, pending: &[PendingFile]) -> String {"
+      },
+      {
+        "id": "crates/ax-mcp/src/smart_output.rs:77",
+        "signature": "pub fn index_context(stats: &GraphStats, pending: &[PendingFile]) -> String {"
+      },
+      {
+        "id": "crates/ax-mcp/src/staleness.rs:13",
+        "signature": "pub fn annotate_staleness(text: &str, value: &Value, pending: &[PendingFile]) -> String {"
+      },
+      {
+        "id": "crates/ax-sync/src/pending_registry.rs:28",
+        "signature": "pub fn publish(project_root: &Path, pending: &[PendingFile]) {"
+      },
+      {
+        "id": "crates/ax-sync/src/pending_registry.rs:64",
+        "signature": "pub fn publish_for_test(project_root: &Path, pending: Vec<PendingFile>) {"
+      },
+      {
+        "id": "crates/ax-policy/src/provenance.rs:63",
+        "signature": "pub async fn remove_pending_origin(path: &Path) -> Result<(), AxError> {"
+      },
+      {
+        "id": "crates/ax-policy/src/seed.rs:379",
+        "signature": "pub fn restore_removed_item(project_root: &Path, id: &str) -> std::io::Result<RestoredItem> {"
+      }
+    ],
+    "productionRank": 7,
+    "productionReciprocal": 0.14285714285714285,
+    "query": "Remove only this pending item's optional metadata.",
+    "signature": "pub async fn remove_pending_origin(path: &Path) -> Result<(), AxError> {"
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-utils/src/file_lock.rs:50",
+        "signature": "pub fn acquire_wait(&mut self, timeout: Duration) -> Result<(), AxError> {"
+      },
+      {
+        "id": "crates/ax-quality/src/container.rs:343",
+        "signature": "pub fn sonar_ping_fast(host: &str) -> bool {"
+      }
+    ],
+    "affixRank": 2,
+    "affixReciprocal": 0.5,
+    "direction": "gain",
+    "id": "crates/ax-quality/src/container.rs:343",
+    "production": [
+      {
+        "id": "crates/ax-utils/src/file_lock.rs:50",
+        "signature": "pub fn acquire_wait(&mut self, timeout: Duration) -> Result<(), AxError> {"
+      }
+    ],
+    "productionRank": null,
+    "productionReciprocal": 0.0,
+    "query": "Fast HTTP ping to SonarQube `/api/system/status` (shared client, ~800ms timeout).",
+    "signature": "pub fn sonar_ping_fast(host: &str) -> bool {"
+  },
+  {
+    "affix": [
+      {
+        "id": "crates/ax-plugins/src/host.rs:68",
+        "signature": "pub fn extract("
+      },
+      {
+        "id": "crates/ax-policy/src/links.rs:53",
+        "signature": "pub fn label(&self) -> String {"
+      },
+      {
+        "id": "crates/ax-policy/src/types.rs:80",
+        "signature": "pub fn label(self) -> &'static str {"
+      },
+      {
+        "id": "crates/ax-usage/src/pricing.rs:260",
+        "signature": "pub fn price_for_model(model: &str) -> ModelPricing {"
+      },
+      {
+        "id": "crates/ax-usage/src/pricing.rs:268",
+        "signature": "pub fn price_for_cost(model: &str) -> Option<(ModelPricing, String)> {"
+      },
+      {
+        "id": "crates/ax-usage/src/pricing.rs:329",
+        "signature": "pub async fn price_as_of(model: Option<&str>, date: &str) -> (ModelPricing, String) {"
+      },
+      {
+        "id": "crates/ax-usage/src/cursor_state.rs:289",
+        "signature": "pub fn parse_composer_model_config(value: &Value) -> Option<String> {"
+      },
+      {
+        "id": "crates/ax-usage/src/cursor_state.rs:14",
+        "signature": "pub fn normalize_cursor_model(model_id: &str, model_params: &[(String, String)]) -> String {"
+      }
+    ],
+    "affixRank": 7,
+    "affixReciprocal": 0.14285714285714285,
+    "direction": "gain",
+    "id": "crates/ax-usage/src/cursor_state.rs:289",
+    "production": [
+      {
+        "id": "crates/ax-plugins/src/host.rs:68",
+        "signature": "pub fn extract("
+      },
+      {
+        "id": "crates/ax-policy/src/links.rs:53",
+        "signature": "pub fn label(&self) -> String {"
+      },
+      {
+        "id": "crates/ax-policy/src/types.rs:80",
+        "signature": "pub fn label(self) -> &'static str {"
+      },
+      {
+        "id": "crates/ax-usage/src/pricing.rs:260",
+        "signature": "pub fn price_for_model(model: &str) -> ModelPricing {"
+      },
+      {
+        "id": "crates/ax-usage/src/pricing.rs:268",
+        "signature": "pub fn price_for_cost(model: &str) -> Option<(ModelPricing, String)> {"
+      },
+      {
+        "id": "crates/ax-usage/src/pricing.rs:329",
+        "signature": "pub async fn price_as_of(model: Option<&str>, date: &str) -> (ModelPricing, String) {"
+      }
+    ],
+    "productionRank": null,
+    "productionReciprocal": 0.0,
+    "query": "Extract model label from `composerData.modelConfig`.",
+    "signature": "pub fn parse_composer_model_config(value: &Value) -> Option<String> {"
+  }
+]

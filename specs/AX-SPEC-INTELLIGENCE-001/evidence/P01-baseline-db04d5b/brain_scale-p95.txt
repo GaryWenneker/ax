@@ -1,0 +1,2 @@
+preflight p95 of 50: 4.723868ms (budget 30ms)
+recall p95 of 50: 3.879164ms (budget 80ms)

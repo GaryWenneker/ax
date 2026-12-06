@@ -11,8 +11,8 @@ Only VERIFIED means accepted.
 | Phase | Title | Status | Notes |
 |---|---|---|---|
 | P00 | Development governance and evidence infrastructure | VERIFIED | Re-audit P00-C01-R02 PASS; L5 exception OD-03 |
-| P01 | Architecture assessment and baseline | BLOCKED | Re-audit P01-C01-R02 PASS (L5). AC01/02/03/06 PASS; AC04 BLOCKED on owner build approval; AC05 BLOCKED on owner decisions (ADR-000, ADR approval) |
-| P02 | Shared capability and memory provider architecture | BLOCKED | Needs ADR-000 decision and P01 |
+| P01 | Architecture assessment and baseline | VERIFIED | Baselines at `db04d5b`: preflight p95 4.72 ms, recall p95 3.88 ms (100k rows), slim 47.3 MB; LoCoMo dataset missing |
+| P02 | Shared capability and memory provider architecture | IN_PROGRESS | P02-I integration of ax-intelligence implemented; boundary build awaits owner yes |
 | P03 | Universal agent seeding foundation | NOT_STARTED | |
 | P04 | Interface resolution, fallback and offline operation | NOT_STARTED | |
 | P05 | Selective seeding and vendor integration | NOT_STARTED | |

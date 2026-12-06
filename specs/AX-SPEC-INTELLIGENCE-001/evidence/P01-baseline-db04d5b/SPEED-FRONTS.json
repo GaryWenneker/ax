@@ -1,0 +1,58 @@
+{
+  "blocks": {
+    "basis": "no_old_equivalent",
+    "neural": 26.18714,
+    "neuralSamples": 5,
+    "note": "the old code had no path for this task; old side is hash embed plus cosine",
+    "old": 44.145638,
+    "oldSamples": 5
+  },
+  "embed": {
+    "basis": "same_work",
+    "neural": 1.588275,
+    "neuralSamples": 5,
+    "note": "both sides build a per-text representation in memory",
+    "old": 2.0643599999999998,
+    "oldSamples": 5
+  },
+  "graph": {
+    "basis": "no_old_equivalent",
+    "neural": 17.989078,
+    "neuralSamples": 5,
+    "note": "the old code had no path for this task; old side is hash embed plus cosine",
+    "old": 33.037261,
+    "oldSamples": 5
+  },
+  "index": {
+    "basis": "different_work",
+    "neural": 1.04332,
+    "neuralSamples": 5,
+    "note": "old writes SQLite memory rows; neural builds lexical docs in memory",
+    "old": 290.583684,
+    "oldSamples": 5
+  },
+  "learn": {
+    "basis": "same_work",
+    "neural": 9.560087,
+    "neuralSamples": 5,
+    "note": "both sides write one SQLite row per feedback item",
+    "old": 74.89382499999999,
+    "oldSamples": 5
+  },
+  "predict": {
+    "basis": "no_old_equivalent",
+    "neural": 20.643175,
+    "neuralSamples": 5,
+    "note": "the old code had no path for this task; old side is hash embed plus cosine",
+    "old": 29.081677,
+    "oldSamples": 5
+  },
+  "query": {
+    "basis": "different_work",
+    "neural": 15.416789999999999,
+    "neuralSamples": 5,
+    "note": "old recalls from SQLite; neural ranks prebuilt lexical docs in memory",
+    "old": 1890.743711,
+    "oldSamples": 5
+  }
+}

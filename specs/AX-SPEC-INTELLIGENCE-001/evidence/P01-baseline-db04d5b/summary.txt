@@ -1,0 +1,15 @@
+== fetch start 09:33:35
+== fetch exit=0 secs=7
+== memory_bench start 09:33:42
+== memory_bench exit=0 secs=39
+== brain_scale start 09:34:21
+== brain_scale exit=0 secs=112
+== neural_ignored start 09:36:13
+== neural_ignored exit=101 secs=561
+== neural_rss start 09:45:34
+== neural_rss exit=0 secs=1
+== slim_build start 09:45:35
+== slim_build exit=0 secs=529
+total 46216
+-rwxr-xr-x 1 root root 47322576 Dec  6 09:54 ax-linux-x86_64
+DONE

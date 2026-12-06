@@ -21,3 +21,6 @@
 {"ts":"2026-12-06T09:28:44Z","event":"corrective.end","id":"P01-C01","result":"PASS; P01 BLOCKED on owner decisions (ADR-000, ADR approval, build approval)"}
 {"ts":"2026-12-06T09:33:12Z","event":"owner.decisions","ids":["OD-01","OD-02","OD-03","OD-04"],"record":"OWNER-DECISIONS.md"}
 {"ts":"2026-12-06T09:33:12Z","event":"phase.verified","phase":"P00","basis":"P00-C01-R02 PASS + OD-03"}
+{"ts":"2026-12-06T10:05:06Z","event":"boundary.measurement","phase":"P01","candidate":"db04d5bb50c5fa16f03ca9a71d109c6cf466bdcb","result":"captured; locomo skipped (dataset missing)"}
+{"ts":"2026-12-06T10:05:06Z","event":"phase.verified","phase":"P01"}
+{"ts":"2026-12-06T10:05:06Z","event":"round.end","round":"P02-I-R03","commit":"b6fddf83"}
