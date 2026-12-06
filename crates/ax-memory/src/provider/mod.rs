@@ -16,9 +16,20 @@
 //!   ever produce [`ClaimStatus::Hypothesis`] claims, and it is not
 //!   implemented yet.
 //!
+//! Running providers safely and deciding which ones are active:
+//! - [`ProviderExecutor`] (`executor`): per-call timeout, cancellation,
+//!   a circuit breaker per provider id (`breaker`), bounded concurrency and a
+//!   deterministic degradation order.
+//! - [`MemoryProvidersConfig`] (`config`): the `memoryProviders` key of
+//!   `~/.ax/config.json` and `<project root>/ax.json` (ADR-007). The layer is
+//!   opt-in, the machine decides and a project may only restrict.
+//!
 //! Nothing calls this layer yet; `ax_recall` and preflight keep their own
 //! retrieval.
 
+mod breaker;
+mod config;
+mod executor;
 mod hybrid;
 mod learned;
 mod lexical;
@@ -28,6 +39,14 @@ mod structural;
 #[cfg(test)]
 mod tests;
 
+pub use breaker::{BreakerBook, BreakerSettings, BreakerState, Clock, SystemClock};
+pub use config::{
+    activation_key, load as load_config, permit, resolve as resolve_config, CallerScope,
+    LoadedConfig, MemoryProvidersConfig, ProviderSwitches, CONFIG_KEY, CONFIG_SCHEMA_VERSION,
+};
+pub use executor::{
+    Attempt, AttemptStatus, CancelToken, ExecuteError, ExecutionOutcome, ProviderExecutor,
+};
 pub use hybrid::HybridProvider;
 pub use learned::LearnedProvider;
 pub use lexical::LexicalProvider;
@@ -158,9 +177,34 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
+    /// Every kind, in declaration order.
+    pub const ALL: [ProviderKind; 5] = [
+        ProviderKind::Lexical,
+        ProviderKind::Semantic,
+        ProviderKind::Structural,
+        ProviderKind::Hybrid,
+        ProviderKind::Learned,
+    ];
+
     /// Learned output is advisory: hypotheses to verify, never authority.
     pub fn is_advisory(self) -> bool {
         matches!(self, ProviderKind::Learned)
+    }
+
+    /// The camelCase name used in metadata and configuration.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProviderKind::Lexical => "lexical",
+            ProviderKind::Semantic => "semantic",
+            ProviderKind::Structural => "structural",
+            ProviderKind::Hybrid => "hybrid",
+            ProviderKind::Learned => "learned",
+        }
+    }
+
+    /// The kind named `name`, if any.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
     }
 }
 
@@ -174,6 +218,12 @@ pub struct ProviderInfo {
     /// The embedder or model the ranking depends on, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_version: Option<String>,
+    /// True when the provider sends query text or memory outside this
+    /// machine. External providers are refused (`prohibited`) unless the
+    /// machine configuration sets `allowExternal`. Every provider in this
+    /// crate is local.
+    #[serde(default)]
+    pub external: bool,
 }
 
 /// Whether a provider can answer.
@@ -293,8 +343,16 @@ pub enum ProviderError {
     Disabled { reason: String },
     /// A runtime dependency is missing (extension, table, model).
     Unavailable { reason: String },
+    /// The caller could not be identified.
+    Unauthenticated { reason: String },
+    /// The caller may not read this project's memory.
+    Unauthorised { reason: String },
+    /// Forbidden by policy whoever asks (an external provider without `allowExternal`).
+    Prohibited { reason: String },
     /// The query itself is malformed.
     Invalid { reason: String },
+    /// The request conflicts with the current state.
+    Conflict { reason: String },
     /// Timed out; whether work happened is unknown.
     TimeoutUncertain { reason: String },
     /// Anything else, such as a database error.
@@ -308,7 +366,11 @@ impl ProviderError {
             ProviderError::Unsupported { .. } => "unsupported",
             ProviderError::Disabled { .. } => "disabled",
             ProviderError::Unavailable { .. } => "unavailable",
+            ProviderError::Unauthenticated { .. } => "unauthenticated",
+            ProviderError::Unauthorised { .. } => "unauthorised",
+            ProviderError::Prohibited { .. } => "prohibited",
             ProviderError::Invalid { .. } => "invalid",
+            ProviderError::Conflict { .. } => "conflict",
             ProviderError::TimeoutUncertain { .. } => "timeout_uncertain",
             ProviderError::Internal { .. } => "internal",
         }
@@ -319,7 +381,11 @@ impl ProviderError {
             ProviderError::Unsupported { reason }
             | ProviderError::Disabled { reason }
             | ProviderError::Unavailable { reason }
+            | ProviderError::Unauthenticated { reason }
+            | ProviderError::Unauthorised { reason }
+            | ProviderError::Prohibited { reason }
             | ProviderError::Invalid { reason }
+            | ProviderError::Conflict { reason }
             | ProviderError::TimeoutUncertain { reason } => reason,
             ProviderError::Internal { message } => message,
         }

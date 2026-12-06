@@ -69,6 +69,7 @@ impl MemoryProvider for HybridProvider {
             kind: ProviderKind::Hybrid,
             version: PROVIDER_VERSION.into(),
             model_version: Some(crate::embed::ACTIVE_MODEL.into()),
+            external: false,
         }
     }
 

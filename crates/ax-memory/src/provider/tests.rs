@@ -393,6 +393,19 @@ fn error_codes_are_stable() {
         ),
         (ProviderError::Invalid { reason: "r".into() }, "invalid"),
         (
+            ProviderError::Unauthenticated { reason: "r".into() },
+            "unauthenticated",
+        ),
+        (
+            ProviderError::Unauthorised { reason: "r".into() },
+            "unauthorised",
+        ),
+        (
+            ProviderError::Prohibited { reason: "r".into() },
+            "prohibited",
+        ),
+        (ProviderError::Conflict { reason: "r".into() }, "conflict"),
+        (
             ProviderError::TimeoutUncertain { reason: "r".into() },
             "timeout_uncertain",
         ),

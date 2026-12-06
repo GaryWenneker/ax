@@ -27,6 +27,7 @@ impl MemoryProvider for LearnedProvider {
             kind: ProviderKind::Learned,
             version: PROVIDER_VERSION.into(),
             model_version: None,
+            external: false,
         }
     }
 

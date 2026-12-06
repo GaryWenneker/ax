@@ -67,6 +67,7 @@ impl MemoryProvider for SemanticProvider {
             kind: ProviderKind::Semantic,
             version: PROVIDER_VERSION.into(),
             model_version: Some(crate::embed::ACTIVE_MODEL.into()),
+            external: false,
         }
     }
 

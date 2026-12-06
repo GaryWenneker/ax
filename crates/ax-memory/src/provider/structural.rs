@@ -83,6 +83,7 @@ impl MemoryProvider for StructuralProvider {
             kind: ProviderKind::Structural,
             version: PROVIDER_VERSION.into(),
             model_version: None,
+            external: false,
         }
     }
 

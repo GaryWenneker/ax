@@ -51,6 +51,7 @@ impl MemoryProvider for LexicalProvider {
             kind: ProviderKind::Lexical,
             version: PROVIDER_VERSION.into(),
             model_version: None,
+            external: false,
         }
     }
 
