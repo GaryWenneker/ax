@@ -524,7 +524,7 @@ async fn a_duplicate_copies_every_field_but_the_id_and_is_paused() {
     }
     assert!(matches!(
         schedule::duplicate(&f.registry, "ghost", "ghost-copy", "gary").await,
-        Err(Error::NotFound(_))
+        Err(Error::NotFound { .. })
     ));
     assert!(matches!(
         schedule::duplicate(&f.registry, "nightly", "bad id", "gary").await,

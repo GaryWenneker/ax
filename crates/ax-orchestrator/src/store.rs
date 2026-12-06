@@ -225,7 +225,7 @@ fn resolve_in(view: &View, id: &str, vendor: Option<&str>) -> Result<(ResolvedAg
     let record = view
         .agents
         .get(id)
-        .ok_or_else(|| Error::NotFound(id.to_string()))?;
+        .ok_or_else(|| Error::not_found("agent", id.to_string()))?;
     let definitions = definitions(view);
     let chain = resolve::chain(&definitions, id)?;
     let layers = layers(view, &chain, vendor);
@@ -508,7 +508,7 @@ impl Registry {
                     "only a global agent takes a project override".into(),
                 ))
             }
-            None => return Err(Error::NotFound(id.to_string())),
+            None => return Err(Error::not_found("agent", id.to_string())),
         }
         validate::patch(patch)?;
         let version = view.overrides.get(id).map_or(1, |(version, _)| version + 1);
@@ -897,7 +897,7 @@ impl Registry {
                             .await?;
                     return Err(match current {
                         Some(current) => Error::Conflict { current, based_on },
-                        None => Error::NotFound(id.to_string()),
+                        None => Error::not_found("agent", id.to_string()),
                     });
                 }
                 (based_on + 1, Some(based_on))
@@ -1048,7 +1048,7 @@ impl Registry {
             .agents
             .get(id)
             .cloned()
-            .ok_or_else(|| Error::NotFound(id.to_string()))?;
+            .ok_or_else(|| Error::not_found("agent", id.to_string()))?;
         if current.archived {
             return Err(Error::Archived(id.to_string()));
         }
@@ -1132,7 +1132,7 @@ impl Registry {
         }
         view.agents
             .remove(id)
-            .ok_or_else(|| Error::NotFound(id.to_string()))
+            .ok_or_else(|| Error::not_found("agent", id.to_string()))
     }
 
     /// What is stored for `id`: the record the view holds, and the problem a
@@ -1217,7 +1217,7 @@ impl Registry {
                 .await?
                 .into_iter()
                 .find(|record| record.version == version)
-                .ok_or_else(|| Error::NotFound(format!("{id}@{version}")))?;
+                .ok_or_else(|| Error::not_found("agent", format!("{id}@{version}")))?;
             return self
                 .revise(
                     id,
@@ -1236,7 +1236,7 @@ impl Registry {
         .bind(version)
         .fetch_optional(self.pool(current.scope)?)
         .await?;
-        let body = body.ok_or_else(|| Error::NotFound(format!("{id}@{version}")))?;
+        let body = body.ok_or_else(|| Error::not_found("agent", format!("{id}@{version}")))?;
         self.revise(
             id,
             parse_definition(&body)?,
@@ -1413,7 +1413,7 @@ impl Registry {
         let agent = view
             .agents
             .get(id)
-            .ok_or_else(|| Error::NotFound(id.to_string()))?;
+            .ok_or_else(|| Error::not_found("agent", id.to_string()))?;
         if agent.scope != Scope::Global {
             return Err(Error::Invalid(
                 "only a global agent takes a project override".into(),

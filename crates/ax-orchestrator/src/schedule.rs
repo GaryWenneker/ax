@@ -797,7 +797,7 @@ pub fn upcoming(
             .iter()
             .find(|id| !records.iter().any(|record| &record.schedule.id == *id))
         {
-            return Err(Error::NotFound(format!("schedule {missing}")));
+            return Err(Error::not_found("schedule", missing.to_string()));
         }
     }
     let mut entries = Vec::new();
@@ -958,7 +958,7 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<ScheduleRecord> {
         .bind(id)
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| Error::NotFound(format!("schedule {id}")))?;
+        .ok_or_else(|| Error::not_found("schedule", id.to_string()))?;
     record(&row)
 }
 
@@ -1007,6 +1007,11 @@ pub async fn save_as(
         &schedule.id,
         current.as_ref().map(|(version, _, _, _)| *version),
     )?;
+    if let Some((_, stored, _, _)) = &current {
+        let stored: Schedule =
+            serde_json::from_str(stored).map_err(|e| Error::Storage(e.to_string()))?;
+        same_kind(&stored, &schedule)?;
+    }
     let version = match &current {
         Some((_, stored, _, _)) if stored == &body => return get(pool, &schedule.id).await,
         Some((version, _, _, _)) => version + 1,
@@ -1084,7 +1089,24 @@ pub async fn save_as(
     get(pool, &schedule.id).await
 }
 
-/// The target check of a save, read-only: a workflow schedule's workflow
+/// A save keeps what a stored schedule starts: an agent schedule stays an
+/// agent schedule and a workflow schedule a workflow schedule (10-R12 S1).
+/// Its last fire, its history and the rows of the events it handled name
+/// runs of that kind; a schedule for the other kind is a new schedule.
+fn same_kind(stored: &Schedule, next: &Schedule) -> Result<()> {
+    let (from, to) = match (&stored.workflow, &next.workflow) {
+        (Some(workflow), None) => (format!("workflow {workflow}"), "an agent"),
+        (None, Some(_)) => (format!("agent {}", stored.agent), "a workflow"),
+        _ => return Ok(()),
+    };
+    Err(Error::Invalid(format!(
+        "schedule {id} starts {from}; a save cannot change it to start {to}. \
+         Create a new schedule with another id for {to} instead",
+        id = stored.id
+    )))
+}
+
+/// The target check of a save, read-only:a workflow schedule's workflow
 /// exists and a fire can start it, an agent schedule's agent exists. A save
 /// runs it after [`validate`], and so do `ax schedule preview` and
 /// `schedulePreview`, so a preview gives the checks of a save (10-R11 S2).
@@ -1105,7 +1127,7 @@ async fn check_workflow_target(pool: &SqlitePool, id: &str) -> Result<()> {
     let (workflow, _) = crate::workflow::get(pool, id)
         .await
         .map_err(|error| match error {
-            Error::NotFound(_) => Error::MissingReference {
+            Error::NotFound { .. } => Error::MissingReference {
                 kind: "workflow".into(),
                 id: id.into(),
             },
@@ -1213,7 +1235,7 @@ pub async fn delete(registry: &Registry, id: &str, actor: &str) -> Result<()> {
     registry.require(crate::settings::Access::Author)?;
     let pool = project(registry)?;
     get(pool, id).await.map_err(|error| match error {
-        Error::NotFound(_) => Error::MissingReference {
+        Error::NotFound { .. } => Error::MissingReference {
             kind: "schedule".into(),
             id: id.into(),
         },

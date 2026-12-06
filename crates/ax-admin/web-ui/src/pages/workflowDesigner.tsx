@@ -4,7 +4,7 @@
 // graph for screen readers, and the problems of the last check on their node
 // or edge. Every action has a focusable control and a key. Live run states
 // on the canvas come later (SPEC-10 part 2).
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { fitView, zoomAt, type View } from '../forceLayout';
 import {
   addNode, connect, designEdges, designNodes, GUARD_OPS, guardMode, guardOp, guardValueProblem, guardValueText, moveNode, nodeSummary, outputFields, problemText, readGuardValue, related, removeEdge, removeNode, renameNode,
@@ -38,8 +38,28 @@ interface Drag {
   origin?: Point;
 }
 
-/** Where focus goes after a removal or a rename (review 10-R11 A2). */
-type FocusTarget = { type: 'node'; id: string } | { type: 'node-id' } | { type: 'list' };
+/** Where focus goes after a removal or a rename (review 10-R11 A2), or Escape in the panel (10-R12 A2). */
+type FocusTarget = { type: 'node'; id: string } | { type: 'edge'; from: string; to: string } | { type: 'node-id' } | { type: 'list' };
+
+/** The controls of the panel focus can be given back to (review 10-R12 A1, A2). */
+const PANEL_FOCUSABLE = 'input, select, textarea, button, [tabindex]';
+
+/**
+ * What a panel control is, the same in the panel before and after a remount (review 10-R12 A1): its
+ * `data-field`, else its label, else its name, else its text. Null for something without any.
+ */
+function panelFieldOf(el: Element): string | null {
+  const data = el.getAttribute('data-field');
+  if (data) return `field:${data}`;
+  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) {
+    const label = el.labels?.[0]?.textContent?.trim();
+    if (label) return `label:${label}`;
+  }
+  const name = el.getAttribute('aria-label');
+  if (name) return `name:${name}`;
+  const text = el.textContent?.trim();
+  return text ? `text:${text}` : null;
+}
 
 /** The designer: palette and tools, canvas, list view, configuration panel and problems. */
 export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledReason, onDraftProblem, storedId = null, triggers = null }: {
@@ -68,6 +88,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
     if (!want || !root) return;
     focusNext.current = null;
     const found = want.type === 'node' ? root.querySelector<SVGElement>(`[data-node-id="${CSS.escape(want.id)}"]`)
+      : want.type === 'edge' ? root.querySelector<SVGElement>(`[data-edge="${CSS.escape(edgeKey(want.from, want.to))}"]`)
       : want.type === 'node-id' ? root.querySelector<HTMLElement>('[data-field="node-id"]') : null;
     (found ?? root.querySelector<HTMLElement>('#wf-list-title'))?.focus();
   });
@@ -113,6 +134,50 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
     : selection?.type === 'edge' && !edges.some((e) => e.from === selection.from && e.to === selection.to) ? null : selection;
   const selectedNode = selected?.type === 'node' ? nodes.find((n) => n.id === selected.id) ?? null : null;
   const selectedEdge = selected?.type === 'edge' ? edges.find((e) => e.from === selected.from && e.to === selected.to) ?? null : null;
+
+  // Review 10-R12 A1, A2: the panel is keyed by what it shows, so a selection changed from inside it (a
+  // rename applied on Tab, a Needs item, Add need) remounts it and takes the focused control, or the
+  // one Tab was moving to, away; focus would drop to <body> and the designer's keys would stop. One
+  // rule for every such path: while focus is in the panel, the control it is on (or moving to) is
+  // kept by what it is; after a remount that left focus on <body>, the same control in the new panel
+  // takes it, else the new panel's heading. The key stays, so a draft typed for one node never shows
+  // on the next one.
+  const panelKey = selectedNode ? `node:${selectedNode.id}` : selectedEdge ? `edge:${edgeKey(selectedEdge.from, selectedEdge.to)}` : 'workflow';
+  const panelFocus = useRef<{ inside: boolean; field: string | null; seq: number }>({ inside: false, field: null, seq: 0 });
+  const shownPanel = useRef(panelKey);
+  const inPanel = (el: EventTarget | null): el is Element => el instanceof Element && el.closest('.wf-panel') !== null && rootRef.current?.contains(el) === true;
+  const onFocusIn = (event: ReactFocusEvent<HTMLDivElement>) => {
+    const el = event.target;
+    const inside = inPanel(el);
+    panelFocus.current = { inside, field: inside ? panelFieldOf(el) : null, seq: panelFocus.current.seq + 1 };
+  };
+  const onFocusOut = (event: ReactFocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget;
+    if (next instanceof Element) {
+      // Tab within the panel: what focus moves to is what a remount gives it back to.
+      const inside = inPanel(next);
+      panelFocus.current = { inside, field: inside ? panelFieldOf(next) : null, seq: panelFocus.current.seq + 1 };
+      return;
+    }
+    // Focus went nowhere: the control was removed (it stays in the panel), or a click on something that
+    // takes no focus (it left), which a later check tells apart by the control still being there.
+    const left = event.target;
+    const seq = panelFocus.current.seq;
+    window.setTimeout(() => { if (left.isConnected && panelFocus.current.seq === seq) panelFocus.current = { inside: false, field: null, seq }; }, 0);
+  };
+  useEffect(() => {
+    const moved = shownPanel.current !== panelKey;
+    shownPanel.current = panelKey;
+    const root = rootRef.current;
+    const active = document.activeElement;
+    if (!moved || !root || !panelFocus.current.inside || (active !== null && active !== document.body)) return;
+    const panel = root.querySelector<HTMLElement>('.wf-panel');
+    if (!panel) return;
+    const field = panelFocus.current.field;
+    const same = field === null ? undefined : [...panel.querySelectorAll<HTMLElement>(PANEL_FOCUSABLE)]
+      .find((el) => !el.matches(':disabled') && panelFieldOf(el) === field);
+    (same ?? panel.querySelector<HTMLElement>('#wf-panel-title'))?.focus();
+  }, [panelKey]);
 
   const boxes = useMemo(() => {
     if (!dragAt) return placed;
@@ -258,7 +323,12 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
     const handled = (() => {
       if (key === 'Escape') {
         if (connectFrom) { setConnectFrom(null); setStatus('Connect mode stopped.'); return true; }
-        if (selected) { setSelection(null); return true; }
+        if (selected) {
+          // From the panel, focus goes to what was selected (review 10-R12 A2): the panel shows the workflow next.
+          if (inPanel(event.target)) focusNext.current = selected.type === 'node' ? { type: 'node', id: selected.id } : { type: 'edge', from: selected.from, to: selected.to };
+          setSelection(null);
+          return true;
+        }
         return false;
       }
       if (key === 'Delete' || key === 'Backspace') { removeSelection(); return selected !== null; }
@@ -381,7 +451,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
   });
 
   return (
-    <div className="wf-designer" ref={rootRef} onKeyDown={onKeyDown}>
+    <div className="wf-designer" ref={rootRef} onKeyDown={onKeyDown} onFocus={onFocusIn} onBlur={onFocusOut}>
       <div className="wf-toolbar" role="toolbar" aria-label="Designer tools">
         <span className="wf-toolbar-label">Add</span>
         {(Object.keys(KIND_KEYS) as NodeKind[]).map((kind) => (
@@ -473,7 +543,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
       <div className="wf-side">
         {/* Keyed by what it shows: a draft typed for one node never shows on the next. */}
         <DraftContext.Provider value={reportDraft}>
-          <ConfigPanel key={selectedNode ? `node:${selectedNode.id}` : selectedEdge ? `edge:${edgeKey(selectedEdge.from, selectedEdge.to)}` : 'workflow'}
+          <ConfigPanel key={panelKey}
             doc={doc} node={selectedNode} edge={selectedEdge} disabled={disabled} storedId={storedId} onChange={onChange}
             onSelect={setSelection} onRemove={removeSelection} onStatus={setStatus} onConnect={link}
             onRenamed={() => { focusNext.current = { type: 'node-id' }; }} />
@@ -768,7 +838,7 @@ function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, 
     const target = designNodes(doc).find((n) => n.id === edge.to);
     return (
       <section className="wf-panel" aria-labelledby="wf-panel-title">
-        <h3 id="wf-panel-title" className="wf-panel-title">Connection {edge.from} to {edge.to}</h3>
+        <h3 id="wf-panel-title" className="wf-panel-title" tabIndex={-1}>Connection {edge.from} to {edge.to}</h3>
         <p className="hint">{edge.to} needs {edge.from}: it starts after {edge.from} ends.{edge.label ? ` Guarded: ${edge.label}.` : ''}</p>
         {target && <GuardFields node={target} from={edge.from} tested={designNodes(doc).find((n) => n.id === edge.from) ?? null} disabled={disabled} onChange={(when) => onChange(setGuard(doc, target.id, when))} />}
         <div className="wf-panel-actions">
@@ -780,7 +850,7 @@ function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, 
   if (!node) {
     return (
       <section className="wf-panel" aria-labelledby="wf-panel-title">
-        <h3 id="wf-panel-title" className="wf-panel-title">Workflow</h3>
+        <h3 id="wf-panel-title" className="wf-panel-title" tabIndex={-1}>Workflow</h3>
         <TextInput label="Workflow id" value={doc.id} disabled={disabled || storedId !== null} optional={false} onChange={(value) => onChange({ ...doc, id: value ?? '' })}
           hint={storedId !== null ? 'A stored workflow keeps its id. To store it under another id, create a new workflow.' : undefined} />
         <TextInput label="Name" value={doc.name} disabled={disabled} onChange={(value) => onChange({ ...doc, name: value ?? '' })} />
@@ -809,7 +879,7 @@ function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, 
   };
   return (
     <section className="wf-panel" aria-labelledby="wf-panel-title">
-      <h3 id="wf-panel-title" className="wf-panel-title">Node {node.id} <span className="hint">({node.kind})</span></h3>
+      <h3 id="wf-panel-title" className="wf-panel-title" tabIndex={-1}>Node {node.id} <span className="hint">({node.kind})</span></h3>
       <fieldset className="wf-fieldset" disabled={disabled}>
         <legend className="sr-only">Node {node.id}</legend>
         <Field label="Node id" hint={idProblem ?? 'Applied when you leave the field or press Enter.'}>

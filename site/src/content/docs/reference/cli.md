@@ -2263,6 +2263,7 @@ ax schedule list --json                           # each with nextFire {at, over
 ax schedule show nightly-review
 ax schedule update nightly.yaml
 ax schedule update nightly.yaml --based-on 3      # refused with conflict when another version is stored
+ax schedule update deploys.yaml                   # refused when it would switch a stored schedule between an agent and a workflow
 ax schedule preview nightly.yaml                  # the checks of a save (its workflow or agent exists too) and the next fire times; nothing is stored
 ax schedule preview nightly.yaml --count 30       # --count 1 to 100, default 10
 ax schedule duplicate nightly-review nightly-copy # a paused copy; refused with exists when the new id is taken

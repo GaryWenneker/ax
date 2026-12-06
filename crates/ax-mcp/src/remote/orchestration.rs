@@ -1164,7 +1164,7 @@ async fn tool_as(
             let body = runs::sealed_body(&pool, id)
                 .await
                 .map_err(|error| match error {
-                    ax_orchestrator::Error::NotFound(_) => format!("run {id} has no snapshot"),
+                    ax_orchestrator::Error::NotFound { .. } => format!("run {id} has no snapshot"),
                     other => other.to_string(),
                 })?;
             let manifest = runs::manifest(&pool, id).await.map_err(err)?;

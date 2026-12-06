@@ -373,7 +373,7 @@ async fn commit_cause(pool: &SqlitePool, root: &Path, revision: &str) -> Result<
     for named in trailer_runs(root, revision) {
         let run = match runs::get_run(pool, &named).await {
             Ok(run) => run,
-            Err(crate::Error::NotFound(_)) => continue,
+            Err(crate::Error::NotFound { .. }) => continue,
             Err(error) => return Err(error),
         };
         let rank = |run: &runs::Run| (run.event_depth, run.started_at, run.created_at);

@@ -208,7 +208,7 @@ async fn one_store_for_both_interfaces() {
     assert!(p.file("spare").is_none());
     assert!(matches!(
         registry.get("spare").await,
-        Err(Error::NotFound(_))
+        Err(Error::NotFound { .. })
     ));
 }
 

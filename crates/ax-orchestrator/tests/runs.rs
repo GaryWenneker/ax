@@ -524,7 +524,7 @@ async fn schedules_are_validated_and_versioned() {
     bad.agent = "ghost".into();
     assert!(matches!(
         schedule::save(&f.registry, bad, "gary").await,
-        Err(Error::NotFound(_))
+        Err(Error::NotFound { .. })
     ));
     assert_eq!(
         schedule::save(&f.registry, every_minute("tick"), "gary")

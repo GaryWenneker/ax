@@ -1687,3 +1687,71 @@ fn preview_checks_the_target_and_not_found_names_the_kind_as_in_mcp() {
     assert_eq!(detail["rows"][0]["workflow"], "review", "{detail}");
     assert!(detail["rows"][0]["agent"].is_null(), "{detail}");
 }
+
+/// 10-R12 S1, `cli-mcp-parity`: `ax schedule update` refuses a change of a
+/// stored schedule between an agent and a workflow, as `scheduleSave` does;
+/// `ax schedule duplicate` is not affected.
+#[test]
+fn schedule_update_refuses_a_switch_between_agent_and_workflow_as_in_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    ok(
+        root,
+        &[
+            "agent",
+            "create",
+            &write(
+                "agent.json",
+                r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+            ),
+        ],
+    );
+    let flow = write(
+        "flow.json",
+        r#"{"id": "review", "nodes": [{"id": "ask", "kind": "approval"}]}"#,
+    );
+    ok(root, &["workflow", "create", &flow, "--create"]);
+    let flowing = write(
+        "flowing.json",
+        r#"{"id": "flowing", "workflow": "review", "trigger": {"kind": "manual"}}"#,
+    );
+    ok(root, &["schedule", "create", &flowing]);
+    let acting = write(
+        "acting.json",
+        r#"{"id": "acting", "agent": "helper", "prompt": "go", "trigger": {"kind": "manual"}}"#,
+    );
+    ok(root, &["schedule", "create", &acting]);
+
+    let to_agent = write(
+        "to-agent.json",
+        r#"{"id": "flowing", "agent": "helper", "prompt": "go", "trigger": {"kind": "manual"}}"#,
+    );
+    let refused_agent = refused(root, &["schedule", "update", &to_agent]);
+    assert!(
+        refused_agent.contains("schedule flowing starts workflow review")
+            && refused_agent.contains("cannot change it to start an agent"),
+        "{refused_agent}"
+    );
+    let to_workflow = write(
+        "to-workflow.json",
+        r#"{"id": "acting", "workflow": "review", "trigger": {"kind": "manual"}}"#,
+    );
+    let refused_workflow = refused(root, &["schedule", "update", &to_workflow]);
+    assert!(
+        refused_workflow.contains("schedule acting starts agent helper")
+            && refused_workflow.contains("cannot change it to start a workflow"),
+        "{refused_workflow}"
+    );
+    let shown = json_of(&ok(root, &["schedule", "show", "flowing", "--json"]));
+    assert_eq!(shown["schedule"]["workflow"], "review", "{shown}");
+    ok(root, &["schedule", "duplicate", "flowing", "flowing-2"]);
+    let copy = json_of(&ok(root, &["schedule", "show", "flowing-2", "--json"]));
+    assert_eq!(copy["schedule"]["workflow"], "review", "{copy}");
+}

@@ -219,3 +219,16 @@ test('10-02: an event detail row of a workflow schedule names its workflow from 
   // Without a schedules read the rows stay as the server sent them.
   assert.deepEqual(withScheduleTargets(event.rows, null), event.rows);
 });
+
+// Review 10-R12 S1: the server names what a row's run is a run of. A row it names an agent for is an
+// agent run's, also when its schedule starts a workflow now: the schedules read does not relabel it.
+test('10-R12 S1: a row the server names an agent for is not relabelled by the schedule as it is now', () => {
+  const listed = { schedules: [{ schedule: { id: 'deploys', workflow: 'e2e-release' } }] };
+  const event = eventDetailOf({ id: 'e1', type: 'custom.deploy', rows: [
+    { scheduleId: 'deploys', agent: 'e2e-writer', workflow: null, outcome: 'started', reason: 'run r1 is queued', runId: 'r1', recorded: true },
+  ] });
+  const rows = withScheduleTargets(event.rows, listed);
+  assert.equal(rows[0]!.workflow, null);
+  assert.equal(rows[0]!.agent, 'e2e-writer');
+  assert.equal(listeningRunTarget(rows[0]!), 'agent');
+});

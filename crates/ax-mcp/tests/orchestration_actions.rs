@@ -1669,3 +1669,58 @@ async fn a_preview_checks_the_target_and_not_found_names_the_kind() {
     assert_eq!(detail["rows"][0]["workflow"], json!("review"), "{detail}");
     assert_eq!(detail["rows"][0]["agent"], Value::Null, "{detail}");
 }
+
+/// 10-R12 S1: `scheduleSave` refuses a change of a stored schedule between
+/// an agent and a workflow, both ways, with what it starts and what to do;
+/// a change that keeps the kind is saved, and `scheduleDuplicate` (a new
+/// id) is not affected.
+#[tokio::test]
+async fn schedule_save_refuses_a_switch_between_agent_and_workflow() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    p.ok(
+        json!({"action": "workflowSave", "create": true, "body": {"id": "review",
+        "nodes": [{"id": "ask", "kind": "approval"}]}}),
+    )
+    .await;
+    let manual = json!({"kind": "manual"});
+    p.ok(json!({"action": "scheduleSave", "body":
+        {"id": "flowing", "workflow": "review", "trigger": manual}}))
+        .await;
+    p.ok(json!({"action": "scheduleSave", "body":
+        {"id": "acting", "agent": "helper", "prompt": "go", "trigger": manual}}))
+        .await;
+    let to_agent = p
+        .refused(json!({"action": "scheduleSave", "body":
+            {"id": "flowing", "agent": "helper", "prompt": "go", "trigger": manual}}))
+        .await;
+    assert!(
+        to_agent.contains("schedule flowing starts workflow review")
+            && to_agent.contains("cannot change it to start an agent")
+            && to_agent.contains("Create a new schedule with another id"),
+        "{to_agent}"
+    );
+    let to_workflow = p
+        .refused(json!({"action": "scheduleSave", "body":
+            {"id": "acting", "workflow": "review", "trigger": manual}}))
+        .await;
+    assert!(
+        to_workflow.contains("schedule acting starts agent helper")
+            && to_workflow.contains("cannot change it to start a workflow"),
+        "{to_workflow}"
+    );
+    let shown = p
+        .ok(json!({"action": "scheduleShow", "id": "flowing"}))
+        .await;
+    assert_eq!(shown["schedule"]["workflow"], json!("review"), "{shown}");
+    assert_eq!(shown["version"], json!(1), "{shown}");
+    let same = p
+        .ok(json!({"action": "scheduleSave", "body":
+            {"id": "acting", "agent": "helper", "prompt": "changed", "trigger": manual}}))
+        .await;
+    assert_eq!(same["version"], json!(2), "{same}");
+    let copy = p
+        .ok(json!({"action": "scheduleDuplicate", "id": "flowing", "newId": "flowing-2"}))
+        .await;
+    assert_eq!(copy["schedule"]["workflow"], json!("review"), "{copy}");
+}

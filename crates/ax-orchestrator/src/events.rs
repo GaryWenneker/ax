@@ -111,7 +111,7 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Event> {
         .bind(id)
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| Error::NotFound(format!("event {id}")))?;
+        .ok_or_else(|| Error::not_found("event", id.to_string()))?;
     event_from(&row)
 }
 
@@ -317,19 +317,19 @@ pub async fn detail(pool: &SqlitePool, id: &str) -> Result<EventDetail> {
     };
     let mut rows: Vec<DetailRow> = Vec::new();
     for outcome in outcomes(pool, id).await? {
-        let mut workflow = workflow_of(&outcome.schedule_id);
-        if workflow.is_none() && agent_of(&outcome.schedule_id).is_none() {
-            // The schedule is gone: the run id says which kind of run it was.
-            if let Some(run) = &outcome.run_id {
-                workflow =
-                    sqlx::query_scalar("SELECT workflow_id FROM orch_workflow_runs WHERE id = ?1")
-                        .bind(run)
-                        .fetch_optional(pool)
-                        .await?;
-            }
-        }
+        // A row with a run takes its kind from that run, so a schedule that
+        // was changed or deleted since does not relabel it (10-R11 S3,
+        // 10-R12 S1). A row without a run, or whose run is gone, reads the
+        // schedule as it is now.
+        let (agent, workflow) = match run_target(pool, outcome.run_id.as_deref()).await? {
+            Some(target) => target,
+            None => (
+                agent_of(&outcome.schedule_id),
+                workflow_of(&outcome.schedule_id),
+            ),
+        };
         rows.push(DetailRow {
-            agent: agent_of(&outcome.schedule_id),
+            agent,
             workflow,
             schedule_id: outcome.schedule_id,
             outcome: outcome.outcome,
@@ -392,6 +392,31 @@ pub async fn detail(pool: &SqlitePool, id: &str) -> Result<EventDetail> {
         event,
         rows,
     })
+}
+
+/// What run `run` is a run of, as `(agent, workflow)`: a workflow run names
+/// its workflow, an agent run its agent. `None` without a run, or when the
+/// run is not stored.
+async fn run_target(
+    pool: &SqlitePool,
+    run: Option<&str>,
+) -> Result<Option<(Option<String>, Option<String>)>> {
+    let Some(run) = run else {
+        return Ok(None);
+    };
+    let workflow: Option<String> =
+        sqlx::query_scalar("SELECT workflow_id FROM orch_workflow_runs WHERE id = ?1")
+            .bind(run)
+            .fetch_optional(pool)
+            .await?;
+    if let Some(workflow) = workflow {
+        return Ok(Some((None, Some(workflow))));
+    }
+    let agent: Option<String> = sqlx::query_scalar("SELECT agent_id FROM orch_runs WHERE id = ?1")
+        .bind(run)
+        .fetch_optional(pool)
+        .await?;
+    Ok(agent.map(|agent| (Some(agent), None)))
 }
 
 /// What records each known event type (`crate::sources`, the run executor).
@@ -1400,7 +1425,7 @@ async fn fire_pending(
         // the same is said, not dropped in silence (review 09 round 5).
         let event = match get(pool, &event_id).await {
             Ok(event) => event,
-            Err(Error::NotFound(_)) => {
+            Err(Error::NotFound { .. }) => {
                 let reason = REMOVED.to_string();
                 return note(pool, &event_id, &schedule_id, None, "refused", reason).await;
             }
@@ -1410,7 +1435,7 @@ async fn fire_pending(
             Ok(record) => record,
             // Deleted after this pass took the row; the outcome row stays,
             // so the event's detail says what became of it.
-            Err(Error::NotFound(_)) => {
+            Err(Error::NotFound { .. }) => {
                 let reason = DELETED.to_string();
                 return note(pool, &event_id, &schedule_id, None, "refused", reason).await;
             }

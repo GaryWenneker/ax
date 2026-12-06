@@ -163,7 +163,7 @@ pub fn chain<'a>(
     let mut found: Vec<&AgentDefinition> = Vec::new();
     let mut next = agents
         .get(id)
-        .ok_or_else(|| Error::NotFound(id.to_string()))?;
+        .ok_or_else(|| Error::not_found("agent", id.to_string()))?;
     loop {
         found.push(next);
         let Some(parent) = &next.parent else { break };
@@ -217,7 +217,7 @@ mod tests {
         assert_eq!(ids("root"), ["root"]);
         assert_eq!(
             chain(&agents, "ghost").unwrap_err(),
-            Error::NotFound("ghost".into())
+            Error::not_found("agent", "ghost")
         );
     }
 

@@ -788,7 +788,7 @@ pub async fn get_run(pool: &SqlitePool, id: &str) -> Result<Run> {
         .bind(id)
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| Error::NotFound(format!("run {id}")))?;
+        .ok_or_else(|| Error::not_found("run", id.to_string()))?;
     run_from(&row)
 }
 
@@ -849,7 +849,7 @@ where
         .bind(id)
         .fetch_optional(executor)
         .await?
-        .ok_or_else(|| Error::NotFound(format!("run {id}")))
+        .ok_or_else(|| Error::not_found("run", id.to_string()))
 }
 
 /// Move a run, inside `tx`, from its stored state to `to`. Refused when the
@@ -1023,7 +1023,7 @@ pub async fn sealed_body(pool: &SqlitePool, id: &str) -> Result<serde_json::Valu
     .await?;
     let text = row
         .and_then(|(manifest, snapshot)| manifest.or(snapshot))
-        .ok_or_else(|| Error::NotFound(format!("the snapshot of run {id}")))?;
+        .ok_or_else(|| Error::not_found("the snapshot of run", id.to_string()))?;
     serde_json::from_str(&text).map_err(|error| Error::Invalid(error.to_string()))
 }
 
@@ -1704,7 +1704,7 @@ async fn requeue(
         .bind(id)
         .fetch_optional(&mut **tx)
         .await?
-        .ok_or_else(|| Error::NotFound(format!("run {id}")))?;
+        .ok_or_else(|| Error::not_found("run", id.to_string()))?;
     let from = RunState::parse(&state)?;
     if !from.next().contains(&Retrying) {
         return Err(Error::InvalidTransition {

@@ -187,7 +187,7 @@ async fn every_problem_is_reported_on_its_node_in_one_answer() {
     }
     assert!(matches!(
         workflow::get(&f.pool, "flow").await,
-        Err(Error::NotFound(_))
+        Err(Error::NotFound { .. })
     ));
 }
 
@@ -349,7 +349,10 @@ async fn revisions_are_read_and_an_earlier_one_is_restored() {
     let (flow, version) = workflow::get(&f.pool, "flow").await.unwrap();
     assert_eq!((flow.name.as_str(), version), ("Flow", 3));
     let missing = workflow::restore(&f.registry, "flow", 9, None, "gary").await;
-    assert!(matches!(missing, Err(Error::NotFound(_))), "{missing:?}");
+    assert!(
+        matches!(missing, Err(Error::NotFound { .. })),
+        "{missing:?}"
+    );
     let audited: Vec<String> =
         sqlx::query_scalar("SELECT detail FROM orch_audit WHERE action = 'workflow.restore'")
             .fetch_all(&f.pool)
@@ -433,7 +436,10 @@ async fn a_workflow_template_installs_as_a_new_workflow() {
     let again = workflow::install_template(&f.registry, &id, Some("my-gate"), "gary").await;
     assert!(matches!(again, Err(Error::Exists { .. })), "{again:?}");
     let unknown = workflow::install_template(&f.registry, "nope", None, "gary").await;
-    assert!(matches!(unknown, Err(Error::NotFound(_))), "{unknown:?}");
+    assert!(
+        matches!(unknown, Err(Error::NotFound { .. })),
+        "{unknown:?}"
+    );
 }
 
 /// SPEC-10 G7, U4 (review round 1): an agent node's prompt is required

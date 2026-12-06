@@ -8,13 +8,14 @@ use crate::model::Scope;
 pub enum Error {
     #[error("agent {id} already exists in the {scope} scope")]
     AlreadyExists { id: String, scope: Scope },
-    /// Something was not found. A bare id (`reviewer`, `reviewer@3`) is an
-    /// agent's; a caller that names another kind passes it qualified
-    /// (`workflow w`, `workflow run wr-1`, `schedule s`, `run r`), and the
-    /// text then names that kind, not an agent (10-R11 S1). An agent id never
-    /// holds a space, so a space marks a qualified name.
-    #[error("{} was not found", not_found(.0))]
-    NotFound(String),
+    /// Something was not found. The caller names its kind (`agent`,
+    /// `workflow`, `workflow run`, `schedule`, `run`, ...) and the text says
+    /// `{kind} {id} was not found` (10-R11 S1). The kind is never guessed from
+    /// the id: an id the user typed may hold a space (10-R12 S2). An empty
+    /// kind is for a thing that has no id, such as `the claude executable`.
+    /// Build one with [`Error::not_found`].
+    #[error("{} was not found", named(kind, id))]
+    NotFound { kind: &'static str, id: String },
     #[error("agent is at version {current}; the save was based on version {based_on}")]
     Conflict { current: i64, based_on: i64 },
     #[error("invalid definition: {0}")]
@@ -100,12 +101,23 @@ impl From<sqlx::Error> for Error {
     }
 }
 
-/// What a [`Error::NotFound`] names: a bare agent id gets `agent `.
-fn not_found(what: &str) -> String {
-    if what.contains(' ') {
-        what.to_string()
+impl Error {
+    /// `{kind} {id} was not found`: the kind is the caller's, never read
+    /// from the id (10-R12 S2).
+    pub fn not_found(kind: &'static str, id: impl Into<String>) -> Self {
+        Error::NotFound {
+            kind,
+            id: id.into(),
+        }
+    }
+}
+
+/// What a [`Error::NotFound`] names: its kind, then its id.
+fn named(kind: &str, id: &str) -> String {
+    if kind.is_empty() {
+        id.to_string()
     } else {
-        format!("agent {what}")
+        format!("{kind} {id}")
     }
 }
 
@@ -133,7 +145,7 @@ mod tests {
                 },
                 "agent a already exists in the project scope",
             ),
-            (Error::NotFound("a".into()), "agent a was not found"),
+            (Error::not_found("agent", "a"), "agent a was not found"),
             (
                 Error::Conflict {
                     current: 3,
@@ -215,36 +227,41 @@ mod tests {
         );
     }
 
-    /// 10-R11 S1: a not-found names the kind that is missing. A bare id is
-    /// an agent's; a caller that names the kind (`workflow w`, `schedule s`,
-    /// `run r`) is not called an agent.
+    /// 10-R11 S1: a not-found names the kind that is missing; 10-R12 S2:
+    /// the kind is the caller's, so an id with a space keeps it.
     #[test]
     fn a_not_found_names_its_kind() {
         let cases = [
-            ("nosuch", "agent nosuch was not found"),
-            ("reviewer@9", "agent reviewer@9 was not found"),
-            ("workflow nosuch", "workflow nosuch was not found"),
-            ("workflow nosuch@3", "workflow nosuch@3 was not found"),
-            ("workflow run wr-1", "workflow run wr-1 was not found"),
-            ("schedule nosuch", "schedule nosuch was not found"),
-            ("run r-1", "run r-1 was not found"),
-            ("event e-1", "event e-1 was not found"),
-            ("vendor nobody", "vendor nobody was not found"),
+            ("agent", "nosuch", "agent nosuch was not found"),
+            ("agent", "reviewer@9", "agent reviewer@9 was not found"),
+            ("agent", "my agent", "agent my agent was not found"),
+            ("agent", "workflow x", "agent workflow x was not found"),
+            ("workflow", "nosuch", "workflow nosuch was not found"),
+            ("workflow", "nosuch@3", "workflow nosuch@3 was not found"),
+            ("workflow", "my flow", "workflow my flow was not found"),
+            ("workflow run", "wr-1", "workflow run wr-1 was not found"),
+            ("schedule", "nosuch", "schedule nosuch was not found"),
+            ("run", "r-1", "run r-1 was not found"),
+            ("event", "e-1", "event e-1 was not found"),
+            ("vendor", "nobody", "vendor nobody was not found"),
             (
-                "workflow template site",
+                "workflow template",
+                "site",
                 "workflow template site was not found",
             ),
             (
-                "node build of workflow run wr-1",
+                "node",
+                "build of workflow run wr-1",
                 "node build of workflow run wr-1 was not found",
             ),
             (
+                "",
                 "the claude executable",
                 "the claude executable was not found",
             ),
         ];
-        for (what, text) in cases {
-            assert_eq!(Error::NotFound(what.into()).to_string(), text);
+        for (kind, id, text) in cases {
+            assert_eq!(Error::not_found(kind, id).to_string(), text);
         }
     }
 }

@@ -262,7 +262,7 @@ async fn the_template_without_its_agents_is_refused_with_what_to_do() {
     );
     assert!(matches!(
         workflow::get(&f.pool, TEMPLATE).await,
-        Err(Error::NotFound(_) | Error::MissingReference { .. })
+        Err(Error::NotFound { .. } | Error::MissingReference { .. })
     ));
     assert!(schedule::list(&f.pool).await.unwrap().is_empty());
 }

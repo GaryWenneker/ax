@@ -587,3 +587,149 @@ async fn the_workflow_runs_of_a_schedule_are_read_by_its_id() {
         .unwrap()
         .is_empty());
 }
+
+/// Emit one `custom.deploy` event, let the scheduler handle it, and return
+/// the event id and the run id its one outcome stored.
+async fn deploy_event(f: &Fixture) -> (String, String) {
+    let event = events::emit(
+        &f.pool,
+        NewEvent {
+            r#type: "custom.deploy".into(),
+            source: "watcher".into(),
+            payload: json!({ "version": "1.2.3" }),
+            dedupe_key: None,
+            causation_run: None,
+        },
+    )
+    .await
+    .unwrap();
+    events::process(&f.registry).await.unwrap();
+    let outcomes = events::outcomes(&f.pool, &event.id).await.unwrap();
+    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+    assert_eq!(outcomes[0].outcome, "started", "{outcomes:?}");
+    (event.id, outcomes[0].run_id.clone().unwrap())
+}
+
+/// Store `body` as schedule `id` behind the save's back, as an older ax or
+/// a hand edit could.
+async fn store_body(f: &Fixture, id: &str, body: Value) {
+    let schedule: Schedule = serde_json::from_value(body).unwrap();
+    sqlx::query("UPDATE orch_schedules SET body = ?2 WHERE id = ?1")
+        .bind(id)
+        .bind(serde_json::to_string(&schedule).unwrap())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
+
+/// 10-R12 S1: a save cannot switch a stored schedule between an agent and a
+/// workflow, and an event's row takes its kind from its run, not from the
+/// schedule as it is now: a row of a workflow run stays a workflow run's
+/// after the schedule was changed to start an agent.
+#[tokio::test]
+async fn a_row_keeps_its_workflow_run_after_the_schedule_switches_to_an_agent() {
+    let f = fixture().await;
+    let trigger = json!({ "kind": "event", "eventType": "custom.deploy" });
+    target(&f, "deploys", trigger.clone(), json!({})).await;
+    let (event, run) = deploy_event(&f).await;
+    workflow::cancel(&f.registry, &run, "gary").await.unwrap();
+
+    let agent: Schedule = serde_json::from_value(json!({
+        "id": "deploys", "agent": "worker", "prompt": "nightly", "trigger": trigger }))
+    .unwrap();
+    let refused = schedule::save(&f.registry, agent, "gary")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("schedule deploys starts workflow flow")
+            && refused.contains("cannot change it to start an agent"),
+        "{refused}"
+    );
+    let stored = schedule::get(&f.pool, "deploys").await.unwrap();
+    assert_eq!(stored.schedule.workflow.as_deref(), Some("flow"));
+
+    // The switch made anyway, behind the save's back.
+    store_body(
+        &f,
+        "deploys",
+        json!({ "id": "deploys", "agent": "worker", "prompt": "nightly", "trigger": trigger }),
+    )
+    .await;
+    let detail = events::detail(&f.pool, &event).await.unwrap();
+    assert_eq!(detail.rows.len(), 1, "{detail:?}");
+    assert_eq!(
+        detail.rows[0].workflow.as_deref(),
+        Some("flow"),
+        "{detail:?}"
+    );
+    assert_eq!(detail.rows[0].agent, None, "{detail:?}");
+    assert_eq!(
+        detail.rows[0].run_text().as_deref(),
+        Some(format!("workflow run {run}").as_str())
+    );
+}
+
+/// 10-R12 S1, the other way: an agent run's row stays an agent run's after
+/// the schedule was changed to start a workflow, and the save that would do
+/// it is refused.
+#[tokio::test]
+async fn a_row_keeps_its_agent_run_after_the_schedule_switches_to_a_workflow() {
+    let f = fixture().await;
+    let trigger = json!({ "kind": "event", "eventType": "custom.deploy" });
+    let agent: Schedule = serde_json::from_value(json!({
+        "id": "deploys", "agent": "worker", "prompt": "nightly", "trigger": trigger }))
+    .unwrap();
+    schedule::save(&f.registry, agent, "gary").await.unwrap();
+    schedule::set_enabled(&f.registry, "deploys", true, "gary")
+        .await
+        .unwrap();
+    let (event, run) = deploy_event(&f).await;
+
+    let flow: Schedule =
+        serde_json::from_value(schedule_body("deploys", trigger.clone(), json!({}))).unwrap();
+    let refused = schedule::save(&f.registry, flow, "gary")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("schedule deploys starts agent worker")
+            && refused.contains("cannot change it to start a workflow"),
+        "{refused}"
+    );
+
+    store_body(&f, "deploys", schedule_body("deploys", trigger, json!({}))).await;
+    let detail = events::detail(&f.pool, &event).await.unwrap();
+    assert_eq!(detail.rows.len(), 1, "{detail:?}");
+    assert_eq!(
+        detail.rows[0].agent.as_deref(),
+        Some("worker"),
+        "{detail:?}"
+    );
+    assert_eq!(detail.rows[0].workflow, None, "{detail:?}");
+    assert_eq!(
+        detail.rows[0].run_text().as_deref(),
+        Some(format!("run {run}").as_str())
+    );
+}
+
+/// 10-R12 S1: a duplicate is a new schedule, so it may start the other
+/// kind; a change that keeps the kind is still saved.
+#[tokio::test]
+async fn a_new_schedule_or_a_same_kind_change_is_saved() {
+    let f = fixture().await;
+    let trigger = json!({ "kind": "event", "eventType": "custom.deploy" });
+    target(&f, "deploys", trigger.clone(), json!({})).await;
+    let changed: Schedule = serde_json::from_value(schedule_body(
+        "deploys",
+        trigger.clone(),
+        json!({ "prompt": "changed" }),
+    ))
+    .unwrap();
+    let saved = schedule::save(&f.registry, changed, "gary").await.unwrap();
+    assert_eq!(saved.version, 2);
+    let copy: Schedule = serde_json::from_value(json!({
+        "id": "deploys-copy", "agent": "worker", "prompt": "nightly", "trigger": trigger }))
+    .unwrap();
+    schedule::save(&f.registry, copy, "gary").await.unwrap();
+}

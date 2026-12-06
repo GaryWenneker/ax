@@ -158,7 +158,7 @@ pub async fn install(
     let mut definition = templates()
         .into_iter()
         .find(|candidate| candidate.id == template)
-        .ok_or_else(|| Error::NotFound(format!("template {template}")))?;
+        .ok_or_else(|| Error::not_found("template", template.to_string()))?;
     if let Some(id) = new_id {
         definition.id = id.to_string();
     }

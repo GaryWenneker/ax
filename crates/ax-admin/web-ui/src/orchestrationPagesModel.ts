@@ -197,7 +197,9 @@ export function withScheduleTargets(rows: readonly EventDetailRow[], schedules: 
     const s = isRecord(record.schedule) ? record.schedule : {};
     if (text(s.workflow)) flows.set(text(s.id), text(s.workflow));
   }
-  return rows.map((row) => (row.workflow || !flows.has(row.schedule) ? row : { ...row, workflow: flows.get(row.schedule) ?? null }));
+  // A row the server names an agent for is an agent run's (since 10-R12 S1 read from the run itself), also
+  // when its schedule starts a workflow now: only a row that names neither is filled in.
+  return rows.map((row) => (row.workflow || row.agent || !flows.has(row.schedule) ? row : { ...row, workflow: flows.get(row.schedule) ?? null }));
 }
 
 /**

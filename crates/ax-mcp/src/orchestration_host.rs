@@ -227,7 +227,9 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
                 .map_err(|e| ax_orchestrator::Error::Storage(e.to_string()))?
                 .into_iter()
                 .find(|revision| revision.version == version)
-                .ok_or_else(|| ax_orchestrator::Error::NotFound(format!("{id}@{version}")))?;
+                .ok_or_else(|| {
+                    ax_orchestrator::Error::not_found("agent", format!("{id}@{version}"))
+                })?;
             let (mut frontmatter, body) = ax_policy::parse_agent(&revision.body)
                 .map_err(|e| policy_error(format!("revision {version} of {id}: {e}")))?;
             // The switch and the review status are not part of a version.
@@ -273,7 +275,7 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
             ax_policy::set_agent_enabled(&self.pool, &self.root, id, enabled)
                 .await
                 .map_err(policy_error)?
-                .ok_or_else(|| ax_orchestrator::Error::NotFound(id.to_string()))?;
+                .ok_or_else(|| ax_orchestrator::Error::not_found("agent", id.to_string()))?;
             Ok(())
         })
     }
@@ -287,7 +289,7 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
             ax_policy::delete_agent(&self.pool, &self.root, id)
                 .await
                 .map_err(policy_error)?
-                .ok_or_else(|| ax_orchestrator::Error::NotFound(id.to_string()))?;
+                .ok_or_else(|| ax_orchestrator::Error::not_found("agent", id.to_string()))?;
             Ok(())
         })
     }

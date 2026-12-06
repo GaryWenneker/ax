@@ -24,7 +24,7 @@ pub fn matrix_entry(vendor: &str) -> Result<serde_json::Value> {
         .as_array()
         .and_then(|vendors| vendors.iter().find(|entry| entry["id"] == vendor))
         .cloned()
-        .ok_or_else(|| Error::NotFound(format!("vendor {vendor}")))
+        .ok_or_else(|| Error::not_found("vendor", vendor.to_string()))
 }
 
 /// The label of a control that the vendor applies and no recorded run has
@@ -768,7 +768,7 @@ impl VendorAdapter for ClaudeCode {
     fn version(&self) -> Result<String> {
         let found = detect_cli(self.id());
         if found.executable.is_none() {
-            return Err(Error::NotFound("the claude executable".into()));
+            return Err(Error::not_found("", "the claude executable"));
         }
         match (found.version, found.version_error) {
             (_, Some(error)) => Err(Error::Invalid(error)),
@@ -1270,7 +1270,7 @@ mod tests {
     #[test]
     fn a_vendor_without_a_verified_format_has_no_adapter() {
         assert!(matches!(adapter("cursor"), Err(Error::Unsupported(..))));
-        assert!(matches!(adapter("nobody"), Err(Error::NotFound(_))));
+        assert!(matches!(adapter("nobody"), Err(Error::NotFound { .. })));
         let matrix = matrix().unwrap();
         assert_eq!(matrix["vendors"].as_array().unwrap().len(), 24);
         assert_eq!(matrix_entry("cursor").unwrap()["runtime"], "not_verified");

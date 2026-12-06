@@ -1019,7 +1019,7 @@ async fn get_lenient(pool: &SqlitePool, id: &str) -> Result<(Workflow, i64, Vec<
             .bind(id)
             .fetch_optional(pool)
             .await?;
-    let (body, version) = row.ok_or_else(|| Error::NotFound(format!("workflow {id}")))?;
+    let (body, version) = row.ok_or_else(|| Error::not_found("workflow", id.to_string()))?;
     let (workflow, unknown) = read_stored(&body)?;
     Ok((workflow, version, unknown))
 }
@@ -1074,7 +1074,7 @@ pub async fn revisions(pool: &SqlitePool, id: &str) -> Result<Vec<Revision>> {
             .fetch_optional(pool)
             .await?;
     if stored.is_none() {
-        return Err(Error::NotFound(format!("workflow {id}")));
+        return Err(Error::not_found("workflow", id.to_string()));
     }
     let rows: Vec<(i64, String, String, i64)> = sqlx::query_as(
         "SELECT version, body, actor, created_at FROM orch_workflow_revisions
@@ -1114,7 +1114,7 @@ pub async fn restore(
             .bind(id)
             .fetch_optional(pool)
             .await?;
-    let current = current.ok_or_else(|| Error::NotFound(format!("workflow {id}")))?;
+    let current = current.ok_or_else(|| Error::not_found("workflow", id.to_string()))?;
     let body: Option<String> = sqlx::query_scalar(
         "SELECT body FROM orch_workflow_revisions WHERE workflow_id = ?1 AND version = ?2",
     )
@@ -1122,7 +1122,7 @@ pub async fn restore(
     .bind(version)
     .fetch_optional(pool)
     .await?;
-    let body = body.ok_or_else(|| Error::NotFound(format!("workflow {id}@{version}")))?;
+    let body = body.ok_or_else(|| Error::not_found("workflow", format!("{id}@{version}")))?;
     let value: Value = serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?;
     let written = save_value(
         registry,
@@ -1334,7 +1334,7 @@ pub async fn install_template(
     let found = templates()
         .into_iter()
         .find(|candidate| candidate.id == template)
-        .ok_or_else(|| Error::NotFound(format!("workflow template {template}")))?;
+        .ok_or_else(|| Error::not_found("workflow template", template.to_string()))?;
     let pool = project(registry)?;
     ensure_schema(pool).await?;
     let mut missing = Vec::new();
@@ -1566,7 +1566,7 @@ pub async fn status(pool: &SqlitePool, id: &str) -> Result<WorkflowRun> {
         .bind(id)
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| Error::NotFound(format!("workflow run {id}")))?;
+        .ok_or_else(|| Error::not_found("workflow run", id.to_string()))?;
     let nodes = sqlx::query(
         "SELECT node.node_id, node.state, node.run_id, node.message, node.output, node.attempt,
                 node.retries_used, run.state AS run_state
@@ -1616,7 +1616,7 @@ pub async fn run_definition(pool: &SqlitePool, id: &str) -> Result<Value> {
         .bind(id)
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| Error::NotFound(format!("workflow run {id}")))?;
+        .ok_or_else(|| Error::not_found("workflow run", id.to_string()))?;
     serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))
 }
 
@@ -1821,7 +1821,7 @@ pub(crate) async fn start_in(
         return Err(Error::Disabled(runs::KILL_SWITCH_ON.into()));
     }
     let (workflow, version) = get(pool, workflow_id).await.map_err(|error| match error {
-        Error::NotFound(_) => Error::MissingReference {
+        Error::NotFound { .. } => Error::MissingReference {
             kind: "workflow".into(),
             id: workflow_id.into(),
         },
@@ -2620,7 +2620,7 @@ where
         .bind(id)
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| Error::NotFound(format!("workflow run {id}")))?;
+        .ok_or_else(|| Error::not_found("workflow run", id.to_string()))?;
     if state != "running" {
         return status(pool, id).await;
     }
@@ -3057,7 +3057,7 @@ pub async fn cancel(registry: &Registry, id: &str, actor: &str) -> Result<Workfl
         .await?
         .rows_affected();
     if found == 0 {
-        return Err(Error::NotFound(format!("workflow run {id}")));
+        return Err(Error::not_found("workflow run", id.to_string()));
     }
     sqlx::query(
         "UPDATE orch_workflow_nodes SET state = 'cancelled', message = ?1
@@ -3175,7 +3175,7 @@ pub async fn retry_node(
         .await?
         .rows_affected();
     if found == 0 {
-        return Err(Error::NotFound(format!("workflow run {id}")));
+        return Err(Error::not_found("workflow run", id.to_string()));
     }
     let body: String = sqlx::query_scalar("SELECT body FROM orch_workflow_runs WHERE id = ?1")
         .bind(id)
@@ -3184,7 +3184,10 @@ pub async fn retry_node(
     let workflow: Workflow =
         serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))?;
     if !workflow.nodes.iter().any(|candidate| candidate.id == node) {
-        return Err(Error::NotFound(format!("node {node} of workflow run {id}")));
+        return Err(Error::not_found(
+            "node",
+            format!("{node} of workflow run {id}"),
+        ));
     }
     // Nothing runs twice: the run of the attempt before (a cancel asked it
     // to stop) must have ended before a new attempt can start.
@@ -3326,7 +3329,7 @@ mod tests {
     #[test]
     fn a_missing_agent_fails() {
         fails(
-            refusal(&Error::NotFound("site".into())),
+            refusal(&Error::not_found("agent", "site")),
             "site was not found",
         );
     }

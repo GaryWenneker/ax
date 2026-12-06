@@ -1485,6 +1485,9 @@ test('10-02: a schedule made in the admin starts a workflow; a required input is
     await expect(edit.getByRole('combobox', { name: 'Workflow' }).locator('option')).toHaveCount(1);
     await expect(edit.getByRole('combobox', { name: 'Workflow' }).locator('option')).toHaveAttribute('value', 'e2e-targeted');
     await expect(edit.getByRole('textbox', { name: 'Input' })).toHaveValue('nightly release');
+    // Review 10-R12 S1: a save cannot switch a stored schedule between an agent and a workflow, and a
+    // duplicate is stored too, so the hint names only a new schedule.
+    await expect(edit.getByText('A stored schedule keeps what it starts. Make a new schedule to start something else.')).toBeVisible();
     await page.screenshot({ path: path.join(SHOTS, 'schedule-workflow-target-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
     await edit.getByRole('button', { name: 'Close' }).click();
 
@@ -1996,4 +1999,68 @@ test('10-R11 A2: Delete, Remove node and Remove connection keep focus in the des
   await page.keyboard.press('w');
   await expect(status(page)).toHaveText(/^Added wait node wait-\d+\.$/);
   await axeClean(page, 'designer after removals');
+});
+
+test('10-R12 A1, A2, A3: a panel change from inside the panel keeps focus in the designer; the Input hint names Check and preview', async ({ page }) => {
+  test.setTimeout(120_000);
+  await newWorkflow(page);
+  const tools = page.getByRole('toolbar', { name: 'Designer tools' });
+  for (let i = 0; i < 2; i += 1) await tools.getByRole('button', { name: /^Wait/ }).click();
+  const focusedInPanel = page.locator('.wf-panel :focus');
+
+  // A1: Tab out of a renamed Node id: the rename is applied, and focus is on the field Tab moved to.
+  await nodeOn(page, 'wait-1').click();
+  const id = panel(page).getByRole('textbox', { name: 'Node id' });
+  await id.fill('pause');
+  await id.press('Tab');
+  await expect(status(page)).toHaveText('Renamed wait-1 to pause.');
+  await expect(panel(page).getByRole('heading', { name: /Node pause/ })).toBeVisible();
+  await expect(panel(page).getByRole('textbox', { name: 'Wait (seconds)' })).toBeFocused();
+  // Tab goes on in the new panel, and Shift+Tab goes back to the renamed id.
+  await page.keyboard.press('Shift+Tab');
+  await expect(id).toBeFocused();
+  await expect(id).toHaveValue('pause');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  const need = panel(page).getByRole('combobox', { name: 'Add a need' });
+  await expect(need).toBeFocused();
+
+  // A2: Add need selects the new connection: focus is in the connection's panel, and the keys work.
+  await need.selectOption('wait-2');
+  await page.keyboard.press('Tab');
+  await expect(panel(page).getByRole('button', { name: 'Add need' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(status(page)).toHaveText('Connected: pause needs wait-2.');
+  await expect(panel(page).getByRole('heading', { name: 'Connection wait-2 to pause' })).toBeVisible();
+  await expect(focusedInPanel).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-edge="wait-2→pause"]')).toBeFocused();
+
+  // A2: a Needs item selects its connection: focus is in the connection's panel, and Delete removes it.
+  await nodeOn(page, 'pause').click();
+  await panel(page).getByRole('button', { name: 'wait-2' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(panel(page).getByRole('heading', { name: 'Connection wait-2 to pause' })).toBeVisible();
+  await expect(focusedInPanel).toHaveCount(1);
+  await page.keyboard.press('Delete');
+  await expect(status(page)).toHaveText('Removed the connection from wait-2 to pause.');
+  await expect(nodeOn(page, 'pause')).toBeFocused();
+
+  // A2: Escape on a panel button clears the selection and focus goes to the node, where the keys work.
+  await nodeOn(page, 'pause').click();
+  await panel(page).getByRole('button', { name: 'Remove node' }).focus();
+  await page.keyboard.press('Escape');
+  await expect(panel(page).getByRole('heading', { name: 'Workflow' })).toBeVisible();
+  await expect(nodeOn(page, 'pause')).toBeFocused();
+  await page.keyboard.press('w');
+  await expect(status(page)).toHaveText(/^Added wait node wait-\d+\.$/);
+  await axeClean(page, 'designer after panel changes');
+
+  // A3: the Input hint of a workflow schedule says that Check and preview refuses a required input.
+  await page.goto('/#/agents/schedules');
+  await page.getByRole('button', { name: 'New schedule' }).click();
+  const editor = page.getByRole('region', { name: 'New schedule' });
+  await editor.getByRole('radiogroup', { name: 'Starts' }).getByRole('radio', { name: 'Workflow' }).click();
+  await expect(editor.getByText('A workflow input that is required and has no default cannot be given here: Check and preview says so, and Save stays held.')).toBeVisible();
+  await expect(editor.getByText('Save says so.')).toHaveCount(0);
 });

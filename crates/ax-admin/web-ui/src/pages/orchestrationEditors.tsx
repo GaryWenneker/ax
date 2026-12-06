@@ -436,7 +436,7 @@ function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZo
             {/* A stored schedule keeps what it starts: the edit form lists only its own agent. */}
             <Segmented label="Starts" value={form.target} options={['agent', 'workflow'] as const} render={(t) => (t === 'agent' ? 'Agent' : 'Workflow')}
               disabled={editId !== null} onChange={(target) => set('target', target)} />
-            <span className="admin-field-hint">{editId !== null ? 'A stored schedule keeps what it starts. Duplicate it, or make a new one, to start something else.' : 'An agent run, or a run of a stored workflow.'}</span>
+            <span className="admin-field-hint">{editId !== null ? 'A stored schedule keeps what it starts. Make a new schedule to start something else.' : 'An agent run, or a run of a stored workflow.'}</span>
           </div>
         )}
         {form.target === 'workflow' ? (
@@ -490,7 +490,7 @@ function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZo
         <CommonFields form={form} set={set} />
         {form.target === 'workflow' ? (
           <label className="admin-field"><span className="admin-field-label">Input</span><textarea className="drawer-textarea" value={form.prompt} onChange={(e) => set('prompt', e.target.value)} />
-            <span className="admin-field-hint">Given to the workflow's nodes as {'{{input}}'}. An event adds its payload, fenced. A workflow input that is required and has no default cannot be given here: Save says so.</span>
+            <span className="admin-field-hint">Given to the workflow's nodes as {'{{input}}'}. An event adds its payload, fenced. A workflow input that is required and has no default cannot be given here: Check and preview says so, and Save stays held.</span>
           </label>
         ) : <label className="admin-field"><span className="admin-field-label">Prompt</span><textarea className="drawer-textarea" value={form.prompt} onChange={(e) => set('prompt', e.target.value)} /></label>}
       </div>
