@@ -1,0 +1,5 @@
+{"round":"P03-C03-R01","phase":"P03-C03","kind":"corrective fix round (orchestrator)","base":"b340c0e0","commit":"781e6d8c",
+ "inputs":["evidence/P03-C02-recheck-b340c0e","recheck audit of b340c0e (FAIL, 1xP3)"],
+ "fixed":{"clippy":"instructions_validation.rs FeatureCheck alias (type_complexity)","C02-A-F01":"outside_project() precheck in write_if_missing_or_stale, seed_cline_bootstrap create path, cli_only write_file; reported as kept/noted; before create_dir_all","C02-A-F05":"tests a_folder_linked_outside_the_project_is_left_alone_and_the_seed_continues (ax-policy) and a_folder_linked_outside_the_project_is_noted_and_left_alone (ax-installer)"},
+ "carried_to_P05":["C02-A-F02","C02-A-F03","C02-A-F04","C02-A-F06"],
+ "builds_run":[]}

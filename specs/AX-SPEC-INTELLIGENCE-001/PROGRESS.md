@@ -13,7 +13,7 @@ Only VERIFIED means accepted.
 | P00 | Development governance and evidence infrastructure | VERIFIED | Re-audit P00-C01-R02 PASS; L5 exception OD-03 |
 | P01 | Architecture assessment and baseline | VERIFIED | Baselines at `db04d5b`: preflight p95 4.72 ms, recall p95 3.88 ms (100k rows), slim 47.3 MB; LoCoMo dataset missing |
 | P02 | Shared capability and memory provider architecture | VERIFIED | Registry, error taxonomy, memory provider layer; boundary at `3b4a0c7` + recheck `6042d86`: clippy clean, 1045 + 392 tests pass |
-| P03 | Universal agent seeding foundation | AWAITING_VERIFICATION | Boundary at 35fa576 failed on small issues; fixed in P03-C02-R01; recheck build awaits owner yes |
+| P03 | Universal agent seeding foundation | AWAITING_VERIFICATION | Recheck at b340c0e: tests and checks pass, one clippy error; fixed with audit P3 in P03-C03-R01; small recheck awaits owner yes |
 | P04 | Interface resolution, fallback and offline operation | NOT_STARTED | |
 | P05 | Selective seeding and vendor integration | NOT_STARTED | |
 | P06 | Knowledge consolidation engine | NOT_STARTED | |

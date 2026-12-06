@@ -1,0 +1,192 @@
+     Running unittests src/lib.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/ax_capability-e7aeb351a1cbca65)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/ax_installer-9becb3cf808ed2c6)
+test result: ok. 129 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+     Running unittests src/lib.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/ax_memory-2a755b5aaa25e723)
+test result: ok. 115 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s
+     Running tests/access.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/access-0e4b0f24b3df0ebd)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+     Running tests/anchors.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/anchors-afba0e0b0fcf6426)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.62s
+     Running tests/auto_attach.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/auto_attach-c8389f5aef6307fb)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+     Running tests/backfill.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/backfill-491db9f1cc4f557b)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+     Running tests/backup.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/backup-bd6b763b521bcf09)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+     Running tests/brain.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/brain-7173c546a7f158e6)
+test result: ok. 47 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.29s
+     Running tests/brain_scale.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/brain_scale-e85d3df2dc9774cb)
+test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/build_output.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/build_output-1679e31f77dc02df)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+     Running tests/change_record_noise.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/change_record_noise-a16b8aa415604eb5)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.34s
+     Running tests/current_turn.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/current_turn-34aabe1f7de4c7bb)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+     Running tests/derived_columns.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/derived_columns-2eb4d99580453482)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+     Running tests/episodes.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/episodes-acaaf9825cacfce2)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+     Running tests/file_change_prune.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/file_change_prune-34db38c4165d93a3)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.81s
+     Running tests/file_changes.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/file_changes-018b5daa26bf9049)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+     Running tests/folder_sync.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/folder_sync-274fc3c1381e938f)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.77s
+     Running tests/foreign.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/foreign-de2cafbcbc05be50)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+     Running tests/fts_reindex.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/fts_reindex-54a0581f010339d6)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+     Running tests/history.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/history-af7d165e7d41c7e9)
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.17s
+     Running tests/list_scope.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/list_scope-d5c17792c6fc663d)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+     Running tests/memory_bench.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/memory_bench-18117a1f118e6e61)
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.58s
+     Running tests/memory_files.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/memory_files-82819f268385b0f1)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+     Running tests/memory_filter.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/memory_filter-524610d22b1de7e0)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+     Running tests/memory_links.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/memory_links-fad38246f5d92dde)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+     Running tests/memory_provider.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/memory_provider-228c3227618483d6)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+     Running tests/memory_provider_contract.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/memory_provider_contract-7094a7e4e06babb0)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.63s
+     Running tests/offline_import.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/offline_import-1eb756ba56a3ae32)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.28s
+     Running tests/pmi_sample.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/pmi_sample-a4817d348c6422bd)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+     Running tests/provenance.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/provenance-8622b66e747d6846)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+     Running tests/purge.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/purge-d7c37b3c49ec98d7)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+     Running tests/query_incident.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/query_incident-4ecf6f7b31d8f154)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+     Running tests/recall_statements.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/recall_statements-565b3cb502e4a7fb)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+     Running tests/remember_retry.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/remember_retry-21b2d929af6fae32)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+     Running tests/restore.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/restore-f2a976134e8b68c5)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+     Running tests/scope_guard.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/scope_guard-58c2f21331758eeb)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/shared_sync.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/shared_sync-936a6db009426170)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.61s
+     Running tests/sync_capture.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/sync_capture-b741c14e22f1b40b)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.65s
+     Running tests/temp_dirs.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/temp_dirs-11512fbfb825e24e)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/turns.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/turns-9f75442cde568ffa)
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.41s
+     Running tests/turns_fts.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/turns_fts-b7055a374b94b877)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+     Running tests/update_delete.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/update_delete-ec16f8b37732aced)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+     Running tests/vault.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/vault-13e7d2b8f7b78f60)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+     Running tests/vector_repair.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/vector_repair-9c1d34b48bac9ed6)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+     Running unittests src/lib.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/ax_policy-54b46129c7f9a4e3)
+test result: ok. 583 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 13.73s
+     Running tests/freshness.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/freshness-f9a8dcccfb47f2ca)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.75s
+     Running tests/instructions_validation.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/instructions_validation-410c7bf0c8f70c3d)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+     Running tests/offline_procedure.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/offline_procedure-3ee0682ddf1bfc3b)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/save_vs_index.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/save_vs_index-21d316009fa5f77d)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.37s
+     Running unittests src/lib.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/ax_remote_client-da6757e309307708)
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/main.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/ax-63f01d7492420672)
+test result: ok. 331 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.51s
+     Running tests/cli_parity_gaps.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/cli_parity_gaps-0fbf9af9eb49f295)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.74s
+     Running tests/cli_parity_turn.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/cli_parity_turn-3515fc3ffa9e6c6d)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.48s
+     Running tests/daemon_lifecycle.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/daemon_lifecycle-d716e38c62b828fb)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.97s
+     Running tests/hooks_without_ax.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/hooks_without_ax-5f15d9bd7cfbda33)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.82s
+     Running tests/init_all.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/init_all-83cb4ba6d9fb6ffa)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+     Running tests/init_gitignore.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/init_gitignore-f138195fe7377cbf)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+     Running tests/init_ides.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/init_ides-340dd04f50eeab17)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.36s
+     Running tests/intelligence_cli.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/intelligence_cli-414af29a8dabd099)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+     Running tests/memory_parity.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/memory_parity-646804e09472aedd)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.38s
+     Running tests/offload_consent.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/offload_consent-90d61df677b353e8)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.59s
+     Running tests/policy_cli.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/policy_cli-762af67fb0d091cc)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.80s
+     Running tests/project_hooks.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/project_hooks-34fd8dd4d99576a9)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.09s
+     Running tests/project_root_subdir.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/project_root_subdir-de992b8e13f12995)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.87s
+     Running tests/prompt_hook_noise.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/prompt_hook_noise-eac8fb63e611217c)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
+     Running tests/seeding_cli.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/seeding_cli-f4d2548fe1174861)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.57s
+     Running tests/server_command.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/server_command-604522f498a070d4)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.33s
+     Running tests/spec_approve.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/spec_approve-2a82d30abfc4a9b2)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+     Running tests/test_impact_errors.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/test_impact_errors-29b834a30accedd2)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+     Running tests/test_isolation.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/test_isolation-8b75c09a2d937a1f)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/uninit_confirm.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/uninit_confirm-d9973f980ff3ee5c)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.06s
+     Running tests/unlock.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/unlock-f9a1773a6db20423)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.22s
+     Running unittests src/lib.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/ax_mcp-b21e555309bc2a69)
+test result: ok. 498 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.43s
+     Running tests/catalog_payload_size.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/catalog_payload_size-ffa881c52f984040)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/context_budget_contract.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/context_budget_contract-c3d6fe08691d9626)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s
+     Running tests/graph_view.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/graph_view-0f28b97c6309ddf6)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+     Running tests/guard_paths.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/guard_paths-1df35dec51192835)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+     Running tests/ice_preflight.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/ice_preflight-35a63f887a60cfcf)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.27s
+     Running tests/index_force.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/index_force-e11b324344771668)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+     Running tests/instructions_transports.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/instructions_transports-ac25821f507afca4)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+     Running tests/neural_preflight.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/neural_preflight-f3b59930af70f767)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.48s
+     Running tests/new_tools_smoke.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/new_tools_smoke-be9c1760db264c7a)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+     Running tests/one_registry.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/one_registry-56fd65432ece48c6)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.68s
+     Running tests/preflight_standard_contract.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/preflight_standard_contract-c8be4a6532ee0d0b)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.59s
+     Running tests/project_context_isolation.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/project_context_isolation-9854469a01d88397)
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.52s
+     Running tests/remote_admin.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/remote_admin-35cc1af021231137)
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.07s
+     Running tests/remote_client_db.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/remote_client_db-26c1bc6811eaf989)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+     Running tests/remote_intelligence.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/remote_intelligence-e3f6a875de0406e2)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.42s
+     Running tests/remote_limits.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/remote_limits-bdd0e0744c4763b6)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.55s
+     Running tests/remote_mcp.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/remote_mcp-69d818784b647d01)
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.65s
+     Running tests/remote_modern.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/remote_modern-57ecade29c77e256)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.11s
+     Running tests/remote_startup.rs (/tmp/claude-0/s/412758025796/scratchpad/p03b/target/debug/deps/remote_startup-92effa87346b566c)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

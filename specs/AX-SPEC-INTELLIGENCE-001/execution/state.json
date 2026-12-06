@@ -216,7 +216,9 @@
     "P03-R05 audit (a70db0e4): FAIL",
     "P03-C01-R01 (A 2cac2311, B 01165343)",
     "boundary 35fa576 (OD-09): FAIL (1 compile error, 1 clippy, 1 test fixture, 1 environmental)",
-    "P03-C02-R01 (orchestrator)"
+    "P03-C02-R01 (orchestrator)",
+    "P03-C02 recheck b340c0e (OD-10): tests 2192/0, checks pass, clippy 1 error; audit FAIL 1xP3",
+    "P03-C03-R01 (781e6d8c)"
    ],
    "corrective": {
     "id": "P03-C01",
@@ -248,7 +250,7 @@
    },
    "corrective_2": {
     "id": "P03-C02",
-    "status": "AWAITING_RECHECK",
+    "status": "CLOSED_INTO_P03-C03",
     "budget": {
      "implementation_rounds": 1,
      "re_audits": 1
@@ -268,6 +270,25 @@
      "C01-F05",
      "C01-F06",
      "C01-F07"
+    ]
+   },
+   "corrective_3": {
+    "id": "P03-C03",
+    "status": "AWAITING_RECHECK",
+    "budget": {
+     "implementation_rounds": 1,
+     "re_audits": 1
+    },
+    "scope": [
+     "clippy type_complexity",
+     "C02-A-F01",
+     "C02-A-F05"
+    ],
+    "carried_to_P05": [
+     "C02-A-F02",
+     "C02-A-F03",
+     "C02-A-F04",
+     "C02-A-F06"
     ]
    }
   },

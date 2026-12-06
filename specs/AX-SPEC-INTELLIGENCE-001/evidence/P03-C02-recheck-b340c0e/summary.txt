@@ -1,0 +1,17 @@
+== fmt start 14:34:13
+== fmt exit=1 secs=3
+== clippy_plain start 14:34:16
+== clippy_plain exit=101 secs=34
+== clippy_intel start 14:34:50
+== clippy_intel exit=101 secs=6
+== test_libs start 14:34:56
+== test_libs exit=0 secs=71
+== test_intel start 14:36:07
+== test_intel exit=0 secs=295
+== check_slim_intel start 14:41:02
+== check_slim_intel exit=0 secs=26
+== check_slim start 14:41:28
+== check_slim exit=0 secs=18
+== check_default start 14:41:46
+== check_default exit=0 secs=39
+DONE

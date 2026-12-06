@@ -63,3 +63,5 @@
 {"ts":"2026-12-06T14:19:56Z","event":"audit.end","round":"P03-C01 re-audit","audited":"f4be0b18","result":"PASS to boundary; new 2xP3, 3xP4, 2xP5"}
 {"ts":"2026-12-06T14:27:00Z","event":"boundary.end","phase":"P03","sha":"35fa5760","result":"FAIL","evidence":"evidence/P03-boundary-35fa576"}
 {"ts":"2026-12-06T14:31:49Z","event":"round.end","round":"P03-C02-R01"}
+{"ts":"2026-12-06T14:42:25Z","event":"boundary.end","phase":"P03-C02 recheck","sha":"b340c0e0","result":"FAIL (clippy only)","evidence":"evidence/P03-C02-recheck-b340c0e"}
+{"ts":"2026-12-06T14:42:45Z","event":"round.end","round":"P03-C03-R01","commits":["781e6d8c"]}

@@ -234,3 +234,25 @@ R01 (orchestrator):
 - **C01-F01:** `ax configure --remove-internal` now reindexes the policy after a removal, as the MCP action does.
 - **C01-F02:** `managed::write_shared` takes the project root. A link, or a linked folder, that leads outside the project is not written. Seeding reports it as kept, and `ax install` CLI-only reports it in a note. A dangling link inside the project gets its target created atomically. Two new tests cover this.
 - Open (P4/P5, carried to P05): C01-F03 to F07.
+
+### P03-C02 recheck at `b340c0e` (OD-10)
+
+| Step | Exit | Result |
+|---|---|---|
+| fmt | 1 | Same 8 inherited files; no P03 hunk |
+| clippy (plain, intelligence) | 101 | `type_complexity` in `ax-policy/tests/instructions_validation.rs:211` |
+| tests (libs + intelligence) | 0 | **2192 passed, 0 failed**, 3 ignored (root-only tests skipped: F013, C02-F02 of P02, C02-F03) |
+| slim check (with/without intelligence), default check | 0 | Pass |
+
+The independent recheck audit of `b340c0e` found **FAIL** on one P3 issue (C02-A-F01): whole IDE files under a link that leads outside the project still stopped the seed. It found no write outside the project. It also reported C02-A-F02 to F04 and F06 (P4/P5, carried to P05), and C02-A-F05 (P4, no tests for the kept paths), which is fixed below.
+
+Raw extracts: [`evidence/P03-C02-recheck-b340c0e/`](evidence/P03-C02-recheck-b340c0e/).
+
+### P03-C03 corrective phase (budget: 1 fix round + 1 recheck)
+
+R01 (`781e6d8c`):
+- The clippy type is now a `FeatureCheck` alias.
+- C02-A-F01: dedicated IDE files, a new `.clinerules` and CLI-only whole files under an outside link are reported as kept. The check runs before any folder is created.
+- C02-A-F05: two tests cover a `.claude` folder linked outside the project.
+
+The recheck (clippy, and the ax-policy and ax-installer tests) needs the owner's yes.

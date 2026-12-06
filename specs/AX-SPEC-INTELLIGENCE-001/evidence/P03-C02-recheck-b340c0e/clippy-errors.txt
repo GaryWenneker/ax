@@ -1,0 +1,8 @@
+error: very complex type used. Consider factoring parts into `type` definitions
+   --> crates/ax-policy/tests/instructions_validation.rs:211:23
+    |
+211 |     let feature_sets: [(&dyn Fn(&str) -> bool, &str); 2] = [(&none, "off"), (&all, "on")];
+    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+--
+error: could not compile `ax-policy` (test "instructions_validation") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
