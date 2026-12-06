@@ -168,6 +168,9 @@ pub fn catalog(scope: SeedScope) -> &'static [Component] {
     catalog_for(scope, Audiences::CUSTOMER)
 }
 
+/// A catalog cache and the function that builds its unfiltered contents.
+type CatalogCell = (&'static OnceLock<Vec<Component>>, fn() -> Vec<Component>);
+
 /// The catalog of `scope` for `audiences`: `internal` components only when
 /// the audiences include them.
 pub fn catalog_for(scope: SeedScope, audiences: Audiences) -> &'static [Component] {
@@ -175,13 +178,12 @@ pub fn catalog_for(scope: SeedScope, audiences: Audiences) -> &'static [Componen
     static MACHINE: OnceLock<Vec<Component>> = OnceLock::new();
     static PROJECT_INTERNAL: OnceLock<Vec<Component>> = OnceLock::new();
     static MACHINE_INTERNAL: OnceLock<Vec<Component>> = OnceLock::new();
-    let (cell, all): (&OnceLock<Vec<Component>>, fn() -> Vec<Component>) =
-        match (scope, audiences.internal()) {
-            (SeedScope::Project, false) => (&PROJECT, build_project_catalog),
-            (SeedScope::Project, true) => (&PROJECT_INTERNAL, build_project_catalog),
-            (SeedScope::Machine, false) => (&MACHINE, build_machine_catalog),
-            (SeedScope::Machine, true) => (&MACHINE_INTERNAL, build_machine_catalog),
-        };
+    let (cell, all): CatalogCell = match (scope, audiences.internal()) {
+        (SeedScope::Project, false) => (&PROJECT, build_project_catalog),
+        (SeedScope::Project, true) => (&PROJECT_INTERNAL, build_project_catalog),
+        (SeedScope::Machine, false) => (&MACHINE, build_machine_catalog),
+        (SeedScope::Machine, true) => (&MACHINE_INTERNAL, build_machine_catalog),
+    };
     cell.get_or_init(|| {
         all()
             .into_iter()
