@@ -2041,6 +2041,8 @@ mod tests {
         let root = dir.path();
         std::fs::create_dir_all(root.join(".ax")).unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), root.join(".claude")).unwrap();
+        // P05: only selected integrations are seeded and checked.
+        std::fs::write(root.join("ax.json"), r#"{"agents":{"ides":["claude"]}}"#).unwrap();
 
         let (_, ide) = super::sync_policy_and_ide(root, true, false, false).unwrap();
         let outside = super::kept_outside(root, &ide);
@@ -2051,7 +2053,9 @@ mod tests {
                     && reason.contains("outside the project")),
             "{outside:?}"
         );
-        assert!(ide.fail_count > 0, "the raw check still fails");
+        // P05-R03: the seed marks a check outside the project optional, so
+        // it no longer counts as a failure even before `kept_outside`.
+        assert_eq!(ide.fail_count, 0, "{:?}", ide.checks);
         assert_eq!(
             super::ide_fail_count(&ide, &outside),
             0,

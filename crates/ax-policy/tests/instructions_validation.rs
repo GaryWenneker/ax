@@ -439,9 +439,33 @@ fn outside(content: &str) -> (&str, &str) {
     (&content[..start], &content[end..])
 }
 
+/// Record every integration in MCP mode (P05): the seed then writes every
+/// surface.
+fn select_all(root: &Path) {
+    ax_policy::config::record_integrations(
+        root,
+        &ax_policy::config::Integrations {
+            ides: ax_policy::config::KNOWN_INTEGRATIONS
+                .iter()
+                .map(|id| id.to_string())
+                .collect(),
+            mode: ax_policy::config::Mode::Mcp,
+            recorded: true,
+        },
+    )
+    .unwrap();
+}
+
+/// A project that selected every integration.
+fn project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    select_all(dir.path());
+    dir
+}
+
 /// The block a fresh customer project gets in `rel`.
 fn fresh_block(rel: &str) -> String {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project();
     seed_ide_agent_workflow(dir.path()).unwrap();
     block_of(&std::fs::read_to_string(dir.path().join(rel)).unwrap()).to_string()
 }
@@ -463,7 +487,7 @@ fn names(list: &[String], rel: &str) -> bool {
 
 #[test]
 fn seeding_keeps_user_text_around_the_block_and_is_idempotent() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project();
     let root = dir.path();
     std::fs::create_dir_all(root.join(".claude")).unwrap();
     for rel in [".claude/CLAUDE.md", "AGENTS.md"] {
@@ -492,7 +516,7 @@ fn seeding_keeps_user_text_around_the_block_and_is_idempotent() {
 
 #[test]
 fn an_edited_claude_block_is_kept_byte_for_byte_and_reported() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project();
     let root = dir.path();
     seed_ide_agent_workflow(root).unwrap();
     let path = root.join(".claude/CLAUDE.md");
@@ -517,7 +541,7 @@ fn an_edited_claude_block_is_kept_byte_for_byte_and_reported() {
 
 #[test]
 fn no_surface_of_a_customer_project_carries_internal_governance() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project();
     seed_ide_agent_workflow(dir.path()).unwrap();
     let files = tree(dir.path());
     for rel in SHARED_FILES {
@@ -540,6 +564,7 @@ fn every_shared_surface_of_an_opted_in_project_carries_the_governance() {
         r#"{"instructions": {"audience": ["customer", "internal"]}}"#,
     )
     .unwrap();
+    select_all(dir.path());
     seed_ide_agent_workflow(dir.path()).unwrap();
     let governance = AX_REPOSITORY_GOVERNANCE.trim_end();
     for rel in SHARED_FILES {

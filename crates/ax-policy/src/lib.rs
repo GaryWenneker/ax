@@ -74,11 +74,11 @@ pub use hierarchy::{
     policy_layer_dirs, policy_layers, PolicyLayer,
 };
 pub use ide_seed::{
-    seed_ide_agent_workflow, seed_ide_agent_workflow_forcing_blocks,
-    seed_ide_agent_workflow_with_force, sync_ide_bootstrap, sync_ide_bootstrap_forcing_blocks,
-    sync_ide_bootstrap_with_force, verify_ide_bootstrap, IdeSeedResult,
-    CONVERSATION_CACHE_SENTENCE, MEMORY_PROCEDURE_SENTENCE, OFFLINE_PROCEDURE_SENTENCE,
-    SESSION_ID_SENTENCE, WORKING_CONTEXT_SENTENCE,
+    manual_bootstrap, remove_ide_surfaces, seed_ide_agent_workflow,
+    seed_ide_agent_workflow_forcing_blocks, seed_ide_agent_workflow_with_force, sync_ide_bootstrap,
+    sync_ide_bootstrap_forcing_blocks, sync_ide_bootstrap_with_force, verify_ide_bootstrap,
+    IdeSeedResult, ManualSurface, CONVERSATION_CACHE_SENTENCE, MEMORY_PROCEDURE_SENTENCE,
+    OFFLINE_PROCEDURE_SENTENCE, SESSION_ID_SENTENCE, WORKING_CONTEXT_SENTENCE,
 };
 pub use index::{
     enrich_rule_row, enrich_skill_row, ensure_policy_ready, export_policy_to_files,
