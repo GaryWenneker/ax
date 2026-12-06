@@ -43,3 +43,4 @@
 {"ts":"2026-12-06T12:26:29Z","event":"audit.end","round":"P02-R05","audited":"f3f09368","result":"no P0/P1; 2xP2, 5xP3, 3xP4, 2xP5"}
 {"ts":"2026-12-06T12:26:29Z","event":"phase.open","phase":"P02-C01","budget":"1 fix + 1 recheck"}
 {"ts":"2026-12-06T12:35:23Z","event":"round.end","round":"P02-C01-R01","commit":"991ca822","fixed":["F01","F02","F03","F08","F09","F11","F12"]}
+{"ts":"2026-12-06T12:45:01Z","event":"owner.decision","id":"OD-07"}
