@@ -354,9 +354,9 @@
    "title": "Interface resolution, fallback and offline operation",
    "status": "IN_PROGRESS",
    "steps": {
-    "A": "PLANNED",
-    "B": "PLANNED",
-    "C": "PLANNED",
+    "A": "IMPLEMENTED (R01 part)",
+    "B": "IMPLEMENTED (R01 part)",
+    "C": "IMPLEMENTED (R01 part)",
     "D": "PLANNED",
     "E": "PLANNED",
     "F": "PLANNED",
@@ -364,7 +364,9 @@
     "H": "PLANNED"
    },
    "plan": "plans/P04-plan.md",
-   "rounds": []
+   "rounds": [
+    "P04-R01 (32a2a181)"
+   ]
   },
   "P05": {
    "title": "Selective seeding and vendor integration",

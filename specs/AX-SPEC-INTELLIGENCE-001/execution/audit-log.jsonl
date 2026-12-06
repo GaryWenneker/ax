@@ -70,3 +70,4 @@
 {"ts":"2026-12-06T15:03:22Z","event":"boundary.end","phase":"P03-C05 recheck","sha":"04aaa737","result":"PASS","evidence":"evidence/P03-C05-recheck-04aaa73"}
 {"ts":"2026-12-06T15:03:22Z","event":"phase.verified","phase":"P03"}
 {"ts":"2026-12-06T15:07:22Z","event":"phase.start","phase":"P04","plan":"plans/P04-plan.md"}
+{"ts":"2026-12-06T15:20:20Z","event":"round.end","round":"P04-R01","commits":["32a2a181"]}

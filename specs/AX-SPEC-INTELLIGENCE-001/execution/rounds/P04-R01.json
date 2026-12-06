@@ -1,0 +1,10 @@
+{"round":"P04-R01","phase":"P04","steps":["A","B","C"],"base":"121c8462","agent_commit":"856e39fd","integrated":"32a2a181 (clean cherry-pick)",
+ "content":"Transport::Rest; transports config (machine decides, project restricts, fail closed); Probe trait + StaticProbe; Failure<->ErrorCode round trip; disposition_for(writes); persist_in(order); resolve(capability, writes, config, probe) with exclusions; Writer::persist_via",
+ "orchestrator_decisions":{
+  "Q1 project reorder":"accepted: each transport takes the later of its machine and project slot, ties by project order; warning when the project order cannot be followed",
+  "Q2 unsupported":"accepted: a transport that does not support the operation is skipped (it is a property of that transport, not a refusal)",
+  "Q3 disabled/internal":"accepted: stop the chain (fail closed)",
+  "Q4 feature filter":"accepted: REST serves the remote host's features; no local filter",
+  "Q5 spool reason string":"kept for import compatibility; revisit in P05",
+  "Q6 spool capability list":"ax_remember and ax_session for now; R04 checks the mapping"},
+ "builds_run":[]}
