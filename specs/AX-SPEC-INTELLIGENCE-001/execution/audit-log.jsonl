@@ -77,3 +77,4 @@
 {"ts":"2026-12-06T16:31:10Z","event":"round.end","round":"P04-R04","commits":["4efa1a72","34896b69"]}
 {"ts":"2026-12-06T17:01:31Z","event":"audit.end","round":"P04-R05","audited":"3d38b2c1","result":"FAIL 1xP1 1xP2 2xP3"}
 {"ts":"2026-12-06T17:01:31Z","event":"owner.decision","id":"OD-15"}
+{"ts":"2026-12-06T17:18:10Z","event":"round.end","round":"P04-C01-R01","commits":["731d4dbc","fab9b535","2470953f","d1d358cd"]}
