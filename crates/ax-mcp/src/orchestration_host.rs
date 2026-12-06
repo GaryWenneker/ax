@@ -744,6 +744,11 @@ impl Services {
         Self { running }
     }
 
+    /// Handles that read each supervisor's health from memory, for `/health`.
+    pub fn health_handles(&self) -> Vec<ax_orchestrator::service::HealthHandle> {
+        self.running.iter().map(Supervisor::health_handle).collect()
+    }
+
     /// The health of each supervisor, for status answers.
     pub fn health(&self) -> Vec<ax_orchestrator::service::Health> {
         self.running.iter().map(Supervisor::health).collect()

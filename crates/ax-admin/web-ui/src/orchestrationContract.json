@@ -33,6 +33,7 @@
     "vendors",
     "workers",
     "overview",
+    "health",
     "schedulePreview",
     "workflowValidate",
     "limitsSet",

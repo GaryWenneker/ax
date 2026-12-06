@@ -49,6 +49,7 @@ const ACTIONS: &[&str] = &[
     "vendors",
     "workers",
     "overview",
+    "health",
     "schedulePreview",
     "workflowValidate",
     "limitsSet",
@@ -82,7 +83,7 @@ const ACTIONS: &[&str] = &[
 pub fn definition() -> Value {
     json!({
         "name": "ax_orchestration",
-        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview, agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound (cost.cap: post-hoc when the agent sets budget.maxCostUsd), unenforced (what the runtime does not enforce while the agent runs, with cost cap (post-hoc)) and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules (each with lastFire {at, outcome, reason, runId, notFiring}: the last fire attempt since the schedule was last changed or resumed, started (the reason says when the run waits for approval), skipped, refused (also a run stopped by the period limits: over budget), rate_limited, cooldown, missed or expired (a debounced fire that came due more than maxAgeSecs after its quiet period ended); notFiring is set for a refused one only: \"Not firing: <reason> — <what to do>\", the sentence the admin shows; and description: the trigger, overlap and missed policies and clock changes in words), scheduleShow (id: one schedule with its lastFire and description), scheduleUpcoming (from?, to?: milliseconds, default now to 7 days later; ids?: the fire times of every enabled cron, interval and once schedule in the window, ordered, at most 500 (capped says when more fall in it); each with scheduleId, agent, workflow (set instead of agent, which is then empty, when the schedule starts a workflow), at, atUtc, local (on the schedule's clock with offset and zone), dstShift (its offset differs from the schedule's previous entry), trigger, overlap and missed in words; unplanned: [{scheduleId, error}] names each enabled schedule whose fire times cannot be worked out, the others still listed), scheduleNext (id, count?: 1 to 100, default 10; times, entries with at, atUtc, local and overdue, and overdue, how many entries are overdue: a stored time that passed without a fire and that the missed policy still fires on the scheduler's next pass once it runs, or for a paused once when it is resumed; for an active schedule from the stored next fire time, for a paused one from now), scheduleHistory (id, limit?: {id, runs, workflowRuns, lastFire}: the schedule's agent runs and the workflow runs it started, each newest first and read by the schedule's id, and its lastFire), schedulePreview (body: the checks of a save, its target included (the workflow exists and needs no input without a default, or the agent exists), and the next 60 fire times, nothing stored), runs (id?: agent; event?: the event that started them; correlation?), run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowShow (id: the stored workflow with its version, unknownKeys (keys of the stored body ax does not know, left out) and problems (what workflowValidate finds in it now)), workflowHistory (id: its revisions, oldest first), workflowValidate (body: {valid, order, problems}: every problem at once, each {node?, edge? {from, to}, field, message}: references, required settings and bounds, connectivity, cycles, mappings and guards, unknown keys with their path, and for each agent node whether its agent exists, is enabled and approved, its runtime is ready here, its grants are present, and the node does not widen its limits; nothing stored), workflowRuns, workflowRun (id: the run with workflow, the definition it was started with, nodes and layout included), workflowTemplates (the built-in workflows, each with the agents it runs and the schedules it installs), events (type?, outcome?, correlation?, fromRun?, limit: filtered by the server; correlation and fromRun take an id or its first 8 or more characters, a shorter value is refused; newest first; each with sourceLabel, outcomeCounts per outcome and outcomeSummary), event (id: the event with its redacted payload and rows: one per schedule outcome (scheduleId, agent, workflow (set instead of agent, which is then null, when the schedule starts a workflow: runId is then a workflow run id), outcome, reason, runId) and one per listening schedule without one (paused, waiting, not_matched)), eventTypes (the event types ax records, with their source, and the custom.* rule), workers, limits (the orchestration limits of the budget settings (SPEC-11 U3): limits, each with scope (project, agent, schedule, workflow, vendor or installation), target (the agent, schedule, workflow or vendor id), period (day, week (ISO) or month (calendar), in UTC), maxRuns, maxCostUsd, perRunDefaultUsd and source (ax.json, config.json, or a setting of before 11-B not yet migrated); every limit that applies to a run binds it and the narrowest refusing one is named; source (settings, none or unreadable), raw, error and errors [{file, raw, error}] when something cannot be read (every run then needs approval); usage: each limit with scope, target, period, periodStart, periodEnd, kind (hard: checked before the run with a reservation; estimate: checked after the run), used and remaining; and agents: the cost per agent over every attempt, unknown cost in words; the limits of before 11-B are moved into the settings once while the module is on), templates. Change actions: templateInstall (newId: install under this id), limitsSet (body: one scoped limit {scope, target?, period, maxRuns?, maxCostUsd?, perRunDefaultUsd?: what a run reserves under it when its agent sets no budget.maxCostUsd}, stored in place of the limit with the same scope, target and period (installation limits in ~/.ax/config.json, the others in the project's ax.json); {scope, target?, period, remove: true} removes one; {scope, clear: true} removes every limit of the scope and entries that cannot be read; a body without scope (maxRunsPerDay, maxCostPerDayUsd, maxCostPerMonthUsd or its old name maxCostPer30DaysUsd, perRunDefaultUsd) replaces the project's day and month limits; answers with the limits report), agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDuplicate (id, newId: a copy with every other field, stored paused; refused with exists when newId is taken), scheduleDelete, schedulePause, scheduleResume, scheduleTrigger (requestId?: a repeated request is the first run), runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry (approve and retry check the budget again: past a limit the run becomes budget_exceeded; with nothing to reserve under a cost limit they are refused), killSwitch, workflowSave (refused with every problem workflowValidate finds; a body may hold layout: {nodeId: {x, y}}, which the engine ignores; id?: the stored workflow an edit starts from, a body with another id is refused), workflowRestore (id, version, basedOn?: an earlier revision as a new version, checked as a save), workflowTemplateInstall (id, newId?: a template as a new workflow, with the template's schedules stored paused and renamed after newId; refused with exists when the workflow or a schedule id is taken, and refused while an agent it runs does not exist), workflowDelete (refused while a run of the workflow is active or a schedule starts it), workflowStart (id, input?: the text of {{input}} (prompt is its older name), inputs?: values of the declared inputs, checked at start), workflowApprove (id, node: an approval node that waits, or an agent node whose run waits for run approval, whose run is then approved), workflowReject (id, node, reason?: such a node fails with the reason; the waiting run of an agent node is cancelled), workflowRetry (id, node: a new attempt of a failed, blocked or cancelled node; its skipped dependants and the workflow run go on), workflowCancel, eventEmit (type, payload?, source?, key?: record a custom.<name> event from outside ax, as `ax event emit`; run.*, git.*, spec.*, plan.* and memory.* are reserved for ax and refused, and any other type is refused because no trigger can listen to it; source is 1 to 64 of A-Z, a-z, 0-9 and . _ : @ / - and is shown as external: <source>; a repeated key is the first event, and a key never matches an event ax records itself). agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
+        "description": "Remote MCP only. Agents, schedules, workflows, runs, events, vendors and workers of this project. Read actions: module (whether the optional module is on, and its settings; opens no database), overview (counts and readiness; running, queued, waitingForApproval and blocked are SQL counts over every run, the failures, success rate and cost count the latest 200; health holds the health model), health (the one health model, as `ax worker health --json` gives it: ready and blockers; module; service from the live lease (state running, expired or none, owner, host, fencing, heartbeatAgeMs); components: the heartbeats the lease holder reported per component (scheduler, workers, ...) with ageMs and consecutiveFailures; runtimes: the cached runtime detection; database: schemaVersion, expectedVersion, busyErrors since this process started, walBytes, incident (the last integrity incident); runs: queueDepth, queued, retrying, pending, active, waitingForApproval and blocked as SQL counts; killSwitch; with the module off only the module is read), agentPreview (id, body or item {frontmatter, body} as ax_policy_manage saves it; vendor?, prompt?: the merged agent with the layers that set each field, the context a run would get, each control with whether the vendor enforces it, the cost bound (cost.cap: post-hoc when the agent sets budget.maxCostUsd), unenforced (what the runtime does not enforce while the agent runs, with cost cap (post-hoc)) and what keeps a run from starting), agentValidate (body or item: the checks of a save, nothing stored), contextOptions (the rules, skills, specs, plans and memory tags an agent can select), vendors (the matrix, detection, and readiness per vendor: installed, runtime, runnable, the matrix state; authentication is not checked), audit (the audit trail, newest first), agents, agent, agentHistory, schedules (each with lastFire {at, outcome, reason, runId, notFiring}: the last fire attempt since the schedule was last changed or resumed, started (the reason says when the run waits for approval), skipped, refused (also a run stopped by the period limits: over budget), rate_limited, cooldown, missed or expired (a debounced fire that came due more than maxAgeSecs after its quiet period ended); notFiring is set for a refused one only: \"Not firing: <reason> — <what to do>\", the sentence the admin shows; and description: the trigger, overlap and missed policies and clock changes in words), scheduleShow (id: one schedule with its lastFire and description), scheduleUpcoming (from?, to?: milliseconds, default now to 7 days later; ids?: the fire times of every enabled cron, interval and once schedule in the window, ordered, at most 500 (capped says when more fall in it); each with scheduleId, agent, workflow (set instead of agent, which is then empty, when the schedule starts a workflow), at, atUtc, local (on the schedule's clock with offset and zone), dstShift (its offset differs from the schedule's previous entry), trigger, overlap and missed in words; unplanned: [{scheduleId, error}] names each enabled schedule whose fire times cannot be worked out, the others still listed), scheduleNext (id, count?: 1 to 100, default 10; times, entries with at, atUtc, local and overdue, and overdue, how many entries are overdue: a stored time that passed without a fire and that the missed policy still fires on the scheduler's next pass once it runs, or for a paused once when it is resumed; for an active schedule from the stored next fire time, for a paused one from now), scheduleHistory (id, limit?: {id, runs, workflowRuns, lastFire}: the schedule's agent runs and the workflow runs it started, each newest first and read by the schedule's id, and its lastFire), schedulePreview (body: the checks of a save, its target included (the workflow exists and needs no input without a default, or the agent exists), and the next 60 fire times, nothing stored), runs (id?: agent; event?: the event that started them; correlation?), run (afterSeq: only the log lines after that sequence number), runSnapshot (the sealed context manifest of a run), workflows, workflowShow (id: the stored workflow with its version, unknownKeys (keys of the stored body ax does not know, left out) and problems (what workflowValidate finds in it now)), workflowHistory (id: its revisions, oldest first), workflowValidate (body: {valid, order, problems}: every problem at once, each {node?, edge? {from, to}, field, message}: references, required settings and bounds, connectivity, cycles, mappings and guards, unknown keys with their path, and for each agent node whether its agent exists, is enabled and approved, its runtime is ready here, its grants are present, and the node does not widen its limits; nothing stored), workflowRuns, workflowRun (id: the run with workflow, the definition it was started with, nodes and layout included), workflowTemplates (the built-in workflows, each with the agents it runs and the schedules it installs), events (type?, outcome?, correlation?, fromRun?, limit: filtered by the server; correlation and fromRun take an id or its first 8 or more characters, a shorter value is refused; newest first; each with sourceLabel, outcomeCounts per outcome and outcomeSummary), event (id: the event with its redacted payload and rows: one per schedule outcome (scheduleId, agent, workflow (set instead of agent, which is then null, when the schedule starts a workflow: runId is then a workflow run id), outcome, reason, runId) and one per listening schedule without one (paused, waiting, not_matched)), eventTypes (the event types ax records, with their source, and the custom.* rule), workers, limits (the orchestration limits of the budget settings (SPEC-11 U3): limits, each with scope (project, agent, schedule, workflow, vendor or installation), target (the agent, schedule, workflow or vendor id), period (day, week (ISO) or month (calendar), in UTC), maxRuns, maxCostUsd, perRunDefaultUsd and source (ax.json, config.json, or a setting of before 11-B not yet migrated); every limit that applies to a run binds it and the narrowest refusing one is named; source (settings, none or unreadable), raw, error and errors [{file, raw, error}] when something cannot be read (every run then needs approval); usage: each limit with scope, target, period, periodStart, periodEnd, kind (hard: checked before the run with a reservation; estimate: checked after the run), used and remaining; and agents: the cost per agent over every attempt, unknown cost in words; the limits of before 11-B are moved into the settings once while the module is on), templates. Change actions: templateInstall (newId: install under this id), limitsSet (body: one scoped limit {scope, target?, period, maxRuns?, maxCostUsd?, perRunDefaultUsd?: what a run reserves under it when its agent sets no budget.maxCostUsd}, stored in place of the limit with the same scope, target and period (installation limits in ~/.ax/config.json, the others in the project's ax.json); {scope, target?, period, remove: true} removes one; {scope, clear: true} removes every limit of the scope and entries that cannot be read; a body without scope (maxRunsPerDay, maxCostPerDayUsd, maxCostPerMonthUsd or its old name maxCostPer30DaysUsd, perRunDefaultUsd) replaces the project's day and month limits; answers with the limits report), agentSave, agentClone (id, newId: a new, disabled copy), agentRestore (id, version, basedOn: an earlier version as a new revision), agentEnable, agentDisable, scheduleSave, scheduleDuplicate (id, newId: a copy with every other field, stored paused; refused with exists when newId is taken), scheduleDelete, schedulePause, scheduleResume, scheduleTrigger (requestId?: a repeated request is the first run), runStart (vendor: run with this vendor; acceptUnenforced: run although the runtime does not enforce a restriction, operator only and audited), runCancel, runApprove, runRetry (approve and retry check the budget again: past a limit the run becomes budget_exceeded; with nothing to reserve under a cost limit they are refused), killSwitch, workflowSave (refused with every problem workflowValidate finds; a body may hold layout: {nodeId: {x, y}}, which the engine ignores; id?: the stored workflow an edit starts from, a body with another id is refused), workflowRestore (id, version, basedOn?: an earlier revision as a new version, checked as a save), workflowTemplateInstall (id, newId?: a template as a new workflow, with the template's schedules stored paused and renamed after newId; refused with exists when the workflow or a schedule id is taken, and refused while an agent it runs does not exist), workflowDelete (refused while a run of the workflow is active or a schedule starts it), workflowStart (id, input?: the text of {{input}} (prompt is its older name), inputs?: values of the declared inputs, checked at start), workflowApprove (id, node: an approval node that waits, or an agent node whose run waits for run approval, whose run is then approved), workflowReject (id, node, reason?: such a node fails with the reason; the waiting run of an agent node is cancelled), workflowRetry (id, node: a new attempt of a failed, blocked or cancelled node; its skipped dependants and the workflow run go on), workflowCancel, eventEmit (type, payload?, source?, key?: record a custom.<name> event from outside ax, as `ax event emit`; run.*, git.*, spec.*, plan.* and memory.* are reserved for ax and refused, and any other type is refused because no trigger can listen to it; source is 1 to 64 of A-Z, a-z, 0-9 and . _ : @ / - and is shown as external: <source>; a repeated key is the first event, and a key never matches an event ax records itself). agentSave, scheduleSave and workflowSave take create (refused with exists when the id is taken) or basedOn (the stored version the change starts from; refused with conflict when another version is stored). The server records runs and its orchestration service executes them; workers reports whether that service runs. While the module is off (Settings > Optional modules), only reading and stopping are allowed, and only on data that is stored already.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -200,40 +201,6 @@ fn agent_save_error(id: &str, error: ax_orchestrator::Error) -> String {
         .to_string(),
         other => other.to_string(),
     }
-}
-
-/// The runtimes found on this machine, checked at most once a minute: the
-/// overview is read often and each check runs version commands.
-async fn runtimes_recently(root: &Path) -> Result<(Value, i64), String> {
-    type Cached = Option<(std::time::Instant, std::path::PathBuf, Value, i64)>;
-    static CACHE: std::sync::Mutex<Cached> = std::sync::Mutex::new(None);
-    const FRESH: std::time::Duration = std::time::Duration::from_secs(60);
-    {
-        let cached = CACHE
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((at, folder, runtimes, checked)) = cached.as_ref() {
-            if folder == root && at.elapsed() < FRESH {
-                return Ok((runtimes.clone(), *checked));
-            }
-        }
-    }
-    let folder = root.to_path_buf();
-    let found = tokio::task::spawn_blocking(move || vendor::detect_runtimes(&folder))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(err)?;
-    let runtimes = value(&found)?;
-    let checked = runs::now_ms();
-    *CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((
-        std::time::Instant::now(),
-        root.to_path_buf(),
-        runtimes.clone(),
-        checked,
-    ));
-    Ok((runtimes, checked))
 }
 
 async fn open(root: &Path) -> Result<(Registry, sqlx::SqlitePool, Option<String>), String> {
@@ -623,7 +590,7 @@ async fn tool_as(
     // speaks of are the ones indexed before.
     let answered: Result<Value, String> = async {
     let stored = ax_orchestrator::has_tables(&pool).await.map_err(err)?;
-    if !module.enabled && !reads_policy && !stored {
+    if !module.enabled && !reads_policy && !stored && action != "health" {
         // Off, with nothing stored: answer without creating a table.
         return Ok(json!({
             "text": format!("{}. Nothing is stored for it in this project.", module_text(&module)),
@@ -671,7 +638,16 @@ async fn tool_as(
             let blocked = runs::blocked_among_latest(&pool, WINDOW).await.map_err(err)?;
             let workflow_approvals = workflow::waiting_approvals(&pool).await.map_err(err)?;
             let service = ax_orchestrator::service::lease_holder(&pool).await.map_err(err)?;
-            let (runtimes, runtimes_checked_at) = runtimes_recently(root).await?;
+            // The one health model (SPEC-11 U5); the run counts are SQL
+            // counts over every run, not over the window below.
+            let health = Box::pin(ax_orchestrator::health::read(root, &module, Some(&pool)))
+                .await
+                .map_err(err)?;
+            let counts = ax_orchestrator::health::run_counts(&pool).await.map_err(err)?;
+            let (runtimes, runtimes_checked_at) = match &health.runtimes {
+                Some(found) => (value(&found.found)?, Some(found.checked_at)),
+                None => (Value::Null, None),
+            };
             // A blocked run never ran: it is counted as blocked, not as a failure or
             // an attempt, and it has no cost to be unknown.
             let ran = |run: &&runs::Run| !blocked.contains(&run.id);
@@ -687,18 +663,22 @@ async fn tool_as(
                 "orchestrationEnabled": module.enabled,
                 "module": value(&module)?,
                 "service": value(&service)?,
-                // The run figures below count the latest runs only.
-                "window": { "counted": recent.len(), "limit": WINDOW, "latest": true },
+                // Failures, success rate and cost count the latest runs only;
+                // running, queued, waiting and blocked count every run.
+                "window": {
+                    "counted": recent.len(), "limit": WINDOW, "latest": true,
+                    "fields": ["recentFailures", "successRate", "knownCostUsd", "runsWithUnknownCost"],
+                },
                 "killSwitch": runs::kill_switch(&pool).await.map_err(err)?,
                 "agents": agents.len(),
                 "enabledAgents": agents.iter().filter(|agent| agent.enabled).count(),
                 "schedules": schedules.len(),
                 "activeSchedules": schedules.iter().filter(|record| record.enabled).count(),
-                "running": count("running") + count("preparing"),
-                "queued": count("queued"),
-                "waitingForApproval": count("waiting_for_approval") as i64 + workflow_approvals,
+                "running": counts.active,
+                "queued": counts.queue_depth,
+                "waitingForApproval": counts.waiting_for_approval + workflow_approvals,
                 "workflowApprovals": workflow_approvals,
-                "blocked": blocked.len(),
+                "blocked": counts.blocked,
                 "recentFailures": count("failed") + count("timed_out"),
                 "successRate": (finished > 0).then(|| count("completed") as f64 / finished as f64),
                 "knownCostUsd": recent.iter().filter_map(|run| run.cost_usd).sum::<f64>(),
@@ -709,9 +689,26 @@ async fn tool_as(
                     "runtimes": runtimes,
                     "runtimesCheckedAt": runtimes_checked_at,
                 },
+                "health": value(&health)?,
                 "upcoming": schedules.iter().filter_map(|record| record.next_run_at.map(|at| json!({ "schedule": record.schedule.id, "at": at }))).collect::<Vec<_>>(),
             });
             ("Overview".to_string(), data)
+        }
+        "health" => {
+            // With the module off nothing but the module is read (N1).
+            let health = Box::pin(ax_orchestrator::health::read(
+                root,
+                &module,
+                module.enabled.then_some(&pool),
+            ))
+            .await
+            .map_err(err)?;
+            let summary = if health.ready {
+                "Ready: runs can execute here".to_string()
+            } else {
+                format!("Not ready: {}", health.blockers.join("; "))
+            };
+            (summary, value(&health)?)
         }
         "agents" => {
             let agents = registry.list(true).await.map_err(err)?;

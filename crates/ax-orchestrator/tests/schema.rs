@@ -1,6 +1,6 @@
 //! SPEC-04 R14: the orchestrator schema is versioned and repairs older stores.
 
-use ax_orchestrator::{ensure_schema, has_tables, schema_version, SCHEMA_VERSION};
+use ax_orchestrator::{ensure_schema, has_tables, recheck_schema, schema_version, SCHEMA_VERSION};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
 use std::path::Path;
@@ -267,7 +267,7 @@ async fn s7_step_six_adds_turns_and_the_vendor_session() {
     )
     .await;
     assert_eq!(schema_version(&pool).await.unwrap(), 5);
-    ensure_schema(&pool).await.unwrap();
+    recheck_schema(&pool).await.unwrap();
     assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
     let have = columns(&pool, "orch_runs").await;
     for wanted in ["turns", "vendor_session"] {
@@ -315,7 +315,7 @@ async fn s8_step_nine_moves_outside_dedupe_keys_to_their_namespace() {
     )
     .await;
     assert_eq!(schema_version(&pool).await.unwrap(), 8);
-    ensure_schema(&pool).await.unwrap();
+    recheck_schema(&pool).await.unwrap();
     assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
     let keys: Vec<(String, Option<String>)> =
         sqlx::query_as("SELECT id, dedupe_key FROM orch_events ORDER BY at")
@@ -397,7 +397,7 @@ async fn s9_step_ten_adds_the_claim_lease_of_an_event() {
     )
     .await;
     assert_eq!(schema_version(&pool).await.unwrap(), 9);
-    ensure_schema(&pool).await.unwrap();
+    recheck_schema(&pool).await.unwrap();
     assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
     const { assert!(SCHEMA_VERSION >= 10) };
     let have = columns(&pool, "orch_events").await;
@@ -439,7 +439,7 @@ async fn s10_step_twelve_adds_workflow_inputs_and_node_outputs() {
     )
     .await;
     assert_eq!(schema_version(&pool).await.unwrap(), 11);
-    ensure_schema(&pool).await.unwrap();
+    recheck_schema(&pool).await.unwrap();
     assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
     const { assert!(SCHEMA_VERSION >= 12) };
     let runs = columns(&pool, "orch_workflow_runs").await;
@@ -493,7 +493,7 @@ async fn s11_step_thirteen_adds_node_limits_attempts_and_workflow_targets() {
     )
     .await;
     assert_eq!(schema_version(&pool).await.unwrap(), 12);
-    ensure_schema(&pool).await.unwrap();
+    recheck_schema(&pool).await.unwrap();
     assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
     const { assert!(SCHEMA_VERSION >= 13) };
     assert!(columns(&pool, "orch_runs")
@@ -541,7 +541,7 @@ async fn s12_step_fourteen_adds_the_retry_epoch_of_a_workflow_run() {
     )
     .await;
     assert_eq!(schema_version(&pool).await.unwrap(), 13);
-    ensure_schema(&pool).await.unwrap();
+    recheck_schema(&pool).await.unwrap();
     assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
     const { assert!(SCHEMA_VERSION >= 14) };
     let epoch: i64 = sqlx::query_scalar("SELECT epoch FROM orch_workflow_runs WHERE id = 'w1'")
@@ -568,7 +568,7 @@ async fn s13_step_fifteen_indexes_the_workflow_runs_of_a_schedule() {
     )
     .await;
     assert_eq!(schema_version(&pool).await.unwrap(), 14);
-    ensure_schema(&pool).await.unwrap();
+    recheck_schema(&pool).await.unwrap();
     assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
     const { assert!(SCHEMA_VERSION >= 15) };
     let index: Option<String> = sqlx::query_scalar(
@@ -663,4 +663,121 @@ async fn s14_step_sixteen_moves_each_run_into_the_budget_ledger() {
         .await
         .unwrap();
     assert_eq!(count, 3);
+}
+
+/// The indexes of the hot reads (SPEC-11 U8), by name.
+const HOT_INDEXES: [&str; 10] = [
+    "orch_runs_created",
+    "orch_runs_agent",
+    "orch_runs_schedule",
+    "orch_runs_workflow_run",
+    "orch_runs_ended",
+    "orch_events_pending",
+    "orch_events_at",
+    "orch_events_type",
+    "orch_workflow_runs_workflow",
+    "orch_workflow_runs_created",
+];
+
+async fn indexes(pool: &SqlitePool) -> Vec<String> {
+    sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// SPEC-11 U8: step 17 adds the indexes of the hot reads, to a store of the
+/// 2026.3.0 schema and to one that recorded step 16; the rows stay. A new
+/// store has them too.
+#[tokio::test]
+async fn s15_step_seventeen_indexes_the_hot_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    // From the first release.
+    let first = open(&dir.path().join("first.db"), false).await;
+    script(&first, FIRST_RELEASE).await;
+    script(
+        &first,
+        "INSERT INTO orch_runs (id, agent_id, state, trigger_kind, created_at)
+             VALUES ('r1', 'a', 'completed', 'manual', 1)",
+    )
+    .await;
+    ensure_schema(&first).await.unwrap();
+    const { assert!(SCHEMA_VERSION >= 17) };
+    assert_eq!(schema_version(&first).await.unwrap(), SCHEMA_VERSION);
+    let have = indexes(&first).await;
+    for wanted in HOT_INDEXES {
+        assert!(have.iter().any(|name| name == wanted), "{wanted}: {have:?}");
+    }
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM orch_runs")
+        .fetch_one(&first)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1);
+    // From a store as step 16 left it.
+    let older = open(&dir.path().join("older.db"), false).await;
+    ensure_schema(&older).await.unwrap();
+    let mut drop = String::new();
+    for name in HOT_INDEXES {
+        drop.push_str(&format!("DROP INDEX IF EXISTS {name};"));
+    }
+    drop.push_str(
+        "INSERT INTO orch_runs (id, agent_id, state, trigger_kind, created_at)
+             VALUES ('r2', 'a', 'queued', 'manual', 2);
+         DELETE FROM orch_schema_version WHERE step >= 17",
+    );
+    script(&older, &drop).await;
+    assert_eq!(schema_version(&older).await.unwrap(), 16);
+    recheck_schema(&older).await.unwrap();
+    assert_eq!(schema_version(&older).await.unwrap(), SCHEMA_VERSION);
+    let have = indexes(&older).await;
+    for wanted in HOT_INDEXES {
+        assert!(have.iter().any(|name| name == wanted), "{wanted}: {have:?}");
+    }
+    // A new store.
+    let fresh = open(&dir.path().join("fresh.db"), false).await;
+    ensure_schema(&fresh).await.unwrap();
+    let have = indexes(&fresh).await;
+    for wanted in HOT_INDEXES {
+        assert!(have.iter().any(|name| name == wanted), "{wanted}: {have:?}");
+    }
+}
+
+/// SPEC-11 U8: the schema is checked once per pool, not on every call. A
+/// pool that checked does not read the version again (here the recorded
+/// steps are removed behind its back and it does not notice); a new pool on
+/// the same file checks and brings it forward; `recheck_schema` checks again.
+#[tokio::test]
+async fn s16_the_schema_is_checked_once_per_pool() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let pool = open(&path, false).await;
+    ensure_schema(&pool).await.unwrap();
+    // Another connection removes the record of every step.
+    let other = open(&path, false).await;
+    script(&other, "DELETE FROM orch_schema_version").await;
+    other.close().await;
+    // The checked pool does not look again: nothing is recorded anew.
+    ensure_schema(&pool).await.unwrap();
+    assert_eq!(schema_version(&pool).await.unwrap(), 0, "not checked again");
+    // A clone is the same pool.
+    ensure_schema(&pool.clone()).await.unwrap();
+    assert_eq!(schema_version(&pool).await.unwrap(), 0);
+    // A new pool checks once.
+    let next = open(&path, false).await;
+    ensure_schema(&next).await.unwrap();
+    assert_eq!(schema_version(&next).await.unwrap(), SCHEMA_VERSION);
+    // `recheck_schema` forgets the check of this pool and checks again.
+    script(&next, "DELETE FROM orch_schema_version WHERE step >= 17").await;
+    recheck_schema(&next).await.unwrap();
+    assert_eq!(schema_version(&next).await.unwrap(), SCHEMA_VERSION);
+    // A check that failed is not remembered: the next call checks again.
+    let broken = open(&dir.path().join("b.db"), false).await;
+    script(&broken, FIRST_RELEASE).await;
+    script(
+        &broken,
+        "DROP TABLE orch_audit; CREATE TABLE orch_audit (id INTEGER PRIMARY KEY)",
+    )
+    .await;
+    assert!(ensure_schema(&broken).await.is_err());
+    assert!(ensure_schema(&broken).await.is_err(), "checked again");
 }

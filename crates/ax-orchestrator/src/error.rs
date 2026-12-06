@@ -97,7 +97,10 @@ pub enum Error {
 
 impl From<sqlx::Error> for Error {
     fn from(error: sqlx::Error) -> Self {
-        Error::Storage(error.to_string())
+        let message = error.to_string();
+        // A busy error is counted for the health model (SPEC-11 U5).
+        ax_utils::sqlite_busy::note(&message);
+        Error::Storage(message)
     }
 }
 

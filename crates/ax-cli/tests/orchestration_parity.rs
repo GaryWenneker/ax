@@ -2052,3 +2052,105 @@ fn with_the_module_off_ax_budget_opens_no_orchestrator_database() {
         "not a database"
     );
 }
+
+/// SPEC-11 U5 (scenario 9), `cli-mcp-parity`: `ax worker health --json` is
+/// the health model MCP `health` gives: the same fields and the same SQL
+/// counts; with the module off only the module is read.
+#[test]
+fn worker_health_is_the_health_model_of_mcp_health() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    // Tables exist once the module was used; queued runs are counted by SQL.
+    ok(root, &["run", "kill-switch", "status"]);
+    let db = root.join(".ax").join("ax.db");
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO orch_runs (id, agent_id, state, trigger_kind, created_at)
+             VALUES ('q1', 'helper', 'queued', 'manual', 1), ('q2', 'helper', 'queued', 'manual', 2),
+                    ('w1', 'helper', 'waiting_for_approval', 'manual', 3)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    });
+    let cli = json_of(&ok(root, &["worker", "health", "--json"]));
+    let mcp = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        ax_mcp::remote::orchestration::tool(
+            root,
+            &serde_json::json!({"action": "health"}),
+            "tester",
+        )
+        .await
+        .unwrap()
+    });
+    for report in [&cli, &mcp] {
+        assert_eq!(report["module"]["enabled"], true, "{report}");
+        assert_eq!(report["runs"]["queued"], 2, "{report}");
+        assert_eq!(report["runs"]["waitingForApproval"], 1, "{report}");
+        assert_eq!(report["service"]["state"], "none", "{report}");
+        assert_eq!(
+            report["database"]["schemaVersion"],
+            ax_orchestrator::SCHEMA_VERSION,
+            "{report}"
+        );
+        assert_eq!(report["ready"], false, "{report}");
+    }
+    let keys = |value: &serde_json::Value| -> Vec<String> {
+        // MCP answers carry their summary as `text` besides the data.
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|key| *key != "text")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(keys(&cli), keys(&mcp));
+    assert_eq!(cli["runs"], mcp["runs"]);
+    assert_eq!(cli["blockers"], mcp["blockers"]);
+    let text = ok(root, &["worker", "health"]);
+    assert!(
+        text.contains("not ready") && text.contains("2 queued"),
+        "{text}"
+    );
+
+    // Off: only the module is read. This project only: the machine setting
+    // is shared with the other tests.
+    ok(
+        root,
+        &["settings", "set", "orchestration.project.enabled=false"],
+    );
+    let off = json_of(&ok(root, &["worker", "health", "--json"]));
+    assert_eq!(off["module"]["enabled"], false, "{off}");
+    assert!(off["database"].is_null() && off["runs"].is_null(), "{off}");
+    assert_eq!(off["service"]["state"], "not read", "{off}");
+}
+
+/// SPEC-11 Q11-12: `ax run prune` reports the retention that applies, 90
+/// days for logs and 365 for run rows unless set, and changes either.
+#[test]
+fn run_prune_reports_and_changes_the_default_retention() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let report = json_of(&ok(root, &["run", "prune"]));
+    assert_eq!(report["automaticAfterDays"], 90, "{report}");
+    assert_eq!(report["automaticRunsAfterDays"], 365, "{report}");
+    assert_eq!(report["audit"], "never pruned automatically", "{report}");
+    let report = json_of(&ok(
+        root,
+        &["run", "prune", "--auto-days", "30", "--auto-run-days", "0"],
+    ));
+    assert_eq!(report["automaticAfterDays"], 30, "{report}");
+    assert!(report["automaticRunsAfterDays"].is_null(), "{report}");
+    let report = json_of(&ok(root, &["run", "prune", "--run-days", "400"]));
+    assert_eq!(report["prunedRuns"]["runs"], 0, "{report}");
+    assert!(refused(root, &["run", "prune", "--run-days", "0"]).contains("--run-days"));
+}

@@ -405,15 +405,30 @@ pub enum RunCommand {
     },
     /// Compare the output of two runs line by line
     Diff { first: String, second: String },
-    /// Remove logs, snapshots and output of runs that ended more than --days ago
+    /// Prune now, or set the automatic retention: by default the service
+    /// prunes logs, snapshots and output after 90 days and run rows with their
+    /// events after 365 days; the audit is never pruned
     Prune {
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Remove the logs, snapshots and output of runs that ended more than this many days ago"
+        )]
         days: Option<i64>,
         #[arg(
             long,
-            help = "Let the scheduler prune by itself after this many days (0 turns it off)"
+            help = "Remove finished run rows and their events that ended more than this many days ago"
+        )]
+        run_days: Option<i64>,
+        #[arg(
+            long,
+            help = "Automatic pruning of logs, snapshots and output after this many days (default 90; 0 turns it off)"
         )]
         auto_days: Option<i64>,
+        #[arg(
+            long,
+            help = "Automatic pruning of finished run rows and their events after this many days (default 365; 0 turns it off)"
+        )]
+        auto_run_days: Option<i64>,
     },
     /// Stop everything: on, off or status
     KillSwitch { state: String },
@@ -695,6 +710,12 @@ pub enum WorkerCommand {
     /// What the local worker can run
     Status {
         #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Whether runs can execute here: the module, the service lease and its
+    /// heartbeats, runtimes, database and run counts (MCP `health`)
+    Health {
+        #[arg(long, help = "JSON output: the health model as MCP `health` gives it")]
         json: bool,
     },
 }
@@ -1146,7 +1167,9 @@ fn run_operations(command: &RunCommand) -> Vec<Operation> {
         C::Approve { .. } => Operation::Approve,
         C::Prune {
             days: None,
+            run_days: None,
             auto_days: None,
+            auto_run_days: None,
         } => Operation::Read,
         C::Prune { .. } => Operation::Prune,
         C::KillSwitch { state } if state == "on" => Operation::KillSwitchOn,
@@ -2526,24 +2549,48 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             lines.iter().for_each(|line| println!("{line}"));
             Ok(())
         }
-        RunCommand::Prune { days, auto_days } => {
+        RunCommand::Prune {
+            days,
+            run_days,
+            auto_days,
+            auto_run_days,
+        } => {
             if let Some(auto) = auto_days {
                 let setting = (auto > 0).then_some(auto);
                 runs::set_retention_days(pool, setting, &who)
                     .await
                     .map_err(err)?;
             }
+            if let Some(auto) = auto_run_days {
+                let setting = (auto > 0).then_some(auto);
+                runs::set_run_retention_days(pool, setting, &who)
+                    .await
+                    .map_err(err)?;
+            }
+            let retention = runs::retention(pool).await.map_err(err)?;
             let mut report = serde_json::json!({
-                "automaticAfterDays": runs::retention_days(pool).await.map_err(err)?,
+                "automaticAfterDays": retention.log_days,
+                "automaticRunsAfterDays": retention.run_days,
+                "retention": retention,
+                "audit": "never pruned automatically",
             });
             if let Some(days) = days {
                 if days < 1 {
                     return Err("--days is at least 1".into());
                 }
-                let pruned = runs::prune(pool, runs::now_ms() - days * 86_400_000)
+                let pruned = runs::prune(pool, runs::now_ms() - days * runs::DAY_MS)
                     .await
                     .map_err(err)?;
                 report["pruned"] = serde_json::to_value(pruned).map_err(err)?;
+            }
+            if let Some(days) = run_days {
+                if days < 1 {
+                    return Err("--run-days is at least 1".into());
+                }
+                let pruned = runs::prune_runs(pool, runs::now_ms() - days * runs::DAY_MS)
+                    .await
+                    .map_err(err)?;
+                report["prunedRuns"] = serde_json::to_value(pruned).map_err(err)?;
             }
             print_json(&report)
         }
@@ -2676,7 +2723,10 @@ pub async fn run_vendor(command: VendorCommand) -> Result<(), String> {
 
 pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
     let root = resolve_project_root(None);
-    let (WorkerCommand::List { json } | WorkerCommand::Status { json }) = command;
+    let json = match command {
+        WorkerCommand::Health { json } => return run_health(&root, json).await,
+        WorkerCommand::List { json } | WorkerCommand::Status { json } => json,
+    };
     // A status read: no database is opened.
     let module = module_source(&root).status();
     let folder = root.clone();
@@ -2723,6 +2773,107 @@ pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
         ),
         Some(holder) => println!("service: not running (last held by {})", holder.owner),
         None => println!("service: not running"),
+    }
+    Ok(())
+}
+
+/// `ax worker health`: the one health model (SPEC-11 U5), as MCP `health`
+/// reads it. With the module off only the module is read: no database is
+/// opened and no runtime is detected.
+async fn run_health(root: &Path, json: bool) -> Result<(), String> {
+    let module = module_source(root).status();
+    let database = root.join(".ax").join("ax.db");
+    let opened = if module.enabled && database.is_file() {
+        Some(ax_db::Database::open(&database).await.map_err(err)?)
+    } else {
+        None
+    };
+    let health = Box::pin(ax_orchestrator::health::read(
+        root,
+        &module,
+        opened.as_ref().map(|db| db.pool()),
+    ))
+    .await
+    .map_err(err)?;
+    if json {
+        return print_json(&health);
+    }
+    if health.ready {
+        println!("ready: runs can execute here");
+    } else {
+        println!("not ready:");
+        for blocker in &health.blockers {
+            println!("  - {blocker}");
+        }
+    }
+    println!(
+        "module:   {}",
+        if health.module.enabled { "on" } else { "off" }
+    );
+    let service = &health.service;
+    match service.state.as_str() {
+        "running" | "expired" => println!(
+            "service:  {} in {} ({}), heartbeat {} ms ago",
+            service.state,
+            service.owner.as_deref().unwrap_or("-"),
+            service.host.as_deref().unwrap_or("-"),
+            service.heartbeat_age_ms.unwrap_or_default()
+        ),
+        other => println!("service:  {other}"),
+    }
+    for (name, component) in &health.components {
+        println!(
+            "  {name:<12} last ok {} ago, {} failures in a row",
+            component
+                .age_ms
+                .map(|age| format!("{age} ms"))
+                .unwrap_or_else(|| "never".into()),
+            component.consecutive_failures
+        );
+    }
+    if let Some(runtimes) = &health.runtimes {
+        let names: Vec<_> = runtimes.found.iter().map(|d| d.vendor.as_str()).collect();
+        println!(
+            "runtimes: {}",
+            if names.is_empty() {
+                "none found".to_string()
+            } else {
+                names.join(", ")
+            }
+        );
+    }
+    if let Some(database) = &health.database {
+        println!(
+            "database: schema step {} of {}, {} busy errors since start, WAL {}, {}",
+            database.schema_version,
+            database.expected_version,
+            database.busy_errors,
+            database
+                .wal_bytes
+                .map(|bytes| format!("{bytes} bytes"))
+                .unwrap_or_else(|| "none".into()),
+            if database.incident.is_some() {
+                "an integrity incident is recorded"
+            } else {
+                "no integrity incident"
+            }
+        );
+    }
+    if let Some(runs) = &health.runs {
+        println!(
+            "runs:     {} in the queue ({} queued, {} retrying, {} pending), {} active, \
+             {} waiting for approval, {} blocked",
+            runs.queue_depth,
+            runs.queued,
+            runs.retrying,
+            runs.pending,
+            runs.active,
+            runs.waiting_for_approval,
+            runs.blocked
+        );
+    }
+    if let Some(on) = health.kill_switch {
+        println!("kill switch: {}", if on { "on" } else { "off" });
     }
     Ok(())
 }

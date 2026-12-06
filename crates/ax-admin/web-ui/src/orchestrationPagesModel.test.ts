@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { auditRows, budgetView, eventRows, knownCost, limitBody, limitForm, limitName, overviewFacts, removeBody } from './orchestrationPagesModel.ts';
+import { auditRows, budgetView, eventRows, healthRows, knownCost, limitBody, limitForm, limitName, overviewFacts, removeBody } from './orchestrationPagesModel.ts';
 
 const OVERVIEW = {
   orchestrationEnabled: true,
@@ -56,6 +56,57 @@ test('a missing figure reads "not reported", never 0; readiness says what is mis
   assert.equal(readiness.get('readiness.runtimes')?.ok, false);
   assert.equal(readiness.get('killSwitch')?.ok, false);
   assert.equal(view.killSwitch, true);
+});
+
+const HEALTH = {
+  checkedAt: 1_700_000_010_000,
+  ready: false,
+  blockers: ['the kill switch is on: no run starts until it is turned off'],
+  module: { enabled: true },
+  service: { state: 'running', live: true, owner: 'remote-mcp-1-ab', host: 'remote-mcp', heartbeatAgeMs: 4_000, slots: 4, busy: 1 },
+  components: {
+    scheduler: { lastOkAt: 1_700_000_007_000, ageMs: 3_000, consecutiveFailures: 0, runs: 9, restarts: 0 },
+    workers: { lastOkAt: 1_700_000_000_000, ageMs: 10_000, consecutiveFailures: 3, runs: 2, restarts: 0, lastError: 'claim failed' },
+  },
+  runtimes: { ready: true, checkedAt: 1_700_000_000_000, found: [{ vendor: 'claude', version: '2.1.0' }] },
+  database: { schemaVersion: 17, expectedVersion: 17, busyErrors: 2, walBytes: 2048, incident: null },
+  runs: { queueDepth: 7, queued: 5, retrying: 1, pending: 1, active: 2, waitingForApproval: 1, blocked: 3 },
+  killSwitch: true,
+};
+
+test('SPEC-11 U5: the health card shows each field of the health model with its source field', () => {
+  const rows = healthRows({ ...OVERVIEW, health: HEALTH });
+  assert.ok(rows);
+  const byField = new Map(rows.map((row) => [row.field, row]));
+  assert.equal(byField.get('health.ready')?.ok, false);
+  assert.match(byField.get('health.ready')?.value ?? '', /kill switch is on/);
+  assert.match(byField.get('health.service')?.value ?? '', /running in remote-mcp-1-ab \(remote-mcp\), heartbeat 4 s ago/);
+  assert.equal(byField.get('health.service')?.ok, true);
+  assert.match(byField.get('health.components.scheduler')?.value ?? '', /last ok 3 s ago/);
+  assert.equal(byField.get('health.components.scheduler')?.ok, true);
+  assert.match(byField.get('health.components.workers')?.value ?? '', /3 failures in a row: claim failed/);
+  assert.equal(byField.get('health.components.workers')?.ok, false);
+  assert.equal(byField.get('health.database.schemaVersion')?.value, 'step 17 of 17');
+  assert.equal(byField.get('health.database.busyErrors')?.value, '2 since the server started');
+  assert.equal(byField.get('health.database.walBytes')?.value, '2.0 KB');
+  assert.equal(byField.get('health.database.incident')?.value, 'none recorded');
+  assert.equal(byField.get('health.runs.queueDepth')?.value, '7 (5 queued, 1 retrying, 1 pending)');
+  assert.match(byField.get('health.runtimes')?.value ?? '', /claude 2\.1\.0/);
+  // An incident and an old schema are named, not hidden.
+  const bad = healthRows({ health: { ...HEALTH, database: { ...HEALTH.database, schemaVersion: 16, incident: { ok: false, findings: [{ code: 'sql_error' }] } } } });
+  const badByField = new Map((bad ?? []).map((row) => [row.field, row]));
+  assert.equal(badByField.get('health.database.schemaVersion')?.ok, false);
+  assert.equal(badByField.get('health.database.incident')?.ok, false);
+  assert.match(badByField.get('health.database.incident')?.value ?? '', /ax db repair/);
+  // Without the model (an older server, or the module off) there is no card, and nothing is made up.
+  assert.equal(healthRows(OVERVIEW), null);
+  const off = healthRows({ health: { ready: false, blockers: ['the module is off: off'], module: { enabled: false }, service: { state: 'not read' }, components: {}, runtimes: null, database: null, runs: null } });
+  assert.deepEqual(off?.map((row) => row.field), ['health.ready', 'health.service']);
+});
+
+test('SPEC-11 U5: the window names the figures it counts; the others count every run', () => {
+  const view = overviewFacts({ ...OVERVIEW, window: { counted: 120, limit: 200, latest: true, fields: ['recentFailures', 'successRate', 'knownCostUsd', 'runsWithUnknownCost'] } });
+  assert.equal(view.window, 'Failures, success rate and cost count the latest 120 runs (at most 200); running, queued, waiting and blocked count every run.');
 });
 
 test('U8: cost is known, unknown, or both, never zero for unknown', () => {

@@ -1724,3 +1724,75 @@ async fn schedule_save_refuses_a_switch_between_agent_and_workflow() {
         .await;
     assert_eq!(copy["schedule"]["workflow"], json!("review"), "{copy}");
 }
+
+/// SPEC-11 U5, scenario 9 (server side): `health` is the one health model
+/// and the overview carries it; the overview's running, queued, waiting and
+/// blocked figures are SQL counts over every run, not over its window of
+/// the latest 200.
+#[tokio::test]
+async fn health_is_the_one_model_and_the_overview_counts_every_run() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    // 205 old queued runs behind 250 newer finished ones: the latest 200
+    // hold none of the queued.
+    let mut rows = Vec::new();
+    for i in 0..205 {
+        rows.push(format!("('q{i}', 'helper', 'queued', 'manual', {i})"));
+    }
+    for i in 0..250 {
+        rows.push(format!(
+            "('c{i}', 'helper', 'completed', 'manual', {})",
+            10_000 + i
+        ));
+    }
+    p.sql(&format!(
+        "INSERT INTO orch_runs (id, agent_id, state, trigger_kind, created_at) VALUES {}",
+        rows.join(", ")
+    ))
+    .await;
+    let overview = p.ok(json!({"action": "overview"})).await;
+    assert_eq!(overview["queued"], json!(205), "{}", overview["queued"]);
+    assert_eq!(overview["window"]["counted"], json!(200));
+    assert_eq!(overview["health"]["runs"]["queued"], json!(205));
+
+    let health = p.ok(json!({"action": "health"})).await;
+    assert_eq!(health["runs"]["queueDepth"], json!(205), "{health}");
+    assert_eq!(health["module"]["enabled"], json!(true), "{health}");
+    assert_eq!(health["service"]["state"], json!("none"), "{health}");
+    assert_eq!(
+        health["database"]["schemaVersion"],
+        json!(ax_orchestrator::SCHEMA_VERSION),
+        "{health}"
+    );
+    assert!(health["database"]["busyErrors"].is_u64(), "{health}");
+    assert!(health["database"]["walBytes"].is_u64(), "{health}");
+    assert!(health["runtimes"]["found"].is_array(), "{health}");
+    assert_eq!(health["ready"], json!(false), "no service runs");
+    assert!(
+        health["blockers"].as_array().unwrap().iter().any(|b| b
+            .as_str()
+            .unwrap()
+            .contains("no orchestration service runs")),
+        "{health}"
+    );
+    assert!(health["sources"]["runs"].as_str().unwrap().contains("SQL"));
+}
+
+/// With the module off, `health` says so and reads nothing else: no
+/// orchestration table is created.
+#[tokio::test]
+async fn health_while_the_module_is_off_reads_nothing_else() {
+    let p = Project::new().await;
+    std::fs::write(
+        p.dir.path().join("ax.json"),
+        r#"{"orchestration":{"enabled":false}}"#,
+    )
+    .unwrap();
+    let health = p.ok(json!({"action": "health"})).await;
+    assert_eq!(health["module"]["enabled"], json!(false), "{health}");
+    assert_eq!(health["service"]["state"], json!("not read"), "{health}");
+    assert!(health["database"].is_null(), "{health}");
+    assert!(health["runs"].is_null(), "{health}");
+    assert!(health["runtimes"].is_null(), "{health}");
+    assert!(!ax_orchestrator::has_tables(p.db.pool()).await.unwrap());
+}

@@ -1620,6 +1620,23 @@ pub async fn run_definition(pool: &SqlitePool, id: &str) -> Result<Value> {
     serde_json::from_str(&body).map_err(|e| Error::Invalid(e.to_string()))
 }
 
+/// The agent runs of workflow run `?1`, oldest first (index
+/// `orch_runs_workflow_run`).
+pub(crate) const RUNS_OF_WORKFLOW_RUN_SQL: &str =
+    "SELECT id FROM orch_runs WHERE workflow_run_id = ?1 ORDER BY created_at, id";
+
+/// The read of [`history`], with a condition only when a workflow is given,
+/// so the per-workflow and time indexes serve it (SPEC-11 U8).
+pub(crate) fn history_sql(of_workflow: bool) -> String {
+    if of_workflow {
+        "SELECT id FROM orch_workflow_runs WHERE workflow_id = ?1
+         ORDER BY created_at DESC LIMIT ?2"
+            .to_string()
+    } else {
+        "SELECT id FROM orch_workflow_runs ORDER BY created_at DESC LIMIT ?1".to_string()
+    }
+}
+
 /// Workflow runs, newest first.
 pub async fn history(
     pool: &SqlitePool,
@@ -1627,14 +1644,12 @@ pub async fn history(
     limit: i64,
 ) -> Result<Vec<WorkflowRun>> {
     ensure_schema(pool).await?;
-    let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM orch_workflow_runs WHERE (?1 IS NULL OR workflow_id = ?1)
-         ORDER BY created_at DESC LIMIT ?2",
-    )
-    .bind(workflow)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?;
+    let read = sqlx::query_scalar(sqlx::AssertSqlSafe(history_sql(workflow.is_some())));
+    let read = match workflow {
+        Some(workflow) => read.bind(workflow),
+        None => read,
+    };
+    let ids: Vec<String> = read.bind(limit).fetch_all(pool).await?;
     let mut found = Vec::new();
     for id in ids {
         found.push(status(pool, &id).await?);
@@ -3079,12 +3094,10 @@ pub async fn cancel(registry: &Registry, id: &str, actor: &str) -> Result<Workfl
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    let agent_runs: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM orch_runs WHERE workflow_run_id = ?1 ORDER BY created_at, id",
-    )
-    .bind(id)
-    .fetch_all(&mut *tx)
-    .await?;
+    let agent_runs: Vec<String> = sqlx::query_scalar(RUNS_OF_WORKFLOW_RUN_SQL)
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
     let mut stopped = Vec::new();
     for run in agent_runs {
         if runs::cancel_in(&mut tx, &run, actor).await? {

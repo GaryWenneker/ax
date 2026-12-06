@@ -352,6 +352,11 @@ pub struct FireGuard {
 
 const HOUR_MS: i64 = 3_600_000;
 
+/// Runs of schedule `?1` created after `?3`, the run `?2` left out.
+pub(crate) const SCHEDULE_RUNS_LAST_HOUR_SQL: &str =
+    "SELECT COUNT(*) FROM orch_runs WHERE schedule_id = ?1 AND id != ?2
+     AND created_at > ?3 AND state NOT IN ('skipped', 'budget_exceeded')";
+
 /// The refusal of `guard` for a new run of `schedule`, not counting the run
 /// `except` (the one being inserted), or `None` when it may go on.
 async fn throttled(
@@ -387,15 +392,12 @@ async fn throttled(
         }
     }
     if let Some(limit) = guard.max_runs_per_hour {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM orch_runs WHERE schedule_id = ?1 AND id != ?2
-             AND created_at > ?3 AND state NOT IN ('skipped', 'budget_exceeded')",
-        )
-        .bind(schedule)
-        .bind(except)
-        .bind(now_ms() - HOUR_MS)
-        .fetch_one(&mut *conn)
-        .await?;
+        let count: i64 = sqlx::query_scalar(SCHEDULE_RUNS_LAST_HOUR_SQL)
+            .bind(schedule)
+            .bind(except)
+            .bind(now_ms() - HOUR_MS)
+            .fetch_one(&mut *conn)
+            .await?;
         if count >= i64::from(limit) {
             return Ok(Some(Error::Throttled {
                 outcome: "rate_limited".into(),
@@ -537,16 +539,78 @@ pub async fn set_flag(pool: &SqlitePool, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-/// The number of days after which the scheduler prunes finished runs by
-/// itself, or `None` when it never does.
+/// The number of days after which the service prunes the logs, snapshots
+/// and output of finished runs by itself, or `None` when it never does.
+/// Unless set, [`DEFAULT_LOG_RETENTION_DAYS`] (SPEC-11 Q11-12).
 pub async fn retention_days(pool: &SqlitePool) -> Result<Option<i64>> {
-    Ok(flag(pool, "retention_days")
-        .await?
-        .and_then(|days| days.parse().ok())
-        .filter(|days| *days >= 1))
+    Ok(retention(pool).await?.log_days)
 }
 
-/// Set or clear automatic pruning.
+/// A retention flag: no row is the default; an empty value (what turning
+/// it off has always written) or `off` is off; a number of days is that.
+/// A value that cannot be read is the default.
+fn retention_value(stored: Option<String>, default: i64) -> (Option<i64>, bool) {
+    match stored.as_deref().map(str::trim) {
+        None => (Some(default), false),
+        Some("") | Some("off") => (None, true),
+        Some(days) => match days.parse::<i64>() {
+            Ok(days) if days >= 1 => (Some(days), true),
+            _ => (Some(default), false),
+        },
+    }
+}
+
+/// Days after which logs, snapshots and output are pruned when nothing is set.
+pub const DEFAULT_LOG_RETENTION_DAYS: i64 = 90;
+/// Days after which run rows and their events are pruned when nothing is set.
+pub const DEFAULT_RUN_RETENTION_DAYS: i64 = 365;
+
+/// The retention that applies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Retention {
+    pub log_days: Option<i64>,
+    pub log_days_set: bool,
+    pub run_days: Option<i64>,
+    pub run_days_set: bool,
+}
+
+/// The retention that applies: the stored settings, else the defaults
+/// (SPEC-11 Q11-12). The audit is never pruned automatically.
+pub async fn retention(pool: &SqlitePool) -> Result<Retention> {
+    let (log_days, log_days_set) = retention_value(
+        flag(pool, "retention_days").await?,
+        DEFAULT_LOG_RETENTION_DAYS,
+    );
+    let (run_days, run_days_set) = retention_value(
+        flag(pool, "retention_run_days").await?,
+        DEFAULT_RUN_RETENTION_DAYS,
+    );
+    Ok(Retention {
+        log_days,
+        log_days_set,
+        run_days,
+        run_days_set,
+    })
+}
+
+/// Set (`Some`) or turn off (`None`) the automatic pruning of finished run
+/// rows and their state changes.
+pub async fn set_run_retention_days(
+    pool: &SqlitePool,
+    days: Option<i64>,
+    actor: &str,
+) -> Result<()> {
+    if days.is_some_and(|days| days < 1) {
+        return Err(Error::Invalid("retention is at least 1 day".into()));
+    }
+    let value = days.map(|days| days.to_string()).unwrap_or_default();
+    set_flag(pool, "retention_run_days", &value).await?;
+    audit(pool, actor, "retention.runs.set", "project", &value).await
+}
+
+/// Set (`Some`) or turn off (`None`) the automatic pruning of logs,
+/// snapshots and output.
 pub async fn set_retention_days(pool: &SqlitePool, days: Option<i64>, actor: &str) -> Result<()> {
     if days.is_some_and(|days| days < 1) {
         return Err(Error::Invalid("retention is at least 1 day".into()));
@@ -556,11 +620,15 @@ pub async fn set_retention_days(pool: &SqlitePool, days: Option<i64>, actor: &st
     audit(pool, actor, "retention.set", "project", &value).await
 }
 
-/// Prune when automatic pruning is set and the last prune was over an hour ago.
+/// Prune when automatic pruning is on (it is by default) and the last prune
+/// was over an hour ago: logs, snapshots and output after the log retention,
+/// finished run rows with their events after the run retention. The audit
+/// is never pruned.
 pub async fn prune_if_due(pool: &SqlitePool) -> Result<Option<Pruned>> {
-    let Some(days) = retention_days(pool).await? else {
+    let retention = retention(pool).await?;
+    if retention.log_days.is_none() && retention.run_days.is_none() {
         return Ok(None);
-    };
+    }
     let now = now_ms();
     let last: i64 = flag(pool, "retention_last")
         .await?
@@ -570,7 +638,18 @@ pub async fn prune_if_due(pool: &SqlitePool) -> Result<Option<Pruned>> {
         return Ok(None);
     }
     set_flag(pool, "retention_last", &now.to_string()).await?;
-    prune(pool, now - days * DAY_MS).await.map(Some)
+    let mut pruned = match retention.log_days {
+        Some(days) => prune(pool, now - days * DAY_MS).await?,
+        None => Pruned::default(),
+    };
+    if let Some(days) = retention.run_days {
+        let rows = prune_runs(pool, now - days * DAY_MS).await?;
+        pruned.runs = rows.runs;
+        pruned.run_events = rows.run_events;
+        pruned.log_lines += rows.log_lines;
+        pruned.workflow_runs = rows.workflow_runs;
+    }
+    Ok(Some(pruned))
 }
 
 /// The refusal (`Error::Disabled`) of a run made or claimed while the kill
@@ -774,16 +853,18 @@ pub struct LedgerRow {
 /// A ledger row as it is read: run, attempt, reserved, reported, kind, at.
 type LedgerTuple = (String, i64, Option<f64>, Option<f64>, String, i64);
 
+/// The ledger rows of one run, by attempt: the ledger's primary key.
+pub(crate) const LEDGER_OF_RUN_SQL: &str =
+    "SELECT run_id, attempt, reserved_usd, reported_usd, kind, at FROM orch_budget_ledger
+     WHERE run_id = ?1 ORDER BY attempt";
+
 /// The ledger rows of one run, by attempt.
 pub async fn ledger(pool: &SqlitePool, run_id: &str) -> Result<Vec<LedgerRow>> {
     ensure_schema(pool).await?;
-    let rows: Vec<LedgerTuple> = sqlx::query_as(
-        "SELECT run_id, attempt, reserved_usd, reported_usd, kind, at FROM orch_budget_ledger
-         WHERE run_id = ?1 ORDER BY attempt",
-    )
-    .bind(run_id)
-    .fetch_all(pool)
-    .await?;
+    let rows: Vec<LedgerTuple> = sqlx::query_as(LEDGER_OF_RUN_SQL)
+        .bind(run_id)
+        .fetch_all(pool)
+        .await?;
     Ok(rows
         .into_iter()
         .map(
@@ -1138,6 +1219,25 @@ macro_rules! scope_filter {
     };
 }
 
+/// Money used in a period by a scope, over the ledger by its time index:
+/// `?1` and `?2` the period, `?3` the target, `?5` the scope.
+pub(crate) const SPENT_SQL: &str = concat!(
+    "SELECT TOTAL(COALESCE(l.reported_usd, l.reserved_usd, 0.0)),
+            TOTAL(CASE WHEN l.reported_usd IS NULL THEN COALESCE(l.reserved_usd, 0.0)
+                       ELSE 0.0 END)
+     FROM orch_budget_ledger l JOIN orch_runs r ON r.id = l.run_id
+     WHERE l.at >= ?1 AND l.at < ?2 AND r.state != 'skipped' AND ",
+    scope_filter!()
+);
+
+/// Runs a scope started in a period, by the creation-time index: `?1` and
+/// `?2` the period, `?3` the target, `?4` the run left out, `?5` the scope.
+pub(crate) const STARTED_SQL: &str = concat!(
+    "SELECT COUNT(*) FROM orch_runs r WHERE r.created_at >= ?1 AND r.created_at < ?2
+     AND r.id != ?4 AND r.state NOT IN ('skipped', 'budget_exceeded') AND ",
+    scope_filter!()
+);
+
 /// The target a scope's filter is bound with.
 fn scope_target(limit: &OrchestrationLimit) -> Option<String> {
     limit
@@ -1157,21 +1257,14 @@ async fn spent(
     limit: &OrchestrationLimit,
     (since, until): (i64, i64),
 ) -> Result<(f64, f64)> {
-    let (used, reserved): (f64, f64) = sqlx::query_as(concat!(
-        "SELECT TOTAL(COALESCE(l.reported_usd, l.reserved_usd, 0.0)),
-                TOTAL(CASE WHEN l.reported_usd IS NULL THEN COALESCE(l.reserved_usd, 0.0)
-                           ELSE 0.0 END)
-         FROM orch_budget_ledger l JOIN orch_runs r ON r.id = l.run_id
-         WHERE l.at >= ?1 AND l.at < ?2 AND r.state != 'skipped' AND ",
-        scope_filter!()
-    ))
-    .bind(since)
-    .bind(until)
-    .bind(scope_target(limit))
-    .bind("")
-    .bind(limit.scope.as_str())
-    .fetch_one(&mut *conn)
-    .await?;
+    let (used, reserved): (f64, f64) = sqlx::query_as(SPENT_SQL)
+        .bind(since)
+        .bind(until)
+        .bind(scope_target(limit))
+        .bind("")
+        .bind(limit.scope.as_str())
+        .fetch_one(&mut *conn)
+        .await?;
     Ok((used, reserved))
 }
 
@@ -1183,18 +1276,14 @@ async fn started(
     (since, until): (i64, i64),
     exclude: &str,
 ) -> Result<i64> {
-    Ok(sqlx::query_scalar(concat!(
-        "SELECT COUNT(*) FROM orch_runs r WHERE r.created_at >= ?1 AND r.created_at < ?2
-         AND r.id != ?4 AND r.state NOT IN ('skipped', 'budget_exceeded') AND ",
-        scope_filter!()
-    ))
-    .bind(since)
-    .bind(until)
-    .bind(scope_target(limit))
-    .bind(exclude)
-    .bind(limit.scope.as_str())
-    .fetch_one(&mut *conn)
-    .await?)
+    Ok(sqlx::query_scalar(STARTED_SQL)
+        .bind(since)
+        .bind(until)
+        .bind(scope_target(limit))
+        .bind(exclude)
+        .bind(limit.scope.as_str())
+        .fetch_one(&mut *conn)
+        .await?)
 }
 
 /// `agent reviewer: runs per ISO week`, as a report labels a limit.
@@ -1300,7 +1389,7 @@ pub async fn budget_report(
     })
 }
 
-const DAY_MS: i64 = 86_400_000;
+pub const DAY_MS: i64 = 86_400_000;
 
 /// What a new run meets when it is checked against the limits.
 enum BudgetVerdict {
@@ -3260,6 +3349,29 @@ pub struct RunFilter {
     pub correlation: Option<String>,
 }
 
+/// The read of [`list_runs_where`]: one condition per filter that is set,
+/// so the agent and schedule indexes serve it (SPEC-11 U8). The values are
+/// bound in the order agent, schedule, event, correlation, then the limit.
+pub(crate) fn list_runs_sql(filter: &RunFilter) -> String {
+    let conditions: Vec<&str> = [
+        (filter.agent.is_some(), "agent_id = ?"),
+        (filter.schedule.is_some(), "schedule_id = ?"),
+        (filter.event.is_some(), "trigger_ref = ?"),
+        (filter.correlation.is_some(), "correlation_id = ?"),
+    ]
+    .into_iter()
+    .filter_map(|(set, condition)| set.then_some(condition))
+    .collect();
+    let mut sql = String::from("SELECT * FROM orch_runs ");
+    if !conditions.is_empty() {
+        sql.push_str("WHERE ");
+        sql.push_str(&conditions.join(" AND "));
+        sql.push(' ');
+    }
+    sql.push_str("ORDER BY created_at DESC, id LIMIT ?");
+    sql
+}
+
 /// Runs that match `filter`, newest first.
 pub async fn list_runs_where(
     pool: &SqlitePool,
@@ -3267,22 +3379,26 @@ pub async fn list_runs_where(
     limit: i64,
 ) -> Result<Vec<Run>> {
     ensure_schema(pool).await?;
-    sqlx::query(
-        "SELECT * FROM orch_runs
-         WHERE (?1 IS NULL OR agent_id = ?1) AND (?2 IS NULL OR schedule_id = ?2)
-           AND (?3 IS NULL OR trigger_ref = ?3) AND (?4 IS NULL OR correlation_id = ?4)
-         ORDER BY created_at DESC, id LIMIT ?5",
-    )
-    .bind(&filter.agent)
-    .bind(&filter.schedule)
-    .bind(&filter.event)
-    .bind(&filter.correlation)
-    .bind(limit)
-    .fetch_all(pool)
-    .await?
-    .iter()
-    .map(run_from)
-    .collect()
+    let sql = list_runs_sql(filter);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for value in [
+        &filter.agent,
+        &filter.schedule,
+        &filter.event,
+        &filter.correlation,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        query = query.bind(value);
+    }
+    query
+        .bind(limit)
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(run_from)
+        .collect()
 }
 
 /// Runs, newest first.
@@ -3523,6 +3639,82 @@ pub async fn replay(
     Ok(run)
 }
 
+/// The finished runs that ended before `?1`, and whose workflow run, when
+/// one is stored, ended before it too (SPEC-11 Q11-12).
+pub(crate) const PRUNE_RUNS_SQL: &str = "SELECT id FROM orch_runs
+     WHERE ended_at IS NOT NULL AND ended_at < ?1
+       AND state NOT IN ('pending', 'queued', 'waiting_for_approval', 'preparing', 'running',
+                         'cancelling', 'retrying')
+       AND NOT EXISTS (SELECT 1 FROM orch_workflow_runs w
+                       WHERE w.id = orch_runs.workflow_run_id
+                         AND (w.ended_at IS NULL OR w.ended_at >= ?1))";
+
+/// Finished workflow runs that ended before `?1` and have no run left.
+const PRUNE_WORKFLOW_RUNS_SQL: &str = "SELECT id FROM orch_workflow_runs w
+     WHERE ended_at IS NOT NULL AND ended_at < ?1
+       AND NOT EXISTS (SELECT 1 FROM orch_runs WHERE workflow_run_id = w.id)";
+
+/// Remove finished run rows that ended before `before_ms`, with their state
+/// changes, logs, run token, manifest, write marks and budget ledger rows,
+/// and finished workflow runs that ended before it with their nodes once no
+/// run of theirs is left (SPEC-11 Q11-12). A ledger row is read only with
+/// its run and a budget period is at most a calendar month, so the ledger
+/// rows go with the run. The audit stays.
+pub async fn prune_runs(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
+    ensure_schema(pool).await?;
+    let mut tx = pool.begin().await?;
+    let removed = |table: &str| format!("DELETE FROM {table} WHERE run_id IN ({PRUNE_RUNS_SQL})");
+    let run_events = sqlx::query(sqlx::AssertSqlSafe(removed("orch_run_events")))
+        .bind(before_ms)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    let log_lines = sqlx::query(sqlx::AssertSqlSafe(removed("orch_run_logs")))
+        .bind(before_ms)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    for table in [
+        "orch_run_tokens",
+        "orch_context_manifests",
+        "orch_write_marks",
+        "orch_budget_ledger",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(removed(table)))
+            .bind(before_ms)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let runs = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM orch_runs WHERE id IN ({PRUNE_RUNS_SQL})"
+    )))
+    .bind(before_ms)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM orch_workflow_nodes WHERE workflow_run_id IN ({PRUNE_WORKFLOW_RUNS_SQL})"
+    )))
+    .bind(before_ms)
+    .execute(&mut *tx)
+    .await?;
+    let workflow_runs = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM orch_workflow_runs WHERE id IN ({PRUNE_WORKFLOW_RUNS_SQL})"
+    )))
+    .bind(before_ms)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(Pruned {
+        log_lines,
+        runs,
+        run_events,
+        workflow_runs,
+        ..Pruned::default()
+    })
+}
+
 /// What a prune removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -3533,6 +3725,14 @@ pub struct Pruned {
     /// Kept run worktrees (`.ax/runs/<id>`) removed.
     #[serde(default)]
     pub worktrees: u64,
+    /// Run rows removed, with their state changes.
+    #[serde(default)]
+    pub runs: u64,
+    #[serde(default)]
+    pub run_events: u64,
+    /// Workflow runs removed with their nodes.
+    #[serde(default)]
+    pub workflow_runs: u64,
 }
 
 /// Remove the logs, snapshots and output of finished runs that ended before
@@ -3620,5 +3820,6 @@ pub async fn prune(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
         snapshots,
         events,
         worktrees,
+        ..Pruned::default()
     })
 }

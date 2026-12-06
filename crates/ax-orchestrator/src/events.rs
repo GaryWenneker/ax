@@ -233,6 +233,49 @@ pub struct EventTypes {
     pub custom: String,
 }
 
+/// The read of [`query`]: one condition per filter that is set, so the
+/// time and type indexes serve it (SPEC-11 U8). The values are bound in the
+/// order type, outcome, correlation, run, then the limit. An id or its
+/// start is compared with `substr`, so `%` and `_` in the value are
+/// characters, not a pattern.
+pub(crate) fn query_sql(query: &EventQuery) -> String {
+    let conditions: Vec<&str> = [
+        (query.r#type.is_some(), "type = ?1"),
+        (
+            query.outcome.is_some(),
+            "id IN (SELECT event_id FROM orch_event_outcomes WHERE outcome = ?2)",
+        ),
+        (
+            query.correlation.is_some(),
+            "substr(correlation_id, 1, length(?3)) = ?3",
+        ),
+        (
+            query.from_run.is_some(),
+            "substr(causation_run, 1, length(?4)) = ?4",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(set, condition)| set.then_some(condition))
+    .collect();
+    // Numbered by position: each present value takes the next number.
+    let mut sql = String::from("SELECT * FROM orch_events ");
+    let mut next = 0;
+    for (i, condition) in conditions.iter().enumerate() {
+        sql.push_str(if i == 0 { "WHERE " } else { " AND " });
+        next += 1;
+        let mut numbered = condition.to_string();
+        for n in 1..=4 {
+            numbered = numbered.replace(&format!("?{n}"), &format!("?{next}"));
+        }
+        sql.push_str(&numbered);
+    }
+    sql.push_str(&format!(
+        " ORDER BY at DESC, rowid DESC LIMIT ?{}",
+        next + 1
+    ));
+    sql
+}
+
 /// Events that match `query`, newest first, each with its outcomes. The
 /// filters are applied by the database, so `limit` counts matching events.
 pub async fn query(pool: &SqlitePool, query: &EventQuery) -> Result<Vec<EventSummary>> {
@@ -250,26 +293,25 @@ pub async fn query(pool: &SqlitePool, query: &EventQuery) -> Result<Vec<EventSum
         }
     }
     ensure_schema(pool).await?;
-    // An id or its start: compared with `substr`, so `%` and `_` in the
-    // value are characters, not a pattern.
-    let found: Vec<Event> = sqlx::query(
-        "SELECT * FROM orch_events
-         WHERE (?1 IS NULL OR type = ?1)
-           AND (?2 IS NULL OR id IN (SELECT event_id FROM orch_event_outcomes WHERE outcome = ?2))
-           AND (?3 IS NULL OR substr(correlation_id, 1, length(?3)) = ?3)
-           AND (?4 IS NULL OR substr(causation_run, 1, length(?4)) = ?4)
-         ORDER BY at DESC, rowid DESC LIMIT ?5",
-    )
-    .bind(&query.r#type)
-    .bind(&query.outcome)
-    .bind(&query.correlation)
-    .bind(&query.from_run)
-    .bind(query.limit.max(1))
-    .fetch_all(pool)
-    .await?
-    .iter()
-    .map(event_from)
-    .collect::<Result<_>>()?;
+    let mut read = sqlx::query(sqlx::AssertSqlSafe(query_sql(query)));
+    for value in [
+        &query.r#type,
+        &query.outcome,
+        &query.correlation,
+        &query.from_run,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        read = read.bind(value);
+    }
+    let found: Vec<Event> = read
+        .bind(query.limit.max(1))
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(event_from)
+        .collect::<Result<_>>()?;
     let mut summaries = Vec::with_capacity(found.len());
     for event in found {
         let counts: Vec<(String, i64)> = sqlx::query_as(
@@ -807,6 +849,12 @@ pub fn event_prompt(base: &str, event: &Event) -> String {
 /// pass that took over still create one run per schedule.
 pub const CLAIM_LEASE_MS: i64 = 5 * 60_000;
 
+/// The events a pass takes: not handled, not claimed within the lease,
+/// oldest first (index `orch_events_pending`).
+pub(crate) const PENDING_SQL: &str = "SELECT * FROM orch_events
+     WHERE processed_at IS NULL AND (claimed_at IS NULL OR claimed_at < ?1)
+     ORDER BY at, rowid LIMIT ?2";
+
 /// Match every unprocessed event to the enabled schedules with an event
 /// trigger, and create their runs; see [`process_at`].
 pub async fn process(registry: &Registry) -> Result<Vec<Run>> {
@@ -877,15 +925,11 @@ pub async fn process_at(registry: &Registry, now: i64) -> Result<Vec<Run>> {
     let mut created = Vec::new();
     // The lease is measured on the real clock: it is about whether the
     // process that took the event still lives, not about the event's time.
-    let pending = sqlx::query(
-        "SELECT * FROM orch_events
-         WHERE processed_at IS NULL AND (claimed_at IS NULL OR claimed_at < ?1)
-         ORDER BY at, rowid LIMIT ?2",
-    )
-    .bind(now_ms().saturating_sub(CLAIM_LEASE_MS))
-    .bind(PASS_LIMIT)
-    .fetch_all(pool)
-    .await?;
+    let pending = sqlx::query(PENDING_SQL)
+        .bind(now_ms().saturating_sub(CLAIM_LEASE_MS))
+        .bind(PASS_LIMIT)
+        .fetch_all(pool)
+        .await?;
     for row in &pending {
         let event = event_from(row)?;
         let claim = now_ms();

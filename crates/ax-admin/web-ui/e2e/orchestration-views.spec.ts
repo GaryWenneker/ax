@@ -2897,6 +2897,37 @@ test('a-11-B: Budgets adds, changes and removes a weekly agent limit; a refused 
 });
 
 // Last: it stops the remote server.
+// SPEC-11 U5, scenario 9: the Overview's Health card shows the health model the server reads, the same
+// one `ax worker health --json` prints for this project.
+test('11-C: the Overview shows the health model: service lease, heartbeats, schema, busy errors, WAL and queue, as ax worker health reads them', async ({ page }) => {
+  const cli = JSON.parse(ax('worker', 'health', '--json')) as {
+    service: { state: string; owner?: string | null };
+    database: { schemaVersion: number; expectedVersion: number } | null;
+  };
+  await connect(page);
+  await page.goto('/#/agents/overview');
+  const card = page.getByTestId('orch-health');
+  await expect(card).toBeVisible();
+  await expect(card.locator('[data-field="health.ready"]')).toBeVisible();
+  const service = card.locator('[data-field="health.service"]');
+  if (cli.service.state === 'running' && cli.service.owner) await expect(service).toContainText(`running in ${cli.service.owner}`);
+  else await expect(service).toBeVisible();
+  const schema = cli.database ? `step ${cli.database.schemaVersion} of ${cli.database.expectedVersion}` : 'step';
+  await expect(card.locator('[data-field="health.database.schemaVersion"]')).toContainText(schema);
+  await expect(card.locator('[data-field="health.database.busyErrors"]')).toContainText(/\d+ since the server started/);
+  await expect(card.locator('[data-field="health.database.walBytes"]')).toContainText(/B|no WAL file/);
+  await expect(card.locator('[data-field="health.database.incident"]')).toContainText('none recorded');
+  await expect(card.locator('[data-field="health.runs.queueDepth"]')).toContainText(/\d+ \(\d+ queued, \d+ retrying, \d+ pending\)/);
+  // The Runs card says which figures count every run.
+  await expect(page.getByText('running, queued, waiting and blocked count every run')).toBeVisible();
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await noSidewaysScroll(page, `overview health at ${width}`);
+  }
+  await axeClean(page, 'overview health');
+  await page.screenshot({ path: path.join(SHOTS, 'overview-health-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
+});
+
 test('with the server stopped a page says the environment cannot be reached, naming the connection', async ({ page }) => {
   await connect(page);
   await page.goto('/#/agents/runs');

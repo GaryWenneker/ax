@@ -422,6 +422,12 @@ impl Supervisor {
         }
     }
 
+    /// A handle that reads this supervisor's health, for a host that answers
+    /// `/health` while the supervisor runs.
+    pub fn health_handle(&self) -> HealthHandle {
+        HealthHandle(self.shared.clone())
+    }
+
     /// The health of this process's service.
     pub fn health(&self) -> Health {
         self.shared
@@ -443,6 +449,20 @@ impl Supervisor {
     /// Wait until a signalled supervisor has drained and stopped.
     pub async fn join(mut self) {
         while self.tasks.join_next().await.is_some() {}
+    }
+}
+
+/// Reads one supervisor's health from memory; no database is read.
+#[derive(Clone)]
+pub struct HealthHandle(Arc<Shared>);
+
+impl HealthHandle {
+    pub fn get(&self) -> Health {
+        self.0
+            .health
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 

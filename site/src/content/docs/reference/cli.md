@@ -2196,6 +2196,8 @@ With the module on, the service runs inside `ax mcp remote serve` and `ax server
 
 ```bash
 ax worker status                 # is the service running, in which process, last heartbeat
+ax worker health                 # can runs execute here: every part of the health model
+ax worker health --json          # the health model, the same as MCP `health`
 ax schedule serve                # the service in the foreground; stands by while another process runs it
 ax schedule serve --once         # one pass of every part, then exit (refused next to a running service)
 ```
@@ -2342,9 +2344,13 @@ ax run budget --json                              # the same as MCP `limits`
 ax run kill-switch on
 ax run replay <run-id> --mode original
 ax run diff <run-id> <replay-id>
-ax run prune --days 30
-ax run prune --auto-days 30
+ax run prune                                      # the retention that applies (90 and 365 days by default)
+ax run prune --days 30                            # logs, snapshots and output of runs that ended over 30 days ago, now
+ax run prune --run-days 400                       # finished run rows and their events, now
+ax run prune --auto-days 30 --auto-run-days 730   # change the automatic retention; 0 turns one off
 ```
+
+`prune` prints the retention that applies as JSON: `automaticAfterDays` (logs, snapshots and output; 90 unless set), `automaticRunsAfterDays` (finished run rows with their state changes, logs, ledger rows and finished workflow runs; 365 unless set), `retention` with whether each was set, and `audit` (never pruned automatically). The service prunes by itself at most once an hour. `--days` and `--run-days` prune now and add `pruned` and `prunedRuns` with what was removed.
 
 `budget` sets the orchestration limits, which are stored in the budget settings (`orchestrationLimits` in the project's `ax.json`; `installation` limits in `~/.ax/config.json`). Without `--scope` it sets this project's limits: `--max-runs-per-day`, `--max-cost-per-day`, `--max-cost-per-month` (per calendar month in UTC; `--max-cost-per-30-days` is its name from before), and `--per-run-default`, the amount reserved for a run whose agent sets no `budget.maxCostUsd` (it wins over the machine's `orchestration.defaultMaxCostUsd`); `--clear` removes the project's limits. With `--scope project|agent|schedule|workflow|vendor|installation`, `--target <id>` (for agent, schedule, workflow and vendor) and `--period day|week|month` it sets one limit with `--max-runs`, `--max-cost` and `--per-run-default`, replacing the one with the same scope, target and period; `--remove` removes it and `--clear` removes every limit of the scope. Periods are UTC calendar periods (the week is the ISO week). Every limit that applies to a run binds it, and a refusal names the narrowest one with its numbers. It then prints each limit with its kind (`hard`: checked before the run with a reservation; `estimate`: the per-run cost cap, checked after the run), what is used and what remains, and the cost of each agent over every attempt, with runs of unknown cost as `unknown (N runs)`. `--json` prints the whole report, the same as MCP `limits`: `limits` (each with `scope`, `target`, `period`, `maxRuns`, `maxCostUsd`, `perRunDefaultUsd` and `source`), `source` (`settings`, `none` or `unreadable`), `errors` (each `file`, `raw`, `error`) for entries that cannot be read, `usage` (each with `scope`, `target`, `period`, `periodStart`, `periodEnd`, `kind`, `used` and `remaining`) and `agents`. Since 11-B the report has no top-level `maxRunsPerDay`, `maxCostPerDayUsd` and `maxCostPer30DaysUsd`; read them from `limits`. Limits that cannot be read are shown, not an error, and every run waits for approval until `--clear` removes them or the file is fixed. While the module is on, the first `budget` moves the limits of before 11-B into the settings once (see the guide). `approve` and `retry` check the budget again: one that would pass a limit makes the run `budget_exceeded`, and one under a cost limit with nothing to reserve is refused with what to set.
 
@@ -2373,7 +2379,10 @@ ax vendor readiness       # installed, runtime here, runnable, matrix state; aut
 ax vendor capabilities claude
 ax vendor validate claude .claude/agents/reviewer.md
 ax worker status
+ax worker health          # ready or not, and why; --json for the health model
 ```
+
+`ax worker health` reads the one health model that MCP `health`, the `health` of MCP `overview` and the admin's Overview read: the module; the service from its lease (owner, host, heartbeat age); the heartbeat of each component the lease holder reported (scheduler, events, workflows, maintenance, workers) with its age and failures in a row; the runtimes found (detection reused for a minute); the database (schema step, busy errors this process met since it started, the size of the `-wal` file, the last integrity incident); and the queue depth, active, waiting and blocked runs as SQL counts over every run. It says `ready` only when every part holds and names each one that does not. With the module off only the module is read: no database is opened and no runtime is detected.
 
 ## Quick reference
 

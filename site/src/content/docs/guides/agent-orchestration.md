@@ -61,7 +61,7 @@ The service starts within a few seconds of switching the module on, and stops wh
 | Scheduler | Fires due schedules. A broken schedule is paused and named; the others keep firing. |
 | Events | Records changes (specs, plans, memory, Git) and starts the schedules that wait for them. |
 | Workflows | Moves workflow runs on when their runs end. |
-| Maintenance | Recovers runs whose worker disappeared, and prunes old logs. |
+| Maintenance | Recovers runs whose worker disappeared, and prunes old logs and runs (see [Retention](#retention)). |
 | Worker pool | Runs up to `orchestration.maxConcurrency` agents at once, each on its own. A long run takes one slot and delays nothing else. |
 
 One process per project runs the service, the holder of its lease. A second process on the same project, such as another server or `ax schedule serve`, stands by and takes over when the first stops or its lease runs out. A replication Replica never runs it: the Primary schedules and executes. If the role cannot be read, nothing runs.
@@ -74,7 +74,9 @@ One process per project runs the service, the holder of its lease. A second proc
 
 **After a crash.** If the process dies, the next service records the runs it held as `unknown_outcome` (or `interrupted` if they had not started). It stops the processes they left on this machine. It does not run them again: a person decides with `ax run retry`.
 
-`ax worker status` shows whether the service runs, in which process, and when it last checked in. `ax schedule serve` runs the same service in a terminal for diagnostics; `ax schedule serve --once` does one pass and exits, and refuses while a service holds the lease.
+`ax worker status` shows whether the service runs, in which process, and when it last checked in.
+
+**Health.** `ax worker health` (with `--json`), the remote `health` action, the `health` of `overview` and the admin's Overview all read one health model, each part from what the system recorded: whether the module is on; the service from its lease, with the owner, host and the age of its heartbeat; the heartbeat of each component (scheduler, events, workflows, maintenance, workers) that the lease holder reported, with its age and how often it failed in a row; the runtimes found here (detected at most once a minute); the database: the schema step it recorded, the busy errors (SQLITE_BUSY) this process met since it started, the size of the `-wal` file and the last integrity incident; and the queue depth, active, waiting and blocked runs, counted over every run. It says ready only when all of them hold, and names each one that does not, such as *no orchestration service runs: runs are recorded but not executed* or *the kill switch is on*. With the module off it reads nothing but the module. The server's unauthenticated `/health` keeps `ready: true` while the server answers, and adds `orchestration`: how many of the services it hosts are running, on standby, stopped or stopping, how many have a component that failed three times in a row, and `ready` when none has; it names no project, path or owner and reads no database. `ax schedule serve` runs the same service in a terminal for diagnostics; `ax schedule serve --once` does one pass and exits, and refuses while a service holds the lease.
 
 ## Define an agent
 
@@ -650,11 +652,23 @@ ax run diff <run-id> <replay-id>
 ax run prune --days 30
 ```
 
-```bash
-ax run prune --auto-days 30
-```
+### Retention
 
-`--auto-days` lets the scheduler prune by itself, at most once an hour; `--auto-days 0` turns that off.
+The service prunes by itself, at most once an hour. Unless you change it:
+
+| What | Kept for |
+|---|---|
+| Logs, snapshots, sealed manifests, output and kept worktrees of finished runs; handled events | 90 days after the run ended (or the event was recorded) |
+| Finished run rows with their state changes, run tokens, write marks and budget ledger rows; finished workflow runs with their nodes once none of their runs is left | 365 days after the run ended |
+| The audit trail | Never pruned automatically |
+
+A run that has not finished is never pruned, and neither is a run whose workflow run has not ended. A budget period is at most a calendar month, so the ledger rows of a run go with it; the cost per agent then covers the runs that are kept.
+
+```bash
+ax run prune                                      # the retention that applies
+ax run prune --auto-days 30 --auto-run-days 730   # change it; 0 turns one off
+ax run prune --days 30 --run-days 400             # prune now
+```
 
 `replay` runs a finished run again: `original` uses the agent and the context exactly as that run's manifest holds them, without building the context again; `latest` uses the agent as it is now and builds the context again. A replay never has push or deployment permission, uses none of the agent's grants (no `env:` variables either), and a runtime that cannot enforce that may not replay. `--vendor <v>` replays with another vendor only when the vendor matrix says that vendor runs without a person (`nonInteractiveExecution` is `supported`); otherwise it is refused and the cell is named. The context is reproducible; the output is not, because a model may answer differently. `prune` removes logs, snapshots (with their hash) and output of runs that ended long ago, and their kept worktrees, and keeps the run rows and their state changes. It also removes handled events older than its cutoff, except the event a debounced fire still waits on, and the record of debounced bursts that fired before it. A replay of a pruned run is refused when you ask for it: `run <id> has no snapshot (pruned)`.
 

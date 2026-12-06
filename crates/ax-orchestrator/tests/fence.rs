@@ -415,7 +415,7 @@ async fn a_stored_paused_run_is_interrupted_by_the_schema_step() {
         .execute(&f.pool)
         .await
         .unwrap();
-    ax_orchestrator::ensure_schema(&f.pool).await.unwrap();
+    ax_orchestrator::recheck_schema(&f.pool).await.unwrap();
     let moved = runs::get_run(&f.pool, &run.id).await.unwrap();
     assert_eq!(moved.state, RunState::Interrupted);
     let events = runs::events(&f.pool, &run.id).await.unwrap();

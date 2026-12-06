@@ -101,14 +101,105 @@ export function overviewFacts(raw: unknown): OverviewView {
     },
   ];
 
+  // SPEC-11 U5: a server that names the windowed figures counts the others over every run.
   const window = isRecord(data.window) && num(data.window.counted) !== null
-    ? `Run figures count the latest ${num(data.window.counted)} runs (at most ${num(data.window.limit) ?? '?'}).`
+    ? Array.isArray(data.window.fields)
+      ? `Failures, success rate and cost count the latest ${num(data.window.counted)} runs (at most ${num(data.window.limit) ?? '?'}); running, queued, waiting and blocked count every run.`
+      : `Run figures count the latest ${num(data.window.counted)} runs (at most ${num(data.window.limit) ?? '?'}).`
     : null;
   const upcoming = list(data.upcoming)
     .map((entry) => ({ schedule: text(entry.schedule), at: num(entry.at) ?? 0 }))
     .filter((entry) => entry.schedule && entry.at > 0)
     .sort((a, b) => a.at - b.at);
   return { facts, readiness: items, window, killSwitch, upcoming };
+}
+
+/** One line of the Health card: a field of the health model (SPEC-11 U5) and its server field. */
+export interface HealthRow {
+  label: string;
+  value: string;
+  ok: boolean;
+  field: string;
+}
+
+const seconds = (ms: number | null): string => (ms === null ? 'unknown' : `${Math.max(0, Math.round(ms / 1000))} s`);
+
+function bytes(value: number): string {
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * The Health card of the Overview: each field of the overview's `health` (the one health model,
+ * SPEC-11 U5), from the server's own values. `null` when the server sent no model; a part the model
+ * did not read (the module off) has no row.
+ */
+export function healthRows(raw: unknown): HealthRow[] | null {
+  const data = isRecord(raw) ? raw : {};
+  if (!isRecord(data.health)) return null;
+  const health = data.health;
+  const rows: HealthRow[] = [];
+  const blockers = Array.isArray(health.blockers) ? health.blockers.map(text).filter(Boolean) : [];
+  rows.push({
+    label: 'Ready', field: 'health.ready', ok: health.ready === true,
+    value: health.ready === true ? 'Runs can execute here' : blockers.length > 0 ? `Not ready: ${blockers.join('; ')}` : 'Not ready',
+  });
+  const service = isRecord(health.service) ? health.service : {};
+  const state = text(service.state);
+  rows.push({
+    label: 'Service', field: 'health.service', ok: state === 'running',
+    value: state === 'running' || state === 'expired'
+      ? `${state} in ${text(service.owner) || '?'} (${text(service.host) || '?'}), heartbeat ${seconds(num(service.heartbeatAgeMs))} ago`
+      : state === 'none' ? 'No service has held the lease' : state === 'not read' ? 'Not read: the module is off' : NOT_REPORTED,
+  });
+  const components = isRecord(health.components) ? health.components : {};
+  for (const [name, value] of Object.entries(components)) {
+    if (!isRecord(value)) continue;
+    const failures = num(value.consecutiveFailures) ?? 0;
+    const age = num(value.ageMs);
+    const error = text(value.lastError);
+    rows.push({
+      label: `Heartbeat: ${name}`, field: `health.components.${name}`, ok: failures < 3,
+      value: `${age === null ? 'never ok' : `last ok ${seconds(age)} ago`}${failures > 0 ? `, ${failures} failures in a row${error ? `: ${error}` : ''}` : ''}`,
+    });
+  }
+  if (isRecord(health.runtimes)) {
+    const found = list(health.runtimes.found);
+    rows.push({
+      label: 'Runtimes', field: 'health.runtimes', ok: found.length > 0,
+      value: found.length === 0 ? 'No vendor runtime found on this machine' : found.map((runtime) => `${text(runtime.vendor)} ${text(runtime.version)}`.trim()).join(', '),
+    });
+  }
+  if (isRecord(health.database)) {
+    const database = health.database;
+    const version = num(database.schemaVersion);
+    const expected = num(database.expectedVersion);
+    const busy = num(database.busyErrors);
+    const wal = num(database.walBytes);
+    rows.push({
+      label: 'Schema', field: 'health.database.schemaVersion', ok: version !== null && expected !== null && version >= expected,
+      value: version === null ? NOT_REPORTED : `step ${version} of ${expected ?? '?'}`,
+    });
+    rows.push({
+      label: 'Busy errors', field: 'health.database.busyErrors', ok: true,
+      value: busy === null ? NOT_REPORTED : `${busy} since the server started`,
+    });
+    rows.push({ label: 'WAL size', field: 'health.database.walBytes', ok: true, value: wal === null ? 'no WAL file' : bytes(wal) });
+    rows.push({
+      label: 'Integrity', field: 'health.database.incident', ok: database.incident == null,
+      value: database.incident == null ? 'none recorded' : 'An incident is recorded: run `ax db repair`',
+    });
+  }
+  if (isRecord(health.runs)) {
+    const runs = health.runs;
+    const depth = num(runs.queueDepth);
+    rows.push({
+      label: 'Queue', field: 'health.runs.queueDepth', ok: true,
+      value: depth === null ? NOT_REPORTED : `${depth} (${num(runs.queued) ?? 0} queued, ${num(runs.retrying) ?? 0} retrying, ${num(runs.pending) ?? 0} pending)`,
+    });
+  }
+  return rows;
 }
 
 export interface EventRow {

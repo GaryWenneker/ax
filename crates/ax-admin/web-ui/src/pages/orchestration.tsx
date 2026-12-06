@@ -12,7 +12,7 @@ import {
   restoredAsLoading, scheduleContextOf, truthfulScheduleStatus, upcomingPassed, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
   type Cell, type LogLine, type Row, type Unplanned, type UpcomingTime, unplannedText,
 } from '../orchestrationModel';
-import { auditRows, budgetView, LIMIT_PERIODS, LIMIT_SCOPES, limitBody, limitForm, limitName, overviewFacts, removeBody, runsFilterOf, scopeNeedsTarget, workflowsItemOf, type BudgetUsageRow, type LimitForm, type ScopedLimit } from '../orchestrationPagesModel';
+import { auditRows, budgetView, healthRows, LIMIT_PERIODS, LIMIT_SCOPES, limitBody, limitForm, limitName, overviewFacts, removeBody, runsFilterOf, scopeNeedsTarget, workflowsItemOf, type BudgetUsageRow, type LimitForm, type ScopedLimit } from '../orchestrationPagesModel';
 import { useNavigation, useQuery, useStore, useToast, type Query } from '../store/hooks';
 import Dialog from '../ui/Dialog';
 import { returnWhenEnabled } from '../ui/focusKeeper';
@@ -235,6 +235,7 @@ export function OverviewPage() {
       <QueryView query={query} what="the overview" empty="" lines={6}>
         {(value) => {
           const view = overviewFacts(value);
+          const health = healthRows(value);
           return (
             <>
               <PageCard title="Can runs execute?" description="Runs execute only when the module is on, the orchestration service runs, a vendor runtime is found and the kill switch is off."
@@ -248,6 +249,18 @@ export function OverviewPage() {
                   ))}
                 </ul>
               </PageCard>
+              {health && (
+                <PageCard title="Health" description="The health model (SPEC-11): the service lease and its heartbeats, the runtimes, the database and the queue, each from the server's own evidence.">
+                  <ul className="orch-ready" data-testid="orch-health">
+                    {health.map((row) => (
+                      <li key={row.field} data-field={row.field}>
+                        <Badge icon={row.ok ? 'check' : 'warning'} label={row.label} tone={row.ok ? 'ok' : 'warn'} />
+                        <span>{row.value}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </PageCard>
+              )}
               <PageCard title="Runs" description={view.window ?? 'The environment did not say how many runs these figures count.'}>
                 <dl className="orch-figures">
                   {view.facts.map((fact) => (

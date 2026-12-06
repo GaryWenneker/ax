@@ -18,9 +18,15 @@ pub mod events;
 pub mod exec;
 /// Who may do what: operation classes and identities (SPEC-05 X12, X13).
 pub mod gate;
+/// The one health model: module, service, components, runtimes, database
+/// and run counts, each from runtime evidence (SPEC-11 U5).
+pub mod health;
 mod model;
 /// Limits and the rule that a higher layer only narrows them.
 pub mod narrow;
+/// Each hot read uses its index (SPEC-11 U8).
+#[cfg(test)]
+mod plans;
 /// Policy agents as the one definition store (SPEC-04).
 pub mod policy_view;
 /// Layers and how they merge into one agent.
@@ -55,7 +61,7 @@ pub use ax_utils::redact::redact_text as redact;
 pub use error::{Error, Result};
 pub use model::*;
 pub use resolve::{LayerKind, LayerRef, ResolvedAgent};
-pub use schema::{ensure_schema, has_tables, schema_version, SCHEMA_VERSION};
+pub use schema::{ensure_schema, has_tables, recheck_schema, schema_version, SCHEMA_VERSION};
 pub use settings::{
     orchestration_enabled, orchestration_enabled_from, Access, ConfigFiles, ModuleSource,
     ModuleStatus, ModuleWatch, Transition,

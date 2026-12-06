@@ -14,6 +14,7 @@ pub mod paths;
 pub mod process;
 pub mod redact;
 pub mod security;
+pub mod sqlite_busy;
 pub mod text;
 pub mod text_encoding;
 

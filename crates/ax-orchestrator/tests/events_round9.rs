@@ -248,7 +248,7 @@ async fn step_nine_moves_a_caller_key_that_starts_with_the_prefix() {
         .execute(&f.pool)
         .await
         .unwrap();
-    ax_orchestrator::ensure_schema(&f.pool).await.unwrap();
+    ax_orchestrator::recheck_schema(&f.pool).await.unwrap();
     let key: Option<String> =
         sqlx::query_scalar("SELECT dedupe_key FROM orch_events WHERE id = ?1")
             .bind(&ev.id)
@@ -284,7 +284,7 @@ async fn step_eleven_adds_the_fired_bursts_and_keeps_the_rows() {
     .await
     .unwrap();
     assert_eq!(ax_orchestrator::schema_version(&f.pool).await.unwrap(), 10);
-    ax_orchestrator::ensure_schema(&f.pool).await.unwrap();
+    ax_orchestrator::recheck_schema(&f.pool).await.unwrap();
     assert_eq!(
         ax_orchestrator::schema_version(&f.pool).await.unwrap(),
         ax_orchestrator::SCHEMA_VERSION

@@ -200,6 +200,9 @@ pub struct RemoteState {
     /// The global database that holds `axc_` client tokens, opened on first use
     /// and then shared, so a request never opens a pool or runs schema setup.
     client_db: Arc<tokio::sync::OnceCell<sqlx::SqlitePool>>,
+    /// The orchestration services this process hosts, read from memory by
+    /// `/health` (SPEC-11 U5).
+    orchestration: Arc<Vec<ax_orchestrator::service::HealthHandle>>,
 }
 
 impl RemoteState {
@@ -224,7 +227,17 @@ impl RemoteState {
             #[cfg(feature = "replication")]
             replication: None,
             client_db: Arc::new(tokio::sync::OnceCell::new()),
+            orchestration: Arc::default(),
         }
+    }
+
+    /// The orchestration services `/health` reports on.
+    pub fn with_orchestration(
+        mut self,
+        services: Vec<ax_orchestrator::service::HealthHandle>,
+    ) -> Self {
+        self.orchestration = Arc::new(services);
+        self
     }
 
     /// Offers `ax_replication`: this process can run the replication service.
@@ -302,7 +315,7 @@ pub fn router(state: RemoteState) -> Router {
         .oauth_store()
         .map(|store| super::oauth::router(store, state.config.clone()));
     let app = Router::new()
-        .route("/health", get(|| async { Json(json!({"ready":true})) }))
+        .route("/health", get(health))
         .route("/.well-known/oauth-protected-resource", get(metadata))
         .route("/_ax/host/status", axum::routing::post(host_status))
         .route("/_ax/host/stop", axum::routing::post(host_stop))
@@ -328,6 +341,21 @@ fn control(state: &RemoteState, headers: &HeaderMap) -> bool {
     };
     expected.len() == candidate.len() && bool::from(expected.as_bytes().ct_eq(candidate.as_bytes()))
 }
+/// Unauthenticated: `ready` says this server answers (ax-admin's discovery
+/// and probes read it so); `orchestration` is the readiness of the services
+/// it hosts from the health model (SPEC-11 U5), from their own reports in
+/// memory: counts by state only, no project, path, owner or error text, and
+/// no database read.
+async fn health(State(state): State<RemoteState>) -> Response {
+    let reports: Vec<_> = state
+        .orchestration
+        .iter()
+        .map(|handle| handle.get())
+        .collect();
+    let orchestration = ax_orchestrator::health::services_summary(&reports);
+    no_store(Json(json!({"ready": true, "orchestration": orchestration})).into_response())
+}
+
 async fn host_status(State(state): State<RemoteState>, headers: HeaderMap) -> Response {
     if !control(&state, &headers) {
         return error(
@@ -3011,7 +3039,9 @@ async fn serve_with_launch(
     // Lets ax-admin on this computer find the server; removed again on stop.
     let announcement = super::runtime_file::RuntimeFile::announce(&snapshot, addr, launch.as_ref());
     let (shutdown, mut receiver) = tokio::sync::watch::channel(false);
-    let mut state = RemoteState::new(config, verifier).with_client_db(catalogue.clone());
+    let mut state = RemoteState::new(config, verifier)
+        .with_client_db(catalogue.clone())
+        .with_orchestration(orchestration.health_handles());
     // A full build of ax can run the replication service: offer the tool, and
     // bring back the services saved for these projects, as `ax web` does.
     #[cfg(feature = "replication")]

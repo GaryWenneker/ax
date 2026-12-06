@@ -620,9 +620,11 @@ async fn a_moved_git_head_is_one_commit_event() {
 }
 
 #[tokio::test]
-async fn automatic_pruning_runs_only_when_set_and_at_most_once_an_hour() {
+async fn automatic_pruning_is_on_by_default_and_runs_at_most_once_an_hour() {
     let f = fixture(&["site"]).await;
-    assert_eq!(runs::retention_days(&f.pool).await.unwrap(), None);
+    // SPEC-11 Q11-12: 90 days for logs, snapshots and output unless set.
+    assert_eq!(runs::retention_days(&f.pool).await.unwrap(), Some(90));
+    assert!(runs::prune_if_due(&f.pool).await.unwrap().is_some());
     assert_eq!(runs::prune_if_due(&f.pool).await.unwrap(), None);
     assert!(runs::set_retention_days(&f.pool, Some(0), "gary")
         .await
@@ -631,7 +633,6 @@ async fn automatic_pruning_runs_only_when_set_and_at_most_once_an_hour() {
         .await
         .unwrap();
     assert_eq!(runs::retention_days(&f.pool).await.unwrap(), Some(30));
-    assert!(runs::prune_if_due(&f.pool).await.unwrap().is_some());
     assert_eq!(
         runs::prune_if_due(&f.pool).await.unwrap(),
         None,

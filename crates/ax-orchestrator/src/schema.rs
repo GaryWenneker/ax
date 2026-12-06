@@ -311,7 +311,17 @@ CREATE TABLE IF NOT EXISTS orch_budget_ledger (
     at INTEGER NOT NULL,
     PRIMARY KEY (run_id, attempt)
 );
-CREATE INDEX IF NOT EXISTS orch_budget_ledger_at ON orch_budget_ledger (at)";
+CREATE INDEX IF NOT EXISTS orch_budget_ledger_at ON orch_budget_ledger (at);
+CREATE INDEX IF NOT EXISTS orch_runs_created ON orch_runs (created_at DESC, id);
+CREATE INDEX IF NOT EXISTS orch_runs_agent ON orch_runs (agent_id, created_at DESC, id);
+CREATE INDEX IF NOT EXISTS orch_runs_schedule ON orch_runs (schedule_id, created_at DESC, id);
+CREATE INDEX IF NOT EXISTS orch_runs_workflow_run ON orch_runs (workflow_run_id, created_at, id);
+CREATE INDEX IF NOT EXISTS orch_runs_ended ON orch_runs (ended_at);
+CREATE INDEX IF NOT EXISTS orch_events_pending ON orch_events (processed_at, at);
+CREATE INDEX IF NOT EXISTS orch_events_at ON orch_events (at);
+CREATE INDEX IF NOT EXISTS orch_events_type ON orch_events (type, at);
+CREATE INDEX IF NOT EXISTS orch_workflow_runs_workflow ON orch_workflow_runs (workflow_id, created_at);
+CREATE INDEX IF NOT EXISTS orch_workflow_runs_created ON orch_workflow_runs (created_at)";
 
 /// The number of schema steps this build knows (SPEC-04 R14).
 ///
@@ -375,7 +385,66 @@ CREATE INDEX IF NOT EXISTS orch_budget_ledger_at ON orch_budget_ledger (at)";
 ///   `reserved_usd`, `cost_usd` and `attempt`, dated at its creation; a run
 ///   that waits for approval gets none (its approval reserves). An old
 ///   run's cost bound is its `reserved_usd`.
-pub const SCHEMA_VERSION: i64 = 16;
+/// - Step 17 adds the indexes of the hot reads (SPEC-11 U8): runs newest
+///   first (`orch_runs_created`), per agent (`orch_runs_agent`), per
+///   schedule (`orch_runs_schedule`), per workflow run
+///   (`orch_runs_workflow_run`) and by end time for retention
+///   (`orch_runs_ended`); events waiting to be handled
+///   (`orch_events_pending`), newest first (`orch_events_at`) and per type
+///   (`orch_events_type`); workflow runs newest first
+///   (`orch_workflow_runs_created`) and per workflow
+///   (`orch_workflow_runs_workflow`). No row changes.
+pub const SCHEMA_VERSION: i64 = 17;
+
+/// The pools whose schema was checked in this process, by the identity of
+/// their connect options (one allocation per pool, shared by its clones).
+/// A `Weak` keeps that allocation, so its address is not given to another
+/// pool while the entry exists; entries of dropped pools are removed when a
+/// new one is added.
+///
+/// Why once per pool is enough (SPEC-11 U8): the recorded steps only grow.
+/// Every build applies the steps it knows and never removes one, and a
+/// newer build's steps are additive (SPEC-04 R14), so a store this pool
+/// found at [`SCHEMA_VERSION`] or later stays usable by this build while
+/// other processes upgrade it further. The steps are recorded only by a
+/// transaction that holds the write lock, so a check that saw them all saw
+/// committed tables. What this does not notice is a store replaced or
+/// edited by hand under a running pool (a restored backup, a test removing
+/// steps): [`recheck_schema`] checks such a pool again, and a new pool
+/// (every MCP call and CLI command opens one) checks by itself.
+static CHECKED: std::sync::Mutex<Vec<std::sync::Weak<sqlx::sqlite::SqliteConnectOptions>>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn checked(pool: &SqlitePool) -> bool {
+    let options = pool.connect_options();
+    let mine = std::sync::Arc::as_ptr(&options);
+    CHECKED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .any(|seen| std::ptr::eq(seen.as_ptr(), mine))
+}
+
+fn remember(pool: &SqlitePool) {
+    let options = pool.connect_options();
+    let mut seen = CHECKED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    seen.retain(|entry| entry.strong_count() > 0);
+    let mine = std::sync::Arc::as_ptr(&options);
+    if !seen.iter().any(|entry| std::ptr::eq(entry.as_ptr(), mine)) {
+        seen.push(std::sync::Arc::downgrade(&options));
+    }
+}
+
+fn forget(pool: &SqlitePool) {
+    let options = pool.connect_options();
+    let mine = std::sync::Arc::as_ptr(&options);
+    CHECKED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|entry| entry.strong_count() > 0 && !std::ptr::eq(entry.as_ptr(), mine));
+}
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -398,7 +467,27 @@ pub async fn schema_version(pool: &SqlitePool) -> Result<i64> {
 /// read-only pool works once the steps are recorded. The steps run in one
 /// transaction: a store that cannot be repaired is left as it was, and the
 /// error names the table and the column.
+///
+/// A pool is checked once (SPEC-11 U8): after a check that succeeded, later
+/// calls with the same pool or a clone of it read nothing. See [`CHECKED`]
+/// for why that stays correct while other processes upgrade the store.
 pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
+    if checked(pool) {
+        return Ok(());
+    }
+    check(pool).await?;
+    remember(pool);
+    Ok(())
+}
+
+/// Forget that this pool checked the schema, and check it again: for a pool
+/// whose store was replaced or edited by hand while it was open.
+pub async fn recheck_schema(pool: &SqlitePool) -> Result<()> {
+    forget(pool);
+    ensure_schema(pool).await
+}
+
+async fn check(pool: &SqlitePool) -> Result<()> {
     if schema_version(pool).await? >= SCHEMA_VERSION {
         return Ok(());
     }
@@ -622,6 +711,18 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
         .execute(&mut *tx)
         .await?;
         record(&mut tx, 16, now).await?;
+    }
+    if done < 17 {
+        // The indexes of the hot reads (SPEC-11 U8). A store made by step 2
+        // of this version already has them; the repair first gives an old
+        // table the columns they cover.
+        repair(&mut tx, &reference).await?;
+        for statement in statements().filter(|s| s.starts_with("CREATE INDEX")) {
+            sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+                .execute(&mut *tx)
+                .await?;
+        }
+        record(&mut tx, 17, now).await?;
     }
     tx.commit().await?;
     Ok(())

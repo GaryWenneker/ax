@@ -337,7 +337,8 @@ test('07-12: the overview names the field of each figure and says whether runs c
     await expect(page.locator(`[data-field="${field}"]`)).toBeVisible();
   }
   await expect(page.locator('[data-field="readiness.module"]')).toContainText('Orchestration is on');
-  await expect(page.getByText(/Run figures count the latest \d+ runs/)).toBeVisible();
+  // Since 11-C the window names the figures it counts; the others count every run (SPEC-11 U5).
+  await expect(page.getByText(/Failures, success rate and cost count the latest \d+ runs/)).toBeVisible();
 });
 
 test('07-03: with the module off the run tabs show the off panel and call nothing; the definition still works', async ({ page }) => {
