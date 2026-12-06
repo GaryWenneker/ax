@@ -61,6 +61,46 @@ impl Principal {
                 None => self.key_admin,
             }
     }
+
+    /// The stable name of this caller that an offline upload records with
+    /// each event (P04-C01-F02), so an import after a revocation can deny it:
+    /// - `key:<api key id>`: an API key of the server configuration;
+    /// - `client:<client id>`: an `axc_` client of the global database;
+    /// - `oauth:<grant id>`: a sign-in of the built-in authorization server;
+    /// - `oidc:<subject>`: a token of an external identity provider.
+    pub fn offline_principal(&self) -> String {
+        match &self.subject {
+            // Only a token of an external provider has an `oauth:` id and a
+            // subject; a built-in grant has no subject.
+            Some(subject) if self.id.starts_with("oauth:") => format!("oidc:{subject}"),
+            _ => self.id.clone(),
+        }
+    }
+}
+
+/// Whether the `axc_` client `client_id` still holds its access: the client
+/// and its team member are both active. A client that is revoked, removed or
+/// whose member is disabled is revoked; a database error is unverifiable.
+pub async fn client_status(
+    pool: &sqlx::SqlitePool,
+    client_id: &str,
+) -> ax_memory::offline::PrincipalStatus {
+    use ax_memory::offline::PrincipalStatus;
+    let row: Result<Option<(String, String)>, sqlx::Error> = sqlx::query_as(
+        "SELECT c.status, tm.status FROM clients c
+         JOIN team_members tm ON tm.id = c.member_id
+         WHERE c.id = ?",
+    )
+    .bind(client_id)
+    .fetch_optional(pool)
+    .await;
+    match row {
+        Ok(Some((client, member))) if client == "active" && member == "active" => {
+            PrincipalStatus::Active
+        }
+        Ok(_) => PrincipalStatus::Revoked,
+        Err(_) => PrincipalStatus::Unavailable,
+    }
 }
 
 /// Age after which the cached JWKS is refreshed in the background.
@@ -150,6 +190,40 @@ impl TokenVerifier {
     }
     pub fn oauth_store(&self) -> Option<super::oauth::OAuthStore> {
         self.built_in.clone()
+    }
+    /// Whether the caller an offline event was uploaded by still holds its
+    /// access, from the store of record (P04-C01-F02). `principal` is a
+    /// [`Principal::offline_principal`] other than `client:`, which
+    /// [`client_status`] answers from the global database:
+    /// - `key:`: revoked once the key is no longer in the server's keys;
+    /// - `oauth:`: revoked once the built-in sign-in is revoked or removed;
+    ///   unverifiable when this server no longer runs the built-in sign-in;
+    /// - `oidc:`: active, the external provider keeps no revocation list
+    ///   here (its token lifetime bounds the access);
+    /// - anything else is unverifiable.
+    pub async fn principal_status(&self, principal: &str) -> ax_memory::offline::PrincipalStatus {
+        use ax_memory::offline::PrincipalStatus;
+        if let Some(id) = principal.strip_prefix("key:") {
+            return if self.api_keys.current().iter().any(|key| key.id == id) {
+                PrincipalStatus::Active
+            } else {
+                PrincipalStatus::Revoked
+            };
+        }
+        if let Some(id) = principal.strip_prefix("oauth:") {
+            let Some(store) = &self.built_in else {
+                return PrincipalStatus::Unavailable;
+            };
+            return match store.grant_revoked(id).await {
+                Ok(Some(false)) => PrincipalStatus::Active,
+                Ok(Some(true) | None) => PrincipalStatus::Revoked,
+                Err(_) => PrincipalStatus::Unavailable,
+            };
+        }
+        if principal.starts_with("oidc:") {
+            return PrincipalStatus::Active;
+        }
+        PrincipalStatus::Unavailable
     }
     pub async fn verify(&self, token: &str) -> Result<Principal, String> {
         if token.is_empty() || token.len() > 16384 {
@@ -369,6 +443,21 @@ mod admin_grant {
         assert!(!principal(Some("bob"), ALL, true, true).can_admin(&project));
         // An unknown subject.
         assert!(!principal(Some("eve"), ALL, false, false).can_admin(&project));
+    }
+
+    /// P04-C01-F02: every kind of caller has one stable name, and a grant of
+    /// the built-in sign-in is never confused with an external subject.
+    #[test]
+    fn every_caller_has_a_distinct_offline_principal() {
+        let named = |id: &str, subject: Option<&str>| {
+            let mut p = principal(subject, ALL, false, false);
+            p.id = id.into();
+            p.offline_principal()
+        };
+        assert_eq!(named("key:ide", None), "key:ide");
+        assert_eq!(named("client:c1", Some("member-1")), "client:c1");
+        assert_eq!(named("oauth:grant-1", None), "oauth:grant-1");
+        assert_eq!(named("oauth:ann", Some("ann")), "oidc:ann");
     }
 }
 

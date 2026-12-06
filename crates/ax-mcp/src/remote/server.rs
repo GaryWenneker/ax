@@ -284,6 +284,37 @@ impl RemoteState {
             .await
     }
 
+    /// Whether the caller an offline event was uploaded by
+    /// ([`Principal::offline_principal`]) still holds its access, from the
+    /// store of record: the global database for `axc_` clients, the
+    /// server's keys and sign-ins for the rest
+    /// ([`TokenVerifier::principal_status`]). A database that cannot be
+    /// opened or read makes it unverifiable.
+    pub async fn principal_status(&self, principal: &str) -> ax_memory::offline::PrincipalStatus {
+        if let Some(id) = principal.strip_prefix("client:") {
+            return match self.client_db().await {
+                Ok(pool) => super::auth::client_status(pool, id).await,
+                Err(_) => ax_memory::offline::PrincipalStatus::Unavailable,
+            };
+        }
+        self.verifier.principal_status(principal).await
+    }
+
+    /// The check of uploading principals this server registers for every
+    /// offline import in its process
+    /// ([`ax_memory::offline::set_principal_check`], P04-C01-F02).
+    pub fn principal_check(&self) -> ax_memory::offline::PrincipalCheck {
+        let state = self.clone();
+        Arc::new(
+            move |principal: String| -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = ax_memory::offline::PrincipalStatus> + Send>,
+            > {
+                let state = state.clone();
+                Box::pin(async move { state.principal_status(&principal).await })
+            },
+        )
+    }
+
     /// Takes a project's lock alone, as an index run does, until the guard is
     /// dropped. For embedders that change a project's index themselves, and tests.
     pub async fn hold_project(&self, project: &str) -> tokio::sync::OwnedRwLockWriteGuard<()> {
@@ -2083,6 +2114,9 @@ async fn post_request(
             allows.as_ref().map(|f| f as &dyn Fn(&str) -> bool),
         )
     };
+    // Recorded with every event it uploads, so an import after this
+    // caller's revocation denies the event (P04-C01-F02).
+    let uploader = principal.offline_principal();
     let mut timeout = TOOL_TIMEOUT;
     let mut mutation = None;
     let mut shared = None;
@@ -2599,8 +2633,9 @@ async fn post_request(
         let mut task = tokio::spawn(async move {
             let _held = (permit, principal_permit, slot, running);
             let _exclusive = lock.write_owned().await;
-            let outcome = crate::offline_tool::with_submitter(
+            let outcome = crate::offline_tool::with_remote_caller(
                 submitter,
+                uploader,
                 handle_request(&mut engine.engine, &method, params),
             )
             .await;
@@ -2663,8 +2698,9 @@ async fn post_request(
             },
             None => None,
         };
-        let call = crate::offline_tool::with_submitter(
+        let call = crate::offline_tool::with_remote_caller(
             submitter,
+            uploader,
             handle_request(&mut engine.engine, &method, params),
         );
         match tokio::time::timeout(timeout, call).await {
@@ -3494,6 +3530,10 @@ async fn serve_with_launch(
     if let Some(control) = control {
         state.control = Some(control);
     }
+    // Every offline import in this process (an upload, a preflight sync, a
+    // manual sync) re-checks the principal that uploaded a remote event
+    // against this server's clients, keys and sign-ins (P04-C01-F02).
+    ax_memory::offline::set_principal_check(Some(state.principal_check()));
     let result = axum::serve(listener, router(state))
         .with_graceful_shutdown(async move {
             // Container platforms stop with SIGTERM; shutting down cleanly releases the
@@ -3517,6 +3557,7 @@ async fn serve_with_launch(
     {
         tracing::warn!("remote MCP stopped while an index operation was still running");
     }
+    ax_memory::offline::set_principal_check(None);
     heartbeat.abort();
     drop(announcement);
     if let Err(error) =
@@ -4430,5 +4471,165 @@ mod status_and_operation_tests {
         assert_eq!(status["status"], "committed", "{status}");
         assert_eq!(status["via"], "online");
         assert_eq!(status["ids"]["memory_id"], "op-ledger-1");
+    }
+}
+
+/// P04-C01-F02: the remote server answers, from its store of record, whether
+/// the principal that uploaded an offline event still holds its access.
+#[cfg(test)]
+mod offline_principals {
+    use super::*;
+    use ax_memory::offline::PrincipalStatus;
+
+    const ORIGIN: &str = "https://ax.example.com";
+
+    fn config(built_in: bool) -> Arc<RemoteConfig> {
+        Arc::new(RemoteConfig {
+            public_url: ORIGIN.into(),
+            oauth: super::super::config::OAuthConfig {
+                built_in,
+                issuer: "https://issuer.example.com/".into(),
+                jwks_uri: "https://issuer.example.com/jwks".into(),
+                clock_skew_seconds: super::super::config::DEFAULT_CLOCK_SKEW_SECONDS,
+            },
+            projects: vec![],
+            api_keys: vec![super::super::config::ApiKey {
+                id: "ide".into(),
+                sha256: "00".repeat(32),
+                projects: vec!["alpha".into()],
+                write: true,
+                admin: false,
+            }],
+            allowed_origins: vec![],
+            client_address_header: None,
+        })
+    }
+
+    fn state(built_in: Option<super::super::oauth::OAuthStore>) -> RemoteState {
+        let remote = config(built_in.is_some());
+        let verifier = TokenVerifier::with_keys(
+            remote.clone(),
+            jsonwebtoken::jwk::JwkSet { keys: vec![] },
+            reqwest::Client::new(),
+        );
+        let verifier = match built_in {
+            Some(store) => verifier.with_oauth_store(store),
+            None => verifier,
+        };
+        RemoteState::new(remote, verifier)
+    }
+
+    /// One delivered built-in sign-in `id` of project `alpha`.
+    async fn sign_in(store: &super::super::oauth::OAuthStore, id: &str) {
+        sqlx::query(
+            "INSERT INTO remote_oauth_requests
+                (origin,id,nonce_hash,client_id,redirect,state,challenge,scope,project,resource,expires,status)
+             VALUES (?,?,?,'native','http://127.0.0.1/callback','s','c','ax:context ax:write','alpha',?,?,'delivered')",
+        )
+        .bind(ORIGIN)
+        .bind(id)
+        .bind(format!("nonce-{id}"))
+        .bind(ORIGIN)
+        .bind(i64::MAX)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn clients_are_checked_against_the_global_database() {
+        use ax_global_db::access;
+        let dir = tempfile::tempdir().unwrap();
+        let pool = ax_global_db::open_and_init(&dir.path().join("global.db"))
+            .await
+            .unwrap();
+        access::bootstrap_owner(&pool, "owner", "Owner", None)
+            .await
+            .unwrap();
+        access::create_member(&pool, "leaver", "Leaver", None, access::MemberRole::Member)
+            .await
+            .unwrap();
+        let read = ["context:read".to_string()];
+        for (client, member) in [
+            ("c-active", "owner"),
+            ("c-revoked", "owner"),
+            ("c-leaver", "leaver"),
+        ] {
+            access::create_client(&pool, client, member, "IDE", "ide", &read)
+                .await
+                .unwrap();
+        }
+        assert!(access::revoke_client(&pool, "c-revoked").await.unwrap());
+        access::update_member_roles(&pool, "leaver", &[access::MemberRole::Member], "disabled")
+            .await
+            .unwrap();
+        let state = state(None).with_client_db(pool.clone());
+        for (principal, expected) in [
+            ("client:c-active", PrincipalStatus::Active),
+            ("client:c-revoked", PrincipalStatus::Revoked),
+            ("client:c-leaver", PrincipalStatus::Revoked),
+            ("client:c-removed", PrincipalStatus::Revoked),
+        ] {
+            assert_eq!(
+                state.principal_status(principal).await,
+                expected,
+                "{principal}"
+            );
+        }
+        // The check registered at startup answers the same.
+        let check = state.principal_check();
+        assert_eq!(
+            check("client:c-revoked".into()).await,
+            PrincipalStatus::Revoked
+        );
+        assert_eq!(
+            check("client:c-active".into()).await,
+            PrincipalStatus::Active
+        );
+        // A database that cannot be read decides nothing: unverifiable.
+        pool.close().await;
+        assert_eq!(
+            state.principal_status("client:c-active").await,
+            PrincipalStatus::Unavailable
+        );
+    }
+
+    #[tokio::test]
+    async fn keys_sign_ins_and_external_subjects_are_checked_by_the_verifier() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let store = super::super::oauth::OAuthStore::with_pool(pool, ORIGIN)
+            .await
+            .unwrap();
+        sign_in(&store, "grant-live").await;
+        sign_in(&store, "grant-revoked").await;
+        store
+            .decide("alpha", "grant-revoked", "revoke")
+            .await
+            .unwrap();
+        let built_in = state(Some(store));
+        for (principal, expected) in [
+            ("key:ide", PrincipalStatus::Active),
+            ("key:removed", PrincipalStatus::Revoked),
+            ("oauth:grant-live", PrincipalStatus::Active),
+            ("oauth:grant-revoked", PrincipalStatus::Revoked),
+            ("oauth:grant-removed", PrincipalStatus::Revoked),
+            ("oidc:ann", PrincipalStatus::Active),
+            ("test", PrincipalStatus::Unavailable),
+        ] {
+            assert_eq!(
+                built_in.principal_status(principal).await,
+                expected,
+                "{principal}"
+            );
+        }
+        // Without the built-in sign-in nothing can say whether a grant holds.
+        assert_eq!(
+            state(None).principal_status("oauth:grant-live").await,
+            PrincipalStatus::Unavailable
+        );
     }
 }

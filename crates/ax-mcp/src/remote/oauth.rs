@@ -198,6 +198,19 @@ impl OAuthStore {
             .map_err(db)?;
         Ok(())
     }
+    /// Whether the sign-in `id` of this host was revoked; `None` when the
+    /// host holds no such sign-in (it is removed only once revoked, denied
+    /// or expired).
+    pub async fn grant_revoked(&self, id: &str) -> Result<Option<bool>, String> {
+        let revoked: Option<i64> =
+            sqlx::query_scalar("SELECT revoked FROM remote_oauth_requests WHERE origin=? AND id=?")
+                .bind(&self.origin)
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db)?;
+        Ok(revoked.map(|revoked| revoked != 0))
+    }
     pub async fn verify(&self, token: &str) -> Result<Principal, String> {
         let row=sqlx::query("SELECT r.id,r.project,r.scope FROM remote_oauth_tokens t JOIN remote_oauth_requests r ON r.origin=t.origin AND r.id=t.request_id WHERE t.origin=? AND t.access_hash=? AND t.expires>? AND r.status='delivered' AND r.revoked=0").bind(&self.origin).bind(hash(token)).bind(now()).fetch_optional(&self.pool).await.map_err(db)?.ok_or("Invalid or expired access token")?;
         let scopes: HashSet<String> = row

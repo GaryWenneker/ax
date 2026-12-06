@@ -1242,23 +1242,7 @@ async fn status(ax: &mut Ax) -> Result<Value, String> {
     let loaded = ax_offline::config::load_transports(ax.project_root());
     let order = effective_transport_order(&loaded.config);
     let forbidden = loaded.config.forbidden();
-    let project_file = ax_offline::config::project_config_path(ax.project_root());
-    let project_name = project_file
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "ax.json".into());
-    let machine_file = ax_offline::config::user_config_path();
-    let warnings: Vec<String> = loaded
-        .warnings
-        .iter()
-        .map(|warning| {
-            let mut shown = warning.replace(&project_file.display().to_string(), &project_name);
-            if let Some(machine) = &machine_file {
-                shown = shown.replace(&machine.display().to_string(), "~/.ax/config.json");
-            }
-            shown
-        })
-        .collect();
+    let warnings = transport_warnings_shown(ax.project_root(), &loaded.warnings);
     if !forbidden.is_empty() || !warnings.is_empty() {
         let mut line = format!(
             "\nTransports: {}; forbidden: {}",
@@ -1751,12 +1735,14 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         }
     }
 
-    let transports = ax_offline::config::load_transports(ax.project_root()).config;
-    if let Some(line) = transports_notice(&transports) {
+    let loaded_transports = ax_offline::config::load_transports(ax.project_root());
+    let transports = &loaded_transports.config;
+    let transports_line = transports_preflight_notice(ax.project_root(), &loaded_transports);
+    if let Some(line) = &transports_line {
         if !inject.is_empty() {
             inject.push('\n');
         }
-        inject.push_str(&line);
+        inject.push_str(line);
     }
 
     stages.lap("review_language");
@@ -1996,9 +1982,9 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if let Some(offline) = offline {
         out["offline"] = offline;
     }
-    if transports_notice(&transports).is_some() {
+    if transports_line.is_some() {
         out["transports"] = json!({
-            "order": effective_transport_order(&transports)
+            "order": effective_transport_order(transports)
                 .iter()
                 .map(|t| t.as_str())
                 .collect::<Vec<_>>(),
@@ -2008,6 +1994,12 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .map(|t| t.as_str())
                 .collect::<Vec<_>>(),
         });
+        if !loaded_transports.warnings.is_empty() {
+            out["transports"]["warnings"] = json!(transport_warnings_shown(
+                ax.project_root(),
+                &loaded_transports.warnings
+            ));
+        }
     }
     let timings = stages.finish();
     crate::verbose::push_line(format!("preflight timings {timings}"));
@@ -2509,16 +2501,69 @@ pub fn transport_list(list: &[ax_offline::Transport], separator: &str) -> String
 /// forbidden transports. `None` when the defaults apply, so preflight stays
 /// compact.
 pub fn transports_notice(config: &ax_offline::TransportConfig) -> Option<String> {
+    transports_rule(config).map(|rule| format!("<ax_transports>{rule}</ax_transports>"))
+}
+
+/// The text of [`transports_notice`] without its tags.
+fn transports_rule(config: &ax_offline::TransportConfig) -> Option<String> {
     let order = effective_transport_order(config);
     let forbidden = config.forbidden();
     if forbidden.is_empty() && order.as_slice() == ax_offline::Transport::PRIORITY.as_slice() {
         return None;
     }
     Some(format!(
-        "<ax_transports>ax configuration: transport order {}; forbidden: {}. Never use a forbidden transport, not even as a fallback.</ax_transports>",
+        "ax configuration: transport order {}; forbidden: {}. Never use a forbidden transport, not even as a fallback.",
         transport_list(&order, " > "),
         transport_list(&forbidden, ", ")
     ))
+}
+
+/// Warnings of the transports configuration preflight names at most.
+const PREFLIGHT_TRANSPORT_WARNINGS: usize = 2;
+
+/// Transports warnings of the project at `project_root` as `ax_status` and
+/// preflight show them: the project file by its name and the machine file as
+/// `~/.ax/config.json`, so a remote caller learns no server path.
+pub fn transport_warnings_shown(project_root: &Path, warnings: &[String]) -> Vec<String> {
+    let project_file = ax_offline::config::project_config_path(project_root);
+    let project_name = project_file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "ax.json".into());
+    let machine_file = ax_offline::config::user_config_path();
+    warnings
+        .iter()
+        .map(|warning| {
+            let mut shown = warning.replace(&project_file.display().to_string(), &project_name);
+            if let Some(machine) = &machine_file {
+                shown = shown.replace(&machine.display().to_string(), "~/.ax/config.json");
+            }
+            shown
+        })
+        .collect()
+}
+
+/// The preflight `<ax_transports>` block: [`transports_notice`] plus the
+/// warnings found while reading the configuration, such as a project
+/// `ax.json` that is not valid JSON (P04-C01-F03). `None` when the defaults
+/// apply and nothing was noticed, so preflight stays compact.
+pub fn transports_preflight_notice(
+    project_root: &Path,
+    loaded: &ax_offline::LoadedTransports,
+) -> Option<String> {
+    let mut parts: Vec<String> = transports_rule(&loaded.config).into_iter().collect();
+    if !loaded.warnings.is_empty() {
+        let shown = transport_warnings_shown(project_root, &loaded.warnings);
+        let more = match shown.len().saturating_sub(PREFLIGHT_TRANSPORT_WARNINGS) {
+            0 => String::new(),
+            n => format!(" (+{n} more)"),
+        };
+        parts.push(format!(
+            "Configuration warning: {}{more}. See ax_status.",
+            shown[..shown.len().min(PREFLIGHT_TRANSPORT_WARNINGS)].join(" | ")
+        ));
+    }
+    (!parts.is_empty()).then(|| format!("<ax_transports>{}</ax_transports>", parts.join(" ")))
 }
 
 /// Private args key: the chat the server resolved for this call.
@@ -8640,6 +8685,62 @@ mod transport_and_id_tests {
         );
     }
 
+    /// P04-C01-F03: a warning of the transports configuration, such as a
+    /// project `ax.json` that is not valid JSON, reaches preflight even when
+    /// the effective settings are the defaults, without the file's path.
+    #[test]
+    fn preflight_names_transport_configuration_warnings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let project_file = root.join("ax.json").display().to_string();
+        let quiet = ax_offline::LoadedTransports {
+            config: TransportConfig::default(),
+            warnings: Vec::new(),
+            sources: Vec::new(),
+        };
+        assert_eq!(transports_preflight_notice(root, &quiet), None);
+
+        let broken = ax_offline::LoadedTransports {
+            warnings: vec![format!(
+                "{project_file}: not valid JSON; its transports settings are ignored and the machine settings apply until it is fixed"
+            )],
+            ..quiet.clone()
+        };
+        let line = transports_preflight_notice(root, &broken).expect("a notice");
+        assert!(line.starts_with("<ax_transports>"), "{line}");
+        assert!(
+            line.contains("Configuration warning: ax.json: not valid JSON"),
+            "{line}"
+        );
+        assert!(!line.contains(&project_file), "{line}");
+        assert!(!line.contains("transport order"), "{line}");
+
+        let many = ax_offline::LoadedTransports {
+            config: TransportConfig {
+                order: vec![Transport::Mcp, Transport::Cli, Transport::Spool],
+                permissions: Permissions {
+                    rest: false,
+                    ..Permissions::default()
+                },
+            },
+            warnings: vec![
+                "transports.order: adjusted".into(),
+                format!("{project_file}: unknown transports key `a`"),
+                format!("{project_file}: unknown transports key `b`"),
+            ],
+            sources: Vec::new(),
+        };
+        let line = transports_preflight_notice(root, &many).expect("a notice");
+        assert!(line.contains("forbidden: rest."), "{line}");
+        assert!(
+            line.contains(
+                "transports.order: adjusted | ax.json: unknown transports key `a` (+1 more)"
+            ),
+            "{line}"
+        );
+        assert!(!line.contains(&project_file), "{line}");
+    }
+
     #[test]
     fn the_catalog_names_the_tools_that_take_a_turn_or_agent_chat_id() {
         let turn = ToolHandler::tools_declaring("turnId");
@@ -8717,5 +8818,51 @@ mod transport_and_id_tests {
                 "{quiet}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn preflight_shows_a_transports_configuration_warning() {
+        // Warnings of the developer's machine file would come first.
+        let machine = ax_offline::config::user_config_path();
+        if !ax_offline::config::load_transports_from(None, machine.as_deref())
+            .warnings
+            .is_empty()
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let config = ax.project_root().join("ax.json");
+        let mut value: Value = std::fs::read_to_string(&config)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| json!({}));
+        value["transports"] = json!({ "bogus": true });
+        std::fs::write(&config, value.to_string()).unwrap();
+
+        let out = ToolHandler::call_tool(&mut ax, "ax_preflight", json!({ "prompt": "warned" }))
+            .await
+            .unwrap();
+        let inject = out["inject"].as_str().unwrap_or("");
+        assert!(inject.contains("<ax_transports>"), "{inject}");
+        assert!(
+            inject.contains("ax.json: unknown transports key `bogus`"),
+            "{inject}"
+        );
+        let block = inject
+            .split("<ax_transports>")
+            .nth(1)
+            .and_then(|rest| rest.split("</ax_transports>").next())
+            .unwrap_or("");
+        assert!(
+            !block.contains(&ax.project_root().display().to_string()),
+            "{block}"
+        );
+        assert!(
+            out["transports"]["warnings"].as_array().is_some_and(|w| w
+                .iter()
+                .any(|w| w.as_str().is_some_and(|w| w.contains("`bogus`")))),
+            "{out}"
+        );
     }
 }

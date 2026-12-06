@@ -12,21 +12,48 @@ use serde_json::{json, Value};
 
 const MAX_LIMIT: usize = 500;
 
+/// The caller of one remote request: its authority and, when known, its
+/// stable principal name (`crate::remote::auth::Principal::offline_principal`).
+#[derive(Clone)]
+struct Caller {
+    submitter: ax_offline::Submitter,
+    principal: Option<String>,
+}
+
 tokio::task_local! {
-    /// The authority of the caller of this request, set by the remote
-    /// server around every request it handles.
-    static SUBMITTER: ax_offline::Submitter;
+    /// The caller of this request, set by the remote server around every
+    /// request it handles.
+    static CALLER: Caller;
 }
 
 /// Run `request` with `submitter` as the authority under which an
 /// `ax_offline import` in it applies events (T12, OD-14). The remote server
-/// wraps every request it handles; a call outside such a scope is the
-/// local stdio server, whose caller owns the project.
+/// wraps every request it handles ([`with_remote_caller`]); a call outside
+/// such a scope is the local stdio server, whose caller owns the project.
 pub async fn with_submitter<F: std::future::Future>(
     submitter: ax_offline::Submitter,
     request: F,
 ) -> F::Output {
-    SUBMITTER.scope(submitter, request).await
+    let caller = Caller {
+        submitter,
+        principal: None,
+    };
+    CALLER.scope(caller, request).await
+}
+
+/// [`with_submitter`] that also names the caller's `principal`. An
+/// `ax_offline import` records it with every event it uploads, so an import
+/// after the principal's revocation denies the event (P04-C01-F02).
+pub async fn with_remote_caller<F: std::future::Future>(
+    submitter: ax_offline::Submitter,
+    principal: String,
+    request: F,
+) -> F::Output {
+    let caller = Caller {
+        submitter,
+        principal: Some(principal),
+    };
+    CALLER.scope(caller, request).await
 }
 
 /// The authority of a remote caller: its project write and admin grants,
@@ -52,9 +79,17 @@ pub fn remote_submitter(
 
 /// The authority of the current request.
 fn submitter() -> ax_offline::Submitter {
-    SUBMITTER
-        .try_with(ax_offline::Submitter::clone)
+    CALLER
+        .try_with(|caller| caller.submitter.clone())
         .unwrap_or(ax_offline::Submitter::Local)
+}
+
+/// The principal of the current request; `None` for the local server.
+fn principal() -> Option<String> {
+    CALLER
+        .try_with(|caller| caller.principal.clone())
+        .ok()
+        .flatten()
 }
 
 fn limit(params: &Value) -> usize {
@@ -178,12 +213,13 @@ pub async fn offline_tool(ax: &Ax, params: Value) -> Result<Value, String> {
                 None | Some(Value::Null) => None,
                 Some(v) => Some(ax_offline::clients::parse_report(v)?),
             };
-            let receipts = ax_usage::offline::import_submitted_from(
+            let receipts = ax_usage::offline::import_submitted_as(
                 root,
                 ax.db_pool(),
                 &pairs,
                 client,
                 &submitter(),
+                principal().as_deref(),
             )
             .await?;
             Ok(json!({ "receipts": receipts }))
@@ -317,6 +353,19 @@ mod tests {
         let seen = super::with_submitter(remote.clone(), async { super::submitter() }).await;
         assert_eq!(seen, remote);
         assert_eq!(super::submitter(), Submitter::Local);
+        // P04-C01-F02: the remote server also names its caller, and an
+        // import records that principal; the local server names none.
+        assert_eq!(super::principal(), None);
+        let (seen, principal) =
+            super::with_remote_caller(remote.clone(), "client:c1".to_string(), async {
+                (super::submitter(), super::principal())
+            })
+            .await;
+        assert_eq!(seen, remote);
+        assert_eq!(principal.as_deref(), Some("client:c1"));
+        let unnamed = super::with_submitter(remote.clone(), async { super::principal() }).await;
+        assert_eq!(unnamed, None);
+        assert_eq!(super::principal(), None);
         // A credential without a client token: only the project grants count.
         assert_eq!(
             super::remote_submitter(true, true, None),
