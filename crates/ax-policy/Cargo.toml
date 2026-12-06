@@ -5,6 +5,8 @@ license = "MIT"
 edition = "2021"
 
 [dependencies]
+# The capability registry the seeded instructions name operations from (P03).
+ax-capability = { workspace = true }
 ax-db = { workspace = true }
 ax-memory = { workspace = true }
 ax-utils = { workspace = true }

@@ -21,8 +21,20 @@ const CLINE_RULES: &str = include_str!("templates/cli_only_cline_rules.md");
 const AX_CLI_START: &str = "<!-- AX_CLI_START -->";
 const AX_CLI_END: &str = "<!-- AX_CLI_END -->";
 
-/// The memory procedure every CLI-only surface teaches, verbatim.
-pub const MEMORY_PROCEDURE_CLI_SENTENCE: &str = "Working notes for this chat stay in `ax session`. They do not go into the vault. A durable decision, fix, or convention is `ax remember --trigger <name>`. Before re-deriving, fetch that name with `ax recall --cue <name>`. If the user names a trigger, that fetch comes before explore. Free-text recall is the fallback. Questions about old graph changes, logs, or past turns use `--depth archive` on `ax recall` and `ax history`. Preflight will not contain those hits. A candidate long-term memory is confirmed with `ax remember --confirm <id>`. The old engram stays.";
+/// The memory procedure every CLI-only surface teaches, verbatim. Its one
+/// source is `ax_policy::instructions` (P03.A); the templates carry a
+/// placeholder that `rendered` fills.
+pub const MEMORY_PROCEDURE_CLI_SENTENCE: &str =
+    ax_policy::instructions::workflow::MEMORY_PROCEDURE_CLI;
+
+/// The offline procedure the CLI-only surfaces teach, verbatim (same source).
+pub const OFFLINE_PROCEDURE_SENTENCE: &str = ax_policy::instructions::workflow::OFFLINE_PROCEDURE;
+
+/// A CLI-only template with its shared-procedure placeholders filled for the
+/// CLI transport.
+fn rendered(template: &str) -> String {
+    ax_policy::instructions::expand(template, ax_policy::instructions::Transport::Cli)
+}
 
 /// Issue reported for a CLI-only surface that does not teach the memory procedure.
 pub const MISSING_MEMORY_PROCEDURE: &str = "missing memory procedure";
@@ -173,7 +185,7 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
             write_file(
                 &mut report,
                 project_root.join(".github").join("copilot-instructions.md"),
-                COPILOT_INSTRUCTIONS,
+                &rendered(COPILOT_INSTRUCTIONS),
             )?;
             write_file(
                 &mut report,
@@ -182,7 +194,7 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
                     .join("skills")
                     .join("ax-cli")
                     .join("SKILL.md"),
-                COPILOT_SKILL,
+                &rendered(COPILOT_SKILL),
             )?;
         }
         "cursor" => {
@@ -192,7 +204,7 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
                     .join(".cursor")
                     .join("rules")
                     .join("ax-cli.mdc"),
-                CURSOR_RULE,
+                &rendered(CURSOR_RULE),
             )?;
             if let Some(home) = hooks_home() {
                 crate::targets::install_cursor_agent_hooks(
@@ -205,7 +217,7 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
         "windsurf" => {
             upsert_marked_file(
                 project_root.join(".windsurfrules"),
-                WINDSURF_SNIPPET,
+                &rendered(WINDSURF_SNIPPET),
                 &mut report,
             )?;
         }
@@ -216,7 +228,7 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
                     .join(".continue")
                     .join("rules")
                     .join("ax-cli.md"),
-                CONTINUE_RULE,
+                &rendered(CONTINUE_RULE),
             )?;
             // Explicitly do not write `.continue/mcpServers/ax.json`.
             report.note("Continue MCP server file not written (CLI-only).");
@@ -225,7 +237,7 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
             write_file(
                 &mut report,
                 project_root.join(".claude").join("rules").join("ax-cli.md"),
-                CLAUDE_RULE,
+                &rendered(CLAUDE_RULE),
             )?;
             if let Some(home) = hooks_home() {
                 crate::targets::install_claude_agent_hooks(
@@ -236,15 +248,26 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
             }
             upsert_marked_file(
                 project_root.join(".claude").join("CLAUDE.md"),
-                &format!("{AX_CLI_START}\n{AGENTS_SNIPPET}\n{AX_CLI_END}\n"),
+                &format!(
+                    "{AX_CLI_START}\n{}\n{AX_CLI_END}\n",
+                    rendered(AGENTS_SNIPPET)
+                ),
                 &mut report,
             )?;
         }
         "gemini" => {
-            upsert_marked_file(project_root.join("GEMINI.md"), GEMINI_SNIPPET, &mut report)?;
+            upsert_marked_file(
+                project_root.join("GEMINI.md"),
+                &rendered(GEMINI_SNIPPET),
+                &mut report,
+            )?;
         }
         "cline" => {
-            write_file(&mut report, project_root.join(".clinerules"), CLINE_RULES)?;
+            write_file(
+                &mut report,
+                project_root.join(".clinerules"),
+                &rendered(CLINE_RULES),
+            )?;
         }
         t if SHARED_ONLY_TARGETS.contains(&t) => {
             report.note(format!(
@@ -269,11 +292,14 @@ fn install_shared(project_root: &Path) -> Result<TargetReport, String> {
             .join("skills")
             .join("ax-cli")
             .join("SKILL.md"),
-        AGENTS_SKILL,
+        &rendered(AGENTS_SKILL),
     )?;
     upsert_marked_file(
         project_root.join("AGENTS.md"),
-        &format!("{AX_CLI_START}\n{AGENTS_SNIPPET}\n{AX_CLI_END}\n"),
+        &format!(
+            "{AX_CLI_START}\n{}\n{AX_CLI_END}\n",
+            rendered(AGENTS_SNIPPET)
+        ),
         &mut report,
     )?;
     Ok(report)
@@ -491,11 +517,47 @@ mod tests {
             ("claude rule", CLAUDE_RULE),
             ("cline rules", CLINE_RULES),
         ] {
+            // The template holds placeholders, not a copy of the shared text
+            // (P03.A: one source, `ax_policy::instructions`).
             assert!(
-                body.contains(MEMORY_PROCEDURE_CLI_SENTENCE),
+                !body.contains(MEMORY_PROCEDURE_CLI_SENTENCE),
+                "{name}: copies the memory procedure instead of its placeholder"
+            );
+            let body = rendered(body);
+            assert!(!body.contains("{{ax:"), "{name}: unfilled placeholder");
+            assert_eq!(
+                body.matches(MEMORY_PROCEDURE_CLI_SENTENCE).count(),
+                1,
                 "{name}: missing the CLI memory procedure"
             );
+            assert_eq!(
+                body.matches(OFFLINE_PROCEDURE_SENTENCE).count(),
+                1,
+                "{name}: missing the offline procedure"
+            );
             assert!(!body.contains("ax_recall"), "{name}: names an MCP tool");
+        }
+    }
+
+    #[test]
+    fn cli_only_procedures_are_the_shared_cli_fragments() {
+        use ax_policy::instructions::{memory_procedure, offline_procedure, Transport};
+        assert_eq!(
+            MEMORY_PROCEDURE_CLI_SENTENCE,
+            memory_procedure(Transport::Cli)
+        );
+        assert_eq!(OFFLINE_PROCEDURE_SENTENCE, offline_procedure());
+    }
+
+    #[test]
+    fn installed_cli_only_files_carry_the_offline_procedure() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        install_cli_only(root, &[]).unwrap();
+        for rel in CLI_ONLY_FILES {
+            let body = fs::read_to_string(root.join(rel)).unwrap();
+            assert!(!body.contains("{{ax:"), "{rel}: unfilled placeholder");
+            assert!(body.contains(OFFLINE_PROCEDURE_SENTENCE), "{rel}");
         }
     }
 

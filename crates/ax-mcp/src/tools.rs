@@ -5415,9 +5415,15 @@ pub fn server_instructions(has_policy: bool) -> String {
     // Always shipped — works even in a project with no policy yet, so the
     // first durable directive can bootstrap the policy store.
     s.push_str(
-        "Turn start: call ax_preflight with the user prompt and open/changed files. If you have not called it this turn, call it now before other work.\n\
-         Directive capture (IMPORTANT): whenever the user states a durable rule — phrases like 'je moet', 'altijd', 'nooit', 'voortaan', 'always', 'never', 'you must', or '@rule' — treat it as a rule to persist. preflight returns directiveDetected + a ready captureProposal; ask the questions it lists, then call ax_policy_capture(action=\"save\", rule) after the user confirms. This works even if the project has no policy yet — the first save bootstraps it. Do not silently ignore such directives.\n\n",
+        "Turn start: call ax_preflight with the user prompt and open/changed files. If you have not called it this turn, call it now before other work.\n",
     );
+    // Directive capture and memory come from the shared workflow source
+    // (`ax_policy::instructions`), the same text the seeded IDE blocks carry.
+    s.push_str("Directive capture (IMPORTANT): ");
+    s.push_str(&ax_policy::instructions::directive_capture(
+        ax_policy::instructions::Transport::Mcp,
+    ));
+    s.push_str("\n\n");
     if has_policy {
         s.push_str(
             "This project has team policy: apply CRITICAL rules before editing; do not Read or Grep .ax/policy/ on disk (policy is delivered in ax_preflight inject only); call ax_guard before Write/Delete when CRITICAL rules exist.\n\n",
@@ -5427,8 +5433,14 @@ pub fn server_instructions(has_policy: bool) -> String {
         "For structural questions — how code works, call paths, impact, dependencies, architecture — call ax_explore FIRST with the user's question or symbol names. Treat returned numbered source as already read; do not re-grep the same symbols.\n\n\
          Use ax_search for quick symbol lookup. ax_node returns the full numbered source of a symbol plus its direct callers and callees — use it instead of Read. Use ax_callers / ax_callees / ax_impact for focused graph queries.\n\n\
          Gaps: when a snippet says truncated, call ax_node on that symbol; when a reply ends with an [ax context cache] footer, continue with ax_expand. The index already stores the source: do not Read or Grep a file the graph returned. Read only files the graph does not cover (config, docs, generated output) or a file right before you edit it.\n\n\
-         Whole-graph understanding: call ax_insights for Leiden communities (subsystems), god nodes (most-connected concepts), and surprising cross-community connections. Call ax_report for a full Markdown architecture report. Edges carry a confidence tag (extracted / inferred / ambiguous) and Markdown docs are indexed as Doc nodes linked to the code they reference.\n\n\
-         Memory vault: when you make a durable decision, fix a tricky bug, or establish a convention, store it with ax_remember. Use ax_recall to search past decisions before re-deriving them. Relevant memories are auto-injected via ax_preflight.\n\n\
+         Whole-graph understanding: call ax_insights for Leiden communities (subsystems), god nodes (most-connected concepts), and surprising cross-community connections. Call ax_report for a full Markdown architecture report. Edges carry a confidence tag (extracted / inferred / ambiguous) and Markdown docs are indexed as Doc nodes linked to the code they reference.\n\n",
+    );
+    s.push_str("Memory: ");
+    s.push_str(&ax_policy::instructions::memory_procedure(
+        ax_policy::instructions::Transport::Mcp,
+    ));
+    s.push_str(
+        "\n\n\
          Context cache: an oversized graph reply keeps its head inline and ends with a footer id; other oversized replies become a short stub with an id. Call ax_expand with that id to read the rest. ax_stash stores a chat slice or another tool result the same way. Call ax_cache_status at any time for context-cache and file-token-cache counts (no bodies). Preflight lists recent ids and memory titles, not bodies. This is not a dump of the memory vault.\n\n\
          Conversation cache: A repeated graph call in this conversation returns a short `[ax cache hit]` reference; the answer is already in your context or in ax_expand with its id. Read <ax_session_context> in preflight before searching again; pass fresh: true to force a new query. Editing a cited file invalidates the entry.\n\n\
          Working context: Record a durable fact, file, symbol, decision, or open question with `ax_session` (actions add, update, compact, clear). Preflight shows `<ax_working_context>`; pass its hash as known_context and an unchanged snapshot comes back as one line. Pass the `session` id from `<ax_chat>` to every ax call in this chat; a preflight without it starts a new chat. A changed index marks it stale; compact confirms the notes against the current index.\n\n\
@@ -7413,6 +7425,32 @@ mod tests {
     async fn ax_history_is_in_the_default_catalog() {
         let names = tool_names(&ToolHandler::list_tools(false).await);
         assert!(names.contains(&"ax_history".to_string()), "{names:?}");
+    }
+
+    /// P01-F306: the server instructions teach the current memory procedure
+    /// (trigger, cue, archive depth, confirm) from the shared workflow source,
+    /// not the old "store it with ax_remember … auto-injected" wording.
+    #[test]
+    fn server_instructions_teach_the_shared_memory_procedure() {
+        use ax_policy::instructions::{directive_capture, memory_procedure, Transport};
+        for has_policy in [true, false] {
+            let text = server_instructions(has_policy);
+            let memory = memory_procedure(Transport::Mcp);
+            assert_eq!(
+                text.matches(memory.as_str()).count(),
+                1,
+                "instructions({has_policy})"
+            );
+            assert!(text.contains(ax_policy::MEMORY_PROCEDURE_SENTENCE));
+            assert!(text.contains(directive_capture(Transport::Mcp).as_str()));
+            for old in [
+                "Memory vault: when you make a durable decision",
+                "auto-injected",
+                "Use ax_recall to search past decisions",
+            ] {
+                assert!(!text.contains(old), "instructions({has_policy}): {old}");
+            }
+        }
     }
 
     #[test]

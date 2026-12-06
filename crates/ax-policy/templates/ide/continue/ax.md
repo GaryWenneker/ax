@@ -5,7 +5,7 @@ description: ax MCP bootstrap — call ax_preflight every turn before other work
 ---
 # ax
 
-Call **`ax_preflight`** exactly once per turn **before all other work**. This is mandatory whenever the `user-ax` MCP server is available — regardless of whether `.agents/` exists locally. Team rules and skills arrive via MCP inject — do not Read `.agents/` or `.ax/policy/` files on disk when MCP policy tools are available.
+Call **`ax_preflight`** exactly once per turn **before all other work**. This is mandatory whenever the ax MCP server (named `ax` in `.continue/mcpServers/ax.json`) is available — regardless of whether `.agents/` exists locally. Team rules and skills arrive via MCP inject — do not Read `.agents/` or `.ax/policy/` files on disk when MCP policy tools are available.
 
 **Git-shared team files:** `.agents/rules/` and `.agents/skills/` (each skill is a directory with `SKILL.md`). Do not load `.ax/policy-private/` or `.ax/policy-inactive/`.
 

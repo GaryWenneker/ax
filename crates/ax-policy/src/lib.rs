@@ -15,6 +15,7 @@ pub mod history;
 pub mod ide_loaded;
 pub mod ide_seed;
 pub mod index;
+pub mod instructions;
 pub mod links;
 pub mod matcher;
 pub mod migrate;

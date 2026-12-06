@@ -5,6 +5,8 @@ license = "MIT"
 edition = "2021"
 
 [dependencies]
+# The shared agent-instruction fragments (ax_policy::instructions, P03).
+ax-policy = { workspace = true }
 ax-utils = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

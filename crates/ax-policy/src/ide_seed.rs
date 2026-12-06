@@ -6,38 +6,25 @@ use std::path::{Path, PathBuf};
 
 use crate::seed::{InstructionCheck, SyncResult};
 
-/// Key sentence every seeded ax bootstrap and the MCP server instructions share.
-pub const CONVERSATION_CACHE_SENTENCE: &str =
-    "A repeated graph call in this conversation returns a short `[ax cache hit]` reference";
+// The shared procedures come from `crate::instructions::workflow`, the one
+// source for every seeded surface (P03.A). The blocks below stay `const`
+// (`concat!` of the workflow macros) because the seeding and verify paths
+// compare and write them as `&'static str`.
+use crate::instructions::workflow::{
+    capability_discovery_text, cli_fallback_text, directive_capture_text, memory_procedure_text,
+    offline_procedure_text, server_name_text, spec_text, transport_mode_text, turn_start_text,
+    version_freshness_text,
+};
 
-pub const WORKING_CONTEXT_SENTENCE: &str =
-    "Record a durable fact, file, symbol, decision, or open question with `ax_session`";
-
-pub const SESSION_ID_SENTENCE: &str =
-    "Pass the `session` id from `<ax_chat>` to every ax call in this chat";
-
-/// The memory procedure as a literal, so the instruction blocks below can
-/// embed it with `concat!` instead of repeating the text.
-macro_rules! memory_procedure {
-    () => {
-        "Working notes for this chat stay in `ax_session` / `ax session`. They do not go into the vault. A durable decision, fix, or convention is `ax_remember` / `ax remember` with a trigger name (`triggers` / `--trigger`). Before re-deriving, fetch that name with `ax_recall` `cue` / `ax recall --cue`. If the user names a trigger, that fetch comes before explore. Free-text recall is the fallback. Questions about old graph changes, logs, or past turns use `depth=archive` on `ax_recall` / `ax recall` and on `ax_history` / `ax history`. Preflight will not contain those hits. A candidate long-term memory is confirmed with `ax_remember` `action=confirm` / `ax remember --confirm`. The old engram stays."
-    };
-}
+pub use crate::instructions::workflow::{
+    CONVERSATION_CACHE_SENTENCE, SESSION_ID_SENTENCE, WORKING_CONTEXT_SENTENCE,
+};
 
 /// The memory procedure every MCP bootstrap surface teaches, verbatim.
-pub const MEMORY_PROCEDURE_SENTENCE: &str = memory_procedure!();
-
-/// The fallback when neither MCP nor the CLI works: write offline events
-/// (AX Resilient Memory, `crates/ax-offline`). Self-contained, so an agent
-/// can follow it without reaching ax.
-macro_rules! offline_procedure {
-    () => {
-        r#"**No MCP and no CLI:** If neither the ax MCP tools nor the `ax` command work, keep the work as offline events instead of losing it. Read `.ax/offline/protocol.md` when it exists. Take `project_id` from `.ax/offline/manifest.json` (use `offline:unresolved-project` when it is missing or null). For each decision, lesson, plan step, test result you actually ran, or session note, create `.ax/offline/pending/<uuid>.json` with `"protocol": "ax.offline"`, `"schema_version": 1`, `"event_id": "<uuid>"`, `"event_type"` (for example `decision.recorded`), `"publication": "marker"`, `project_id`, `"stream_id": "offline:<agent>-<random>"`, `"sequence"` counting from 0, `"source": {"agent": "<agent>"}` and `payload` (`body` for a decision), then create `.ax/offline/pending/<uuid>.ready.json` with `{"protocol": "ax.offline.ready", "schema_version": 1, "event_id": "<uuid>"}`. Reuse the session, turn, spec, plan and step ids you have; prefix an id you invent with `offline:`. Never put credentials in an event and never edit a published one. Report `AX: OFFLINE` once; if the folder cannot be written, report `AX: UNPERSISTED`. A policy or authorization refusal is `AX: BLOCKED` and never a reason to fall back. ax imports each event once when it runs again."#
-    };
-}
+pub const MEMORY_PROCEDURE_SENTENCE: &str = crate::instructions::workflow::MEMORY_PROCEDURE;
 
 /// The offline procedure every bootstrap surface teaches, verbatim.
-pub const OFFLINE_PROCEDURE_SENTENCE: &str = offline_procedure!();
+pub const OFFLINE_PROCEDURE_SENTENCE: &str = crate::instructions::workflow::OFFLINE_PROCEDURE;
 
 const MISSING_OFFLINE_PROCEDURE: &str = "missing offline procedure";
 
@@ -60,38 +47,33 @@ const CONTINUE_MCP_BODY: &str = include_str!("../templates/ide/continue/mcp-ax.j
 const CLINE_RULE_BODY: &str = include_str!("../templates/ide/cline/clinerules.md");
 
 const CLAUDE_INSTRUCTIONS_BLOCK: &str = concat!(
-    r#"<!-- AX_START -->
-## ax
-
-Call `ax_preflight` exactly once per turn **before all other work** whenever the ax MCP server is available. Full workflow: see `.claude/rules/ax.md`.
-
-**Memory:** "#,
-    memory_procedure!(),
-    r#"
-
-**Directive capture:** When the user states a durable rule — `je moet`, `altijd`, `nooit`, `voortaan`, `always`, `never`, `you must`, `@rule` — persist it. `ax_preflight` returns `directiveDetected` + a ready `captureProposal`; ask the questions it lists, then call `ax_policy_capture(action="save", rule)` (or CLI `ax policy capture --yes` after confirm) after the user confirms. This works even if the project has no policy yet (the first save bootstraps it). Never silently ignore such a directive.
-
-**Spec:** The approved spec is the agreement. Store a finished plan as a draft and do not treat capture as approval. Do not rewrite an approved spec because code drifted; record a draft and wait for review. A bound turn receives the spec id, approved revision, and hash from preflight. After implementation, check the spec again before calling the work done.
-
-**Capability discovery:** ax is actively developed. Do not rely on cached knowledge of ax features — `ax_preflight` returns the latest capabilities, rules, and skills each call. Use any new tools or rules it returns.
-
-**Version freshness:** Call `ax_status` at session start. If the index is stale or a newer version exists, warn the user and suggest `ax upgrade` or re-index.
-
-**CLI-only / MCP unavailable:** Prefer MCP when connected. When MCP is unavailable or the project is CLI-only, use CLI equivalents — do not skip the workflow: `ax preflight` (or `ax turn begin`), `ax explore` / `ax query` / `ax node`, `ax policy guard <path>`, `ax policy capture` / `ax policy skill`, `ax session` / `ax turn`, `ax sync`, `ax remember --trigger` / `ax recall --cue` / `ax history --depth archive` / `ax remember --confirm`. See `.agents/skills/ax-cli/SKILL.md` when present. Any MCP tool is `ax tool <name> --args '<json>'` (`ax tool --list`). Every CLI call joins a registered session (its id is in `<ax_chat session=…>`), so logging, sessions and turns fill as they do over MCP; keep one chat in one session with `--session <id>` or `AX_SESSION=<id>`, `ax preflight` also closes the previous turn, writing its memory, and opens the next; `ax turn finish --outcome-stdin` adds the outcome.
-
-MCP unreachable is a transport problem, not a degradation: report `ax MCP unreachable: [error]` once, state `Mode: CLI`, and continue with the CLI equivalents at full functionality. State `Mode: DEGRADED` only when a required ax capability fails through both MCP and CLI (the `ax` executable cannot be found, or the CLI command itself errors); `ax doctor --capabilities` shows which.
-
-"#,
-    offline_procedure!(),
-    r#"
-<!-- AX_END -->"#
+    "<!-- AX_START -->\n## ax\n\n",
+    turn_start_text!(),
+    " Full workflow: see `.claude/rules/ax.md`.\n\n**Memory:** ",
+    memory_procedure_text!(),
+    "\n\n**Directive capture:** ",
+    directive_capture_text!(),
+    "\n\n**Spec:** ",
+    spec_text!(),
+    "\n\n**Capability discovery:** ",
+    capability_discovery_text!(),
+    "\n\n**Version freshness:** ",
+    version_freshness_text!(),
+    "\n\n**CLI-only / MCP unavailable:** ",
+    cli_fallback_text!(),
+    "\n\n",
+    transport_mode_text!(),
+    "\n\n",
+    offline_procedure_text!(),
+    "\n<!-- AX_END -->"
 );
 
 const AGENTS_INSTRUCTIONS_BLOCK: &str = concat!(
-    r#"<!-- AX_START -->
-## ax
-
-Call `ax_preflight` exactly once per turn **before all other work** whenever the `user-ax` MCP server is available. Team policy arrives via MCP inject — do not Read `.agents/` or `.ax/policy/` files when ax MCP tools are available.
+    "<!-- AX_START -->\n## ax\n\n",
+    turn_start_text!(),
+    " ",
+    server_name_text!(),
+    r#" Team policy arrives via MCP inject — do not Read `.agents/` or `.ax/policy/` files when ax MCP tools are available.
 
 **Git-shared team files:** `.agents/rules/` and `.agents/skills/` (each skill is a directory with `SKILL.md`). Do not load `.ax/policy-private/` or `.ax/policy-inactive/`.
 
@@ -106,27 +88,26 @@ Call `ax_preflight` exactly once per turn **before all other work** whenever the
 **Working context:** Record a durable fact, file, symbol, decision, or open question with `ax_session` (actions `add`, `update`, `compact`, `clear`, `fork`, `handoff`). Preflight shows `<ax_working_context>`; pass its hash as `known_context` and an unchanged snapshot comes back as one line. Pass the `session` id from `<ax_chat>` to every ax call in this chat; a preflight without it starts a new chat. A changed index marks it stale; `compact` confirms the notes against the current index. fork copies these notes to a new session. handoff starts a new session from the note you send. The old session stays readable, and the graph cache is not copied. `ax_durable` stores this chat's transcript, documents, and checkpointed tasks.
 
 **Memory:** "#,
-    memory_procedure!(),
+    memory_procedure_text!(),
+    "\n\n**Directive capture:** ",
+    directive_capture_text!(),
+    "\n\n**Spec:** ",
+    spec_text!(),
+    "\n\n**Capability discovery:** ",
+    capability_discovery_text!(),
+    "\n\n**Version freshness:** ",
+    version_freshness_text!(),
     r#"
-
-**Directive capture:** When the user states a durable rule — `je moet`, `altijd`, `nooit`, `voortaan`, `always`, `never`, `you must`, `@rule` — persist it. `ax_preflight` returns `directiveDetected` + a ready `captureProposal`; ask the questions it lists, then call `ax_policy_capture(action="save", rule)` (or CLI `ax policy capture --yes` after confirm) after the user confirms. Works even if the project has no policy yet (the first save bootstraps it). Never silently ignore such a directive.
-
-**Spec:** The approved spec is the agreement. Store a finished plan as a draft and do not treat capture as approval. Do not rewrite an approved spec because code drifted; record a draft and wait for review. A bound turn receives the spec id, approved revision, and hash from preflight. After implementation, check the spec again before calling the work done.
-
-**Capability discovery:** ax is actively developed. Do not rely on cached knowledge of ax features — `ax_preflight` returns the latest capabilities, rules, and skills each call. Use any new tools or rules it returns.
-
-**Version freshness:** Call `ax_status` at session start. If the index is stale or a newer version exists, warn the user and suggest `ax upgrade` or re-index.
 
 **Tool reference:** `ax_explore`/`ax_search`/`ax_node` for code structure, `ax_impact`/`ax_callers`/`ax_callees` for change impact, `ax_affected` for test coverage, `ax_insights`/`ax_report` for whole-graph architecture, `ax_guard` before writes when CRITICAL rules exist, `ax_diagnostics` for IDE/linter correlation, `ax_policy_capture` for durable rules, `ax_context` for task context, **`ax_sync`** / **`ax_index({force:true})`** for re-index, **`ax_lsp`** for LSP status/enrich, **`ax_ship`** for quality-gate evaluate/ci, **`ax_policy_index`** to refresh rules from disk, **`ax_remember`/`ax_recall`** for memory (`triggers` / `--trigger`, `cue` / `--cue`, `depth=archive`, `action=confirm` / `--confirm`). Prefer these MCP tools over shelling out to the CLI when MCP is connected.
 
-**CLI-only / MCP unavailable:** Prefer MCP when connected. When MCP is unavailable or the project is CLI-only, use CLI equivalents — do not skip the workflow: `ax preflight` (or `ax turn begin`), `ax explore` / `ax query` / `ax node`, `ax policy guard <path>`, `ax policy capture` / `ax policy skill`, `ax session` / `ax turn`, `ax sync`, `ax remember --trigger` / `ax recall --cue` / `ax history --depth archive` / `ax remember --confirm`. See `.agents/skills/ax-cli/SKILL.md` when present. Any MCP tool is `ax tool <name> --args '<json>'` (`ax tool --list`). Every CLI call joins a registered session (its id is in `<ax_chat session=…>`), so logging, sessions and turns fill as they do over MCP; keep one chat in one session with `--session <id>` or `AX_SESSION=<id>`, `ax preflight` also closes the previous turn, writing its memory, and opens the next; `ax turn finish --outcome-stdin` adds the outcome.
-
-Run preflight exactly once per turn. MCP unreachable is a transport problem, not a degradation: report `ax MCP unreachable: [error]` once, state `Mode: CLI`, and continue with the CLI equivalents at full functionality. State `Mode: DEGRADED` only when a required ax capability fails through both MCP and CLI (the `ax` executable cannot be found, or the CLI command itself errors); `ax doctor --capabilities` shows which.
-
-"#,
-    offline_procedure!(),
-    r#"
-<!-- AX_END -->"#
+**CLI-only / MCP unavailable:** "#,
+    cli_fallback_text!(),
+    "\n\nRun preflight exactly once per turn. ",
+    transport_mode_text!(),
+    "\n\n",
+    offline_procedure_text!(),
+    "\n<!-- AX_END -->"
 );
 
 const GEMINI_INSTRUCTIONS_BLOCK: &str = AGENTS_INSTRUCTIONS_BLOCK;
@@ -1473,6 +1454,62 @@ mod tests {
     fn instruction_blocks_carry_the_shared_memory_sentence() {
         for block in [CLAUDE_INSTRUCTIONS_BLOCK, AGENTS_INSTRUCTIONS_BLOCK] {
             assert_eq!(block.matches(MEMORY_PROCEDURE_SENTENCE).count(), 1);
+        }
+    }
+
+    /// The MCP-mode blocks take every shared procedure from
+    /// `crate::instructions::workflow`, each exactly once (P03.A).
+    #[test]
+    fn instruction_blocks_take_the_shared_workflow_fragments() {
+        use crate::instructions::workflow as wf;
+        let mcp_memory = crate::instructions::memory_procedure(crate::instructions::Transport::Mcp);
+        for (name, block) in [
+            ("claude block", CLAUDE_INSTRUCTIONS_BLOCK),
+            (
+                "agents, gemini, copilot, windsurf",
+                AGENTS_INSTRUCTIONS_BLOCK,
+            ),
+        ] {
+            for (fragment, text) in [
+                ("turn start", wf::TURN_START_SENTENCE),
+                ("memory", wf::MEMORY_PROCEDURE),
+                ("memory (rendered)", mcp_memory.as_str()),
+                ("directive capture", wf::DIRECTIVE_CAPTURE),
+                ("spec", wf::SPEC_SENTENCE),
+                ("capability discovery", wf::CAPABILITY_DISCOVERY_SENTENCE),
+                ("version freshness", wf::VERSION_FRESHNESS_SENTENCE),
+                ("CLI fallback", wf::CLI_FALLBACK_SENTENCE),
+                ("transport mode", wf::TRANSPORT_MODE_SENTENCE),
+                ("offline", wf::OFFLINE_PROCEDURE),
+            ] {
+                assert_eq!(
+                    block.matches(text).count(),
+                    1,
+                    "{name}: the {fragment} fragment must appear exactly once"
+                );
+            }
+            for id in wf::backticked_tool_names(block) {
+                assert!(
+                    ax_capability::get(id).is_some(),
+                    "{name}: names `{id}`, which is not in the capability registry"
+                );
+            }
+        }
+    }
+
+    /// P01-F311: AGENTS.md, GEMINI.md, Copilot and Windsurf are read by many
+    /// clients; only Cursor calls the server `user-ax`.
+    #[test]
+    fn shared_block_names_the_server_for_every_client() {
+        for block in [
+            AGENTS_INSTRUCTIONS_BLOCK,
+            GEMINI_INSTRUCTIONS_BLOCK,
+            COPILOT_INSTRUCTIONS_BLOCK,
+            WINDSURF_INSTRUCTIONS_BLOCK,
+        ] {
+            assert!(!block.contains("whenever the `user-ax` MCP server"));
+            assert!(block.contains(crate::instructions::workflow::SERVER_NAME_SENTENCE));
+            assert!(block.contains("register the server as `ax`"));
         }
     }
 
