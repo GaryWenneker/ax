@@ -48,6 +48,18 @@ The cost is a larger `tools/list` payload on every turn, which we accepted delib
 
 `ax_neural_feedback`, `ax_neural_graph`, `ax_neural_share`, `ax_neural_register`, `ax_neural_evaluate`, `ax_neural_promote`, and `ax_neural_rollback` stay callable and unlisted. They write feedback, suggestions, evaluations, or model rows. Feedback is refused while `neural.learning.feedback_collection` is off, and graph returns nothing while `neural.graph.enabled` is off. The share packet is never sent; it lists models only with `neural.distribution.enabled` and outcome counts only with `share_learning_data`. Registering does not promote. Promotion requires `explicit: true` and accepts only the installed ONNX model, which ax measures itself during the promote (see [`ax neural`](/reference/cli/#ax-neural)). The training export has no MCP tool; it is `ax neural export --out <file>`.
 
+## AX Intelligence: `ax_intelligence`
+
+In a build with the `intelligence` feature. One tool, with `action` and an `args` object; it returns the same JSON as `ax intelligence --json`. It is not in the default catalog and stays callable. Over remote MCP it is offered only to a credential with the admin grant, and an action that changes something runs alone on the project, like the other index-changing calls. A credential value cannot be set through the tool: `credential_set` is refused and names the command to run on the machine. See the [AX Intelligence guide](/guides/intelligence/).
+
+```json
+{ "action": "status" }
+{ "action": "budget_set", "args": { "limit": 10 } }
+{ "action": "spec_validate", "args": { "spec": { "id": "spec-x", "path": "docs/specs/x/SPEC.md", "text": "..." }, "specVersion": 2, "plans": [] } }
+```
+
+The same actions are served over REST by the remote server at `/v1/projects/{project}/intelligence/{action}` (`GET` for reads, `POST` for changes), with an OpenAPI 3.1 document at `/v1/openapi/intelligence.json`. Action names are the CLI's words joined with `_`: `provider_list`, `capability_enable`, `budget_simulate`, `context_analyse`, `memory_propose`, `proposal_approve`, `schedule_add`, `schema_rollback`.
+
 ## Opt-in tools
 
 These mutate the index, spawn language servers, or run the quality gate, so they stay out of the default catalog. They remain fully functional via `tools/call` — the allowlist controls discovery, not access.

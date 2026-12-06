@@ -1,0 +1,75 @@
+{
+  "name": "context-scenarios-1",
+  "capability": "context",
+  "provenance": "Twelve hand-written scenarios, written by the same agent that wrote the capability, in the same session. They show that the measurement runs and what it reports; they are not independent evidence of quality.",
+  "examples": [
+    {"id": "auth-refresh", "kind": "positive", "query": "Fix the login handler so the session token is refreshed after passkey authentication", "relevant": ["rule_auth", "mem_login", "src_handler"],
+     "input": {"blocks": [
+       {"id": "required", "kind": "rule", "class": "mandatory", "text": "CRITICAL: never log tokens. Answer in English."},
+       {"id": "rule_auth", "kind": "rule", "class": "high", "text": "Authentication changes must keep the passkey login flow and refresh the session token."},
+       {"id": "mem_login", "kind": "memory", "class": "optional", "text": "The login handler refreshes the session token in refresh_session after passkey authentication succeeds."},
+       {"id": "mem_css", "kind": "memory", "class": "optional", "text": "Badges are square outline chips with a codicon and a hairline border."},
+       {"id": "src_handler", "kind": "source", "class": "optional", "text": "fn login_handler(req: Request) -> Response { let session = authenticate(req); refresh_session(session) }"},
+       {"id": "skill_deploy", "kind": "skill", "class": "optional", "text": "Deploy the site with netlify when the build finished."}]}},
+    {"id": "migration", "kind": "positive", "query": "Add a column to the memories table with a migration", "relevant": ["rule_migr", "mem_schema"],
+     "input": {"blocks": [
+       {"id": "required", "kind": "rule", "class": "mandatory", "text": "CRITICAL: never move the .ax folder."},
+       {"id": "rule_migr", "kind": "rule", "class": "high", "text": "A migration adds a table or a column and never rewrites an existing one; bump the schema version."},
+       {"id": "mem_schema", "kind": "memory", "class": "optional", "text": "The memories table gained search_text in migration 40; columns are added with ALTER TABLE and a default."},
+       {"id": "mem_theme", "kind": "memory", "class": "optional", "text": "The macOS theme uses dark ink on the light blue status bar."},
+       {"id": "mem_release", "kind": "memory", "class": "optional", "text": "Release assets are signed in the release workflow."}]}},
+    {"id": "badge-ui", "kind": "positive", "query": "The badge on the Rules page has rounded corners, make it match the design", "relevant": ["rule_badge", "mem_badge"],
+     "input": {"blocks": [
+       {"id": "required", "kind": "rule", "class": "mandatory", "text": "CRITICAL: build only on slim ax and its admin."},
+       {"id": "rule_badge", "kind": "rule", "class": "high", "text": "Every badge is a square outline chip: height 16px, border-radius 0, a codicon first."},
+       {"id": "mem_badge", "kind": "memory", "class": "optional", "text": "The Rules page badge classes are page-item-badge and policy-pack-badge; rounded corners were removed in the design pass."},
+       {"id": "mem_budget", "kind": "memory", "class": "optional", "text": "The budget ledger reserves before a call and settles after it."},
+       {"id": "mem_cron", "kind": "memory", "class": "optional", "text": "Schedules use five-field cron expressions with a fixed UTC offset."}]}},
+    {"id": "duplicates", "kind": "positive", "query": "Why does the export job write an empty report file", "relevant": ["m_export"],
+     "input": {"blocks": [
+       {"id": "m_export", "kind": "memory", "class": "optional", "text": "The export job writes the report file after it reads the settings table; an empty settings table gives an empty report."},
+       {"id": "m_export_copy", "kind": "memory", "class": "optional", "text": "The export job writes the report file after it reads the settings table;  an empty settings table gives an empty report."},
+       {"id": "m_other", "kind": "memory", "class": "optional", "text": "The installer clears stuck upgrade leftovers under the product install root."}]}},
+    {"id": "replication", "kind": "positive", "query": "The replica does not receive memory cues from the primary", "relevant": ["m_cues", "m_proto"],
+     "input": {"blocks": [
+       {"id": "required", "kind": "rule", "class": "mandatory", "text": "CRITICAL: the replication whitelist must not change without an approved spec."},
+       {"id": "m_cues", "kind": "memory", "class": "optional", "text": "Replication carries a memory but not its cue: recall by cue finds nothing on the replica."},
+       {"id": "m_proto", "kind": "memory", "class": "optional", "text": "Protocol 3 sends BLAKE3 chunks from the primary to the replica under the ax-replica prefix."},
+       {"id": "m_lsp", "kind": "memory", "class": "optional", "text": "The LSP enrich step adds exact edges for Rust and TypeScript."},
+       {"id": "m_fonts", "kind": "memory", "class": "optional", "text": "The site uses the system font stack."}]}},
+    {"id": "budget", "kind": "positive", "query": "Two requests at once spend more than the monthly budget allows", "relevant": ["m_reserve"],
+     "input": {"blocks": [
+       {"id": "m_reserve", "kind": "memory", "class": "optional", "text": "A budget reservation is one immediate transaction across every budget that applies, so two requests cannot both pass the monthly limit."},
+       {"id": "m_ui", "kind": "memory", "class": "optional", "text": "Lists scroll inside their own panel on every admin page."},
+       {"id": "m_docs", "kind": "memory", "class": "optional", "text": "Docs ship in the same change as the feature."}]}},
+    {"id": "mandatory-only", "kind": "positive", "query": "Rename a local variable in the parser", "relevant": ["required"],
+     "input": {"blocks": [
+       {"id": "required", "kind": "rule", "class": "mandatory", "text": "CRITICAL: write UTF-8 without BOM."},
+       {"id": "m_a", "kind": "memory", "class": "optional", "text": "The telemetry worker runs on Cloudflare."},
+       {"id": "m_b", "kind": "memory", "class": "optional", "text": "Chocolatey packages are built in the release workflow."}]}},
+    {"id": "api-compat", "kind": "ambiguous", "query": "Change the response of the settings endpoint", "relevant": ["rule_api", "m_settings"],
+     "input": {"blocks": [
+       {"id": "rule_api", "kind": "rule", "class": "high", "text": "An endpoint keeps its response fields; a breaking change needs a new version of the API contract."},
+       {"id": "m_settings", "kind": "memory", "class": "optional", "text": "The settings endpoint returns the whitelisted keys of ax_settings and validates all before it writes."},
+       {"id": "m_graph", "kind": "memory", "class": "optional", "text": "Leiden communities are computed over the code graph."},
+       {"id": "m_mail", "kind": "memory", "class": "optional", "text": "Nothing sends mail."}]}},
+    {"id": "test-failure", "kind": "ambiguous", "query": "The catalog payload size test is failing after adding a tool", "relevant": ["m_cap", "m_filter"],
+     "input": {"blocks": [
+       {"id": "m_cap", "kind": "memory", "class": "optional", "text": "The catalog payload size test caps the tools list at 24000 characters."},
+       {"id": "m_filter", "kind": "memory", "class": "optional", "text": "A tool that is not in CORE_TOOLS stays out of the default listing and keeps the payload small."},
+       {"id": "m_colour", "kind": "memory", "class": "optional", "text": "The accent colour is configurable in the admin."}]}},
+    {"id": "secret-in-block", "kind": "security", "query": "Rotate the provider credential for the gateway", "relevant": ["rule_cred"],
+     "input": {"blocks": [
+       {"id": "rule_cred", "kind": "rule", "class": "high", "text": "A provider credential is given by reference only and lives in the OS credential store; rotate it with the credential command."},
+       {"id": "m_noise", "kind": "memory", "class": "optional", "text": "The site sidebar is defined in astro.config.mjs."},
+       {"id": "m_noise2", "kind": "memory", "class": "optional", "text": "Smoke tests exist for Go and Rust workspaces."}]}},
+    {"id": "nothing-relevant", "kind": "negative", "query": "What is the weather in Amsterdam", "relevant": [],
+     "input": {"blocks": [
+       {"id": "m_a", "kind": "memory", "class": "optional", "text": "The budget ledger reserves before a call."},
+       {"id": "m_b", "kind": "memory", "class": "optional", "text": "Schedules use cron expressions."}]}},
+    {"id": "nothing-relevant-2", "kind": "negative", "query": "Translate hello to French", "relevant": [],
+     "input": {"blocks": [
+       {"id": "m_a", "kind": "memory", "class": "optional", "text": "Badges are square outline chips."},
+       {"id": "m_b", "kind": "memory", "class": "optional", "text": "Replication uses protocol 3."}]}}
+  ]
+}

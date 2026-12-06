@@ -39,6 +39,7 @@ members = [
     "crates/ax-docs-catalog",
     "crates/ax-skill-catalog",
     "crates/ax-global-db",
+    "crates/ax-intelligence",
     "crates/ratatouille",
 ]
 resolver = "2"
@@ -85,6 +86,7 @@ ax-telemetry = { path = "crates/ax-telemetry" }
 ax-usage = { path = "crates/ax-usage" }
 ax-reasoning = { path = "crates/ax-reasoning" }
 ax-neural = { path = "crates/ax-neural" }
+ax-intelligence = { path = "crates/ax-intelligence" }
 ax-db = { path = "crates/ax-db" }
 ax-extraction = { path = "crates/ax-extraction" }
 ax-resolution = { path = "crates/ax-resolution" }

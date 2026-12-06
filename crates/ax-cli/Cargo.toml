@@ -26,6 +26,8 @@ minimal-grammars = ["ax-extraction/minimal-grammars"]
 mimalloc = ["dep:mimalloc"]
 ## Enable wasmtime extractor plugins (`.ax/plugins/*/plugin.toml` with `wasm =`).
 plugins-wasm = ["ax-extraction/plugins-wasm"]
+## `ax intelligence` and the `ax_intelligence` tool. Optional and off by default at run time.
+intelligence = ["dep:ax-intelligence", "ax-mcp/intelligence"]
 
 [dependencies]
 ax-db = { workspace = true }
@@ -44,6 +46,7 @@ ax-telemetry = { workspace = true }
 ax-usage = { workspace = true }
 ax-reasoning = { workspace = true }
 ax-neural = { workspace = true, features = ["neural-runtime"] }
+ax-intelligence = { workspace = true, optional = true }
 ax-policy = { workspace = true }
 ax-skill-catalog = { workspace = true }
 ax-share = { workspace = true }

@@ -173,6 +173,7 @@ export default defineConfig({
 						{ label: 'CLI-only mode', slug: 'guides/cli-only' },
 						{ label: 'Memory', slug: 'guides/memory' },
 						{ label: 'Offline memory', slug: 'guides/offline-memory' },
+						{ label: 'AX Intelligence', slug: 'guides/intelligence' },
 						{ label: 'Smart Output', slug: 'guides/smart-output' },
 						{ label: 'Token Savings', slug: 'guides/token-savings' },
 						{ label: 'Agent budget', slug: 'guides/budget' },

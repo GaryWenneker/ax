@@ -11,7 +11,7 @@ WORKDIR /build
 # `mimalloc` replaces musl's slower malloc (see slim/README.md); `replication` adds
 # `ax server` and the `ax_replication` tool. Pass
 # `--build-arg AX_FEATURES="mimalloc replication"` to keep every language.
-ARG AX_FEATURES="minimal-grammars mimalloc replication"
+ARG AX_FEATURES="minimal-grammars mimalloc replication intelligence"
 # Fat LTO needs about 6 GB of RAM for the final link; `--build-arg AX_LTO=thin` fits in 4 GB
 # at the cost of a slightly larger binary.
 ARG AX_LTO=fat

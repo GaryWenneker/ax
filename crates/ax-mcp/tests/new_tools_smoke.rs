@@ -115,3 +115,30 @@ async fn cycles_api_path_handlers_work() {
     assert!(hop_text.contains("estimate_savings"), "{hop_text}");
     assert!(hop_text.contains("src/server.rs"), "{hop_text}");
 }
+
+/// `ax_intelligence` exists only in a build with the feature, stays out of
+/// the default catalog, and answers `status` as off on a fresh project.
+#[cfg(feature = "intelligence")]
+#[tokio::test]
+async fn ax_intelligence_is_unlisted_by_default_and_answers_status() {
+    use ax_mcp::tools::ToolHandler;
+    let listed = ToolHandler::list_tools(true).await;
+    let names: Vec<&str> = listed["tools"].as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
+    assert!(!names.contains(&"ax_intelligence"), "not in the default catalog");
+    let definition = ToolHandler::tool_definitions(&["ax_intelligence"]);
+    assert_eq!(definition.len(), 1);
+    let actions = definition[0]["inputSchema"]["properties"]["action"]["enum"].as_array().unwrap();
+    assert!(actions.iter().any(|action| action == "status") && actions.iter().any(|action| action == "spec_validate"));
+    assert!(!actions.iter().any(|action| action == "credential_set"), "a credential value cannot be set through the tool");
+    assert!(ax_mcp::tools::intelligence_writes(&serde_json::json!({"action": "budget_set"})));
+    assert!(ax_mcp::tools::intelligence_writes(&serde_json::json!({"action": "proposal_approve"})));
+    assert!(!ax_mcp::tools::intelligence_writes(&serde_json::json!({"action": "status"})));
+    assert!(!ax_mcp::tools::intelligence_writes(&serde_json::json!({})));
+}
+
+#[cfg(not(feature = "intelligence"))]
+#[test]
+fn without_the_feature_there_is_no_ax_intelligence_tool() {
+    assert!(ax_mcp::tools::ToolHandler::tool_definitions(&["ax_intelligence"]).is_empty());
+    assert!(!ax_mcp::tools::intelligence_writes(&serde_json::json!({"action": "budget_set"})));
+}

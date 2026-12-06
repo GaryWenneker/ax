@@ -167,7 +167,38 @@ pub(crate) fn advertise_fresh(tools: &mut [Value]) {
     }
 }
 
+#[cfg(feature = "intelligence")]
+fn intelligence_tool_definition() -> Value {
+    let actions: Vec<&str> = ax_intelligence::dispatch::READ_ACTIONS
+        .iter()
+        .chain(ax_intelligence::dispatch::WRITE_ACTIONS)
+        .chain(ax_intelligence::actions::READ_ACTIONS)
+        .chain(ax_intelligence::actions::WRITE_ACTIONS)
+        .copied()
+        .collect();
+    json!({
+        "name": "ax_intelligence",
+        "description": "AX Intelligence, optional and off by default. One action per call: status, providers, capabilities, budgets, usage, cache, audit, and the analyses (context, memory, spec, plan, replay, code). An analysis reads the data passed in `args` and returns findings or proposals; it changes nothing. A credential value is never passed here.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": actions },
+                "args": { "type": "object", "description": "Arguments of the action" }
+            },
+            "required": ["action"]
+        }
+    })
+}
+
 pub(crate) fn extra_tools() -> Vec<Value> {
+    #[allow(unused_mut)]
+    let mut tools = base_extra_tools();
+    #[cfg(feature = "intelligence")]
+    tools.push(intelligence_tool_definition());
+    tools
+}
+
+fn base_extra_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "ax_node",

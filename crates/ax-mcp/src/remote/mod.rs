@@ -3,6 +3,8 @@ pub mod api_keys;
 pub mod auth;
 pub mod config;
 pub mod export;
+#[cfg(feature = "intelligence")]
+pub mod intelligence_rest;
 pub mod keys;
 pub mod knowledge_export;
 pub mod login;
