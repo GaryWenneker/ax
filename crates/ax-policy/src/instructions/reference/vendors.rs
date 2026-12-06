@@ -454,6 +454,16 @@ mod tests {
         assert!(table.contains("codex"), "{table}");
     }
 
+    /// The user docs carry the table as this code renders it.
+    #[test]
+    fn the_user_docs_carry_the_current_vendor_table() {
+        let doc = include_str!("../../../../../docs/INSTRUCTIONS.md");
+        assert!(
+            doc.contains(&markdown_table()),
+            "docs/INSTRUCTIONS.md: regenerate the vendor table from markdown_table()"
+        );
+    }
+
     #[test]
     fn a_surface_is_selected_by_its_integrations_or_is_the_baseline() {
         let agents = surface("AGENTS.md", Mode::Mcp).unwrap();

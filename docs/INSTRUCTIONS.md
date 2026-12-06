@@ -1,0 +1,107 @@
+# Agent instructions
+
+ax tells each agent how to reach it through instruction surfaces: an ax block in a file you share with ax (`AGENTS.md`, `.claude/CLAUDE.md`, `GEMINI.md`, ...) or a whole file ax owns (`.cursor/rules/ax.mdc`, ...). Which surfaces a project gets follows two settings in `ax.json`:
+
+- `agents.ides`: the integrations you selected (`claude`, `cursor`, `codex`, ...).
+- `agents.mode`: how agents reach ax, `mcp` (the default) or `cli-only`.
+
+`ax init` and `ax policy sync --fix` write the MCP-mode surfaces of the selected integrations; `ax install --mode cli-only` writes the CLI-only ones. `AGENTS.md` is the baseline every integration reads. A surface of an integration you no longer select, or of the other mode, loses its ax content, but only while nobody edited it (see [Ownership](#ownership)).
+
+## Choose integrations and mode: `ax configure`
+
+```bash
+# Record the integrations (comma-separated ids, or `none`)
+ax configure --integrations claude,cursor
+
+# Record the mode: mcp or cli-only
+ax configure --mode cli-only
+
+# Both at once; show the plan only
+ax configure --integrations cursor --mode mcp --dry-run
+```
+
+`--integrations` and `--mode` apply to a project, not to `--machine`. An unknown integration id is refused with the list of valid ids. When only these flags are given, the skills and rules stay as they are. Afterwards run `ax policy sync --fix` (MCP mode) or `ax install --mode cli-only` (CLI-only mode) to bring the instruction surfaces in line with the new selection.
+
+The same command switches groups of bundled skills and rules on or off:
+
+```bash
+# Enable every item of these groups, and what they need
+ax configure --enable-group code-review,release
+
+# Switch every item of a group off
+ax configure --disable-group deploy-ops
+```
+
+`ax configure` lists the available groups. Add `--cascade` to also switch off what needs a disabled item, and `--yes` to apply without asking.
+
+## Print the text for one integration: `ax instructions --integration`
+
+To set an agent up by hand, or to see exactly what ax writes, print the surfaces of one integration:
+
+```bash
+ax instructions --integration cursor
+ax instructions --integration claude --mode cli-only
+ax instructions --integration cline --json
+```
+
+For each surface it prints the path, how ax writes it (`block`, `file` or `json`), where the vendor documents the location, its status, and the exact text. A block goes into the file as printed, markers and stamp line included, so a later `ax policy sync --fix` refreshes it. Without `--mode` the project's recorded mode is used, else `mcp`. The texts follow the project in the current directory (its Learned Memory setting and, in MCP mode, its audiences).
+
+An unknown integration or mode exits with status 9 (invalid argument) and names the valid values. Without `--integration`, `ax instructions` prints the full reference (`--transport mcp|cli|rest|all`).
+
+## Remove the instructions: `ax uninit`
+
+`ax uninit` removes ax's instruction content before it deletes `.ax/`:
+
+- On a terminal without `--yes`, ax asks once whether to remove the instructions.
+- With `--yes`, or without a terminal, it removes them.
+- `--keep-instructions` leaves every block and file in place.
+
+Either way only unmodified ax content goes: ax blocks are cut from shared files (your own text stays; a file that held nothing else is deleted when ax created it), and whole files ax owns are deleted. Every surface ax kept is listed with the reason: edited, written by a newer ax, a link, or outside the project. Delete those by hand if you no longer want them.
+
+`ax uninstall` follows the same ownership rules for the files it removes and reports what it kept.
+
+## Ownership
+
+ax stamps every block and whole file it writes with the instructions version and a fingerprint of its text. ax refreshes or removes a surface only while the stamp matches its content, or while the content equals a text an earlier ax release wrote. A surface you edited, a newer ax wrote, a link, or a path that leads outside the project is kept and reported; `ax policy sync --fix --force-ide` replaces edited ax blocks.
+
+## Learned Memory
+
+When the learned memory provider is enabled (`memoryProviders.providers.learned` in `~/.ax/config.json`), the seeded instructions carry a Learned Memory section: its results are advisory hypotheses that an agent checks against the code graph, the approved spec or a stored memory before acting on them. Without the provider the section is left out.
+
+## Vendor table
+
+Every surface ax writes, which integration selects it, in which mode, and where the vendor documents that its agent reads it. No vendor agent runs where ax is tested, so every row is `documented-unverified`.
+
+<!-- vendor-table: generated from ax_policy::instructions::reference::vendors::markdown_table() -->
+| Path | Integrations | Mode | Kind | Documented source | Status | Note |
+|---|---|---|---|---|---|---|
+| `AGENTS.md` | all (baseline) | mcp | block | https://agents.md | documented-unverified | baseline for every integration |
+| `.claude/CLAUDE.md` | claude | mcp | block | https://docs.anthropic.com/en/docs/claude-code/memory | documented-unverified |  |
+| `.claude/rules/ax.md` | claude | mcp | file | repo docs | documented-unverified | named by the .claude/CLAUDE.md block |
+| `.cursor/rules/ax.mdc` | cursor | mcp | file | https://docs.cursor.com/context/rules | documented-unverified |  |
+| `.cursor/rules/mcp-callmcp-shape.mdc` | cursor | mcp | file | https://docs.cursor.com/context/rules | documented-unverified |  |
+| `.continue/rules/ax.md` | continue | mcp | file | https://docs.continue.dev/customize/deep-dives/rules | documented-unverified |  |
+| `.continue/mcpServers/ax.json` | continue | mcp | json | https://docs.continue.dev/customize/deep-dives/mcp | documented-unverified | project MCP server entry |
+| `GEMINI.md` | gemini | mcp | block | https://github.com/google-gemini/gemini-cli | documented-unverified |  |
+| `.github/copilot-instructions.md` | vscode, copilot | mcp | block | https://docs.github.com/en/copilot/customizing-copilot/adding-repository-custom-instructions-for-github-copilot | documented-unverified |  |
+| `.windsurfrules` | windsurf | mcp | block | https://docs.windsurf.com/windsurf/cascade/memories | documented-unverified |  |
+| `.clinerules` | antigravity, cline | mcp | block | https://docs.cline.bot/features/cline-rules | documented-unverified | when .clinerules is a file; no Cline MCP target (configure the ax server in Cline by hand) |
+| `.clinerules/ax.md` | antigravity, cline | mcp | block | https://docs.cline.bot/features/cline-rules | documented-unverified | when .clinerules is a folder of rule files |
+| `AGENTS.md` | all (baseline) | cli-only | block | https://agents.md | documented-unverified | baseline for every integration |
+| `.agents/skills/ax-cli/SKILL.md` | all (baseline) | cli-only | file | repo docs | documented-unverified | the shared CLI skill |
+| `.claude/CLAUDE.md` | claude | cli-only | block | https://docs.anthropic.com/en/docs/claude-code/memory | documented-unverified |  |
+| `.claude/rules/ax-cli.md` | claude | cli-only | file | repo docs | documented-unverified |  |
+| `.cursor/rules/ax-cli.mdc` | cursor | cli-only | file | https://docs.cursor.com/context/rules | documented-unverified |  |
+| `.continue/rules/ax-cli.md` | continue | cli-only | file | https://docs.continue.dev/customize/deep-dives/rules | documented-unverified |  |
+| `GEMINI.md` | gemini | cli-only | block | https://github.com/google-gemini/gemini-cli | documented-unverified |  |
+| `.github/copilot-instructions.md` | vscode, copilot | cli-only | block | https://docs.github.com/en/copilot/customizing-copilot/adding-repository-custom-instructions-for-github-copilot | documented-unverified |  |
+| `.github/skills/ax-cli/SKILL.md` | vscode, copilot | cli-only | file | repo docs | documented-unverified |  |
+| `.windsurfrules` | windsurf | cli-only | block | https://docs.windsurf.com/windsurf/cascade/memories | documented-unverified |  |
+| `.clinerules` | antigravity, cline | cli-only | block | https://docs.cline.bot/features/cline-rules | documented-unverified | when .clinerules is a file |
+| `.clinerules/ax-cli.md` | antigravity, cline | cli-only | block | https://docs.cline.bot/features/cline-rules | documented-unverified | when .clinerules is a folder of rule files |
+
+Integrations that read only the baseline (`AGENTS.md`, and in CLI-only mode the shared skill): codex, opencode, hermes, kiro, zed, jetbrains.
+
+Limitation: vendor discovery is documented, not verified by ax. ax checks that its files are written, inside the project, valid and refreshable; that a vendor's agent loads them is taken from the source above. Print the exact text and location for one integration with `ax instructions --integration <name>`.
+
+<!-- /vendor-table -->

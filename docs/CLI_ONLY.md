@@ -33,6 +33,8 @@ This writes IDE instruction files and the shared `.agents/skills/ax-cli` skill. 
 | zed / jetbrains / kiro / codex / hermes / opencode | `AGENTS.md` + `.agents/skills/ax-cli/SKILL.md` |
 | always | `AGENTS.md`, `.agents/skills/ax-cli/SKILL.md` |
 
+Switch a project between modes with `ax configure --mode cli-only|mcp`, print the exact text for one integration with `ax instructions --integration <name> --mode cli-only`, and see [INSTRUCTIONS.md](./INSTRUCTIONS.md) for the full vendor table and how `ax uninit` removes these files.
+
 
 ## Agent loop
 
