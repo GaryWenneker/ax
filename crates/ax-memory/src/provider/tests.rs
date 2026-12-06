@@ -141,6 +141,44 @@ async fn hybrid_archive_matches_recall_scoped_archive() {
     assert_eq!(got_ids, expected_ids);
 }
 
+/// P02-R05-F12: a limit of 0 is clamped to 1 exactly like `search`, so the
+/// hybrid answer still equals free-text recall.
+#[tokio::test]
+async fn hybrid_clamps_limit_zero_like_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(dir.path()).await;
+    seed(db.pool(), "alpha").await;
+    let expected: Vec<(String, f64)> = crate::brain::search(
+        db.pool(),
+        &crate::brain::SearchRequest {
+            query: "retry lock".into(),
+            depth: crate::brain::Depth::Hot,
+            limit: 0,
+            ..crate::brain::SearchRequest::default()
+        },
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|m| (m.memory.id, m.score))
+    .collect();
+    assert_eq!(expected.len(), 1);
+    let query = ProviderQuery {
+        text: "retry lock".into(),
+        limit: 0,
+        ..ProviderQuery::default()
+    };
+    let got: Vec<(String, f64)> = HybridProvider::new(RecallScope::Injectable)
+        .retrieve(db.pool(), &query)
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|item| (item.memory_id, item.score))
+        .collect();
+    assert_eq!(got, expected);
+}
+
 #[tokio::test]
 async fn learned_stub_is_unimplemented_and_never_returns_items() {
     let dir = tempfile::tempdir().unwrap();

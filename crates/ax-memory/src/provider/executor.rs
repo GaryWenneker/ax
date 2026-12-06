@@ -13,7 +13,9 @@
 //!   `timeout_uncertain`, `unavailable` and `internal` answers count as
 //!   failures; other refusals (`unsupported`, `invalid`, ...) are answers and
 //!   neither count nor reset. A permit timeout is the executor's own limit and
-//!   is not counted either.
+//!   is not counted either. Each call holds the breaker's [`Admission`]
+//!   guard, so a call whose `execute` future is dropped mid-flight releases a
+//!   held half-open probe instead of leaving the breaker open.
 //! - Degradation is deterministic: the attempt order depends only on the
 //!   configured order and the order of the providers passed in, and a provider
 //!   is skipped (switched off, external without `allowExternal`, not
@@ -25,7 +27,11 @@
 //!   outcome is returned with `authoritative = false` and `degraded = true`.
 //!
 //! The executor runs only when the layer is enabled and [`permit`] accepts
-//! the caller.
+//! the caller for the server-resolved project ([`ResolvedProject`]).
+//!
+//! Configurations built in code are clamped like loaded ones:
+//! `maxConcurrency` to 1..=64, and a deadline that would overflow the clock
+//! falls back to the loader's longest timeout (60 s).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,10 +40,12 @@ use sqlx::SqlitePool;
 use tokio::sync::{watch, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
-use super::config::{permit, CallerScope, MemoryProvidersConfig};
+use super::config::{
+    permit, CallerScope, MemoryProvidersConfig, ResolvedProject, MAX_CONCURRENCY, MAX_TIMEOUT_MS,
+};
 use super::{
-    Availability, BreakerBook, ClaimStatus, Clock, MemoryProvider, ProviderError, ProviderInfo,
-    ProviderKind, ProviderQuery, ProviderResult, SystemClock,
+    Admission, Availability, BreakerBook, ClaimStatus, Clock, MemoryProvider, ProviderError,
+    ProviderInfo, ProviderKind, ProviderQuery, ProviderResult, SystemClock,
 };
 
 /// Cooperative cancellation for one or more executions. Cloning shares the
@@ -240,6 +248,15 @@ fn counts_as_failure(error: &ProviderError) -> bool {
     )
 }
 
+/// The deadline `timeout_ms` from now. A timeout too large for the clock
+/// falls back to the loader's longest timeout instead of panicking.
+fn deadline_after(timeout_ms: u64) -> Instant {
+    let now = Instant::now();
+    now.checked_add(Duration::from_millis(timeout_ms))
+        .or_else(|| now.checked_add(Duration::from_millis(MAX_TIMEOUT_MS)))
+        .unwrap_or(now)
+}
+
 /// Advisory output is never more than a hypothesis.
 fn as_advisory(mut result: ProviderResult) -> ProviderResult {
     for claim in &mut result.claims {
@@ -273,10 +290,11 @@ impl ProviderExecutor {
         Self::with_clock(config, Arc::new(SystemClock))
     }
 
-    /// An executor whose breaker reads time from `clock` (tests).
+    /// An executor whose breaker reads time from `clock` (tests). The
+    /// concurrency limit is clamped to the loader's range, 1..=64.
     pub fn with_clock(config: MemoryProvidersConfig, clock: Arc<dyn Clock>) -> Self {
         Self {
-            semaphore: Semaphore::new(config.max_concurrency.max(1)),
+            semaphore: Semaphore::new(config.max_concurrency.clamp(1, MAX_CONCURRENCY)),
             breakers: BreakerBook::new(config.breaker),
             config,
             clock,
@@ -309,72 +327,72 @@ impl ProviderExecutor {
         ordered
     }
 
-    /// Why `provider` is not called, if it is not. Claims the half-open probe
-    /// when it returns `None` for a provider whose breaker is half-open.
-    fn skip_reason(
+    /// The breaker admission for `provider`, or why it is not called. The
+    /// admission holds the half-open probe when the breaker is half-open; it
+    /// is released when dropped without a verdict.
+    fn admit(
         &self,
         provider: &dyn MemoryProvider,
         info: &ProviderInfo,
-    ) -> Option<(&'static str, String)> {
+    ) -> Result<Admission<'_>, (&'static str, String)> {
         if !self.config.providers.get(info.kind) {
-            return Some(("disabled", "switched off by configuration".into()));
+            return Err(("disabled", "switched off by configuration".into()));
         }
         if info.external && !self.config.allow_external {
-            return Some((
+            return Err((
                 "prohibited",
                 "external providers need allowExternal in the machine configuration".into(),
             ));
         }
         match provider.availability() {
             Availability::Available => {}
-            Availability::Disabled => return Some(("disabled", "provider is disabled".into())),
-            Availability::Unavailable { reason } => return Some(("unavailable", reason)),
+            Availability::Disabled => return Err(("disabled", "provider is disabled".into())),
+            Availability::Unavailable { reason } => return Err(("unavailable", reason)),
             Availability::Unimplemented => {
-                return Some(("unsupported", "provider is not implemented".into()))
+                return Err(("unsupported", "provider is not implemented".into()))
             }
         }
-        if !self.breakers.admit(&info.id, self.clock.now_ms()) {
-            return Some(("unavailable", "circuit open".into()));
-        }
-        None
+        self.breakers
+            .admit(&info.id, self.clock.now_ms())
+            .ok_or_else(|| ("unavailable", "circuit open".to_string()))
     }
 
-    /// One call under the deadline, the semaphore and the cancel token. The
-    /// breaker has already admitted it.
+    /// One call under the deadline, the semaphore and the cancel token,
+    /// holding the breaker's `admission`. Every path settles the admission;
+    /// if this future is dropped mid-call, dropping the admission releases it.
     async fn call(
         &self,
         provider: &dyn MemoryProvider,
-        id: &str,
+        admission: Admission<'_>,
         pool: &SqlitePool,
         query: &ProviderQuery,
         cancel: &CancelToken,
     ) -> CallEnd {
-        let deadline = Instant::now() + Duration::from_millis(self.config.timeout_ms);
-        let permit = tokio::select! {
+        let deadline = deadline_after(self.config.timeout_ms);
+        let acquired = tokio::select! {
             biased;
-            _ = cancel.cancelled() => {
-                self.breakers.release(id);
+            _ = cancel.cancelled() => None,
+            acquired = timeout_at(deadline, self.semaphore.acquire()) => Some(acquired),
+        };
+        let permit = match acquired {
+            None => {
+                admission.release();
                 return CallEnd::Cancelled;
             }
-            acquired = timeout_at(deadline, self.semaphore.acquire()) => match acquired {
-                Ok(Ok(permit)) => permit,
-                Ok(Err(_closed)) => {
-                    self.breakers.release(id);
-                    return CallEnd::Answered(Err(ProviderError::Internal {
-                        message: "executor semaphore closed".into(),
-                    }));
-                }
-                Err(_elapsed) => {
-                    // The executor's own limit, not the provider's fault.
-                    self.breakers.release(id);
-                    return CallEnd::Answered(Err(ProviderError::TimeoutUncertain {
-                        reason: format!(
-                            "no concurrency permit within {} ms",
-                            self.config.timeout_ms
-                        ),
-                    }));
-                }
-            },
+            Some(Ok(Ok(permit))) => permit,
+            Some(Ok(Err(_closed))) => {
+                admission.release();
+                return CallEnd::Answered(Err(ProviderError::Internal {
+                    message: "executor semaphore closed".into(),
+                }));
+            }
+            Some(Err(_elapsed)) => {
+                // The executor's own limit, not the provider's fault.
+                admission.release();
+                return CallEnd::Answered(Err(ProviderError::TimeoutUncertain {
+                    reason: format!("no concurrency permit within {} ms", self.config.timeout_ms),
+                }));
+            }
         };
         let answered = tokio::select! {
             biased;
@@ -384,24 +402,24 @@ impl ProviderExecutor {
         drop(permit);
         match answered {
             None => {
-                self.breakers.release(id);
+                admission.release();
                 CallEnd::Cancelled
             }
             Some(Err(_elapsed)) => {
-                self.breakers.failure(id, self.clock.now_ms());
+                admission.failure(self.clock.now_ms());
                 CallEnd::Answered(Err(ProviderError::TimeoutUncertain {
                     reason: format!("no answer within {} ms", self.config.timeout_ms),
                 }))
             }
             Some(Ok(Ok(result))) => {
-                self.breakers.success(id);
+                admission.success();
                 CallEnd::Answered(Ok(result))
             }
             Some(Ok(Err(error))) => {
                 if counts_as_failure(&error) {
-                    self.breakers.failure(id, self.clock.now_ms());
+                    admission.failure(self.clock.now_ms());
                 } else {
-                    self.breakers.release(id);
+                    admission.release();
                 }
                 CallEnd::Answered(Err(error))
             }
@@ -409,11 +427,14 @@ impl ProviderExecutor {
     }
 
     /// Run `query` against `providers` (see the module documentation).
+    /// `resolved` is the project the server resolved for this request and
+    /// whose database `pool` is; `query.project` is only checked against it.
     pub async fn execute(
         &self,
         providers: &[&dyn MemoryProvider],
         pool: &SqlitePool,
         query: &ProviderQuery,
+        resolved: &ResolvedProject,
         caller: &CallerScope,
         cancel: &CancelToken,
     ) -> Result<ExecutionOutcome, ExecuteError> {
@@ -422,7 +443,7 @@ impl ProviderExecutor {
                 reason: "memory providers are not enabled (memoryProviders.enabled)".into(),
             }));
         }
-        permit(query, caller).map_err(ExecuteError::Refused)?;
+        permit(query, resolved, caller).map_err(ExecuteError::Refused)?;
 
         let first_preference = self.config.order.first().copied();
         let mut attempts: Vec<Attempt> = Vec::new();
@@ -432,16 +453,19 @@ impl ProviderExecutor {
                 return Err(ExecuteError::Cancelled { attempts });
             }
             let info = provider.info();
-            if let Some((code, detail)) = self.skip_reason(provider, &info) {
-                attempts.push(Attempt::with_code(
-                    &info,
-                    AttemptStatus::Skipped,
-                    code,
-                    detail,
-                ));
-                continue;
-            }
-            match self.call(provider, &info.id, pool, query, cancel).await {
+            let admission = match self.admit(provider, &info) {
+                Ok(admission) => admission,
+                Err((code, detail)) => {
+                    attempts.push(Attempt::with_code(
+                        &info,
+                        AttemptStatus::Skipped,
+                        code,
+                        detail,
+                    ));
+                    continue;
+                }
+            };
+            match self.call(provider, admission, pool, query, cancel).await {
                 CallEnd::Cancelled => {
                     attempts.push(Attempt::new(&info, AttemptStatus::Cancelled));
                     return Err(ExecuteError::Cancelled { attempts });
@@ -626,6 +650,14 @@ mod tests {
         query
     }
 
+    /// The project the server resolved; `query()` claims the same one.
+    fn resolved() -> ResolvedProject {
+        ResolvedProject {
+            replication_id: Some("proj".into()),
+            canonical_root: "/work/proj".into(),
+        }
+    }
+
     fn caller() -> CallerScope {
         CallerScope {
             project_ids: vec!["proj".into()],
@@ -651,7 +683,14 @@ mod tests {
         let slow = Fake::new("slow", ProviderKind::Hybrid, Behaviour::Slow(5_000));
         let started = std::time::Instant::now();
         let error = exec
-            .execute(&[&slow], &pool(), &query(), &caller(), &CancelToken::new())
+            .execute(
+                &[&slow],
+                &pool(),
+                &query(),
+                &resolved(),
+                &caller(),
+                &CancelToken::new(),
+            )
             .await
             .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(2));
@@ -684,7 +723,14 @@ mod tests {
         });
         let started = std::time::Instant::now();
         let error = exec
-            .execute(&[&slow, &lexical], &pool(), &query(), &caller(), &token)
+            .execute(
+                &[&slow, &lexical],
+                &pool(),
+                &query(),
+                &resolved(),
+                &caller(),
+                &token,
+            )
             .await
             .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(2));
@@ -699,7 +745,14 @@ mod tests {
 
         // An already cancelled token calls nothing.
         let error = exec
-            .execute(&[&lexical], &pool(), &query(), &caller(), &token)
+            .execute(
+                &[&lexical],
+                &pool(),
+                &query(),
+                &resolved(),
+                &caller(),
+                &token,
+            )
             .await
             .unwrap_err();
         assert_eq!(error.code(), "timeout_uncertain");
@@ -723,6 +776,7 @@ mod tests {
                 &[&hybrid],
                 &pool(),
                 &query(),
+                &resolved(),
                 &caller(),
                 &CancelToken::new(),
             )
@@ -747,6 +801,7 @@ mod tests {
                 &[&hybrid],
                 &pool(),
                 &query(),
+                &resolved(),
                 &caller(),
                 &CancelToken::new(),
             )
@@ -765,6 +820,7 @@ mod tests {
                 &[&lexical, &hybrid],
                 &pool(),
                 &query(),
+                &resolved(),
                 &caller(),
                 &CancelToken::new(),
             )
@@ -800,6 +856,7 @@ mod tests {
                     &providers,
                     &pool(),
                     &query(),
+                    &resolved(),
                     &caller(),
                     &CancelToken::new(),
                 )
@@ -832,7 +889,10 @@ mod tests {
     async fn open_breaker_and_unavailable_providers_are_skipped_in_order() {
         let exec = executor(enabled());
         for _ in 0..3 {
-            exec.breakers().failure("hybrid", 10_000);
+            exec.breakers()
+                .admit("hybrid", 10_000)
+                .expect("closed")
+                .failure(10_000);
         }
         let hybrid = Fake::new("hybrid", ProviderKind::Hybrid, Behaviour::Answer);
         let mut lexical = Fake::new("lexical", ProviderKind::Lexical, Behaviour::Answer);
@@ -844,6 +904,7 @@ mod tests {
                 &[&hybrid, &lexical],
                 &pool(),
                 &query(),
+                &resolved(),
                 &caller(),
                 &CancelToken::new(),
             )
@@ -895,6 +956,7 @@ mod tests {
                 &[&hybrid, &learned, &failing_lexical],
                 &pool(),
                 &query(),
+                &resolved(),
                 &caller(),
                 &CancelToken::new(),
             )
@@ -919,6 +981,7 @@ mod tests {
                 &[&hybrid, &learned, &lexical],
                 &pool(),
                 &query(),
+                &resolved(),
                 &caller(),
                 &CancelToken::new(),
             )
@@ -946,6 +1009,7 @@ mod tests {
                 &[&learned, &lexical],
                 &pool(),
                 &query(),
+                &resolved(),
                 &caller(),
                 &CancelToken::new(),
             )
@@ -976,6 +1040,7 @@ mod tests {
                 &[&remote, &lexical],
                 &pool(),
                 &query(),
+                &resolved(),
                 &caller(),
                 &CancelToken::new(),
             )
@@ -1001,6 +1066,7 @@ mod tests {
                 &[&remote, &lexical],
                 &pool(),
                 &query(),
+                &resolved(),
                 &caller(),
                 &CancelToken::new(),
             )
@@ -1020,6 +1086,7 @@ mod tests {
                 &[&hybrid],
                 &pool(),
                 &query(),
+                &resolved(),
                 &caller(),
                 &CancelToken::new(),
             )
@@ -1033,7 +1100,14 @@ mod tests {
             may_read_memory: true,
         };
         let error = exec
-            .execute(&[&hybrid], &pool(), &query(), &foreign, &CancelToken::new())
+            .execute(
+                &[&hybrid],
+                &pool(),
+                &query(),
+                &resolved(),
+                &foreign,
+                &CancelToken::new(),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.code(), "unauthorised");
@@ -1054,6 +1128,7 @@ mod tests {
                 &[&hybrid],
                 &pool(),
                 &query(),
+                &resolved(),
                 &caller(),
                 &CancelToken::new(),
             )
@@ -1066,6 +1141,7 @@ mod tests {
                 &[&hybrid],
                 &pool(),
                 &query(),
+                &resolved(),
                 &caller(),
                 &CancelToken::new(),
             )
@@ -1079,6 +1155,7 @@ mod tests {
             &[&hybrid],
             &pool(),
             &query(),
+            &resolved(),
             &caller(),
             &CancelToken::new(),
         )
@@ -1090,6 +1167,138 @@ mod tests {
             exec.breakers().state("hybrid", 1_000),
             crate::provider::BreakerState::Open
         );
+    }
+
+    /// P02-R05-F01: dropping the `execute` future while the half-open probe
+    /// is in flight gives the probe back, so the provider is admitted again.
+    #[tokio::test]
+    async fn dropped_execute_future_releases_the_half_open_probe() {
+        use crate::provider::BreakerState;
+
+        let clock = Arc::new(FakeClock(AtomicI64::new(0)));
+        let config = MemoryProvidersConfig {
+            timeout_ms: 10_000,
+            order: vec![ProviderKind::Hybrid],
+            breaker: crate::provider::BreakerSettings {
+                failures: 1,
+                cooldown_ms: 100,
+            },
+            ..enabled()
+        };
+        let exec = ProviderExecutor::with_clock(config, clock.clone());
+        exec.breakers().admit("slow", 0).expect("closed").failure(0);
+        assert_eq!(exec.breakers().state("slow", 0), BreakerState::Open);
+        clock.0.store(100, Ordering::SeqCst);
+        assert_eq!(exec.breakers().state("slow", 100), BreakerState::HalfOpen);
+
+        let slow = Fake::new("slow", ProviderKind::Hybrid, Behaviour::Slow(10_000));
+        let token = CancelToken::new();
+        let dropped = tokio::time::timeout(
+            Duration::from_millis(50),
+            exec.execute(&[&slow], &pool(), &query(), &resolved(), &caller(), &token),
+        )
+        .await;
+        assert!(
+            dropped.is_err(),
+            "the probe call should still have been running"
+        );
+        assert_eq!(slow.calls(), 1);
+
+        // The probe was given back, not counted: half-open, and admitted again.
+        assert_eq!(exec.breakers().state("slow", 100), BreakerState::HalfOpen);
+        assert_eq!(exec.breakers().consecutive_failures("slow"), 1);
+        let probe = exec
+            .breakers()
+            .admit("slow", 100)
+            .expect("admitted again after the dropped probe");
+        assert!(probe.is_probe());
+        probe.release();
+
+        // Through the executor too: the next probe answers and closes it.
+        let fast = Fake::new("slow", ProviderKind::Hybrid, Behaviour::Answer);
+        let outcome = exec
+            .execute(
+                &[&fast],
+                &pool(),
+                &query(),
+                &resolved(),
+                &caller(),
+                &CancelToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.result.provider.id, "slow");
+        assert_eq!(fast.calls(), 1);
+        assert_eq!(exec.breakers().state("slow", 100), BreakerState::Closed);
+    }
+
+    /// P02-R05-F09: configurations built in code with out-of-range values
+    /// neither panic nor escape the loader's limits.
+    #[tokio::test]
+    async fn out_of_range_in_code_configs_are_clamped() {
+        let exec = executor(MemoryProvidersConfig {
+            timeout_ms: u64::MAX,
+            max_concurrency: usize::MAX,
+            order: vec![ProviderKind::Hybrid],
+            ..enabled()
+        });
+        assert_eq!(exec.semaphore.available_permits(), MAX_CONCURRENCY);
+        let hybrid = Fake::new("hybrid", ProviderKind::Hybrid, Behaviour::Answer);
+        let outcome = exec
+            .execute(
+                &[&hybrid],
+                &pool(),
+                &query(),
+                &resolved(),
+                &caller(),
+                &CancelToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(outcome.authoritative);
+        assert!(!outcome.degraded);
+
+        let exec = executor(MemoryProvidersConfig {
+            max_concurrency: 0,
+            ..enabled()
+        });
+        assert_eq!(exec.semaphore.available_permits(), 1);
+
+        let now = Instant::now();
+        let deadline = deadline_after(u64::MAX);
+        assert!(deadline >= now);
+        assert!(deadline <= Instant::now() + Duration::from_millis(MAX_TIMEOUT_MS));
+        assert!(deadline_after(50) <= Instant::now() + Duration::from_millis(50));
+    }
+
+    /// P02-R05-F02: the executor refuses a query whose project claim
+    /// disagrees with the resolved project before any provider runs.
+    #[tokio::test]
+    async fn mismatching_project_claim_is_refused_as_invalid() {
+        let exec = executor(enabled());
+        let hybrid = Fake::new("hybrid", ProviderKind::Hybrid, Behaviour::Answer);
+        let other = ResolvedProject {
+            replication_id: Some("other".into()),
+            canonical_root: "/work/other".into(),
+        };
+        let everything = CallerScope {
+            project_ids: vec!["proj".into(), "other".into()],
+            may_read_memory: true,
+        };
+        let error = exec
+            .execute(
+                &[&hybrid],
+                &pool(),
+                &query(),
+                &other,
+                &everything,
+                &CancelToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "invalid");
+        assert!(error.attempts().is_empty());
+        assert_eq!(hybrid.calls(), 0);
     }
 
     /// The ADR-002 taxonomy, copied here because this crate cannot depend on
@@ -1226,6 +1435,7 @@ mod tests {
                     &providers,
                     &pool(),
                     &query(),
+                    &resolved(),
                     &caller(),
                     &CancelToken::new(),
                 )

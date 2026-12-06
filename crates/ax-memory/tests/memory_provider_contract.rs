@@ -18,8 +18,8 @@ use ax_memory::provider::{
     CallerScope, CancelToken, Claim, ClaimStatus, Clock, EvidenceSource, ExecuteError, Freshness,
     HybridProvider, LearnedProvider, LexicalProvider, MemoryProvider, MemoryProvidersConfig,
     ProjectRef, ProviderError, ProviderExecutor, ProviderInfo, ProviderItem, ProviderKind,
-    ProviderQuery, ProviderResult, QueryPurpose, RecallScope, SemanticProvider, StructuralProvider,
-    PROVIDER_SCHEMA_VERSION, PROVIDER_VERSION,
+    ProviderQuery, ProviderResult, QueryPurpose, RecallScope, ResolvedProject, SemanticProvider,
+    StructuralProvider, PROVIDER_SCHEMA_VERSION, PROVIDER_VERSION,
 };
 use ax_memory::{remember, search, Depth, RememberInput, SearchRequest};
 use sqlx::SqlitePool;
@@ -284,6 +284,14 @@ fn project(id: &str, root: &std::path::Path) -> ProjectRef {
     }
 }
 
+/// What the server resolves for the project `project(id, root)` claims.
+fn resolved(id: &str, root: &std::path::Path) -> ResolvedProject {
+    ResolvedProject {
+        replication_id: Some(id.into()),
+        canonical_root: root.display().to_string(),
+    }
+}
+
 fn caller_for(keys: &[&str]) -> CallerScope {
     CallerScope {
         project_ids: keys.iter().map(|k| k.to_string()).collect(),
@@ -423,8 +431,10 @@ async fn as_of_freshness_is_a_provider_error_for_every_provider() {
 // ---------------------------------------------------------------------------
 
 /// A caller scoped to project A is refused project B's activation key, also
-/// when it names B's path (B has a replication id, ADR-008), and no provider
-/// runs. Its own project answers from A's rows only.
+/// when it names B's path (B has a replication id, ADR-008) or omits B's id
+/// from its claim, and a claim that disagrees with the server-resolved
+/// project is `invalid`; no provider runs. Its own project answers from A's
+/// rows only.
 #[tokio::test]
 async fn a_caller_scoped_to_one_project_never_reaches_another() {
     let dir_a = tempfile::tempdir().unwrap();
@@ -438,6 +448,7 @@ async fn a_caller_scoped_to_one_project_never_reaches_another() {
     let project_a = project("proj-a", dir_a.path());
     let project_b = project("proj-b", dir_b.path());
     let b_path = dir_b.path().display().to_string();
+    let resolved_b = resolved("proj-b", dir_b.path());
 
     let (exec, _clock) = fixed_executor(enabled());
     let hybrid = Counting::new(HybridProvider::default());
@@ -461,6 +472,7 @@ async fn a_caller_scoped_to_one_project_never_reaches_another() {
                 &providers,
                 db_b.pool(),
                 &query_b,
+                &resolved_b,
                 &caller,
                 &CancelToken::new(),
             )
@@ -473,6 +485,51 @@ async fn a_caller_scoped_to_one_project_never_reaches_another() {
         ));
         assert!(error.attempts().is_empty());
     }
+
+    // P02-R05-F02: omitting the id from the claim does not fall back to the
+    // path; B is keyed by its replication id, which the server resolved.
+    let alias_only_b = ProviderQuery {
+        project: ProjectRef {
+            id: None,
+            root_alias: Some(b_path.clone()),
+        },
+        ..ProviderQuery::new("retry lock alpha beta", 10)
+    };
+    let error = exec
+        .execute(
+            &providers,
+            db_b.pool(),
+            &alias_only_b,
+            &resolved_b,
+            &caller_for(&["proj-a", b_path.as_str()]),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "unauthorised");
+
+    // A claim for A while the server serves B is refused as invalid, even
+    // for a caller scoped to both.
+    let claims_a = ProviderQuery {
+        project: project_a.clone(),
+        ..ProviderQuery::new("retry lock alpha beta", 10)
+    };
+    let error = exec
+        .execute(
+            &providers,
+            db_b.pool(),
+            &claims_a,
+            &resolved_b,
+            &caller_for(&["proj-a", "proj-b"]),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid");
+    assert!(matches!(
+        error,
+        ExecuteError::Refused(ProviderError::Invalid { .. })
+    ));
     assert_eq!(hybrid.calls(), 0);
     assert_eq!(lexical.calls(), 0);
 
@@ -487,6 +544,7 @@ async fn a_caller_scoped_to_one_project_never_reaches_another() {
             &providers,
             db_a.pool(),
             &query_a,
+            &resolved("proj-a", dir_a.path()),
             &caller_for(&["proj-a"]),
             &CancelToken::new(),
         )
@@ -555,6 +613,7 @@ async fn unavailable_hybrid_falls_back_to_lexical_and_is_degraded() {
             &providers,
             db.pool(),
             &query,
+            &resolved("proj-a", dir.path()),
             &caller_for(&["proj-a"]),
             &CancelToken::new(),
         )
@@ -608,6 +667,7 @@ async fn all_failing_providers_are_exhausted_with_every_attempt() {
             &providers,
             db.pool(),
             &query,
+            &resolved("proj-a", dir.path()),
             &caller_for(&["proj-a"]),
             &CancelToken::new(),
         )
@@ -663,7 +723,14 @@ async fn breaker_opens_after_failures_and_the_provider_is_skipped() {
 
     for run in 1..=2 {
         let outcome = exec
-            .execute(&providers, db.pool(), &query, &caller, &CancelToken::new())
+            .execute(
+                &providers,
+                db.pool(),
+                &query,
+                &resolved("proj-a", dir.path()),
+                &caller,
+                &CancelToken::new(),
+            )
             .await
             .unwrap();
         assert_eq!(outcome.result.provider.id, "lexical");
@@ -674,7 +741,14 @@ async fn breaker_opens_after_failures_and_the_provider_is_skipped() {
     assert_eq!(exec.breakers().state("hybrid", now), BreakerState::Open);
 
     let outcome = exec
-        .execute(&providers, db.pool(), &query, &caller, &CancelToken::new())
+        .execute(
+            &providers,
+            db.pool(),
+            &query,
+            &resolved("proj-a", dir.path()),
+            &caller,
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(hybrid.calls(), 2, "an open breaker sends no call");
@@ -715,7 +789,14 @@ async fn learned_only_success_is_not_authoritative() {
     let hybrid = Fake::failing("hybrid", ProviderKind::Hybrid, unavailable());
     let providers: [&dyn MemoryProvider; 2] = [&learned, &hybrid];
     let outcome = exec
-        .execute(&providers, db.pool(), &query, &caller, &CancelToken::new())
+        .execute(
+            &providers,
+            db.pool(),
+            &query,
+            &resolved("proj-a", dir.path()),
+            &caller,
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert_eq!(outcome.result.provider.kind, ProviderKind::Learned);
@@ -740,7 +821,14 @@ async fn learned_only_success_is_not_authoritative() {
     let real_hybrid = HybridProvider::default();
     let providers: [&dyn MemoryProvider; 2] = [&real_learned, &real_hybrid];
     let outcome = exec
-        .execute(&providers, db.pool(), &query, &caller, &CancelToken::new())
+        .execute(
+            &providers,
+            db.pool(),
+            &query,
+            &resolved("proj-a", dir.path()),
+            &caller,
+            &CancelToken::new(),
+        )
         .await
         .unwrap();
     assert!(outcome.authoritative);
@@ -812,6 +900,7 @@ async fn the_layer_is_off_by_default_and_changes_nothing() {
             &providers,
             db.pool(),
             &project_query(dir.path()),
+            &resolved("proj-a", dir.path()),
             &caller_for(&["proj-a"]),
             &CancelToken::new(),
         )
@@ -874,6 +963,7 @@ async fn executor_hybrid_answer_equals_hot_search() {
                     &providers,
                     db.pool(),
                     &query,
+                    &resolved("proj-a", dir.path()),
                     &caller_for(&["proj-a"]),
                     &CancelToken::new(),
                 )

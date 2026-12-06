@@ -35,26 +35,37 @@
 //!   broken project file can never lift a restriction it meant to impose.
 //!   Nothing panics.
 //!
-//! Project activation key (ADR-008): a project is identified by its
-//! replication project id ([`ProjectRef::id`]) when one exists, and only
-//! otherwise by its canonical local path ([`ProjectRef::root_alias`]); see
-//! [`activation_key`]. [`permit`] compares that key, and nothing else, with
-//! the caller's scope, so a caller scoped by path does not reach a project
-//! that has a replication id.
+//! Project authority (ADR-008, finding P02-R05-F02): the
+//! [`ProjectRef`](super::ProjectRef) in a
+//! [`ProviderQuery`] is only the caller's *claim*. The authority is a
+//! [`ResolvedProject`], which the server builds from its own project table
+//! for the project it is about to serve (the pool it will pass to the
+//! providers), never from caller input. [`permit`] refuses a query whose
+//! claim disagrees with the resolved project (`invalid`), derives the
+//! activation key from the resolved project only (the replication project id
+//! when one exists, otherwise the canonical root; see
+//! [`ResolvedProject::activation_key`]) and authorises only a caller whose
+//! scope holds exactly that key. Nothing is trimmed, and an empty or
+//! whitespace-padded key is refused, so a caller scoped by path does not
+//! reach a project that has a replication id. The verified
+//! replication-id/path mapping that fills a `ResolvedProject` lives on the
+//! server side and is wired in P12; this module only consumes its result.
 
 use std::path::Path;
 
 use serde_json::{Map, Value};
 
-use super::{BreakerSettings, ProjectRef, ProviderError, ProviderKind, ProviderQuery};
+use super::{BreakerSettings, ProviderError, ProviderKind, ProviderQuery};
 
 /// The JSON key in both files.
 pub const CONFIG_KEY: &str = "memoryProviders";
 /// The configuration version this build reads.
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 
-const MAX_TIMEOUT_MS: u64 = 60_000;
-const MAX_CONCURRENCY: usize = 64;
+/// Longest per-call deadline the loader accepts.
+pub(crate) const MAX_TIMEOUT_MS: u64 = 60_000;
+/// Highest `maxConcurrency` the loader accepts; the executor clamps to it too.
+pub(crate) const MAX_CONCURRENCY: usize = 64;
 const MAX_BREAKER_FAILURES: u32 = 1_000;
 const MAX_COOLDOWN_SETTING_MS: u64 = 3_600_000;
 
@@ -446,39 +457,85 @@ pub fn load(user_config: Option<&Path>, project_root: &Path) -> LoadedConfig {
     resolve(machine.as_ref(), project.as_ref())
 }
 
-/// The key a project is activated and authorised by (ADR-008): the
-/// replication project id when present and non-empty, else the canonical
-/// path alias. `None` when the reference names neither.
-pub fn activation_key(project: &ProjectRef) -> Option<&str> {
-    let non_empty = |value: &Option<String>| -> Option<&str> {
-        value
+/// The project a request is served for, as the **server** resolved it from
+/// its own project table (ADR-008). Construct it only from server state,
+/// never from a query, header or other caller input: it is the authority
+/// [`permit`] decides on, while [`ProjectRef`](super::ProjectRef) in a query
+/// is only a claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedProject {
+    /// The replication project id, when the project has one.
+    pub replication_id: Option<String>,
+    /// The canonical local root of the project.
+    pub canonical_root: String,
+}
+
+impl ResolvedProject {
+    /// The key the project is activated and authorised by (ADR-008): the
+    /// replication project id when the project has one, else the canonical
+    /// root. Nothing is trimmed: `None` when that key is empty or carries
+    /// leading or trailing whitespace, which [`permit`] refuses as `invalid`.
+    pub fn activation_key(&self) -> Option<&str> {
+        let key = self
+            .replication_id
             .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    };
-    non_empty(&project.id).or_else(|| non_empty(&project.root_alias))
+            .unwrap_or(self.canonical_root.as_str());
+        if key.is_empty() || key.trim() != key {
+            None
+        } else {
+            Some(key)
+        }
+    }
 }
 
 /// What a caller may read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CallerScope {
-    /// Activation keys ([`activation_key`]) of the projects the caller may read.
+    /// Activation keys ([`ResolvedProject::activation_key`]) of the projects
+    /// the caller may read. Compared exactly; entries are not trimmed.
     pub project_ids: Vec<String>,
     pub may_read_memory: bool,
 }
 
-/// Permission hook: may `caller` run `query`? Refuses a caller without the
-/// memory-read permission and a project outside its scope (`unauthorised`),
-/// and a query that names no project (`invalid`).
-pub fn permit(query: &ProviderQuery, caller: &CallerScope) -> Result<(), ProviderError> {
+/// Permission hook: may `caller` run `query` against `resolved`, the project
+/// the server resolved for this request?
+///
+/// - `unauthorised` when the caller lacks the memory-read permission.
+/// - `invalid` when the query's project claim disagrees with `resolved` (an
+///   id that is present and differs from the replication id, or an alias
+///   that is present and differs from the canonical root), or when the
+///   resolved key is empty or whitespace-padded. A query without a claim is
+///   judged on `resolved` alone.
+/// - `unauthorised` when the caller's scope does not hold exactly the
+///   resolved activation key.
+pub fn permit(
+    query: &ProviderQuery,
+    resolved: &ResolvedProject,
+    caller: &CallerScope,
+) -> Result<(), ProviderError> {
     if !caller.may_read_memory {
         return Err(ProviderError::Unauthorised {
             reason: "caller may not read memory".into(),
         });
     }
-    let Some(key) = activation_key(&query.project) else {
+    let claim = &query.project;
+    if let Some(id) = claim.id.as_deref() {
+        if resolved.replication_id.as_deref() != Some(id) {
+            return Err(ProviderError::Invalid {
+                reason: "query project id does not match the resolved project".into(),
+            });
+        }
+    }
+    if let Some(alias) = claim.root_alias.as_deref() {
+        if alias != resolved.canonical_root {
+            return Err(ProviderError::Invalid {
+                reason: "query project root does not match the resolved project".into(),
+            });
+        }
+    }
+    let Some(key) = resolved.activation_key() else {
         return Err(ProviderError::Invalid {
-            reason: "query names no project".into(),
+            reason: "resolved project has no usable activation key".into(),
         });
     };
     if caller.project_ids.iter().any(|id| id == key) {
@@ -493,6 +550,7 @@ pub fn permit(query: &ProviderQuery, caller: &CallerScope) -> Result<(), Provide
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::ProjectRef;
     use serde_json::json;
 
     fn has_warning(loaded: &LoadedConfig, needle: &str) -> bool {
@@ -715,47 +773,172 @@ mod tests {
         assert_eq!(loaded, LoadedConfig::default());
     }
 
+    fn resolved(id: Option<&str>, root: &str) -> ResolvedProject {
+        ResolvedProject {
+            replication_id: id.map(str::to_string),
+            canonical_root: root.into(),
+        }
+    }
+
+    fn scope(keys: &[&str]) -> CallerScope {
+        CallerScope {
+            project_ids: keys.iter().map(|key| key.to_string()).collect(),
+            may_read_memory: true,
+        }
+    }
+
+    fn claiming(id: Option<&str>, alias: Option<&str>) -> ProviderQuery {
+        let mut query = ProviderQuery::new("retry", 5);
+        query.project = ProjectRef {
+            id: id.map(str::to_string),
+            root_alias: alias.map(str::to_string),
+        };
+        query
+    }
+
     #[test]
-    fn activation_key_prefers_the_replication_id() {
-        let both = ProjectRef {
-            id: Some("proj-1".into()),
-            root_alias: Some("/work/app".into()),
-        };
-        assert_eq!(activation_key(&both), Some("proj-1"));
-        let alias = ProjectRef {
-            id: Some("  ".into()),
-            root_alias: Some("/work/app".into()),
-        };
-        assert_eq!(activation_key(&alias), Some("/work/app"));
-        assert_eq!(activation_key(&ProjectRef::default()), None);
+    fn activation_key_prefers_the_replication_id_and_is_never_trimmed() {
+        assert_eq!(
+            resolved(Some("proj-1"), "/work/app").activation_key(),
+            Some("proj-1")
+        );
+        assert_eq!(
+            resolved(None, "/work/app").activation_key(),
+            Some("/work/app")
+        );
+        // A present replication id wins even when it is unusable: no fallback.
+        assert_eq!(resolved(Some(""), "/work/app").activation_key(), None);
+        assert_eq!(resolved(Some("  "), "/work/app").activation_key(), None);
+        assert_eq!(
+            resolved(Some(" proj-1"), "/work/app").activation_key(),
+            None
+        );
+        assert_eq!(resolved(None, "/work/app ").activation_key(), None);
+        assert_eq!(resolved(None, "").activation_key(), None);
     }
 
     #[test]
     fn permit_refuses_foreign_projects_and_missing_permission() {
-        let mut query = ProviderQuery::new("retry", 5);
-        query.project = ProjectRef {
-            id: Some("proj-a".into()),
-            root_alias: Some("/work/a".into()),
-        };
-        let caller = CallerScope {
-            project_ids: vec!["proj-a".into()],
-            may_read_memory: true,
-        };
-        assert_eq!(permit(&query, &caller), Ok(()));
+        let project = resolved(Some("proj-a"), "/work/a");
+        let query = claiming(Some("proj-a"), Some("/work/a"));
+        assert_eq!(permit(&query, &project, &scope(&["proj-a"])), Ok(()));
 
-        let foreign = CallerScope {
-            project_ids: vec!["proj-b".into(), "/work/a".into()],
-            may_read_memory: true,
-        };
-        assert_eq!(permit(&query, &foreign).unwrap_err().code(), "unauthorised");
+        // The path of a project with a replication id is not its key.
+        let foreign = scope(&["proj-b", "/work/a"]);
+        assert_eq!(
+            permit(&query, &project, &foreign).unwrap_err().code(),
+            "unauthorised"
+        );
 
         let no_read = CallerScope {
             project_ids: vec!["proj-a".into()],
             may_read_memory: false,
         };
-        assert_eq!(permit(&query, &no_read).unwrap_err().code(), "unauthorised");
+        assert_eq!(
+            permit(&query, &project, &no_read).unwrap_err().code(),
+            "unauthorised"
+        );
 
+        // No claim at all: judged on the resolved project alone.
         let anonymous = ProviderQuery::new("retry", 5);
-        assert_eq!(permit(&anonymous, &caller).unwrap_err().code(), "invalid");
+        assert_eq!(permit(&anonymous, &project, &scope(&["proj-a"])), Ok(()));
+        assert_eq!(
+            permit(&anonymous, &project, &scope(&["/work/a"]))
+                .unwrap_err()
+                .code(),
+            "unauthorised"
+        );
+
+        // A project without a replication id is keyed by its canonical root.
+        let local = resolved(None, "/work/c");
+        let query = claiming(None, Some("/work/c"));
+        assert_eq!(permit(&query, &local, &scope(&["/work/c"])), Ok(()));
+    }
+
+    /// P02-R05-F02: omitting the id from the claim no longer falls back to
+    /// the alias; the key comes from the resolved project.
+    #[test]
+    fn alias_only_claim_cannot_escape_to_a_project_with_a_replication_id() {
+        let project = resolved(Some("proj-b"), "/work/b");
+        let alias_only = claiming(None, Some("/work/b"));
+        assert_eq!(
+            permit(&alias_only, &project, &scope(&["/work/b"]))
+                .unwrap_err()
+                .code(),
+            "unauthorised"
+        );
+        assert_eq!(permit(&alias_only, &project, &scope(&["proj-b"])), Ok(()));
+    }
+
+    /// P02-R05-F02: keys and scope entries are compared exactly.
+    #[test]
+    fn whitespace_padded_keys_are_refused() {
+        let project = resolved(Some("proj-a"), "/work/a");
+        let query = claiming(Some("proj-a"), None);
+        for padded in [" proj-a", "proj-a ", "\tproj-a\n"] {
+            assert_eq!(
+                permit(&query, &project, &scope(&[padded]))
+                    .unwrap_err()
+                    .code(),
+                "unauthorised",
+                "{padded:?}"
+            );
+        }
+
+        let padded_project = resolved(Some("proj-a "), "/work/a");
+        let query = claiming(None, Some("/work/a"));
+        for keys in [&["proj-a "][..], &["proj-a"][..]] {
+            assert_eq!(
+                permit(&query, &padded_project, &scope(keys))
+                    .unwrap_err()
+                    .code(),
+                "invalid",
+                "{keys:?}"
+            );
+        }
+
+        let empty = resolved(None, "");
+        assert_eq!(
+            permit(&ProviderQuery::new("retry", 5), &empty, &scope(&[""]))
+                .unwrap_err()
+                .code(),
+            "invalid"
+        );
+    }
+
+    /// P02-R05-F02: a claim that disagrees with the resolved project is
+    /// `invalid`, whatever the caller's scope holds.
+    #[test]
+    fn mismatching_project_claim_is_invalid() {
+        let project = resolved(Some("proj-a"), "/work/a");
+        let everything = scope(&["proj-a", "proj-b", "/work/a", "/work/b"]);
+        for query in [
+            claiming(Some("proj-b"), None),
+            claiming(Some("proj-b"), Some("/work/a")),
+            claiming(Some("proj-a"), Some("/work/b")),
+            claiming(None, Some("/work/b")),
+            claiming(Some(" proj-a"), None),
+            claiming(None, Some("/work/a/")),
+            claiming(Some(""), None),
+        ] {
+            assert_eq!(
+                permit(&query, &project, &everything).unwrap_err().code(),
+                "invalid",
+                "{:?}",
+                query.project
+            );
+        }
+        // An id claim for a project that has no replication id disagrees too.
+        let local = resolved(None, "/work/c");
+        assert_eq!(
+            permit(
+                &claiming(Some("proj-c"), None),
+                &local,
+                &scope(&["proj-c", "/work/c"])
+            )
+            .unwrap_err()
+            .code(),
+            "invalid"
+        );
     }
 }

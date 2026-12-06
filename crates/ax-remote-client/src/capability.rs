@@ -31,10 +31,19 @@ pub enum Discovery {
 /// | `Context` | `CONTEXT_TOOLS` | `tool_permitted`: any project grant; per-action writes need the write grant |
 /// | `Write` | `WRITE_TOOLS` | `tool_permitted`: the write grant |
 /// | `ContextGated` | none | `tool_permitted` decides read/write by the tool's action classifier |
-/// | `Admin` | `ADMIN_TOOLS` | `admin_tool_permitted`: the admin grant; never mutates |
+/// | `Admin` | `ADMIN_TOOLS` | `admin_tool_permitted`: the admin grant; not in `ADMIN_MUTATING_TOOLS` (see below) |
 /// | `AdminMutating` | `ADMIN_TOOLS` and `ADMIN_MUTATING_TOOLS` | admin grant; a write action runs alone on the project (`admin_call_mutates`) |
 /// | `RemoteOnly(gate)` | none | the named gate function in `remote::server`; the tool has its own `definition()` |
 /// | `NotRemote` | none | refused remotely ("Tool is unavailable remotely") |
+///
+/// `Admin` does not mean read-only. Most `Admin` tools only read, but
+/// `ax_offline` writes when `offline_writes` says so, and
+/// `admin_call_mutates` then runs that call alone on the project like an
+/// `AdminMutating` one. `ax_sessions` (`sessions_end_resume_repair`) and
+/// `ax_settings` (`settings_set`) also write for some actions, without that
+/// project lock. A tool's [`ActionWrites`] says whether a call writes; the
+/// tier only says which grant it needs and whether `admin_call_mutates`
+/// treats it as mutating by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteTier {
     Context,

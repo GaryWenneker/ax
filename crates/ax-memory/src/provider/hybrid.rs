@@ -8,7 +8,8 @@ use super::{
     RecallScope, PROVIDER_VERSION,
 };
 
-/// Calls `store::recall_scoped` with the query's text, limit, files and
+/// Calls `store::recall_scoped` with the query's text, limit (at least 1, as
+/// `ax_memory::search` clamps it), files and
 /// archive flag, so its ids, order and scores are exactly those of free-text
 /// recall: [`RecallScope::Injectable`] matches `ax_memory::search` at hot depth
 /// (and at archive depth before its archive spread), [`RecallScope::All`]
@@ -33,10 +34,13 @@ impl HybridProvider {
         check_query(query)?;
         let include_recall_only =
             matches!(self.scope.hot_set(query.purpose), crate::store::HotSet::All);
+        // Clamped exactly like `ax_memory::search`, so a limit of 0 answers
+        // what free-text recall answers (one result at most).
+        let limit = query.limit.max(1);
         let matches = crate::store::recall_scoped(
             pool,
             &query.text,
-            query.limit,
+            limit,
             &query.files,
             query.freshness.include_archive,
             include_recall_only,

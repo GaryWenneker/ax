@@ -39,10 +39,10 @@ mod structural;
 #[cfg(test)]
 mod tests;
 
-pub use breaker::{BreakerBook, BreakerSettings, BreakerState, Clock, SystemClock};
+pub use breaker::{Admission, BreakerBook, BreakerSettings, BreakerState, Clock, SystemClock};
 pub use config::{
-    activation_key, load as load_config, permit, resolve as resolve_config, CallerScope,
-    LoadedConfig, MemoryProvidersConfig, ProviderSwitches, CONFIG_KEY, CONFIG_SCHEMA_VERSION,
+    load as load_config, permit, resolve as resolve_config, CallerScope, LoadedConfig,
+    MemoryProvidersConfig, ProviderSwitches, ResolvedProject, CONFIG_KEY, CONFIG_SCHEMA_VERSION,
 };
 pub use executor::{
     Attempt, AttemptStatus, CancelToken, ExecuteError, ExecutionOutcome, ProviderExecutor,
@@ -79,7 +79,8 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Which project a query is for. The pool passed to
 /// [`MemoryProvider::retrieve`] decides which rows are visible; this is the
 /// label that names it (ADR-008: the replication project id when known, the
-/// local root only as an alias).
+/// local root only as an alias). It is the caller's claim, not authority:
+/// [`permit`] checks it against the server-resolved [`ResolvedProject`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectRef {

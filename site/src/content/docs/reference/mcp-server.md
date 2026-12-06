@@ -73,7 +73,7 @@ AX_MCP_TOOLS=all
 ```
 
 :::caution[Known gap]
-The `prefer-mcp-ops` rule tells agents to use `ax_index`, `ax_lsp`, `ax_ship`, and `ax_policy_index` instead of shelling out to the CLI, but an agent reading only `tools/list` will not see them. If your agents rely on that rule, set `AX_MCP_TOOLS=all`. This is tracked as a deliberate trade-off, not an oversight — `GATED_BY_DESIGN` in `tool_filter.rs` records it.
+The `prefer-mcp-ops` rule tells agents to use `ax_index`, `ax_lsp`, `ax_ship`, and `ax_policy_index` instead of shelling out to the CLI, but an agent reading only `tools/list` will not see them. If your agents rely on that rule, set `AX_MCP_TOOLS=all`. This is tracked as a deliberate trade-off, not an oversight — the capability registry (`ax_remote_client::capability`) records it: these tools carry `Discovery::GatedByDesign`, and `tool_filter::gated_by_design()` derives the gated tier from the registry.
 :::
 
 Each read tool also has a CLI equivalent (`ax node` / `query` / `callers` / `callees` / `impact` / `files` / `status`) for scripts and non-MCP harnesses.
