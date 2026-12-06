@@ -1,0 +1,21 @@
+{
+  "round": "P01-R03",
+  "phase": "P01",
+  "steps": [
+    "G",
+    "H"
+  ],
+  "kind": "synthesis",
+  "agent": "orchestrator",
+  "base_sha": "a7a5a83ad1fc44992b040e45311fd3044090b6a3",
+  "artifacts": [
+    "adr/P01-G-adrs-and-threat-model.md",
+    "assessment/P01-H-traceability.md"
+  ],
+  "commit": "04c5e156fa2a8548df5af06b1fbeb4ef47d66185",
+  "rebase": {
+    "method": "fetch; origin/main unchanged",
+    "upstream_sha": "a7a5a83ad1fc44992b040e45311fd3044090b6a3"
+  },
+  "builds_run": []
+}

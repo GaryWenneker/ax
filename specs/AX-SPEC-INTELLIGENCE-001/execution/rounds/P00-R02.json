@@ -1,0 +1,9 @@
+{
+  "round": "P00-R02",
+  "phase": "P00",
+  "kind": "audit",
+  "agent": "spec-validator subagent (L5)",
+  "audited_sha": "fc79d379516941919a366e4ab775042c5bb5b0dc",
+  "result": "FAIL",
+  "record": "execution/audits/P00-R02.md"
+}

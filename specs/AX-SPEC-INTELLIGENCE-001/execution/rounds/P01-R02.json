@@ -1,0 +1,16 @@
+{
+  "round": "P01-R02",
+  "phase": "P01",
+  "steps": [
+    "F"
+  ],
+  "kind": "implementation (protocol only)",
+  "agent": "orchestrator",
+  "base_sha": "a7a5a83ad1fc44992b040e45311fd3044090b6a3",
+  "artifacts": [
+    "assessment/P01-F-baseline-protocol.md"
+  ],
+  "commit": "b3ae91d",
+  "builds_run": [],
+  "status": "protocol IMPLEMENTED; measurement BLOCKED (L1)"
+}

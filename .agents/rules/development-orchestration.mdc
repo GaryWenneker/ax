@@ -50,8 +50,9 @@ This rule governs multi-phase work driven by a master specification in `specs/AX
 2. `git fetch origin`. Take the integration base from repository configuration (`git remote show origin` HEAD branch, branch protection) and the orchestrator's assignment, and record it in `state.json`; never assume `main`.
 3. Rebase local, unpublished round commits onto the integration base. Once a branch is published, integrate the base with `git merge` instead of force-pushing. Record which was used.
 4. Resolve conflicts with understanding of both sides; never blindly take ours/theirs.
-5. Record pre/post SHA, upstream SHA, conflicts and affected evidence in the round record. A rebase does not trigger a build. A changed candidate invalidates earlier phase-boundary results.
-6. All GitHub Actions workflows that build are manual-only (see `.github/PIPELINES.md`). A push to a feature branch builds nothing. Do not touch `Cargo.lock`, `**/Cargo.toml`, `**/package*.json`, `.github/workflows/**` or `deploy/**` mid-phase without need: those paths trigger the dependency and template checks.
+5. Inspect the resulting diff, history and affected contracts for semantic conflicts. If upstream is unreachable or a safe resolution is impossible, record BLOCKED. Never change a shared integration branch without authority.
+6. Record pre/post SHA, upstream SHA, conflicts and affected evidence in the round record. A rebase does not trigger a build. A changed candidate invalidates earlier phase-boundary results.
+7. All GitHub Actions workflows that build are manual-only (see `.github/PIPELINES.md`). A push to a feature branch builds nothing. Do not touch `Cargo.lock`, `**/Cargo.toml`, `**/package*.json`, `.github/workflows/**` or `deploy/**` mid-phase without need: those paths trigger the dependency and template checks.
 
 ## Evidence and state
 
@@ -61,7 +62,7 @@ Each master spec keeps, in `specs/<SPEC-ID>/`:
 - `PROGRESS.md`: the single master progress index.
 - `EVIDENCE.md`: the evidence ledger with per-phase sections.
 - `execution/state.json`: machine-readable phase/step state and governance settings.
-- `execution/rounds/<round-id>.json`, `execution/audits/<audit-id>.json`: one file per record, written by one owner, never edited by another agent.
+- `execution/rounds/<round-id>.json`, `execution/audits/<audit-id>.json` or `.md` (an auditor's verbatim report): one file per record, written by one owner, never edited by another agent.
 - `execution/audit-log.jsonl`: append-only history; the orchestrator appends, nobody rewrites.
 
 Round record (`execution/rounds/<id>.json`): round, phase, steps, kind, agent and role, base SHA, changed files, commit, rebase method, upstream SHA, pre/post SHA, conflicts, builds run, dependency changes, findings, resource use.

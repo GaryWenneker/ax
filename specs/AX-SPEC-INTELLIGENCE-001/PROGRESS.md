@@ -10,8 +10,8 @@ Only VERIFIED means accepted.
 
 | Phase | Title | Status | Notes |
 |---|---|---|---|
-| P00 | Development governance and evidence infrastructure | see ledger | Docs/governance only; build N/A |
-| P01 | Architecture assessment and baseline | see ledger | Build-dependent baselines need owner build approval |
+| P00 | Development governance and evidence infrastructure | AWAITING_VERIFICATION | Re-audit P00-C01-R02 PASS (same-model auditor, L5); build N/A; VERIFIED needs the owner's L5 exception |
+| P01 | Architecture assessment and baseline | IN_PROGRESS | A–E, G, H implemented; F baseline BLOCKED (owner build approval); ADR-000 owner decision pending |
 | P02 | Shared capability and memory provider architecture | NOT_STARTED | Depends on P01 |
 | P03 | Universal agent seeding foundation | NOT_STARTED | |
 | P04 | Interface resolution, fallback and offline operation | NOT_STARTED | |

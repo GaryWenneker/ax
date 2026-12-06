@@ -37,7 +37,7 @@
         "E": "IMPLEMENTED",
         "F": "IMPLEMENTED",
         "G": "IMPLEMENTED",
-        "H": "AWAITING_VERIFICATION"
+        "H": "IMPLEMENTED"
       },
       "rounds": [
         "P00-R01",
@@ -45,9 +45,9 @@
         "P00-C01-R01"
       ],
       "last_audit": {
-        "id": "P00-R02",
-        "audited_sha": "fc79d379516941919a366e4ab775042c5bb5b0dc",
-        "result": "FAIL (doc defects)"
+        "id": "P00-C01-R02",
+        "audited_sha": "cd8cd7a5986f2fc43d315d1a5b8ce4aa57d8bfe8",
+        "result": "PASS (L5: same-model auditor)"
       },
       "corrective": {
         "id": "P00-C01",
@@ -68,22 +68,27 @@
           "P00-F011",
           "P00-F012"
         ]
-      }
+      },
+      "verification_blocker": "L5: VERIFIED needs a model-independent reviewer or the owner's recorded exception"
     },
     "P01": {
       "title": "Architecture assessment and baseline",
       "status": "IN_PROGRESS",
       "steps": {
-        "A": "IN_PROGRESS",
-        "B": "IN_PROGRESS",
-        "C": "IN_PROGRESS",
-        "D": "IN_PROGRESS",
+        "A": "IMPLEMENTED",
+        "B": "IMPLEMENTED",
+        "C": "IMPLEMENTED",
+        "D": "IMPLEMENTED",
         "E": "IMPLEMENTED",
         "F": "BLOCKED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
+        "G": "IMPLEMENTED",
+        "H": "IMPLEMENTED"
       },
-      "notes": "P01-R01 read-only audits started concurrently with P00 (spec section 0: \"Begin with P00 and P01\"); P01 will not be marked VERIFIED before P00. P01.F build-dependent measurement BLOCKED on owner build approval (L1)."
+      "notes": "P01-R01 read-only audits started concurrently with P00 (spec section 0: \"Begin with P00 and P01\"); P01 will not be marked VERIFIED before P00. P01.F build-dependent measurement BLOCKED on owner build approval (L1).",
+      "blockers": [
+        "P01.F measurement: owner build approval (L1)",
+        "ADR-000: owner decision on feat/ax-intelligence"
+      ]
     },
     "P02": {
       "title": "Shared capability and memory provider architecture",

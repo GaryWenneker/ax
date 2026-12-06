@@ -11,3 +11,7 @@
 {"ts":"2026-12-06T09:21:35Z","event":"step.report","step":"P01/C","status":"IMPLEMENTED","artifact":"assessment/P01-C-transport-parity.md","note":"no shared capability definition; no agent-facing REST"}
 {"ts":"2026-12-06T09:21:35Z","event":"round.end","round":"P00-C01-R01","commit":"91b51f1661d72f42b6229e8199feae31ca07347c"}
 {"ts":"2026-12-06T09:22:46Z","event":"step.report","step":"P01/G,H","status":"IMPLEMENTED","artifacts":["adr/P01-G-adrs-and-threat-model.md","assessment/P01-H-traceability.md"]}
+{"ts":"2026-12-06T09:23:19Z","event":"round.end","round":"P00-C01-R02","kind":"audit","audited_sha":"cd8cd7a5986f2fc43d315d1a5b8ce4aa57d8bfe8","result":"PASS"}
+{"ts":"2026-12-06T09:23:19Z","event":"corrective.end","id":"P00-C01","result":"PASS; P00 AWAITING_VERIFICATION (L5)"}
+{"ts":"2026-12-06T09:23:19Z","event":"housekeeping","findings":["P00-F013","P00-F014","P00-F015"],"note":"F016: ax-policy has no deny_unknown_fields; unknown frontmatter keys tolerated (grep 2026-12-06)"}
+{"ts":"2026-12-06T09:23:19Z","event":"round.start","round":"P01-R04","kind":"phase audit","audited_sha":"pending commit"}

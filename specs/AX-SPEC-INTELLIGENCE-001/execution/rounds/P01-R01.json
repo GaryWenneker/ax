@@ -1,0 +1,40 @@
+{
+  "round": "P01-R01",
+  "phase": "P01",
+  "steps": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E"
+  ],
+  "kind": "read-only assessment",
+  "agents": [
+    "general-purpose: architecture auditor (A,B)",
+    "general-purpose: integration auditor (C)",
+    "general-purpose: integration auditor (D)",
+    "general-purpose: research verifier (E)"
+  ],
+  "base_sha": "a7a5a83ad1fc44992b040e45311fd3044090b6a3",
+  "artifacts": [
+    "assessment/P01-A-B-architecture.md",
+    "assessment/P01-C-transport-parity.md",
+    "assessment/P01-D-seeding.md",
+    "assessment/P01-E-memo-research.md"
+  ],
+  "commits": [
+    "91b51f1 (D,E)",
+    "cd8cd7a (A-B,C)"
+  ],
+  "rebase": {
+    "method": "none needed: origin/main unchanged",
+    "upstream_sha": "a7a5a83ad1fc44992b040e45311fd3044090b6a3"
+  },
+  "builds_run": [],
+  "resource_use_subagent_tokens": {
+    "A,B": 184496,
+    "C": 160654,
+    "D": 179133,
+    "E": 115446
+  }
+}
