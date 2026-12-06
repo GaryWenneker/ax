@@ -15,3 +15,4 @@
 {"ts":"2026-12-06T09:23:19Z","event":"corrective.end","id":"P00-C01","result":"PASS; P00 AWAITING_VERIFICATION (L5)"}
 {"ts":"2026-12-06T09:23:19Z","event":"housekeeping","findings":["P00-F013","P00-F014","P00-F015"],"note":"F016: ax-policy has no deny_unknown_fields; unknown frontmatter keys tolerated (grep 2026-12-06)"}
 {"ts":"2026-12-06T09:23:19Z","event":"round.start","round":"P01-R04","kind":"phase audit","audited_sha":"pending commit"}
+{"ts":"2026-12-06T09:25:34Z","event":"audit.result","round":"P01-R04","part":"architecture+performance","audited_sha":"9d81d674a7bd15a024156d96f8745c5f44fa78d3","result":"PASS except AC04 BLOCKED","record":"execution/audits/P01-R04-architecture.md"}
