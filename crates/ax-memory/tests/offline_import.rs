@@ -938,12 +938,14 @@ fn checked_event(project: &str, e: &Event) -> ax_offline::Validated {
     validate_event(&bytes, &e.event_id, Some(project), &Limits::default()).unwrap()
 }
 
-/// P04-C01-F01: a submitter record binds the authority to the bytes that
-/// were uploaded. A record written for other bytes under the same id (an
-/// upload that reused the id of an event already pending) does not change
-/// that event's authority.
+/// P04-C01-F01, P05-R06-F01: a submitter record binds the authority to the
+/// bytes that were uploaded. An event whose bytes differ from its record
+/// never falls back to the local authority: it is denied as
+/// `submitter_mismatch`. A record is never overwritten, so a second upload
+/// under the same id cannot change the authority the first one stored.
 #[tokio::test]
 async fn a_submitter_record_applies_only_to_the_bytes_it_was_uploaded_with() {
+    use ax_memory::offline::SubmitterClaim;
     let (tmp, db, _spool, project) = open().await;
     let spec = event(
         &project,
@@ -958,27 +960,113 @@ async fn a_submitter_record_applies_only_to_the_bytes_it_was_uploaded_with() {
         content_hash: Some(hash.to_string()),
         principal: None,
     };
-    ax_memory::offline::record_submitter_for(db.pool(), &spec.event_id, &record("other-bytes"))
+    assert_eq!(
+        ax_memory::offline::record_submitter_for(db.pool(), &spec.event_id, &record("other-bytes"))
+            .await
+            .unwrap(),
+        SubmitterClaim::Recorded
+    );
+    assert_eq!(
+        importer.permitted(&checked).await.unwrap().as_deref(),
+        Some("submitter_mismatch")
+    );
+    // A second record for the event's own bytes is refused and changes
+    // nothing: the first record stays, and the event stays denied.
+    assert_eq!(
+        ax_memory::offline::record_submitter_for(
+            db.pool(),
+            &spec.event_id,
+            &record(&checked.content_hash),
+        )
         .await
-        .unwrap();
-    assert_eq!(importer.permitted(&checked).await.unwrap(), None);
+        .unwrap(),
+        SubmitterClaim::Conflicting
+    );
+    assert_eq!(
+        importer.permitted(&checked).await.unwrap().as_deref(),
+        Some("submitter_mismatch")
+    );
+    // The same record again is recognised as already there.
+    assert_eq!(
+        ax_memory::offline::record_submitter_for(db.pool(), &spec.event_id, &record("other-bytes"))
+            .await
+            .unwrap(),
+        SubmitterClaim::Existing
+    );
+
+    // A record bound to the event's bytes applies its grants.
+    let other = event(
+        &project,
+        EventType::SpecCreated,
+        1,
+        json!({"title": "Uploaded spec", "body": "Sent by a remote client."}),
+    );
+    let other_checked = checked_event(&project, &other);
     ax_memory::offline::record_submitter_for(
         db.pool(),
-        &spec.event_id,
-        &record(&checked.content_hash),
+        &other.event_id,
+        &record(&other_checked.content_hash),
     )
     .await
     .unwrap();
     assert_eq!(
-        importer.permitted(&checked).await.unwrap().as_deref(),
+        importer.permitted(&other_checked).await.unwrap().as_deref(),
         Some("submitter_not_permitted: ax_spec_create")
+    );
+
+    // A record that cannot be read denies too.
+    let unreadable = event(
+        &project,
+        EventType::DecisionRecorded,
+        2,
+        json!({"body": "Its record is damaged."}),
+    );
+    sqlx::query("INSERT INTO project_metadata (key, value, updated_at) VALUES (?, ?, 1)")
+        .bind(format!("offline_submitter:{}", unreadable.event_id))
+        .bind("{not json")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    let unreadable_checked = checked_event(&project, &unreadable);
+    assert_eq!(
+        importer
+            .permitted(&unreadable_checked)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("submitter_unreadable")
+    );
+    assert_eq!(
+        ax_memory::offline::record_submitter_for(
+            db.pool(),
+            &unreadable.event_id,
+            &record(&unreadable_checked.content_hash),
+        )
+        .await
+        .unwrap(),
+        SubmitterClaim::Conflicting
+    );
+
+    // Only an event with no record at all is the project's own.
+    let local = event(
+        &project,
+        EventType::DecisionRecorded,
+        3,
+        json!({"body": "Captured on this machine."}),
+    );
+    assert_eq!(
+        importer
+            .permitted(&checked_event(&project, &local))
+            .await
+            .unwrap(),
+        None
     );
 }
 
 /// P04-C01-F02: with a registered check, the principal an event was
 /// uploaded by is checked again at import; a revoked one is denied, an
-/// undecidable one fails closed, and without a check the stored grants
-/// apply.
+/// undecidable one fails closed, and without a check every recorded
+/// principal fails closed as well (P05-R06-F02).
 #[tokio::test]
 async fn the_uploading_principal_is_checked_again_at_import() {
     use ax_memory::offline::{PrincipalStatus, SubmitterRecord};
@@ -1033,9 +1121,14 @@ async fn the_uploading_principal_is_checked_again_at_import() {
             Some("submitter_unverifiable".to_string()),
         ]
     );
-    // Without a check, only the stored grants decide.
+    // P05-R06-F02: without a check, nothing can say the uploader still
+    // holds its access, so every event with a recorded principal fails
+    // closed.
     for checked in &uploaded {
-        assert_eq!(importer.permitted(checked).await.unwrap(), None);
+        assert_eq!(
+            importer.permitted(checked).await.unwrap().as_deref(),
+            Some("submitter_unverifiable")
+        );
     }
 }
 

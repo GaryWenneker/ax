@@ -195,32 +195,62 @@ enum Layer {
     Project,
 }
 
+/// How a warning names a configuration file of `layer`: the machine file by
+/// its path, a project file by its file name only (`ax.json`), so no
+/// project path reaches MCP output (OD-18).
+fn shown_name(path: &Path, layer: Layer) -> String {
+    match layer {
+        Layer::Machine => path.display().to_string(),
+        Layer::Project => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "ax.json".to_string()),
+    }
+}
+
+/// What a broken file's offline settings amount to: offline forbidden.
+fn offline_forbidden_section() -> Section {
+    Section {
+        enabled: Some(false),
+        ..Section::default()
+    }
+}
+
 fn read_section(
     path: &Path,
     layer: Layer,
     warnings: &mut Vec<String>,
     sources: &mut Vec<PathBuf>,
 ) -> Section {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Section::default();
+    let shown = shown_name(path, layer);
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Section::default(),
+        Err(e) => {
+            // Read as `load_transports` reads it (OD-18): the file may hold
+            // a prohibition, so offline is forbidden until it can be read.
+            warnings.push(format!(
+                "{shown}: cannot be read ({}); its offline settings are ignored and offline is forbidden until it is fixed",
+                e.kind()
+            ));
+            return offline_forbidden_section();
+        }
     };
     let root: Value = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(_) => {
-            // The same file as `load_transports` reads it (P04-C01-F03): a
-            // broken machine file forbids every transport, the offline one
-            // included; a broken project file restricts nothing.
+            // The same file as `load_transports` reads it (OD-18): a broken
+            // machine file forbids every transport, a broken project file
+            // every transport except the CLI. Offline is forbidden either way.
             warnings.push(match layer {
                 Layer::Machine => format!(
-                    "{}: not valid JSON; its offline settings are ignored, and every transport is forbidden until it is fixed",
-                    path.display()
+                    "{shown}: not valid JSON; its offline settings are ignored, and every transport is forbidden until it is fixed"
                 ),
                 Layer::Project => format!(
-                    "{}: not valid JSON; its offline settings are ignored (the machine settings and defaults apply)",
-                    path.display()
+                    "{shown}: not valid JSON; its offline settings are ignored, and every transport except the CLI is forbidden until it is fixed"
                 ),
             });
-            return Section::default();
+            return offline_forbidden_section();
         }
     };
     let Some(section) = root.get("offline") else {
@@ -694,6 +724,20 @@ impl TransportsSection {
                 .collect(),
         }
     }
+
+    /// Every transport but the CLI forbidden: what a project file that
+    /// cannot be read or parsed restricts to (OD-18). The CLI stays, so the
+    /// file can be repaired and ax can still report.
+    fn cli_only() -> Self {
+        Self {
+            order: None,
+            flags: Transport::PRIORITY
+                .into_iter()
+                .filter(|t| *t != Transport::Cli)
+                .map(|t| (t, false))
+                .collect(),
+        }
+    }
 }
 
 fn parse_order(list: &[Value], shown: &str, warnings: &mut Vec<String>) -> Vec<Transport> {
@@ -719,53 +763,47 @@ fn parse_order(list: &[Value], shown: &str, warnings: &mut Vec<String>) -> Vec<T
 /// not a list is ignored (the file sets no order).
 ///
 /// A file that does not exist sets nothing (the defaults). A file that
-/// exists but cannot be read (permissions, not a file) fails closed too: it
-/// forbids every transport for its layer, with a warning, so a prohibition
-/// it may hold is never lost silently.
-///
-/// A file that is not valid JSON (P04-C01-F03; ADR-007: the machine
-/// decides, the project restricts):
-/// - the machine file fails closed: it forbids every transport;
-/// - a project file cannot restrict anything: it is ignored with a loud
-///   warning (`ax status`, `ax_status`, `ax_offline status`), and the
-///   machine settings apply. A merge conflict in `ax.json` then no longer
-///   blocks every transport, and `config::load` reads the same file the
-///   same way (its offline settings are ignored).
+/// exists but cannot be read (permissions, not a file), or is not valid
+/// JSON, fails closed, with a warning, so a prohibition it may hold is
+/// never lost (OD-18, replacing the P04-C01-F03 fallback):
+/// - the machine file forbids every transport;
+/// - a project file forbids every transport except the CLI, until it is
+///   fixed. The warning names the project file by its file name only
+///   (`ax status`, `ax_status`, `ax_offline status`, preflight).
 fn read_transports(
     path: &Path,
     layer: Layer,
     warnings: &mut Vec<String>,
     sources: &mut Vec<PathBuf>,
 ) -> TransportsSection {
-    let shown = path.display().to_string();
+    let shown = shown_name(path, layer);
+    let failed_closed = |warnings: &mut Vec<String>, why: String| {
+        warnings.push(match layer {
+            Layer::Machine => format!("{shown}: {why}; this file forbids every transport"),
+            Layer::Project => format!(
+                "{shown}: {why}; every transport except the CLI is forbidden until it is fixed"
+            ),
+        });
+        match layer {
+            Layer::Machine => TransportsSection::deny_all(),
+            Layer::Project => TransportsSection::cli_only(),
+        }
+    };
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return TransportsSection::default();
         }
         Err(e) => {
-            warnings.push(format!(
-                "{shown}: cannot be read ({}); this file forbids every transport",
-                e.kind()
-            ));
             sources.push(path.to_path_buf());
-            return TransportsSection::deny_all();
+            return failed_closed(warnings, format!("cannot be read ({})", e.kind()));
         }
     };
     let root: Value = match serde_json::from_str(&text) {
         Ok(v) => v,
-        Err(_) if layer == Layer::Project => {
-            warnings.push(format!(
-                "{shown}: not valid JSON; its transports settings are ignored and the machine settings apply until it is fixed"
-            ));
-            return TransportsSection::default();
-        }
         Err(_) => {
-            warnings.push(format!(
-                "{shown}: not valid JSON; this file forbids every transport"
-            ));
             sources.push(path.to_path_buf());
-            return TransportsSection::deny_all();
+            return failed_closed(warnings, "not valid JSON".to_string());
         }
     };
     let section = match root.get("transports") {
@@ -1065,9 +1103,16 @@ mod tests {
         assert_eq!(loaded.config.sync_interval_seconds, 0);
         assert!(!loaded.config.trigger_allowed(Trigger::Periodic));
         assert_eq!(loaded.warnings.len(), 3, "{:?}", loaded.warnings);
+        // OD-18: a broken file forbids offline until it is fixed.
         let broken = write(dir.path(), "broken.json", "{not json");
         let loaded = load_from(Some(&broken), None);
-        assert_eq!(loaded.config, OfflineConfig::default());
+        assert_eq!(
+            loaded.config,
+            OfflineConfig {
+                enabled: false,
+                ..OfflineConfig::default()
+            }
+        );
         assert_eq!(loaded.warnings.len(), 1);
     }
 
@@ -1356,17 +1401,34 @@ mod tests {
         // A broken machine file wins over a valid project file.
         let loaded = transports(Some("{not json"), Some(r#"{"transports":{"mcp":true}}"#));
         assert_eq!(loaded.config.permissions, Permissions::NONE);
-        // A directory where the file should be: it exists, but cannot be read.
+        // A directory where the file should be: it exists, but cannot be
+        // read. As the machine file it forbids everything; as the project
+        // file everything but the CLI (OD-18).
         let dir = tempfile::tempdir().unwrap();
         let unreadable = dir.path().join("ax.json");
         std::fs::create_dir(&unreadable).unwrap();
-        let loaded = load_transports_from(Some(&unreadable), None);
+        let loaded = load_transports_from(None, Some(&unreadable));
         assert_eq!(loaded.config.permissions, Permissions::NONE);
         assert!(loaded.config.order.is_empty());
+        let loaded = load_transports_from(Some(&unreadable), None);
+        assert_eq!(loaded.config.order, vec![Cli]);
+        assert_eq!(loaded.config.forbidden(), vec![Mcp, Rest, Spool]);
         assert!(
-            loaded.warnings.iter().any(|w| w.contains("cannot be read")),
+            loaded.warnings.iter().any(|w| w.contains("cannot be read")
+                && w.contains("every transport except the CLI is forbidden")),
             "{:?}",
             loaded.warnings
+        );
+        // The offline settings read it the same way: offline forbidden.
+        let offline = load_from(Some(&unreadable), None);
+        assert!(!offline.config.enabled);
+        assert!(
+            offline
+                .warnings
+                .iter()
+                .any(|w| w.contains("cannot be read")),
+            "{:?}",
+            offline.warnings
         );
         // A missing file is the defaults, without a warning.
         let missing = dir.path().join("absent.json");
@@ -1375,33 +1437,45 @@ mod tests {
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     }
 
-    /// P04-C01-F03 (ADR-007): a project file that is not valid JSON cannot
-    /// restrict anything. Its transports and offline settings are ignored
-    /// with a warning, and the machine settings apply; the machine's own
-    /// prohibitions stay in force.
+    /// OD-18 (replacing the P04-C01-F03 fallback): a project file that is
+    /// not valid JSON keeps restricting. Every transport except the CLI is
+    /// forbidden until it is fixed, with a warning that names the file by
+    /// its file name only; the machine's own prohibitions stay in force.
+    /// The offline settings read it the same way: offline forbidden.
     #[test]
-    fn a_broken_project_file_falls_back_to_the_machine_settings() {
-        let loaded = transports(None, Some("{not json"));
-        assert_eq!(loaded.config, TransportConfig::default());
-        assert!(loaded.sources.is_empty(), "{:?}", loaded.sources);
-        assert!(
-            loaded
-                .warnings
-                .iter()
-                .any(|w| w.contains("not valid JSON") && w.contains("the machine settings apply")),
-            "{:?}",
-            loaded.warnings
-        );
-        let loaded = transports(
-            Some(r#"{"transports":{"rest":false,"order":["cli","mcp","rest","offline"]}}"#),
-            Some("<<<<<<< HEAD\n{\"transports\":{\"mcp\":false}}"),
-        );
-        assert_eq!(loaded.config.order, vec![Cli, Mcp, Spool]);
-        assert_eq!(loaded.config.forbidden(), vec![Rest]);
-        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
-        // `config::load` reads the same file the same way.
+    fn a_broken_project_file_forbids_every_transport_except_the_cli() {
         let dir = tempfile::tempdir().unwrap();
         let project = write(dir.path(), "ax.json", "{not json");
+        let loaded = load_transports_from(Some(&project), None);
+        assert_eq!(loaded.config.order, vec![Cli]);
+        assert_eq!(loaded.config.forbidden(), vec![Mcp, Rest, Spool]);
+        assert_eq!(loaded.sources, vec![project.clone()]);
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        let warning = &loaded.warnings[0];
+        assert!(
+            warning.starts_with("ax.json: not valid JSON")
+                && warning.contains("every transport except the CLI is forbidden"),
+            "{warning}"
+        );
+        // The file name only, never the project path.
+        let folder = dir.path().display().to_string();
+        assert!(!warning.contains(&folder), "{warning}");
+
+        // A merge conflict cannot drop the project's restrictions, and the
+        // machine's prohibitions still hold.
+        let loaded = transports(
+            Some(r#"{"transports":{"cli":false}}"#),
+            Some("<<<<<<< HEAD\n{\"transports\":{\"mcp\":false}}"),
+        );
+        assert_eq!(loaded.config.permissions, Permissions::NONE);
+        assert!(loaded.config.order.is_empty());
+        let loaded = transports(
+            Some(r#"{"transports":{"order":["cli","mcp","rest","offline"]}}"#),
+            Some("<<<<<<< HEAD\n{\"transports\":{\"mcp\":true}}"),
+        );
+        assert_eq!(loaded.config.order, vec![Cli]);
+
+        // `config::load` reads the same file the same way.
         let machine = write(
             dir.path(),
             "machine.json",
@@ -1409,16 +1483,16 @@ mod tests {
         );
         let offline = load_from(Some(&project), Some(&machine));
         assert_eq!(offline.config.retention_days, 9);
-        assert!(offline.config.enabled);
+        assert!(!offline.config.enabled);
         assert!(
-            offline
-                .warnings
-                .iter()
-                .any(|w| w.contains("the machine settings and defaults apply")),
+            offline.warnings.iter().any(|w| w.starts_with("ax.json:")
+                && w.contains("every transport except the CLI is forbidden")),
             "{:?}",
             offline.warnings
         );
+        // A broken machine file still forbids every transport.
         let broken_machine = load_from(None, Some(&project));
+        assert!(!broken_machine.config.enabled);
         assert!(
             broken_machine
                 .warnings
@@ -1427,6 +1501,8 @@ mod tests {
             "{:?}",
             broken_machine.warnings
         );
+        let loaded = load_transports_from(None, Some(&project));
+        assert_eq!(loaded.config.permissions, Permissions::NONE);
     }
 
     /// P04-C01-F04: an edit that keeps the size, made within the coarse

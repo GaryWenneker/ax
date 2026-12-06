@@ -720,6 +720,7 @@ async fn authorize(
             key_projects: Vec::new(),
             key_write: false,
             key_admin: false,
+            key_fingerprint: None,
         }
     } else {
         state
@@ -4611,8 +4612,21 @@ mod offline_principals {
             .await
             .unwrap();
         let built_in = state(Some(store));
+        // P05-R06-F13: a key is named with its fingerprint; another key under
+        // the same id is revoked, and a bare id (recorded before) cannot be
+        // told apart from a re-created key.
+        let ide = format!(
+            "key:ide:{}",
+            super::super::auth::key_fingerprint(&"00".repeat(32))
+        );
+        let recreated = format!(
+            "key:ide:{}",
+            super::super::auth::key_fingerprint(&"11".repeat(32))
+        );
         for (principal, expected) in [
-            ("key:ide", PrincipalStatus::Active),
+            (ide.as_str(), PrincipalStatus::Active),
+            (recreated.as_str(), PrincipalStatus::Revoked),
+            ("key:ide", PrincipalStatus::Unavailable),
             ("key:removed", PrincipalStatus::Revoked),
             ("oauth:grant-live", PrincipalStatus::Active),
             ("oauth:grant-revoked", PrincipalStatus::Revoked),

@@ -411,74 +411,242 @@ async fn an_upload_under_a_pending_id_never_changes_its_authority() {
     );
 }
 
-static C1_REVOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// P04-C01-F02: the uploading principal is stored with the submitter
-/// record, and an import after its revocation denies the event once the
-/// server registered its check.
-#[tokio::test]
-async fn an_event_uploaded_before_a_revocation_is_denied_at_import() {
-    use ax_memory::offline::PrincipalStatus;
-    use std::sync::atomic::Ordering;
-    let p = project().await;
-    let check: ax_memory::offline::PrincipalCheck = std::sync::Arc::new(|principal: String| {
-        Box::pin(async move {
-            if principal == "client:c1" && C1_REVOKED.load(Ordering::SeqCst) {
-                PrincipalStatus::Revoked
-            } else {
-                PrincipalStatus::Active
-            }
-        }) as std::pin::Pin<Box<dyn std::future::Future<Output = PrincipalStatus> + Send>>
+/// A spec event (a write a memory writer may not make) and the same id
+/// with other bytes. Applied with the local authority, a spec is accepted;
+/// under the memory writer's grants it is refused.
+fn racing_pair(p: &Project, sequence: u64) -> (Event, Event) {
+    let mut first = p.event(
+        EventType::SpecCreated,
+        sequence,
+        json!({"title": "First upload", "body": "Bytes A."}),
+    );
+    first.references = Some(References {
+        spec_id: Some(format!("offline:race-spec-{sequence}")),
+        ..References::default()
     });
-    ax_memory::offline::set_principal_check(Some(check));
+    let mut second = first.clone();
+    second.payload = json!({"title": "Second upload", "body": "Bytes B, same id."});
+    (first, second)
+}
 
-    let local = p.event(
+fn record_for(hash: &str) -> ax_memory::offline::SubmitterRecord {
+    ax_memory::offline::SubmitterRecord {
+        submitter: memory_writer(),
+        content_hash: Some(hash.to_string()),
+        principal: None,
+    }
+}
+
+fn hash_of(event: &Event) -> String {
+    ax_offline::validate::content_hash(serde_json::to_string_pretty(event).unwrap().as_bytes())
+}
+
+/// P05-R06-F01: two uploads of one new id with different bytes. Whatever
+/// order their steps run in, neither is applied with the local authority:
+/// - the record is never overwritten, and an upload whose bytes differ
+///   from the stored record is refused before it publishes;
+/// - bytes that reach the spool under a record for other bytes are denied
+///   at import as `submitter_mismatch` and wait in conflicts/.
+#[tokio::test]
+async fn two_uploads_racing_for_one_id_never_get_the_local_authority() {
+    let p = project().await;
+
+    // Order 1: upload A wrote its record and has not published yet when
+    // upload B arrives. B is refused before anything is published, and A's
+    // record stays.
+    let (a, b) = racing_pair(&p, 0);
+    let claim = ax_memory::offline::record_submitter_for(
+        p.db.pool(),
+        &a.event_id,
+        &record_for(&hash_of(&a)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(claim, ax_memory::offline::SubmitterClaim::Recorded);
+    let receipts = ax_usage::offline::import_submitted(
+        &p.root,
+        p.db.pool(),
+        &pairs(std::slice::from_ref(&b)),
+        &memory_writer(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipts[0].status, ReceiptStatus::Conflict, "{receipts:?}");
+    assert_eq!(receipts[0].reason.as_deref(), Some("event_id_reused"));
+    let pending = p.spool.dir(ax_offline::SpoolDir::Pending);
+    assert!(!pending.join(format!("{}.json", b.event_id)).exists());
+    let row = submitter_row(p.db.pool(), &a.event_id).await.unwrap();
+    assert!(row.contains(&hash_of(&a)), "{row}");
+    // A then publishes its own bytes: imported under its grants, refused.
+    let receipts = ax_usage::offline::import_submitted(
+        &p.root,
+        p.db.pool(),
+        &pairs(std::slice::from_ref(&a)),
+        &memory_writer(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        receipts[0].status,
+        ReceiptStatus::Unauthorized,
+        "{receipts:?}"
+    );
+    assert_eq!(
+        receipts[0].reason.as_deref(),
+        Some("submitter_not_permitted: ax_spec_create")
+    );
+
+    // Order 2: B's bytes won the publish while A's record is the one
+    // stored. The import denies B as a mismatch; it is never applied with
+    // the local authority.
+    let (a, b) = racing_pair(&p, 1);
+    ax_memory::offline::record_submitter_for(p.db.pool(), &a.event_id, &record_for(&hash_of(&a)))
+        .await
+        .unwrap();
+    p.spool
+        .publish_bytes(
+            &b.event_id,
+            serde_json::to_string_pretty(&b).unwrap().as_bytes(),
+        )
+        .unwrap();
+    let result = ax_usage::offline::sync(&p.root, p.db.pool(), "preflight", SyncBudget::FULL).await;
+    assert!(
+        matches!(result.outcome, SyncOutcome::Ran(_)),
+        "{:?}",
+        result.outcome
+    );
+    let receipt = p.spool.receipt(&b.event_id).unwrap().unwrap();
+    assert_eq!(receipt.status, ReceiptStatus::Unauthorized, "{receipt:?}");
+    assert_eq!(receipt.reason.as_deref(), Some("submitter_mismatch"));
+    assert!(p
+        .spool
+        .dir(ax_offline::SpoolDir::Conflicts)
+        .join(format!("{}.json", b.event_id))
+        .exists());
+    // A late attempt to overwrite the record with B's hash changes nothing.
+    let claim = ax_memory::offline::record_submitter_for(
+        p.db.pool(),
+        &b.event_id,
+        &record_for(&hash_of(&b)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(claim, ax_memory::offline::SubmitterClaim::Conflicting);
+    let row = submitter_row(p.db.pool(), &b.event_id).await.unwrap();
+    assert!(row.contains(&hash_of(&a)), "{row}");
+
+    // Order 3: both uploads run at once. Whichever step order the runtime
+    // picks, one is refused as `event_id_reused` and the other is imported
+    // under the memory writer's grants; neither is accepted.
+    let (a, b) = racing_pair(&p, 2);
+    let (pa, pb) = (
+        pairs(std::slice::from_ref(&a)),
+        pairs(std::slice::from_ref(&b)),
+    );
+    let writer = memory_writer();
+    let (ra, rb) = tokio::join!(
+        ax_usage::offline::import_submitted(&p.root, p.db.pool(), &pa, &writer),
+        ax_usage::offline::import_submitted(&p.root, p.db.pool(), &pb, &writer),
+    );
+    let (ra, rb) = (ra.unwrap(), rb.unwrap());
+    for receipt in ra.iter().chain(rb.iter()) {
+        assert!(
+            matches!(
+                receipt.status,
+                ReceiptStatus::Unauthorized | ReceiptStatus::Conflict | ReceiptStatus::Deferred
+            ),
+            "{receipt:?}"
+        );
+    }
+    let stored = p.spool.receipt(&a.event_id).unwrap();
+    assert!(
+        stored
+            .as_ref()
+            .is_none_or(|r| r.status != ReceiptStatus::Accepted),
+        "{stored:?}"
+    );
+}
+
+/// P05-R06-F02: in a process where no principal check is registered (this
+/// test binary registers none), an event whose upload recorded a principal
+/// is denied as `submitter_unverifiable` and kept in conflicts/. A local
+/// event, and an upload that recorded no principal, are unaffected.
+#[tokio::test]
+async fn without_a_principal_check_a_recorded_principal_is_unverifiable() {
+    let p = project().await;
+    let named = p.event(
         EventType::DecisionRecorded,
         0,
-        json!({"body": "The dependency, written later."}),
+        json!({"body": "Uploaded by a named client."}),
     );
-    let mut remote = p.event(
-        EventType::DecisionRecorded,
-        1,
-        json!({"body": "Uploaded before the revocation."}),
-    );
-    remote.depends_on = vec![local.event_id.clone()];
     let receipts = ax_usage::offline::import_submitted_as(
         &p.root,
         p.db.pool(),
-        &pairs(std::slice::from_ref(&remote)),
+        &pairs(std::slice::from_ref(&named)),
         None,
         &memory_writer(),
         Some("client:c1"),
     )
     .await
     .unwrap();
-    assert_eq!(receipts[0].status, ReceiptStatus::Deferred, "{receipts:?}");
-    let row = submitter_row(p.db.pool(), &remote.event_id).await.unwrap();
-    assert!(row.contains("client:c1"), "{row}");
+    assert_eq!(
+        receipts[0].status,
+        ReceiptStatus::Unauthorized,
+        "{receipts:?}"
+    );
+    assert_eq!(
+        receipts[0].reason.as_deref(),
+        Some("submitter_unverifiable")
+    );
+    assert!(p
+        .spool
+        .dir(ax_offline::SpoolDir::Conflicts)
+        .join(format!("{}.json", named.event_id))
+        .exists());
+    assert_eq!(
+        memories_with_body(p.db.pool(), "Uploaded by a named client.").await,
+        0
+    );
 
-    C1_REVOKED.store(true, Ordering::SeqCst);
+    let unnamed = p.event(
+        EventType::DecisionRecorded,
+        1,
+        json!({"body": "Uploaded without a principal."}),
+    );
+    let receipts = ax_usage::offline::import_submitted(
+        &p.root,
+        p.db.pool(),
+        &pairs(std::slice::from_ref(&unnamed)),
+        &memory_writer(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipts[0].status, ReceiptStatus::Accepted, "{receipts:?}");
+
+    let local = p.event(
+        EventType::DecisionRecorded,
+        2,
+        json!({"body": "Captured on this machine."}),
+    );
     p.spool.publish(&local).unwrap();
     let result = ax_usage::offline::sync(&p.root, p.db.pool(), "preflight", SyncBudget::FULL).await;
-    ax_memory::offline::set_principal_check(None);
-    let SyncOutcome::Ran(report) = result.outcome else {
-        panic!("{:?}", result.outcome);
-    };
-    assert_eq!((report.accepted, report.unauthorized), (1, 1), "{report:?}");
-    let receipt = p.spool.receipt(&remote.event_id).unwrap().unwrap();
-    assert_eq!(receipt.status, ReceiptStatus::Unauthorized);
-    assert_eq!(receipt.reason.as_deref(), Some("submitter_revoked"));
+    assert!(
+        matches!(result.outcome, SyncOutcome::Ran(ref r) if r.accepted == 1),
+        "{:?}",
+        result.outcome
+    );
     assert_eq!(
-        memories_with_body(p.db.pool(), "Uploaded before the revocation.").await,
-        0
+        memories_with_body(p.db.pool(), "Captured on this machine.").await,
+        1
     );
 }
 
-/// P04-C01-F03: a project `ax.json` that is not valid JSON cannot restrict
-/// anything: the machine settings apply, with a warning that `ax_offline
-/// status` shows.
+/// OD-18 (P05-R06-F08): a project `ax.json` that is not valid JSON keeps
+/// restricting: every transport except the CLI is forbidden, offline
+/// included, with a warning that `ax_offline status` shows and that names
+/// the file without its path.
 #[tokio::test]
-async fn a_broken_project_file_is_reported_and_restricts_nothing() {
+async fn a_broken_project_file_is_reported_and_forbids_offline() {
     let p = project().await;
     std::fs::write(
         p.root.join("ax.json"),
@@ -493,25 +661,25 @@ async fn a_broken_project_file_is_reported_and_restricts_nothing() {
     assert!(
         warnings.iter().any(|w| w
             .as_str()
-            .is_some_and(|w| w.contains("not valid JSON") && w.contains("machine settings apply"))),
+            .is_some_and(|w| w.starts_with("ax.json: not valid JSON")
+                && w.contains("every transport except the CLI is forbidden"))),
         "{status}"
     );
-    let machine = ax_offline::config::user_config_path();
-    let machine_permits = ax_offline::config::load_transports_from(None, machine.as_deref())
-        .config
-        .allows(ax_offline::Transport::Spool);
+    let shown = serde_json::Value::Array(warnings.clone()).to_string();
+    assert!(!shown.contains(&p.root.display().to_string()), "{shown}");
     assert_eq!(
-        ax_offline::config::offline_refusal(&p.root).is_none(),
-        machine_permits
+        ax_offline::config::offline_refusal(&p.root).as_deref(),
+        Some(ax_offline::config::OFFLINE_FORBIDDEN)
     );
-    if machine_permits {
-        let e = p.event(
-            EventType::DecisionRecorded,
-            0,
-            json!({"body": "Published despite the broken project file."}),
-        );
-        p.spool.publish(&e).unwrap();
-    }
+    let e = p.event(
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "Never published while the project file is broken."}),
+    );
+    assert!(matches!(
+        p.spool.publish(&e),
+        Err(SpoolError::TransportForbidden)
+    ));
 }
 
 /// P04-R05-F09: `committed` in the lifecycle keeps counting an applied

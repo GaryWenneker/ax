@@ -731,14 +731,23 @@ pub async fn import_submitted_from(
 /// [`import_submitted_from`] that also names the uploading `principal` (as
 /// the remote server names its caller, for example `client:<client id>`).
 /// It is stored with each event's submitter record, so an import after a
-/// revocation denies the event once the server has registered its check
-/// ([`ax_memory::offline::set_principal_check`], P04-C01-F02).
+/// revocation denies the event ([`ax_memory::offline::set_principal_check`],
+/// P04-C01-F02). An import in a process where no check is registered denies
+/// it as `submitter_unverifiable` (P05-R06-F02).
 ///
 /// The submitter record is written only for an id the spool does not hold
 /// yet, and it is bound to the uploaded bytes (P04-C01-F01): an upload
 /// under the id of an event already published (pending, waiting, set aside
 /// or synced) never changes that event's authority, whether the upload is
 /// refused as `event_id_reused` or carries the same bytes.
+///
+/// The record is inserted only when none exists, and an upload publishes
+/// its bytes only when the stored record is bound to them (P05-R06-F01).
+/// Of two uploads that race with one new id and different bytes, the one
+/// whose record went in first may publish; the other is refused as
+/// `event_id_reused` before it publishes anything. Bytes that reach the
+/// spool under a record for other bytes anyway are denied at import as
+/// `submitter_mismatch`, never applied with the local authority.
 pub async fn import_submitted_as(
     root: &Path,
     pool: &SqlitePool,
@@ -793,9 +802,18 @@ pub async fn import_submitted_as(
                 content_hash: Some(hash.clone()),
                 principal: principal.map(str::to_string),
             };
-            ax_memory::offline::record_submitter_for(pool, event_id, &record)
+            let claim = ax_memory::offline::record_submitter_for(pool, event_id, &record)
                 .await
                 .map_err(|e| e.to_string())?;
+            if claim == ax_memory::offline::SubmitterClaim::Conflicting {
+                // Another upload under this id holds the record with other
+                // bytes: these bytes are never published under it.
+                receipts.insert(
+                    event_id.clone(),
+                    refuse(ReceiptStatus::Conflict, "event_id_reused"),
+                );
+                continue;
+            }
         }
         match spool.publish_bytes(event_id, body.as_bytes()) {
             Ok(PublishOutcome::Published | PublishOutcome::AlreadyPublished) => {
@@ -921,7 +939,8 @@ pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
     let refusal = ax_offline::config::offline_refusal(root);
     // What was noticed reading the transports settings (a broken file, a
     // project that tried to permit what the machine forbids): the reason a
-    // refusal may stand, or why a project file was ignored (P04-C01-F03).
+    // refusal may stand, such as a broken project file that forbids every
+    // transport except the CLI until it is fixed (OD-18).
     let transport_warnings = ax_offline::config::load_transports(root).warnings;
     let database = match pool {
         Some(pool) => project_identity(pool).await.ok(),

@@ -110,6 +110,9 @@ pub async fn run_stdio_server(
 
     spawn_ppid_watchdog(|| std::process::exit(0));
     let _liveness = install_main_thread_watchdog();
+    // Before the startup offline sync: remote events are checked against
+    // their uploader here too (P05-R06-F02).
+    ensure_local_principal_check();
 
     let mut engine = match project_root {
         Some(root) => {
@@ -167,6 +170,16 @@ fn repair_hooks_at_startup(root: &std::path::Path) {
     }
 }
 
+/// Registers, once per process, the check that offline imports run on the
+/// principal a remote event was uploaded by
+/// ([`crate::remote::auth::register_local_principal_check`], P05-R06-F02).
+/// A remote server in the same process keeps its own check. Without any
+/// check, such events are denied as unverifiable.
+fn ensure_local_principal_check() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(crate::remote::auth::register_local_principal_check);
+}
+
 pub(crate) fn resolve_request_project_root(engine: &McpEngine) -> Option<PathBuf> {
     engine
         .project_root()
@@ -177,6 +190,9 @@ pub(crate) fn resolve_request_project_root(engine: &McpEngine) -> Option<PathBuf
 /// Answers one JSON-RPC request. A request whose `params._meta` names a
 /// protocol version is a modern (stateless) one; anything else is legacy.
 pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value) -> RequestOutcome {
+    // The project daemon answers through here as well; its preflight syncs
+    // check uploaders like the embedded stdio server's.
+    ensure_local_principal_check();
     // `Some(logs)` for a modern request.
     let modern = match crate::protocol::request_version(&params) {
         None => None,

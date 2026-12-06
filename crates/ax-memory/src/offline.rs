@@ -193,17 +193,34 @@ fn principal_check_slot() -> &'static std::sync::RwLock<Option<PrincipalCheck>> 
 /// every import in this process. What is checked at import:
 /// - always: the grants stored at upload, against the event type
 ///   ([`ax_offline::Submitter::denial`]);
-/// - when the upload recorded its principal and a check is registered: the
-///   principal's current status, so a token or client revoked between
-///   upload and import is denied.
+/// - when the upload recorded its principal: the principal's current
+///   status, so a token or client revoked between upload and import is
+///   denied.
 ///
-/// Without a registered check (an import in a process that cannot see the
-/// remote server's tokens, such as a local `ax offline sync`), the stored
-/// grants apply as they were at upload.
+/// Without a registered check, an event whose upload recorded a principal
+/// is denied as `submitter_unverifiable` and set aside in `conflicts/`
+/// (P05-R06-F02): nothing in the process can say the uploader still holds
+/// its access. The remote server registers its own check; local importers
+/// (`ax offline sync`, the stdio MCP server) register one that reads the
+/// same stores ([`set_principal_check_if_absent`]).
 pub fn set_principal_check(check: Option<PrincipalCheck>) {
     *principal_check_slot()
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = check;
+}
+
+/// Register `check` only when no check is registered yet, so a local
+/// importer never replaces the check of a remote server running in the same
+/// process. Returns whether `check` was registered.
+pub fn set_principal_check_if_absent(check: PrincipalCheck) -> bool {
+    let mut slot = principal_check_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if slot.is_some() {
+        return false;
+    }
+    *slot = Some(check);
+    true
 }
 
 fn principal_check() -> Option<PrincipalCheck> {
@@ -216,7 +233,7 @@ fn principal_check() -> Option<PrincipalCheck> {
 /// Record that `event_id` was submitted under `submitter`, for every event
 /// with this id. Prefer [`record_submitter_for`], which binds the record to
 /// the uploaded bytes and the uploading principal. A local submitter writes
-/// no row.
+/// no row; an existing record is never replaced.
 pub async fn record_submitter(
     pool: &SqlitePool,
     event_id: &str,
@@ -227,31 +244,53 @@ pub async fn record_submitter(
         content_hash: None,
         principal: None,
     };
-    record_submitter_for(pool, event_id, &record).await
+    record_submitter_for(pool, event_id, &record).await?;
+    Ok(())
+}
+
+/// What [`record_submitter_for`] found for an event id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitterClaim {
+    /// This record is now stored (or the submitter is local and needs none).
+    Recorded,
+    /// A record for the same bytes (or for any bytes) was stored before; it
+    /// stays as it was.
+    Existing,
+    /// A record bound to other bytes, or one that cannot be read, was stored
+    /// before; it stays as it was. The caller must not publish these bytes
+    /// under this id: their import would be denied (`submitter_mismatch`).
+    Conflicting,
 }
 
 /// Record the authority of one remote upload of `event_id`, before the
 /// event is published into the spool. Whichever import later meets the
 /// event (the upload itself, preflight, a manual sync) checks it against
 /// this record, so a remote event that waits never gains the local
-/// authority. The caller writes it only for an id the spool does not hold
-/// yet (`ax_usage::offline::import_submitted_from`), so an upload never
-/// changes the authority of an event already published. A local submitter
-/// writes no row.
+/// authority.
+///
+/// The record is inserted only when none exists for `event_id`; an existing
+/// record is never overwritten (P05-R06-F01). Of two uploads of one id that
+/// race each other, the first record stays; the second learns so
+/// ([`SubmitterClaim::Conflicting`] for other bytes) and must not publish.
+/// Should its bytes reach the spool anyway, the import denies them as
+/// `submitter_mismatch`. The caller writes it only for an id the spool does
+/// not hold yet (`ax_usage::offline::import_submitted_from`), so an upload
+/// never changes the authority of an event already published. A local
+/// submitter writes no row.
 pub async fn record_submitter_for(
     pool: &SqlitePool,
     event_id: &str,
     record: &SubmitterRecord,
-) -> Result<(), AxError> {
+) -> Result<SubmitterClaim, AxError> {
     if !record.submitter.is_remote() {
-        return Ok(());
+        return Ok(SubmitterClaim::Recorded);
     }
     let key = format!("{SUBMITTER_PREFIX}{event_id}");
     let value = serde_json::to_string(record).map_err(|e| AxError::Other(e.to_string()))?;
-    retry_locked(|| {
+    let inserted = retry_locked(|| {
         sqlx::query(
             "INSERT INTO project_metadata (key, value, updated_at) VALUES (?, ?, ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+             ON CONFLICT(key) DO NOTHING",
         )
         .bind(&key)
         .bind(&value)
@@ -260,7 +299,30 @@ pub async fn record_submitter_for(
     })
     .await
     .map_err(|e| crate::store::db_err_pub(pool, e))?;
-    Ok(())
+    if inserted.rows_affected() > 0 {
+        return Ok(SubmitterClaim::Recorded);
+    }
+    let stored: Option<String> = retry_locked(|| {
+        sqlx::query_scalar("SELECT value FROM project_metadata WHERE key = ?")
+            .bind(&key)
+            .fetch_optional(pool)
+    })
+    .await
+    .map_err(|e| crate::store::db_err_pub(pool, e))?;
+    // Removed between the insert and this read (a prune): nothing was
+    // written for these bytes. Refuse; the client can send them again.
+    let Some(text) = stored else {
+        return Ok(SubmitterClaim::Conflicting);
+    };
+    Ok(match parse_submitter(&text) {
+        Ok(existing) => match existing.content_hash {
+            Some(hash) if Some(&hash) != record.content_hash.as_ref() => {
+                SubmitterClaim::Conflicting
+            }
+            _ => SubmitterClaim::Existing,
+        },
+        Err(()) => SubmitterClaim::Conflicting,
+    })
 }
 
 /// The stored record of `event_id`, if any; `Err` when it cannot be read.
@@ -278,9 +340,15 @@ fn parse_submitter(text: &str) -> Result<SubmitterRecord, ()> {
         .map_err(|_| ())
 }
 
-/// Why the recorded submitter of `event` may not apply it, or `None`. An
-/// unreadable record denies (fails closed). A record bound to other bytes
-/// is another upload's and does not apply.
+/// Why the recorded submitter of `event` may not apply it, or `None`. Only
+/// an event with no record at all is the project's own (local authority).
+/// Everything else fails closed:
+/// - a record that cannot be read: `submitter_unreadable`;
+/// - a record bound to other bytes (two uploads of one id raced, or a local
+///   event reused the id of an upload): `submitter_mismatch` (P05-R06-F01);
+/// - a recorded principal that is revoked (`submitter_revoked`), that cannot
+///   be checked, or that nothing in this process checks
+///   (`submitter_unverifiable`, P05-R06-F02).
 async fn submitter_denial(
     pool: &SqlitePool,
     event: &Validated,
@@ -303,9 +371,12 @@ async fn submitter_denial(
         .as_deref()
         .is_some_and(|hash| hash != event.content_hash)
     {
-        return Ok(None);
+        return Ok(Some("submitter_mismatch".into()));
     }
-    if let (Some(principal), Some(check)) = (record.principal.clone(), principal_check()) {
+    if let Some(principal) = record.principal.clone() {
+        let Some(check) = principal_check() else {
+            return Ok(Some("submitter_unverifiable".into()));
+        };
         match check(principal).await {
             PrincipalStatus::Active => {}
             PrincipalStatus::Revoked => return Ok(Some("submitter_revoked".into())),

@@ -34,6 +34,57 @@ pub struct Principal {
     pub key_projects: Vec<String>,
     pub key_write: bool,
     pub key_admin: bool,
+    /// For an API key: [`key_fingerprint`] of the key that matched, so an
+    /// offline upload names this key and not a later key with the same id
+    /// (P05-R06-F13). `None` for every other caller.
+    pub key_fingerprint: Option<String>,
+}
+
+/// Length of a key fingerprint in hex characters.
+const KEY_FINGERPRINT_LEN: usize = 16;
+
+/// A short, stable name of one API key: the first 16 hex characters of the
+/// SHA-256 of its stored hash (`ApiKey::sha256`). It reveals nothing usable
+/// about the key, and a key re-created under the same id has another one.
+pub fn key_fingerprint(stored_sha256: &str) -> String {
+    let digest = Sha256::digest(stored_sha256.trim().to_ascii_lowercase().as_bytes());
+    hex::encode(digest.as_slice())[..KEY_FINGERPRINT_LEN].to_string()
+}
+
+/// Whether the API key an offline event was uploaded with is still among
+/// `keys`. `rest` is the principal after `key:`:
+/// - `<id>:<fingerprint>` (P05-R06-F13): active only while a key with that
+///   id and that fingerprint exists; a key removed, or re-created under
+///   the same id, is revoked;
+/// - `<id>` (recorded before the fingerprint): revoked when no key has that
+///   id; otherwise unverifiable, since nothing tells whether that key is
+///   the one that uploaded the event or a later one with the same id.
+pub fn key_status(
+    rest: &str,
+    keys: &[super::config::ApiKey],
+) -> ax_memory::offline::PrincipalStatus {
+    use ax_memory::offline::PrincipalStatus;
+    if let Some((id, fingerprint)) = rest.rsplit_once(':') {
+        let is_fingerprint = fingerprint.len() == KEY_FINGERPRINT_LEN
+            && fingerprint
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if is_fingerprint {
+            return if keys
+                .iter()
+                .any(|key| key.id == id && key_fingerprint(&key.sha256) == fingerprint)
+            {
+                PrincipalStatus::Active
+            } else {
+                PrincipalStatus::Revoked
+            };
+        }
+    }
+    if keys.iter().any(|key| key.id == rest) {
+        PrincipalStatus::Unavailable
+    } else {
+        PrincipalStatus::Revoked
+    }
 }
 
 impl Principal {
@@ -64,15 +115,20 @@ impl Principal {
 
     /// The stable name of this caller that an offline upload records with
     /// each event (P04-C01-F02), so an import after a revocation can deny it:
-    /// - `key:<api key id>`: an API key of the server configuration;
+    /// - `key:<api key id>:<fingerprint>`: an API key of the server
+    ///   configuration, bound to that key ([`key_fingerprint`], P05-R06-F13);
     /// - `client:<client id>`: an `axc_` client of the global database;
     /// - `oauth:<grant id>`: a sign-in of the built-in authorization server;
-    /// - `oidc:<subject>`: a token of an external identity provider.
+    /// - `oidc:<subject>`: a token of an external identity provider. It can
+    ///   only be revoked at that provider; an import does not check it.
     pub fn offline_principal(&self) -> String {
-        match &self.subject {
+        match (&self.subject, &self.key_fingerprint) {
             // Only a token of an external provider has an `oauth:` id and a
             // subject; a built-in grant has no subject.
-            Some(subject) if self.id.starts_with("oauth:") => format!("oidc:{subject}"),
+            (Some(subject), _) if self.id.starts_with("oauth:") => format!("oidc:{subject}"),
+            (None, Some(fingerprint)) if self.id.starts_with("key:") => {
+                format!("{}:{fingerprint}", self.id)
+            }
             _ => self.id.clone(),
         }
     }
@@ -101,6 +157,154 @@ pub async fn client_status(
         Ok(_) => PrincipalStatus::Revoked,
         Err(_) => PrincipalStatus::Unavailable,
     }
+}
+
+/// Where a process that runs no remote server looks up uploading principals
+/// (P05-R06-F02): the global database (clients and built-in sign-ins) and
+/// the configuration files of the remote servers announced on this computer
+/// (API keys). Built by [`LocalPrincipals::from_environment`]; used by
+/// `ax offline sync` and the stdio MCP server through
+/// [`local_principal_check`].
+#[derive(Clone)]
+pub struct LocalPrincipals {
+    global_db: Option<std::path::PathBuf>,
+    runtime_dir: Option<std::path::PathBuf>,
+    pool: Arc<tokio::sync::OnceCell<sqlx::SqlitePool>>,
+}
+
+impl LocalPrincipals {
+    /// The stores of this computer: the global database ax uses
+    /// (`AX_GLOBAL_DB` or its default place) and the folder where running
+    /// remote servers announce themselves.
+    pub fn from_environment() -> Self {
+        Self::new(
+            ax_global_db::global_db_path().ok(),
+            ax_utils::paths::remote_runtime_dir(),
+        )
+    }
+
+    /// Explicit stores, for tests and embedders. `None` means that store is
+    /// not available, so what it would answer is unverifiable.
+    pub fn new(
+        global_db: Option<std::path::PathBuf>,
+        runtime_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            global_db,
+            runtime_dir,
+            pool: Arc::default(),
+        }
+    }
+
+    async fn pool(&self) -> Option<&sqlx::SqlitePool> {
+        let path = self.global_db.as_ref()?;
+        // Never create a global database only to look a principal up.
+        if !path.exists() {
+            return None;
+        }
+        self.pool
+            .get_or_try_init(|| async { ax_global_db::open_and_init(path).await })
+            .await
+            .ok()
+    }
+
+    /// The API keys of every remote server configuration announced on this
+    /// computer, or `None` when one of them (or the folder) cannot be read,
+    /// so a missing key cannot be told apart from an unreadable file.
+    fn announced_keys(&self) -> Option<Vec<super::config::ApiKey>> {
+        let dir = self.runtime_dir.as_ref()?;
+        let entries = std::fs::read_dir(dir).ok()?;
+        let mut keys = Vec::new();
+        let mut configs = 0usize;
+        for entry in entries {
+            let path = entry.ok()?.path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.starts_with('.') || !name.ends_with(".json") {
+                continue;
+            }
+            let value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+            // A server started without a configuration file announces no
+            // path; its keys are known only to its own process.
+            let config = value
+                .get("start")
+                .and_then(|start| start.get("configPath"))
+                .and_then(|p| p.as_str())?;
+            let loaded = super::config::RemoteConfig::load(std::path::Path::new(config)).ok()?;
+            keys.extend(loaded.api_keys);
+            configs += 1;
+        }
+        (configs > 0).then_some(keys)
+    }
+
+    /// Whether `principal` (a [`Principal::offline_principal`]) still holds
+    /// its access, from this computer's stores:
+    /// - `client:`: the client and its member are active in the global
+    ///   database ([`client_status`]);
+    /// - `oauth:`: the built-in sign-in is not revoked or removed in the
+    ///   global database;
+    /// - `key:`: the key is in the configuration of a remote server announced
+    ///   on this computer ([`key_status`]); with no readable configuration it
+    ///   is unverifiable;
+    /// - `oidc:`: active (revocable only at the identity provider);
+    /// - anything else, or a store that cannot be read: unverifiable.
+    pub async fn status(&self, principal: &str) -> ax_memory::offline::PrincipalStatus {
+        use ax_memory::offline::PrincipalStatus;
+        if let Some(id) = principal.strip_prefix("client:") {
+            return match self.pool().await {
+                Some(pool) => client_status(pool, id).await,
+                None => PrincipalStatus::Unavailable,
+            };
+        }
+        if let Some(id) = principal.strip_prefix("oauth:") {
+            let Some(pool) = self.pool().await else {
+                return PrincipalStatus::Unavailable;
+            };
+            return match super::oauth::grant_revoked_on_host(pool, id).await {
+                Ok(Some(false)) => PrincipalStatus::Active,
+                Ok(Some(true) | None) => PrincipalStatus::Revoked,
+                Err(_) => PrincipalStatus::Unavailable,
+            };
+        }
+        if let Some(rest) = principal.strip_prefix("key:") {
+            return match self.announced_keys() {
+                Some(keys) => key_status(rest, &keys),
+                None => PrincipalStatus::Unavailable,
+            };
+        }
+        if principal.starts_with("oidc:") {
+            return PrincipalStatus::Active;
+        }
+        PrincipalStatus::Unavailable
+    }
+
+    /// This lookup as a check for [`ax_memory::offline::set_principal_check`].
+    pub fn check(&self) -> ax_memory::offline::PrincipalCheck {
+        let lookup = self.clone();
+        Arc::new(
+            move |principal: String| -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = ax_memory::offline::PrincipalStatus> + Send>,
+            > {
+                let lookup = lookup.clone();
+                Box::pin(async move { lookup.status(&principal).await })
+            },
+        )
+    }
+}
+
+/// The principal check of a process that runs no remote server: reads the
+/// global database and the announced remote server configurations
+/// ([`LocalPrincipals`]). It needs no running server.
+pub fn local_principal_check() -> ax_memory::offline::PrincipalCheck {
+    LocalPrincipals::from_environment().check()
+}
+
+/// Register [`local_principal_check`] for every offline import in this
+/// process, unless a check is registered already (a remote server in the
+/// same process keeps its own). Called by `ax offline` and the stdio MCP
+/// server (P05-R06-F02).
+pub fn register_local_principal_check() {
+    ax_memory::offline::set_principal_check_if_absent(local_principal_check());
 }
 
 /// Age after which the cached JWKS is refreshed in the background.
@@ -195,7 +399,9 @@ impl TokenVerifier {
     /// access, from the store of record (P04-C01-F02). `principal` is a
     /// [`Principal::offline_principal`] other than `client:`, which
     /// [`client_status`] answers from the global database:
-    /// - `key:`: revoked once the key is no longer in the server's keys;
+    /// - `key:`: revoked once that key (id and fingerprint) is no longer in
+    ///   the server's keys, also when another key took its id
+    ///   ([`key_status`], P05-R06-F13);
     /// - `oauth:`: revoked once the built-in sign-in is revoked or removed;
     ///   unverifiable when this server no longer runs the built-in sign-in;
     /// - `oidc:`: active, the external provider keeps no revocation list
@@ -203,12 +409,8 @@ impl TokenVerifier {
     /// - anything else is unverifiable.
     pub async fn principal_status(&self, principal: &str) -> ax_memory::offline::PrincipalStatus {
         use ax_memory::offline::PrincipalStatus;
-        if let Some(id) = principal.strip_prefix("key:") {
-            return if self.api_keys.current().iter().any(|key| key.id == id) {
-                PrincipalStatus::Active
-            } else {
-                PrincipalStatus::Revoked
-            };
+        if let Some(rest) = principal.strip_prefix("key:") {
+            return key_status(rest, &self.api_keys.current());
         }
         if let Some(id) = principal.strip_prefix("oauth:") {
             let Some(store) = &self.built_in else {
@@ -247,6 +449,7 @@ impl TokenVerifier {
                     key_projects: key.projects.clone(),
                     key_write: key.write,
                     key_admin: key.admin,
+                    key_fingerprint: Some(key_fingerprint(&key.sha256)),
                 });
             }
         }
@@ -299,6 +502,7 @@ impl TokenVerifier {
             key_projects: Vec::new(),
             key_write: false,
             key_admin: false,
+            key_fingerprint: None,
         })
     }
 }
@@ -405,6 +609,7 @@ mod admin_grant {
             key_projects: vec!["alpha".into()],
             key_write,
             key_admin,
+            key_fingerprint: None,
         }
     }
 
@@ -458,6 +663,160 @@ mod admin_grant {
         assert_eq!(named("client:c1", Some("member-1")), "client:c1");
         assert_eq!(named("oauth:grant-1", None), "oauth:grant-1");
         assert_eq!(named("oauth:ann", Some("ann")), "oidc:ann");
+        // P05-R06-F13: an API key is named with its fingerprint.
+        let mut key = principal(None, ALL, false, false);
+        key.id = "key:ide".into();
+        key.key_fingerprint = Some(key_fingerprint(&"ab".repeat(32)));
+        assert_eq!(
+            key.offline_principal(),
+            format!("key:ide:{}", key_fingerprint(&"ab".repeat(32)))
+        );
+    }
+
+    fn api_key(id: &str, sha256: &str) -> super::super::config::ApiKey {
+        super::super::config::ApiKey {
+            id: id.into(),
+            sha256: sha256.into(),
+            projects: vec!["alpha".into()],
+            write: true,
+            admin: false,
+        }
+    }
+
+    /// P05-R06-F13: a key principal is bound to the key's fingerprint. A key
+    /// re-created under the same id is another principal; a principal
+    /// recorded before the fingerprint cannot be told apart from a re-created
+    /// key, so it is unverifiable while its id exists.
+    #[test]
+    fn a_key_principal_is_bound_to_the_key_it_was_uploaded_with() {
+        use ax_memory::offline::PrincipalStatus;
+        let old = "aa".repeat(32);
+        let new = "bb".repeat(32);
+        let fingerprint = key_fingerprint(&old);
+        assert_eq!(fingerprint.len(), 16);
+        assert_eq!(fingerprint, key_fingerprint(&old.to_ascii_uppercase()));
+        assert_ne!(fingerprint, key_fingerprint(&new));
+        let bound = format!("ide:{fingerprint}");
+        let original = [api_key("ide", &old)];
+        let recreated = [api_key("ide", &new)];
+        assert_eq!(key_status(&bound, &original), PrincipalStatus::Active);
+        assert_eq!(key_status(&bound, &recreated), PrincipalStatus::Revoked);
+        assert_eq!(key_status(&bound, &[]), PrincipalStatus::Revoked);
+        // An id with a colon in it is read from the last colon.
+        let colon = [api_key("team:ide", &old)];
+        assert_eq!(
+            key_status(&format!("team:ide:{fingerprint}"), &colon),
+            PrincipalStatus::Active
+        );
+        // Recorded before P05-R06-F13: the bare id.
+        assert_eq!(key_status("ide", &original), PrincipalStatus::Unavailable);
+        assert_eq!(key_status("ide", &recreated), PrincipalStatus::Unavailable);
+        assert_eq!(key_status("gone", &original), PrincipalStatus::Revoked);
+    }
+
+    /// P05-R06-F02: the lookup of a process without a remote server reads
+    /// the global database and the announced server configurations; a store
+    /// it cannot read makes the principal unverifiable.
+    #[tokio::test]
+    async fn a_local_lookup_reads_the_stores_of_this_computer() {
+        use ax_global_db::access;
+        use ax_memory::offline::PrincipalStatus;
+        let dir = tempfile::tempdir().unwrap();
+        let global = dir.path().join("global.db");
+        let pool = ax_global_db::open_and_init(&global).await.unwrap();
+        access::bootstrap_owner(&pool, "owner", "Owner", None)
+            .await
+            .unwrap();
+        let read = ["memory:write".to_string()];
+        for client in ["c-active", "c-revoked"] {
+            access::create_client(&pool, client, "owner", "IDE", "ide", &read)
+                .await
+                .unwrap();
+        }
+        assert!(access::revoke_client(&pool, "c-revoked").await.unwrap());
+        let store =
+            super::super::oauth::OAuthStore::with_pool(pool.clone(), "https://ax.example.com")
+                .await
+                .unwrap();
+        for (id, revoked) in [("grant-live", 0), ("grant-revoked", 1)] {
+            sqlx::query(
+                "INSERT INTO remote_oauth_requests
+                    (origin,id,nonce_hash,client_id,redirect,state,challenge,scope,project,resource,expires,status,revoked)
+                 VALUES ('https://ax.example.com',?,?,'native','http://127.0.0.1/callback','s','c','ax:context ax:write','alpha','https://ax.example.com',?,'delivered',?)",
+            )
+            .bind(id)
+            .bind(format!("nonce-{id}"))
+            .bind(i64::MAX)
+            .bind(revoked)
+            .execute(&store.pool)
+            .await
+            .unwrap();
+        }
+        // One announced server, started from a configuration file.
+        let hash = "cd".repeat(32);
+        let project_root = dir.path().join("alpha");
+        std::fs::create_dir_all(project_root.join(".ax")).unwrap();
+        std::fs::write(project_root.join(".ax/ax.db"), b"").unwrap();
+        let config = dir.path().join("remote.json");
+        std::fs::write(
+            &config,
+            serde_json::json!({
+                "public_url": "https://ax.example.com",
+                "oauth": {"issuer": "https://issuer.example.com/", "jwks_uri": "https://issuer.example.com/jwks"},
+                "projects": [{"id": "alpha", "root": project_root, "subjects": ["ann"]}],
+                "api_keys": [{"id": "ide", "sha256": hash, "projects": ["alpha"], "write": true}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let runtime = dir.path().join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(
+            runtime.join("abc123.json"),
+            serde_json::json!({"version": 1, "state": "stopped", "start": {"configPath": config}})
+                .to_string(),
+        )
+        .unwrap();
+
+        let local = LocalPrincipals::new(Some(global.clone()), Some(runtime.clone()));
+        let bound = format!("key:ide:{}", key_fingerprint(&hash));
+        let stale = format!("key:ide:{}", key_fingerprint(&"ef".repeat(32)));
+        for (principal, expected) in [
+            ("client:c-active", PrincipalStatus::Active),
+            ("client:c-revoked", PrincipalStatus::Revoked),
+            ("client:c-unknown", PrincipalStatus::Revoked),
+            ("oauth:grant-live", PrincipalStatus::Active),
+            ("oauth:grant-revoked", PrincipalStatus::Revoked),
+            ("oauth:grant-removed", PrincipalStatus::Revoked),
+            (bound.as_str(), PrincipalStatus::Active),
+            (stale.as_str(), PrincipalStatus::Revoked),
+            ("key:ide", PrincipalStatus::Unavailable),
+            ("oidc:ann", PrincipalStatus::Active),
+            ("unknown", PrincipalStatus::Unavailable),
+        ] {
+            assert_eq!(local.status(principal).await, expected, "{principal}");
+        }
+        assert_eq!(
+            local.check()("client:c-revoked".into()).await,
+            PrincipalStatus::Revoked
+        );
+
+        // No global database and no announced server: nothing can decide.
+        let nowhere = LocalPrincipals::new(
+            Some(dir.path().join("missing.db")),
+            Some(dir.path().join("no-runtime")),
+        );
+        for principal in ["client:c-active", "oauth:grant-live", bound.as_str()] {
+            assert_eq!(
+                nowhere.status(principal).await,
+                PrincipalStatus::Unavailable,
+                "{principal}"
+            );
+        }
+        assert!(!dir.path().join("missing.db").exists());
+        // An announced configuration that cannot be read: unverifiable.
+        std::fs::write(&config, "{").unwrap();
+        assert_eq!(local.status(&bound).await, PrincipalStatus::Unavailable);
     }
 }
 

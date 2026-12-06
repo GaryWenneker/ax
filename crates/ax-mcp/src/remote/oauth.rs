@@ -226,9 +226,25 @@ impl OAuthStore {
             // The built-in authorization server issues context and write scopes only.
             key_admin: false,
             scopes,
+            key_fingerprint: None,
         })
     }
 }
+
+/// [`OAuthStore::grant_revoked`] for a process that runs no remote server
+/// and so knows no origin (P05-R06-F02): a sign-in id is unique across every
+/// host of the global database. `Err` when the table cannot be read (no
+/// built-in sign-in ever ran here).
+pub async fn grant_revoked_on_host(pool: &SqlitePool, id: &str) -> Result<Option<bool>, String> {
+    let revoked: Option<i64> =
+        sqlx::query_scalar("SELECT revoked FROM remote_oauth_requests WHERE id=?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| "OAuth database unavailable".to_string())?;
+    Ok(revoked.map(|revoked| revoked != 0))
+}
+
 /// Pending authorization requests kept for the whole host.
 const MAX_PENDING: i64 = 128;
 /// Pending authorization requests one dynamically registered client may hold.

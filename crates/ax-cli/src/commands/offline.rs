@@ -191,6 +191,10 @@ fn folder(name: &str) -> Result<SpoolDir, String> {
 }
 
 pub async fn run(command: OfflineCommand) -> Result<(), String> {
+    // An import here re-checks the principal a remote event was uploaded by
+    // against this computer's clients, sign-ins and announced API keys; an
+    // uploader that cannot be checked is denied, never trusted (P05-R06-F02).
+    ax_mcp::remote::auth::register_local_principal_check();
     let root = resolve_project_root(None);
     match command {
         OfflineCommand::Status {
