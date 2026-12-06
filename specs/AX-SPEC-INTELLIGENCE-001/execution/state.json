@@ -123,7 +123,7 @@
     "E": "IMPLEMENTED",
     "F": "IMPLEMENTED",
     "G": "IMPLEMENTED",
-    "H": "IN_PROGRESS"
+    "H": "IMPLEMENTED"
    },
    "blocked_by": [],
    "integration": {
@@ -154,11 +154,10 @@
    "rounds": [
     "P02-R02 (ffd2d241)",
     "P02-R01 (de980f1e, cherry-picked)",
-    "P02-R03 (80e605f0, cherry-picked)"
+    "P02-R03 (80e605f0, cherry-picked)",
+    "P02-R04 (569869f5)"
    ],
-   "open_findings": [
-    "P02-F001 (cancelled code outside ADR-002, P3)"
-   ]
+   "open_findings": []
   },
   "P03": {
    "title": "Universal agent seeding foundation",
