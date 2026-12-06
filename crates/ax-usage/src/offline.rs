@@ -571,8 +571,16 @@ async fn sync_inner(
         }
     };
     let mut snapshot = None;
-    if config.export_context_snapshots
-        && snapshot_due(root)
+    let due = config.export_context_snapshots && snapshot_due(root);
+    if due {
+        // An idle spool is never re-initialised, so its guide is refreshed
+        // here too, at most once per snapshot interval (P04-R05-F05). A
+        // guide a person edited is kept.
+        if let Ok(spool) = Spool::open(root, config.limits()) {
+            let _ = spool.refresh_protocol();
+        }
+    }
+    if due
         && !matches!(
             outcome,
             SyncOutcome::ProjectMismatch { .. } | SyncOutcome::Disabled
@@ -615,6 +623,7 @@ pub async fn sync_for(root: &Path, pool: &SqlitePool, trigger: Trigger) -> Optio
                 Duration::ZERO
             };
             let _ = spool.prune_with(SystemTime::now(), retention, false);
+            prune_submitter_records(pool, &spool).await;
         }
     }
     Some(result)
@@ -716,6 +725,28 @@ pub async fn import_submitted_from(
     client: Option<ax_offline::clients::ClientReport>,
     submitter: &ax_offline::Submitter,
 ) -> Result<Vec<ax_offline::Receipt>, String> {
+    import_submitted_as(root, pool, events, client, submitter, None).await
+}
+
+/// [`import_submitted_from`] that also names the uploading `principal` (as
+/// the remote server names its caller, for example `client:<client id>`).
+/// It is stored with each event's submitter record, so an import after a
+/// revocation denies the event once the server has registered its check
+/// ([`ax_memory::offline::set_principal_check`], P04-C01-F02).
+///
+/// The submitter record is written only for an id the spool does not hold
+/// yet, and it is bound to the uploaded bytes (P04-C01-F01): an upload
+/// under the id of an event already published (pending, waiting, set aside
+/// or synced) never changes that event's authority, whether the upload is
+/// refused as `event_id_reused` or carries the same bytes.
+pub async fn import_submitted_as(
+    root: &Path,
+    pool: &SqlitePool,
+    events: &[(String, String)],
+    client: Option<ax_offline::clients::ClientReport>,
+    submitter: &ax_offline::Submitter,
+    principal: Option<&str>,
+) -> Result<Vec<ax_offline::Receipt>, String> {
     use ax_offline::{PublishOutcome, Receipt, ReceiptStatus, SpoolError};
     if events.len() > MAX_SUBMITTED_EVENTS {
         return Err(format!("at most {MAX_SUBMITTED_EVENTS} events per call"));
@@ -753,9 +784,16 @@ pub async fn import_submitted_from(
         };
         // The authority goes in before the event, so every import that
         // meets it (this one, or a later preflight sync if it has to wait)
-        // checks it against the submitter, never as a local event.
-        if ax_offline::ids::is_valid_event_id(event_id) {
-            ax_memory::offline::record_submitter(pool, event_id, submitter)
+        // checks it against the submitter, never as a local event. Only for
+        // an id the spool does not hold: an event already published keeps
+        // the authority it was published under.
+        if ax_offline::ids::is_valid_event_id(event_id) && !held_by_spool(&spool, event_id) {
+            let record = ax_memory::offline::SubmitterRecord {
+                submitter: submitter.clone(),
+                content_hash: Some(hash.clone()),
+                principal: principal.map(str::to_string),
+            };
+            ax_memory::offline::record_submitter_for(pool, event_id, &record)
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -789,6 +827,7 @@ pub async fn import_submitted_from(
         sync_offline_with(root, pool, "remote-import", SyncBudget::FULL, &mut importer)
             .await
             .map_err(|e| e.to_string())?;
+        prune_submitter_records(pool, &spool).await;
     }
     for event_id in queued {
         let hash = events
@@ -810,6 +849,37 @@ pub async fn import_submitted_from(
         .iter()
         .filter_map(|(id, _)| receipts.get(id).cloned())
         .collect())
+}
+
+/// Whether the spool holds an event file under `event_id` in any lifecycle
+/// folder. Anything but a clean absence counts as held.
+fn held_by_spool(spool: &Spool, event_id: &str) -> bool {
+    [
+        SpoolDir::Pending,
+        SpoolDir::Processing,
+        SpoolDir::Synced,
+        SpoolDir::Conflicts,
+        SpoolDir::Rejected,
+    ]
+    .into_iter()
+    .any(|dir| {
+        !matches!(
+            std::fs::symlink_metadata(spool.dir(dir).join(format!("{event_id}.json"))),
+            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+        )
+    })
+}
+
+/// Drop the submitter records no import needs any more (applied events,
+/// events gone from the spool; P04-C01-F05). A failure only leaves rows for
+/// the next run.
+async fn prune_submitter_records(pool: &SqlitePool, spool: &Spool) {
+    if let Err(e) =
+        ax_memory::offline::prune_submitters(pool, spool, ax_memory::offline::SUBMITTER_MIN_AGE)
+            .await
+    {
+        tracing::debug!(target: "ax::offline", "submitter records not pruned: {e}");
+    }
 }
 
 /// A sync result as JSON for `ax offline sync`, `ax_offline sync` and the
@@ -849,6 +919,10 @@ pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
     // Set when the transports configuration forbids the offline transport:
     // nothing is published or imported, and pending events wait (OD-15).
     let refusal = ax_offline::config::offline_refusal(root);
+    // What was noticed reading the transports settings (a broken file, a
+    // project that tried to permit what the machine forbids): the reason a
+    // refusal may stand, or why a project file was ignored (P04-C01-F03).
+    let transport_warnings = ax_offline::config::load_transports(root).warnings;
     let database = match pool {
         Some(pool) => project_identity(pool).await.ok(),
         None => None,
@@ -861,6 +935,7 @@ pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
                 "error": e.to_string(),
                 "enabled": loaded.config.enabled,
                 "transportRefusal": refusal,
+                "transportWarnings": transport_warnings,
                 "databaseProject": database,
                 "configWarnings": loaded.warnings,
             })
@@ -873,6 +948,7 @@ pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
         "spool": spool.root().display().to_string(),
         "enabled": loaded.config.enabled,
         "transportRefusal": refusal,
+        "transportWarnings": transport_warnings,
         "databaseProject": database,
         "status": status.as_ref().ok(),
         "statusError": status.as_ref().err(),
@@ -898,9 +974,10 @@ pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
 /// Where the spool's events stand, each event in exactly one count:
 /// `pending` is spooled and not applied (waiting, incomplete or being
 /// imported right now), `committed` is applied to ax (receipt `accepted` or
-/// `already_imported`, still archived in `synced/`), `unauthorized` was
-/// denied by the permissions in force at import, `conflicts` waits for a
-/// person for another reason, and `rejected` is invalid. `unauthorized` and
+/// `already_imported`, archived in `synced/` or already pruned from it),
+/// `unauthorized` was denied by the permissions in force at import,
+/// `conflicts` waits for a person for another reason, and `rejected` is
+/// invalid. `unauthorized` and
 /// `conflicts` both wait in `conflicts/` and are never applied without a
 /// person's decision.
 fn lifecycle_json(s: &ax_offline::SpoolStatus) -> Value {

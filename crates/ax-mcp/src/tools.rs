@@ -755,6 +755,9 @@ where
 /// reconciliation before a retry (`ax_remember action=status`,
 /// `ax offline status --operation`):
 /// - `committed`: applied, online or from the offline spool, with its ids;
+///   only a ledger row (`offline_applied`) says so;
+/// - `id_taken`: no ledger row, but a memory has this id: not this
+///   operation's write, and not retryable under this id;
 /// - `pending`: an offline copy waits in the spool and is not committed;
 /// - `conflict` / `rejected`: an offline copy was set aside with a reason;
 /// - another receipt status (`deferred`, `unauthorized`, ...): decided
@@ -787,20 +790,27 @@ pub async fn operation_status(
             }),
         ));
     }
-    // `remember_operation` writes the memory before its ledger row.
-    if let Some(memory) = ax_memory::store::get(pool, operation)
+    // Only a ledger row says committed (P04-R05-F08): `remember_operation`
+    // writes its memory and its ledger row in one transaction. A memory
+    // that merely has this id was not written by this operation (a memory
+    // id passed as an operation id, or a memory from before operation
+    // ids): not committed, and a retry under this id would only find that
+    // memory, so the caller must use a new operation id.
+    if ax_memory::store::get(pool, operation)
         .await
         .map_err(|e| e.to_string())?
+        .is_some()
     {
-        return Ok(operation_reply(
+        let mut reply = operation_reply(
             operation,
-            "committed",
-            json!({
-                "via": "online",
-                "eventType": "memory.created",
-                "ids": { "memory_id": memory.id },
-            }),
+            "id_taken",
+            json!({ "memoryWithThisId": true }),
+        );
+        reply["text"] = json!(format!(
+            "Operation {operation}: id_taken. No operation was recorded under this id, but a memory has it: \
+             this is not the id of a write of yours. Do not retry under it; write again with a new operation id."
         ));
+        return Ok(reply);
     }
     let limits = ax_offline::config::load(root).config.limits();
     if let Ok(spool) = ax_offline::Spool::open(root, limits) {
@@ -1224,6 +1234,48 @@ async fn status(ax: &mut Ax) -> Result<Value, String> {
         let policy = ax.policy_status().await.map_err(|e| e.to_string())?;
         out["policy"] = serde_json::to_value(policy).unwrap_or(Value::Null);
     }
+    // The transports section (P04-C01-F05), compact: the effective order,
+    // the forbidden transports and what was noticed reading the files. File
+    // paths are shown as `~/.ax/config.json` and the project file's name, so
+    // a remote caller learns no server path. A text line is added only when
+    // a transport is forbidden or a file needs attention.
+    let loaded = ax_offline::config::load_transports(ax.project_root());
+    let order = effective_transport_order(&loaded.config);
+    let forbidden = loaded.config.forbidden();
+    let project_file = ax_offline::config::project_config_path(ax.project_root());
+    let project_name = project_file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "ax.json".into());
+    let machine_file = ax_offline::config::user_config_path();
+    let warnings: Vec<String> = loaded
+        .warnings
+        .iter()
+        .map(|warning| {
+            let mut shown = warning.replace(&project_file.display().to_string(), &project_name);
+            if let Some(machine) = &machine_file {
+                shown = shown.replace(&machine.display().to_string(), "~/.ax/config.json");
+            }
+            shown
+        })
+        .collect();
+    if !forbidden.is_empty() || !warnings.is_empty() {
+        let mut line = format!(
+            "\nTransports: {}; forbidden: {}",
+            transport_list(&order, " > "),
+            transport_list(&forbidden, ", ")
+        );
+        for warning in &warnings {
+            line.push_str(&format!("\n  warning: {warning}"));
+        }
+        let text = out["text"].as_str().unwrap_or("").trim_end().to_string();
+        out["text"] = Value::String(format!("{text}{line}\n"));
+    }
+    out["transports"] = json!({
+        "order": order.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
+        "forbidden": forbidden.iter().map(|t| t.as_str()).collect::<Vec<_>>(),
+        "warnings": warnings,
+    });
     Ok(out)
 }
 

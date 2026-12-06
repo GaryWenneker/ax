@@ -345,6 +345,202 @@ async fn a_forbidden_offline_transport_stops_publication_and_import() {
     }
 }
 
+async fn submitter_row(pool: &sqlx::SqlitePool, event_id: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT value FROM project_metadata WHERE key = ?")
+        .bind(format!("offline_submitter:{event_id}"))
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+/// P04-C01-F01: an upload under the id of an event already pending never
+/// writes a submitter record for it, whether its bytes differ (refused as
+/// `event_id_reused`) or are the same. The local event keeps the local
+/// authority and is applied once its dependency arrives.
+#[tokio::test]
+async fn an_upload_under_a_pending_id_never_changes_its_authority() {
+    let p = project().await;
+    let dependency = p.event(
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "Written later on this machine."}),
+    );
+    let mut local = p.event(
+        EventType::SpecCreated,
+        1,
+        json!({"title": "Local spec", "body": "Written on this machine."}),
+    );
+    local.depends_on = vec![dependency.event_id.clone()];
+    p.spool.publish(&local).unwrap();
+
+    let mut forged = local.clone();
+    forged.payload = json!({"title": "Forged spec", "body": "Other bytes, same id."});
+    let receipts = ax_usage::offline::import_submitted(
+        &p.root,
+        p.db.pool(),
+        &pairs(std::slice::from_ref(&forged)),
+        &memory_writer(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipts[0].status, ReceiptStatus::Conflict, "{receipts:?}");
+    assert_eq!(receipts[0].reason.as_deref(), Some("event_id_reused"));
+    assert_eq!(submitter_row(p.db.pool(), &local.event_id).await, None);
+
+    // The same bytes again: already published, still no record.
+    let receipts = ax_usage::offline::import_submitted(
+        &p.root,
+        p.db.pool(),
+        &pairs(std::slice::from_ref(&local)),
+        &memory_writer(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipts[0].status, ReceiptStatus::Deferred, "{receipts:?}");
+    assert_eq!(submitter_row(p.db.pool(), &local.event_id).await, None);
+
+    p.spool.publish(&dependency).unwrap();
+    let result = ax_usage::offline::sync(&p.root, p.db.pool(), "preflight", SyncBudget::FULL).await;
+    let SyncOutcome::Ran(report) = result.outcome else {
+        panic!("{:?}", result.outcome);
+    };
+    assert_eq!((report.accepted, report.unauthorized), (2, 0), "{report:?}");
+    assert_eq!(
+        p.spool.receipt(&local.event_id).unwrap().unwrap().status,
+        ReceiptStatus::Accepted
+    );
+}
+
+static C1_REVOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// P04-C01-F02: the uploading principal is stored with the submitter
+/// record, and an import after its revocation denies the event once the
+/// server registered its check.
+#[tokio::test]
+async fn an_event_uploaded_before_a_revocation_is_denied_at_import() {
+    use ax_memory::offline::PrincipalStatus;
+    use std::sync::atomic::Ordering;
+    let p = project().await;
+    let check: ax_memory::offline::PrincipalCheck = std::sync::Arc::new(|principal: String| {
+        Box::pin(async move {
+            if principal == "client:c1" && C1_REVOKED.load(Ordering::SeqCst) {
+                PrincipalStatus::Revoked
+            } else {
+                PrincipalStatus::Active
+            }
+        }) as std::pin::Pin<Box<dyn std::future::Future<Output = PrincipalStatus> + Send>>
+    });
+    ax_memory::offline::set_principal_check(Some(check));
+
+    let local = p.event(
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "The dependency, written later."}),
+    );
+    let mut remote = p.event(
+        EventType::DecisionRecorded,
+        1,
+        json!({"body": "Uploaded before the revocation."}),
+    );
+    remote.depends_on = vec![local.event_id.clone()];
+    let receipts = ax_usage::offline::import_submitted_as(
+        &p.root,
+        p.db.pool(),
+        &pairs(std::slice::from_ref(&remote)),
+        None,
+        &memory_writer(),
+        Some("client:c1"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipts[0].status, ReceiptStatus::Deferred, "{receipts:?}");
+    let row = submitter_row(p.db.pool(), &remote.event_id).await.unwrap();
+    assert!(row.contains("client:c1"), "{row}");
+
+    C1_REVOKED.store(true, Ordering::SeqCst);
+    p.spool.publish(&local).unwrap();
+    let result = ax_usage::offline::sync(&p.root, p.db.pool(), "preflight", SyncBudget::FULL).await;
+    ax_memory::offline::set_principal_check(None);
+    let SyncOutcome::Ran(report) = result.outcome else {
+        panic!("{:?}", result.outcome);
+    };
+    assert_eq!((report.accepted, report.unauthorized), (1, 1), "{report:?}");
+    let receipt = p.spool.receipt(&remote.event_id).unwrap().unwrap();
+    assert_eq!(receipt.status, ReceiptStatus::Unauthorized);
+    assert_eq!(receipt.reason.as_deref(), Some("submitter_revoked"));
+    assert_eq!(
+        memories_with_body(p.db.pool(), "Uploaded before the revocation.").await,
+        0
+    );
+}
+
+/// P04-C01-F03: a project `ax.json` that is not valid JSON cannot restrict
+/// anything: the machine settings apply, with a warning that `ax_offline
+/// status` shows.
+#[tokio::test]
+async fn a_broken_project_file_is_reported_and_restricts_nothing() {
+    let p = project().await;
+    std::fs::write(
+        p.root.join("ax.json"),
+        "<<<<<<< HEAD\n{\"transports\": {}}\n",
+    )
+    .unwrap();
+    let status = ax_usage::offline::status_json(&p.root, Some(p.db.pool())).await;
+    let warnings = status["transportWarnings"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        warnings.iter().any(|w| w
+            .as_str()
+            .is_some_and(|w| w.contains("not valid JSON") && w.contains("machine settings apply"))),
+        "{status}"
+    );
+    let machine = ax_offline::config::user_config_path();
+    let machine_permits = ax_offline::config::load_transports_from(None, machine.as_deref())
+        .config
+        .allows(ax_offline::Transport::Spool);
+    assert_eq!(
+        ax_offline::config::offline_refusal(&p.root).is_none(),
+        machine_permits
+    );
+    if machine_permits {
+        let e = p.event(
+            EventType::DecisionRecorded,
+            0,
+            json!({"body": "Published despite the broken project file."}),
+        );
+        p.spool.publish(&e).unwrap();
+    }
+}
+
+/// P04-R05-F09: `committed` in the lifecycle keeps counting an applied
+/// event after `synced/` is pruned.
+#[tokio::test]
+async fn the_lifecycle_keeps_committed_events_after_a_prune() {
+    let p = project().await;
+    let e = p.event(
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "Applied, then pruned from synced."}),
+    );
+    p.spool.publish(&e).unwrap();
+    let result = ax_usage::offline::sync(&p.root, p.db.pool(), "preflight", SyncBudget::FULL).await;
+    assert!(
+        matches!(result.outcome, SyncOutcome::Ran(ref r) if r.accepted == 1),
+        "{:?}",
+        result.outcome
+    );
+    let pruned = p
+        .spool
+        .prune_with(SystemTime::now(), std::time::Duration::ZERO, false)
+        .unwrap();
+    assert_eq!(pruned, vec![e.event_id.clone()]);
+    let status = ax_usage::offline::status_json(&p.root, Some(p.db.pool())).await;
+    assert_eq!(status["lifecycle"]["committed"], 1, "{status}");
+    assert_eq!(status["status"]["synced"], 0, "{status}");
+}
+
 fn forbid_offline(root: &Path) {
     std::fs::write(root.join("ax.json"), r#"{"transports":{"offline":false}}"#).unwrap();
     assert!(ax_offline::config::offline_refusal(root).is_some());

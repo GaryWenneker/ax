@@ -3839,6 +3839,8 @@ mod client_scope_tests {
             json!({"action": "plan", "profile": "full"}),
             json!({"action": "export"}),
             json!({"action": "import", "dryRun": true}),
+            // P03-C01-F03: a dry run of remove_internal only reports.
+            json!({"action": "remove_internal", "dryRun": true}),
         ] {
             assert!(
                 client_tool_permitted(Some(&reader), "ax_seeding", &args),
@@ -3846,9 +3848,25 @@ mod client_scope_tests {
             );
             assert!(!admin_call_mutates("ax_seeding", &args), "{args}");
         }
-        for args in [json!({"action": "apply"}), json!({"action": "import"})] {
+        let writer = ax_global_db::access::ClientPrincipal {
+            scopes: vec!["share:read".into(), "share:write".into()],
+            ..reader.clone()
+        };
+        for args in [
+            json!({"action": "apply"}),
+            json!({"action": "import"}),
+            // P03-C01-F03: remove_internal deletes seeded files: a change,
+            // also when dryRun is false or not a boolean.
+            json!({"action": "remove_internal"}),
+            json!({"action": "remove_internal", "dryRun": false}),
+            json!({"action": "remove_internal", "dryRun": "true"}),
+        ] {
             assert!(
                 !client_tool_permitted(Some(&reader), "ax_seeding", &args),
+                "{args}"
+            );
+            assert!(
+                client_tool_permitted(Some(&writer), "ax_seeding", &args),
                 "{args}"
             );
             assert!(admin_call_mutates("ax_seeding", &args), "{args}");
@@ -4314,5 +4332,103 @@ mod registry_tier_tests {
                 "{name} has its own definition but is not RemoteOnly"
             );
         }
+    }
+}
+
+/// `ax_status` and the operation lookup as a remote caller meets them
+/// (P04-C01-F05, P04-R05-F08): the status carries a compact transports
+/// section without server paths, and an operation is committed only by its
+/// ledger row.
+#[cfg(test)]
+mod status_and_operation_tests {
+    use crate::tools::ToolHandler;
+    use serde_json::json;
+
+    async fn project() -> (tempfile::TempDir, ax_core::Ax) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let ax = ax_core::Ax::init(dir.path()).await.unwrap();
+        (dir, ax)
+    }
+
+    fn note(body: &str) -> ax_memory::RememberInput {
+        ax_memory::RememberInput {
+            title: "".into(),
+            body: body.into(),
+            kind: None,
+            tags: vec![],
+            files: vec![],
+            source: Some("mcp".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn ax_status_reports_the_transports_without_server_paths() {
+        let (_dir, mut ax) = project().await;
+        let project_file = ax.project_root().join("ax.json");
+        // A forbidden transport and an unknown key: the warning names the
+        // project file, which the status shows by its name only.
+        std::fs::write(&project_file, r#"{"transports":{"rest":false,"retry":3}}"#).unwrap();
+        let status = ToolHandler::call_tool(&mut ax, "ax_status", json!({}))
+            .await
+            .unwrap();
+        let transports = &status["transports"];
+        let forbidden = transports["forbidden"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(forbidden.contains(&json!("rest")), "{status}");
+        let order = transports["order"].as_array().cloned().unwrap_or_default();
+        assert!(!order.contains(&json!("rest")), "{status}");
+        let warnings = transports["warnings"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            warnings.iter().any(|w| w
+                .as_str()
+                .is_some_and(|w| w == "ax.json: unknown transports key `retry`")),
+            "{status}"
+        );
+        let root = ax.project_root().display().to_string();
+        assert!(!transports.to_string().contains(&root), "{status}");
+        let text = status["text"].as_str().unwrap_or_default();
+        assert!(text.contains("Transports: "), "{text}");
+        assert!(
+            text.contains("warning: ax.json: unknown transports key"),
+            "{text}"
+        );
+        assert!(!text.contains(&root), "{text}");
+    }
+
+    #[tokio::test]
+    async fn only_a_ledger_row_makes_an_operation_committed() {
+        let (_dir, ax) = project().await;
+        let pool = ax.db_pool();
+        // A memory id passed as an operation id: not committed, not
+        // retryable under that id.
+        let memory = ax_memory::remember(pool, note("A memory, not an operation."))
+            .await
+            .unwrap();
+        let status = crate::tools::operation_status(ax.project_root(), pool, &memory.id)
+            .await
+            .unwrap();
+        assert_eq!(status["status"], "id_taken", "{status}");
+        assert_eq!(status["committed"], false);
+        assert_eq!(status["memoryWithThisId"], true);
+        assert!(matches!(
+            ax_offline::after_reconcile(status["status"].as_str().unwrap_or_default()),
+            ax_offline::AfterReconcile::Review
+        ));
+        // A write under an operation id has its ledger row: committed.
+        ax_memory::offline::remember_operation(pool, "op-ledger-1", note("An operation."), &[])
+            .await
+            .unwrap();
+        let status = crate::tools::operation_status(ax.project_root(), pool, "op-ledger-1")
+            .await
+            .unwrap();
+        assert_eq!(status["status"], "committed", "{status}");
+        assert_eq!(status["via"], "online");
+        assert_eq!(status["ids"]["memory_id"], "op-ledger-1");
     }
 }

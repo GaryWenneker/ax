@@ -24,8 +24,9 @@
 //! name the same provisional id resolve to the same canonical id.
 //!
 //! Times: a memory, session or turn keeps the event's `created_at` (the
-//! moment the agent captured it, clamped to this machine's clock), or the
-//! import time when the event has none. The import time itself is
+//! moment the agent captured it, clamped to this machine's clock and to at
+//! most [`ax_offline::validate::MAX_CAPTURE_AGE_MS`] before the import), or
+//! the import time when the event has none. The import time itself is
 //! `offline_applied.applied_at` of the event.
 //!
 //! Permissions are those in force at import ([`Importer::permitted`]), not
@@ -138,26 +139,115 @@ async fn is_authorized(
 }
 
 /// `project_metadata` key prefix of the authority a remote client uploaded
-/// one event under (T12, OD-14); the value is the JSON of an
-/// [`ax_offline::Submitter`]. An event without such a row comes from the
+/// one event under (T12, OD-14); the value is the JSON of a
+/// [`SubmitterRecord`] (rows written before P05 hold a bare
+/// [`ax_offline::Submitter`]). An event without such a row comes from the
 /// project's own spool ([`ax_offline::Submitter::Local`]).
 const SUBMITTER_PREFIX: &str = "offline_submitter:";
+/// The first key after every `offline_submitter:` key (`;` follows `:`).
+const SUBMITTER_PREFIX_END: &str = "offline_submitter;";
 
-/// Record that `event_id` was submitted under `submitter`, before the event
-/// is published into the spool. Whichever import later meets the event (the
-/// upload itself, preflight, a manual sync) checks it against this
-/// authority, so a remote event that waits never gains the local one. A
-/// local submitter writes no row; the latest remote upload of an id wins.
+/// The authority one remote upload of an event carried, as stored.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SubmitterRecord {
+    pub submitter: ax_offline::Submitter,
+    /// blake3 of the uploaded bytes. The record applies only to an event
+    /// with exactly these bytes, so an upload under a reused id never
+    /// changes the authority of another event with that id (P04-C01-F01).
+    /// `None`: every event with this id (rows of [`record_submitter`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
+    /// Who uploaded it, as the remote server names the caller (for example
+    /// `client:<client id>`). At import, a registered [`PrincipalCheck`]
+    /// says whether that principal was revoked since (P04-C01-F02).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<String>,
+}
+
+/// Whether the principal that uploaded an event still holds its access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrincipalStatus {
+    /// Not revoked (or not tracked by the check): the stored grants apply.
+    Active,
+    /// Revoked since the upload: the event is denied (`submitter_revoked`).
+    Revoked,
+    /// The check could not decide (its store is unreachable): the event is
+    /// denied (`submitter_unverifiable`); a person can retry it later.
+    Unavailable,
+}
+
+/// Re-checks, at import, the principal an event was uploaded by (P04-C01-F02).
+/// The remote server knows its tokens and clients; this crate does not, so
+/// the server registers a check with [`set_principal_check`].
+pub type PrincipalCheck = std::sync::Arc<
+    dyn Fn(String) -> futures_util::future::BoxFuture<'static, PrincipalStatus> + Send + Sync,
+>;
+
+fn principal_check_slot() -> &'static std::sync::RwLock<Option<PrincipalCheck>> {
+    static SLOT: std::sync::OnceLock<std::sync::RwLock<Option<PrincipalCheck>>> =
+        std::sync::OnceLock::new();
+    SLOT.get_or_init(Default::default)
+}
+
+/// Register (or with `None` remove) the check of uploading principals for
+/// every import in this process. What is checked at import:
+/// - always: the grants stored at upload, against the event type
+///   ([`ax_offline::Submitter::denial`]);
+/// - when the upload recorded its principal and a check is registered: the
+///   principal's current status, so a token or client revoked between
+///   upload and import is denied.
+///
+/// Without a registered check (an import in a process that cannot see the
+/// remote server's tokens, such as a local `ax offline sync`), the stored
+/// grants apply as they were at upload.
+pub fn set_principal_check(check: Option<PrincipalCheck>) {
+    *principal_check_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = check;
+}
+
+fn principal_check() -> Option<PrincipalCheck> {
+    principal_check_slot()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Record that `event_id` was submitted under `submitter`, for every event
+/// with this id. Prefer [`record_submitter_for`], which binds the record to
+/// the uploaded bytes and the uploading principal. A local submitter writes
+/// no row.
 pub async fn record_submitter(
     pool: &SqlitePool,
     event_id: &str,
     submitter: &ax_offline::Submitter,
 ) -> Result<(), AxError> {
-    if !submitter.is_remote() {
+    let record = SubmitterRecord {
+        submitter: submitter.clone(),
+        content_hash: None,
+        principal: None,
+    };
+    record_submitter_for(pool, event_id, &record).await
+}
+
+/// Record the authority of one remote upload of `event_id`, before the
+/// event is published into the spool. Whichever import later meets the
+/// event (the upload itself, preflight, a manual sync) checks it against
+/// this record, so a remote event that waits never gains the local
+/// authority. The caller writes it only for an id the spool does not hold
+/// yet (`ax_usage::offline::import_submitted_from`), so an upload never
+/// changes the authority of an event already published. A local submitter
+/// writes no row.
+pub async fn record_submitter_for(
+    pool: &SqlitePool,
+    event_id: &str,
+    record: &SubmitterRecord,
+) -> Result<(), AxError> {
+    if !record.submitter.is_remote() {
         return Ok(());
     }
     let key = format!("{SUBMITTER_PREFIX}{event_id}");
-    let value = serde_json::to_string(submitter).map_err(|e| AxError::Other(e.to_string()))?;
+    let value = serde_json::to_string(record).map_err(|e| AxError::Other(e.to_string()))?;
     retry_locked(|| {
         sqlx::query(
             "INSERT INTO project_metadata (key, value, updated_at) VALUES (?, ?, ?)
@@ -173,8 +263,24 @@ pub async fn record_submitter(
     Ok(())
 }
 
+/// The stored record of `event_id`, if any; `Err` when it cannot be read.
+fn parse_submitter(text: &str) -> Result<SubmitterRecord, ()> {
+    if let Ok(record) = serde_json::from_str::<SubmitterRecord>(text) {
+        return Ok(record);
+    }
+    // A row written before P05: the bare submitter, for any bytes.
+    serde_json::from_str::<ax_offline::Submitter>(text)
+        .map(|submitter| SubmitterRecord {
+            submitter,
+            content_hash: None,
+            principal: None,
+        })
+        .map_err(|_| ())
+}
+
 /// Why the recorded submitter of `event` may not apply it, or `None`. An
-/// unreadable record denies (fails closed).
+/// unreadable record denies (fails closed). A record bound to other bytes
+/// is another upload's and does not apply.
 async fn submitter_denial(
     pool: &SqlitePool,
     event: &Validated,
@@ -186,13 +292,99 @@ async fn submitter_denial(
             .fetch_optional(pool)
     })
     .await?;
-    Ok(match value {
-        None => None,
-        Some(text) => match serde_json::from_str::<ax_offline::Submitter>(&text) {
-            Ok(submitter) => submitter.denial(event.event_type),
-            Err(_) => Some("submitter_unreadable".into()),
-        },
+    let Some(text) = value else {
+        return Ok(None);
+    };
+    let Ok(record) = parse_submitter(&text) else {
+        return Ok(Some("submitter_unreadable".into()));
+    };
+    if record
+        .content_hash
+        .as_deref()
+        .is_some_and(|hash| hash != event.content_hash)
+    {
+        return Ok(None);
+    }
+    if let (Some(principal), Some(check)) = (record.principal.clone(), principal_check()) {
+        match check(principal).await {
+            PrincipalStatus::Active => {}
+            PrincipalStatus::Revoked => return Ok(Some("submitter_revoked".into())),
+            PrincipalStatus::Unavailable => return Ok(Some("submitter_unverifiable".into())),
+        }
+    }
+    Ok(record.submitter.denial(event.event_type))
+}
+
+/// How long a submitter record is kept at least, so a prune never races
+/// the upload that wrote it just before publishing its event.
+pub const SUBMITTER_MIN_AGE: Duration = Duration::from_secs(600);
+
+/// Delete the submitter records that no import needs any more
+/// (P04-C01-F05): those of events already applied (an applied id is only
+/// ever recognised as `already_imported`, never checked again), and those
+/// whose event is no longer in the spool (pruned or removed). Records of
+/// events that still wait, or were set aside in `conflicts/` or dismissed
+/// to `rejected/`, are kept: a person may retry those, and the retry must
+/// still be checked against the uploader. Records younger than `min_age`
+/// are kept. Returns how many were deleted.
+pub async fn prune_submitters(
+    pool: &SqlitePool,
+    spool: &Spool,
+    min_age: Duration,
+) -> Result<usize, AxError> {
+    let rows: Vec<(String, i64)> = retry_locked(|| {
+        sqlx::query_as("SELECT key, updated_at FROM project_metadata WHERE key >= ? AND key < ?")
+            .bind(SUBMITTER_PREFIX)
+            .bind(SUBMITTER_PREFIX_END)
+            .fetch_all(pool)
     })
+    .await
+    .map_err(|e| crate::store::db_err_pub(pool, e))?;
+    let cutoff =
+        now_ms_pub().saturating_sub(i64::try_from(min_age.as_millis()).unwrap_or(i64::MAX));
+    let mut removed = 0;
+    for (key, updated_at) in rows {
+        if updated_at > cutoff {
+            continue;
+        }
+        let Some(event_id) = key.strip_prefix(SUBMITTER_PREFIX) else {
+            continue;
+        };
+        let applied: Option<i64> = retry_locked(|| {
+            sqlx::query_scalar("SELECT 1 FROM offline_applied WHERE event_id = ?")
+                .bind(event_id)
+                .fetch_optional(pool)
+        })
+        .await
+        .map_err(|e| crate::store::db_err_pub(pool, e))?;
+        let waiting = [
+            SpoolDir::Pending,
+            SpoolDir::Processing,
+            SpoolDir::Conflicts,
+            SpoolDir::Rejected,
+        ]
+        .into_iter()
+        .any(|dir| {
+            // Anything but a clean absence keeps the record.
+            !matches!(
+                std::fs::symlink_metadata(spool.dir(dir).join(format!("{event_id}.json"))),
+                Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+            )
+        });
+        if applied.is_none() && waiting {
+            continue;
+        }
+        let deleted = retry_locked(|| {
+            sqlx::query("DELETE FROM project_metadata WHERE key = ? AND updated_at = ?")
+                .bind(&key)
+                .bind(updated_at)
+                .execute(pool)
+        })
+        .await
+        .map_err(|e| crate::store::db_err_pub(pool, e))?;
+        removed += usize::try_from(deleted.rows_affected()).unwrap_or(0);
+    }
+    Ok(removed)
 }
 
 /// Applies offline events to the memory vault of one database.
@@ -351,7 +543,8 @@ fn store_error(e: impl std::fmt::Display) -> ImportError {
 }
 
 /// When the event happened, in Unix milliseconds: its `created_at` (never
-/// later than now), else now.
+/// later than now, never earlier than the capture window before now), else
+/// now.
 fn event_time(event: &Validated) -> i64 {
     let now = now_ms_pub();
     ax_offline::validate::capture_time_ms(&event.event, now).unwrap_or(now)
@@ -1055,6 +1248,19 @@ impl Importer for DbImporter<'_> {
 /// turn, embedding model, cues and anchors) follows the commit, as in the
 /// offline importer; a failure there leaves the stored memory, and a retry
 /// of the same operation returns it with `replayed = true`.
+///
+/// Parity with `ax remember` without an operation id (P04-R05-F09):
+/// - `session_id` and `turn_id` are stored as `''` until the current turn
+///   stamps them, exactly as `remember_with_id` leaves them: both columns
+///   are `NOT NULL DEFAULT ''` (migration 36), so NULL cannot be stored and
+///   `''` is what every query treats as "no session".
+/// - An operation id whose memory was deleted or purged since is refused
+///   with an error and writes nothing: a committed operation is never
+///   applied twice, and a deleted memory is never brought back under its
+///   old id. The operation's `offline_applied` row stays, so its status
+///   keeps saying `committed`. The same holds for an id a purge
+///   tombstoned. Use a new operation id. `ax remember` without an
+///   operation id draws a fresh id, so it never meets either case.
 pub async fn remember_operation(
     pool: &SqlitePool,
     operation_id: &str,
@@ -1068,6 +1274,19 @@ pub async fn remember_operation(
     }
     if let Some(existing) = crate::store::get(pool, operation_id).await? {
         return Ok((existing, true));
+    }
+    // Committed before, and its memory deleted since: never applied twice.
+    let committed: Option<String> = retry_locked(|| {
+        sqlx::query_scalar("SELECT event_type FROM offline_applied WHERE event_id = ?")
+            .bind(operation_id)
+            .fetch_optional(pool)
+    })
+    .await
+    .map_err(|e| crate::store::db_err_pub(pool, e))?;
+    if let Some(event_type) = committed {
+        return Err(AxError::Other(format!(
+            "operation id {operation_id:?} was already committed ({event_type}) and its memory has been deleted since; use a new operation id"
+        )));
     }
     let row = operation_row(operation_id, input);
     let (vector, model) = crate::embed::embed_labeled(&format!(

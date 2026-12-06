@@ -22,6 +22,28 @@ use crate::validate::RejectionCode;
 pub const AUDIT_FILE: &str = "resolutions.jsonl";
 
 const PROTOCOL_MD: &str = include_str!("../templates/protocol.md");
+
+/// Version of the protocol guide (`templates/protocol.md`) this ax ships.
+/// Raise it with every change to the template: [`Spool::init`] then
+/// refreshes every unmodified older copy (P04-R05-F05).
+pub const PROTOCOL_VERSION: u32 = 5;
+
+/// First line of a protocol guide ax wrote:
+/// `<!-- ax-offline-protocol v<version> blake3:<hash of the rest> -->`.
+/// The hash tells an unmodified copy from one a person edited.
+const PROTOCOL_STAMP_PREFIX: &str = "<!-- ax-offline-protocol v";
+
+/// Guides earlier ax versions wrote without a stamp (versions 1 to 4), as
+/// `(length, FNV-1a 64 hash)` of their text with LF line ends. A file equal
+/// to one of them is unmodified and refreshed; any other unstamped file is
+/// a person's and is kept.
+const LEGACY_PROTOCOLS: [(usize, u64); 4] = [
+    (4437, 0x07b6_4cc1_af78_c263),
+    (4502, 0xf05a_42cf_00f2_71a7),
+    (5496, 0x64cd_4ed7_1702_5ea5),
+    (6281, 0x06ba_fca8_cd60_55b2),
+];
+
 const EVENT_SCHEMA: &str = include_str!("../templates/event-v1.schema.json");
 const RECEIPT_SCHEMA: &str = include_str!("../templates/receipt-v1.schema.json");
 const SNAPSHOT_SCHEMA: &str = include_str!("../templates/snapshot-v1.schema.json");
@@ -178,11 +200,96 @@ pub enum PublishOutcome {
     AlreadyPublished,
 }
 
-/// What `init` created; existing files are never rewritten.
+/// What `init` created, kept and refreshed. Existing files are never
+/// rewritten, except the protocol guide when it is an unmodified copy of an
+/// older version.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct InitReport {
     pub created: Vec<String>,
     pub kept: Vec<String>,
+    /// Unmodified older copies replaced with the current version.
+    pub refreshed: Vec<String>,
+    /// Files that differ from what ax wrote (a person edited them, or a
+    /// newer ax wrote them): kept as they are, and also listed in `kept`.
+    pub modified: Vec<String>,
+}
+
+/// What [`Spool::refresh_protocol`] found in `protocol.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtocolGuide {
+    /// It was missing and was written.
+    Created,
+    /// It is the current version.
+    Current,
+    /// It was an unmodified older version and was replaced.
+    Refreshed,
+    /// It differs from every version ax wrote, or is not a regular file: a
+    /// person's edit, kept as it is.
+    Modified,
+    /// A newer ax wrote it: kept as it is.
+    Newer,
+}
+
+/// FNV-1a 64 of `text` with CRLF read as LF.
+fn fnv1a64(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.replace("\r\n", "\n").bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// blake3 hex of a guide body, with CRLF read as LF.
+fn guide_hash(body: &str) -> String {
+    blake3::hash(body.replace("\r\n", "\n").as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+/// The guide as this ax writes it: the stamp line, then the template.
+fn stamped_protocol() -> String {
+    format!(
+        "{PROTOCOL_STAMP_PREFIX}{PROTOCOL_VERSION} blake3:{} -->\n{PROTOCOL_MD}",
+        guide_hash(PROTOCOL_MD)
+    )
+}
+
+/// How the guide `text` relates to the one this ax ships.
+fn protocol_state(text: &str) -> ProtocolGuide {
+    let Some(rest) = text.strip_prefix(PROTOCOL_STAMP_PREFIX) else {
+        let normalized = text.replace("\r\n", "\n");
+        let fingerprint = (normalized.len(), fnv1a64(&normalized));
+        return if LEGACY_PROTOCOLS.contains(&fingerprint) {
+            ProtocolGuide::Refreshed
+        } else {
+            ProtocolGuide::Modified
+        };
+    };
+    let Some((stamp, body)) = rest.split_once('\n') else {
+        return ProtocolGuide::Modified;
+    };
+    let stamp = stamp.trim_end_matches('\r');
+    let parsed = stamp
+        .strip_suffix(" -->")
+        .and_then(|s| s.split_once(" blake3:"))
+        .and_then(|(version, hash)| version.parse::<u32>().ok().map(|v| (v, hash)));
+    let Some((version, hash)) = parsed else {
+        return ProtocolGuide::Modified;
+    };
+    if guide_hash(body) != hash {
+        return ProtocolGuide::Modified;
+    }
+    if version > PROTOCOL_VERSION {
+        return ProtocolGuide::Newer;
+    }
+    if version == PROTOCOL_VERSION
+        && body.replace("\r\n", "\n") == PROTOCOL_MD.replace("\r\n", "\n")
+    {
+        ProtocolGuide::Current
+    } else {
+        ProtocolGuide::Refreshed
+    }
 }
 
 /// A pending event that is complete and may be claimed.
@@ -230,9 +337,9 @@ pub struct SpoolStatus {
     /// permissions denied them at import. Not applied, not retried
     /// automatically; a person retries or dismisses them.
     pub unauthorized: usize,
-    /// Events in `synced/`: applied to ax (receipt `accepted` or
-    /// `already_imported`) and still archived. `pending` is spooled and not
-    /// applied yet.
+    /// Events applied to ax (receipt `accepted` or `already_imported`):
+    /// those still archived in `synced/` and those `prune` removed since,
+    /// whose receipts stay. `pending` is spooled and not applied yet.
     pub committed: usize,
     pub receipts: usize,
     /// Entries in `pending/` skipped because of their name or type.
@@ -294,8 +401,16 @@ impl Spool {
                 report.created.push(format!("{}/", dir.name()));
             }
         }
-        let files: [(&str, &str); 4] = [
-            ("protocol.md", PROTOCOL_MD),
+        match spool.refresh_protocol()? {
+            ProtocolGuide::Created => report.created.push("protocol.md".into()),
+            ProtocolGuide::Current => report.kept.push("protocol.md".into()),
+            ProtocolGuide::Refreshed => report.refreshed.push("protocol.md".into()),
+            ProtocolGuide::Modified | ProtocolGuide::Newer => {
+                report.kept.push("protocol.md".into());
+                report.modified.push("protocol.md".into());
+            }
+        }
+        let files: [(&str, &str); 3] = [
             ("schemas/event-v1.schema.json", EVENT_SCHEMA),
             ("schemas/receipt-v1.schema.json", RECEIPT_SCHEMA),
             ("schemas/snapshot-v1.schema.json", SNAPSHOT_SCHEMA),
@@ -329,6 +444,38 @@ impl Spool {
             }
         }
         Ok((spool, report))
+    }
+
+    /// Write `protocol.md` when it is missing, and replace it when it is an
+    /// unmodified copy of an older version (its stamp, or a known unstamped
+    /// version, says so). A copy a person edited, one a newer ax wrote, and
+    /// anything that is not a regular file are kept as they are.
+    pub fn refresh_protocol(&self) -> Result<ProtocolGuide> {
+        let path = self.root.join("protocol.md");
+        let current = stamped_protocol();
+        let state = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok(if write_new(&path, current.as_bytes())? {
+                    ProtocolGuide::Created
+                } else {
+                    // Written by someone else just now.
+                    ProtocolGuide::Current
+                });
+            }
+            Err(_) => return Ok(ProtocolGuide::Modified),
+            Ok(meta) if !meta.file_type().is_file() => return Ok(ProtocolGuide::Modified),
+            Ok(_) => match read_regular(&path, 1024 * 1024)
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+            {
+                Some(text) => protocol_state(&text),
+                None => ProtocolGuide::Modified,
+            },
+        };
+        if state == ProtocolGuide::Refreshed {
+            self.write_atomic(&path, current.as_bytes())?;
+        }
+        Ok(state)
     }
 
     /// The same spool with no cap on how many events one discovery returns.
@@ -998,8 +1145,8 @@ impl Spool {
         status.rejected = self.count_events(SpoolDir::Rejected)?;
         status.conflicts = self.count_events(SpoolDir::Conflicts)?;
         status.unauthorized = self.count_unauthorized()?;
-        status.committed = status.synced;
         status.receipts = self.count_events(SpoolDir::Receipts)?;
+        status.committed = self.count_committed(status.receipts)?;
         status.storage_bytes = self.storage_bytes()?;
         Ok(status)
     }
@@ -1022,6 +1169,37 @@ impl Spool {
                     .is_some_and(|r| r.status == crate::model::ReceiptStatus::Unauthorized)
             })
             .count())
+    }
+
+    /// Events applied to ax, including those `prune` already removed from
+    /// `synced/`: every receipt except the receipts of events that still
+    /// wait or were set aside (`pending/`, `processing/`, `rejected/`,
+    /// `conflicts/`). Receipts are never pruned, so the count does not drop
+    /// after a prune (P04-R05-F09). Costs one `stat` per waiting event, no
+    /// receipt is read.
+    fn count_committed(&self, receipts: usize) -> Result<usize> {
+        let receipt_dir = self.dir(SpoolDir::Receipts);
+        let mut undecided = std::collections::HashSet::new();
+        for dir in [
+            SpoolDir::Pending,
+            SpoolDir::Processing,
+            SpoolDir::Rejected,
+            SpoolDir::Conflicts,
+        ] {
+            let path = self.dir(dir);
+            let Ok(entries) = fs::read_dir(&path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Some(id) = event_stem(&entry.file_name()) else {
+                    continue;
+                };
+                if receipt_dir.join(format!("{id}.json")).is_file() {
+                    undecided.insert(id);
+                }
+            }
+        }
+        Ok(receipts.saturating_sub(undecided.len()))
     }
 
     fn count_events(&self, dir: SpoolDir) -> Result<usize> {

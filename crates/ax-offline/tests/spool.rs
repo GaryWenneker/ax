@@ -67,6 +67,8 @@ fn init_creates_the_layout_and_keeps_existing_files() {
     fs::write(spool.root().join("protocol.md"), "team notes").unwrap();
     let (_, again) = Spool::init(dir.path(), Some(PROJECT), Limits::default()).unwrap();
     assert!(again.created.is_empty(), "{:?}", again.created);
+    assert!(again.refreshed.is_empty(), "{:?}", again.refreshed);
+    assert_eq!(again.modified, vec!["protocol.md".to_string()]);
     assert_eq!(
         fs::read_to_string(spool.root().join("protocol.md")).unwrap(),
         "team notes"
@@ -76,6 +78,91 @@ fn init_creates_the_layout_and_keeps_existing_files() {
         let path = spool.root().join(format!("schemas/{name}-v1.schema.json"));
         serde_json::from_slice::<serde_json::Value>(&fs::read(path).unwrap()).unwrap();
     }
+}
+
+/// The sentence version 5 of the guide added; without it, the body is
+/// version 4 exactly as earlier ax versions wrote it (unstamped).
+const V5_SENTENCE: &str = " A time more\nthan 30 days before ax imports the event is kept as 30 days before the\nimport, so an event cannot date itself back further.";
+
+/// The guide body (without its stamp line) and the stamp line.
+fn guide(spool: &Spool) -> (String, String) {
+    let text = fs::read_to_string(spool.root().join("protocol.md")).unwrap();
+    let (stamp, body) = text.split_once('\n').unwrap();
+    (body.to_string(), stamp.to_string())
+}
+
+fn stamp(version: u32, body: &str) -> String {
+    format!(
+        "<!-- ax-offline-protocol v{version} blake3:{} -->\n{body}",
+        ax_offline::validate::content_hash(body.as_bytes())
+    )
+}
+
+// P04-R05-F05: the guide is versioned. An unmodified older copy (stamped,
+// or a known unstamped version) is refreshed; an edited copy and one a
+// newer ax wrote are kept and reported.
+#[test]
+fn init_refreshes_an_unmodified_older_protocol_guide() {
+    use ax_offline::spool::{ProtocolGuide, PROTOCOL_VERSION};
+    let dir = tempfile::tempdir().unwrap();
+    let (spool, report) = Spool::init(dir.path(), Some(PROJECT), Limits::default()).unwrap();
+    assert!(report.created.contains(&"protocol.md".to_string()));
+    let (current_body, current_stamp) = guide(&spool);
+    assert_eq!(
+        current_stamp,
+        stamp(PROTOCOL_VERSION, &current_body)
+            .lines()
+            .next()
+            .unwrap()
+    );
+    assert!(
+        current_body.contains(V5_SENTENCE),
+        "the template changed: update V5_SENTENCE"
+    );
+    assert_eq!(spool.refresh_protocol().unwrap(), ProtocolGuide::Current);
+    let path = spool.root().join("protocol.md");
+    let current = fs::read_to_string(&path).unwrap();
+
+    // Version 4 as ax wrote it, without a stamp, with LF or CRLF line ends.
+    let v4 = current_body.replace(V5_SENTENCE, "");
+    for legacy in [v4.clone(), v4.replace('\n', "\r\n")] {
+        fs::write(&path, &legacy).unwrap();
+        let (_, again) = Spool::init(dir.path(), Some(PROJECT), Limits::default()).unwrap();
+        assert_eq!(again.refreshed, vec!["protocol.md".to_string()]);
+        assert!(again.modified.is_empty(), "{:?}", again.modified);
+        assert_eq!(fs::read_to_string(&path).unwrap(), current);
+    }
+
+    // An older stamped version, unmodified: refreshed.
+    fs::write(&path, stamp(PROTOCOL_VERSION - 1, &v4)).unwrap();
+    assert_eq!(spool.refresh_protocol().unwrap(), ProtocolGuide::Refreshed);
+    assert_eq!(fs::read_to_string(&path).unwrap(), current);
+
+    // A stamped copy a person edited: kept and reported.
+    let edited = stamp(PROTOCOL_VERSION - 1, &v4).replace("## 5. Rules", "## 5. Our rules");
+    fs::write(&path, &edited).unwrap();
+    let (_, again) = Spool::init(dir.path(), Some(PROJECT), Limits::default()).unwrap();
+    assert_eq!(again.modified, vec!["protocol.md".to_string()]);
+    assert!(again.kept.contains(&"protocol.md".to_string()));
+    assert!(again.refreshed.is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+
+    // An edited unstamped copy is a person's too.
+    let notes = format!("{v4}\nOur team note.\n");
+    fs::write(&path, &notes).unwrap();
+    assert_eq!(spool.refresh_protocol().unwrap(), ProtocolGuide::Modified);
+    assert_eq!(fs::read_to_string(&path).unwrap(), notes);
+
+    // A newer ax wrote it: kept as it is.
+    let newer = stamp(PROTOCOL_VERSION + 1, "# A later guide\n");
+    fs::write(&path, &newer).unwrap();
+    assert_eq!(spool.refresh_protocol().unwrap(), ProtocolGuide::Newer);
+    assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+
+    // Missing: written again.
+    fs::remove_file(&path).unwrap();
+    assert_eq!(spool.refresh_protocol().unwrap(), ProtocolGuide::Created);
+    assert_eq!(fs::read_to_string(&path).unwrap(), current);
 }
 
 #[test]
@@ -445,6 +532,67 @@ fn prune_never_removes_unacknowledged_events() {
         .join(format!("{}.json", conflicted.event_id))
         .exists());
     assert_eq!(ids(&spool), vec![waiting.event_id.clone()]);
+}
+
+// P04-R05-F09: `committed` counts applied events by their receipts, so a
+// prune of `synced/` does not make committed events disappear from it.
+#[test]
+fn committed_stays_counted_after_a_prune() {
+    let dir = tempfile::tempdir().unwrap();
+    let spool = with_limits(
+        dir.path(),
+        Limits {
+            retention: Duration::from_secs(60),
+            ..Limits::default()
+        },
+    );
+    let accepted = decision(0);
+    let conflicted = decision(1);
+    let deferred = decision(2);
+    for e in [&accepted, &conflicted, &deferred] {
+        spool.publish(e).unwrap();
+    }
+    for (event, status, folder) in [
+        (&accepted, ReceiptStatus::Accepted, SpoolDir::Synced),
+        (
+            &conflicted,
+            ReceiptStatus::Unauthorized,
+            SpoolDir::Conflicts,
+        ),
+    ] {
+        let c = spool.claim(&event.event_id, "w").unwrap().unwrap();
+        spool
+            .complete(
+                c,
+                &Receipt::new(&event.event_id, PROJECT, status, "h"),
+                folder,
+                None,
+            )
+            .unwrap();
+    }
+    let c = spool.claim(&deferred.event_id, "w").unwrap().unwrap();
+    spool
+        .defer(
+            c,
+            &Receipt::new(&deferred.event_id, PROJECT, ReceiptStatus::Deferred, "h"),
+        )
+        .unwrap();
+    let before = spool.status(SystemTime::now()).unwrap();
+    assert_eq!(
+        (
+            before.committed,
+            before.synced,
+            before.unauthorized,
+            before.pending
+        ),
+        (1, 1, 1, 1),
+        "{before:?}"
+    );
+    assert_eq!(spool.prune(later(3600)).unwrap(), 1);
+    let after = spool.status(SystemTime::now()).unwrap();
+    assert_eq!(after.synced, 0, "{after:?}");
+    assert_eq!(after.committed, 1, "{after:?}");
+    assert_eq!((after.unauthorized, after.pending), (1, 1), "{after:?}");
 }
 
 // TEST-026, B.7: a full spool refuses new events and deletes nothing.

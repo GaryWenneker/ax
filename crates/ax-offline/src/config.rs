@@ -185,17 +185,41 @@ pub fn load(project_root: &Path) -> LoadedConfig {
     load_from(Some(&project_config_path(project_root)), user.as_deref())
 }
 
-fn read_section(path: &Path, warnings: &mut Vec<String>, sources: &mut Vec<PathBuf>) -> Section {
+/// Which configuration file a setting comes from (ADR-007: the machine
+/// decides, the project restricts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layer {
+    /// `~/.ax/config.json`.
+    Machine,
+    /// The project's `ax.json` (or `.ax.json`).
+    Project,
+}
+
+fn read_section(
+    path: &Path,
+    layer: Layer,
+    warnings: &mut Vec<String>,
+    sources: &mut Vec<PathBuf>,
+) -> Section {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Section::default();
     };
     let root: Value = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(_) => {
-            warnings.push(format!(
-                "{}: not valid JSON; offline defaults used",
-                path.display()
-            ));
+            // The same file as `load_transports` reads it (P04-C01-F03): a
+            // broken machine file forbids every transport, the offline one
+            // included; a broken project file restricts nothing.
+            warnings.push(match layer {
+                Layer::Machine => format!(
+                    "{}: not valid JSON; its offline settings are ignored, and every transport is forbidden until it is fixed",
+                    path.display()
+                ),
+                Layer::Project => format!(
+                    "{}: not valid JSON; its offline settings are ignored (the machine settings and defaults apply)",
+                    path.display()
+                ),
+            });
             return Section::default();
         }
     };
@@ -241,10 +265,10 @@ pub fn load_from(project_file: Option<&Path>, user_file: Option<&Path>) -> Loade
     let mut warnings = Vec::new();
     let mut sources = Vec::new();
     let user = user_file
-        .map(|p| read_section(p, &mut warnings, &mut sources))
+        .map(|p| read_section(p, Layer::Machine, &mut warnings, &mut sources))
         .unwrap_or_default();
     let local = project_file
-        .map(|p| read_section(p, &mut warnings, &mut sources))
+        .map(|p| read_section(p, Layer::Project, &mut warnings, &mut sources))
         .unwrap_or_default();
     let d = OfflineConfig::default();
     let w = &mut warnings;
@@ -695,11 +719,21 @@ fn parse_order(list: &[Value], shown: &str, warnings: &mut Vec<String>) -> Vec<T
 /// not a list is ignored (the file sets no order).
 ///
 /// A file that does not exist sets nothing (the defaults). A file that
-/// exists but cannot be read (permissions, not a file) or is not valid JSON
-/// fails closed too: it forbids every transport for its layer, with a
-/// warning, so a prohibition it may hold is never lost silently.
+/// exists but cannot be read (permissions, not a file) fails closed too: it
+/// forbids every transport for its layer, with a warning, so a prohibition
+/// it may hold is never lost silently.
+///
+/// A file that is not valid JSON (P04-C01-F03; ADR-007: the machine
+/// decides, the project restricts):
+/// - the machine file fails closed: it forbids every transport;
+/// - a project file cannot restrict anything: it is ignored with a loud
+///   warning (`ax status`, `ax_status`, `ax_offline status`), and the
+///   machine settings apply. A merge conflict in `ax.json` then no longer
+///   blocks every transport, and `config::load` reads the same file the
+///   same way (its offline settings are ignored).
 fn read_transports(
     path: &Path,
+    layer: Layer,
     warnings: &mut Vec<String>,
     sources: &mut Vec<PathBuf>,
 ) -> TransportsSection {
@@ -720,6 +754,12 @@ fn read_transports(
     };
     let root: Value = match serde_json::from_str(&text) {
         Ok(v) => v,
+        Err(_) if layer == Layer::Project => {
+            warnings.push(format!(
+                "{shown}: not valid JSON; its transports settings are ignored and the machine settings apply until it is fixed"
+            ));
+            return TransportsSection::default();
+        }
         Err(_) => {
             warnings.push(format!(
                 "{shown}: not valid JSON; this file forbids every transport"
@@ -775,7 +815,10 @@ fn read_transports(
 /// returns the settings read before. `Spool::publish` and every import ask
 /// for them, so preflight must not parse JSON each time. A file whose
 /// metadata cannot be read is never cached; it is read again (and fails
-/// closed).
+/// closed). A file modified less than `CACHE_SETTLE` (3 seconds) ago is
+/// read again on every call: on a filesystem with coarse modification
+/// times, a same-size edit within that window would otherwise keep the old
+/// settings (P04-C01-F04).
 pub fn load_transports(project_root: &Path) -> LoadedTransports {
     let machine = user_config_path();
     cached_transports(&project_config_path(project_root), machine.as_deref())
@@ -817,6 +860,23 @@ fn file_stamp(path: &Path) -> Result<FileStamp, ()> {
     }
 }
 
+/// How long after its last modification a configuration file is read again
+/// on every call instead of coming from the cache. Covers the coarsest
+/// common modification-time granularity (2 seconds on FAT).
+const CACHE_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether a file stamp tells versions apart: the file is absent, or was
+/// last modified at least [`CACHE_SETTLE`] ago (a time in the future is
+/// not settled either).
+fn settled(stamp: &FileStamp, now: std::time::SystemTime) -> bool {
+    match stamp {
+        None => true,
+        Some((modified, _)) => now
+            .duration_since(*modified)
+            .is_ok_and(|age| age >= CACHE_SETTLE),
+    }
+}
+
 type TransportsKey = (PathBuf, Option<PathBuf>);
 type TransportsEntry = (FileStamp, Option<FileStamp>, LoadedTransports);
 type TransportsCache = std::sync::Mutex<std::collections::HashMap<TransportsKey, TransportsEntry>>;
@@ -840,13 +900,20 @@ fn cached_transports(project_file: &Path, machine_file: Option<&Path>) -> Loaded
         project_file.to_path_buf(),
         machine_file.map(Path::to_path_buf),
     );
-    if let Some((p, m, loaded)) = transports_cache()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&key)
-    {
-        if *p == project_stamp && *m == machine_stamp {
-            return loaded.clone();
+    let now = std::time::SystemTime::now();
+    let unchanged_long_enough = settled(&project_stamp, now)
+        && machine_stamp
+            .as_ref()
+            .is_none_or(|stamp| settled(stamp, now));
+    if unchanged_long_enough {
+        if let Some((p, m, loaded)) = transports_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&key)
+        {
+            if *p == project_stamp && *m == machine_stamp {
+                return loaded.clone();
+            }
         }
     }
     let loaded = load_transports_from(Some(project_file), machine_file);
@@ -881,10 +948,10 @@ pub fn load_transports_from(
     let mut warnings = Vec::new();
     let mut sources = Vec::new();
     let machine = machine_file
-        .map(|p| read_transports(p, &mut warnings, &mut sources))
+        .map(|p| read_transports(p, Layer::Machine, &mut warnings, &mut sources))
         .unwrap_or_default();
     let project = project_file
-        .map(|p| read_transports(p, &mut warnings, &mut sources))
+        .map(|p| read_transports(p, Layer::Project, &mut warnings, &mut sources))
         .unwrap_or_default();
     let machine_order = machine
         .order
@@ -1270,23 +1337,25 @@ mod tests {
         assert_eq!(loaded.warnings.len(), 1);
     }
 
-    /// P04-R05-F06: a file that exists but cannot be read or parsed forbids
-    /// every transport for its layer; only a missing file means defaults.
+    /// P04-R05-F06: a file that exists but cannot be read forbids every
+    /// transport for its layer, and so does a machine file that is not
+    /// valid JSON; only a missing file means defaults.
     #[test]
     fn an_unreadable_or_broken_file_forbids_every_transport() {
-        for (machine, project) in [(Some("{not json"), None), (None, Some("{not json"))] {
-            let loaded = transports(machine, project);
-            assert!(loaded.config.order.is_empty(), "{:?}", loaded.config);
-            assert_eq!(loaded.config.permissions, Permissions::NONE);
-            assert!(
-                loaded
-                    .warnings
-                    .iter()
-                    .any(|w| w.contains("not valid JSON; this file forbids every transport")),
-                "{:?}",
-                loaded.warnings
-            );
-        }
+        let loaded = transports(Some("{not json"), None);
+        assert!(loaded.config.order.is_empty(), "{:?}", loaded.config);
+        assert_eq!(loaded.config.permissions, Permissions::NONE);
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("not valid JSON; this file forbids every transport")),
+            "{:?}",
+            loaded.warnings
+        );
+        // A broken machine file wins over a valid project file.
+        let loaded = transports(Some("{not json"), Some(r#"{"transports":{"mcp":true}}"#));
+        assert_eq!(loaded.config.permissions, Permissions::NONE);
         // A directory where the file should be: it exists, but cannot be read.
         let dir = tempfile::tempdir().unwrap();
         let unreadable = dir.path().join("ax.json");
@@ -1304,6 +1373,93 @@ mod tests {
         let loaded = load_transports_from(Some(&missing), Some(&missing));
         assert_eq!(loaded.config, TransportConfig::default());
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    /// P04-C01-F03 (ADR-007): a project file that is not valid JSON cannot
+    /// restrict anything. Its transports and offline settings are ignored
+    /// with a warning, and the machine settings apply; the machine's own
+    /// prohibitions stay in force.
+    #[test]
+    fn a_broken_project_file_falls_back_to_the_machine_settings() {
+        let loaded = transports(None, Some("{not json"));
+        assert_eq!(loaded.config, TransportConfig::default());
+        assert!(loaded.sources.is_empty(), "{:?}", loaded.sources);
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("not valid JSON") && w.contains("the machine settings apply")),
+            "{:?}",
+            loaded.warnings
+        );
+        let loaded = transports(
+            Some(r#"{"transports":{"rest":false,"order":["cli","mcp","rest","offline"]}}"#),
+            Some("<<<<<<< HEAD\n{\"transports\":{\"mcp\":false}}"),
+        );
+        assert_eq!(loaded.config.order, vec![Cli, Mcp, Spool]);
+        assert_eq!(loaded.config.forbidden(), vec![Rest]);
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        // `config::load` reads the same file the same way.
+        let dir = tempfile::tempdir().unwrap();
+        let project = write(dir.path(), "ax.json", "{not json");
+        let machine = write(
+            dir.path(),
+            "machine.json",
+            r#"{"offline":{"retention_days":9}}"#,
+        );
+        let offline = load_from(Some(&project), Some(&machine));
+        assert_eq!(offline.config.retention_days, 9);
+        assert!(offline.config.enabled);
+        assert!(
+            offline
+                .warnings
+                .iter()
+                .any(|w| w.contains("the machine settings and defaults apply")),
+            "{:?}",
+            offline.warnings
+        );
+        let broken_machine = load_from(None, Some(&project));
+        assert!(
+            broken_machine
+                .warnings
+                .iter()
+                .any(|w| w.contains("every transport is forbidden")),
+            "{:?}",
+            broken_machine.warnings
+        );
+    }
+
+    /// P04-C01-F04: an edit that keeps the size, made within the coarse
+    /// modification-time window, is seen at once: a file changed less than
+    /// `CACHE_SETTLE` ago is never served from the cache.
+    #[test]
+    fn a_same_size_edit_within_the_mtime_window_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = write(dir.path(), "ax.json", r#"{"transports":{"mcp":false}}"#);
+        let modified = std::fs::metadata(&project).unwrap().modified().unwrap();
+        let first = cached_transports(&project, None);
+        assert!(!first.config.permissions.mcp);
+        // Same size, and the same modification time as a coarse
+        // filesystem would record it.
+        std::fs::write(&project, r#"{"transports":{"cli":false}}"#).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&project)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let second = cached_transports(&project, None);
+        assert!(second.config.permissions.mcp, "{:?}", second.config);
+        assert!(!second.config.permissions.cli, "{:?}", second.config);
+        // A settled stamp is trusted; a recent or future one is not.
+        let now = std::time::SystemTime::now();
+        assert!(settled(&None, now));
+        assert!(settled(&Some((now - CACHE_SETTLE, 1)), now));
+        assert!(!settled(
+            &Some((now - std::time::Duration::from_secs(1), 1)),
+            now
+        ));
+        assert!(!settled(&Some((now + CACHE_SETTLE, 1)), now));
     }
 
     #[test]

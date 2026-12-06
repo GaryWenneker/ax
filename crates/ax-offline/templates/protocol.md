@@ -71,7 +71,9 @@ something, write a new event. Never touch `processing/`, `synced/`,
 
 `created_at` is optional; set it to the moment you write the event (UTC,
 RFC 3339). ax keeps it as the time of the memory, session or turn. A time
-before 2000 or more than a day ahead makes the event invalid. `agent_chat_id`
+before 2000 or more than a day ahead makes the event invalid. A time more
+than 30 days before ax imports the event is kept as 30 days before the
+import, so an event cannot date itself back further. `agent_chat_id`
 (your own chat id) is optional and kept with the session. `depends_on` (a
 list of earlier `event_id`s) is optional. Unknown top-level fields make the
 event invalid.

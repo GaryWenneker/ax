@@ -349,7 +349,9 @@ async fn status_reports_counts_project_and_config_warnings() {
 async fn the_agent_chat_id_and_capture_time_are_kept_with_the_session() {
     let p = project(None).await;
     let spool = p.spool();
-    let captured = "2026-11-20T09:00:00Z";
+    // Days before the import, inside the capture window (P04-R05-F07).
+    let captured = &(chrono::Utc::now() - chrono::Duration::days(16))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let mut e = p.event(
         EventType::SessionStarted,
         0,

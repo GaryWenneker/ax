@@ -307,16 +307,29 @@ pub fn parse_created_at(value: &str) -> Option<i64> {
         .map(|t| t.timestamp_millis())
 }
 
-/// The capture time of an event in Unix milliseconds, never later than
-/// `now_ms` (skew within [`MAX_CLOCK_SKEW_MS`] is clamped). `None` when the
+/// How far before the import `created_at` is kept (30 days, the default
+/// retention of imported events). An earlier time is recorded as the import
+/// time minus this window (P04-R05-F07): an agent that worked offline for
+/// up to a month keeps its real capture times, while an event, forged or
+/// not, can never date a memory, session or turn further back than that.
+/// Events are not refused for it: a long wait (an unresolved project, a
+/// dependency) must not lose the work.
+pub const MAX_CAPTURE_AGE_MS: i64 = 30 * 24 * 3600 * 1000;
+
+/// The capture time of an event in Unix milliseconds, within
+/// `now_ms - MAX_CAPTURE_AGE_MS ..= now_ms`: skew within
+/// [`MAX_CLOCK_SKEW_MS`] is clamped to `now_ms`, and a time further back
+/// than [`MAX_CAPTURE_AGE_MS`] to the start of that window. `None` when the
 /// event carries no readable `created_at`; importers then use the import
 /// time. Validation has already rejected unreadable and far-off values.
 pub fn capture_time_ms(event: &Event, now_ms: i64) -> Option<i64> {
+    // Never above `now_ms`, so the clamp below cannot panic.
+    let earliest = now_ms.saturating_sub(MAX_CAPTURE_AGE_MS);
     event
         .created_at
         .as_deref()
         .and_then(parse_created_at)
-        .map(|ms| ms.min(now_ms))
+        .map(|ms| ms.clamp(earliest, now_ms))
 }
 
 fn check_shape(value: &Value, path: &str, depth: usize, limits: &Limits) -> Result<(), Rejection> {
@@ -863,11 +876,41 @@ mod tests {
         v["created_at"] = json!("2026-12-03T11:48:00Z");
         let event = check(&v).unwrap().event;
         let expected = parse_created_at("2026-12-03T11:48:00Z").unwrap();
-        assert_eq!(capture_time_ms(&event, i64::MAX), Some(expected));
+        let day = 24 * 3600 * 1000;
+        assert_eq!(capture_time_ms(&event, expected + day), Some(expected));
         assert_eq!(capture_time_ms(&event, expected - 5), Some(expected - 5));
         v.as_object_mut().unwrap().remove("created_at");
         let event = check(&v).unwrap().event;
         assert_eq!(capture_time_ms(&event, 1), None);
+    }
+
+    /// P04-R05-F07: a capture time is kept up to 30 days before the import;
+    /// an older one is recorded at the start of that window, so an event
+    /// cannot backdate a memory by years.
+    #[test]
+    fn the_capture_time_is_bounded_below_by_the_import_window() {
+        let mut v = base("decision.recorded", json!({"body": "b"}));
+        v["created_at"] = json!("2026-12-03T11:48:00Z");
+        let event = check(&v).unwrap().event;
+        let captured = parse_created_at("2026-12-03T11:48:00Z").unwrap();
+        let day = 24 * 3600 * 1000;
+        // Imported 29 days later: the real capture time is kept.
+        assert_eq!(capture_time_ms(&event, captured + 29 * day), Some(captured));
+        // Exactly at the edge of the window: kept.
+        let edge = captured + MAX_CAPTURE_AGE_MS;
+        assert_eq!(capture_time_ms(&event, edge), Some(captured));
+        // Imported a year later: recorded 30 days before the import.
+        let late = captured + 365 * day;
+        assert_eq!(
+            capture_time_ms(&event, late),
+            Some(late - MAX_CAPTURE_AGE_MS)
+        );
+        // A forged time from 2001 is valid, but cannot date the memory back.
+        v["created_at"] = json!("2001-01-01T00:00:00Z");
+        let forged = check(&v).unwrap().event;
+        let now = chrono::Utc::now().timestamp_millis();
+        let kept = capture_time_ms(&forged, now).unwrap();
+        assert_eq!(kept, now - MAX_CAPTURE_AGE_MS);
     }
 
     #[test]

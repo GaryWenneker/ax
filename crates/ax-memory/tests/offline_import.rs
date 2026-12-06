@@ -518,8 +518,11 @@ fn now_ms() -> i64 {
 #[tokio::test]
 async fn memories_sessions_and_turns_keep_the_time_the_agent_captured_them() {
     let (tmp, db, spool, project) = open().await;
-    let captured = "2026-11-20T09:00:00Z";
-    let ended = "2026-11-20T09:05:00Z";
+    // Days before the import, inside the capture window (P04-R05-F07).
+    let start = chrono::Utc::now() - chrono::Duration::days(16);
+    let captured = &start.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let ended =
+        &(start + chrono::Duration::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let at = ax_offline::validate::parse_created_at(captured).unwrap();
     let end_at = ax_offline::validate::parse_created_at(ended).unwrap();
 
@@ -835,4 +838,263 @@ async fn an_operation_writes_its_memory_and_record_together() {
     .await
     .unwrap();
     assert_eq!(cue, 1);
+}
+
+fn note(body: &str) -> ax_memory::RememberInput {
+    ax_memory::RememberInput {
+        title: "".into(),
+        body: body.into(),
+        kind: None,
+        tags: vec![],
+        files: vec![],
+        source: Some("mcp".into()),
+    }
+}
+
+/// P04-R05-F09: an operation stores session and turn as `ax remember`
+/// does: `''` (the columns are `NOT NULL DEFAULT ''`), never NULL.
+#[tokio::test]
+async fn an_operation_stores_session_and_turn_as_the_online_path_does() {
+    let (_tmp, db, _spool, _project) = open().await;
+    let (op, _) =
+        ax_memory::offline::remember_operation(db.pool(), "op-parity-1", note("Operation."), &[])
+            .await
+            .unwrap();
+    let plain = ax_memory::remember(db.pool(), note("Plain."))
+        .await
+        .unwrap();
+    for id in [&op.id, &plain.id] {
+        let (session, turn): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT session_id, turn_id FROM memories WHERE id = ?")
+                .bind(id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        assert_eq!(
+            (session.as_deref(), turn.as_deref()),
+            (Some(""), Some("")),
+            "{id}"
+        );
+    }
+}
+
+/// P04-R05-F09: a committed operation whose memory was deleted or purged
+/// is never applied again, and an id a purge tombstoned is refused; the
+/// ledger row stays, so the operation still counts as committed.
+#[tokio::test]
+async fn a_committed_operation_whose_memory_is_gone_is_not_applied_again() {
+    let (_tmp, db, _spool, _project) = open().await;
+    let pool = db.pool();
+    for (op, purge) in [("op-deleted-1", false), ("op-purged-1", true)] {
+        ax_memory::offline::remember_operation(pool, op, note("Then removed."), &[])
+            .await
+            .unwrap();
+        if purge {
+            assert!(ax_memory::purge_memory(pool, op).await.unwrap());
+        } else {
+            assert!(ax_memory::store::delete(pool, op).await.unwrap());
+        }
+        let err = ax_memory::offline::remember_operation(pool, op, note("Again."), &[])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("already committed"), "{op}: {err}");
+        assert!(ax_memory::get(pool, op).await.unwrap().is_none(), "{op}");
+        let ledger: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM offline_applied WHERE event_id = ?")
+                .bind(op)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(ledger, 1, "{op}");
+    }
+    // A tombstone without an operation (a purged memory that had this id).
+    sqlx::query("INSERT INTO memory_tombstones (memory_id, purged_at) VALUES (?, 1)")
+        .bind("op-tombstoned-1")
+        .execute(pool)
+        .await
+        .unwrap();
+    let err = ax_memory::offline::remember_operation(pool, "op-tombstoned-1", note("No."), &[])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("deleted memory"), "{err}");
+    assert!(ax_memory::get(pool, "op-tombstoned-1")
+        .await
+        .unwrap()
+        .is_none());
+}
+
+fn memory_writer() -> ax_offline::Submitter {
+    ax_offline::Submitter::Remote(ax_offline::RemoteGrants {
+        write: true,
+        admin: false,
+        client_scopes: Some(vec!["memory:write".into()]),
+    })
+}
+
+fn checked_event(project: &str, e: &Event) -> ax_offline::Validated {
+    let bytes = serde_json::to_vec(e).unwrap();
+    validate_event(&bytes, &e.event_id, Some(project), &Limits::default()).unwrap()
+}
+
+/// P04-C01-F01: a submitter record binds the authority to the bytes that
+/// were uploaded. A record written for other bytes under the same id (an
+/// upload that reused the id of an event already pending) does not change
+/// that event's authority.
+#[tokio::test]
+async fn a_submitter_record_applies_only_to_the_bytes_it_was_uploaded_with() {
+    let (tmp, db, _spool, project) = open().await;
+    let spec = event(
+        &project,
+        EventType::SpecCreated,
+        0,
+        json!({"title": "Local spec", "body": "Written on this machine."}),
+    );
+    let checked = checked_event(&project, &spec);
+    let mut importer = DbImporter::new(db.pool()).with_root(tmp.path());
+    let record = |hash: &str| ax_memory::offline::SubmitterRecord {
+        submitter: memory_writer(),
+        content_hash: Some(hash.to_string()),
+        principal: None,
+    };
+    ax_memory::offline::record_submitter_for(db.pool(), &spec.event_id, &record("other-bytes"))
+        .await
+        .unwrap();
+    assert_eq!(importer.permitted(&checked).await.unwrap(), None);
+    ax_memory::offline::record_submitter_for(
+        db.pool(),
+        &spec.event_id,
+        &record(&checked.content_hash),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        importer.permitted(&checked).await.unwrap().as_deref(),
+        Some("submitter_not_permitted: ax_spec_create")
+    );
+}
+
+/// P04-C01-F02: with a registered check, the principal an event was
+/// uploaded by is checked again at import; a revoked one is denied, an
+/// undecidable one fails closed, and without a check the stored grants
+/// apply.
+#[tokio::test]
+async fn the_uploading_principal_is_checked_again_at_import() {
+    use ax_memory::offline::{PrincipalStatus, SubmitterRecord};
+    let (tmp, db, _spool, project) = open().await;
+    let mut importer = DbImporter::new(db.pool()).with_root(tmp.path());
+    let mut uploaded = Vec::new();
+    for (sequence, principal) in [
+        (0, "client:active"),
+        (1, "client:revoked"),
+        (2, "client:unreachable"),
+    ] {
+        let e = event(
+            &project,
+            EventType::DecisionRecorded,
+            sequence,
+            json!({"body": format!("Uploaded by {principal}.")}),
+        );
+        let checked = checked_event(&project, &e);
+        ax_memory::offline::record_submitter_for(
+            db.pool(),
+            &e.event_id,
+            &SubmitterRecord {
+                submitter: memory_writer(),
+                content_hash: Some(checked.content_hash.clone()),
+                principal: Some(principal.to_string()),
+            },
+        )
+        .await
+        .unwrap();
+        uploaded.push(checked);
+    }
+    let check: ax_memory::offline::PrincipalCheck = std::sync::Arc::new(|principal: String| {
+        Box::pin(async move {
+            match principal.as_str() {
+                "client:revoked" => PrincipalStatus::Revoked,
+                "client:unreachable" => PrincipalStatus::Unavailable,
+                _ => PrincipalStatus::Active,
+            }
+        }) as std::pin::Pin<Box<dyn std::future::Future<Output = PrincipalStatus> + Send>>
+    });
+    ax_memory::offline::set_principal_check(Some(check));
+    let mut denials = Vec::new();
+    for checked in &uploaded {
+        denials.push(importer.permitted(checked).await.unwrap());
+    }
+    ax_memory::offline::set_principal_check(None);
+    assert_eq!(
+        denials,
+        vec![
+            None,
+            Some("submitter_revoked".to_string()),
+            Some("submitter_unverifiable".to_string()),
+        ]
+    );
+    // Without a check, only the stored grants decide.
+    for checked in &uploaded {
+        assert_eq!(importer.permitted(checked).await.unwrap(), None);
+    }
+}
+
+async fn submitter_keys(pool: &sqlx::SqlitePool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT key FROM project_metadata
+         WHERE key >= 'offline_submitter:' AND key < 'offline_submitter;' ORDER BY key",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// P04-C01-F05: submitter records are pruned once no import needs them:
+/// applied events and events gone from the spool. Records of events set
+/// aside (a person may retry them) and fresh records stay.
+#[tokio::test]
+async fn submitter_records_are_pruned_once_no_import_needs_them() {
+    let (tmp, db, spool, project) = open().await;
+    let pool = db.pool();
+    let applied = event(
+        &project,
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "Uploaded and applied."}),
+    );
+    let refused = event(
+        &project,
+        EventType::SpecCreated,
+        1,
+        json!({"title": "Uploaded spec", "body": "Not for a memory writer."}),
+    );
+    for e in [&applied, &refused] {
+        ax_memory::offline::record_submitter(pool, &e.event_id, &memory_writer())
+            .await
+            .unwrap();
+        spool.publish(e).unwrap();
+    }
+    ax_memory::offline::record_submitter(pool, "gone-from-the-spool", &memory_writer())
+        .await
+        .unwrap();
+    let report = sync(tmp.path(), &db).await;
+    assert_eq!((report.accepted, report.unauthorized), (1, 1), "{report:?}");
+    assert_eq!(submitter_keys(pool).await.len(), 3);
+    // Fresh records are never pruned: an upload may be about to publish.
+    assert_eq!(
+        ax_memory::offline::prune_submitters(pool, &spool, ax_memory::offline::SUBMITTER_MIN_AGE)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        ax_memory::offline::prune_submitters(pool, &spool, std::time::Duration::ZERO)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        submitter_keys(pool).await,
+        vec![format!("offline_submitter:{}", refused.event_id)]
+    );
 }
