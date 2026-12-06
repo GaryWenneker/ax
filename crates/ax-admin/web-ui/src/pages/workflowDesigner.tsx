@@ -541,6 +541,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
                   onClick={() => setSelection({ type: 'edge', from: e.from, to: e.to })}
                   onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelection({ type: 'edge', from: e.from, to: e.to }); } }}>
                   <path d={routePath(points)} className="wf-edge-hit" />
+                  <path d={routePath(points)} className="wf-edge-focus" aria-hidden="true" />
                   <path d={routePath(points)} className="wf-edge-line" markerEnd="url(#wf-arrow)" />
                   <rect className="wf-edge-handle" x={middle.x - 8} y={middle.y - 8} width={16} height={16} />
                 </g>

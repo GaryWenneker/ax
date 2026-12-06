@@ -553,3 +553,90 @@ async fn a_node_that_cannot_be_read_is_a_problem_on_it_and_the_rest_is_checked()
         "{problems:#?}"
     );
 }
+
+/// Review round 21 of SPEC-10: only what an unread node's settings decide
+/// waits for it; its id, its needs, its guard and every other node are
+/// checked as they are.
+#[tokio::test]
+async fn an_unread_node_hides_nothing_that_does_not_depend_on_its_settings() {
+    let f = fixture().await;
+    let has = |problems: &[workflow::Problem], node: &str, text: &str| {
+        problems
+            .iter()
+            .any(|p| p.node.as_deref() == Some(node) && p.message.contains(text))
+    };
+    let check = |body: serde_json::Value| {
+        let registry = &f.registry;
+        async move { workflow::check(registry, &body).await.unwrap() }
+    };
+    // F1: a duplicate id, one copy unread: the readable copy is checked.
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "a", "kind": "approval" },
+        { "id": "x", "kind": "wait", "secs": 0, "needs": ["a", "ghost"] },
+        { "id": "x", "kind": "wait", "needs": ["a"] }
+    ] }))
+    .await;
+    assert!(has(&problems, "x", "secs is required"), "{problems:#?}");
+    assert!(
+        has(&problems, "x", "two nodes share the id x"),
+        "{problems:#?}"
+    );
+    assert!(has(&problems, "x", "needs ghost"), "{problems:#?}");
+    assert!(
+        problems.iter().any(|p| p.node.as_deref() == Some("x")
+            && p.field == "secs"
+            && !p.message.contains("required")),
+        "{problems:#?}"
+    );
+    // F1: the unread node's own needs and id are checked.
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "a", "kind": "approval" },
+        { "id": "b", "kind": "wait", "needs": ["a", "nowhere"] },
+        { "id": "Bad Id!", "kind": "wait", "needs": ["a"] }
+    ] }))
+    .await;
+    assert!(has(&problems, "b", "needs nowhere"), "{problems:#?}");
+    assert!(has(&problems, "Bad Id!", "is not valid"), "{problems:#?}");
+    // F2: the string needs of an unread node count; nothing is falsely unconnected.
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "a", "kind": "approval" },
+        { "id": "b", "kind": "wait", "secs": 5, "needs": ["a", 1] }
+    ] }))
+    .await;
+    assert!(has(&problems, "b", ""), "{problems:#?}");
+    assert!(!has(&problems, "a", "not connected"), "{problems:#?}");
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "a", "kind": "approval" },
+        { "id": "b", "kind": "wait", "secs": 5, "needs": "a" }
+    ] }))
+    .await;
+    assert!(!has(&problems, "a", "not connected"), "{problems:#?}");
+    // F3: a guard that tests the unread node is checked, except for its field.
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "a", "kind": "approval" },
+        { "id": "b", "kind": "wait", "needs": ["a"] },
+        { "id": "c", "kind": "approval", "needs": ["a"], "when": { "node": "b", "outcome": "maybe" } },
+        { "id": "d", "kind": "approval", "needs": ["b"], "when": { "node": "b", "outcome": "maybe" } },
+        { "id": "e", "kind": "approval", "needs": ["b"], "when": { "node": "b", "field": "ok" } }
+    ] }))
+    .await;
+    assert!(
+        has(&problems, "c", "so it must also need it"),
+        "{problems:#?}"
+    );
+    assert!(has(&problems, "d", "completed or failed"), "{problems:#?}");
+    assert!(!has(&problems, "e", ""), "{problems:#?}");
+    // F4: a mapping to the unread node is checked, except for its output fields.
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "a", "kind": "approval" },
+        { "id": "b", "kind": "wait", "needs": ["a"] },
+        { "id": "c", "kind": "agent", "agent": "inspector", "needs": ["a"],
+          "prompt": "x {{nodes.b.output.f}} {{nodes.b.junk}}" },
+        { "id": "d", "kind": "agent", "agent": "inspector", "needs": ["b"],
+          "prompt": "x {{nodes.b.output.f}}" }
+    ] }))
+    .await;
+    assert!(has(&problems, "c", "not an ancestor"), "{problems:#?}");
+    assert!(has(&problems, "c", "nodes.b.junk is not"), "{problems:#?}");
+    assert!(!has(&problems, "d", "nodes.b."), "{problems:#?}");
+}

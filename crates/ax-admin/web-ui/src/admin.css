@@ -277,7 +277,11 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .wf-edge--guarded .wf-edge-line { stroke-dasharray: 6 4; }
 .wf-edge.is-related .wf-edge-line { stroke: var(--text); stroke-width: 2.5; }
 .wf-edge.has-problem .wf-edge-line { stroke: var(--danger); }
-.wf-edge.is-selected .wf-edge-line, .wf-edge:focus-visible .wf-edge-line { stroke: var(--text-hi); stroke-width: 3; }
+.wf-edge.is-selected .wf-edge-line { stroke: var(--text-hi); stroke-width: 3; }
+/* The keyboard focus is a halo along the edge, apart from the selected line (10-R21 A3). */
+.wf-edge-focus { fill: none; stroke: none; stroke-width: 8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.wf-edge:focus-visible .wf-edge-focus { stroke: var(--accent-text); }
+@media (forced-colors: active) { .wf-edge:focus-visible .wf-edge-focus { stroke: Highlight; } }
 .wf-arrow { fill: var(--text-dim); }
 .wf-edge-label-bg { fill: var(--bg-panel); stroke: var(--border-hi); }
 .wf-edge-label { fill: var(--text); font-family: var(--font-mono); font-size: 10.5px; }

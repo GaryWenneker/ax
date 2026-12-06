@@ -97,14 +97,25 @@ export default function Dialog({ title, subtitle, onClose, children, footer, siz
     document.addEventListener('keydown', onKey, true);
     // A focused control that goes away leaves the focus on <body>, outside this modal dialog
     // (WCAG 2.4.3, review 08-5): the dialog itself takes it, so the next Tab starts inside.
+    // A focused control that is disabled while its change is on its way loses the focus too: the
+    // dialog holds it meanwhile, and gives it back to the control once it is enabled (10-R21 A1, A2).
+    let last: HTMLElement | null = null;
+    const onFocusIn = (event: FocusEvent) => { if (event.target instanceof HTMLElement) last = event.target; };
+    el?.addEventListener('focusin', onFocusIn);
     const lost = new MutationObserver(() => {
       if (stack[stack.length - 1] !== self || !el) return;
       const active = document.activeElement;
-      if (active === null || active === document.body) el.focus();
+      const gone = active === null || active === document.body;
+      const disabled = active instanceof HTMLElement && el.contains(active) && active.matches(':disabled');
+      if (!gone && !disabled) return;
+      const back = last;
+      el.focus();
+      if (back && back !== el && back.isConnected && el.contains(back)) returnWhenEnabled(back, el);
     });
-    if (el) lost.observe(el, { childList: true, subtree: true });
+    if (el) lost.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
     return () => {
       lost.disconnect();
+      el?.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('keydown', onKey, true);
       stack.splice(stack.indexOf(self), 1);
       if (before?.isConnected) {

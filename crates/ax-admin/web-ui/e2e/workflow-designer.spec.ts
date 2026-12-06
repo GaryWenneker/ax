@@ -2350,3 +2350,93 @@ test('10-R20 A2, A3: a dialog gives the focus back to what opened it, after a re
   await expect(reject).toBeFocused();
   await page.unroute(TOOL);
 });
+
+// Review round 21 of SPEC-10: a control that is disabled while its change is on its way gets the focus
+// back when the change is refused, every time; a focused edge looks different from a selected one.
+
+test('10-R21 A1, A2: after a refused Retry or Reject, twice in a row, the focus is back on the button, never on the page', async ({ page }) => {
+  test.setTimeout(180_000);
+  storeWorkflow({ id: 'e2e-r21-retry', name: 'E2E r21 retry', nodes: [
+    { id: 'flaky', kind: 'agent', agent: 'e2e-writer', prompt: 'E2E-FAIL-ON-REQUEST please', retries: 0 },
+  ] });
+  storeWorkflow({ id: 'e2e-r21-reject', name: 'E2E r21 reject', nodes: [{ id: 'gate', kind: 'approval' }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  const retryRun = startRun('e2e-r21-retry');
+  const rejectRun = startRun('e2e-r21-reject');
+  await page.route(TOOL, async (route) => {
+    const sent = route.request().postData() ?? '';
+    if (sent.includes('"workflowRetry"') || sent.includes('"workflowReject"')) {
+      await new Promise((done) => setTimeout(done, 500));
+      await route.fulfill({ json: { text: 'orchestration: e2e refusal', structuredContent: null, isError: true } });
+      return;
+    }
+    await route.continue();
+  });
+  const onBody = () => page.evaluate(() => document.activeElement === null || document.activeElement === document.body);
+
+  // Retry has no question: its own button is disabled while it is on its way (A1).
+  await openRun(page, 'e2e-r21-retry', retryRun);
+  await expectState(page, 'flaky', 'failed', 'Failed');
+  await runNode(page, 'flaky').click();
+  const retry = runPanel(page).getByRole('button', { name: 'Retry flaky' });
+  for (let i = 1; i <= 2; i += 1) {
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expect(retry).toBeDisabled();
+    expect(await onBody(), `focus on the page while retry ${i} is on its way`).toBe(false);
+    await expect(retry).toBeEnabled();
+    await expect(retry, `focus after refused retry ${i}`).toBeFocused();
+  }
+
+  // Reject's own Reject button is disabled while it is on its way; the dialog stays open (A2).
+  await openRun(page, 'e2e-r21-reject', rejectRun);
+  await expectState(page, 'gate', 'approval-required', 'Approval required');
+  await runNode(page, 'gate').click();
+  await runPanel(page).getByRole('button', { name: 'Reject gate' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Reject gate?' });
+  await dialog.locator('textarea').fill('not now');
+  // Its name is "Reject…" while it is on its way.
+  const send = dialog.locator('button[type="submit"]');
+  await expect(send).toHaveText('Reject');
+  for (let i = 1; i <= 2; i += 1) {
+    await send.focus();
+    await page.keyboard.press('Enter');
+    await expect(send).toBeDisabled();
+    expect(await onBody(), `focus on the page while reject ${i} is on its way`).toBe(false);
+    await expect(dialog.getByRole('alert')).toContainText('e2e refusal');
+    await expect(send).toBeEnabled();
+    await expect(send, `focus after refused reject ${i}`).toBeFocused();
+  }
+  await page.keyboard.press('Escape');
+  await page.unroute(TOOL);
+});
+
+test('10-R21 A3: a focused edge has its own focus ring, apart from the selected edge', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r21-edge', name: 'E2E r21 edge', nodes: [
+    { id: 'a', kind: 'wait', secs: 5 }, { id: 'b', kind: 'wait', secs: 5, needs: ['a'] }, { id: 'c', kind: 'wait', secs: 5, needs: ['a'] },
+  ] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Edit e2e-r21-edge' }).click();
+  const ab = page.locator('[data-edge="a→b"]');
+  const ac = page.locator('[data-edge="a→c"]');
+  const ring = (edge: Locator) => edge.evaluate((g) => {
+    const halo = g.querySelector('.wf-edge-focus');
+    return halo ? getComputedStyle(halo).stroke : null;
+  });
+  await ab.focus();
+  await page.keyboard.press('Enter');
+  await expect(ab).toHaveAttribute('aria-pressed', 'true');
+  await ac.focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(ac).toBeFocused();
+  await expect(ac).toHaveAttribute('aria-pressed', 'false');
+  const focused = await ring(ac);
+  expect(focused, 'focus ring of the focused edge').not.toBeNull();
+  expect(focused).not.toBe('none');
+  expect(await ring(ab), 'the selected edge without the focus has no focus ring').toBe('none');
+});
