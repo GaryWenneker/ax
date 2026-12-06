@@ -1536,6 +1536,36 @@ pub fn remove_ide_surfaces(project_root: &Path, force: bool) -> std::io::Result<
     Ok(result)
 }
 
+/// Remove one whole MCP-mode file ax owns (`rel`, for example
+/// `.continue/mcpServers/ax.json`) only while it is still ax's text
+/// (decision 5) unless `force`. [`Removal::Absent`] for a missing file or a
+/// path that is not one of ax's whole files.
+pub fn remove_owned_surface(
+    project_root: &Path,
+    rel: &str,
+    force: bool,
+) -> std::io::Result<Removal> {
+    let learned = sections::learned_memory_enabled(project_root);
+    let Some(file) = owned_files(learned)
+        .into_iter()
+        .find(|file| file.rel == rel)
+    else {
+        return Ok(Removal::Absent);
+    };
+    let path = project_root.join(rel);
+    if std::fs::symlink_metadata(&path).is_err() || path.is_dir() {
+        return Ok(Removal::Absent);
+    }
+    managed::remove_owned_file(
+        project_root,
+        &path,
+        &file.body,
+        file.style,
+        file.legacy,
+        force,
+    )
+}
+
 /// One surface `ax instructions --integration <name>` prints: where it goes
 /// and the exact text ax writes there (P05 decision 6).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

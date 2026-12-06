@@ -4,7 +4,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ax_policy::instructions::managed::{self, Refresh, AX_CLI_MARKERS};
+use ax_policy::instructions::legacy;
+use ax_policy::instructions::managed::{self, CommentStyle, Refresh, AX_CLI_MARKERS};
 
 use crate::report::{FileAction, InstallSummary, TargetReport};
 use crate::targets::display_name;
@@ -25,41 +26,18 @@ const AX_CLI_END: &str = AX_CLI_MARKERS.end;
 
 /// Fingerprints ([`managed::legacy_fingerprint`]) of the text between the
 /// markers of every CLI-only block ax wrote before blocks carried a version
-/// stamp: the `AGENTS.md` / `.claude/CLAUDE.md` snippet and the Windsurf /
-/// Gemini snippet of every release tag since CLI-only mode (v8.4.0) and of
-/// every later commit that changed them before the templates took
-/// placeholders (P03-R01). Taken from the history of
-/// `src/templates/cli_only_*_snippet.md`. A block without a stamp is
-/// refreshed only when its text is one of these (or the current text); any
-/// other is the user's and is kept.
-const LEGACY_CLI_BLOCK_FINGERPRINTS: &[u64] = &[
-    0x02c9_d0c3_0ac9_6709, // v10.0.0:agents_snippet
-    0x0bd1_01ea_dd6c_08b1, // v8.4.0:agents_snippet
-    0x689d_3cb4_5fc8_e244, // v8.4.2:windsurf_snippet (= gemini)
-    0x6d80_b967_088e_7588, // 5717401a:windsurf_snippet (= gemini)
-    0x85dc_4025_5cf0_b4df, // 5717401a:agents_snippet
-    0xae19_ffba_9654_0e00, // v8.4.5:agents_snippet
-    0xc283_5e96_bf6a_1a42, // v10.0.0:windsurf_snippet (= gemini)
-    0xee77_7c71_e770_cdad, // 92a1cf9f:agents_snippet
-];
+/// stamp ([`legacy::CLI_BLOCKS`], shared with the MCP-mode seeding, which
+/// removes these blocks in MCP mode). A block without a stamp is refreshed
+/// only when its text is one of these (or the current text); any other is
+/// the user's and is kept.
+const LEGACY_CLI_BLOCK_FINGERPRINTS: &[u64] = legacy::CLI_BLOCKS;
 
-/// Fingerprints ([`managed::legacy_fingerprint`] of the text without its
-/// trailing whitespace) of the whole `.github/copilot-instructions.md` and
-/// `.clinerules` files earlier CLI-only installs wrote over the user's
-/// file. Such a file holds only ax text, so it is replaced by the managed
-/// block instead of getting a second copy appended. Same history as
-/// [`LEGACY_CLI_BLOCK_FINGERPRINTS`].
-const LEGACY_CLI_FILE_FINGERPRINTS: &[u64] = &[
-    0x015e_34e9_dddc_eaba, // v10.0.0:cline_rules
-    0x3ec8_0537_b1be_5afb, // v8.4.0:copilot_instructions
-    0x4888_acde_c250_4325, // 5717401a:copilot_instructions
-    0x48f6_d82a_f85e_0d06, // v10.0.0:copilot_instructions
-    0x4b08_1bbf_b7cf_f0f2, // 5717401a:cline_rules
-    0x656c_72c3_4692_a0ed, // v8.4.5:copilot_instructions
-    0x8c35_3b4c_ea25_50e9, // v8.4.5:cline_rules
-    0xa392_e58a_de36_5032, // 92a1cf9f:copilot_instructions
-    0xd4d2_ddef_f6b5_9a00, // v8.4.2:cline_rules
-];
+/// Fingerprints of the whole `.github/copilot-instructions.md` and
+/// `.clinerules` files earlier CLI-only installs wrote over the user's file
+/// ([`legacy::CLI_WHOLE_SHARED_FILES`]). Such a file holds only ax text, so
+/// it is replaced by the managed block instead of getting a second copy
+/// appended.
+const LEGACY_CLI_FILE_FINGERPRINTS: &[u64] = legacy::CLI_WHOLE_SHARED_FILES;
 
 /// The rule file ax writes inside a `.clinerules/` folder (Cline reads every
 /// file in it); the folder's other files are the user's.
@@ -165,6 +143,37 @@ const DEFAULT_CLI_ONLY_TARGETS: &[&str] = &[
 /// Targets that only get the shared `AGENTS.md` + `.agents/skills/ax-cli` skill.
 const SHARED_ONLY_TARGETS: &[&str] = &["zed", "jetbrains", "kiro", "codex", "hermes", "opencode"];
 
+/// The rendered CLI-only block for `text` with the Learned Memory section
+/// before its end marker when the learned memory provider is enabled for
+/// the project (P05 decision 4); without it otherwise.
+fn learned_block(text: &str, learned: bool) -> String {
+    let block = cli_block(text);
+    match (
+        ax_policy::instructions::sections::learned_memory_section(learned),
+        block.strip_suffix(AX_CLI_END),
+    ) {
+        (Some(section), Some(head)) => format!("{}\n\n{section}\n{AX_CLI_END}", head.trim_end()),
+        _ => block,
+    }
+}
+
+/// A whole CLI-only file's text with the Learned Memory section appended
+/// when the learned memory provider is enabled.
+fn learned_file(body: &str, learned: bool) -> String {
+    match ax_policy::instructions::sections::learned_memory_section(learned) {
+        Some(section) => format!("{}\n\n{section}\n", body.trim_end()),
+        None => body.to_string(),
+    }
+}
+
+fn learned(project_root: &Path) -> bool {
+    ax_policy::instructions::sections::learned_memory_enabled(project_root)
+}
+
+/// The shared files every CLI-only target reads, in the order notes name
+/// them.
+const SHARED_FILES: &[&str] = &["AGENTS.md", ".agents/skills/ax-cli/SKILL.md"];
+
 /// Install CLI-only agent integration for the requested targets.
 ///
 /// Empty `selected` installs every distinct IDE instruction surface plus shared files.
@@ -209,8 +218,80 @@ pub fn install_cli_only_with_force(
     for target in &targets {
         reports.push(install_one(project_root, target, force)?);
     }
-    reports.push(install_shared(project_root, force)?);
+    let shared = install_shared(project_root, force)?;
+    // P03-C03-A-F05: name only the shared files that were written.
+    let written: Vec<&str> = SHARED_FILES
+        .iter()
+        .copied()
+        .filter(|rel| {
+            let path = project_root.join(rel);
+            shared.files.iter().any(|f| f.path == path)
+        })
+        .collect();
+    for report in &mut reports {
+        if SHARED_ONLY_TARGETS.contains(&report.id) {
+            report.note(shared_only_note(report.id, &written));
+        }
+    }
+    reports.push(shared);
+    if let Some(report) = withdraw_mcp_mode(project_root)? {
+        reports.push(report);
+    }
     Ok(InstallSummary { reports })
+}
+
+/// The note for a target that reads only the shared files.
+fn shared_only_note(target: &str, written: &[&str]) -> String {
+    if written.is_empty() {
+        format!(
+            "{target} reads only the shared files, and ax could not write them (see the shared \
+             notes); no IDE-specific MCP config."
+        )
+    } else {
+        format!(
+            "{target} uses the shared {} (no IDE-specific MCP config).",
+            written.join(" + ")
+        )
+    }
+}
+
+/// P05 decision 3: a cli-only project carries only the CLI-only family.
+/// Removes ax's unmodified MCP-mode instructions
+/// (`ax_policy::remove_ide_surfaces`) and ax's MCP server entry from the
+/// project's own MCP configs (`crate::targets::remove_project_mcp_entries`);
+/// what the user edited is kept and named. Reported as notes only, so the
+/// report does not count as a configured target. `None` when nothing was
+/// there.
+fn withdraw_mcp_mode(project_root: &Path) -> Result<Option<TargetReport>, String> {
+    let mut report = TargetReport::new("mcp-mode", "MCP-mode instructions");
+    let seed = ax_policy::remove_ide_surfaces(project_root, false).map_err(|e| e.to_string())?;
+    for rel in &seed.removed {
+        report.note(format!(
+            "{rel}: ax's MCP-mode instructions removed (cli-only mode)."
+        ));
+    }
+    for kept in &seed.kept {
+        report.note(format!(
+            "{kept}: MCP-mode text left in place; remove it by hand for cli-only mode."
+        ));
+    }
+    let mut configs = TargetReport::new("mcp-mode", "MCP-mode instructions");
+    crate::targets::remove_project_mcp_entries(project_root, &mut configs)?;
+    for file in &configs.files {
+        report.note(format!(
+            "{}: ax's MCP server entry removed (cli-only mode).",
+            file.path.display()
+        ));
+    }
+    report.notes.extend(configs.notes);
+    if report.notes.is_empty() {
+        return Ok(None);
+    }
+    report.note(
+        "MCP configs in your home folder serve every project and were not changed; \
+         `ax uninstall` removes ax from them.",
+    );
+    Ok(Some(report))
 }
 
 fn normalize_target(raw: &str) -> String {
@@ -241,6 +322,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
     };
     let mut report = TargetReport::new(id, label);
     report.note("CLI-only mode: no MCP config, plugin or daemon installed.");
+    let learned = learned(project_root);
 
     match id {
         "vscode" => {
@@ -249,7 +331,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
             upsert_marked_file(
                 project_root,
                 project_root.join(".github").join("copilot-instructions.md"),
-                &cli_block(&body),
+                &learned_block(&body, learned),
                 Some(&body),
                 force,
                 &mut report,
@@ -262,7 +344,9 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
                     .join("skills")
                     .join("ax-cli")
                     .join("SKILL.md"),
-                &rendered(COPILOT_SKILL),
+                &learned_file(&rendered(COPILOT_SKILL), learned),
+                legacy::CLI_COPILOT_SKILL,
+                force,
             )?;
         }
         "cursor" => {
@@ -273,7 +357,9 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
                     .join(".cursor")
                     .join("rules")
                     .join("ax-cli.mdc"),
-                &rendered(CURSOR_RULE),
+                &learned_file(&rendered(CURSOR_RULE), learned),
+                legacy::CLI_CURSOR_RULE,
+                force,
             )?;
             if let Some(home) = hooks_home() {
                 crate::targets::install_cursor_agent_hooks(
@@ -287,7 +373,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
             upsert_marked_file(
                 project_root,
                 project_root.join(".windsurfrules"),
-                &cli_block(&rendered(WINDSURF_SNIPPET)),
+                &learned_block(&rendered(WINDSURF_SNIPPET), learned),
                 None,
                 force,
                 &mut report,
@@ -301,7 +387,9 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
                     .join(".continue")
                     .join("rules")
                     .join("ax-cli.md"),
-                &rendered(CONTINUE_RULE),
+                &learned_file(&rendered(CONTINUE_RULE), learned),
+                legacy::CLI_CONTINUE_RULE,
+                force,
             )?;
             // Explicitly do not write `.continue/mcpServers/ax.json`.
             report.note("Continue MCP server file not written (CLI-only).");
@@ -311,7 +399,9 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
                 project_root,
                 &mut report,
                 project_root.join(".claude").join("rules").join("ax-cli.md"),
-                &rendered(CLAUDE_RULE),
+                &learned_file(&rendered(CLAUDE_RULE), learned),
+                legacy::CLI_CLAUDE_RULE,
+                force,
             )?;
             if let Some(home) = hooks_home() {
                 crate::targets::install_claude_agent_hooks(
@@ -323,7 +413,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
             upsert_marked_file(
                 project_root,
                 project_root.join(".claude").join("CLAUDE.md"),
-                &cli_block(&rendered(AGENTS_SNIPPET)),
+                &learned_block(&rendered(AGENTS_SNIPPET), learned),
                 None,
                 force,
                 &mut report,
@@ -333,7 +423,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
             upsert_marked_file(
                 project_root,
                 project_root.join("GEMINI.md"),
-                &cli_block(&rendered(GEMINI_SNIPPET)),
+                &learned_block(&rendered(GEMINI_SNIPPET), learned),
                 None,
                 force,
                 &mut report,
@@ -345,34 +435,35 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
             if path.is_dir() {
                 // Cline also reads a `.clinerules/` folder of rule files. The
                 // folder and its files are the user's: ax adds its own file.
-                report.note(format!(
-                    ".clinerules is a folder of Cline rules; the ax CLI-only rules went to \
-                     {CLINE_FOLDER_RULE} and the other files were left alone."
-                ));
-                upsert_marked_file(
+                // P03-C03-A-F05: the note names the file only once it holds
+                // the ax rules.
+                if upsert_marked_file(
                     project_root,
                     project_root.join(CLINE_FOLDER_RULE),
-                    &cli_block(&body),
+                    &learned_block(&body, learned),
                     None,
                     force,
                     &mut report,
-                )?;
+                )? {
+                    report.note(format!(
+                        ".clinerules is a folder of Cline rules; the ax CLI-only rules went to \
+                         {CLINE_FOLDER_RULE} and the other files were left alone."
+                    ));
+                }
             } else {
                 upsert_marked_file(
                     project_root,
                     path,
-                    &cli_block(&body),
+                    &learned_block(&body, learned),
                     Some(&body),
                     force,
                     &mut report,
                 )?;
             }
         }
-        t if SHARED_ONLY_TARGETS.contains(&t) => {
-            report.note(format!(
-                "{t} uses shared AGENTS.md + .agents/skills/ax-cli (no IDE-specific MCP config)."
-            ));
-        }
+        // The note naming the shared files is added once they are written
+        // (`install_cli_only_with_force`).
+        t if SHARED_ONLY_TARGETS.contains(&t) => {}
         _ => {
             report.note(format!(
                 "Unknown CLI-only target '{target}' — shared AGENTS skill still installed."
@@ -384,6 +475,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
 
 fn install_shared(project_root: &Path, force: bool) -> Result<TargetReport, String> {
     let mut report = TargetReport::new("shared", "Shared agent instructions");
+    let learned = learned(project_root);
     write_file(
         project_root,
         &mut report,
@@ -392,12 +484,14 @@ fn install_shared(project_root: &Path, force: bool) -> Result<TargetReport, Stri
             .join("skills")
             .join("ax-cli")
             .join("SKILL.md"),
-        &rendered(AGENTS_SKILL),
+        &learned_file(&rendered(AGENTS_SKILL), learned),
+        legacy::CLI_AGENTS_SKILL,
+        force,
     )?;
     upsert_marked_file(
         project_root,
         project_root.join("AGENTS.md"),
-        &cli_block(&rendered(AGENTS_SNIPPET)),
+        &learned_block(&rendered(AGENTS_SNIPPET), learned),
         None,
         force,
         &mut report,
@@ -405,36 +499,74 @@ fn install_shared(project_root: &Path, force: bool) -> Result<TargetReport, Stri
     Ok(report)
 }
 
-/// Write a file ax owns as a whole (a rule or skill file of its own),
-/// atomically.
+/// Write a file ax owns as a whole (a rule or skill file of its own) with a
+/// version stamp ([`managed::refresh_file`], [`CommentStyle::Html`]),
+/// atomically. An unmodified file (stamped, or unstamped with the current
+/// text or one in `legacy_texts`) is refreshed; one the user edited, or a
+/// newer ax wrote, is kept and noted unless `force`. Returns whether the
+/// file is in the project (false: it lies outside and was left alone).
 fn write_file(
     project_root: &Path,
     report: &mut TargetReport,
     path: PathBuf,
     body: &str,
-) -> Result<(), String> {
-    // P03-C02-A-F01: a file under a link that leads outside the project is
-    // the user's; it is noted and left alone.
-    if let Err(e) = managed::resolve_within(project_root, &path) {
-        if managed::is_outside_project(&e) {
-            report.note(e.to_string());
-            report.push_file(path, FileAction::Unchanged);
-            return Ok(());
-        }
-    }
-    let action = if path.exists() {
-        FileAction::Updated
-    } else {
-        FileAction::Created
-    };
-    let content = if body.ends_with('\n') {
+    legacy_texts: &[u64],
+    force: bool,
+) -> Result<bool, String> {
+    let template = if body.ends_with('\n') {
         body.to_string()
     } else {
         format!("{body}\n")
     };
-    managed::write_shared(project_root, &path, &content).map_err(|e| e.to_string())?;
-    report.push_file(path, action);
-    Ok(())
+    // P03-C02-A-F01: a file under a link that leads outside the project is
+    // the user's; it is noted and left alone.
+    let outside = |report: &mut TargetReport, path: PathBuf, e: std::io::Error| {
+        report.note(e.to_string());
+        report.push_file(path, FileAction::Skipped);
+    };
+    match managed::refresh_file(
+        project_root,
+        &path,
+        &template,
+        CommentStyle::Html,
+        legacy_texts,
+        force,
+    ) {
+        Err(e) if managed::is_outside_project(&e) => {
+            outside(report, path, e);
+            Ok(false)
+        }
+        Err(e) => Err(e.to_string()),
+        Ok(Refresh::Absent) => {
+            match managed::create_owned_file(project_root, &path, &template, CommentStyle::Html) {
+                Ok(()) => {}
+                Err(e) if managed::is_outside_project(&e) => {
+                    outside(report, path, e);
+                    return Ok(false);
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+            report.push_file(path, FileAction::Created);
+            Ok(true)
+        }
+        Ok(Refresh::Current) => {
+            report.push_file(path, FileAction::Unchanged);
+            Ok(true)
+        }
+        Ok(Refresh::Updated { .. }) => {
+            report.push_file(path, FileAction::Updated);
+            Ok(true)
+        }
+        Ok(kept) => {
+            report.note(format!(
+                "{}: {}",
+                path.display(),
+                cli_kept_file_reason(&kept).unwrap_or_default()
+            ));
+            report.push_file(path, FileAction::Unchanged);
+            Ok(true)
+        }
+    }
 }
 
 /// The unstamped CLI-only block for `text`: `text` itself when it already
@@ -466,6 +598,9 @@ fn is_ax_whole_file(content: &str, whole: &str) -> bool {
 /// `whole`: for files earlier CLI-only installs wrote as a whole
 /// (`.github/copilot-instructions.md`, `.clinerules`), the text of such a
 /// file; a file that holds exactly an ax text is replaced by the block.
+///
+/// Returns whether the file is in the project (false: it lies outside and
+/// was left alone).
 fn upsert_marked_file(
     project_root: &Path,
     path: PathBuf,
@@ -473,23 +608,37 @@ fn upsert_marked_file(
     whole: Option<&str>,
     force: bool,
     report: &mut TargetReport,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     // P03-C01-F02: a shared file that links outside the project is the
     // user's; it is reported and left alone.
     if let Err(e) = managed::resolve_within(project_root, &path) {
         if managed::is_outside_project(&e) {
             report.note(e.to_string());
-            report.push_file(path, FileAction::Unchanged);
-            return Ok(());
+            report.push_file(path, FileAction::Skipped);
+            return Ok(false);
         }
     }
     let block = format!("{}\n", managed::stamped_block(template, &AX_CLI_MARKERS));
     if !path.exists() {
-        managed::write_shared(project_root, &path, &block).map_err(|e| e.to_string())?;
+        match managed::write_shared(project_root, &path, &block) {
+            Ok(()) => {}
+            Err(e) if managed::is_outside_project(&e) => {
+                report.note(e.to_string());
+                report.push_file(path, FileAction::Skipped);
+                return Ok(false);
+            }
+            Err(e) => return Err(e.to_string()),
+        }
         report.push_file(path, FileAction::Created);
-        return Ok(());
+        return Ok(true);
     }
-    let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let read = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    // P03-C01-F06: the v8.4.5 Windsurf/Gemini snippet left its lifecycle
+    // paragraph after the end marker; it goes when the block is refreshed.
+    let (content, stray) = match legacy::without_lifecycle_after_end(&read) {
+        Some(stripped) => (stripped, true),
+        None => (read, false),
+    };
     let outcome = managed::refresh(
         &content,
         template,
@@ -517,6 +666,7 @@ fn upsert_marked_file(
             }
             _ => Some(managed::append_block(&content, &block)),
         },
+        Refresh::Current if stray => Some(content),
         Refresh::Current => None,
         Refresh::Updated { .. } => outcome.content,
         kept => {
@@ -535,7 +685,7 @@ fn upsert_marked_file(
         }
         None => report.push_file(path, FileAction::Unchanged),
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Why a CLI-only block was kept, in words that fit `ax install` (which has
@@ -545,6 +695,18 @@ fn cli_kept_reason(state: &Refresh) -> Option<String> {
         Refresh::KeptModified { .. } => Some(
             "edited inside the ax CLI-only block; kept. Delete the block (both markers) and \
              install again to get the current text."
+                .to_string(),
+        ),
+        other => other.reason(),
+    }
+}
+
+/// Why a whole CLI-only file was kept, in words that fit `ax install`.
+fn cli_kept_file_reason(state: &Refresh) -> Option<String> {
+    match state {
+        Refresh::KeptModified { .. } => Some(
+            "edited after ax wrote it; kept. Delete the file and install again to get the \
+             current text."
                 .to_string(),
         ),
         other => other.reason(),
@@ -1157,5 +1319,149 @@ mod tests {
         assert!(!home.path().join(".cursor/mcp.json").exists());
         assert!(!home.path().join(".claude.json").exists());
         assert!(!dir.path().join(".mcp.json").exists());
+    }
+
+    /// P05-R03: whole CLI-only files carry a stamp. An unmodified one is
+    /// refreshed, an edited one is kept and noted, and `force` replaces it.
+    #[test]
+    fn whole_cli_files_are_stamped_and_an_edited_one_is_kept() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        install_cli_only(root, &["cursor".into()]).unwrap();
+        let rule = root.join(".cursor/rules/ax-cli.mdc");
+        let written = fs::read_to_string(&rule).unwrap();
+        assert!(written.contains("<!-- ax:instructions v="), "{written}");
+        assert_eq!(
+            managed::file_stamp_state(&written),
+            managed::StampState::Unmodified {
+                version: managed::INSTRUCTIONS_VERSION
+            }
+        );
+
+        let edited = format!("{written}\nOur own line.\n");
+        fs::write(&rule, &edited).unwrap();
+        let summary = install_cli_only(root, &["cursor".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&rule).unwrap(), edited);
+        assert!(
+            notes(&summary)
+                .iter()
+                .any(|n| n.contains("ax-cli.mdc") && n.contains("kept")),
+            "{:?}",
+            notes(&summary)
+        );
+        install_cli_only_with_force(root, &["cursor".into()], true).unwrap();
+        assert_eq!(fs::read_to_string(&rule).unwrap(), written);
+
+        // The unstamped text an earlier install wrote is refreshed.
+        fs::write(&rule, without_stamp(&written)).unwrap();
+        install_cli_only(root, &["cursor".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&rule).unwrap(), written);
+    }
+
+    /// P03-C01-F06: the stray lifecycle paragraph of the v8.4.5 snippet
+    /// goes when the block is refreshed; other text after the block stays.
+    #[test]
+    fn the_stray_lifecycle_paragraph_goes_on_refresh() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        install_cli_only(root, &["windsurf".into()]).unwrap();
+        let path = root.join(".windsurfrules");
+        let clean = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            format!(
+                "{}\n\n{}\n",
+                clean.trim_end(),
+                legacy::CLI_LIFECYCLE_AFTER_END
+            ),
+        )
+        .unwrap();
+        install_cli_only(root, &["windsurf".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), clean);
+
+        let own = format!("{}\n\nOur own paragraph.\n", clean.trim_end());
+        fs::write(&path, &own).unwrap();
+        install_cli_only(root, &["windsurf".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), own);
+    }
+
+    /// P05 decision 3: switching a project from MCP to cli-only mode removes
+    /// ax's unmodified MCP-mode instructions and ax's entry in the project's
+    /// MCP configs; other servers and the user's text stay.
+    #[test]
+    fn a_cli_only_install_removes_the_mcp_mode_surfaces_and_entries() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        ax_policy::config::record_integrations(
+            root,
+            &ax_policy::config::Integrations {
+                ides: ax_policy::config::KNOWN_INTEGRATIONS
+                    .iter()
+                    .map(|id| id.to_string())
+                    .collect(),
+                mode: ax_policy::config::Mode::Mcp,
+                recorded: true,
+            },
+        )
+        .unwrap();
+        fs::write(root.join("AGENTS.md"), "# Team\n").unwrap();
+        ax_policy::seed_ide_agent_workflow(root).unwrap();
+        assert!(fs::read_to_string(root.join("AGENTS.md"))
+            .unwrap()
+            .contains("<!-- AX_START -->"));
+        fs::write(
+            root.join(".mcp.json"),
+            r#"{"mcpServers": {"ax": {"command": "ax"}, "other": {"command": "other"}}}"#,
+        )
+        .unwrap();
+
+        let summary = install_cli_only(root, &["claude".into(), "cursor".into()]).unwrap();
+        let agents = fs::read_to_string(root.join("AGENTS.md")).unwrap();
+        assert!(agents.starts_with("# Team\n"), "{agents}");
+        assert!(!agents.contains("<!-- AX_START -->"), "{agents}");
+        assert!(agents.contains(AX_CLI_START));
+        assert!(!root.join(".cursor/rules/ax.mdc").exists());
+        assert!(!root.join(".claude/rules/ax.md").exists());
+        assert!(!root.join(".continue/mcpServers/ax.json").exists());
+        assert!(root.join(".cursor/rules/ax-cli.mdc").is_file());
+        let mcp: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(root.join(".mcp.json")).unwrap()).unwrap();
+        assert!(mcp["mcpServers"].get("ax").is_none(), "{mcp}");
+        assert!(mcp["mcpServers"].get("other").is_some(), "{mcp}");
+        let report = summary
+            .reports
+            .iter()
+            .find(|r| r.id == "mcp-mode")
+            .expect("the MCP-mode removal is reported");
+        assert!(report.files.is_empty(), "notes only: {:?}", report.files);
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains(".cursor/rules/ax.mdc")),
+            "{:?}",
+            report.notes
+        );
+        assert!(verify_cli_only(root).is_empty());
+    }
+
+    /// P03-C03-A-F05: the `.clinerules` folder note names the ax file only
+    /// when it was written.
+    #[cfg(unix)]
+    #[test]
+    fn the_clinerules_folder_note_names_only_a_written_file() {
+        let dir = tempdir().unwrap();
+        let elsewhere = tempdir().unwrap();
+        let root = dir.path();
+        std::os::unix::fs::symlink(elsewhere.path(), root.join(".clinerules")).unwrap();
+        let summary = install_cli_only(root, &["cline".into()]).unwrap();
+        assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+        assert!(
+            !notes(&summary)
+                .iter()
+                .any(|n| n.contains("the ax CLI-only rules went to")),
+            "{:?}",
+            notes(&summary)
+        );
     }
 }

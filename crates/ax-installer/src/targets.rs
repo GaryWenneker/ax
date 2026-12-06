@@ -363,7 +363,7 @@ fn uninstall_target(target: &str, project_root: &Path) -> Result<Option<TargetRe
         "vscode" => uninstall_vscode_mcp()?,
         "windsurf" => uninstall_windsurf_mcp()?,
         "zed" => uninstall_zed_mcp()?,
-        "continue" => uninstall_continue_mcp()?,
+        "continue" => uninstall_continue_mcp(project_root)?,
         "jetbrains" => uninstall_jetbrains()?,
         _ => return Ok(None),
     };
@@ -1173,15 +1173,9 @@ fn install_continue_mcp(project_root: &Path) -> Result<TargetReport, String> {
     Ok(report)
 }
 
-fn uninstall_continue_mcp() -> Result<TargetReport, String> {
+fn uninstall_continue_mcp(project_root: &Path) -> Result<TargetReport, String> {
     let mut report = TargetReport::new("continue", display_name("continue"));
-    if let Ok(cwd) = std::env::current_dir() {
-        let path = continue_mcp_path(&cwd);
-        if path.exists() {
-            fs::remove_file(&path).map_err(|e| e.to_string())?;
-            report.push_file(path, FileAction::Updated);
-        }
-    }
+    remove_project_continue_mcp(project_root, &mut report)?;
     if let Ok(global) = continue_global_mcp_path() {
         if global.exists() {
             fs::remove_file(&global).map_err(|e| e.to_string())?;
@@ -1189,6 +1183,90 @@ fn uninstall_continue_mcp() -> Result<TargetReport, String> {
         }
     }
     Ok(report)
+}
+
+/// Delete the project's `.continue/mcpServers/ax.json` only while it is
+/// ax's (P05 decision 5): the entry `ax install` writes, or the text the
+/// seed writes unmodified (`ax_policy::ide_seed::remove_owned_surface`). A
+/// file the user changed, a link and a file outside the project are kept
+/// and noted.
+fn remove_project_continue_mcp(
+    project_root: &Path,
+    report: &mut TargetReport,
+) -> Result<(), String> {
+    let path = continue_mcp_path(project_root);
+    if fs::symlink_metadata(&path).is_err() {
+        return Ok(());
+    }
+    if let Some(reason) = ax_policy::instructions::managed::outside_reason(project_root, &path) {
+        report.note(format!("{}: {reason}", path.display()));
+        return Ok(());
+    }
+    let installer_entry = !path.is_symlink()
+        && read_json_lenient(&path).is_ok_and(|value| value == continue_mcp_entry(true));
+    if installer_entry {
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+        report.push_file(path, FileAction::Updated);
+        return Ok(());
+    }
+    use ax_policy::instructions::managed::Removal;
+    match ax_policy::ide_seed::remove_owned_surface(
+        project_root,
+        ".continue/mcpServers/ax.json",
+        false,
+    )
+    .map_err(|e| e.to_string())?
+    {
+        Removal::Removed | Removal::RemovedFile => report.push_file(path, FileAction::Updated),
+        Removal::Absent => {}
+        kept => report.note(format!(
+            "{}: {}",
+            path.display(),
+            kept.reason().unwrap_or_default()
+        )),
+    }
+    Ok(())
+}
+
+/// Remove ax's MCP server entry from the project's own MCP configs (P05: a
+/// project that switches to cli-only mode): `mcpServers.ax` in `.mcp.json`
+/// (Claude Code), `servers.ax` in `.vscode/mcp.json` (VS Code) and the
+/// Continue project file while it is ax's. Other servers and keys stay. A
+/// config outside the project is noted and left alone. Machine-wide configs
+/// in the home folder serve every project and are not changed here
+/// (`ax uninstall` removes them).
+pub fn remove_project_mcp_entries(
+    project_root: &Path,
+    report: &mut TargetReport,
+) -> Result<(), String> {
+    let claude = project_root.join(".mcp.json");
+    if claude.exists() {
+        match ax_policy::instructions::managed::outside_reason(project_root, &claude) {
+            Some(reason) => report.note(format!("{}: {reason}", claude.display())),
+            None => {
+                if let Some(action) = remove_mcp_servers(&claude)? {
+                    report.push_file(claude, action);
+                }
+            }
+        }
+    }
+    let vscode = vscode_mcp_path(project_root);
+    if vscode.exists() {
+        match ax_policy::instructions::managed::outside_reason(project_root, &vscode) {
+            Some(reason) => report.note(format!("{}: {reason}", vscode.display())),
+            None => {
+                let mut config = read_json_lenient(&vscode)?;
+                let removed = config
+                    .get_mut("servers")
+                    .and_then(|v| v.as_object_mut())
+                    .is_some_and(|servers| servers.remove("ax").is_some());
+                if removed {
+                    report.push_file(vscode.clone(), write_json_action(&vscode, &config)?);
+                }
+            }
+        }
+    }
+    remove_project_continue_mcp(project_root, report)
 }
 
 fn uninstall_vscode_lineage_mcp(target: &'static str) -> Result<TargetReport, String> {
