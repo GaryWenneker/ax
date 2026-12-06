@@ -204,15 +204,45 @@
     "E": "IMPLEMENTED",
     "F": "IMPLEMENTED",
     "G": "IMPLEMENTED",
-    "H": "IN_PROGRESS"
+    "H": "IMPLEMENTED"
    },
    "plan": "plans/P03-plan.md",
    "rounds": [
     "P03-R00 (orchestrator: ax-capability crate, lockfile, gauntlet script)",
     "P03-R01 (e4917117)",
     "P03-R02 (f6701b5c)",
-    "P03-R03 (a8b262d2)"
-   ]
+    "P03-R03 (a8b262d2)",
+    "P03-R04 (7408d662)",
+    "P03-R05 audit (a70db0e4): FAIL"
+   ],
+   "corrective": {
+    "id": "P03-C01",
+    "status": "IN_PROGRESS",
+    "write_path": [
+     "F01",
+     "F02",
+     "F09",
+     "F10",
+     "F12",
+     "F14"
+    ],
+    "generation": [
+     "F03",
+     "F04",
+     "F05",
+     "F06",
+     "F07",
+     "F08",
+     "F11",
+     "F15"
+    ],
+    "closed_by_R04": [
+     "F16"
+    ],
+    "decision": {
+     "F13": "ax.json is gitignored; owner opts in locally"
+    }
+   }
   },
   "P04": {
    "title": "Interface resolution, fallback and offline operation",
