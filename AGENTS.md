@@ -41,3 +41,7 @@ Do not run Netlify builds or deployments. The owner deploys through a separate p
 ## Temporary pipeline suspension
 
 As requested by the owner on 2026-10-11, all GitHub Actions workflows are manual-only. Do not restore push, pull-request, workflow-run, schedule or reusable automatic triggers, dispatch workflows, publish releases, or deploy while code is being stabilized. Continue relevant local code and frontend validation. Resume automation only when the owner explicitly asks.
+
+## Phase-based orchestration
+
+Multi-phase master specifications in `specs/AX-SPEC-*/` (first: AX-SPEC-INTELLIGENCE-001) follow `.agents/rules/development-orchestration.mdc`: independent audits, phase-boundary builds only (still after the owner's yes, per `slim-ax-only`), a rebase checkpoint after every round, persistent evidence in the spec directory, and Pink Gate PAUSED.

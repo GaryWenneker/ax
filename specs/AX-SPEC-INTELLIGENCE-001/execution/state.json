@@ -1,0 +1,268 @@
+{
+  "schema_version": 1,
+  "spec_id": "AX-SPEC-INTELLIGENCE-001",
+  "spec_revision": "1.0",
+  "spec_sha256": "23a05ed7316417e1a3c871c7cb249b541813b4a8ebf67e67308e219543b495e7",
+  "spec_status": "PROPOSED (received from owner 2026-12-06; execution of P00-P01 authorised by the assignment text)",
+  "integration_base": "origin/main",
+  "writing_branch": "claude/new-session-ei5m3p",
+  "base_sha_at_start": "a7a5a83ad1fc44992b040e45311fd3044090b6a3",
+  "ax_mode": "DEGRADED/OFFLINE: no ax MCP server and no ax CLI in the execution container; state persisted in this directory",
+  "governance": {
+    "routine_waits": false,
+    "build_policy": "phase_boundary",
+    "remediation_policy": "phase_boundary",
+    "rebase_after_every_round": true,
+    "persistent_evidence": true,
+    "build_requires_owner_approval": true,
+    "build_requires_owner_approval_source": ".agents/rules/slim-ax-only.mdc"
+  },
+  "pink_gate": {
+    "status": "PAUSED",
+    "threshold": null,
+    "scoring_enabled": false,
+    "automatic_activation": false,
+    "automatic_corrective_rounds": false,
+    "evidence_collection": true
+  },
+  "phases": {
+    "P00": {
+      "title": "Development governance and evidence infrastructure",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P01": {
+      "title": "Architecture assessment and baseline",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P02": {
+      "title": "Shared capability and memory provider architecture",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P03": {
+      "title": "Universal agent seeding foundation",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P04": {
+      "title": "Interface resolution, fallback and offline operation",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P05": {
+      "title": "Selective seeding and vendor integration",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P06": {
+      "title": "Knowledge consolidation engine",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P07": {
+      "title": "Reflection dataset generation",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P08": {
+      "title": "Optional training runtime and MeMo research prototype",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P09": {
+      "title": "Versioned memory model registry",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P10": {
+      "title": "Hybrid intelligence router and evidence verification",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P11": {
+      "title": "Continuous learning scheduler",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P12": {
+      "title": "Complete MCP, CLI and REST integration",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P13": {
+      "title": "AX Admin, settings and management interface",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P14": {
+      "title": "Security, replication and model revocation",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P15": {
+      "title": "Benchmarking, optimisation and release gates",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    },
+    "P16": {
+      "title": "Distribution, documentation and production release",
+      "status": "NOT_STARTED",
+      "steps": {
+        "A": "NOT_STARTED",
+        "B": "NOT_STARTED",
+        "C": "NOT_STARTED",
+        "D": "NOT_STARTED",
+        "E": "NOT_STARTED",
+        "F": "NOT_STARTED",
+        "G": "NOT_STARTED",
+        "H": "NOT_STARTED"
+      }
+    }
+  }
+}

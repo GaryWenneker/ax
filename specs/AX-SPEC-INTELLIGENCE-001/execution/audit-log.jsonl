@@ -1,0 +1,3 @@
+{"ts":"2026-12-06T09:10:00Z","spec":"AX-SPEC-INTELLIGENCE-001","event":"spec.received","sha256":"23a05ed7316417e1a3c871c7cb249b541813b4a8ebf67e67308e219543b495e7","actor":"orchestrator"}
+{"ts":"2026-12-06T09:10:00Z","event":"round.start","round":"P00-R01","role":"orchestrator (implementation: governance docs)","base":"a7a5a83ad1fc44992b040e45311fd3044090b6a3"}
+{"ts":"2026-12-06T09:10:00Z","event":"round.start","round":"P01-R01","role":"4 read-only auditors (P01.A/B, C, D, E)","base":"a7a5a83ad1fc44992b040e45311fd3044090b6a3"}

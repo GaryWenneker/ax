@@ -1,0 +1,78 @@
+---
+id: development-orchestration
+level: CRITICAL
+alwaysApply: false
+globs: ["specs/AX-SPEC-*/**"]
+triggers: ["orchestrator", "phase", "round", "rebase checkpoint", "evidence ledger", "pink gate", "corrective phase", "AX-SPEC-INTELLIGENCE-001", "master specification"]
+tags: ["governance", "orchestration", "evidence", "ax-repo-internal"]
+priority: 95
+enabled: true
+status: approved
+scope: project
+group: agent-orchestration
+---
+
+# Phase-based development orchestration (ax repository only)
+
+This rule governs multi-phase work driven by a master specification in `specs/AX-SPEC-*/`, starting with AX-SPEC-INTELLIGENCE-001. It is ax-repository governance. It is not seeded into customer projects unless a project explicitly opts in.
+
+[[slim-ax-only]] still comes first. Where this rule says "build at the phase boundary", the build still needs the owner's yes first, and its output is still cleaned up afterwards.
+
+## Roles and independence
+
+1. The orchestrator plans, delegates, integrates and records state. It never approves its own implementation.
+2. Implementation agents write only the paths they were assigned. Auditors (specification, plan, architecture, security, integration, regression, performance) are read-only on code and write only their own audit record.
+3. When no independent reviewer is available, record that as a limitation. Sequential self-review is not independent validation.
+4. Every delegated agent gets: spec id and revision, phase/step/round id, role, dependencies, acceptance criteria, base commit, owned paths, exclusions, budget, stop conditions and report format.
+
+## Phases and rounds
+
+1. A phase has at most eight steps, `Pxx.A`–`Pxx.H`. A round is one bounded implementation, review or remediation batch with a recorded start and end.
+2. During rounds: read code, diff, read contracts, run static checks that write no build output. No compilation, no build-triggering tests, no generators that build.
+3. Defects found mid-phase are logged as findings. They are not fixed mid-phase. A genuine security hazard, destructive operation or unsafe merge conflict may block work at once.
+4. Builds and formal tests run only at the phase boundary, against a frozen candidate commit, after the owner's yes ([[slim-ax-only]]). Record tool versions, commands, exit codes and the exact commit.
+5. Required fixes go into a dedicated corrective phase (`Pxx-C01.A`…`H`) with a retry budget recorded before delegation. The same failure recurring without progress becomes BLOCKED.
+6. No routine waits or approval requests between rounds or phases for already authorised scope. Genuine blockers (credentials, owner build approval, failed acceptance, safety stops) still stop the dependent work only.
+
+## Rebase checkpoint after every round
+
+1. Commit the round's work on the writing branch. Never discard or stash unrelated user changes.
+2. `git fetch origin`; the integration base is `origin/main` unless the orchestrator records another.
+3. Rebase local, unpublished round commits onto the integration base. Once a branch is published, integrate the base with `git merge` instead of force-pushing. Record which was used.
+4. Resolve conflicts with understanding of both sides; never blindly take ours/theirs.
+5. Record pre/post SHA, upstream SHA, conflicts and affected evidence in the round record. A rebase does not trigger a build. A changed candidate invalidates earlier phase-boundary results.
+6. All GitHub Actions workflows that build are manual-only (see `.github/PIPELINES.md`). A push to a feature branch builds nothing. Do not touch `Cargo.lock`, `**/Cargo.toml`, `**/package*.json`, `.github/workflows/**` or `deploy/**` mid-phase without need: those paths trigger the dependency and template checks.
+
+## Evidence and state
+
+Each master spec keeps, in `specs/<SPEC-ID>/`:
+
+- `SPEC.md`: the assignment as received; not rewritten.
+- `PROGRESS.md`: the single master progress index.
+- `EVIDENCE.md`: the evidence ledger with per-phase sections.
+- `execution/state.json`: machine-readable phase/step state and governance settings.
+- `execution/rounds/<round-id>.json`, `execution/audits/<audit-id>.json`: one file per record, written by one owner, never edited by another agent.
+- `execution/audit-log.jsonl`: append-only history; the orchestrator appends, nobody rewrites.
+
+States: NOT_STARTED, IN_PROGRESS, IMPLEMENTED, AWAITING_VERIFICATION, VERIFIED, BLOCKED, FAILED, DEFERRED, PAUSED. Only VERIFIED is acceptance. Editing a file never makes a step VERIFIED. IDs: `<SPEC-ID>/P10/A`, `P10-R03`, `P10-F004`, `P10-C01`, `P10-AC01`. No secrets and no confidential datasets in evidence. Record failures as well as successes.
+
+## Pink Gate: PAUSED
+
+```yaml
+pink_gate:
+  status: PAUSED
+  threshold: null
+  scoring_enabled: false
+  automatic_activation: false
+  automatic_corrective_rounds: false
+  evidence_collection: true
+```
+
+Findings may carry a proposed class (P0 critical … P5 speculation) for later discussion. While paused, nothing scores findings, picks remediation or starts rounds from them. Only the owner activates Pink Gate, in their own words, with an approved threshold. Existing mandatory acceptance, security and release checks stay active.
+
+## Forbidden
+
+- Reporting an implementation, test, rebase or persistence step as done without evidence.
+- Disabling CI protections or branch protection to avoid a build.
+- Marking a step VERIFIED from the implementer's own review.
+- Activating Pink Gate or inventing a threshold.

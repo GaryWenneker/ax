@@ -1,0 +1,32 @@
+# AX-SPEC-INTELLIGENCE-001: master progress index
+
+Spec: [SPEC.md](SPEC.md), revision 1.0, sha256 `23a05ed7…b495e7`. Status: PROPOSED, received from the owner on 2026-12-06.
+Machine-readable state: [execution/state.json](execution/state.json). Evidence: [EVIDENCE.md](EVIDENCE.md). Governance rule: [`.agents/rules/development-orchestration.mdc`](../../.agents/rules/development-orchestration.mdc).
+
+Integration base: `origin/main`. Writing branch: `claude/new-session-ei5m3p`. Start commit: `a7a5a83`.
+ax mode: DEGRADED / OFFLINE (no ax MCP server, no `ax` CLI in the execution container). State lives in this directory.
+
+Only VERIFIED means accepted.
+
+| Phase | Title | Status | Notes |
+|---|---|---|---|
+| P00 | Development governance and evidence infrastructure | see ledger | Docs/governance only; build N/A |
+| P01 | Architecture assessment and baseline | see ledger | Build-dependent baselines need owner build approval |
+| P02 | Shared capability and memory provider architecture | NOT_STARTED | Depends on P01 |
+| P03 | Universal agent seeding foundation | NOT_STARTED | |
+| P04 | Interface resolution, fallback and offline operation | NOT_STARTED | |
+| P05 | Selective seeding and vendor integration | NOT_STARTED | |
+| P06 | Knowledge consolidation engine | NOT_STARTED | |
+| P07 | Reflection dataset generation | NOT_STARTED | |
+| P08 | Optional training runtime and MeMo research prototype | NOT_STARTED | Feasibility gate (not Pink Gate) |
+| P09 | Versioned memory model registry | NOT_STARTED | Needs a positive P08 feasibility decision |
+| P10 | Hybrid intelligence router and evidence verification | NOT_STARTED | |
+| P11 | Continuous learning scheduler | NOT_STARTED | |
+| P12 | Complete MCP, CLI and REST integration | NOT_STARTED | |
+| P13 | AX Admin, settings and management interface | NOT_STARTED | |
+| P14 | Security, replication and model revocation | NOT_STARTED | |
+| P15 | Benchmarking, optimisation and release gates | NOT_STARTED | |
+| P16 | Distribution, documentation and production release | NOT_STARTED | |
+| — | Pink Gate | PAUSED | threshold unset; no scoring; no automatic rounds |
+
+Step-level status for every phase is in `execution/state.json`; this table is updated at each phase boundary.
