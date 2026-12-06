@@ -46,3 +46,7 @@ Automatic client-side fallback through the resolver stays with P12.
 ## OD-16 (2026-12-06): P04 boundary build
 
 One build of the full P04 boundary set at `d61348d7`: fmt, clippy with and without intelligence, the tests of the touched crates, the slim checks and the default check. All build output is deleted afterwards. The approval covers this run only.
+
+## OD-17 (2026-12-06): P04-C02 recheck and the tools/list ceiling
+
+One recheck at `2e992017`, building incrementally on the OD-16 output: clippy with and without intelligence, plus the ax-offline, ax-mcp and ax-cli tests. The default `tools/list` ceiling is raised from 24,000 to 24,500 characters for the P04 parameters. All build output is deleted afterwards. The approval covers this run only.
