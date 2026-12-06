@@ -444,6 +444,9 @@ function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZo
             <select className="settings-input" value={form.workflow} onChange={(e) => set('workflow', e.target.value)}>
               {!form.workflow && <option value="">{targets?.workflows === null ? (targets.failed ? 'The workflows could not be read' : 'Reading the workflows…') : 'Choose a workflow'}</option>}
               {(() => {
+                // A stored schedule keeps what it starts (review 10-R11 A3): an edit offers only its own
+                // workflow, as an agent schedule's edit offers only its own agent.
+                if (editId !== null) return form.workflow ? <option value={form.workflow}>{targets?.workflows?.find((w) => w.id === form.workflow)?.label ?? form.workflow}</option> : null;
                 const known = targets?.workflows ?? [];
                 const shown = form.workflow && !known.some((w) => w.id === form.workflow) ? [{ id: form.workflow, label: form.workflow }, ...known] : known;
                 return shown.map((w) => <option key={w.id} value={w.id}>{w.label}</option>);

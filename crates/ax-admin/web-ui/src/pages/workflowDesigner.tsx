@@ -38,6 +38,9 @@ interface Drag {
   origin?: Point;
 }
 
+/** Where focus goes after a removal or a rename (review 10-R11 A2). */
+type FocusTarget = { type: 'node'; id: string } | { type: 'node-id' } | { type: 'list' };
+
 /** The designer: palette and tools, canvas, list view, configuration panel and problems. */
 export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledReason, onDraftProblem, storedId = null, triggers = null }: {
   doc: WorkflowDoc;
@@ -54,6 +57,20 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
 }) {
   const nodes = useMemo(() => designNodes(doc), [doc]);
   const edges = useMemo(() => designEdges(doc), [doc]);
+  // Review 10-R11 A2: where focus goes once the next render is on screen. A removal takes away the
+  // focused node, edge or panel button, and a rename remounts the panel; without this focus would
+  // drop to <body> and the designer's keys would stop working.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const focusNext = useRef<FocusTarget | null>(null);
+  useEffect(() => {
+    const want = focusNext.current;
+    const root = rootRef.current;
+    if (!want || !root) return;
+    focusNext.current = null;
+    const found = want.type === 'node' ? root.querySelector<SVGElement>(`[data-node-id="${CSS.escape(want.id)}"]`)
+      : want.type === 'node-id' ? root.querySelector<HTMLElement>('[data-field="node-id"]') : null;
+    (found ?? root.querySelector<HTMLElement>('#wf-list-title'))?.focus();
+  });
   const layoutIn = useMemo(() => nodes.map((n) => ({ id: n.id, label: n.id, sub: nodeSummary(n) })), [nodes]);
   const edgeIn = useMemo(() => edges.map((e) => ({ from: e.from, to: e.to, label: e.label })), [edges]);
   const stored = useMemo(() => {
@@ -184,8 +201,15 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
   const removeSelection = () => {
     if (disabled || !selected) return;
     if (selected.type === 'node') {
+      // Focus goes to the next node, or the one before it, or the list heading when none is left.
+      const at = nodes.findIndex((n) => n.id === selected.id);
+      const rest = nodes.filter((n) => n.id !== selected.id);
+      const next = rest[at] ?? rest[at - 1] ?? null;
+      focusNext.current = next ? { type: 'node', id: next.id } : { type: 'list' };
       edit((d) => removeNode(d, selected.id), `Removed node ${selected.id}.`);
     } else {
+      // Focus goes to the node that needed the removed connection.
+      focusNext.current = { type: 'node', id: selected.to };
       edit((d) => removeEdge(d, selected.from, selected.to), `Removed the connection from ${selected.from} to ${selected.to}.`);
     }
     setSelection(null);
@@ -357,7 +381,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
   });
 
   return (
-    <div className="wf-designer" onKeyDown={onKeyDown}>
+    <div className="wf-designer" ref={rootRef} onKeyDown={onKeyDown}>
       <div className="wf-toolbar" role="toolbar" aria-label="Designer tools">
         <span className="wf-toolbar-label">Add</span>
         {(Object.keys(KIND_KEYS) as NodeKind[]).map((kind) => (
@@ -451,7 +475,8 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
         <DraftContext.Provider value={reportDraft}>
           <ConfigPanel key={selectedNode ? `node:${selectedNode.id}` : selectedEdge ? `edge:${edgeKey(selectedEdge.from, selectedEdge.to)}` : 'workflow'}
             doc={doc} node={selectedNode} edge={selectedEdge} disabled={disabled} storedId={storedId} onChange={onChange}
-            onSelect={setSelection} onRemove={removeSelection} onStatus={setStatus} onConnect={link} />
+            onSelect={setSelection} onRemove={removeSelection} onStatus={setStatus} onConnect={link}
+            onRenamed={() => { focusNext.current = { type: 'node-id' }; }} />
         </DraftContext.Provider>
         <GraphList nodes={nodes} edges={edges} selected={selected} problemsByNode={problemsByNode} onSelect={(s) => { if (s?.type === 'node') activateNode(s.id); else setSelection(s); }} />
       </div>
@@ -470,7 +495,8 @@ function GraphList({ nodes, edges, selected, problemsByNode, onSelect }: {
 }) {
   return (
     <section className="wf-list" aria-labelledby="wf-list-title">
-      <h3 id="wf-list-title" className="wf-panel-title">Graph as a list</h3>
+      {/* Focusable by script only: focus lands here when the last node is removed (review 10-R11 A2). */}
+      <h3 id="wf-list-title" className="wf-panel-title" tabIndex={-1}>Graph as a list</h3>
       {nodes.length === 0 ? <p className="hint">No nodes yet. Add one with the buttons above.</p> : (
         <ul>
           {nodes.map((n) => {
@@ -716,7 +742,7 @@ function GuardFields({ node, from, tested, disabled, onChange }: { node: DesignN
 }
 
 /** The configuration of the selected node or connection; with nothing selected, the workflow's id and name. */
-function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, onRemove, onStatus, onConnect }: {
+function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, onRemove, onStatus, onConnect, onRenamed }: {
   doc: WorkflowDoc;
   node: DesignNode | null;
   edge: ReturnType<typeof designEdges>[number] | null;
@@ -727,6 +753,8 @@ function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, 
   onRemove: () => void;
   onStatus: (text: string) => void;
   onConnect: (from: string, to: string) => void;
+  /** A rename with Enter: the remounted panel's Node id field takes focus (review 10-R11 A2). */
+  onRenamed: () => void;
 }) {
   const [idDraft, setIdDraft] = useState(node?.id ?? '');
   const [idProblem, setIdProblem] = useState<string | null>(null);
@@ -768,11 +796,12 @@ function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, 
     const result = renameNode(doc, node.id, next.trim());
     setIdProblem('error' in result ? result.error : null);
   };
-  const commitId = () => {
+  const commitId = (byEnter = false) => {
     const result = renameNode(doc, node.id, idDraft.trim());
     if ('error' in result) { setIdProblem(result.error); return; }
     setIdProblem(null);
     if (idDraft.trim() !== node.id) {
+      if (byEnter) onRenamed();
       onChange(result.doc);
       onSelect({ type: 'node', id: idDraft.trim() });
       onStatus(`Renamed ${node.id} to ${idDraft.trim()}.`);
@@ -785,7 +814,7 @@ function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, 
         <legend className="sr-only">Node {node.id}</legend>
         <Field label="Node id" hint={idProblem ?? 'Applied when you leave the field or press Enter.'}>
           {(a) => (<input {...a} className="settings-input" value={idDraft} aria-invalid={idProblem !== null} onChange={(e) => editId(e.target.value)}
-            onBlur={commitId} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitId(); } }} />)}
+            data-field="node-id" onBlur={() => commitId()} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitId(true); } }} />)}
         </Field>
         {node.kind === 'agent' && (
           <>

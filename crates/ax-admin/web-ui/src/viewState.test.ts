@@ -121,17 +121,37 @@ test('only the answer of the last call begun counts; a drop makes every call in 
 // Review 10-R10 A1: a poll that fails after a good read keeps the last good read on screen, with an alert.
 test('a good read is kept; a refusal or no answer keeps the one before (review 10-R10 A1)', () => {
   const good = ok({ runs: [{ id: 'r' }] });
-  const first = nextKept(null, { ...query({ result: good }), at: 1_000 }, 5_000);
+  const first = nextKept(null, { ...query({ result: good }), at: 1_000 });
   assert.deepEqual(first, { result: good, at: 1_000 });
   // The same result again keeps its time; no answer keeps the read and its time.
-  assert.equal(nextKept(first, { ...query({ result: good }), at: 1_000 }, 9_000), first);
-  assert.equal(nextKept(first, { ...query({ result: good, error: 'Failed to fetch' }), at: 1_000 }, 9_000), first);
+  assert.equal(nextKept(first, { ...query({ result: good }), at: 1_000 }), first);
+  assert.equal(nextKept(first, { ...query({ result: good, error: 'Failed to fetch' }), at: 1_000 }), first);
   // A refusal replaces the result in the store, never the kept read.
-  assert.equal(nextKept(first, { ...query({ result: refused('no') }), at: 9_000 }, 9_000), first);
-  // A newer good read replaces it; a result with no time takes the time it was seen.
+  assert.equal(nextKept(first, { ...query({ result: refused('no') }), at: 9_000 }), first);
+  // A newer good read replaces it.
   const newer = ok({ runs: [{ id: 's' }] });
-  assert.deepEqual(nextKept(first, { ...query({ result: newer }), at: 0 }, 7_000), { result: newer, at: 7_000 });
-  assert.equal(nextKept(null, { ...query({ error: 'Failed to fetch' }), at: 0 }, 7_000), null);
+  assert.deepEqual(nextKept(first, { ...query({ result: newer }), at: 7_000 }), { result: newer, at: 7_000 });
+  assert.equal(nextKept(null, { ...query({ error: 'Failed to fetch' }), at: 0 }), null);
+});
+
+test('a result of unknown time (at 0) is never kept: a reload or invalidate shows a failed read as an error (review 10-R11 A1)', () => {
+  const good = ok({ runs: [{ id: 'r' }] });
+  // After a reload the store restores the saved result with at 0; the first fetch then fails.
+  const restored = nextKept(null, { ...query({ result: good, error: 'Failed to fetch' }), at: 0 });
+  assert.equal(restored, null);
+  assert.deepEqual(keptViewOf(query({ result: good, error: 'Failed to fetch' }), restored, { isEmpty: runs }),
+    { view: { state: 'unavailable', message: 'Failed to fetch' }, data: good.structuredContent, stale: null });
+  // The restored result before its fetch answers is not kept either, so a refusal after it is an error.
+  const shown = nextKept(null, { ...query({ result: good }), at: 0 });
+  assert.equal(shown, null);
+  assert.equal(keptViewOf(query({ result: refused('orchestration is busy') }), shown, { isEmpty: runs }).view.state, 'failed');
+  // A view that mounts after invalidate() (at 0 again) keeps nothing; one that kept the read before keeps it.
+  assert.equal(nextKept(null, { ...query({ result: good }), at: 0 }), null);
+  const before = { result: good, at: 1_000 };
+  assert.equal(nextKept(before, { ...query({ result: good }), at: 0 }), before);
+  // A newer result of unknown time does not replace the kept read with a made-up time.
+  const other = ok({ runs: [{ id: 's' }] });
+  assert.equal(nextKept(before, { ...query({ result: other }), at: 0 }), before);
 });
 
 test('a failed poll after a good read shows the last read and why; the first failure stays an error (review 10-R10 A1)', () => {

@@ -91,13 +91,16 @@ export interface KeptRead {
 /**
  * Review 10-R10 A1: the read to keep. A good result replaces the kept one (the same result keeps
  * its time); a refusal or no answer keeps what was read before. `query.at` is when the store got
- * the result; a result without one takes `now`.
+ * the result. Review 10-R11 A1: a result whose time is unknown (`at` 0: restored from the snapshot
+ * after a reload, or marked old by `invalidate()`) is never kept, so a failed first read after it
+ * shows the error and Try again, not old data stamped with the time it was seen.
  */
-export function nextKept(previous: KeptRead | null, query: QueryLike & { at: number }, now: number): KeptRead | null {
+export function nextKept(previous: KeptRead | null, query: QueryLike & { at: number }): KeptRead | null {
   const result = query.result;
   if (!result || result.isError) return previous;
   if (previous && previous.result === result) return previous;
-  return { result, at: query.at > 0 ? query.at : now };
+  if (!(query.at > 0)) return previous;
+  return { result, at: query.at };
 }
 
 export interface KeptView {

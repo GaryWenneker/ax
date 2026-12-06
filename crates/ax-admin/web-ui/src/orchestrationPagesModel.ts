@@ -186,8 +186,9 @@ export function eventDetailOf(raw: unknown): {
 }
 
 /**
- * The detail rows with the workflow each schedule starts (SPEC-10 U2), from a `schedules` answer: the
- * event answer names a schedule's agent only. Without a schedules read the rows stay as they are.
+ * The detail rows with the workflow each schedule starts (SPEC-10 U2), from a `schedules` answer, for a row
+ * the event answer does not name it in (a server from before 10-R11 S3 named a schedule's agent only).
+ * Without a schedules read the rows stay as they are.
  */
 export function withScheduleTargets(rows: readonly EventDetailRow[], schedules: unknown): EventDetailRow[] {
   if (!isRecord(schedules)) return [...rows];

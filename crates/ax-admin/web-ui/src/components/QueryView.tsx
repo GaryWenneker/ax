@@ -53,7 +53,7 @@ export function QueryView({ query, what, empty, lines = 6, options = {}, keepLas
   children: (data: unknown) => ReactNode;
 }) {
   const kept = useRef<KeptRead | null>(null);
-  kept.current = keepLastRead ? nextKept(kept.current, query, Date.now()) : null;
+  kept.current = keepLastRead ? nextKept(kept.current, query) : null;
   const { view, data, stale } = keptViewOf(query, kept.current, options);
   // No connection names the environment it could not reach (SPEC-07 error cases).
   const environment = useContext(ActiveConnectionContext)?.name || 'The environment';

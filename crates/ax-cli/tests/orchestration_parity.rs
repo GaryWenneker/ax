@@ -1593,3 +1593,97 @@ fn upcoming_names_the_workflow_a_schedule_starts() {
     );
     assert!(!line.contains(" agent "), "{text}");
 }
+
+/// 10-R11 S1, S2, S3, `cli-mcp-parity`: `ax schedule preview` runs the
+/// target check of a save, as `schedulePreview` does; a not-found names the
+/// kind that is missing, not an agent; and `ax event show --json` names the
+/// workflow of a schedule that starts one, as `event` does.
+#[test]
+fn preview_checks_the_target_and_not_found_names_the_kind_as_in_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let ghost = write(
+        "ghost.json",
+        r#"{"id": "s", "workflow": "ghost", "trigger": {"kind": "manual"}}"#,
+    );
+    let refused_ghost = refused(root, &["schedule", "preview", &ghost]);
+    assert!(
+        refused_ghost.contains("workflow ghost does not exist"),
+        "{refused_ghost}"
+    );
+    let nobody = write(
+        "nobody.json",
+        r#"{"id": "s", "agent": "nobody", "trigger": {"kind": "manual"}}"#,
+    );
+    let refused_nobody = refused(root, &["schedule", "preview", &nobody]);
+    assert!(
+        refused_nobody.contains("agent nobody was not found"),
+        "{refused_nobody}"
+    );
+    let needs = write(
+        "needs.json",
+        r#"{"id": "needs", "inputs": {"site": {"type": "string", "required": true}}, "nodes": [{"id": "ask", "kind": "approval"}]}"#,
+    );
+    ok(root, &["workflow", "create", &needs, "--create"]);
+    let on_needs = write(
+        "on-needs.json",
+        r#"{"id": "s", "workflow": "needs", "trigger": {"kind": "manual"}}"#,
+    );
+    let refused_needs = refused(root, &["schedule", "preview", &on_needs]);
+    assert!(
+        refused_needs.contains("requires input site"),
+        "{refused_needs}"
+    );
+    let flow = write(
+        "flow.json",
+        r#"{"id": "review", "nodes": [{"id": "ask", "kind": "approval"}]}"#,
+    );
+    ok(root, &["workflow", "create", &flow, "--create"]);
+    let fine = write(
+        "fine.json",
+        r#"{"id": "s", "workflow": "review", "trigger": {"kind": "interval", "everySecs": 3600}}"#,
+    );
+    let preview = json_of(&ok(root, &["schedule", "preview", &fine, "--json"]));
+    assert_eq!(preview["valid"], true, "{preview}");
+
+    for (args, text) in [
+        (
+            ["workflow", "show", "nosuch"],
+            "workflow nosuch was not found",
+        ),
+        (
+            ["schedule", "show", "nosuch"],
+            "schedule nosuch was not found",
+        ),
+        (["agent", "show", "nosuch"], "agent nosuch was not found"),
+    ] {
+        let error = refused(root, &args);
+        assert!(error.contains(text), "{args:?}: {error}");
+        assert!(
+            !error.contains(&format!("agent {text}")),
+            "{args:?}: {error}"
+        );
+    }
+
+    let on_deploy = write(
+        "on-deploy.json",
+        r#"{"id": "on-deploy", "workflow": "review", "trigger": {"kind": "event", "eventType": "custom.deploy"}}"#,
+    );
+    ok(root, &["schedule", "create", &on_deploy]);
+    let emitted = json_of(&ok(
+        root,
+        &["event", "emit", "custom.deploy", "--source", "ci", "--json"],
+    ));
+    let id = emitted["id"].as_str().unwrap();
+    let detail = json_of(&ok(root, &["event", "show", id, "--json"]));
+    assert_eq!(detail["rows"][0]["scheduleId"], "on-deploy", "{detail}");
+    assert_eq!(detail["rows"][0]["workflow"], "review", "{detail}");
+    assert!(detail["rows"][0]["agent"].is_null(), "{detail}");
+}

@@ -164,8 +164,13 @@ pub struct EventSummary {
 #[serde(rename_all = "camelCase")]
 pub struct DetailRow {
     pub schedule_id: String,
-    /// The schedule's agent, while the schedule exists.
+    /// The schedule's agent, while the schedule exists; `None` for a
+    /// schedule that starts a workflow.
     pub agent: Option<String>,
+    /// The workflow a schedule that starts a workflow starts: its `runId`
+    /// is then a workflow run's id (10-R11 S3). Read from the workflow run
+    /// itself when the schedule is gone.
+    pub workflow: Option<String>,
     pub outcome: String,
     pub reason: String,
     pub run_id: Option<String>,
@@ -173,6 +178,18 @@ pub struct DetailRow {
     /// schedule without one, whose outcome says why.
     pub recorded: bool,
     pub at: Option<i64>,
+}
+
+impl DetailRow {
+    /// The row's run in words: `workflow run <id>` for a schedule that
+    /// starts a workflow, `run <id>` for an agent run (10-R11 S3).
+    pub fn run_text(&self) -> Option<String> {
+        let run = self.run_id.as_deref()?;
+        Some(match self.workflow {
+            Some(_) => format!("workflow run {run}"),
+            None => format!("run {run}"),
+        })
+    }
 }
 
 /// One event with a row per schedule (SPEC-09 U5).
@@ -292,19 +309,36 @@ pub async fn detail(pool: &SqlitePool, id: &str) -> Result<EventDetail> {
             .find(|record| record.schedule.id == schedule_id)
             .and_then(|record| own_agent(&record.schedule))
     };
-    let mut rows: Vec<DetailRow> = outcomes(pool, id)
-        .await?
-        .into_iter()
-        .map(|outcome| DetailRow {
+    let workflow_of = |schedule_id: &str| {
+        schedules
+            .iter()
+            .find(|record| record.schedule.id == schedule_id)
+            .and_then(|record| record.schedule.workflow.clone())
+    };
+    let mut rows: Vec<DetailRow> = Vec::new();
+    for outcome in outcomes(pool, id).await? {
+        let mut workflow = workflow_of(&outcome.schedule_id);
+        if workflow.is_none() && agent_of(&outcome.schedule_id).is_none() {
+            // The schedule is gone: the run id says which kind of run it was.
+            if let Some(run) = &outcome.run_id {
+                workflow =
+                    sqlx::query_scalar("SELECT workflow_id FROM orch_workflow_runs WHERE id = ?1")
+                        .bind(run)
+                        .fetch_optional(pool)
+                        .await?;
+            }
+        }
+        rows.push(DetailRow {
             agent: agent_of(&outcome.schedule_id),
+            workflow,
             schedule_id: outcome.schedule_id,
             outcome: outcome.outcome,
             reason: outcome.reason,
             run_id: outcome.run_id,
             recorded: true,
             at: Some(outcome.at),
-        })
-        .collect();
+        });
+    }
     for record in &schedules {
         let Trigger::Event {
             event_type, filter, ..
@@ -344,6 +378,7 @@ pub async fn detail(pool: &SqlitePool, id: &str) -> Result<EventDetail> {
         rows.push(DetailRow {
             schedule_id: record.schedule.id.clone(),
             agent: own_agent(&record.schedule),
+            workflow: record.schedule.workflow.clone(),
             outcome: outcome.to_string(),
             reason,
             run_id: None,

@@ -1584,3 +1584,88 @@ async fn schedule_history_lists_the_workflow_runs_of_a_workflow_schedule() {
         .await;
     assert_eq!(agent["workflowRuns"], json!([]), "{agent}");
 }
+
+/// 10-R11 S1, S2, S3: `schedulePreview` runs the target check of a save
+/// (the workflow exists and needs no input a fire cannot give, the agent
+/// exists); a not-found names the kind that is missing; and an `event` row
+/// of a schedule that starts a workflow names the workflow.
+#[tokio::test]
+async fn a_preview_checks_the_target_and_not_found_names_the_kind() {
+    let p = Project::new().await;
+    p.agent("helper").await;
+    let manual = json!({"kind": "manual"});
+    let ghost = p
+        .refused(json!({"action": "schedulePreview", "body":
+            {"id": "s", "workflow": "ghost", "trigger": manual}}))
+        .await;
+    assert!(ghost.contains("workflow ghost does not exist"), "{ghost}");
+    let nobody = p
+        .refused(json!({"action": "schedulePreview", "body":
+            {"id": "s", "agent": "nobody", "trigger": manual}}))
+        .await;
+    assert!(nobody.contains("agent nobody was not found"), "{nobody}");
+    p.ok(
+        json!({"action": "workflowSave", "create": true, "body": {"id": "needs",
+        "inputs": {"site": {"type": "string", "required": true}},
+        "nodes": [{"id": "ask", "kind": "approval"}]}}),
+    )
+    .await;
+    let needs = p
+        .refused(json!({"action": "schedulePreview", "body":
+            {"id": "s", "workflow": "needs", "trigger": manual}}))
+        .await;
+    assert!(needs.contains("requires input site"), "{needs}");
+    p.ok(
+        json!({"action": "workflowSave", "create": true, "body": {"id": "review",
+        "nodes": [{"id": "ask", "kind": "approval"}]}}),
+    )
+    .await;
+    let fine = p
+        .ok(json!({"action": "schedulePreview", "body":
+            {"id": "s", "workflow": "review", "trigger": {"kind": "interval", "everySecs": 3600}}}))
+        .await;
+    assert_eq!(fine["valid"], json!(true), "{fine}");
+
+    for (args, text) in [
+        (
+            json!({"action": "workflowShow", "id": "nosuch"}),
+            "workflow nosuch was not found",
+        ),
+        (
+            json!({"action": "workflowRun", "id": "nosuch"}),
+            "workflow run nosuch was not found",
+        ),
+        (
+            json!({"action": "scheduleShow", "id": "nosuch"}),
+            "schedule nosuch was not found",
+        ),
+        (
+            json!({"action": "agent", "id": "nosuch"}),
+            "agent nosuch was not found",
+        ),
+    ] {
+        let error = p.refused(args.clone()).await;
+        assert!(error.contains(text), "{args}: {error}");
+        assert!(!error.contains(&format!("agent {text}")), "{args}: {error}");
+    }
+
+    p.ok(
+        json!({"action": "scheduleSave", "body": {"id": "on-deploy", "workflow": "review",
+        "trigger": {"kind": "event", "eventType": "custom.deploy"}}}),
+    )
+    .await;
+    let emitted = p
+        .ok(json!({"action": "eventEmit", "type": "custom.deploy", "source": "ci"}))
+        .await;
+    let id = emitted["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{emitted}"));
+    let detail = p.ok(json!({"action": "event", "id": id})).await;
+    assert_eq!(
+        detail["rows"][0]["scheduleId"],
+        json!("on-deploy"),
+        "{detail}"
+    );
+    assert_eq!(detail["rows"][0]["workflow"], json!("review"), "{detail}");
+    assert_eq!(detail["rows"][0]["agent"], Value::Null, "{detail}");
+}

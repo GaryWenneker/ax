@@ -481,7 +481,8 @@ const NO_FILTERS: EventFilters = { type: '', outcome: '', correlation: '', fromR
 export function EventDetail({ id }: { id: string }) {
   // Read again as often as the list, so an open detail follows the event once it is handled (review 09-7).
   const query = useQuery(TOOL, { action: 'event', id }, { refreshMs: EVENT_REFRESH_MS });
-  // The event names a schedule's agent only: the schedules read says which start a workflow (SPEC-10 U2).
+  // The event row names the workflow a schedule starts (10-R11 S3); the schedules read stays as a fallback for a
+  // server from before that, which named a schedule's agent only (SPEC-10 U2).
   // Read afresh when the detail opens: a list read earlier may predate a schedule the event names.
   const schedules = useQuery(TOOL, { action: 'schedules' }, { maxAgeMs: 0, refreshMs: EVENT_REFRESH_MS });
   const schedulesFailed = failureOf(schedules);

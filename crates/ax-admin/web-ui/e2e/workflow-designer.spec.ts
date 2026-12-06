@@ -1435,12 +1435,14 @@ test('10-02: a schedule made in the admin starts a workflow; a required input is
     await expect(editor.getByRole('textbox', { name: 'Input' })).toBeVisible();
     await expect(editor.getByRole('textbox', { name: 'Prompt' })).toHaveCount(0);
     await editor.getByRole('radiogroup', { name: 'Trigger' }).getByRole('radio', { name: 'manual' }).click();
-    await editor.getByRole('button', { name: 'Check and preview' }).click();
-    await expect(editor.getByRole('region', { name: 'Preview' })).toBeVisible();
     // The server refuses a workflow with a required input that has no default, and its words are shown.
-    await editor.getByRole('button', { name: 'Save', exact: true }).click();
-    const refused = editor.getByRole('alert').filter({ hasText: 'The schedule was not saved' });
-    await expect(refused).toContainText('requires input site');
+    // Check and preview makes the target check of a save (review 10-R11 S2), so the check says so and
+    // Save stays held, instead of a check that passes and a save that is then refused.
+    await editor.getByRole('button', { name: 'Check and preview' }).click();
+    const refused = editor.getByRole('alert').filter({ hasText: 'requires input site' });
+    await expect(refused).toBeVisible();
+    await expect(editor.getByRole('region', { name: 'Preview' })).toHaveCount(0);
+    await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
     expect(ax('schedule', 'list')).not.toContain('e2e-wf-needs');
     await axeClean(page, 'schedule editor with a workflow target');
 
@@ -1478,6 +1480,10 @@ test('10-02: a schedule made in the admin starts a workflow; a required input is
     await expect(editStarts.getByRole('radio', { name: 'Workflow' })).toHaveAttribute('aria-checked', 'true');
     await expect(editStarts.getByRole('radio', { name: 'Workflow' })).toBeDisabled();
     await expect(edit.getByRole('combobox', { name: 'Workflow' })).toHaveValue('e2e-targeted');
+    // Review 10-R11 A3: a stored schedule keeps what it starts: the Workflow field offers only its own
+    // workflow, as the Agent field of an agent schedule offers only its own agent.
+    await expect(edit.getByRole('combobox', { name: 'Workflow' }).locator('option')).toHaveCount(1);
+    await expect(edit.getByRole('combobox', { name: 'Workflow' }).locator('option')).toHaveAttribute('value', 'e2e-targeted');
     await expect(edit.getByRole('textbox', { name: 'Input' })).toHaveValue('nightly release');
     await page.screenshot({ path: path.join(SHOTS, 'schedule-workflow-target-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
     await edit.getByRole('button', { name: 'Close' }).click();
@@ -1722,7 +1728,8 @@ test('10-R8: a workflow schedule\'s History is read by its id, Started by is tru
     await expect(page.getByRole('region', { name: `What starts ${R8_FLOW}` })).toBeVisible({ timeout: 20_000 });
     await page.getByRole('button', { name: 'Close', exact: true }).click();
 
-    // F3b: an event row whose workflow schedule was deleted names its run without a link.
+    // F3b: an event row whose workflow schedule was deleted still names its run. Since 10-R11 S3 the
+    // server reads the workflow from the workflow run itself, so the run is linked as a workflow run.
     storeSchedule({ id: 'e2e-r8-gone', trigger: { kind: 'event', eventType: 'custom.e2e-r8' } });
     const event = JSON.parse(ax('event', 'emit', 'custom.e2e-r8', '--source', 'e2e-ci', '--json')) as { id: string };
     await expect.poll(() => (JSON.parse(ax('event', 'list', '--type', 'custom.e2e-r8', '--json')) as { id: string; outcomeSummary: string }[]).find((e) => e.id === event.id)?.outcomeSummary ?? '', { timeout: 60_000 }).toBe('1 schedule: 1 started');
@@ -1733,8 +1740,9 @@ test('10-R8: a workflow schedule\'s History is read by its id, Started by is tru
     await page.goto('/#/agents/events');
     await page.getByRole('button', { name: `Open event custom.e2e-r8 ${event.id.slice(0, 8)}` }).click();
     const line = page.getByRole('dialog').getByRole('region', { name: 'Listening schedules' }).locator('[data-schedule="e2e-r8-gone"]');
-    await expect(line.locator('[data-field="unlinked-run"]')).toHaveText(`run ${gone.slice(0, 8)}`);
-    await expect(line.getByRole('link')).toHaveCount(0);
+    await expect(line).toContainText(`(workflow ${R8_FLOW})`);
+    await expect(line.locator('[data-field="unlinked-run"]')).toHaveCount(0);
+    await expect(line.getByRole('link', { name: new RegExp(`^workflow run ${gone.slice(0, 8)}.* of ${R8_FLOW}$`) })).toHaveAttribute('href', `#/agents/workflows/${encodeURIComponent(`run:${gone}`)}`);
     await axeClean(page, 'event detail of a deleted workflow schedule');
     await page.keyboard.press('Escape');
   } finally {
@@ -1867,4 +1875,125 @@ test('10-R10 A1: a failed poll of the run or of the runs list keeps the run view
   } finally {
     try { ax('workflow', 'cancel', id); } catch { /* already ended */ }
   }
+});
+
+// Review round 11 of SPEC-10, A1: a result restored after a reload has no known time, so it is never
+// kept as the last read. When the first read after the reload fails, the run view shows the error and
+// Try again (guide: "a first read that fails shows the failure"), not the old run under a stale alert.
+test('10-R11 A1: after a reload, a failed first read of the run shows the error and Try again, not the old run', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r11-reload', name: 'E2E r11 reload', nodes: [{ id: 'gate', kind: 'approval' }] });
+  const id = startRun('e2e-r11-reload');
+  const stale = page.locator('[data-field="stale-read"]');
+  const failed = page.locator('.orch-error').filter({ hasText: 'could not be reached for the workflow run' });
+  try {
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await connect(page);
+    // The run by its address, so a reload opens it again.
+    await page.goto(`/#/agents/workflows/${encodeURIComponent(`run:${id}`)}`);
+    await expectState(page, 'gate', 'approval-required', 'Approval required');
+    // The read is in the saved snapshot; every read of the run after the reload gets no answer.
+    let aborted = 0;
+    await page.route(TOOL, async (route) => {
+      if ((route.request().postData() ?? '').includes('"workflowRun"')) {
+        aborted += 1;
+        await route.abort('failed');
+        return;
+      }
+      await route.continue();
+    });
+    await page.reload();
+    await expect(failed).toBeVisible({ timeout: 20_000 });
+    await expect(failed).toHaveAttribute('role', 'alert');
+    await expect(failed.getByRole('button', { name: 'Try again' })).toBeVisible();
+    expect(aborted).toBeGreaterThan(0);
+    await expect(stale).toHaveCount(0);
+    await expect(runCanvas(page)).toHaveCount(0);
+    await axeClean(page, 'workflow run that could not be read after a reload');
+
+    // With the server reachable again, Try again reads the run.
+    await page.unroute(TOOL);
+    await failed.getByRole('button', { name: 'Try again' }).click();
+    await expectState(page, 'gate', 'approval-required', 'Approval required');
+    await expect(failed).toHaveCount(0);
+  } finally {
+    try { ax('workflow', 'cancel', id); } catch { /* already ended */ }
+  }
+});
+
+// Review round 11 of SPEC-10, A2: removing the focused item, by key or by the panel's Remove button,
+// moves focus to what remains (a node, or the "Graph as a list" heading when no node is left), so
+// the designer's keys keep working; a rename with Enter keeps focus on the renamed node's Node id field.
+test('10-R11 A2: Delete, Remove node and Remove connection keep focus in the designer, and a rename keeps it on Node id', async ({ page }) => {
+  test.setTimeout(120_000);
+  await newWorkflow(page);
+  const tools = page.getByRole('toolbar', { name: 'Designer tools' });
+  for (let i = 0; i < 3; i += 1) await tools.getByRole('button', { name: /^Wait/ }).click();
+  const ids = async () => (await definition(page)).nodes.map((n) => n.id);
+  expect(await ids()).toEqual(['wait-1', 'wait-2', 'wait-3']);
+
+  // Delete on a focused node: focus goes to the next node, and A then adds a node.
+  await nodeOn(page, 'wait-1').focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Delete');
+  await expect(status(page)).toHaveText('Removed node wait-1.');
+  await expect(nodeOn(page, 'wait-2')).toBeFocused();
+  await page.keyboard.press('a');
+  await expect(status(page)).toHaveText('Added agent node agent-1.');
+  expect(await ids()).toEqual(['wait-2', 'wait-3', 'agent-1']);
+
+  // Backspace on a focused connection: focus goes to the node that needed it.
+  await nodeOn(page, 'wait-2').focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('c');
+  await nodeOn(page, 'wait-3').focus();
+  await page.keyboard.press('Enter');
+  await expect(status(page)).toHaveText('Connected: wait-3 needs wait-2.');
+  const edge = page.locator('[data-edge="wait-2→wait-3"]');
+  await edge.focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Backspace');
+  await expect(status(page)).toHaveText('Removed the connection from wait-2 to wait-3.');
+  await expect(edge).toHaveCount(0);
+  await expect(nodeOn(page, 'wait-3')).toBeFocused();
+  await page.keyboard.press('p');
+  await expect(status(page)).toHaveText('Added approval node approval-1.');
+
+  // The panel's Remove connection and Remove node move focus the same way.
+  await nodeOn(page, 'wait-2').focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('c');
+  await nodeOn(page, 'wait-3').focus();
+  await page.keyboard.press('Enter');
+  await panel(page).getByRole('button', { name: 'Remove connection' }).click();
+  await expect(nodeOn(page, 'wait-3')).toBeFocused();
+  await page.keyboard.press('w');
+  await expect(status(page)).toHaveText(/^Added wait node wait-\d+\.$/);
+  await nodeOn(page, 'agent-1').click();
+  await panel(page).getByRole('button', { name: 'Remove node' }).click();
+  await expect(status(page)).toHaveText('Removed node agent-1.');
+  await expect(page.locator('.wf-designer [data-node-id]:focus')).toHaveCount(1);
+  await page.keyboard.press('a');
+  await expect(status(page)).toHaveText('Added agent node agent-1.');
+
+  // A rename with Enter keeps focus on the renamed node's Node id field.
+  await nodeOn(page, 'wait-2').click();
+  const id = panel(page).getByRole('textbox', { name: 'Node id' });
+  await id.fill('pause');
+  await id.press('Enter');
+  await expect(status(page)).toHaveText('Renamed wait-2 to pause.');
+  await expect(panel(page).getByRole('heading', { name: /Node pause/ })).toBeVisible();
+  await expect(id).toBeFocused();
+  await expect(id).toHaveValue('pause');
+
+  // With every node removed, focus goes to the "Graph as a list" heading and the keys still work.
+  for (const left of await ids()) {
+    await nodeOn(page, left).click();
+    await page.keyboard.press('Delete');
+  }
+  await expect(page.locator('.wf-designer [data-node-id]')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Graph as a list' })).toBeFocused();
+  await page.keyboard.press('w');
+  await expect(status(page)).toHaveText(/^Added wait node wait-\d+\.$/);
+  await axeClean(page, 'designer after removals');
 });

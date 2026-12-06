@@ -165,6 +165,49 @@ async fn a_workflow_target_is_checked_on_save() {
     assert!(body.get("workflow").is_none(), "{body}");
 }
 
+/// 10-R11 S2: a preview runs the read-only target check of a save: the
+/// workflow exists and has no required input without a default, and an
+/// agent schedule's agent exists. Nothing is stored.
+#[tokio::test]
+async fn a_preview_checks_the_target_as_a_save_does() {
+    let f = fixture().await;
+    let check = |body: Value| {
+        let registry = f.registry.clone();
+        async move {
+            let schedule: Schedule = serde_json::from_value(body).unwrap();
+            schedule::check_target(&registry, &schedule)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    };
+    let manual = json!({ "kind": "manual" });
+    check(schedule_body("fine", manual.clone(), json!({})))
+        .await
+        .unwrap();
+    let mut ghost = schedule_body("ghost", manual.clone(), json!({}));
+    ghost["workflow"] = json!("ghost");
+    let error = check(ghost).await.unwrap_err();
+    assert_eq!(error, "workflow ghost does not exist");
+    let needs: Workflow = serde_json::from_value(json!({
+        "id": "needs", "name": "Needs",
+        "inputs": { "site": { "type": "string", "required": true } },
+        "nodes": [{ "id": "ask", "kind": "approval" }] }))
+    .unwrap();
+    workflow::save(&f.registry, needs, "gary").await.unwrap();
+    let mut body = schedule_body("needs", manual.clone(), json!({}));
+    body["workflow"] = json!("needs");
+    let error = check(body).await.unwrap_err();
+    assert!(error.contains("requires input site"), "{error}");
+    check(json!({ "id": "plain", "agent": "worker", "trigger": manual }))
+        .await
+        .unwrap();
+    let error = check(json!({ "id": "plain", "agent": "nobody", "trigger": manual }))
+        .await
+        .unwrap_err();
+    assert_eq!(error, "agent nobody was not found");
+    assert!(schedule::list(&f.pool).await.unwrap().is_empty());
+}
+
 /// A manual trigger starts one workflow run per request, with the
 /// schedule's prompt as its input, and `lastFire` names the workflow run.
 #[tokio::test]
@@ -306,6 +349,18 @@ async fn an_event_starts_the_workflow_once_with_the_payload_fenced() {
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].outcome, "started");
     assert_eq!(outcomes[0].run_id.as_deref(), Some(id.as_str()));
+    // 10-R11 S3: the event's detail row names the workflow the run is a run
+    // of, so its run id reads as a workflow run's, not an agent run's.
+    let detail = events::detail(&f.pool, &event.id).await.unwrap();
+    assert_eq!(detail.rows.len(), 1, "{detail:?}");
+    assert_eq!(detail.rows[0].workflow.as_deref(), Some("flow"));
+    assert_eq!(detail.rows[0].agent, None);
+    let value = serde_json::to_value(&detail).unwrap();
+    assert_eq!(value["rows"][0]["workflow"], "flow", "{value}");
+    assert_eq!(
+        detail.rows[0].run_text().as_deref(),
+        Some(format!("workflow run {id}").as_str())
+    );
 
     // The input reaches the agent node's prompt inside a fence.
     let run = workflow::approve_node(&f.registry, id, "ask", "gary")
@@ -346,6 +401,23 @@ async fn an_event_starts_the_workflow_once_with_the_payload_fenced() {
     let outcomes = events::outcomes(&f.pool, &echo.id).await.unwrap();
     assert_eq!(outcomes[0].outcome, "self_trigger", "{outcomes:?}");
     assert_eq!(workflow_runs(&f.pool, "deploys").await.len(), 1);
+
+    // 10-R11 S3: with the schedule gone, the row still names the workflow
+    // its run is a run of, read from the workflow run.
+    workflow::cancel(&f.registry, id, "gary").await.unwrap();
+    schedule::delete(&f.registry, "deploys", "gary")
+        .await
+        .unwrap();
+    let detail = events::detail(&f.pool, &event.id).await.unwrap();
+    assert_eq!(
+        detail.rows[0].workflow.as_deref(),
+        Some("flow"),
+        "{detail:?}"
+    );
+    assert_eq!(
+        detail.rows[0].run_text().as_deref(),
+        Some(format!("workflow run {id}").as_str())
+    );
 }
 
 /// The overlap policy counts the schedule's active workflow runs, and the

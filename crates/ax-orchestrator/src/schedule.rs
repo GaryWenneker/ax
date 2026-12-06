@@ -993,12 +993,7 @@ pub async fn save_as(
     let pool = project(registry)?;
     ensure_schema(pool).await?;
     validate(&schedule)?;
-    match &schedule.workflow {
-        Some(workflow) => check_workflow_target(pool, workflow).await?,
-        None => {
-            registry.get(&schedule.agent).await?;
-        }
-    }
+    check_target(registry, &schedule).await?;
     let body = canonical_json(&schedule)?;
     let now = now_ms();
     let current: Option<(i64, String, i64, Option<i64>)> = sqlx::query_as(
@@ -1087,6 +1082,21 @@ pub async fn save_as(
     )
     .await?;
     get(pool, &schedule.id).await
+}
+
+/// The target check of a save, read-only: a workflow schedule's workflow
+/// exists and a fire can start it, an agent schedule's agent exists. A save
+/// runs it after [`validate`], and so do `ax schedule preview` and
+/// `schedulePreview`, so a preview gives the checks of a save (10-R11 S2).
+pub async fn check_target(registry: &Registry, schedule: &Schedule) -> Result<()> {
+    match &schedule.workflow {
+        Some(workflow) => {
+            let pool = project(registry)?;
+            ensure_schema(pool).await?;
+            check_workflow_target(pool, workflow).await
+        }
+        None => registry.get(&schedule.agent).await.map(|_| ()),
+    }
 }
 
 /// A workflow a schedule starts exists, and a fire can start it: every input

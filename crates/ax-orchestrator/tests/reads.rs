@@ -538,6 +538,9 @@ async fn events_are_read_with_filters_outcome_summaries_and_a_detail_per_schedul
         .unwrap();
     assert_eq!(fired.run_id.as_deref(), Some(run.id.as_str()));
     assert_eq!(fired.agent.as_deref(), Some("worker"));
+    // 10-R11 S3: an agent schedule's row has no workflow; its run is a run.
+    assert_eq!(fired.workflow, None);
+    assert_eq!(fired.run_text(), Some(format!("run {}", run.id)));
     let filtered = detail
         .rows
         .iter()
