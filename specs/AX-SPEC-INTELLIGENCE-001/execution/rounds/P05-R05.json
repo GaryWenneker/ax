@@ -1,0 +1,4 @@
+{"round":"P05-R05","phase":"P05","step":"H","base":"60d3741a","agent_commits":["b30fbdbb","eb8fa0f5"],"integrated":"a0bd8c07 0eac5248 ",
+ "fixes":{"init order":"record_ide_choice before the IDE seed; apply_ide_choice only connects; A7 kept","help":"UNINIT_LONG names --keep-instructions","continue":"installer ax.json fingerprints (two key orders) in LEGACY_CONTINUE_MCP","id_taken":"site/src/content/docs guides/memory.md + reference/cli.md (source only; no site build or deploy)"},
+ "tests":"crates/ax-cli/tests/p05_selective_seeding.rs (isolated HOME/AX_*), crates/ax-policy/tests/p05_seeding_scenarios.rs; full scenario matrix of the plan plus A7 and Continue installer text",
+ "unverified":"no compiler run (owner rule)","builds_run":[]}
