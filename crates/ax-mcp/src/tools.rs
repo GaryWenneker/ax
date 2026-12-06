@@ -59,6 +59,26 @@ impl ToolHandler {
             .collect()
     }
 
+    /// The argument keys a tool's input schema declares at the top level,
+    /// from the full catalog (the `AX_MCP_TOOLS` discovery filter does not
+    /// apply). `None` for a tool the catalog does not describe.
+    pub fn declared_arguments(name: &str) -> Option<Vec<String>> {
+        crate::tool_schemas::catalog()
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .map(schema_keys)
+    }
+
+    /// The tools whose input schema declares `key` at the top level, in
+    /// catalog order.
+    pub fn tools_declaring(key: &str) -> Vec<String> {
+        crate::tool_schemas::catalog()
+            .iter()
+            .filter(|tool| schema_keys(tool).iter().any(|k| k == key))
+            .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            .collect()
+    }
+
     pub async fn call_tool(ax: &mut Ax, name: &str, params: Value) -> Result<Value, String> {
         crate::request_context::validate(ax.project_root(), &params)?;
         if matches!(name, "ax_preflight" | "ax_session") {
@@ -1679,6 +1699,14 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         }
     }
 
+    let transports = ax_offline::config::load_transports(ax.project_root()).config;
+    if let Some(line) = transports_notice(&transports) {
+        if !inject.is_empty() {
+            inject.push('\n');
+        }
+        inject.push_str(&line);
+    }
+
     stages.lap("review_language");
     session_context(
         ax,
@@ -1915,6 +1943,19 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     stages.lap("context_budget");
     if let Some(offline) = offline {
         out["offline"] = offline;
+    }
+    if transports_notice(&transports).is_some() {
+        out["transports"] = json!({
+            "order": effective_transport_order(&transports)
+                .iter()
+                .map(|t| t.as_str())
+                .collect::<Vec<_>>(),
+            "forbidden": transports
+                .forbidden()
+                .iter()
+                .map(|t| t.as_str())
+                .collect::<Vec<_>>(),
+        });
     }
     let timings = stages.finish();
     crate::verbose::push_line(format!("preflight timings {timings}"));
@@ -2377,6 +2418,55 @@ fn push_once(
         inject.push('\n');
     }
     inject.push_str(block);
+}
+
+/// The top-level property names of a tool definition's input schema.
+fn schema_keys(tool: &Value) -> Vec<String> {
+    tool["inputSchema"]["properties"]
+        .as_object()
+        .map(|props| props.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// The permitted transports of a `transports` configuration, most preferred
+/// first.
+pub fn effective_transport_order(
+    config: &ax_offline::TransportConfig,
+) -> Vec<ax_offline::Transport> {
+    config
+        .order
+        .iter()
+        .copied()
+        .filter(|t| config.allows(*t))
+        .collect()
+}
+
+/// Transport names joined for a report (`mcp > cli > offline`), or `none`.
+pub fn transport_list(list: &[ax_offline::Transport], separator: &str) -> String {
+    if list.is_empty() {
+        return "none".to_string();
+    }
+    list.iter()
+        .map(|t| t.as_str())
+        .collect::<Vec<_>>()
+        .join(separator)
+}
+
+/// The preflight line for a `transports` configuration that forbids a
+/// transport or changes the order (OD-15): the effective order and the
+/// forbidden transports. `None` when the defaults apply, so preflight stays
+/// compact.
+pub fn transports_notice(config: &ax_offline::TransportConfig) -> Option<String> {
+    let order = effective_transport_order(config);
+    let forbidden = config.forbidden();
+    if forbidden.is_empty() && order.as_slice() == ax_offline::Transport::PRIORITY.as_slice() {
+        return None;
+    }
+    Some(format!(
+        "<ax_transports>ax configuration: transport order {}; forbidden: {}. Never use a forbidden transport, not even as a fallback.</ax_transports>",
+        transport_list(&order, " > "),
+        transport_list(&forbidden, ", ")
+    ))
 }
 
 /// Private args key: the chat the server resolved for this call.
@@ -8320,5 +8410,151 @@ mod error_and_operation_tests {
             Some(ErrorCode::Invalid),
             "{missing}"
         );
+    }
+}
+
+#[cfg(test)]
+mod transport_and_id_tests {
+    use super::*;
+    use ax_offline::{Permissions, Transport, TransportConfig};
+
+    #[test]
+    fn the_default_transports_add_nothing_to_preflight() {
+        assert_eq!(transports_notice(&TransportConfig::default()), None);
+    }
+
+    #[test]
+    fn a_forbidden_transport_or_a_new_order_is_named() {
+        let no_rest = TransportConfig {
+            order: vec![Transport::Mcp, Transport::Cli, Transport::Spool],
+            permissions: Permissions {
+                rest: false,
+                ..Permissions::default()
+            },
+        };
+        let line = transports_notice(&no_rest).expect("a notice");
+        assert!(
+            line.contains("transport order mcp > cli > offline; forbidden: rest."),
+            "{line}"
+        );
+        assert!(line.contains("Never use a forbidden transport"), "{line}");
+
+        let reordered = TransportConfig {
+            order: vec![
+                Transport::Cli,
+                Transport::Mcp,
+                Transport::Rest,
+                Transport::Spool,
+            ],
+            permissions: Permissions::default(),
+        };
+        let line = transports_notice(&reordered).expect("a notice");
+        assert!(
+            line.contains("order cli > mcp > rest > offline; forbidden: none."),
+            "{line}"
+        );
+
+        // A transport its flag forbids is out of the order even when listed.
+        let listed = TransportConfig {
+            order: Transport::PRIORITY.to_vec(),
+            permissions: Permissions {
+                spool: false,
+                ..Permissions::default()
+            },
+        };
+        let line = transports_notice(&listed).expect("a notice");
+        assert!(
+            line.contains("order mcp > cli > rest; forbidden: offline."),
+            "{line}"
+        );
+
+        let nothing = TransportConfig {
+            order: Vec::new(),
+            permissions: Permissions::NONE,
+        };
+        let line = transports_notice(&nothing).expect("a notice");
+        assert!(
+            line.contains("order none; forbidden: mcp, cli, rest, offline."),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_catalog_names_the_tools_that_take_a_turn_or_agent_chat_id() {
+        let turn = ToolHandler::tools_declaring("turnId");
+        for name in [
+            "ax_spec_create",
+            "ax_spec_plan",
+            "ax_spec_revise",
+            "ax_spec_amend",
+            "ax_spec_select",
+        ] {
+            assert!(turn.iter().any(|t| t == name), "{name}: {turn:?}");
+        }
+        // `turn` is a recall filter and ax_remember binds the chat's own
+        // turn: neither declares a turn id.
+        for name in ["ax_remember", "ax_recall", "ax_offline", "ax_preflight"] {
+            assert!(!turn.iter().any(|t| t == name), "{name}: {turn:?}");
+        }
+        // register_chat_session reads `externalChatId` on these two only.
+        assert_eq!(
+            ToolHandler::tools_declaring("externalChatId"),
+            vec!["ax_preflight".to_string(), "ax_session".to_string()]
+        );
+        let preflight = ToolHandler::declared_arguments("ax_preflight").expect("ax_preflight");
+        assert!(preflight.iter().any(|k| k == "prompt"), "{preflight:?}");
+        assert_eq!(ToolHandler::declared_arguments("ax_no_such_tool"), None);
+    }
+
+    #[tokio::test]
+    async fn preflight_names_the_transports_the_project_forbids() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let quiet =
+            ToolHandler::call_tool(&mut ax, "ax_preflight", json!({ "prompt": "defaults" }))
+                .await
+                .unwrap();
+        // A machine file of the developer may restrict transports already.
+        let machine_restricts = quiet.get("transports").is_some();
+
+        let config = ax.project_root().join("ax.json");
+        let mut value: Value = std::fs::read_to_string(&config)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| json!({}));
+        value["transports"] = json!({ "rest": false });
+        std::fs::write(&config, value.to_string()).unwrap();
+
+        let out =
+            ToolHandler::call_tool(&mut ax, "ax_preflight", json!({ "prompt": "transports" }))
+                .await
+                .unwrap();
+        let names = |key: &str| -> Vec<String> {
+            out["transports"][key]
+                .as_array()
+                .unwrap_or_else(|| panic!("transports.{key} in {out}"))
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        };
+        assert!(names("forbidden").iter().any(|t| t == "rest"), "{out}");
+        assert!(!names("order").iter().any(|t| t == "rest"), "{out}");
+        let inject = out["inject"].as_str().unwrap_or("");
+        assert!(inject.contains("<ax_transports>"), "{inject}");
+        if !machine_restricts {
+            assert!(
+                inject.contains("transport order mcp > cli > offline; forbidden: rest."),
+                "{inject}"
+            );
+            // Nothing configured: preflight stays compact.
+            assert!(
+                !quiet["inject"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("<ax_transports>"),
+                "{quiet}"
+            );
+        }
     }
 }

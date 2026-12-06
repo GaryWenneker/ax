@@ -48,6 +48,10 @@ pub(crate) fn preflight_tool() -> Value {
                     "type": "string",
                     "enum": ["auto", "off", "compact", "expanded"],
                     "description": "Opt in to deterministic source retrieval during preflight; no model is called"
+                },
+                "externalChatId": {
+                    "type": "string",
+                    "description": "Your client's own id for this chat; recorded on the session (`ax tool --agent-chat-id`)"
                 }
             }
         }
@@ -188,6 +192,22 @@ fn intelligence_tool_definition() -> Value {
             "required": ["action"]
         }
     })
+}
+
+/// Every tool definition: the core tools [`crate::tools::ToolHandler::list_tools`]
+/// advertises plus the extras, without the `AX_MCP_TOOLS` discovery filter
+/// and whether or not the project has policy.
+pub(crate) fn catalog() -> Vec<Value> {
+    let mut tools = vec![
+        explore_tool(),
+        preflight_tool(),
+        capture_tool(),
+        rules_tool(),
+        skill_tool(),
+        guard_tool(),
+    ];
+    tools.extend(extra_tools());
+    tools
 }
 
 pub(crate) fn extra_tools() -> Vec<Value> {
@@ -475,7 +495,8 @@ fn base_extra_tools() -> Vec<Value> {
                     "files": { "type": "array", "items": { "type": "string" } },
                     "symbols": { "type": "array", "items": { "type": "string" } },
                     "decisions": { "type": "array", "items": { "type": "string" } },
-                    "open_questions": { "type": "array", "items": { "type": "string" } }
+                    "open_questions": { "type": "array", "items": { "type": "string" } },
+                    "externalChatId": { "type": "string", "description": "Your client's own id for this chat; recorded on the session (`ax tool --agent-chat-id`)" }
                 }
             }
         }),

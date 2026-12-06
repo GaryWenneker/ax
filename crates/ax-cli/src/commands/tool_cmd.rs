@@ -8,10 +8,13 @@
 //! from an MCP client. The call log records it with transport `cli`. The chat is the
 //! CLI session binding (`--session`, `AX_SESSION`, the current CLI session).
 //!
-//! `--turn` and `--agent-chat-id` pass the `turn` and `agentChatId` ids an MCP
-//! client would send, so a write keeps its ids when it moves from MCP to the
-//! CLI. A failed call exits with the ADR-002 status of its cause
-//! (`ax_mcp::tools::reply_error_code`), or 1 when the cause is not known.
+//! `--turn` and `--agent-chat-id` pass an id under the key the tool reads, as
+//! an MCP client sends it (`turnId`, `externalChatId`), so a write keeps its
+//! ids when it moves from MCP to the CLI. Which tools take which id comes from
+//! their input schemas; a tool that takes no such id refuses the flag (exit 9)
+//! instead of dropping it or reading it as something else. A failed call exits
+//! with the ADR-002 status of its cause (`ax_mcp::tools::reply_error_code`),
+//! or 1 when the cause is not known.
 
 use std::io::Read;
 
@@ -48,8 +51,21 @@ pub async fn run(args: ToolArgs) -> Result<(), String> {
         format!("ax_{}", name.replace('-', "_"))
     };
     let mut arguments = read_arguments(&args)?;
-    forward_id(&mut arguments, "turn", args.turn.as_deref())?;
-    forward_id(&mut arguments, "agentChatId", args.agent_chat_id.as_deref())?;
+    let declared = ax_mcp::tools::ToolHandler::declared_arguments(&name);
+    forward_id(
+        &mut arguments,
+        &name,
+        declared.as_deref(),
+        IdFlag::Turn,
+        args.turn.as_deref(),
+    )?;
+    forward_id(
+        &mut arguments,
+        &name,
+        declared.as_deref(),
+        IdFlag::AgentChatId,
+        args.agent_chat_id.as_deref(),
+    )?;
     // A `session` in the arguments names the chat, as it does for an MCP client.
     let named = args.session.clone().or_else(|| {
         arguments
@@ -128,12 +144,74 @@ pub async fn run(args: ToolArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// Put an id flag into the arguments under the key an MCP client uses. The
-/// same key in `--args` must then name the same id.
-fn forward_id(arguments: &mut Value, key: &str, value: Option<&str>) -> Result<(), String> {
+/// An id flag of `ax tool` and the argument key the tools read it from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdFlag {
+    /// `--turn`: the `turnId` of the spec and plan writes. `ax_remember`
+    /// binds the chat's own turn, and `turn` on `ax_recall` is a filter, so
+    /// neither takes it.
+    Turn,
+    /// `--agent-chat-id`: the client's own chat id, `externalChatId` on
+    /// `ax_preflight` and `ax_session` (recorded on the session).
+    AgentChatId,
+}
+
+impl IdFlag {
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Turn => "--turn",
+            Self::AgentChatId => "--agent-chat-id",
+        }
+    }
+
+    /// The argument key, as the tool's input schema declares it.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Turn => "turnId",
+            Self::AgentChatId => "externalChatId",
+        }
+    }
+
+    fn what(self) -> &'static str {
+        match self {
+            Self::Turn => "a turn id",
+            Self::AgentChatId => "an agent chat id",
+        }
+    }
+}
+
+/// Put an id flag into the arguments under the key `tool` reads it from
+/// (`declared`: the top-level keys of its input schema, `None` when the
+/// catalog does not describe the tool). A tool that declares no such key
+/// refuses the flag as `invalid`: the id would otherwise be dropped, or read
+/// as something else. The same key in `--args` must name the same id.
+fn forward_id(
+    arguments: &mut Value,
+    tool: &str,
+    declared: Option<&[String]>,
+    flag: IdFlag,
+    value: Option<&str>,
+) -> Result<(), String> {
     let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
         return Ok(());
     };
+    let key = flag.key();
+    if !declared.is_some_and(|keys| keys.iter().any(|k| k == key)) {
+        let takers = ax_mcp::tools::ToolHandler::tools_declaring(key);
+        let takers = if takers.is_empty() {
+            "none".to_string()
+        } else {
+            takers.join(", ")
+        };
+        return Err(coded_error(
+            ErrorCode::Invalid,
+            format!(
+                "{tool} takes no {what}; {flag} is refused rather than dropped or read as something else (tools that take {what}: {takers})",
+                what = flag.what(),
+                flag = flag.flag(),
+            ),
+        ));
+    }
     let Some(map) = arguments.as_object_mut() else {
         return Ok(());
     };
@@ -271,10 +349,12 @@ pub struct ToolCli {
     /// Chat session (default: AX_SESSION or the current CLI session)
     #[arg(long)]
     pub session: Option<String>,
-    /// Turn id, passed to the tool as `turn`
+    /// Turn id, passed as `turnId` to the tools that take one (the spec and
+    /// plan writes); refused by any other tool
     #[arg(long)]
     pub turn: Option<String>,
-    /// Agent chat id, passed to the tool as `agentChatId`
+    /// Your client's chat id, passed as `externalChatId` to ax_preflight and
+    /// ax_session; refused by any other tool
     #[arg(long = "agent-chat-id", value_name = "ID")]
     pub agent_chat_id: Option<String>,
     #[arg(long, value_name = "DIR")]
@@ -383,20 +463,91 @@ mod tests {
         );
     }
 
+    /// `forward_id` with the tool's real input schema.
+    fn forward(arguments: &mut Value, tool: &str, flag: IdFlag, value: &str) -> Result<(), String> {
+        let declared = ax_mcp::tools::ToolHandler::declared_arguments(tool);
+        forward_id(arguments, tool, declared.as_deref(), flag, Some(value))
+    }
+
     #[test]
-    fn id_flags_reach_the_tool_under_the_mcp_keys() {
-        let mut arguments = json!({"body": "x"});
-        forward_id(&mut arguments, "turn", Some("turn-1")).unwrap();
-        forward_id(&mut arguments, "agentChatId", Some("chat-9")).unwrap();
-        forward_id(&mut arguments, "turn", None).unwrap();
-        assert_eq!(
-            arguments,
-            json!({"body": "x", "turn": "turn-1", "agentChatId": "chat-9"})
-        );
-        // The same id twice is fine; two different ids are a usage mistake.
-        forward_id(&mut arguments, "turn", Some("turn-1")).unwrap();
-        let clash = forward_id(&mut arguments, "turn", Some("turn-2")).unwrap_err();
+    fn id_flags_reach_the_tool_under_the_keys_it_reads() {
+        let mut arguments = json!({"planId": "p", "basedOn": 1, "body": "x"});
+        forward(&mut arguments, "ax_spec_revise", IdFlag::Turn, "turn-1").unwrap();
+        assert_eq!(arguments["turnId"], "turn-1");
+        assert!(arguments.get("turn").is_none(), "{arguments}");
+
+        let mut arguments = json!({"prompt": "x"});
+        forward(
+            &mut arguments,
+            "ax_preflight",
+            IdFlag::AgentChatId,
+            "chat-9",
+        )
+        .unwrap();
+        let mut session = json!({"action": "get"});
+        forward(&mut session, "ax_session", IdFlag::AgentChatId, "chat-9").unwrap();
+        assert_eq!(arguments["externalChatId"], "chat-9");
+        assert_eq!(session["externalChatId"], "chat-9");
+        assert!(arguments.get("agentChatId").is_none(), "{arguments}");
+
+        // No flag, or an empty one, changes nothing, also for a tool that
+        // would refuse the flag.
+        let declared = ax_mcp::tools::ToolHandler::declared_arguments("ax_recall");
+        let mut recall = json!({"query": "x"});
+        forward_id(
+            &mut recall,
+            "ax_recall",
+            declared.as_deref(),
+            IdFlag::Turn,
+            None,
+        )
+        .unwrap();
+        forward_id(
+            &mut recall,
+            "ax_recall",
+            declared.as_deref(),
+            IdFlag::Turn,
+            Some(" "),
+        )
+        .unwrap();
+        assert_eq!(recall, json!({"query": "x"}));
+    }
+
+    #[test]
+    fn the_same_id_twice_is_fine_and_two_different_ids_are_refused() {
+        let mut arguments = json!({"turnId": "turn-1"});
+        forward(&mut arguments, "ax_spec_amend", IdFlag::Turn, "turn-1").unwrap();
+        let clash = forward(&mut arguments, "ax_spec_amend", IdFlag::Turn, "turn-2").unwrap_err();
         assert_eq!(crate::error_exit(&clash).0, 9);
-        assert_eq!(arguments["turn"], "turn-1");
+        assert_eq!(arguments["turnId"], "turn-1");
+    }
+
+    #[test]
+    fn a_tool_that_takes_no_such_id_refuses_the_flag() {
+        for (tool, flag) in [
+            // ax_remember binds the chat's own turn; a turn id would be lost.
+            ("ax_remember", IdFlag::Turn),
+            // `turn` on ax_recall is a filter: the flag must not narrow it.
+            ("ax_recall", IdFlag::Turn),
+            ("ax_preflight", IdFlag::Turn),
+            ("ax_remember", IdFlag::AgentChatId),
+            ("ax_spec_create", IdFlag::AgentChatId),
+            ("ax_no_such_tool", IdFlag::Turn),
+        ] {
+            let mut arguments = json!({"query": "x"});
+            let refused = forward(&mut arguments, tool, flag, "id-1").unwrap_err();
+            let (code, message) = crate::error_exit(&refused);
+            assert_eq!(code, 9, "{tool} {flag:?}: {message}");
+            assert!(message.contains(flag.flag()), "{message}");
+            assert!(message.contains(tool), "{message}");
+            assert_eq!(arguments, json!({"query": "x"}), "{tool} {flag:?}");
+        }
+        let (_, message) = crate::error_exit(
+            &forward(&mut json!({}), "ax_recall", IdFlag::Turn, "t").unwrap_err(),
+        );
+        assert!(
+            message.contains("ax_spec_revise"),
+            "names the takers: {message}"
+        );
     }
 }
