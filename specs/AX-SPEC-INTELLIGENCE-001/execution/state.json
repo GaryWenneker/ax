@@ -368,8 +368,30 @@
     "P04-R01 (32a2a181)",
     "P04-R02 (bba1e8a2, 5e287dc6)",
     "P04-R03 (cacea17e; T12 gate 13d7b349 reverted by 51ba3e18 per OD-14)",
-    "P04-R04 (4efa1a72, 34896b69)"
-   ]
+    "P04-R04 (4efa1a72, 34896b69)",
+    "P04-R05 audit (3d38b2c1): FAIL 1xP1 (F01), 1xP2 (F02), 2xP3 (F03, F04), 4xP4, 1xP5"
+   ],
+   "corrective": {
+    "id": "P04-C01",
+    "status": "IN_PROGRESS",
+    "budget": {
+     "implementation_rounds": 1,
+     "re_audits": 1
+    },
+    "scope": [
+     "F01",
+     "F02 (per OD-15)",
+     "F03",
+     "F04",
+     "F06"
+    ],
+    "carried_to_P05": [
+     "F05",
+     "F07",
+     "F08",
+     "F09"
+    ]
+   }
   },
   "P05": {
    "title": "Selective seeding and vendor integration",

@@ -33,3 +33,12 @@ One clippy run of each feature set (with and without intelligence) at `04aaa737`
 ## OD-14 (2026-12-06): remote offline upload scope (threat T12)
 
 The resilient-memory spec section 5.3 stays as it is: a write grant (OAuth `memory:write`) may call remote `ax_offline` `status` and `import`. P04-R03 had made these admin-only; that change was reverted. The T12 control is the import-time permission re-check from P04-R03: a refused event gets the receipt `Unauthorized` and is never applied.
+
+## OD-15 (2026-12-06): P04 transports configuration scope
+
+The P04-R05 audit (F02) found that the `transports` configuration and the resolver have no production effect. P04-C01 makes the configuration take effect where ax itself acts:
+- The offline queue (`Spool::publish`) and import refuse when the offline transport is forbidden.
+- Preflight and `ax status` report the forbidden and unavailable transports.
+- Seeded instructions tell agents to honour them.
+
+Automatic client-side fallback through the resolver stays with P12.
