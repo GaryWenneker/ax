@@ -767,3 +767,27 @@ async fn each_unread_part_of_a_node_is_its_own_problem() {
     );
     assert!(on_field(&problems, "u", "needs"), "{problems:#?}");
 }
+
+/// Review round 24 of SPEC-10: a kind is a name. A number, null or another
+/// value is a problem on kind, not a variant index that reads as another kind.
+#[tokio::test]
+async fn a_kind_that_is_not_a_name_is_a_problem_on_kind() {
+    let f = fixture().await;
+    for kind in [json!(1), json!(0), json!(null), json!(true), json!({})] {
+        let body = json!({ "id": "w", "name": "W", "nodes": [
+            { "id": "a", "kind": "approval" },
+            { "id": "b", "kind": kind, "secs": 5, "needs": ["a"] }
+        ] });
+        let problems = workflow::check(&f.registry, &body).await.unwrap();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.node.as_deref() == Some("b") && p.field == "kind"),
+            "kind {kind}: {problems:#?}"
+        );
+        assert!(matches!(
+            workflow::save_value(&f.registry, &body, "tester", Expect::Any).await,
+            Err(Error::Problems(_))
+        ));
+    }
+}

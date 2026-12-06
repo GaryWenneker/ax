@@ -696,7 +696,17 @@ pub async fn check(registry: &Registry, body: &Value) -> Result<Vec<Problem>> {
     if !body.is_object() {
         return Ok(vec![top("", "a workflow is a JSON object")]);
     }
-    let (mut found, workflow, unread) = match parse_lenient(body) {
+    // A kind is a name: the reader would take a number as the index of a kind (10-R24 S2).
+    let kinds_named = body
+        .get("nodes")
+        .and_then(Value::as_array)
+        .is_none_or(|nodes| nodes.iter().all(kind_is_name));
+    let parsed = if kinds_named {
+        parse_lenient(body)
+    } else {
+        Err("a node's kind is not a name".to_string())
+    };
+    let (mut found, workflow, unread) = match parsed {
         Ok((workflow, unknown)) => (unknown, workflow, Vec::new()),
         Err(error) => {
             let (mut unknown, clean) = unknown_keys(body);
@@ -733,6 +743,11 @@ pub async fn check(registry: &Registry, body: &Value) -> Result<Vec<Problem>> {
     Ok(found)
 }
 
+/// Whether a node's kind, when it has one, is a name.
+fn kind_is_name(node: &Value) -> bool {
+    node.get("kind").is_none_or(Value::is_string)
+}
+
 /// A node of a body that cannot be read on its own: its index, the problems
 /// on it, and whether its `needs` could not be read as names.
 struct UnreadNode {
@@ -753,8 +768,10 @@ fn unread_nodes(mut body: Value) -> (Value, Vec<UnreadNode>) {
         return (body, found);
     };
     for (index, node) in nodes.iter_mut().enumerate() {
-        let Err(whole) = serde_json::from_value::<Node>(node.clone()) else {
-            continue;
+        let whole = match serde_json::from_value::<Node>(node.clone()) {
+            Err(error) => error.to_string(),
+            Ok(_) if !kind_is_name(node) => "its kind is not a name".to_string(),
+            Ok(_) => continue,
         };
         let Some(id) = node.get("id").and_then(Value::as_str).map(str::to_string) else {
             continue;
@@ -795,13 +812,23 @@ fn unread_nodes(mut body: Value) -> (Value, Vec<UnreadNode>) {
                 )),
             }
         }
-        // The rest of it.
+        // The rest of it. A kind that is not a name is said as such (10-R24 S1); what the
+        // rest of the node needs depends on its kind, so it waits for one.
+        if !kind_is_name(node) {
+            problems.push(at(
+                &id,
+                "kind",
+                "kind is agent, approval or wait, written as a name",
+            ));
+        }
         let mut rest = node.clone();
         if let Some(map) = rest.as_object_mut() {
             map.remove("needs");
             map.remove("when");
         }
-        if let Err(error) = serde_json::from_value::<Node>(rest) {
+        if !kind_is_name(node) {
+            // Said above.
+        } else if let Err(error) = serde_json::from_value::<Node>(rest) {
             let error = error.to_string();
             let kind = node.get("kind").and_then(Value::as_str).unwrap_or_default();
             let (field, message) = if let Some(rest) = error.strip_prefix("missing field `") {

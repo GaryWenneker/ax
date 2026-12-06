@@ -2714,3 +2714,32 @@ test('10-R23 A5: after the editor closes or a row goes, the focus is on the page
   await expect(page.getByRole('button', { name: 'Delete a-r23-gone' })).toHaveCount(0, { timeout: 15_000 });
   await expect.poll(() => focusOnBody(page)).toBe(false);
 });
+
+// Review round 24 of SPEC-10: the Edit the focus goes back to is this page's, not a hidden page's
+// button with the same name.
+
+test('10-R24 A1: after Close, the focus goes to the workflow\'s Edit, also with a schedule of the same id on a visited page', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'a-r24-twin', name: 'A r24 twin', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  try { ax('schedule', 'delete', 'a-r24-twin'); } catch { /* not there yet */ }
+  storeSchedule({ id: 'a-r24-twin', workflow: 'a-r24-twin', trigger: { kind: 'manual' } }, false);
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  // The Schedules page first: it stays mounted, hidden, with its own "Edit a-r24-twin".
+  await page.goto('/#/agents/schedules');
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Edit a-r24-twin' })).toBeVisible({ timeout: 20_000 });
+  // In the app, not a new load, so the Schedules page stays mounted.
+  await page.evaluate(() => { window.location.hash = '#/agents/workflows'; });
+  await expect(page.locator('[aria-label="Edit a-r24-twin"]')).toHaveCount(2);
+  // The hidden Schedules page's button comes first in the document.
+  expect(await page.evaluate(() => document.querySelector('[aria-label="Edit a-r24-twin"]')?.closest('[hidden]') !== null)).toBe(true);
+  const edit = page.getByRole('button', { name: 'Edit a-r24-twin' });
+  await expect(edit).toBeVisible();
+  await edit.click();
+  await expect(canvas(page)).toBeVisible();
+  await page.getByRole('button', { name: 'Close', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(canvas(page)).toHaveCount(0);
+  await expect(edit).toBeFocused();
+});

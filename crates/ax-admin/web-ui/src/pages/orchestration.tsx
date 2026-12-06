@@ -505,8 +505,12 @@ export function WorkflowsPage() {
     closedId.current = undefined;
     const active = document.activeElement;
     if (active !== null && active !== document.body) return;
-    const target = (id ? document.querySelector<HTMLElement>(`button[aria-label="Edit ${CSS.escape(id)}"]`) : null)
-      ?? Array.from(document.querySelectorAll<HTMLButtonElement>('.card-actions button')).find((b) => b.textContent === 'New workflow') ?? null;
+    // Kept-alive pages stay in the document while hidden, and the Schedules page names a schedule's Edit the
+    // same way, so only a button outside a hidden page counts (review 10-R24 A1).
+    const shown = (selector: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(selector))
+      .filter((b) => b.closest('[hidden]') === null);
+    const target = (id ? shown(`button[aria-label="Edit ${CSS.escape(id)}"]`)[0] : undefined)
+      ?? shown('.card-actions button').find((b) => b.textContent === 'New workflow') ?? null;
     if (!target) return;
     target.focus({ preventScroll: true });
     if (document.activeElement !== target) returnWhenEnabled(target, null);
