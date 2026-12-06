@@ -80,16 +80,21 @@ Examples:
   ax index --force         Rebuild the index from scratch";
 
 pub const UNINIT_LONG: &str =
-    "Remove ax from a project: the git sync hooks, then the .ax/ directory.
+    "Remove ax from a project: ax's agent instructions, the git sync hooks, then the .ax/ directory.
 
 Permanently deletes everything in .ax/: the index and stored memories (ax.db),
 project rules and skills (policy/), shared memories (memory/) and backups.
 Lists what .ax/ holds and asks first; without a terminal it needs --yes.
-Does not touch agent MCP configs.
+
+Agent instructions (the AGENTS.md block, IDE rule files and blocks): only the
+ax content nobody edited is removed; edited files and your own text are kept
+and listed. On a terminal without --yes ax asks first. --keep-instructions
+leaves all of them in place. Does not touch agent MCP configs.
 
 Examples:
   ax uninit                Remove .ax/ from current project (asks first)
   ax uninit --yes          Remove without asking (scripts, CI)
+  ax uninit --yes --keep-instructions   Keep AGENTS.md and IDE rules as they are
   ax uninit ./legacy-app   Remove from a specific path";
 
 pub const INDEX_LONG: &str = "Rebuild the index from scratch (full scan + extract + resolve).

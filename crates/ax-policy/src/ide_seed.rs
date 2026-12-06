@@ -194,8 +194,17 @@ const LEGACY_CLAUDE_RULE: &[u64] = &[
     0x9b64_c8c8_c7ba_f49e,
 ];
 
-/// `.continue/mcpServers/ax.json` (unstamped: JSON has no comments).
-const LEGACY_CONTINUE_MCP: &[u64] = &[0x3b79_9d28_c079_7919];
+/// `.continue/mcpServers/ax.json` (unstamped: JSON has no comments). Besides
+/// the seed's own text, the project entry `ax install` writes
+/// (`ax_installer` `continue_mcp_entry(true)` through
+/// `serde_json::to_string_pretty`): the same server, but pretty-printed with
+/// the arguments one per line. Both key orders are listed, because the order
+/// depends on whether serde_json's `preserve_order` is on in the build.
+const LEGACY_CONTINUE_MCP: &[u64] = &[
+    0x3b79_9d28_c079_7919, // the seed template
+    0xb74b_75b7_2c87_9c0f, // ax install: name, type, command, args
+    0x4f29_ad21_c622_b337, // ax install: keys sorted
+];
 
 const CURSOR_RULE_FILE: &str = "ax.mdc";
 const LEGACY_CURSOR_RULE_FILE: &str = "ax-agent-workflow.mdc";

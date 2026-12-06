@@ -764,6 +764,7 @@ Inspect and recover the offline event spool (`.ax/offline/`), where agents write
 | Subcommand | What it does |
 |---|---|
 | `status` | Counts per folder, storage used and its limit, whether the context snapshot is current, the last import (when, outcome, duration, trigger, last success, failures in a row) and warnings about the `"offline"` settings |
+| `status --operation ID` | The status of one write by its operation id, before a retry: `committed`, `id_taken` (a memory has this id but no applied operation does; use a new id), `pending`, `conflict`, `rejected`, another receipt status, or `unknown` (safe to retry). Same as `ax_remember action=status`; see the [memory guide](/guides/memory/) |
 | `list [FOLDER] [--limit N]` | Events of `pending` (default), `processing`, `conflicts`, `rejected` or `synced`, oldest first, metadata only. Narrow with `--project`, `--agent`, `--session`, `--turn`, `--spec`, `--plan`, `--step`, `--type` and `--status` (exact values); a filtered list reads at most the oldest 5,000 files and says so |
 | `inspect ID` | One event: envelope, payload, receipt and reason |
 | `validate [--limit N]` | Checks pending events without importing or moving them; exits 1 when one is invalid |

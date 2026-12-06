@@ -328,6 +328,19 @@ Rule bodies and secrets are never in it.
 idempotent: the same id stores one memory, and an offline copy of the same
 operation is recognised as already imported.
 
+Before retrying a write whose answer was lost, ask for its status:
+`ax_remember` `action=status` with the `operationId`, or
+`ax offline status --operation ID`. The status is one of:
+
+| Status | Meaning | Retry with the same id? |
+|---|---|---|
+| `committed` | Applied, online or from the offline spool; the reply lists the ids it wrote. Only ax's record of applied operations says so | No: it is done |
+| `id_taken` | No applied operation has this id, but a memory does: a memory id passed as an operation id, or a memory stored before operation ids. That memory is not this operation's write | No: use a new operation id |
+| `pending` | An offline copy waits in the spool and is not applied yet | No: wait for the import |
+| `conflict`, `rejected` | An offline copy was set aside with a reason | Inspect it first (`ax offline inspect ID`) |
+| another receipt status (`deferred`, `unauthorized`, ...) | Decided without being applied | Inspect it first (`ax offline inspect ID`) |
+| `unknown` | Nothing has this id: the write did not take effect | Yes, it is safe |
+
 ### Recovering and configuring offline events
 
 The [offline memory guide](/guides/offline-memory/) covers fallback,

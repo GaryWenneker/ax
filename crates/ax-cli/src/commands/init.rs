@@ -230,6 +230,9 @@ async fn run_inner(
         Err(e) => eprintln!("{}", dim(format!("Stack prompt skipped: {e}"))),
     }
     let ides = choose_ides_for_init(&root, interactive)?;
+    // Record the integrations before anything is seeded: the IDE bootstrap
+    // below writes surfaces only for recorded integrations and mode.
+    let integrations = record_ide_choice(&root, &ides, mode)?;
     if ax_policy::read_configured_stacks(&root)
         .iter()
         .any(|id| id == "dotnet")
@@ -434,7 +437,7 @@ async fn run_inner(
     }
     ax_telemetry::flush_global(ax_telemetry::DEFAULT_FLUSH_TIMEOUT_MS).await;
 
-    apply_ide_choice(&root, ides, mode)?;
+    apply_ide_choice(&root, ides, &integrations)?;
     if savings {
         run_savings_setup().await;
     }
@@ -879,17 +882,18 @@ fn choose_ides_for_init(root: &std::path::Path, interactive: bool) -> Result<Ide
     })
 }
 
-/// Save the answer, remove ax from IDEs that were dropped, and connect the chosen ones.
+/// Save the answer as the project's integrations (`agents.ides`,
+/// `agents.mode`, P05) and return them.
 ///
-/// The answer and the mode are the project's integrations (`agents.ides`,
-/// `agents.mode`, P05). A run that asked nothing records only a mode given
-/// with `--mode`; the mode a project recorded is kept unless `--mode` says
-/// otherwise, and decides how the chosen IDEs are connected.
-fn apply_ide_choice(
+/// A run that asked nothing (no terminal answer and no `AX_INIT_IDES`)
+/// records only a mode given with `--mode`; the mode a project recorded is
+/// kept unless `--mode` says otherwise. This runs before the IDE bootstrap is
+/// seeded, so the first `ax init` writes the surfaces of the chosen IDEs.
+fn record_ide_choice(
     root: &std::path::Path,
-    choice: IdeChoice,
+    choice: &IdeChoice,
     mode: Option<ax_policy::config::Mode>,
-) -> Result<(), String> {
+) -> Result<ax_policy::config::Integrations, String> {
     let mut integrations = ax_policy::config::integrations(root);
     if choice.asked {
         integrations.ides = choice.chosen.clone();
@@ -901,6 +905,16 @@ fn apply_ide_choice(
     if choice.asked || mode.is_some() {
         ax_policy::config::record_integrations(root, &integrations)?;
     }
+    Ok(integrations)
+}
+
+/// Remove ax from IDEs that were dropped and connect the chosen ones, in the
+/// mode [`record_ide_choice`] recorded.
+fn apply_ide_choice(
+    root: &std::path::Path,
+    choice: IdeChoice,
+    integrations: &ax_policy::config::Integrations,
+) -> Result<(), String> {
     if choice.asked {
         let configured: Vec<String> = ax_installer::agent_status(root)?
             .into_iter()
