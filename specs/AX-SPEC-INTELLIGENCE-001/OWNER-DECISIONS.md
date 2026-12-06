@@ -25,3 +25,7 @@ One recheck at `781e6d8c`: clippy with and without intelligence, plus the ax-pol
 ## OD-12 (2026-12-06): P03-C04 recheck
 
 One recheck at `aaf9f922`: clippy with and without intelligence, plus the ax-policy and ax-installer tests, built incrementally on the existing output. All build output is deleted afterwards. The approval covers this run only.
+
+## OD-13 (2026-12-06): P03-C05 clippy recheck
+
+One clippy run of each feature set (with and without intelligence) at `04aaa737`, built incrementally on the existing output. All build output is deleted afterwards. The approval covers this run only.
