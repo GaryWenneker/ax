@@ -59,3 +59,4 @@
 {"ts":"2026-12-06T13:49:43Z","event":"round.end","round":"P03-R04","commit":"7408d662"}
 {"ts":"2026-12-06T13:49:43Z","event":"phase.open","phase":"P03-C01","budget":"1 fix + 1 recheck","agents":2}
 {"ts":"2026-12-06T14:13:29Z","event":"round.end","round":"P03-C01-R01","commits":["2cac2311","508e3a8e","01165343"]}
+{"ts":"2026-12-06T14:16:18Z","event":"owner.decision","id":"OD-09"}
