@@ -208,6 +208,51 @@ async fn a_preview_checks_the_target_as_a_save_does() {
     assert!(schedule::list(&f.pool).await.unwrap().is_empty());
 }
 
+/// 10-R13 S1: a preview of a stored schedule's id refuses the switch between
+/// an agent and a workflow that a save refuses, and passes a same-kind draft.
+#[tokio::test]
+async fn a_preview_refuses_the_kind_switch_a_save_refuses() {
+    let f = fixture().await;
+    let preview = |body: Value| {
+        let registry = f.registry.clone();
+        async move {
+            let schedule: Schedule = serde_json::from_value(body).unwrap();
+            schedule::check_preview(&registry, &schedule)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    };
+    let manual = json!({ "kind": "manual" });
+    target(&f, "deploys", manual.clone(), json!({})).await;
+    let error = preview(json!({ "id": "deploys", "agent": "worker", "trigger": manual }))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("cannot change it to start an agent"),
+        "{error}"
+    );
+    preview(schedule_body("deploys", manual.clone(), json!({})))
+        .await
+        .unwrap();
+    let agent: Schedule = serde_json::from_value(json!({
+        "id": "plain", "agent": "worker", "trigger": { "kind": "manual" } }))
+    .unwrap();
+    schedule::save(&f.registry, agent, "gary").await.unwrap();
+    let error = preview(schedule_body("plain", manual.clone(), json!({})))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("cannot change it to start a workflow"),
+        "{error}"
+    );
+    preview(json!({ "id": "plain", "agent": "worker", "trigger": manual }))
+        .await
+        .unwrap();
+    preview(json!({ "id": "fresh", "agent": "worker", "trigger": manual }))
+        .await
+        .unwrap();
+}
+
 /// A manual trigger starts one workflow run per request, with the
 /// schedule's prompt as its input, and `lastFire` names the workflow run.
 #[tokio::test]

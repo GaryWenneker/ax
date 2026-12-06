@@ -164,12 +164,13 @@ pub struct EventSummary {
 #[serde(rename_all = "camelCase")]
 pub struct DetailRow {
     pub schedule_id: String,
-    /// The schedule's agent, while the schedule exists; `None` for a
-    /// schedule that starts a workflow.
+    /// The agent the row's run started, read from the run while it is
+    /// stored; else the schedule's agent while the schedule exists. `None`
+    /// for a row that starts a workflow.
     pub agent: Option<String>,
-    /// The workflow a schedule that starts a workflow starts: its `runId`
-    /// is then a workflow run's id (10-R11 S3). Read from the workflow run
-    /// itself when the schedule is gone.
+    /// The workflow the row's workflow run started: its `runId` is then a
+    /// workflow run's id (10-R11 S3). Read from the run while it is stored;
+    /// else from the schedule while it exists.
     pub workflow: Option<String>,
     pub outcome: String,
     pub reason: String,

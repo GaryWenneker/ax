@@ -2042,9 +2042,9 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             }
             let draft: Schedule = parse(&file)?;
             schedule::validate(&draft).map_err(err)?;
-            // The target check of a save too: the workflow or agent exists
-            // (10-R11 S2).
-            schedule::check_target(registry, &draft)
+            // The checks of a save too: the workflow or agent exists
+            // (10-R11 S2), and a stored id keeps its kind (10-R13 S1).
+            schedule::check_preview(registry, &draft)
                 .await
                 .map_err(err)?;
             let times = schedule::next_times(&draft, runs::now_ms(), count).map_err(err)?;

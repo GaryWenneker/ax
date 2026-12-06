@@ -1254,10 +1254,11 @@ async fn tool_as(
             // Checks a schedule that is not stored yet and says when it would
             // fire: 60 times, within the 1 to 100 that `ax schedule preview
             // --count` and `scheduleNext` take. The checks of a save: the
-            // body, then its target (10-R11 S2), nothing stored.
+            // body, then its target (10-R11 S2) and, for a stored id, its
+            // kind (10-R13 S1), nothing stored.
             let parsed: schedule::Schedule = serde_json::from_value(body()?).map_err(err)?;
             schedule::validate(&parsed).map_err(err)?;
-            schedule::check_target(&registry, &parsed)
+            schedule::check_preview(&registry, &parsed)
                 .await
                 .map_err(err)?;
             let times = schedule::next_times(&parsed, runs::now_ms(), 60).map_err(err)?;

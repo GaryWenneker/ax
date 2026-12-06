@@ -1106,10 +1106,31 @@ fn same_kind(stored: &Schedule, next: &Schedule) -> Result<()> {
     )))
 }
 
-/// The target check of a save, read-only:a workflow schedule's workflow
+/// The checks of a save that a preview runs after [`validate`], read-only:
+/// [`check_target`], and for an id that is stored, the refusal to switch the
+/// schedule between an agent and a workflow (10-R13 S1). `ax schedule
+/// preview` and `schedulePreview` run it, so a preview gives the checks of a
+/// save, except the version check of an update.
+pub async fn check_preview(registry: &Registry, schedule: &Schedule) -> Result<()> {
+    check_target(registry, schedule).await?;
+    let pool = project(registry)?;
+    ensure_schema(pool).await?;
+    let stored: Option<(String,)> = sqlx::query_as("SELECT body FROM orch_schedules WHERE id = ?1")
+        .bind(&schedule.id)
+        .fetch_optional(pool)
+        .await?;
+    if let Some((stored,)) = stored {
+        let stored: Schedule =
+            serde_json::from_str(&stored).map_err(|e| Error::Storage(e.to_string()))?;
+        same_kind(&stored, schedule)?;
+    }
+    Ok(())
+}
+
+/// The target check of a save, read-only: a workflow schedule's workflow
 /// exists and a fire can start it, an agent schedule's agent exists. A save
-/// runs it after [`validate`], and so do `ax schedule preview` and
-/// `schedulePreview`, so a preview gives the checks of a save (10-R11 S2).
+/// runs it after [`validate`], and a preview through [`check_preview`]
+/// (10-R11 S2).
 pub async fn check_target(registry: &Registry, schedule: &Schedule) -> Result<()> {
     match &schedule.workflow {
         Some(workflow) => {
