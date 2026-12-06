@@ -42,3 +42,7 @@ The P04-R05 audit (F02) found that the `transports` configuration and the resolv
 - Seeded instructions tell agents to honour them.
 
 Automatic client-side fallback through the resolver stays with P12.
+
+## OD-16 (2026-12-06): P04 boundary build
+
+One build of the full P04 boundary set at `d61348d7`: fmt, clippy with and without intelligence, the tests of the touched crates, the slim checks and the default check. All build output is deleted afterwards. The approval covers this run only.
