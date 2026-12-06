@@ -197,18 +197,20 @@
    "title": "Universal agent seeding foundation",
    "status": "IN_PROGRESS",
    "steps": {
-    "A": "IN_PROGRESS",
-    "B": "IN_PROGRESS",
-    "C": "IN_PROGRESS",
-    "D": "IN_PROGRESS",
-    "E": "IN_PROGRESS",
-    "F": "NOT_STARTED",
-    "G": "NOT_STARTED",
+    "A": "IMPLEMENTED",
+    "B": "IMPLEMENTED",
+    "C": "IMPLEMENTED",
+    "D": "IMPLEMENTED",
+    "E": "IMPLEMENTED",
+    "F": "IN_PROGRESS",
+    "G": "IN_PROGRESS",
     "H": "NOT_STARTED"
    },
    "plan": "plans/P03-plan.md",
    "rounds": [
-    "P03-R00 (orchestrator: ax-capability crate, lockfile, gauntlet script)"
+    "P03-R00 (orchestrator: ax-capability crate, lockfile, gauntlet script)",
+    "P03-R01 (e4917117)",
+    "P03-R02 (f6701b5c)"
    ]
   },
   "P04": {

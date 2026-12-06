@@ -889,6 +889,7 @@ dependencies = [
 name = "ax-installer"
 version = "2026.3.0"
 dependencies = [
+ "ax-policy",
  "ax-utils",
  "dirs",
  "serde",
@@ -1104,6 +1105,7 @@ dependencies = [
 name = "ax-policy"
 version = "2026.3.0"
 dependencies = [
+ "ax-capability",
  "ax-db",
  "ax-memory",
  "ax-offline",
