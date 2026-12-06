@@ -2325,7 +2325,7 @@ Each entry names who (`actor`), what (`action`, `subject`) and when (`at`, milli
 
 ```bash
 ax run list --agent reviewer
-ax run list --event <event-id>                    # the runs an event started
+ax run list --event <event-id>                    # the agent runs an event started
 ax run list --correlation <correlation-id>        # the runs of one chain of events
 ax run list --limit 100                           # 1 to 500, default 20
 ax run show <run-id>
@@ -2356,7 +2356,7 @@ ax event list --from-run 3f9a1c2e                 # the first 8 or more characte
 ax event show <event-id>
 ```
 
-`emit` records an event of a custom type `custom.<name>` from outside ax. `run.*`, `git.*`, `spec.*`, `plan.*` and `memory.*` are reserved for ax and refused, and so is any other type, since no trigger can name it. `--source` (default `cli`) is 1 to 64 of A-Z, a-z, 0-9 and `. _ : @ / -`, stored as given and shown as `external: <source>`. A second event with the same `--key` is the first one; a key never matches an event ax records itself. `list` prints each event with its source label, depth, correlation id and what came of it per schedule (*2 schedules: 1 started, 1 cooldown*). `--outcome` takes an outcome a schedule recorded: `started`, `skipped`, `pending`, `debounced`, `cooldown`, `rate_limited`, `expired`, `self_trigger`, `too_deep`, `outside_window` or `refused`. `--correlation` and `--from-run` take an id or its first 8 or more characters, as the admin shows ids; a shorter value is refused. `show` prints the payload and one row per listening schedule with its outcome, reason and run: *(run <id>)* for an agent run, *(workflow run <id>)* for a schedule that starts a workflow (`--json` names it in the row's `workflow`). See [Events](/guides/agent-orchestration/#events).
+`emit` records an event of a custom type `custom.<name>` from outside ax. `run.*`, `git.*`, `spec.*`, `plan.*` and `memory.*` are reserved for ax and refused, and so is any other type, since no trigger can name it. `--source` (default `cli`) is 1 to 64 of A-Z, a-z, 0-9 and `. _ : @ / -`, stored as given and shown as `external: <source>`. A second event with the same `--key` is the first one; a key never matches an event ax records itself. `list` prints each event with its source label, depth, correlation id and what came of it per schedule (*2 schedules: 1 started, 1 cooldown*). `--outcome` takes an outcome a schedule recorded: `started`, `skipped`, `pending`, `debounced`, `cooldown`, `rate_limited`, `expired`, `self_trigger`, `too_deep`, `outside_window` or `refused`. `--correlation` and `--from-run` take an id or its first 8 or more characters, as the admin shows ids; a shorter value is refused. `show` prints the payload and one row per listening schedule with its outcome and reason. The reason of a `started` row names its run (*run <id> is …*, or *workflow run <id> of workflow <w> is …* for a schedule that starts a workflow); a row whose reason does not name its run, such as an agent schedule's `skipped`, gets *(run <id>)* after it. `--json` gives each row's `runId`, and `agent` or `workflow`. See [Events](/guides/agent-orchestration/#events).
 
 ### `ax vendor` and `ax worker`
 
