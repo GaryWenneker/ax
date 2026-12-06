@@ -80,7 +80,7 @@ Examples:
   ax index --force         Rebuild the index from scratch";
 
 pub const UNINIT_LONG: &str =
-    "Remove ax from a project: ax's agent instructions, the git sync hooks, then the .ax/ directory.
+    "Remove ax from a project: its agent instructions, the git sync hooks, then .ax/.
 
 Permanently deletes everything in .ax/: the index and stored memories (ax.db),
 project rules and skills (policy/), shared memories (memory/) and backups.
