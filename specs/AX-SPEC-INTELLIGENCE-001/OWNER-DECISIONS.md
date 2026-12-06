@@ -1,0 +1,10 @@
+# Owner decisions
+
+Recorded by the orchestrator from the owner's answers in this session (2026-12-06T09:33:12Z). These are the owner's choices from offered options, quoted as selected.
+
+| ID | Question | Owner's answer | Effect |
+|---|---|---|---|
+| OD-01 | How to treat `origin/feat/ax-intelligence` (ADR-000) | "Merge first, build on it" | ADR-000 ACCEPTED, option 1. The branch is integrated into the writing branch with the reconciliation of P01-F703 before P02 starts. Merging into `main` remains a separate step under repository policy. |
+| OD-02 | P01 baselines need a build | "Build here, this once" | `slim-ax-only` build rule lifted for this one P01 baseline measurement only, in the cloud container. Environment recorded; build output deleted afterwards. Not a precedent for later builds. |
+| OD-03 | Same-model audits (L5) | "Accept same-model audits" | Owner exception for L5: a same-model, separate-context audit counts as independent validation for VERIFIED. |
+| OD-04 | 11 ADRs and 8 spec amendments | "Approve all" | ADR-000…ADR-010 ACCEPTED. Amendments A1–A8 approved as spec revision 1.1 ([SPEC-AMENDMENTS.md](SPEC-AMENDMENTS.md)); `SPEC.md` (rev 1.0) stays as received. |

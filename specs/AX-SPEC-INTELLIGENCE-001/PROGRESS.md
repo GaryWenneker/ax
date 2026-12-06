@@ -1,6 +1,6 @@
 # AX-SPEC-INTELLIGENCE-001: master progress index
 
-Spec: [SPEC.md](SPEC.md), revision 1.0, sha256 `23a05ed7…b495e7`. Status: PROPOSED, received from the owner on 2026-12-06.
+Spec: [SPEC.md](SPEC.md) revision 1.0 + [SPEC-AMENDMENTS.md](SPEC-AMENDMENTS.md) = revision 1.1. Owner decisions: [OWNER-DECISIONS.md](OWNER-DECISIONS.md), sha256 `23a05ed7…b495e7`. Status: PROPOSED, received from the owner on 2026-12-06.
 Machine-readable state: [execution/state.json](execution/state.json). Evidence: [EVIDENCE.md](EVIDENCE.md). Governance rule: [`.agents/rules/development-orchestration.mdc`](../../.agents/rules/development-orchestration.mdc).
 
 Integration base: `origin/main`. Writing branch: `claude/new-session-ei5m3p`. Start commit: `a7a5a83`.
@@ -10,7 +10,7 @@ Only VERIFIED means accepted.
 
 | Phase | Title | Status | Notes |
 |---|---|---|---|
-| P00 | Development governance and evidence infrastructure | AWAITING_VERIFICATION | Re-audit P00-C01-R02 PASS (same-model auditor, L5); build N/A; VERIFIED needs the owner's L5 exception |
+| P00 | Development governance and evidence infrastructure | VERIFIED | Re-audit P00-C01-R02 PASS; L5 exception OD-03 |
 | P01 | Architecture assessment and baseline | BLOCKED | Re-audit P01-C01-R02 PASS (L5). AC01/02/03/06 PASS; AC04 BLOCKED on owner build approval; AC05 BLOCKED on owner decisions (ADR-000, ADR approval) |
 | P02 | Shared capability and memory provider architecture | BLOCKED | Needs ADR-000 decision and P01 |
 | P03 | Universal agent seeding foundation | NOT_STARTED | |

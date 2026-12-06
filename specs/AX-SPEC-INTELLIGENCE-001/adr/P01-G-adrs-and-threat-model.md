@@ -2,7 +2,7 @@
 
 Task: AX-SPEC-INTELLIGENCE-001/P01/G, round P01-R03; amended in corrective round P01-C01-R01. Role: orchestrator (architecture synthesis), built only on the P01.A–F reports in `../assessment/`. Base commit `a7a5a83`. Date 2026-12-06.
 
-Every ADR here is **PROPOSED**. None is accepted until the owner decides. ADR-000 blocks P02.
+**Status: ACCEPTED** by the owner on 2026-12-06 (OD-01, OD-04). ADR-000 is decided: option 1.
 
 ## Runtime boundaries
 

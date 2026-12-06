@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "spec_id": "AX-SPEC-INTELLIGENCE-001",
-  "spec_revision": "1.0",
+  "spec_revision": "1.1",
   "spec_sha256": "23a05ed7316417e1a3c871c7cb249b541813b4a8ebf67e67308e219543b495e7",
   "spec_status": "PROPOSED (received from owner 2026-12-06; execution of P00-P01 authorised by the assignment text)",
   "integration_base": "origin/main",
@@ -15,7 +15,8 @@
     "rebase_after_every_round": true,
     "persistent_evidence": true,
     "build_requires_owner_approval": true,
-    "build_requires_owner_approval_source": ".agents/rules/slim-ax-only.mdc"
+    "build_requires_owner_approval_source": ".agents/rules/slim-ax-only.mdc",
+    "l5_exception": "OD-03: same-model audits accepted for VERIFIED"
   },
   "pink_gate": {
     "status": "PAUSED",
@@ -28,16 +29,16 @@
   "phases": {
     "P00": {
       "title": "Development governance and evidence infrastructure",
-      "status": "AWAITING_VERIFICATION",
+      "status": "VERIFIED",
       "steps": {
-        "A": "IMPLEMENTED",
-        "B": "IMPLEMENTED",
-        "C": "IMPLEMENTED",
-        "D": "IMPLEMENTED",
-        "E": "IMPLEMENTED",
-        "F": "IMPLEMENTED",
-        "G": "IMPLEMENTED",
-        "H": "IMPLEMENTED"
+        "A": "VERIFIED",
+        "B": "VERIFIED",
+        "C": "VERIFIED",
+        "D": "VERIFIED",
+        "E": "VERIFIED",
+        "F": "VERIFIED",
+        "G": "VERIFIED",
+        "H": "VERIFIED"
       },
       "rounds": [
         "P00-R01",
@@ -73,7 +74,7 @@
     },
     "P01": {
       "title": "Architecture assessment and baseline",
-      "status": "BLOCKED",
+      "status": "IN_PROGRESS",
       "steps": {
         "A": "IMPLEMENTED",
         "B": "IMPLEMENTED",
@@ -93,8 +94,8 @@
         "P01-AC01": "PASS",
         "P01-AC02": "PASS",
         "P01-AC03": "PASS",
-        "P01-AC04": "BLOCKED (owner build approval, L1)",
-        "P01-AC05": "BLOCKED (owner decisions: ADR-000, ADR approval)",
+        "P01-AC04": "IN_PROGRESS (OD-02: build authorised here, once)",
+        "P01-AC05": "PASS (ADRs ACCEPTED, OD-01/OD-04)",
         "P01-AC06": "PASS"
       },
       "last_audit": {
@@ -125,8 +126,8 @@
         "H": "NOT_STARTED"
       },
       "blocked_by": [
-        "ADR-000 owner decision (feat/ax-intelligence reuse)",
-        "P01 not VERIFIED"
+        "P01 not VERIFIED",
+        "ax-intelligence integration (OD-01)"
       ]
     },
     "P03": {
@@ -326,5 +327,6 @@
       }
     }
   },
-  "integration_base_source": "git remote show origin -> HEAD branch: main (2026-12-06); no other base assigned"
+  "integration_base_source": "git remote show origin -> HEAD branch: main (2026-12-06); no other base assigned",
+  "owner_decisions": "OWNER-DECISIONS.md"
 }
