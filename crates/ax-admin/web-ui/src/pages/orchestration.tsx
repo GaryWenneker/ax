@@ -12,7 +12,7 @@ import {
   restoredAsLoading, scheduleContextOf, truthfulScheduleStatus, upcomingPassed, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
   type Cell, type LogLine, type Row, type Unplanned, type UpcomingTime, unplannedText,
 } from '../orchestrationModel';
-import { auditRows, budgetView, limitsBody, limitsForm, overviewFacts, runsFilterOf, workflowsItemOf, type BudgetUsageRow, type LimitsForm } from '../orchestrationPagesModel';
+import { auditRows, budgetView, LIMIT_PERIODS, LIMIT_SCOPES, limitBody, limitForm, limitName, overviewFacts, removeBody, runsFilterOf, scopeNeedsTarget, workflowsItemOf, type BudgetUsageRow, type LimitForm, type ScopedLimit } from '../orchestrationPagesModel';
 import { useNavigation, useQuery, useStore, useToast, type Query } from '../store/hooks';
 import Dialog from '../ui/Dialog';
 import { returnWhenEnabled } from '../ui/focusKeeper';
@@ -613,12 +613,20 @@ export function AuditPage() {
   );
 }
 
-const LIMIT_FIELDS: readonly { key: keyof LimitsForm; label: string; hint: string }[] = [
-  { key: 'maxRunsPerDay', label: 'Runs per day', hint: 'Runs started per UTC day.' },
-  { key: 'maxCostPerDayUsd', label: 'Cost per day (USD)', hint: 'Reported cost of finished runs plus what running ones reserved, per UTC day.' },
-  { key: 'maxCostPer30DaysUsd', label: 'Cost per 30 days (USD)', hint: 'The same over the last 30 days.' },
-  { key: 'perRunDefaultUsd', label: 'Per-run default (USD)', hint: 'Reserved for a run whose agent sets no cost cap. Without it, such a run under a cost limit cannot be approved.' },
+const AMOUNT_FIELDS: readonly { key: 'maxRuns' | 'maxCostUsd' | 'perRunDefaultUsd'; label: string; hint: string }[] = [
+  { key: 'maxRuns', label: 'Runs', hint: 'Runs started in the period.' },
+  { key: 'maxCostUsd', label: 'Cost (USD)', hint: 'Reported cost of finished runs plus what running ones reserved, in the period.' },
+  { key: 'perRunDefaultUsd', label: 'Per-run default (USD)', hint: 'Reserved for a run whose agent sets no cost cap. Without one, such a run under a cost limit cannot be approved.' },
 ];
+
+const SCOPE_HINTS: Record<string, string> = {
+  project: 'Every run of this project.',
+  agent: 'The runs of one agent.',
+  schedule: 'The runs one schedule starts.',
+  workflow: 'The runs of every run of one workflow.',
+  vendor: 'The runs on one vendor (runtime).',
+  installation: 'Every run on this machine, set in its ~/.ax/config.json.',
+};
 
 const USAGE_COLUMNS: readonly DataColumn<BudgetUsageRow>[] = [
   { key: 'limit', label: 'Limit' },
@@ -632,72 +640,173 @@ const AGENT_COST_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'cost', label: 'Cost, every attempt' },
 ];
 
-/** What each limit can promise and how much of it is used, and the cost per agent (SPEC-11 U2, U4). */
+/** What each limit can promise and how much of it is used, and the cost per agent (SPEC-11 U2, U3, U4). */
 function BudgetUse({ value }: { value: unknown }) {
   const view = budgetView(value);
   const agents = agentRows({ agents: view.agents });
   return (
     <div className="orch-budget-use" data-field="budget-use">
-      {view.unreadable && (
-        <p className="orch-degraded" role="alert" data-field="budget-unreadable">
-          The stored period limits cannot be read ({view.unreadable.error}); stored value: <code>{view.unreadable.raw}</code>.
-          Every run needs approval and none can be approved until the limits are saved again below.
-        </p>
+      {view.errors.length > 0 && (
+        <div className="orch-degraded" role="alert" data-field="budget-unreadable">
+          {view.errors.map((error) => (
+            <p key={error.file + error.raw}>
+              The limits in {error.file} cannot be read ({error.error}); stored value: <code>{error.raw}</code>.
+            </p>
+          ))}
+          <p>Every run needs approval and none can be approved until they are saved again or removed below.</p>
+        </div>
       )}
-      {view.source === 'machine' && <p className="admin-field-hint">This project sets no limits: the machine's monthly limit applies.</p>}
       <DataTable label="Limit use" what="limits" rows={view.usage} columns={USAGE_COLUMNS} initialSort="limit" rowName={(row) => row.limit} />
-      <p className="admin-field-hint">Hard: checked before each run starts, with a reservation for money. Estimate: checked after the run, against the cost the runtime reported.</p>
+      <p className="admin-field-hint">Hard: checked before each run starts, with a reservation for money. Estimate: checked after the run, against the cost the runtime reported. Periods are calendar periods in UTC.</p>
       <DataTable label="Cost per agent" what="agents" rows={agents} columns={AGENT_COST_COLUMNS} initialSort="id" rowName={(row) => row.id} />
     </div>
   );
 }
 
-function LimitsEditor({ stored }: { stored: unknown }) {
+const amountText = (value: number | null, usd: boolean): string => (value === null ? '-' : usd ? '$' + value.toFixed(2) : String(value));
+
+/** The form that adds a limit, or changes one (`editing`: its scope, target and period stay). */
+function LimitEditor({ editing, onDone }: { editing: ScopedLimit | null; onDone: () => void }) {
   const act = useAction();
   const once = useOnce();
-  const [form, setForm] = useState<LimitsForm>(() => limitsForm(stored));
+  const [form, setForm] = useState<LimitForm>(() => limitForm(editing));
   const [asking, setAsking] = useState(false);
-  const { body, problems } = limitsBody(form);
-  const changed = JSON.stringify(limitsForm(stored)) !== JSON.stringify(form);
-  const summary = body === null ? '' : LIMIT_FIELDS.map((field) => `${field.label}: ${body[field.key] ?? 'no limit'}`).join('; ');
+  const { body, problems } = limitBody(form);
+  const set = (patch: Partial<LimitForm>) => setForm((old) => ({ ...old, ...patch }));
+  const name = limitName({ scope: form.scope, target: form.target.trim() || null, period: form.period });
+  const amounts = body === null ? '' : AMOUNT_FIELDS.map((field) => `${field.label}: ${body[field.key] ?? 'none'}`).join('; ');
   return (
-    <form className="orch-limits" onSubmit={(event) => { event.preventDefault(); if (body && changed) setAsking(true); }}>
-      {LIMIT_FIELDS.map((field) => (
+    <form className="orch-limits" data-field="budget-limit-editor" onSubmit={(event) => { event.preventDefault(); if (body) setAsking(true); }}>
+      <label className="admin-field">
+        <span className="admin-field-label">Scope</span>
+        <select className="settings-input" aria-label="Scope" value={form.scope} disabled={editing !== null}
+          onChange={(event) => set({ scope: event.target.value, target: scopeNeedsTarget(event.target.value) ? form.target : '' })}>
+          {LIMIT_SCOPES.map((scope) => <option key={scope} value={scope}>{scope}</option>)}
+        </select>
+        <span className="admin-field-hint">{SCOPE_HINTS[form.scope] ?? ''}</span>
+      </label>
+      {scopeNeedsTarget(form.scope) && (
+        <label className="admin-field">
+          <span className="admin-field-label">Target</span>
+          <input className="settings-input" aria-label="Target" value={form.target} disabled={editing !== null} placeholder={`${form.scope} id`}
+            onChange={(event) => set({ target: event.target.value })} />
+          <span className="admin-field-hint">The id of the {form.scope}.</span>
+        </label>
+      )}
+      <label className="admin-field">
+        <span className="admin-field-label">Period</span>
+        <select className="settings-input" aria-label="Period" value={form.period} disabled={editing !== null} onChange={(event) => set({ period: event.target.value })}>
+          {LIMIT_PERIODS.map((period) => <option key={period} value={period}>{period === 'week' ? 'week (ISO, from Monday)' : period === 'month' ? 'month (calendar)' : 'day'}</option>)}
+        </select>
+        <span className="admin-field-hint">Calendar periods in UTC.</span>
+      </label>
+      {AMOUNT_FIELDS.map((field) => (
         <label key={field.key} className="admin-field">
           <span className="admin-field-label">{field.label}</span>
-          <input className="settings-input" inputMode="decimal" value={form[field.key]} placeholder="no limit"
-            onChange={(event) => setForm((old) => ({ ...old, [field.key]: event.target.value }))} />
+          <input className="settings-input" aria-label={field.label} inputMode="decimal" value={form[field.key]} placeholder="none"
+            onChange={(event) => set({ [field.key]: event.target.value })} />
           <span className="admin-field-hint">{field.hint}</span>
         </label>
       ))}
       {problems.length > 0 && <ul className="orch-problems" role="alert">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
       <div className="admin-actions">
-        <button type="submit" className="btn btn-sm" disabled={!body || !changed || once.busy}>Save limits</button>
-        {changed && <button type="button" className="btn btn-subtle btn-sm" disabled={once.busy} onClick={() => setForm(limitsForm(stored))}>Undo changes</button>}
+        <button type="submit" className="btn btn-sm" disabled={!body || once.busy}>{editing ? 'Save limit' : 'Add limit'}</button>
+        <button type="button" className="btn btn-subtle btn-sm" disabled={once.busy} onClick={onDone}>Cancel</button>
       </div>
       {asking && body && (
-        <ConfirmDialog title="Change the period limits?" message={`${summary}. A run that would exceed a limit is not started.`}
-          confirmLabel="Save limits" busy={once.busy}
-          onConfirm={() => void once.run(async () => { await act({ action: 'limitsSet', body }); setAsking(false); })}
+        <ConfirmDialog title={editing ? `Change the limit ${name}?` : `Add the limit ${name}?`} message={`${amounts}. A run that would exceed it is not started.`}
+          confirmLabel={editing ? 'Save limit' : 'Add limit'} busy={once.busy}
+          onConfirm={() => void once.run(async () => { const done = await act({ action: 'limitsSet', body }); setAsking(false); if (done) onDone(); })}
           onCancel={() => setAsking(false)} />
       )}
     </form>
   );
 }
 
-/** The period limits (SPEC-07 U11, C4) with their use (SPEC-11 U4). Budget scopes per agent or schedule come with slice 11-B. */
+type LimitRow = { id: string; name: string; runs: string; cost: string; perRun: string; source: string };
+
+/** The limits per scope and period (SPEC-11 U3): listed, added, changed and removed. */
+function LimitsList({ value }: { value: unknown }) {
+  const act = useAction();
+  const once = useOnce();
+  const view = budgetView(value);
+  const [editing, setEditing] = useState<ScopedLimit | 'new' | null>(null);
+  const [removing, setRemoving] = useState<ScopedLimit | null>(null);
+  const rows: LimitRow[] = view.limits.map((limit) => ({
+    id: `${limit.scope}/${limit.target ?? ''}/${limit.period}`, name: limitName(limit), runs: amountText(limit.maxRuns, false),
+    cost: amountText(limit.maxCostUsd, true), perRun: amountText(limit.perRunDefaultUsd, true), source: limit.source,
+  }));
+  const byId = new Map(view.limits.map((limit) => [`${limit.scope}/${limit.target ?? ''}/${limit.period}`, limit]));
+  const columns: DataColumn<LimitRow>[] = [
+    { key: 'name', label: 'Limit', search: true },
+    { key: 'runs', label: 'Runs' },
+    { key: 'cost', label: 'Cost' },
+    { key: 'perRun', label: 'Per-run default' },
+    { key: 'source', label: 'Stored in' },
+    {
+      key: 'actions', label: 'Actions', render: (row) => {
+        const limit = byId.get(row.id);
+        if (!limit) return null;
+        // A limit of before 11-B is moved into the settings by the next read; it is changed there.
+        const stored = limit.source === 'ax.json' || limit.source === 'config.json';
+        return stored ? (
+          <span className="admin-actions">
+            <button type="button" className="btn btn-subtle btn-sm" aria-label={`Change ${row.name}`} disabled={once.busy} onClick={() => setEditing(limit)}>Change</button>
+            <button type="button" className="btn btn-subtle btn-sm" aria-label={`Remove ${row.name}`} disabled={once.busy} onClick={() => setRemoving(limit)}>Remove</button>
+          </span>
+        ) : <span className="admin-field-hint">moved into the settings on the next read</span>;
+      },
+    },
+  ];
+  return (
+    <div data-field="budget-limits">
+      {rows.length === 0
+        ? <p className="admin-field-hint">No limits are set. Runs are not limited per period.</p>
+        : <DataTable label="Limits" what="limits" rows={rows} columns={columns} initialSort="name" rowName={(row) => row.name} />}
+      {editing === null && (
+        <div className="admin-actions">
+          <button type="button" className="btn btn-sm" onClick={() => setEditing('new')}>Add a limit</button>
+        </div>
+      )}
+      {editing !== null && (
+        <LimitEditor key={editing === 'new' ? 'new' : `${editing.scope}/${editing.target ?? ''}/${editing.period}`}
+          editing={editing === 'new' ? null : editing} onDone={() => setEditing(null)} />
+      )}
+      {view.errors.length > 0 && (
+        <div className="admin-actions">
+          {[...new Set(view.errors.map((error) => error.file))].map((file) => {
+            const scope = file === 'config.json' ? 'installation' : 'project';
+            return (
+              <button key={file} type="button" className="btn btn-subtle btn-sm" disabled={once.busy}
+                onClick={() => void once.run(async () => { await act({ action: 'limitsSet', body: { scope, clear: true } }); })}>
+                Clear the {scope} limits and what cannot be read in {file}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {removing && (
+        <ConfirmDialog title={`Remove the limit ${limitName(removing)}?`} message="Runs are no longer checked against it." confirmLabel="Remove limit" busy={once.busy}
+          onConfirm={() => void once.run(async () => { await act({ action: 'limitsSet', body: removeBody(removing) }); setRemoving(null); })}
+          onCancel={() => setRemoving(null)} />
+      )}
+    </div>
+  );
+}
+
+/** The limits per scope and period (SPEC-07 U11, SPEC-11 U3) with their use (SPEC-11 U4). */
 export function BudgetsPage() {
   const query = useQuery(TOOL, { action: 'limits' });
   return (
-    <Frame title="Budgets" about="How many runs, and how much money, this project may spend per period. An empty field is no limit. Budgets per agent, schedule or workflow are not available yet.">
+    <Frame title="Budgets" about="How many runs, and how much money, may be spent per calendar period in UTC: for the project, an agent, a schedule, a workflow, a vendor or the whole machine. Every limit that applies to a run binds it.">
       <PageCard title="Use" description="What each limit can promise, how much of it is used now, and what each agent cost. An unknown cost is never shown as $0.00.">
         <QueryView query={query} what="the budget use" empty="" lines={3}>
           {(value) => <BudgetUse value={value} />}
         </QueryView>
       </PageCard>
-      <PageCard title="Period limits" description="Changing them needs the operator role. The environment checks them before each run starts.">
-        <QueryView query={query} what="the period limits" empty="" lines={3}>
-          {(value) => <LimitsEditor key={JSON.stringify(value)} stored={value} />}
+      <PageCard title="Limits" description="Changing them needs the operator role. The environment checks them before each run starts; the narrowest limit that refuses a run is named.">
+        <QueryView query={query} what="the limits" empty="" lines={3}>
+          {(value) => <LimitsList value={value} />}
         </QueryView>
       </PageCard>
     </Frame>

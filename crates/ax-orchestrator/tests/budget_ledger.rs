@@ -131,15 +131,23 @@ async fn set(f: &Fixture, limits: serde_json::Value) {
         .unwrap();
 }
 
-/// The use of the limit stored under `key` in the budget report.
+/// The use of the limit stored under the 11-A `key` in the budget report.
+/// Since 11-B the limits of before are project limits: a day stays a day,
+/// 30 days are a calendar month (SPEC-11 Q11-5).
 async fn usage(f: &Fixture, key: &str) -> serde_json::Value {
     let report = runs::budget_report(&f.pool, &f.machine).await.unwrap();
     let report = serde_json::to_value(&report).unwrap();
+    let (period, key) = match key {
+        "maxRunsPerDay" => (Some("day"), "maxRuns"),
+        "maxCostPerDayUsd" => (Some("day"), "maxCostUsd"),
+        "maxCostPer30DaysUsd" => (Some("month"), "maxCostUsd"),
+        other => (None, other),
+    };
     report["usage"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["key"] == key)
+        .find(|entry| entry["key"] == key && period.is_none_or(|period| entry["period"] == period))
         .cloned()
         .unwrap_or_else(|| panic!("no usage for {key}: {report}"))
 }
@@ -261,7 +269,7 @@ async fn s1_an_approval_that_would_pass_the_limit_becomes_budget_exceeded() {
     assert_eq!(over.state, RunState::BudgetExceeded, "{over:?}");
     let events = runs::events(&f.pool, &second.id).await.unwrap();
     assert!(
-        events.last().unwrap().message.contains("limit of $6.00"),
+        events.last().unwrap().message.contains("passes $6.00"),
         "{events:?}"
     );
     assert!(runs::ledger(&f.pool, &second.id).await.unwrap().is_empty());
@@ -318,7 +326,7 @@ async fn s3_a_retry_that_would_pass_the_limit_becomes_budget_exceeded() {
     assert_eq!(done.attempt, 1, "no new attempt: {done:?}");
     let events = runs::events(&f.pool, &run.id).await.unwrap();
     assert!(
-        events.last().unwrap().message.contains("limit of $7.00"),
+        events.last().unwrap().message.contains("passes $7.00"),
         "{events:?}"
     );
     assert_eq!(runs::ledger(&f.pool, &run.id).await.unwrap().len(), 1);
@@ -488,8 +496,9 @@ async fn s8_each_limit_has_kind_used_and_remaining() {
     assert_eq!(cap["kind"], "estimate", "{cap}");
     let report = runs::budget_report(&f.pool, &f.machine).await.unwrap();
     let report = serde_json::to_value(&report).unwrap();
-    assert_eq!(report["source"], "project");
-    assert_eq!(report["maxRunsPerDay"], 5, "{report}");
+    assert_eq!(report["source"], "settings");
+    assert_eq!(report["limits"][0]["scope"], "project", "{report}");
+    assert_eq!(report["limits"][0]["maxRuns"], 5, "{report}");
     // Nothing stored: no limit binds, and the report says so.
     let empty = fixture(agent(json!({}))).await;
     let report = runs::budget_report(&empty.pool, &empty.machine)
@@ -504,8 +513,9 @@ async fn s8_each_limit_has_kind_used_and_remaining() {
     );
 }
 
-/// The machine's monthly limit stands in for a project without limits; the
-/// report names it as the source.
+/// The machine's monthly limit of before 11-B binds as an installation
+/// limit per calendar month until it is migrated; the limit names it as its
+/// source.
 #[tokio::test]
 async fn s8_the_machine_monthly_limit_is_reported_as_its_source() {
     let mut module = ModuleStatus::on();
@@ -514,7 +524,12 @@ async fn s8_the_machine_monthly_limit_is_reported_as_its_source() {
     runs::create_run(&f.registry, manual()).await.unwrap();
     let report = runs::budget_report(&f.pool, &f.machine).await.unwrap();
     let report = serde_json::to_value(&report).unwrap();
-    assert_eq!(report["source"], "machine", "{report}");
+    assert_eq!(report["source"], "settings", "{report}");
+    assert_eq!(report["limits"][0]["scope"], "installation", "{report}");
+    assert_eq!(
+        report["limits"][0]["source"], "orchestration.monthlyLimitUsd",
+        "{report}"
+    );
     let month = usage(&f, "maxCostPer30DaysUsd").await;
     assert_eq!(month["used"], json!(3.0), "{month}");
     assert_eq!(month["remaining"], json!(17.0));

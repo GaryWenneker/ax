@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 use crate::model::AgentKind;
 use crate::schema::ensure_schema;
 use crate::store::Registry;
+pub use ax_usage::budget_limits::{LimitPeriod, LimitScope, LimitsError, OrchestrationLimit};
 use serde::Serialize;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
@@ -650,7 +651,10 @@ async fn add_event(
     Ok(())
 }
 
-/// Period limits of this project. An absent limit does not bind.
+/// The project's period limits of before 11-B, stored in `orch_flags` under
+/// `period_limits`. They bind, as project limits, until
+/// [`migrate_period_limits`] moves them into the budget settings (SPEC-11
+/// Q11-5). An absent limit does not bind.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PeriodLimits {
@@ -714,17 +718,6 @@ impl StoredLimits {
             },
         }
     }
-
-    /// Why runs under these limits need approval, when they cannot be parsed.
-    fn unreadable(&self) -> Option<String> {
-        self.error.as_ref().map(|error| {
-            format!(
-                "the period limits cannot be read ({error}), so every run needs approval and \
-                 none can be approved; set them again with `ax run budget` or clear them with \
-                 `ax run budget --clear`"
-            )
-        })
-    }
 }
 
 /// The stored period limits. A value that cannot be parsed is returned with
@@ -738,7 +731,9 @@ pub async fn period_limits(pool: &SqlitePool) -> Result<StoredLimits> {
     Ok(StoredLimits::read(value))
 }
 
-/// Store the period limits.
+/// Store the period limits of before 11-B. ax itself no longer writes this
+/// key (limits live in the budget settings, [`set_limit`]); this stays for
+/// tests and fixtures of a database from before 11-B.
 pub async fn set_period_limits(pool: &SqlitePool, limits: PeriodLimits, actor: &str) -> Result<()> {
     ensure_schema(pool).await?;
     let positive = |value: Option<f64>| value.is_none_or(|v| v.is_finite() && v > 0.0);
@@ -804,14 +799,30 @@ pub async fn ledger(pool: &SqlitePool, run_id: &str) -> Result<Vec<LedgerRow>> {
         .collect())
 }
 
-/// What one limit can promise and how much of it is used now (SPEC-11 U4).
+/// What one limit can promise and how much of it is used now (SPEC-11 U4),
+/// with the scope, target and period it binds (U3).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LimitUsage {
-    /// The limit's key, as stored (`maxRunsPerDay`, …), or
+    /// The amount's key in the settings (`maxRuns`, `maxCostUsd`), or
     /// `budget.maxCostUsd` for the per-run cap of each agent.
     pub key: String,
     pub label: String,
+    /// `project`, `agent`, `schedule`, `workflow`, `vendor` or
+    /// `installation`; none for the per-run cap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// The agent, schedule, workflow or vendor id of a scope that names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// `day`, `week` or `month`, in UTC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub period: Option<String>,
+    /// The period counted now, start (included) and end (excluded), in ms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub period_start: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub period_end: Option<i64>,
     /// `hard`: checked before the run starts, with a reservation for money.
     /// `estimate`: checked after the run, against the cost it reported.
     pub kind: String,
@@ -884,25 +895,34 @@ pub async fn agent_costs(pool: &SqlitePool) -> Result<Vec<AgentCost>> {
         .collect())
 }
 
-/// The period limits, what each can promise and how much of it is used,
-/// and the cost per agent: what `ax run budget`, MCP `limits` and the
-/// admin's Budgets page show (SPEC-11 U2, U4).
+/// One limit that binds runs, and where it is set.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BindingLimit {
+    #[serde(flatten)]
+    pub limit: OrchestrationLimit,
+    /// `ax.json` or `config.json` (the budget settings), or, until
+    /// [`migrate_period_limits`] moved them, `orch_flags.period_limits` and
+    /// `orchestration.monthlyLimitUsd`.
+    pub source: String,
+}
+
+/// The limits that bind runs now, what cannot be read, and how much of each
+/// is used, and the cost per agent: what `ax run budget`, `ax budget`, MCP
+/// `limits` and the admin's Budgets page show (SPEC-11 U2, U3, U4).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetReport {
-    /// The project's own limits as stored; empty when none are stored or
-    /// they cannot be parsed.
-    #[serde(flatten)]
-    pub limits: PeriodLimits,
-    /// Which limits bind: `project`, `machine` (the machine's
-    /// `monthlyLimitUsd`, for a project without its own), `none`, or
-    /// `unreadable` (stored limits that cannot be parsed: every run needs
-    /// approval).
+    /// Every limit that binds, narrowest scope and period first.
+    pub limits: Vec<BindingLimit>,
+    /// `settings` (limits are set), `none`, or `unreadable` (something set
+    /// cannot be read: every run needs approval).
     pub source: String,
-    /// The stored text, when it cannot be parsed.
+    /// The first value that cannot be read, as stored, and why.
     pub raw: Option<String>,
-    /// Why the stored text cannot be parsed.
     pub error: Option<String>,
+    /// Every value that cannot be read: its file, the value and the reason.
+    pub errors: Vec<LimitsError>,
     pub usage: Vec<LimitUsage>,
     pub agents: Vec<AgentCost>,
 }
@@ -913,19 +933,18 @@ impl BudgetReport {
     pub fn text(&self) -> String {
         let money = |usd: f64| format!("${usd:.2}");
         let mut lines = Vec::new();
-        match self.source.as_str() {
-            "unreadable" => lines.push(format!(
-                "The period limits cannot be read ({}); stored value: {}. Every run needs \
-                 approval and none can be approved until they are set again with \
-                 `ax run budget` or cleared with `ax run budget --clear`.",
-                self.error.as_deref().unwrap_or_default(),
-                self.raw.as_deref().unwrap_or_default()
-            )),
-            "none" => lines.push("No period limits are set.".to_string()),
-            "machine" => lines.push(
-                "Period limits: the machine's monthlyLimitUsd (this project sets none)".to_string(),
-            ),
-            _ => lines.push("Period limits:".to_string()),
+        for error in &self.errors {
+            lines.push(format!(
+                "Limits in {} cannot be read ({}); stored value: {}. Every run needs approval \
+                 and none can be approved until they are set again or cleared \
+                 (`ax run budget --clear`).",
+                error.file, error.error, error.raw
+            ));
+        }
+        if self.limits.is_empty() && self.errors.is_empty() {
+            lines.push("No orchestration limits are set.".to_string());
+        } else if !self.limits.is_empty() {
+            lines.push("Orchestration limits (UTC periods):".to_string());
         }
         for entry in &self.usage {
             let line = match (entry.limit, entry.used, entry.remaining) {
@@ -959,11 +978,15 @@ impl BudgetReport {
             };
             lines.push(line);
         }
-        if let Some(default) = self.limits.per_run_default_usd {
-            lines.push(format!(
-                "  reserved for a run whose agent sets no budget.maxCostUsd: {}",
-                money(default)
-            ));
+        for binding in &self.limits {
+            if let Some(default) = binding.limit.per_run_default_usd {
+                lines.push(format!(
+                    "  {} ({}): a run whose agent sets no budget.maxCostUsd reserves {}",
+                    binding.limit.name(),
+                    binding.limit.period.as_str(),
+                    money(default)
+                ));
+            }
         }
         if self.agents.is_empty() {
             lines.push("Cost per agent: no attempt recorded".to_string());
@@ -977,133 +1000,275 @@ impl BudgetReport {
     }
 }
 
-/// The machine's limits for a project that sets none: its
-/// `monthlyLimitUsd` as a 30-day limit.
-fn machine_limits(machine: &crate::settings::MachineSettings) -> Option<PeriodLimits> {
-    machine.monthly_limit_usd.map(|limit| PeriodLimits {
-        max_cost_per_30_days_usd: Some(limit),
-        ..PeriodLimits::default()
+/// The run a budget check is for: what decides which limits apply to it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BudgetTarget {
+    pub agent_id: String,
+    pub vendor: Option<String>,
+    pub schedule_id: Option<String>,
+    pub workflow_run_id: Option<String>,
+}
+
+/// The pre-11-B project limits as scoped limits (SPEC-11 Q11-5): the day
+/// stays a day, the 30 days become a calendar month, and the per-run
+/// default goes with each (with a day limit of its own when it is the only
+/// value).
+pub fn legacy_limits(old: &PeriodLimits) -> Vec<OrchestrationLimit> {
+    let project = |period, max_runs: Option<i64>, max_cost_usd| OrchestrationLimit {
+        scope: LimitScope::Project,
+        target: None,
+        period,
+        max_runs: max_runs.and_then(|runs| u64::try_from(runs).ok()),
+        max_cost_usd,
+        per_run_default_usd: old.per_run_default_usd,
+    };
+    let mut out = Vec::new();
+    if old.max_runs_per_day.is_some()
+        || old.max_cost_per_day_usd.is_some()
+        || (old.max_cost_per_30_days_usd.is_none() && old.per_run_default_usd.is_some())
+    {
+        out.push(project(
+            LimitPeriod::Day,
+            old.max_runs_per_day,
+            old.max_cost_per_day_usd,
+        ));
+    }
+    if old.max_cost_per_30_days_usd.is_some() {
+        out.push(project(
+            LimitPeriod::Month,
+            None,
+            old.max_cost_per_30_days_usd,
+        ));
+    }
+    out
+}
+
+/// The flag that says the pre-11-B `period_limits` were moved into the
+/// budget settings. The old key stays readable for an older ax, but is no
+/// longer read here once this is set.
+const MIGRATED_FLAG: &str = "period_limits_migrated";
+
+/// The limits that bind now, read in `conn`, narrowest first, and why some
+/// cannot be read. Besides the budget settings, the pre-11-B project limits
+/// and the machine's `monthlyLimitUsd` bind until they are migrated, so a
+/// project that has not migrated yet is not left without its limits.
+async fn binding_limits(
+    conn: &mut sqlx::SqliteConnection,
+    machine: &crate::settings::MachineSettings,
+) -> Result<(Vec<BindingLimit>, Vec<LimitsError>)> {
+    let mut limits: Vec<BindingLimit> = machine
+        .limits
+        .limits
+        .iter()
+        .map(|limit| BindingLimit {
+            limit: limit.clone(),
+            source: limit.scope.file().to_string(),
+        })
+        .collect();
+    let mut errors = machine.limits.errors.clone();
+    let migrated: Option<String> =
+        sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = ?1")
+            .bind(MIGRATED_FLAG)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if migrated.is_none() {
+        let value: Option<String> =
+            sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = 'period_limits'")
+                .fetch_optional(&mut *conn)
+                .await?;
+        let stored = StoredLimits::read(value);
+        match (&stored.error, &stored.raw) {
+            (Some(error), raw) => errors.push(LimitsError {
+                file: "orch_flags.period_limits".into(),
+                raw: raw.clone().unwrap_or_default(),
+                error: error.clone(),
+            }),
+            _ => {
+                limits.extend(
+                    legacy_limits(&stored.limits)
+                        .into_iter()
+                        .map(|limit| BindingLimit {
+                            limit,
+                            source: "orch_flags.period_limits".into(),
+                        }),
+                )
+            }
+        }
+    }
+    if let Some(limit) = machine.monthly_limit_usd {
+        limits.push(BindingLimit {
+            limit: OrchestrationLimit {
+                scope: LimitScope::Installation,
+                target: None,
+                period: LimitPeriod::Month,
+                max_runs: None,
+                max_cost_usd: Some(limit),
+                per_run_default_usd: None,
+            },
+            source: "orchestration.monthlyLimitUsd".into(),
+        });
+    }
+    limits.sort_by_key(|binding| (binding.limit.scope, binding.limit.period));
+    Ok((limits, errors))
+}
+
+/// Why runs need approval when something set cannot be read (SPEC-11 U2).
+fn unreadable(errors: &[LimitsError]) -> Option<String> {
+    errors.first().map(|error| {
+        format!(
+            "the orchestration limits in {} cannot be read ({}), so every run needs approval \
+             and none can be approved; set them again or clear them (`ax run budget --clear`, \
+             or the admin's Budgets page)",
+            error.file, error.error
+        )
     })
 }
 
-/// The limits that bind a run now, read in `conn`: the project's own, or
-/// the machine's when the project has none (never set, or cleared to `{}`).
-/// `Err` holds the stored limits when they cannot be parsed.
-async fn binding_limits(
-    conn: &mut sqlx::SqliteConnection,
-    machine: Option<PeriodLimits>,
-) -> Result<(StoredLimits, Option<PeriodLimits>, &'static str)> {
-    let value: Option<String> =
-        sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = 'period_limits'")
-            .fetch_optional(&mut *conn)
-            .await?;
-    let stored = StoredLimits::read(value);
-    if stored.error.is_some() {
-        return Ok((stored, None, "unreadable"));
-    }
-    if !stored.limits.is_empty() {
-        let own = stored.limits;
-        return Ok((stored, Some(own), "project"));
-    }
-    match machine {
-        Some(limits) => Ok((stored, Some(limits), "machine")),
-        None => Ok((stored, None, "none")),
-    }
+/// The SQL condition that picks a scope's runs out of `orch_runs r`: `?5`
+/// is the scope, `?3` the target. One static statement for every scope.
+macro_rules! scope_filter {
+    () => {
+        "CASE ?5
+        WHEN 'agent' THEN r.agent_id = ?3
+        WHEN 'vendor' THEN r.vendor = ?3
+        WHEN 'schedule' THEN r.schedule_id = ?3
+        WHEN 'workflow' THEN r.workflow_run_id IN
+            (SELECT id FROM orch_workflow_runs WHERE workflow_id = ?3)
+        ELSE 1 END"
+    };
 }
 
-/// Money used since `since`, over the budget ledger, and the part of it
-/// that is reservations without a reported cost. An attempt counts its
-/// reported cost, or its reservation when none was reported: unknown is
-/// never zero. A run skipped from the queue never started and counts nothing.
-async fn spent(conn: &mut sqlx::SqliteConnection, since: i64) -> Result<(f64, f64)> {
-    let (used, reserved): (f64, f64) = sqlx::query_as(
+/// The target a scope's filter is bound with.
+fn scope_target(limit: &OrchestrationLimit) -> Option<String> {
+    limit
+        .scope
+        .needs_target()
+        .then(|| limit.target.clone())
+        .flatten()
+}
+
+/// Money used in `[since, until)` by the runs of `limit`'s scope, over the
+/// budget ledger, and the part of it that is reservations without a
+/// reported cost. An attempt counts its reported cost, or its reservation
+/// when none was reported: unknown is never zero. A run skipped from the
+/// queue never started and counts nothing.
+async fn spent(
+    conn: &mut sqlx::SqliteConnection,
+    limit: &OrchestrationLimit,
+    (since, until): (i64, i64),
+) -> Result<(f64, f64)> {
+    let (used, reserved): (f64, f64) = sqlx::query_as(concat!(
         "SELECT TOTAL(COALESCE(l.reported_usd, l.reserved_usd, 0.0)),
                 TOTAL(CASE WHEN l.reported_usd IS NULL THEN COALESCE(l.reserved_usd, 0.0)
                            ELSE 0.0 END)
          FROM orch_budget_ledger l JOIN orch_runs r ON r.id = l.run_id
-         WHERE l.at >= ?1 AND r.state != 'skipped'",
-    )
+         WHERE l.at >= ?1 AND l.at < ?2 AND r.state != 'skipped' AND ",
+        scope_filter!()
+    ))
     .bind(since)
+    .bind(until)
+    .bind(scope_target(limit))
+    .bind("")
+    .bind(limit.scope.as_str())
     .fetch_one(&mut *conn)
     .await?;
     Ok((used, reserved))
 }
 
-/// Runs started since `since`, refused and skipped ones left out, and the
-/// run `exclude`.
-async fn started(conn: &mut sqlx::SqliteConnection, since: i64, exclude: &str) -> Result<i64> {
-    Ok(sqlx::query_scalar(
-        "SELECT COUNT(*) FROM orch_runs WHERE created_at >= ?1 AND id != ?2
-         AND state NOT IN ('skipped', 'budget_exceeded')",
-    )
+/// Runs of `limit`'s scope started in `[since, until)`, refused and skipped
+/// ones left out, and the run `exclude`.
+async fn started(
+    conn: &mut sqlx::SqliteConnection,
+    limit: &OrchestrationLimit,
+    (since, until): (i64, i64),
+    exclude: &str,
+) -> Result<i64> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT COUNT(*) FROM orch_runs r WHERE r.created_at >= ?1 AND r.created_at < ?2
+         AND r.id != ?4 AND r.state NOT IN ('skipped', 'budget_exceeded') AND ",
+        scope_filter!()
+    ))
     .bind(since)
+    .bind(until)
+    .bind(scope_target(limit))
     .bind(exclude)
+    .bind(limit.scope.as_str())
     .fetch_one(&mut *conn)
     .await?)
 }
 
-/// The period limits with their use now, and the cost per agent.
+/// `agent reviewer: runs per ISO week`, as a report labels a limit.
+fn usage_label(limit: &OrchestrationLimit, what: &str) -> String {
+    let per = match limit.period {
+        LimitPeriod::Day => "per UTC day",
+        LimitPeriod::Week => "per ISO week (UTC)",
+        LimitPeriod::Month => "per calendar month (UTC)",
+    };
+    format!("{}: {what} {per}", limit.name())
+}
+
+/// The limits with their use now, and the cost per agent.
 pub async fn budget_report(
     pool: &SqlitePool,
     machine: &crate::settings::MachineSettings,
 ) -> Result<BudgetReport> {
     ensure_schema(pool).await?;
     let mut conn = pool.acquire().await?;
-    let (stored, binding, source) = binding_limits(&mut conn, machine_limits(machine)).await?;
+    let (limits, errors) = binding_limits(&mut conn, machine).await?;
     let now = now_ms();
-    let day_start = now - now.rem_euclid(DAY_MS);
     let mut usage = Vec::new();
-    if let Some(limits) = binding {
-        if let Some(max) = limits.max_runs_per_day {
-            let used = started(&mut conn, day_start, "").await? as f64;
+    for binding in &limits {
+        let limit = &binding.limit;
+        let window = limit.period.window(now);
+        let base = |key: &str, label: String, unit: &str| LimitUsage {
+            key: key.into(),
+            label,
+            scope: Some(limit.scope.as_str().into()),
+            target: limit.target.clone(),
+            period: Some(limit.period.as_str().into()),
+            period_start: Some(window.0),
+            period_end: Some(window.1),
+            kind: "hard".into(),
+            unit: unit.into(),
+            limit: None,
+            used: None,
+            remaining: None,
+            reserved_usd: None,
+            note: None,
+        };
+        if let Some(max) = limit.max_runs {
+            let used = started(&mut conn, limit, window, "").await? as f64;
             usage.push(LimitUsage {
-                key: "maxRunsPerDay".into(),
-                label: "runs per UTC day".into(),
-                kind: "hard".into(),
-                unit: "runs".into(),
                 limit: Some(max as f64),
                 used: Some(used),
                 remaining: Some((max as f64 - used).max(0.0)),
-                reserved_usd: None,
-                note: None,
+                ..base("maxRuns", usage_label(limit, "runs"), "runs")
             });
         }
-        for (key, label, limit, since) in [
-            (
-                "maxCostPerDayUsd",
-                "cost per UTC day",
-                limits.max_cost_per_day_usd,
-                day_start,
-            ),
-            (
-                "maxCostPer30DaysUsd",
-                "cost per 30 days",
-                limits.max_cost_per_30_days_usd,
-                now - 30 * DAY_MS,
-            ),
-        ] {
-            let Some(limit) = limit else { continue };
-            let (used, reserved) = spent(&mut conn, since).await?;
+        if let Some(max) = limit.max_cost_usd {
+            let (used, reserved) = spent(&mut conn, limit, window).await?;
             usage.push(LimitUsage {
-                key: key.into(),
-                label: label.into(),
-                kind: "hard".into(),
-                unit: "usd".into(),
-                limit: Some(limit),
+                limit: Some(max),
                 used: Some(used),
-                remaining: Some((limit - used).max(0.0)),
+                remaining: Some((max - used).max(0.0)),
                 reserved_usd: Some(reserved),
                 note: Some(
                     "checked before each run with its reservation; an attempt without a \
                      reported cost counts its reservation"
                         .into(),
                 ),
+                ..base("maxCostUsd", usage_label(limit, "cost"), "usd")
             });
         }
     }
     usage.push(LimitUsage {
         key: "budget.maxCostUsd".into(),
         label: "per-run cost cap (post-hoc)".into(),
+        scope: None,
+        target: None,
+        period: None,
+        period_start: None,
+        period_end: None,
         kind: "estimate".into(),
         unit: "usd".into(),
         limit: None,
@@ -1117,30 +1282,122 @@ pub async fn budget_report(
         ),
     });
     drop(conn);
+    let source = if !errors.is_empty() {
+        "unreadable"
+    } else if limits.is_empty() {
+        "none"
+    } else {
+        "settings"
+    };
     Ok(BudgetReport {
-        limits: stored.limits,
         source: source.into(),
-        raw: stored.raw,
-        error: stored.error,
+        raw: errors.first().map(|error| error.raw.clone()),
+        error: errors.first().map(|error| error.error.clone()),
+        errors,
+        limits,
         usage,
         agents: agent_costs(pool).await?,
     })
 }
 
-/// What a new run meets when it is checked against the period limits.
+const DAY_MS: i64 = 86_400_000;
+
+/// What a new run meets when it is checked against the limits.
 enum BudgetVerdict {
     Fits,
-    /// A money limit is set and this run's cost cannot be bounded.
+    /// A money limit is set and this run's cost cannot be bounded, or the
+    /// limits cannot be read.
     NeedsApproval(String),
     Over(String),
 }
 
-const DAY_MS: i64 = 86_400_000;
+/// The workflow a workflow run is of.
+async fn workflow_of(
+    conn: &mut sqlx::SqliteConnection,
+    workflow_run_id: Option<&str>,
+) -> Result<Option<String>> {
+    let Some(id) = workflow_run_id else {
+        return Ok(None);
+    };
+    Ok(
+        sqlx::query_scalar("SELECT workflow_id FROM orch_workflow_runs WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?,
+    )
+}
 
-/// What a run is checked with: the limits that bind now, read in `tx`, and
-/// what the run reserves. The reserve is the run's own bound (its agent's
-/// `budget.maxCostUsd`), else the limits' `perRunDefaultUsd`, else the
-/// machine's `defaultMaxCostUsd` (SPEC-11 U1, Q11-4).
+/// The limits of `limits` that bind a run of `target`: project and
+/// installation limits always, the others when their target is the run's
+/// agent, vendor, schedule or workflow. Narrowest first, as given.
+fn applying<'a>(
+    limits: &'a [BindingLimit],
+    target: &BudgetTarget,
+    workflow: Option<&str>,
+) -> Vec<&'a OrchestrationLimit> {
+    limits
+        .iter()
+        .map(|binding| &binding.limit)
+        .filter(|limit| {
+            let id = limit.target.as_deref();
+            match limit.scope {
+                LimitScope::Project | LimitScope::Installation => true,
+                LimitScope::Agent => id == Some(target.agent_id.as_str()),
+                LimitScope::Vendor => id.is_some() && id == target.vendor.as_deref(),
+                LimitScope::Schedule => id.is_some() && id == target.schedule_id.as_deref(),
+                LimitScope::Workflow => id.is_some() && id == workflow,
+            }
+        })
+        .collect()
+}
+
+/// The target of run `id` as stored.
+async fn target_of(conn: &mut sqlx::SqliteConnection, id: &str) -> Result<BudgetTarget> {
+    let row = sqlx::query(
+        "SELECT agent_id, vendor, schedule_id, workflow_run_id FROM orch_runs WHERE id = ?1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| Error::not_found("run", id.to_string()))?;
+    Ok(BudgetTarget {
+        agent_id: row.try_get("agent_id")?,
+        vendor: row.try_get("vendor")?,
+        schedule_id: row.try_get("schedule_id")?,
+        workflow_run_id: row.try_get("workflow_run_id")?,
+    })
+}
+
+/// What a run of `target` would reserve when its agent sets no cost bound:
+/// the `perRunDefaultUsd` of the narrowest limit that applies and sets one,
+/// with that limit's name and period; else none (the machine's
+/// `defaultMaxCostUsd` comes after it). What the agent preview shows.
+pub async fn per_run_default(
+    pool: &SqlitePool,
+    machine: &crate::settings::MachineSettings,
+    target: &BudgetTarget,
+) -> Result<Option<(f64, String)>> {
+    ensure_schema(pool).await?;
+    let mut conn = pool.acquire().await?;
+    let (limits, _) = binding_limits(&mut conn, machine).await?;
+    let workflow = workflow_of(&mut conn, target.workflow_run_id.as_deref()).await?;
+    Ok(applying(&limits, target, workflow.as_deref())
+        .into_iter()
+        .find_map(|limit| {
+            limit
+                .per_run_default_usd
+                .map(|usd| (usd, format!("{} ({})", limit.name(), limit.period.as_str())))
+        }))
+}
+
+/// What a run is checked with: the limits that bind it now, read in `tx`,
+/// and what the run reserves. Every limit that applies to the run binds it:
+/// the project's, its agent's, its schedule's, its workflow's, its
+/// vendor's and the installation's (SPEC-11 U3). The reserve is the run's
+/// own bound (its agent's `budget.maxCostUsd`), else the `perRunDefaultUsd`
+/// of the narrowest applying limit that sets one, else the machine's
+/// `defaultMaxCostUsd` (U1, Q11-4). The narrowest limit that refuses is
+/// named.
 ///
 /// Runs inside the transaction that stores the run's move (its insert, its
 /// approval or its retry), so two runs cannot both take the last of a limit.
@@ -1149,52 +1406,50 @@ const DAY_MS: i64 = 86_400_000;
 async fn budget_verdict(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: &str,
+    target: &BudgetTarget,
     own_bound: Option<f64>,
     machine: &crate::settings::MachineSettings,
 ) -> Result<(BudgetVerdict, Option<f64>)> {
-    let (stored, binding, _) = binding_limits(tx, machine_limits(machine)).await?;
-    let per_run_default = binding.and_then(|limits| limits.per_run_default_usd);
+    let (limits, errors) = binding_limits(tx, machine).await?;
+    let workflow = workflow_of(tx, target.workflow_run_id.as_deref()).await?;
+    let applying = applying(&limits, target, workflow.as_deref());
+    let per_run_default = applying.iter().find_map(|limit| limit.per_run_default_usd);
     let reserve = own_bound
         .or(per_run_default)
         .or(machine.default_max_cost_usd);
-    // Limits that cannot be parsed fail closed (SPEC-11 U2).
-    if let Some(reason) = stored.unreadable() {
+    // Limits that cannot be read fail closed (SPEC-11 U2).
+    if let Some(reason) = unreadable(&errors) {
         return Ok((BudgetVerdict::NeedsApproval(reason), reserve));
     }
-    let Some(limits) = binding else {
-        return Ok((BudgetVerdict::Fits, reserve));
-    };
     let now = now_ms();
-    let day_start = now - now.rem_euclid(DAY_MS);
-    if let Some(max) = limits.max_runs_per_day {
-        let started = started(tx, day_start, id).await?;
-        if started >= max {
-            return Ok((
-                BudgetVerdict::Over(format!("{started} runs today; the limit is {max}")),
-                reserve,
-            ));
+    for limit in applying {
+        let window = limit.period.window(now);
+        let name = limit.name();
+        let period = limit.period.adjective();
+        if let Some(max) = limit.max_runs {
+            let started = started(tx, limit, window, id).await?;
+            if started >= max as i64 {
+                return Ok((
+                    BudgetVerdict::Over(format!(
+                        "{name}: {period} runs: {started} started, the limit is {max}"
+                    )),
+                    reserve,
+                ));
+            }
         }
-    }
-    for (limit, since, label) in [
-        (limits.max_cost_per_day_usd, day_start, "today"),
-        (
-            limits.max_cost_per_30_days_usd,
-            now - 30 * DAY_MS,
-            "in 30 days",
-        ),
-    ] {
-        let Some(limit) = limit else { continue };
-        let Some(reserve) = reserve else {
-            return Ok((BudgetVerdict::NeedsApproval(NO_BOUND.into()), None));
-        };
-        let (used, _) = spent(tx, since).await?;
-        if used + reserve > limit {
-            return Ok((
-                BudgetVerdict::Over(format!(
-                    "${used:.2} used or reserved {label} plus ${reserve:.2} for this run passes the limit of ${limit:.2}"
-                )),
-                Some(reserve),
-            ));
+        if let Some(max) = limit.max_cost_usd {
+            let Some(reserve) = reserve else {
+                return Ok((BudgetVerdict::NeedsApproval(NO_BOUND.into()), None));
+            };
+            let (used, _) = spent(tx, limit, window).await?;
+            if used + reserve > max {
+                return Ok((
+                    BudgetVerdict::Over(format!(
+                        "{name}: {period} cost ${used:.2} used + ${reserve:.2} reserve passes ${max:.2}"
+                    )),
+                    Some(reserve),
+                ));
+            }
         }
     }
     Ok((BudgetVerdict::Fits, reserve))
@@ -1203,9 +1458,259 @@ async fn budget_verdict(
 /// Why a run waits for approval, and an approval is refused, when a money
 /// limit is set and nothing bounds the run's cost.
 const NO_BOUND: &str = "a cost limit is set and this agent has no budget.maxCostUsd, so its cost \
-     cannot be bounded; set budget.maxCostUsd on the agent, perRunDefaultUsd on the period \
-     limits (`ax run budget --per-run-default`), or the machine's \
+     cannot be bounded; set budget.maxCostUsd on the agent, perRunDefaultUsd on a limit that \
+     applies (`ax run budget --per-run-default`), or the machine's \
      orchestration.defaultMaxCostUsd";
+
+/// The settings file a scope's limits are stored in.
+fn limits_file(
+    files: &crate::settings::ConfigFiles,
+    scope: LimitScope,
+) -> Result<std::path::PathBuf> {
+    match scope {
+        LimitScope::Installation => files.machine.clone().ok_or_else(|| {
+            Error::Invalid("the machine config file (~/.ax/config.json) is not known".into())
+        }),
+        _ => files
+            .project_root
+            .as_ref()
+            .map(|root| root.join(ax_usage::budget_limits::PROJECT_FILE))
+            .ok_or_else(|| Error::Invalid("the project's ax.json is not known".into())),
+    }
+}
+
+/// Store `limit` in the budget settings, in place of one with the same
+/// scope, target and period: installation limits in `~/.ax/config.json`,
+/// the others in the project's `ax.json` (SPEC-11 U3). Audited as
+/// `budget.set`.
+pub async fn set_limit(
+    pool: &SqlitePool,
+    files: &crate::settings::ConfigFiles,
+    limit: &OrchestrationLimit,
+    actor: &str,
+) -> Result<()> {
+    ensure_schema(pool).await?;
+    limit.validate().map_err(Error::Invalid)?;
+    let path = limits_file(files, limit.scope)?;
+    ax_usage::budget_limits::save_orchestration_limit(&path, limit).map_err(Error::Invalid)?;
+    let text = serde_json::to_string(limit).map_err(|e| Error::Invalid(e.to_string()))?;
+    audit(pool, actor, "budget.set", limit.scope.as_str(), &text).await
+}
+
+/// Remove the limit with this scope, target and period. True when one was
+/// set. Audited as `budget.remove`.
+pub async fn remove_limit(
+    pool: &SqlitePool,
+    files: &crate::settings::ConfigFiles,
+    scope: LimitScope,
+    target: Option<&str>,
+    period: LimitPeriod,
+    actor: &str,
+) -> Result<bool> {
+    ensure_schema(pool).await?;
+    let path = limits_file(files, scope)?;
+    let removed = ax_usage::budget_limits::remove_orchestration_limit(&path, scope, target, period)
+        .map_err(Error::Invalid)?;
+    if removed {
+        let detail = serde_json::json!({ "scope": scope, "target": target, "period": period });
+        audit(
+            pool,
+            actor,
+            "budget.remove",
+            scope.as_str(),
+            &detail.to_string(),
+        )
+        .await?;
+    }
+    Ok(removed)
+}
+
+/// Remove every limit of `scope`, and every entry of its file that cannot
+/// be read, so limits that fail closed can always be cleared (SPEC-11 U2).
+/// Clearing the project scope also ends the pre-11-B `period_limits`: they
+/// are no longer read, also when they cannot be parsed. Audited as
+/// `budget.clear`.
+pub async fn clear_limits(
+    pool: &SqlitePool,
+    files: &crate::settings::ConfigFiles,
+    scope: LimitScope,
+    actor: &str,
+) -> Result<usize> {
+    ensure_schema(pool).await?;
+    let path = limits_file(files, scope)?;
+    let removed = ax_usage::budget_limits::clear_orchestration_limits(&path, Some(scope))
+        .map_err(Error::Invalid)?;
+    if scope == LimitScope::Project {
+        claim_unset_flag(pool, MIGRATED_FLAG, &now_ms().to_string()).await?;
+    }
+    audit(
+        pool,
+        actor,
+        "budget.clear",
+        scope.as_str(),
+        &format!("{removed} entries"),
+    )
+    .await?;
+    Ok(removed)
+}
+
+/// What `ax run budget` and MCP `limitsSet` change when they name no scope:
+/// the project's limits per UTC day and per calendar month, in the terms of
+/// before 11-B. `maxCostPer30DaysUsd` is the old name of the month (SPEC-11
+/// Q11-5). An absent value keeps what is set.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectLimitsPatch {
+    #[serde(default)]
+    pub max_runs_per_day: Option<i64>,
+    #[serde(default)]
+    pub max_cost_per_day_usd: Option<f64>,
+    #[serde(default, alias = "maxCostPer30DaysUsd")]
+    pub max_cost_per_month_usd: Option<f64>,
+    /// Goes with each project limit set; with none, with a day limit of its own.
+    #[serde(default)]
+    pub per_run_default_usd: Option<f64>,
+}
+
+impl ProjectLimitsPatch {
+    pub fn is_empty(&self) -> bool {
+        *self == ProjectLimitsPatch::default()
+    }
+}
+
+/// Apply `patch` to the project's day and month limits in `ax.json`. Every
+/// value is checked before anything is written. Audited as `budget.set`.
+pub async fn set_project_limits(
+    pool: &SqlitePool,
+    files: &crate::settings::ConfigFiles,
+    patch: &ProjectLimitsPatch,
+    actor: &str,
+) -> Result<()> {
+    ensure_schema(pool).await?;
+    if patch.max_runs_per_day.is_some_and(|runs| runs <= 0) {
+        return Err(Error::Invalid("project: maxRuns is above 0".into()));
+    }
+    let root = files
+        .project_root
+        .as_deref()
+        .ok_or_else(|| Error::Invalid("the project's ax.json is not known".into()))?;
+    let stored = ax_usage::budget_limits::load_orchestration_limits(None, Some(root));
+    let current = |period| {
+        stored
+            .limits
+            .iter()
+            .find(|limit| limit.scope == LimitScope::Project && limit.period == period)
+            .cloned()
+            .unwrap_or(OrchestrationLimit {
+                scope: LimitScope::Project,
+                target: None,
+                period,
+                max_runs: None,
+                max_cost_usd: None,
+                per_run_default_usd: None,
+            })
+    };
+    let mut day = current(LimitPeriod::Day);
+    let mut month = current(LimitPeriod::Month);
+    if let Some(runs) = patch.max_runs_per_day {
+        day.max_runs = u64::try_from(runs).ok();
+    }
+    if let Some(cost) = patch.max_cost_per_day_usd {
+        day.max_cost_usd = Some(cost);
+    }
+    if let Some(cost) = patch.max_cost_per_month_usd {
+        month.max_cost_usd = Some(cost);
+    }
+    let set = |limit: &OrchestrationLimit| {
+        limit.max_runs.is_some()
+            || limit.max_cost_usd.is_some()
+            || limit.per_run_default_usd.is_some()
+    };
+    if let Some(default) = patch.per_run_default_usd {
+        let month_set = set(&month);
+        if set(&day) || !month_set {
+            day.per_run_default_usd = Some(default);
+        }
+        if month_set {
+            month.per_run_default_usd = Some(default);
+        }
+    }
+    let changed: Vec<&OrchestrationLimit> = [&day, &month].into_iter().filter(|l| set(l)).collect();
+    for limit in &changed {
+        limit.validate().map_err(Error::Invalid)?;
+    }
+    for limit in changed {
+        set_limit(pool, files, limit, actor).await?;
+    }
+    Ok(())
+}
+
+/// What [`migrate_period_limits`] moved.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitsMigration {
+    /// The machine's `monthlyLimitUsd`, now an installation month limit.
+    pub machine_monthly_usd: Option<f64>,
+    /// The project limits written to `ax.json` from `orch_flags.period_limits`.
+    pub project: Vec<OrchestrationLimit>,
+    /// Why the old project limits were not moved: they cannot be parsed.
+    /// They keep failing closed until they are cleared.
+    pub unreadable: Option<String>,
+}
+
+/// Moves the limits of before 11-B into the budget settings, once (SPEC-11
+/// Q11-5): the project's `orch_flags.period_limits` into `ax.json` (a day
+/// stays a day, 30 days become a calendar month; a limit with the same
+/// scope and period set there already is kept), and the machine's
+/// `orchestration.monthlyLimitUsd` into an installation month limit in
+/// `~/.ax/config.json`, where the old key is removed. The project's old key
+/// is left as it is, readable for an older ax, and is no longer read or
+/// written once `period_limits_migrated` is set. Running it again does
+/// nothing. Called only while the module is on.
+pub async fn migrate_period_limits(
+    pool: &SqlitePool,
+    files: &crate::settings::ConfigFiles,
+) -> Result<LimitsMigration> {
+    ensure_schema(pool).await?;
+    let mut report = LimitsMigration::default();
+    if let Some(machine) = &files.machine {
+        report.machine_monthly_usd =
+            ax_usage::budget_limits::migrate_machine_monthly_limit(machine)
+                .map_err(Error::Invalid)?;
+    }
+    let Some(root) = &files.project_root else {
+        return Ok(report);
+    };
+    if flag(pool, MIGRATED_FLAG).await?.is_some() {
+        return Ok(report);
+    }
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = 'period_limits'")
+            .fetch_optional(pool)
+            .await?;
+    if value.is_none() {
+        return Ok(report);
+    }
+    let stored = StoredLimits::read(value);
+    if let Some(error) = stored.error {
+        report.unreadable = Some(error);
+        return Ok(report);
+    }
+    let path = root.join(ax_usage::budget_limits::PROJECT_FILE);
+    let existing = ax_usage::budget_limits::load_orchestration_limits(None, Some(root));
+    for limit in legacy_limits(&stored.limits) {
+        if existing.limits.iter().any(|other| other.same_key(&limit)) {
+            continue;
+        }
+        ax_usage::budget_limits::save_orchestration_limit(&path, &limit).map_err(Error::Invalid)?;
+        report.project.push(limit);
+    }
+    if claim_unset_flag(pool, MIGRATED_FLAG, &now_ms().to_string()).await? {
+        let detail = serde_json::to_string(&report).map_err(|e| Error::Invalid(e.to_string()))?;
+        audit(pool, "system", "budget.migrate", "project", &detail).await?;
+    }
+    Ok(report)
+}
 
 /// The attempt the run is on reserves `reserve`: its ledger row, and the
 /// run's `reserved_usd` as the latest attempt's. A row that exists is kept.
@@ -1694,7 +2199,9 @@ async fn gates(
         .bind(id)
         .execute(&mut **tx)
         .await?;
-    let (verdict, reserve) = Box::pin(budget_verdict(tx, id, own, &module.machine)).await?;
+    let target = target_of(tx, id).await?;
+    let (verdict, reserve) =
+        Box::pin(budget_verdict(tx, id, &target, own, &module.machine)).await?;
     let (to, message) = match verdict {
         BudgetVerdict::Over(reason) => (BudgetExceeded, reason),
         BudgetVerdict::NeedsApproval(reason) => (WaitingForApproval, reason),
@@ -1720,6 +2227,7 @@ pub(crate) async fn period_refusal(
     agent_id: &str,
     vendor: Option<&str>,
     limits: Option<&RunLimits>,
+    workflow_run_id: Option<&str>,
 ) -> Result<Option<String>> {
     let module = registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
@@ -1727,10 +2235,21 @@ pub(crate) async fn period_refusal(
     if let Some(limits) = limits {
         limits.apply(&mut resolved);
     }
+    // The vendor the run would get, picked as `create_run` picks it.
+    let target = BudgetTarget {
+        agent_id: agent_id.to_string(),
+        vendor: vendor
+            .map(str::to_string)
+            .or_else(|| resolved.merged.vendor.clone())
+            .or_else(|| module.machine.default_runtime.clone()),
+        schedule_id: None,
+        workflow_run_id: workflow_run_id.map(str::to_string),
+    };
     let mut tx = pool.begin().await?;
     let (verdict, _) = Box::pin(budget_verdict(
         &mut tx,
         "",
+        &target,
         resolved.merged.budget.max_cost_usd,
         &module.machine,
     ))
@@ -2119,7 +2638,8 @@ pub async fn approve(
         });
     }
     let own: Option<f64> = row.try_get("cost_bound_usd")?;
-    let (verdict, reserve) = Box::pin(budget_verdict(&mut tx, id, own, machine)).await?;
+    let target = target_of(&mut tx, id).await?;
+    let (verdict, reserve) = Box::pin(budget_verdict(&mut tx, id, &target, own, machine)).await?;
     let run = match verdict {
         BudgetVerdict::NeedsApproval(reason) => {
             tx.rollback().await?;
@@ -2304,7 +2824,8 @@ async fn requeue(
         });
     }
     let own: Option<f64> = row.try_get("cost_bound_usd")?;
-    let (verdict, reserve) = Box::pin(budget_verdict(tx, id, own, machine)).await?;
+    let target = target_of(tx, id).await?;
+    let (verdict, reserve) = Box::pin(budget_verdict(tx, id, &target, own, machine)).await?;
     let outcome = match verdict {
         BudgetVerdict::NeedsApproval(refusal) => return Ok(Requeued::Refused(refusal)),
         BudgetVerdict::Over(over) => {

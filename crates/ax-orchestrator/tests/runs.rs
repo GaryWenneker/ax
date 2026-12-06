@@ -593,7 +593,7 @@ async fn period_limits_reserve_before_a_run_starts() {
         .unwrap();
     assert_eq!(third.state, RunState::BudgetExceeded);
     let events = runs::events(&f.pool, &third.id).await.unwrap();
-    assert!(events.last().unwrap().message.contains("limit of $10.00"));
+    assert!(events.last().unwrap().message.contains("passes $10.00"));
     // A count limit binds too.
     let count = runs::PeriodLimits {
         max_runs_per_day: Some(2),

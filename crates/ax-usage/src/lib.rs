@@ -3,6 +3,7 @@
 mod activity;
 mod advice;
 mod budget;
+pub mod budget_limits;
 mod cache_status;
 pub mod context_authority;
 mod context_cache;

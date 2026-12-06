@@ -244,14 +244,22 @@ pub async fn preview(
     // The same provider a run's context comes from (SPEC-05 F), not a copy.
     let context = ax_mcp_context(root, resolved, prompt).await;
     let budget = &resolved.merged.budget;
-    // What the queue reserves: the agent's cap, else the period limits'
-    // per-run default, else the machine's default (SPEC-11 U1). An off
-    // module reads no orchestration state.
+    // What the queue reserves: the agent's cap, else the perRunDefaultUsd of
+    // the narrowest limit that applies to its runs, else the machine's
+    // default (SPEC-11 U1, U3). An off module reads no orchestration state.
     let per_run_default = match registry.project() {
-        Some(pool) if module.enabled => ax_orchestrator::runs::period_limits(pool)
-            .await
-            .ok()
-            .and_then(|stored| stored.limits.per_run_default_usd),
+        Some(pool) if module.enabled => ax_orchestrator::runs::per_run_default(
+            pool,
+            &module.machine,
+            &ax_orchestrator::runs::BudgetTarget {
+                agent_id: resolved.id.clone(),
+                vendor: runtime.clone(),
+                ..Default::default()
+            },
+        )
+        .await
+        .ok()
+        .flatten(),
         _ => None,
     };
     let (bound, bound_from) = match (
@@ -259,9 +267,9 @@ pub async fn preview(
         per_run_default,
         module.machine.default_max_cost_usd,
     ) {
-        (Some(cost), _, _) => (Some(cost), Some("agent")),
-        (None, Some(cost), _) => (Some(cost), Some("period limits")),
-        (None, None, Some(cost)) => (Some(cost), Some("machine default")),
+        (Some(cost), _, _) => (Some(cost), Some("agent".to_string())),
+        (None, Some((cost, limit)), _) => (Some(cost), Some(format!("limit {limit}"))),
+        (None, None, Some(cost)) => (Some(cost), Some("machine default".to_string())),
         (None, None, None) => (None, None),
     };
     let mut blockers = Vec::new();

@@ -611,7 +611,9 @@ async fn s16_budget_defaults_bound_runs_of_agents_that_set_none() {
         runs::create_run(&f.registry, manual()).await.unwrap().state,
         RunState::BudgetExceeded
     );
-    // A project's own limits replace the machine default.
+    // Since 11-B every limit that applies binds (SPEC-11 U3): a project's own
+    // limits no longer replace the machine's monthly limit, which binds as an
+    // installation limit.
     runs::set_period_limits(
         &f.pool,
         PeriodLimits {
@@ -622,9 +624,16 @@ async fn s16_budget_defaults_bound_runs_of_agents_that_set_none() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        runs::create_run(&f.registry, manual()).await.unwrap().state,
-        RunState::Queued
+    let over = runs::create_run(&f.registry, manual()).await.unwrap();
+    assert_eq!(over.state, RunState::BudgetExceeded);
+    let events = runs::events(&f.pool, &over.id).await.unwrap();
+    assert!(
+        events
+            .last()
+            .unwrap()
+            .message
+            .starts_with("installation: monthly cost"),
+        "{events:?}"
     );
 }
 

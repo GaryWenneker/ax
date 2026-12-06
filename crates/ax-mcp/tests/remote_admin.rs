@@ -5443,11 +5443,13 @@ async fn orchestration_previews_validates_and_installs_templates() {
         "{valid}"
     );
     let limits = ask(json!({"action":"limitsSet","body":{"maxRunsPerDay":5}})).await;
+    // Since 11-B: the project's limit per UTC day (SPEC-11 U3).
     assert_eq!(
-        limits["structuredContent"]["maxRunsPerDay"],
+        limits["structuredContent"]["limits"][0]["maxRuns"],
         json!(5),
         "{limits}"
     );
+    assert_eq!(limits["structuredContent"]["limits"][0]["scope"], "project");
 }
 
 /// Agent orchestration as an optional module (agent-orchestration-overhaul

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { auditRows, budgetView, eventRows, knownCost, limitsBody, limitsForm, overviewFacts } from './orchestrationPagesModel.ts';
+import { auditRows, budgetView, eventRows, knownCost, limitBody, limitForm, limitName, overviewFacts, removeBody } from './orchestrationPagesModel.ts';
 
 const OVERVIEW = {
   orchestrationEnabled: true,
@@ -77,56 +77,83 @@ test('events and audit entries read as rows', () => {
   assert.deepEqual(auditRows({ entries: 'nope' }), []);
 });
 
-test('U11: the period limits form reads, checks and sends the three limits', () => {
-  const form = limitsForm({ maxRunsPerDay: 50, maxCostPerDayUsd: 10 });
-  assert.deepEqual(form, { maxRunsPerDay: '50', maxCostPerDayUsd: '10', maxCostPer30DaysUsd: '', perRunDefaultUsd: '' });
+test('SPEC-11 U3: a scoped limit is read into the form, checked and sent as limitsSet takes it', () => {
+  const stored = { scope: 'agent', target: 'reviewer', period: 'week', maxCostUsd: 20, perRunDefaultUsd: 2, source: 'ax.json' };
+  const form = limitForm(stored);
+  assert.deepEqual(form, { scope: 'agent', target: 'reviewer', period: 'week', maxRuns: '', maxCostUsd: '20', perRunDefaultUsd: '2' });
   // An empty field is no limit: it is left out.
-  assert.deepEqual(limitsBody(form), { body: { maxRunsPerDay: 50, maxCostPerDayUsd: 10 }, problems: [] });
-  const bad = limitsBody({ maxRunsPerDay: '2.5', maxCostPerDayUsd: '-1', maxCostPer30DaysUsd: 'ten', perRunDefaultUsd: '' });
+  assert.deepEqual(limitBody(form), { body: { scope: 'agent', target: 'reviewer', period: 'week', maxCostUsd: 20, perRunDefaultUsd: 2 }, problems: [] });
+  // Project and installation limits name no target.
+  assert.deepEqual(limitBody({ ...form, scope: 'installation', target: '', maxRuns: '5' }).body,
+    { scope: 'installation', period: 'week', maxRuns: 5, maxCostUsd: 20, perRunDefaultUsd: 2 });
+  const bad = limitBody({ scope: 'agent', target: ' ', period: 'fortnight', maxRuns: '2.5', maxCostUsd: '-1', perRunDefaultUsd: 'two' });
   assert.equal(bad.body, null);
   assert.deepEqual(bad.problems, [
-    'Runs per day is a whole number of 0 or more.',
-    'Cost per day is an amount in dollars of 0 or more.',
-    'Cost per 30 days is an amount in dollars of 0 or more.',
+    'An agent limit names the agent.',
+    'The period is a day, a week or a month.',
+    'Runs is a whole number above 0.',
+    'Cost is an amount in dollars above 0.',
+    'Per-run default is an amount in dollars above 0.',
   ]);
-  assert.deepEqual(limitsBody({ maxRunsPerDay: ' ', maxCostPerDayUsd: '', maxCostPer30DaysUsd: '0.5', perRunDefaultUsd: '' }), { body: { maxCostPer30DaysUsd: 0.5 }, problems: [] });
-  assert.deepEqual(limitsForm(null), { maxRunsPerDay: '', maxCostPerDayUsd: '', maxCostPer30DaysUsd: '', perRunDefaultUsd: '' });
+  assert.deepEqual(limitBody({ ...form, maxCostUsd: '', perRunDefaultUsd: '' }).problems, ['Set runs, cost or a per-run default.']);
+  assert.deepEqual(limitBody({ ...form, maxRuns: '0' }).problems, ['Runs is a whole number above 0.']);
+  assert.deepEqual(limitForm(null), { scope: 'project', target: '', period: 'day', maxRuns: '', maxCostUsd: '', perRunDefaultUsd: '' });
 });
 
-test('SPEC-11 U1: the per-run default is read, checked and sent with the limits', () => {
-  const form = limitsForm({ maxCostPerDayUsd: 10, perRunDefaultUsd: 2 });
-  assert.equal(form.perRunDefaultUsd, '2');
-  assert.deepEqual(limitsBody(form), { body: { maxCostPerDayUsd: 10, perRunDefaultUsd: 2 }, problems: [] });
-  assert.deepEqual(limitsBody({ ...form, perRunDefaultUsd: 'two' }).problems, ['Per-run default is an amount in dollars of 0 or more.']);
+test('SPEC-11 U3: a limit is removed by its scope, target and period, and named in words', () => {
+  const limit = { scope: 'schedule', target: 'nightly', period: 'day', maxRuns: 1, maxCostUsd: null, perRunDefaultUsd: null, source: 'ax.json' };
+  assert.deepEqual(removeBody(limit), { scope: 'schedule', target: 'nightly', period: 'day', remove: true });
+  assert.deepEqual(removeBody({ ...limit, scope: 'project', target: null }), { scope: 'project', period: 'day', remove: true });
+  assert.equal(limitName(limit), 'schedule nightly, per UTC day');
+  assert.equal(limitName({ ...limit, scope: 'installation', target: null, period: 'month' }), 'installation, per calendar month (UTC)');
+  assert.equal(limitName({ ...limit, scope: 'vendor', target: 'claude', period: 'week' }), 'vendor claude, per ISO week (UTC)');
 });
 
 const REPORT = {
-  maxRunsPerDay: 4, maxCostPerDayUsd: 10, perRunDefaultUsd: 2, source: 'project', raw: null, error: null,
+  source: 'settings', raw: null, error: null, errors: [],
+  limits: [
+    { scope: 'agent', target: 'helper', period: 'week', maxCostUsd: 20, source: 'ax.json' },
+    { scope: 'project', period: 'day', maxRuns: 4, maxCostUsd: 10, perRunDefaultUsd: 2, source: 'ax.json' },
+  ],
   usage: [
-    { key: 'maxRunsPerDay', label: 'runs per UTC day', kind: 'hard', unit: 'runs', limit: 4, used: 2, remaining: 2 },
-    { key: 'maxCostPerDayUsd', label: 'cost per UTC day', kind: 'hard', unit: 'usd', limit: 10, used: 4, remaining: 6, reservedUsd: 4 },
+    { key: 'maxCostUsd', label: 'agent helper: cost per ISO week (UTC)', scope: 'agent', target: 'helper', period: 'week', kind: 'hard', unit: 'usd', limit: 20, used: 3, remaining: 17 },
+    { key: 'maxRuns', label: 'project: runs per UTC day', scope: 'project', period: 'day', kind: 'hard', unit: 'runs', limit: 4, used: 2, remaining: 2 },
+    { key: 'maxCostUsd', label: 'project: cost per UTC day', scope: 'project', period: 'day', kind: 'hard', unit: 'usd', limit: 10, used: 4, remaining: 6, reservedUsd: 4 },
     { key: 'budget.maxCostUsd', label: 'per-run cost cap (post-hoc)', kind: 'estimate', unit: 'usd', limit: null, used: null, remaining: null, note: 'checked after the run' },
   ],
   agents: [{ id: 'helper', knownCostUsd: 0, runsWithUnknownCost: 2, cost: 'unknown (2 runs)' }],
 };
 
-test('SPEC-11 scenario 8: each limit reads with its kind, used and remaining', () => {
+test('SPEC-11 scenario 8 and 5: each scoped limit reads with its kind, used and remaining', () => {
   const view = budgetView(REPORT);
-  assert.equal(view.source, 'project');
+  assert.equal(view.source, 'settings');
   assert.equal(view.unreadable, null);
   assert.deepEqual(view.usage, [
-    { id: 'maxRunsPerDay', limit: 'runs per UTC day', kind: 'hard', used: '2 of 4', remaining: '2' },
-    { id: 'maxCostPerDayUsd', limit: 'cost per UTC day', kind: 'hard', used: '$4.00 of $10.00 ($4.00 reserved, cost not reported yet)', remaining: '$6.00' },
+    { id: 'agent/helper/week/maxCostUsd', limit: 'agent helper: cost per ISO week (UTC)', kind: 'hard', used: '$3.00 of $20.00', remaining: '$17.00' },
+    { id: 'project//day/maxRuns', limit: 'project: runs per UTC day', kind: 'hard', used: '2 of 4', remaining: '2' },
+    { id: 'project//day/maxCostUsd', limit: 'project: cost per UTC day', kind: 'hard', used: '$4.00 of $10.00 ($4.00 reserved, cost not reported yet)', remaining: '$6.00' },
     { id: 'budget.maxCostUsd', limit: 'per-run cost cap (post-hoc)', kind: 'estimate', used: 'checked after the run', remaining: '-' },
+  ]);
+  assert.deepEqual(view.limits.map((limit) => [limit.scope, limit.target, limit.period, limit.maxRuns, limit.maxCostUsd, limit.perRunDefaultUsd, limit.source]), [
+    ['agent', 'helper', 'week', null, 20, null, 'ax.json'],
+    ['project', null, 'day', 4, 10, 2, 'ax.json'],
   ]);
   assert.equal(view.agents[0]?.cost, 'unknown (2 runs)');
   // A figure the server did not send is said, never 0.
-  assert.deepEqual(budgetView({ usage: [{ key: 'maxCostPerDayUsd', label: 'cost per UTC day', kind: 'hard', unit: 'usd', limit: 10 }] }).usage[0],
-    { id: 'maxCostPerDayUsd', limit: 'cost per UTC day', kind: 'hard', used: 'not reported', remaining: 'not reported' });
-  assert.deepEqual(budgetView(null), { source: null, unreadable: null, usage: [], agents: [] });
+  assert.deepEqual(budgetView({ usage: [{ key: 'maxCostUsd', label: 'project: cost per UTC day', scope: 'project', period: 'day', kind: 'hard', unit: 'usd', limit: 10 }] }).usage[0],
+    { id: 'project//day/maxCostUsd', limit: 'project: cost per UTC day', kind: 'hard', used: 'not reported', remaining: 'not reported' });
+  assert.deepEqual(budgetView(null), { source: null, unreadable: null, errors: [], limits: [], usage: [], agents: [] });
 });
 
-test('SPEC-11 scenario 4: limits that cannot be parsed are shown with their text and error', () => {
-  const view = budgetView({ source: 'unreadable', raw: 'not json', error: 'expected value at line 1 column 1', usage: [], agents: [] });
-  assert.deepEqual(view.unreadable, { raw: 'not json', error: 'expected value at line 1 column 1' });
+test('SPEC-11 scenario 4: limits that cannot be read are shown with their file, text and error', () => {
+  const view = budgetView({ source: 'unreadable', raw: '[{"maxRuns":"ten"}]', error: 'invalid type', usage: [], agents: [],
+    errors: [{ file: 'ax.json', raw: '[{"maxRuns":"ten"}]', error: 'invalid type' }, { file: 'config.json', raw: '7', error: 'not a list' }] });
+  assert.deepEqual(view.unreadable, { raw: '[{"maxRuns":"ten"}]', error: 'invalid type' });
+  assert.deepEqual(view.errors, [
+    { file: 'ax.json', raw: '[{"maxRuns":"ten"}]', error: 'invalid type' },
+    { file: 'config.json', raw: '7', error: 'not a list' },
+  ]);
+  // An 11-A server sends no file list: the one error is still shown.
+  assert.deepEqual(budgetView({ source: 'unreadable', raw: 'not json', error: 'expected value', usage: [], agents: [] }).errors,
+    [{ file: 'the stored limits', raw: 'not json', error: 'expected value' }]);
 });

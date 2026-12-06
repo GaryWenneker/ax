@@ -254,46 +254,105 @@ export function auditRows(raw: unknown): AuditRow[] {
   }));
 }
 
-export interface LimitsForm {
-  maxRunsPerDay: string;
-  maxCostPerDayUsd: string;
-  maxCostPer30DaysUsd: string;
-  /** What a run reserves when its agent sets no budget.maxCostUsd (SPEC-11 U1). */
+/** The scopes a limit binds (SPEC-11 U3), as `limitsSet` takes them. */
+export const LIMIT_SCOPES = ['project', 'agent', 'schedule', 'workflow', 'vendor', 'installation'] as const;
+/** The calendar periods, in UTC. */
+export const LIMIT_PERIODS = ['day', 'week', 'month'] as const;
+
+const PERIOD_WORDS: Record<string, string> = { day: 'per UTC day', week: 'per ISO week (UTC)', month: 'per calendar month (UTC)' };
+const TARGET_WORDS: Record<string, string> = { agent: 'An agent limit names the agent.', schedule: 'A schedule limit names the schedule.', workflow: 'A workflow limit names the workflow.', vendor: 'A vendor limit names the vendor.' };
+
+/** True when a limit of `scope` names its target (an agent, schedule, workflow or vendor id). */
+export const scopeNeedsTarget = (scope: string): boolean => scope in TARGET_WORDS;
+
+/** One limit as the server lists it: scope, target, period, amounts and where it is stored. */
+export interface ScopedLimit {
+  scope: string;
+  target: string | null;
+  period: string;
+  maxRuns: number | null;
+  maxCostUsd: number | null;
+  perRunDefaultUsd: number | null;
+  /** `ax.json`, `config.json`, or a setting of before 11-B not migrated yet. */
+  source: string;
+}
+
+function scopedLimit(entry: Record<string, unknown>): ScopedLimit {
+  return {
+    scope: text(entry.scope), target: text(entry.target) || null, period: text(entry.period),
+    maxRuns: num(entry.maxRuns), maxCostUsd: num(entry.maxCostUsd), perRunDefaultUsd: num(entry.perRunDefaultUsd), source: text(entry.source),
+  };
+}
+
+/** `agent reviewer, per ISO week (UTC)`. */
+export function limitName(limit: Pick<ScopedLimit, 'scope' | 'target' | 'period'>): string {
+  const who = limit.target && scopeNeedsTarget(limit.scope) ? `${limit.scope} ${limit.target}` : limit.scope;
+  return `${who}, ${PERIOD_WORDS[limit.period] ?? limit.period}`;
+}
+
+/** The form of one limit; an absent amount is an empty field. */
+export interface LimitForm {
+  scope: string;
+  target: string;
+  period: string;
+  maxRuns: string;
+  maxCostUsd: string;
+  /** What a run reserves under this limit when its agent sets no budget.maxCostUsd (SPEC-11 U1). */
   perRunDefaultUsd: string;
 }
 
-/** The stored limits as form text; an absent limit is an empty field. */
-export function limitsForm(raw: unknown): LimitsForm {
-  const data = isRecord(raw) ? raw : {};
-  const field = (key: string) => {
-    const value = num(data[key]);
-    return value === null ? '' : String(value);
-  };
+/** A stored limit as form text, or an empty project limit per day to add. */
+export function limitForm(raw: unknown): LimitForm {
+  if (!isRecord(raw)) return { scope: 'project', target: '', period: 'day', maxRuns: '', maxCostUsd: '', perRunDefaultUsd: '' };
+  const limit = scopedLimit(raw);
+  const field = (value: number | null) => (value === null ? '' : String(value));
   return {
-    maxRunsPerDay: field('maxRunsPerDay'), maxCostPerDayUsd: field('maxCostPerDayUsd'), maxCostPer30DaysUsd: field('maxCostPer30DaysUsd'),
-    perRunDefaultUsd: field('perRunDefaultUsd'),
+    scope: limit.scope || 'project', target: limit.target ?? '', period: limit.period || 'day',
+    maxRuns: field(limit.maxRuns), maxCostUsd: field(limit.maxCostUsd), perRunDefaultUsd: field(limit.perRunDefaultUsd),
   };
 }
 
-/** What `limitsSet` stores, or what is wrong with the form. An empty field is no limit. */
-export function limitsBody(form: LimitsForm): { body: Record<string, number> | null; problems: string[] } {
-  const body: Record<string, number> = {};
+/** What `limitsSet` stores for the form, or what is wrong with it. An empty amount is left out. */
+export function limitBody(form: LimitForm): { body: Record<string, string | number> | null; problems: string[] } {
   const problems: string[] = [];
-  const runs = form.maxRunsPerDay.trim();
-  if (runs !== '') {
-    if (/^\d+$/.test(runs)) body.maxRunsPerDay = Number(runs);
-    else problems.push('Runs per day is a whole number of 0 or more.');
+  const body: Record<string, string | number> = {};
+  const scope = form.scope.trim();
+  if (!(LIMIT_SCOPES as readonly string[]).includes(scope)) problems.push('The scope is project, agent, schedule, workflow, vendor or installation.');
+  body.scope = scope;
+  const target = form.target.trim();
+  if (scopeNeedsTarget(scope)) {
+    if (target === '') problems.push(TARGET_WORDS[scope] as string);
+    else body.target = target;
   }
-  for (const [key, label] of [['maxCostPerDayUsd', 'Cost per day'], ['maxCostPer30DaysUsd', 'Cost per 30 days'], ['perRunDefaultUsd', 'Per-run default']] as const) {
+  const period = form.period.trim();
+  if (!(LIMIT_PERIODS as readonly string[]).includes(period)) problems.push('The period is a day, a week or a month.');
+  body.period = period;
+  const runs = form.maxRuns.trim();
+  if (runs !== '') {
+    if (/^\d+$/.test(runs) && Number(runs) > 0) body.maxRuns = Number(runs);
+    else problems.push('Runs is a whole number above 0.');
+  }
+  for (const [key, label] of [['maxCostUsd', 'Cost'], ['perRunDefaultUsd', 'Per-run default']] as const) {
     const value = form[key].trim();
     if (value === '') continue;
     const amount = Number(value);
-    if (/^\d+(\.\d+)?$/.test(value) && Number.isFinite(amount)) body[key] = amount;
-    else problems.push(`${label} is an amount in dollars of 0 or more.`);
+    if (/^\d+(\.\d+)?$/.test(value) && Number.isFinite(amount) && amount > 0) body[key] = amount;
+    else problems.push(`${label} is an amount in dollars above 0.`);
+  }
+  if (problems.length === 0 && body.maxRuns === undefined && body.maxCostUsd === undefined && body.perRunDefaultUsd === undefined) {
+    problems.push('Set runs, cost or a per-run default.');
   }
   return problems.length > 0 ? { body: null, problems } : { body, problems };
 }
 
+/** What `limitsSet` takes to remove `limit`: its scope, target and period. */
+export function removeBody(limit: Pick<ScopedLimit, 'scope' | 'target' | 'period'>): Record<string, string | boolean> {
+  const body: Record<string, string | boolean> = { scope: limit.scope };
+  if (limit.target && scopeNeedsTarget(limit.scope)) body.target = limit.target;
+  body.period = limit.period;
+  body.remove = true;
+  return body;
+}
 
 /** One limit as the Budgets page lists it: what it is, what it can promise, how much is used. */
 export type BudgetUsageRow = {
@@ -306,10 +365,14 @@ export type BudgetUsageRow = {
 };
 
 export interface BudgetView {
-  /** `project`, `machine`, `none` or `unreadable`; null from an older server. */
+  /** `settings`, `none` or `unreadable`; null from an older server. */
   source: string | null;
-  /** Stored limits that cannot be parsed, with their text and the parse error (SPEC-11 U2). */
+  /** The first value that cannot be read, with its text and the error (SPEC-11 U2). */
   unreadable: { raw: string; error: string } | null;
+  /** Every value that cannot be read: its file, text and error. */
+  errors: { file: string; raw: string; error: string }[];
+  /** Every limit that binds runs, narrowest first (SPEC-11 U3). */
+  limits: ScopedLimit[];
   usage: BudgetUsageRow[];
   /** The cost per agent, every attempt counted. */
   agents: Record<string, unknown>[];
@@ -319,11 +382,13 @@ const dollars = (value: number): string => '$' + value.toFixed(2);
 
 /** The `limits` answer as the Budgets page shows it. A figure the server did not send is said, never 0. */
 export function budgetView(raw: unknown): BudgetView {
-  if (!isRecord(raw)) return { source: null, unreadable: null, usage: [], agents: [] };
+  if (!isRecord(raw)) return { source: null, unreadable: null, errors: [], limits: [], usage: [], agents: [] };
   const source = text(raw.source) || null;
   const unreadable = source === 'unreadable' || text(raw.error) !== ''
     ? { raw: text(raw.raw), error: text(raw.error) }
     : null;
+  let errors = list(raw.errors).map((entry) => ({ file: text(entry.file), raw: text(entry.raw), error: text(entry.error) }));
+  if (errors.length === 0 && unreadable) errors = [{ file: 'the stored limits', raw: unreadable.raw, error: unreadable.error }];
   const usage = list(raw.usage).map((entry): BudgetUsageRow => {
     const usd = text(entry.unit) === 'usd';
     const amount = (value: number | null): string => (value === null ? NOT_REPORTED : usd ? dollars(value) : String(value));
@@ -338,10 +403,12 @@ export function budgetView(raw: unknown): BudgetView {
       const held = reserved !== null && reserved > 0 ? ' (' + dollars(reserved) + ' reserved, cost not reported yet)' : '';
       usedText = amount(used) + ' of ' + amount(limit) + held;
     }
+    const scope = text(entry.scope);
+    const id = scope ? `${scope}/${text(entry.target)}/${text(entry.period)}/${text(entry.key)}` : text(entry.key);
     return {
-      id: text(entry.key), limit: text(entry.label) || text(entry.key), kind: text(entry.kind) || NOT_REPORTED,
+      id, limit: text(entry.label) || text(entry.key), kind: text(entry.kind) || NOT_REPORTED,
       used: usedText, remaining: limit === null ? '-' : amount(remaining),
     };
   });
-  return { source, unreadable, usage, agents: list(raw.agents) };
+  return { source, unreadable, errors, limits: list(raw.limits).map(scopedLimit), usage, agents: list(raw.agents) };
 }

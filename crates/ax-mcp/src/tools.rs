@@ -615,6 +615,9 @@ async fn budget_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         "note": "Ax did not block a provider API call. deny is advice for an integration that asked.",
         "settings": budget_settings_json(&settings, root),
         "month": ax_usage::budget_month_json(&snapshot),
+        // The orchestration limits per scope (SPEC-11 U3); with the module
+        // off no orchestrator database is opened.
+        "orchestration": Box::pin(crate::orchestration_host::budget_section(root)).await,
     }))
 }
 

@@ -1852,14 +1852,23 @@ fn run_budget_reports_kind_used_and_remaining_and_fails_closed_as_in_mcp() {
         ));
     }
     let report = json_of(&ok(root, &["run", "budget", "--json"]));
-    assert_eq!(report["source"], "project", "{report}");
-    assert_eq!(report["perRunDefaultUsd"], 2.0, "{report}");
+    // Since 11-B the flags set the project's limit per UTC day (SPEC-11 U3).
+    assert_eq!(report["source"], "settings", "{report}");
+    assert_eq!(report["limits"][0]["scope"], "project", "{report}");
+    assert_eq!(report["limits"][0]["perRunDefaultUsd"], 2.0, "{report}");
     let usage = |key: &str| -> serde_json::Value {
+        let (period, key) = match key {
+            "maxRunsPerDay" => (Some("day"), "maxRuns"),
+            "maxCostPerDayUsd" => (Some("day"), "maxCostUsd"),
+            other => (None, other),
+        };
         report["usage"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|entry| entry["key"] == key)
+            .find(|entry| {
+                entry["key"] == key && period.is_none_or(|period| entry["period"] == period)
+            })
             .cloned()
             .unwrap_or_else(|| panic!("no {key}: {report}"))
     };
@@ -1878,21 +1887,168 @@ fn run_budget_reports_kind_used_and_remaining_and_fails_closed_as_in_mcp() {
     );
 
     // Scenario 4: a garbled value is shown, not an error, and --clear works.
-    sql("UPDATE orch_flags SET value = 'not json' WHERE key = 'period_limits'".to_string());
+    let garble = || {
+        std::fs::write(
+            root.join("ax.json"),
+            r#"{"budget":{"orchestrationLimits":[{"scope":"project","period":"day","maxRuns":"ten"}]}}"#,
+        )
+        .unwrap()
+    };
+    garble();
     let text = ok(root, &["run", "budget"]);
     assert!(
-        text.contains("cannot be read") && text.contains("not json"),
+        text.contains("cannot be read") && text.contains("ten"),
         "{text}"
     );
     let report = json_of(&ok(root, &["run", "budget", "--json"]));
     assert_eq!(report["source"], "unreadable", "{report}");
-    assert_eq!(report["raw"], "not json", "{report}");
+    assert!(report["raw"].as_str().unwrap().contains("ten"), "{report}");
     assert!(report["error"].is_string(), "{report}");
     ok(root, &["run", "budget", "--clear"]);
     let report = json_of(&ok(root, &["run", "budget", "--json"]));
     assert_eq!(report["source"], "none", "{report}");
-    sql("UPDATE orch_flags SET value = 'not json' WHERE key = 'period_limits'".to_string());
+    garble();
     ok(root, &["run", "budget", "--max-runs-per-day", "3"]);
     let report = json_of(&ok(root, &["run", "budget", "--json"]));
-    assert_eq!(report["maxRunsPerDay"], 3, "{report}");
+    assert_eq!(report["limits"][0]["maxRuns"], 3, "{report}");
+    assert_eq!(report["source"], "settings", "{report}");
+}
+
+/// SPEC-11 11-B (U3, scenario 5), `cli-mcp-parity`: `ax run budget --scope`
+/// stores the same scoped limit as MCP `limitsSet`, both report it in the
+/// same shape, and `ax budget` lists the orchestration scopes with their use.
+#[test]
+fn scoped_limits_are_set_alike_by_the_cli_and_mcp_and_ax_budget_lists_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let limits = |root: &Path| -> serde_json::Value {
+        let text = std::fs::read_to_string(root.join("ax.json")).unwrap();
+        json_of(&text)["budget"]["orchestrationLimits"].clone()
+    };
+    ok(
+        root,
+        &[
+            "run",
+            "budget",
+            "--scope",
+            "agent",
+            "--target",
+            "helper",
+            "--period",
+            "week",
+            "--max-cost",
+            "20",
+            "--per-run-default",
+            "2",
+        ],
+    );
+    let by_cli = limits(root);
+    let cli_report = json_of(&ok(root, &["run", "budget", "--json"]));
+
+    let other = tempfile::tempdir().unwrap();
+    ok(other.path(), &["init", &other.path().display().to_string()]);
+    let mcp_report = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        ax_mcp::remote::orchestration::tool(
+            other.path(),
+            &serde_json::json!({"action": "limitsSet", "body": {"scope": "agent",
+                "target": "helper", "period": "week", "maxCostUsd": 20,
+                "perRunDefaultUsd": 2}}),
+            "tester",
+        )
+        .await
+        .unwrap()
+    });
+    assert_eq!(limits(other.path()), by_cli);
+    assert_eq!(by_cli[0]["scope"], "agent", "{by_cli}");
+    for report in [&cli_report, &mcp_report] {
+        assert_eq!(report["limits"], cli_report["limits"], "{report}");
+        let usage = report["usage"].as_array().unwrap();
+        let week = usage
+            .iter()
+            .find(|entry| entry["scope"] == "agent" && entry["period"] == "week")
+            .unwrap_or_else(|| panic!("{report}"));
+        assert_eq!(week["target"], "helper");
+        assert_eq!(week["kind"], "hard");
+        assert_eq!(week["remaining"], 20.0);
+    }
+    // Refusals are the server's words in both.
+    let refused_cli = refused(
+        root,
+        &[
+            "run",
+            "budget",
+            "--scope",
+            "agent",
+            "--period",
+            "day",
+            "--max-runs",
+            "1",
+        ],
+    );
+    assert!(refused_cli.contains("names its target"), "{refused_cli}");
+    let mixed = refused(
+        root,
+        &[
+            "run",
+            "budget",
+            "--scope",
+            "agent",
+            "--target",
+            "a",
+            "--max-runs-per-day",
+            "1",
+        ],
+    );
+    assert!(mixed.contains("with --scope"), "{mixed}");
+
+    // `ax budget` lists the orchestration scopes with their use.
+    let plan = json_of(&ok(root, &["budget", "plan", "--json"]));
+    let section = &plan["orchestration"];
+    assert_eq!(section["module"], "on", "{plan}");
+    assert_eq!(section["limits"][0]["target"], "helper", "{section}");
+    assert_eq!(section["usage"][0]["remaining"], 20.0, "{section}");
+    let text = ok(root, &["budget"]);
+    assert!(text.contains("agent helper: cost per ISO week"), "{text}");
+
+    // Removed again.
+    ok(
+        root,
+        &[
+            "run", "budget", "--scope", "agent", "--target", "helper", "--period", "week",
+            "--remove",
+        ],
+    );
+    assert_eq!(limits(root), serde_json::json!([]));
+}
+
+/// Master N1: with the module off for the project, `ax budget` lists the
+/// limits from the settings and opens no orchestrator database: here the
+/// project's database is not one, and `ax budget` still answers.
+#[test]
+fn with_the_module_off_ax_budget_opens_no_orchestrator_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".ax")).unwrap();
+    std::fs::write(root.join(".ax").join("ax.db"), "not a database").unwrap();
+    std::fs::write(
+        root.join("ax.json"),
+        r#"{"orchestration":{"enabled":false},"budget":{"orchestrationLimits":[
+            {"scope":"vendor","target":"claude","period":"month","maxCostUsd":40}]}}"#,
+    )
+    .unwrap();
+    let plan = json_of(&ok(root, &["budget", "plan", "--json"]));
+    let section = &plan["orchestration"];
+    assert_eq!(section["module"], "off", "{plan}");
+    assert_eq!(section["limits"][0]["scope"], "vendor", "{section}");
+    assert!(section.get("error").is_none(), "{section}");
+    let (code, out, err) = ax(root, &["budget"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("vendor claude, per month: $40.00"), "{out}");
+    assert!(!err.contains("cannot be read"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(root.join(".ax").join("ax.db")).unwrap(),
+        "not a database"
+    );
 }

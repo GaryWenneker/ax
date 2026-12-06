@@ -417,26 +417,58 @@ pub enum RunCommand {
     },
     /// Stop everything: on, off or status
     KillSwitch { state: String },
-    /// Show or set this project's period limits
+    /// Show or set the orchestration limits: without --scope, this project's
+    /// limits per UTC day and calendar month; with --scope, one scoped limit
     Budget {
-        #[arg(long)]
+        #[arg(long, help = "Project limit: most runs started per UTC day")]
         max_runs_per_day: Option<i64>,
-        #[arg(long)]
+        #[arg(long, help = "Project limit: most money per UTC day (USD)")]
         max_cost_per_day: Option<f64>,
-        #[arg(long)]
-        max_cost_per_30_days: Option<f64>,
+        #[arg(
+            long,
+            alias = "max-cost-per-30-days",
+            help = "Project limit: most money per calendar month in UTC (USD); \
+                    --max-cost-per-30-days is its name from before 11-B"
+        )]
+        max_cost_per_month: Option<f64>,
         #[arg(
             long,
             help = "Reserve this many dollars for a run whose agent sets no budget.maxCostUsd \
                     (wins over the machine's defaultMaxCostUsd)"
         )]
         per_run_default: Option<f64>,
-        #[arg(long, help = "Remove every period limit")]
+        #[arg(
+            long,
+            help = "project, agent, schedule, workflow, vendor or installation: set, remove \
+                    or clear one scoped limit"
+        )]
+        scope: Option<String>,
+        #[arg(
+            long,
+            help = "With --scope agent, schedule, workflow or vendor: its id"
+        )]
+        target: Option<String>,
+        #[arg(
+            long,
+            help = "With --scope: day, week (ISO) or month (calendar), in UTC"
+        )]
+        period: Option<String>,
+        #[arg(long, help = "With --scope: most runs started in the period")]
+        max_runs: Option<u64>,
+        #[arg(long, help = "With --scope: most money in the period (USD)")]
+        max_cost: Option<f64>,
+        #[arg(long, help = "With --scope and --period: remove that limit")]
+        remove: bool,
+        #[arg(
+            long,
+            help = "Remove every limit of the scope (--scope, else the project), and entries \
+                    that cannot be read"
+        )]
         clear: bool,
         #[arg(
             long,
-            help = "Print the limits with each one's kind, used and remaining, and the cost \
-                    per agent, as JSON (MCP `limits`)"
+            help = "Print the limits with each one's scope, period, kind, used and remaining, \
+                    and the cost per agent, as JSON (MCP `limits`)"
         )]
         json: bool,
     },
@@ -1123,7 +1155,10 @@ fn run_operations(command: &RunCommand) -> Vec<Operation> {
         C::Budget {
             max_runs_per_day: None,
             max_cost_per_day: None,
-            max_cost_per_30_days: None,
+            max_cost_per_month: None,
+            max_runs: None,
+            max_cost: None,
+            remove: false,
             per_run_default: None,
             clear: false,
             ..
@@ -1210,7 +1245,10 @@ fn run_access(command: &RunCommand) -> Access {
         C::Budget {
             max_runs_per_day: None,
             max_cost_per_day: None,
-            max_cost_per_30_days: None,
+            max_cost_per_month: None,
+            max_runs: None,
+            max_cost: None,
+            remove: false,
             per_run_default: None,
             clear: false,
             ..
@@ -2333,34 +2371,94 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
         RunCommand::Budget {
             max_runs_per_day,
             max_cost_per_day,
-            max_cost_per_30_days,
+            max_cost_per_month,
             per_run_default,
+            scope,
+            target,
+            period,
+            max_runs,
+            max_cost,
+            remove,
             clear,
             json,
         } => {
-            // Limits that cannot be parsed are shown, not an error, and a
-            // clear or a new set replaces them (SPEC-11 U2).
-            let stored = runs::period_limits(pool).await.map_err(err)?;
-            let change = clear
-                || max_runs_per_day.is_some()
-                || max_cost_per_day.is_some()
-                || max_cost_per_30_days.is_some()
-                || per_run_default.is_some();
-            if change {
-                let mut limits = if clear {
-                    runs::PeriodLimits::default()
-                } else {
-                    stored.limits
-                };
-                limits.max_runs_per_day = max_runs_per_day.or(limits.max_runs_per_day);
-                limits.max_cost_per_day_usd = max_cost_per_day.or(limits.max_cost_per_day_usd);
-                limits.max_cost_per_30_days_usd =
-                    max_cost_per_30_days.or(limits.max_cost_per_30_days_usd);
-                limits.per_run_default_usd = per_run_default.or(limits.per_run_default_usd);
-                runs::set_period_limits(pool, limits, &who)
+            // The same changes as MCP `limitsSet` (SPEC-11 U3): limits that
+            // cannot be parsed are shown, not an error, and a clear or a new
+            // set replaces them (U2).
+            let files = ax_orchestrator::ConfigFiles::new(
+                ax_utils::paths::home_dir().as_deref(),
+                Some(&session.root),
+            );
+            if session.registry.module().enabled {
+                // The limits of before 11-B move into the budget settings once.
+                runs::migrate_period_limits(pool, &files)
                     .await
                     .map_err(err)?;
             }
+            let legacy = runs::ProjectLimitsPatch {
+                max_runs_per_day,
+                max_cost_per_day_usd: max_cost_per_day,
+                max_cost_per_month_usd: max_cost_per_month,
+                per_run_default_usd: per_run_default,
+            };
+            match scope {
+                Some(scope) => {
+                    if legacy.max_runs_per_day.is_some()
+                        || legacy.max_cost_per_day_usd.is_some()
+                        || legacy.max_cost_per_month_usd.is_some()
+                    {
+                        return Err("with --scope, set the limit with --period, --max-runs, \
+                                    --max-cost and --per-run-default"
+                            .into());
+                    }
+                    let mut body = serde_json::json!({ "scope": scope });
+                    if let Some(target) = target {
+                        body["target"] = target.into();
+                    }
+                    if let Some(period) = period {
+                        body["period"] = period.into();
+                    }
+                    if clear {
+                        body["clear"] = true.into();
+                    } else if remove {
+                        body["remove"] = true.into();
+                    } else {
+                        if let Some(runs) = max_runs {
+                            body["maxRuns"] = runs.into();
+                        }
+                        if let Some(cost) = max_cost {
+                            body["maxCostUsd"] = cost.into();
+                        }
+                        if let Some(cost) = per_run_default {
+                            body["perRunDefaultUsd"] = cost.into();
+                        }
+                    }
+                    ax_mcp::remote::orchestration::set_limits(pool, &files, body, &who).await?;
+                }
+                None => {
+                    if target.is_some()
+                        || period.is_some()
+                        || max_runs.is_some()
+                        || max_cost.is_some()
+                        || remove
+                    {
+                        return Err("--target, --period, --max-runs, --max-cost and --remove \
+                                    go with --scope"
+                            .into());
+                    }
+                    if clear {
+                        runs::clear_limits(pool, &files, runs::LimitScope::Project, &who)
+                            .await
+                            .map_err(err)?;
+                    }
+                    if !legacy.is_empty() {
+                        runs::set_project_limits(pool, &files, &legacy, &who)
+                            .await
+                            .map_err(err)?;
+                    }
+                }
+            }
+            // Read again: the change is in the settings files.
             let report = runs::budget_report(pool, &session.registry.module().machine)
                 .await
                 .map_err(err)?;

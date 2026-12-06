@@ -603,6 +603,112 @@ pub async fn open_registry(root: &Path) -> Result<Option<Registry>, String> {
     ))
 }
 
+/// The orchestration limits that `ax budget` and `ax_budget` show beside
+/// the monthly budget (SPEC-11 U3): every scope with its period, and, while
+/// the module is on, what each has used and has left (the report of
+/// `ax run budget` and MCP `limits`). With the module off the limits are read
+/// from the settings files only: no orchestrator database is opened or read
+/// (SPEC master N1), and their use is not known. A failed read is said,
+/// never shown as no limits.
+pub async fn budget_section(root: &Path) -> serde_json::Value {
+    use serde_json::json;
+    let status = module_source(root).status();
+    let configured = &status.machine.limits;
+    let listed = |note: &str| {
+        let mut lines = vec![format!("Orchestration limits: {note}")];
+        for limit in &configured.limits {
+            lines.push(format!("  {}", limit_words(limit)));
+        }
+        for error in &configured.errors {
+            lines.push(format!(
+                "  {} cannot be read ({}); stored value: {}",
+                error.file, error.error, error.raw
+            ));
+        }
+        if configured.limits.is_empty() && configured.errors.is_empty() {
+            lines.push("  none set".into());
+        }
+        lines.join("\n")
+    };
+    if !status.enabled {
+        let note = format!(
+            "{}; the limits are listed from the settings, their use is not read",
+            status
+                .reason
+                .clone()
+                .unwrap_or_else(|| "agent orchestration is off".into())
+        );
+        return json!({
+            "module": "off",
+            "reason": status.reason,
+            "limits": configured.limits,
+            "errors": configured.errors,
+            "usage": null,
+            "text": listed(&note),
+        });
+    }
+    let database = root.join(".ax").join("ax.db");
+    if !database.is_file() {
+        return json!({
+            "module": "on",
+            "limits": configured.limits,
+            "errors": configured.errors,
+            "usage": null,
+            "text": listed("this project has no ax database yet (`ax init`); their use is not known"),
+        });
+    }
+    let read = async {
+        let project = ax_db::Database::open(&database)
+            .await
+            .map_err(|e| e.to_string())?;
+        let pool = project.pool().clone();
+        let files = ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root));
+        ax_orchestrator::runs::migrate_period_limits(&pool, &files)
+            .await
+            .map_err(|e| e.to_string())?;
+        let machine = module_source(root).status().machine;
+        ax_orchestrator::runs::budget_report(&pool, &machine)
+            .await
+            .map_err(|e| e.to_string())
+    };
+    match Box::pin(read).await {
+        Ok(report) => {
+            let mut value = serde_json::to_value(&report).unwrap_or_default();
+            value["module"] = "on".into();
+            value["text"] = report.text().into();
+            value
+        }
+        Err(error) => json!({
+            "module": "on",
+            "limits": configured.limits,
+            "errors": configured.errors,
+            "usage": null,
+            "error": format!("the use of the orchestration limits cannot be read: {error}"),
+            "text": listed(&format!("their use cannot be read ({error})")),
+        }),
+    }
+}
+
+/// `agent reviewer, per week: 5 runs, $20.00, $2.00 reserved per run`.
+fn limit_words(limit: &ax_orchestrator::runs::OrchestrationLimit) -> String {
+    let mut parts = Vec::new();
+    if let Some(runs) = limit.max_runs {
+        parts.push(format!("{runs} runs"));
+    }
+    if let Some(cost) = limit.max_cost_usd {
+        parts.push(format!("${cost:.2}"));
+    }
+    if let Some(cost) = limit.per_run_default_usd {
+        parts.push(format!("${cost:.2} reserved per run without a cost cap"));
+    }
+    format!(
+        "{}, per {}: {}",
+        limit.name(),
+        limit.period.as_str(),
+        parts.join(", ")
+    )
+}
+
 /// The options a host uses for one project.
 pub fn service_options(root: &Path, host: &str) -> ServiceOptions {
     let mut options = ServiceOptions::new(root.to_path_buf(), host);

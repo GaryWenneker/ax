@@ -42,6 +42,10 @@ pub struct BudgetSettings {
     /// Unix milliseconds of the last budget reset (`budget.resetAt`). Spend before
     /// it is not compared with the budget. A reset from an earlier month has no effect.
     pub reset_at_ms: Option<i64>,
+    /// The orchestration limits (`budget.orchestrationLimits`) of both files,
+    /// with what in them cannot be read (SPEC-11 U3). They do not change the
+    /// monthly budget above.
+    pub orchestration: crate::budget_limits::OrchestrationLimits,
 }
 
 impl Default for BudgetSettings {
@@ -62,6 +66,7 @@ impl Default for BudgetSettings {
             context_budget_tokens: None,
             context_memory_tokens: None,
             reset_at_ms: None,
+            orchestration: Default::default(),
         }
     }
 }
@@ -286,6 +291,14 @@ pub fn parse_settings_with_diagnostics(
             apply_json(&mut settings, &mut explicit, label, text, &mut diags);
         }
     }
+    settings.orchestration =
+        crate::budget_limits::parse_orchestration_limits(global_json, project_json);
+    for error in &settings.orchestration.errors {
+        diags.push(format!(
+            "{}: budget.orchestrationLimits cannot be read ({}); every orchestration run needs approval until it is fixed",
+            error.file, error.error
+        ));
+    }
     let (warning, critical, hard) = (
         settings.warning_percent,
         settings.critical_percent,
@@ -470,7 +483,7 @@ fn save_budget_to(
 /// Read-modify-write of a JSON config file under a lock, written atomically.
 /// A missing or empty file starts as `{}`. A file that cannot be read or parsed is an
 /// error and stays untouched, so other settings in it are never lost.
-fn edit_json_file<F>(path: &std::path::Path, edit: F) -> Result<(), String>
+pub(crate) fn edit_json_file<F>(path: &std::path::Path, edit: F) -> Result<(), String>
 where
     F: FnOnce(&mut serde_json::Map<String, Value>) -> Result<(), String>,
 {

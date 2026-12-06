@@ -65,12 +65,19 @@ fn isolate() {
     std::env::set_var("AX_HOME_DIR", home.path());
 }
 
+/// The use of the limit under the 11-A `key`; since 11-B the project's
+/// limits per UTC day (SPEC-11 U3).
 fn usage<'a>(answer: &'a Value, key: &str) -> &'a Value {
+    let (period, key) = match key {
+        "maxRunsPerDay" => (Some("day"), "maxRuns"),
+        "maxCostPerDayUsd" => (Some("day"), "maxCostUsd"),
+        other => (None, other),
+    };
     answer["usage"]
         .as_array()
         .unwrap_or_else(|| panic!("no usage: {answer}"))
         .iter()
-        .find(|entry| entry["key"] == key)
+        .find(|entry| entry["key"] == key && period.is_none_or(|period| entry["period"] == period))
         .unwrap_or_else(|| panic!("no usage for {key}: {answer}"))
 }
 
@@ -99,9 +106,14 @@ async fn limits_give_kind_used_and_remaining_and_the_cost_per_agent() {
         .await;
     }
     let limits = p.ok(json!({"action": "limits"})).await;
-    assert_eq!(limits["source"], "project", "{limits}");
-    assert_eq!(limits["perRunDefaultUsd"], json!(2.0), "{limits}");
-    assert_eq!(limits["maxRunsPerDay"], json!(4), "{limits}");
+    assert_eq!(limits["source"], "settings", "{limits}");
+    assert_eq!(limits["limits"][0]["scope"], "project", "{limits}");
+    assert_eq!(
+        limits["limits"][0]["perRunDefaultUsd"],
+        json!(2.0),
+        "{limits}"
+    );
+    assert_eq!(limits["limits"][0]["maxRuns"], json!(4), "{limits}");
     let runs = usage(&limits, "maxRunsPerDay");
     assert_eq!(runs["kind"], "hard", "{runs}");
     assert_eq!(runs["used"], json!(2.0), "{runs}");

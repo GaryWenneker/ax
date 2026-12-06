@@ -2344,8 +2344,14 @@ impl Advancing<'_> {
         // A node a used-up period budget blocked asks the limits first, so a
         // tick stores no `budget_exceeded` run while the period lasts.
         if from == "blocked" {
-            if let Ok(Some(limit)) =
-                runs::period_refusal(self.registry, agent, vendor.as_deref(), limits.as_ref()).await
+            if let Ok(Some(limit)) = runs::period_refusal(
+                self.registry,
+                agent,
+                vendor.as_deref(),
+                limits.as_ref(),
+                Some(self.id),
+            )
+            .await
             {
                 return self.block(node, mine, from, &over_budget(&limit)).await;
             }

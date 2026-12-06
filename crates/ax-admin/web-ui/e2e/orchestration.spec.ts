@@ -294,20 +294,21 @@ test('07-07: bulk Cancel asks first and names how many active runs it stops', as
 test('07-11: Budgets checks the form, asks first, stores the limit, and the audit trail shows it', async ({ page }) => {
   await connectAdmin(page);
   await page.goto('/#/agents/budgets');
-  const runs = page.getByRole('textbox', { name: 'Runs per day' });
+  await page.getByRole('button', { name: 'Add a limit' }).click();
+  const runs = page.getByRole('textbox', { name: 'Runs', exact: true });
   await expect(runs).toBeVisible();
   await runs.fill('2.5');
-  await expect(page.getByRole('alert').filter({ hasText: 'Runs per day is a whole number of 0 or more.' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Save limits' })).toBeDisabled();
+  await expect(page.getByRole('alert').filter({ hasText: 'Runs is a whole number above 0.' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add limit' })).toBeDisabled();
   await runs.fill('7');
-  await page.getByRole('button', { name: 'Save limits' }).click();
-  const ask = page.getByRole('dialog', { name: 'Change the period limits?' });
-  await expect(ask.getByText(/Runs per day: 7/)).toBeVisible();
-  await ask.getByRole('button', { name: 'Save limits' }).click();
+  await page.getByRole('button', { name: 'Add limit' }).click();
+  const ask = page.getByRole('dialog', { name: 'Add the limit project, per UTC day?' });
+  await expect(ask.getByText(/Runs: 7/)).toBeVisible();
+  await ask.getByRole('button', { name: 'Add limit' }).click();
   await expect(ask).toHaveCount(0);
   // Stored: a fresh load reads it back.
   await page.reload();
-  await expect(page.getByRole('textbox', { name: 'Runs per day' })).toHaveValue('7');
+  await expect(page.getByRole('table', { name: 'Limits' }).getByRole('row').filter({ hasText: 'project, per UTC day' })).toContainText('7');
   await page.goto('/#/agents/audit');
   const audit = page.getByRole('table', { name: 'Audit trail' });
   await expect(audit.getByRole('row').filter({ hasText: 'budget.set' }).first()).toBeVisible();
