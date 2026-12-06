@@ -191,3 +191,24 @@ Not run: the default-feature check (P02-I-F012).
 ### P02-C02 corrective phase (budget: 1 fix round + 1 recheck)
 
 R01: `deadline_after` now clamps the timeout to 1..=`MAX_TIMEOUT_MS` before adding it to the clock (F01). F02 is environmental and pre-existing; no change. The recheck (ax-memory tests) needs a build.
+
+### P02-C02-R02 recheck at `6042d86` (OD-08)
+
+- ax-memory clippy (`--all-targets -D warnings`): **0**.
+- ax-memory + ax-remote-client tests, root-only `folder_sync` s7 skipped: **392 passed, 0 failed**.
+- Raw output: [`evidence/P02-C02-recheck-6042d86/`](evidence/P02-C02-recheck-6042d86/). Build output deleted.
+
+### P02 acceptance
+
+| Criterion | Decision | Basis |
+|---|---|---|
+| Independent provider activation | PASS | Config tests (per-kind switches, order, restrict-only) pass |
+| No duplicate stores | PASS | No new table (R05 audit); providers wrap `ax-memory` |
+| Discovery matches implementation | PASS | Registry snapshot and coherence tests pass |
+| Unavailable provider does not break ordinary retrieval | PASS | Fallback tests pass; ordinary retrieval unchanged and unwired |
+| Project scope enforced | PASS | F02 fixed (`ResolvedProject`); isolation tests pass |
+| Disabled feature has unchanged semantics | PASS | Layer off by default; tiers identical; compatibility tests pass |
+
+**P02: VERIFIED** (same-model audit under OD-03).
+- Carried forward: F05, F06, F07 (draft ADR-004 note for the owner) and F10, per [P02-C01 decisions](plans/P02-C01-decisions.md); P02-I-F012.
+- Pre-existing and out of scope: P02-I-F009, the main part of P02-I-F010, P02-I-F013, P02-C02-F02.

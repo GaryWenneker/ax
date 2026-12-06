@@ -114,16 +114,16 @@
   },
   "P02": {
    "title": "Shared capability and memory provider architecture",
-   "status": "AWAITING_VERIFICATION",
+   "status": "VERIFIED",
    "steps": {
-    "A": "IMPLEMENTED",
-    "B": "IMPLEMENTED",
-    "C": "IMPLEMENTED",
-    "D": "IMPLEMENTED",
-    "E": "IMPLEMENTED",
-    "F": "IMPLEMENTED",
-    "G": "IMPLEMENTED",
-    "H": "IMPLEMENTED"
+    "A": "VERIFIED",
+    "B": "VERIFIED",
+    "C": "VERIFIED",
+    "D": "VERIFIED",
+    "E": "VERIFIED",
+    "F": "VERIFIED",
+    "G": "VERIFIED",
+    "H": "VERIFIED"
    },
    "blocked_by": [],
    "integration": {
@@ -159,12 +159,13 @@
     "P02-R05 audit (f3f09368): no P0/P1",
     "P02-C01-R01 (3b07a25b, cherry-picked)",
     "P02 boundary at 3b4a0c78 (OD-07): clippy clean, 1045+391 pass, 2 ax-memory failures",
-    "P02-C02-R01 (deadline clamp)"
+    "P02-C02-R01 (deadline clamp)",
+    "P02-C02-R02 recheck at 6042d86c (OD-08): PASS"
    ],
    "open_findings": [],
    "corrective": {
     "id": "P02-C01",
-    "status": "AWAITING_VERIFICATION",
+    "status": "VERIFIED",
     "fixing": [
      "F01",
      "F02",
@@ -181,9 +182,16 @@
    },
    "corrective2": {
     "id": "P02-C02",
-    "status": "AWAITING_VERIFICATION",
+    "status": "VERIFIED",
     "recheck": "ax-memory tests; awaits owner build yes"
-   }
+   },
+   "carried_forward": [
+    "P02-R05-F05 (P12)",
+    "P02-R05-F06 (P03.A/P12)",
+    "P02-R05-F07 (draft ADR-004 note, owner review)",
+    "P02-R05-F10 (P14.A)",
+    "P02-I-F012 (boundary process)"
+   ]
   },
   "P03": {
    "title": "Universal agent seeding foundation",

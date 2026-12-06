@@ -1,0 +1,2 @@
+    Checking ax-memory v2026.3.0 (/tmp/claude-0/s/412758025796/scratchpad/p02b/wt/crates/ax-memory)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 31.86s

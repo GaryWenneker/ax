@@ -1,0 +1,1 @@
+sha=6042d86c; clippy -p ax-memory --all-targets -D warnings exit 0; cargo test -p ax-memory -p ax-remote-client --no-fail-fast --skip s7_unreadable_files_and_folders_keep_their_memories exit 0: 392 passed, 0 failed
