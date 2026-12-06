@@ -135,6 +135,8 @@ The Logging page shows what the environment was asked, never the content:
 
 ![The MCP call log of an environment](/screenshots/ax-admin-logging.png)
 
+ax-admin's own reads (its pages polling the environment) are not listed: a read that ax-admin makes with an admin key writes no call row, no session event and no verbose-log line. Its changes are listed. See [Management tools over remote MCP](/reference/mcp-server/#management-tools-over-remote-mcp).
+
 The list reloads every 15 seconds. A call that arrives while you look has a highlight sweep its text once from left to right; with reduced motion its tool name shows in the accent color for a moment instead.
 
 **Disconnect**, next to Connections, stops using the current environment without removing anything. The connect screen then only lists the saved connections: select one and choose **Connect** (or press Enter). To add, test, edit or remove one, use **Connections** at the top right, the same panel as in the title bar; its **Add connection** also lists the Ax servers found on this computer.
