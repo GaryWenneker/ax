@@ -1,0 +1,7 @@
+{"round":"P02-R01","phase":"P02","steps":["A","B"],"kind":"implementation","agent":"general-purpose subagent, isolated worktree","base":"388c43e7","commit":"de980f1e","integrated":"cherry-pick as b3e34af9 onto 88a3c9c9",
+ "summary":"ax-remote-client::capability: 95 entries (82 schema names + 13 remote-only). Discovery tiers (tool_filter.rs) and the four remote tiers (server.rs) now derive from it; old literal lists kept as test snapshots (set equality, admin order preserved). ErrorCode (ADR-002): 10 codes with HTTP status, CLI exit (3-11 additive, internal=1, 0/2 untouched), MCP error data; from_intelligence_code maps all 28 IntelligenceError codes.",
+ "deviations_from_brief":["Discovery has no PolicyReferenced variant; policy_referenced bool instead (lists overlap)","ActionWrites::ChatState added (T15 reviewability)","client_scope is an enum (Fixed, PerAction, AdminGrant, OwnGate, NotRemote)","CliMapping.tool is bool"],
+ "findings_closed":{"P02-I-F003":"explicit ClientScope::AdminGrant for ax_intelligence and an explicit arm in client_tool_permitted; tests tie registry scope to client_tool_permitted"},
+ "out_of_brief_change":"scripts/mutate-graph-only.ps1 mutant anchors updated to the new is_core_tool body (reviewed by orchestrator; needed to keep mutants matching)",
+ "compile_risks":["const fn table with struct update","const fn method as fn pointer","deref coercion in test helper","variant imports after definitions","include_str! source parsers in tests"],
+ "builds_run":[]}

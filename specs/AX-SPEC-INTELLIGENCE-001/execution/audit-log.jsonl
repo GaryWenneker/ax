@@ -35,3 +35,5 @@
 {"ts":"2026-12-06T12:00:58Z","event":"finding.reclassified","id":"P02-I-F003","from":"P2","to":"P3"}
 {"ts":"2026-12-06T12:00:58Z","event":"round.start","rounds":["P02-R01","P02-R02"],"mode":"parallel worktrees"}
 {"ts":"2026-12-06T12:08:45Z","event":"round.end","round":"P02-R02","commit":"ffd2d241"}
+{"ts":"2026-12-06T12:13:00Z","event":"round.end","round":"P02-R01","commit":"b3e34af9"}
+{"ts":"2026-12-06T12:13:00Z","event":"finding.closed","id":"P02-I-F003","by":"P02-R01"}
