@@ -1,0 +1,6 @@
+{"round":"P05-R04b","phase":"P05","step":"P04-C01-F02 completion","base":"3ff06931","agent_commits":["41fd15bd"],"integrated":["52382d58"],
+ "principal":"key:<id> | client:<id> | oauth:<grant id> | oidc:<subject>",
+ "checked":"server registers set_principal_check at start; client+member active, key present, built-in grant not revoked; db error -> submitter_unverifiable; oidc never revoked; revoked/unverifiable -> Unauthorized, kept in conflicts/",
+ "preflight":"<ax_transports> also when transports warnings exist (max 2 + count, paths hidden)",
+ "for_R06":["local ax offline sync outside the server process skips the check for remotely uploaded events (stored principal, no hook): judge against T12; candidate fail-closed or local lookup","key:<id> re-created under same id counts active","ax-usage test sets global hook in a parallel test binary (fragile)"],
+ "unverified":"no compiler run (owner rule)","builds_run":[]}
