@@ -498,3 +498,114 @@ async fn measure_history_and_events() {
     out.insert("storeBytes".into(), json!(size));
     write_out(&Value::Object(out));
 }
+
+/// SPEC.md "Scheduler tick while N runs execute": p95 tick latency under 1 s
+/// for N up to the worker slots, never blocked by a run. The service runs
+/// with its production timing (a 2 s tick for the lease, a 2 s step for the
+/// scheduler, events, workflows and maintenance) and 2 slots, both busy with
+/// a run that sleeps longer than the window. The health of this process is
+/// read every 10 ms for `AX_MEASURE_SECS` seconds (default 30): a step's
+/// latency is how much later than its interval it ended (the gap between
+/// two successful ends minus the interval), and the lease renewals are the
+/// gaps between two stored heartbeats minus the tick.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measurement: run by evidence/11/measure.sh"]
+async fn measure_tick_latency() {
+    let secs = env_u64("AX_MEASURE_SECS", 30);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+    let pool = open_ax_db(&dir.path().join(".ax/ax.db"), 8).await;
+    let global = open_ax_db(&dir.path().join("global.db"), 2).await;
+    let registry = Registry::new(global, Some(pool.clone()))
+        .with_module(Arc::new(module_on(2)))
+        .with_runtime("mock");
+    worker_agent(&registry, "measure-worker").await;
+    let mut options = service::ServiceOptions::new(dir.path().to_path_buf(), "measure");
+    options.runtime = Some(Arc::new(ax_orchestrator::exec::ShellRuntime {
+        vendor: "mock".into(),
+        script: format!("sleep {}", secs + 60),
+        enforced: ax_orchestrator::exec::Enforced::all(),
+    }));
+    options.exec.worktrees = false;
+    options.shutdown_grace = Duration::from_millis(500);
+    let tick = options.tick;
+    let every = options.component_every;
+    for _ in 0..2 {
+        runs::create_run(
+            &registry,
+            NewRun {
+                agent_id: "measure-worker".into(),
+                prompt: "hold a slot".into(),
+                trigger_kind: "manual".into(),
+                ..NewRun::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let supervisor = service::Supervisor::start(registry.clone(), options);
+    let started = Instant::now();
+    while supervisor.health().busy < 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the runs did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let names = ["scheduler", "events", "workflows", "maintenance"];
+    let mut ends: std::collections::BTreeMap<&str, Vec<i64>> = Default::default();
+    let mut beats: Vec<i64> = Vec::new();
+    let mut busy_min = u32::MAX;
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut next_beat_read = Instant::now();
+    while Instant::now() < deadline {
+        let health = supervisor.health();
+        busy_min = busy_min.min(health.busy);
+        for name in names {
+            if let Some(at) = health.components.get(name).and_then(|c| c.last_ok_at) {
+                let seen = ends.entry(name).or_default();
+                if seen.last() != Some(&at) {
+                    seen.push(at);
+                }
+            }
+        }
+        if Instant::now() >= next_beat_read {
+            next_beat_read = Instant::now() + Duration::from_millis(100);
+            if let Ok(Some(holder)) = service::lease_holder(&pool).await {
+                if beats.last() != Some(&holder.heartbeat_at) {
+                    beats.push(holder.heartbeat_at);
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let late = |at: &[i64], interval: Duration| -> Vec<f64> {
+        at.windows(2)
+            .map(|w| (w[1] - w[0]) as f64 - interval.as_millis() as f64)
+            .collect()
+    };
+    let mut out = serde_json::Map::new();
+    out.insert("seconds".into(), json!(secs));
+    out.insert("slots".into(), json!(2));
+    out.insert("busySlotsMin".into(), json!(busy_min));
+    out.insert("tickMs".into(), json!(tick.as_millis() as u64));
+    out.insert("componentEveryMs".into(), json!(every.as_millis() as u64));
+    for name in names {
+        out.insert(
+            format!("{name}LatenessMs"),
+            summary(&late(ends.get(name).map_or(&[][..], |v| v), every)),
+        );
+    }
+    out.insert(
+        "leaseRenewalLatenessMs".into(),
+        summary(&late(&beats, tick)),
+    );
+    let health = supervisor.health();
+    for name in names {
+        if let Some(c) = health.components.get(name) {
+            out.insert(format!("{name}SlowestStepMs"), json!(c.slowest_ms));
+        }
+    }
+    supervisor.stop().await;
+    write_out(&Value::Object(out));
+}

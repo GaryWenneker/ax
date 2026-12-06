@@ -1026,7 +1026,7 @@ pub async fn save_as(
     } else {
         None
     };
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     // Another save may have come first: the stored version is checked again
     // by the write, which then changes no row. A change clears the last fire:
     // it described the schedule as it was (its history keeps the runs, the
@@ -1210,7 +1210,7 @@ pub async fn set_enabled(
     // last fire and its next time, and pausing a paused one changes nothing
     // (review 09 round 2). The state is compared in the statement itself, so
     // of two calls that race only one changes it.
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     let changed = sqlx::query(
         "UPDATE orch_schedules SET enabled = ?1, next_run_at = ?2, updated_at = ?3,
             last_fire_at = CASE WHEN ?1 THEN NULL ELSE last_fire_at END,
@@ -1262,7 +1262,7 @@ pub async fn delete(registry: &Registry, id: &str, actor: &str) -> Result<()> {
         },
         other => other,
     })?;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     for statement in [
         "DELETE FROM orch_schedules WHERE id = ?1",
         "DELETE FROM orch_schedule_revisions WHERE schedule_id = ?1",

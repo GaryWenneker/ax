@@ -842,7 +842,7 @@ impl Registry {
         let body = canonical_json(definition)?;
         let id = definition.id.as_str();
         let now = now_ms();
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::schema::begin_write(pool).await?;
         // The agent row is written first, so the transaction starts by taking
         // the write lock and a second writer waits instead of reading stale state.
         let (version, based_on) = match write {
@@ -1383,7 +1383,7 @@ impl Registry {
                 .execute(project)
                 .await?;
         }
-        let mut tx = self.pool(current.scope)?.begin().await?;
+        let mut tx = crate::schema::begin_write(self.pool(current.scope)?).await?;
         for statement in [
             "DELETE FROM orch_agents WHERE id = ?1",
             "DELETE FROM orch_agent_revisions WHERE agent_id = ?1",

@@ -1246,10 +1246,13 @@ struct Produced {
     vendor_session: Option<String>,
 }
 
-/// Store a run's log lines in batches of up to 200 lines, or whatever came
-/// within 500 ms of a batch's first line. On a failed store the failure is
-/// set in `failed` and the writer stops: `Err(true)` when the worker lost its
-/// run, `Err(false)` otherwise.
+/// Store a run's log lines in batches: whatever came within 500 ms of a
+/// batch's first line, or sooner once 200 lines wait, but never two stores
+/// within 250 ms (SPEC.md "Log writes": at most 1 transaction per 250 ms per
+/// run). A batch holds at most 5,000 lines; past that the reader waits (the
+/// channel is bounded), so no line is dropped. On a failed store the failure
+/// is set in `failed` and the writer stops: `Err(true)` when the worker lost
+/// its run, `Err(false)` otherwise.
 async fn write_logs(
     pool: sqlx::SqlitePool,
     fence: runs::Fence,
@@ -1257,16 +1260,30 @@ async fn write_logs(
     failed: std::sync::Arc<std::sync::OnceLock<String>>,
 ) -> std::result::Result<(), bool> {
     const BATCH: usize = 200;
+    const MAX_BATCH: usize = 5_000;
+    const MIN_GAP: Duration = Duration::from_millis(250);
     let mut batch = Vec::with_capacity(BATCH);
+    let mut last_store: Option<tokio::time::Instant> = None;
     loop {
         let Some(first) = lines.recv().await else {
             return Ok(());
         };
         batch.push(first);
         let flush_by = tokio::time::Instant::now() + Duration::from_millis(500);
+        let earliest = last_store.map(|at| at + MIN_GAP);
         let mut open = true;
-        while batch.len() < BATCH {
-            match tokio::time::timeout_at(flush_by, lines.recv()).await {
+        while batch.len() < MAX_BATCH {
+            // A full batch goes as soon as the gap allows; a short one at
+            // its flush time (or after the gap, when that is later).
+            let deadline = if batch.len() >= BATCH {
+                match earliest {
+                    Some(at) if at > tokio::time::Instant::now() => at,
+                    _ => break,
+                }
+            } else {
+                earliest.map_or(flush_by, |at| at.max(flush_by))
+            };
+            match tokio::time::timeout_at(deadline, lines.recv()).await {
                 Ok(Some(line)) => batch.push(line),
                 Ok(None) => {
                     open = false;
@@ -1275,6 +1292,11 @@ async fn write_logs(
                 Err(_) => break,
             }
         }
+        // Also the last batch and a batch at its maximum keep the gap.
+        if let Some(at) = earliest {
+            tokio::time::sleep_until(at).await;
+        }
+        last_store = Some(tokio::time::Instant::now());
         if let Err(error) = runs::append_logs(&pool, &fence, &batch).await {
             let stale = matches!(error, Error::StaleWorker(_));
             let _ = failed.set(error.to_string());

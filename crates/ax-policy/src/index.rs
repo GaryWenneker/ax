@@ -91,8 +91,12 @@ pub async fn import_policy_from_files(
 
     // One transaction: a reader never sees a half-updated policy, and rows whose content did
     // not change are not rewritten (so the matcher cache generation stays the same).
+    // BEGIN IMMEDIATE: the transaction reads the stored rows before it writes, and
+    // SQLite refuses such an upgrade at once while another process (the
+    // orchestration service, a save) writes, whatever the busy timeout. Taking the
+    // write lock first makes the index wait for that writer instead.
     let mut tx = pool
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
     let stored_rules = stored_state(&mut tx, PruneTable::Rules).await?;

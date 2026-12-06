@@ -1973,7 +1973,7 @@ pub async fn transition_by_person(
     to: RunState,
     message: &str,
 ) -> Result<Run> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     // The first statement writes, so two movers of one run are serialized.
     sqlx::query("UPDATE orch_runs SET state = state WHERE id = ?1")
         .bind(id)
@@ -1991,7 +1991,7 @@ pub async fn transition_fenced(
     to: RunState,
     message: &str,
 ) -> Result<Run> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     hold(&mut tx, fence).await?;
     move_run(&mut tx, &fence.run_id, to, message, false).await?;
     tx.commit().await?;
@@ -2032,7 +2032,7 @@ pub async fn store_snapshot(
     let hash = crate::content_hash(&snapshot);
     let snapshot = snapshot.as_str();
     let hash = hash.as_str();
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     hold(&mut tx, fence).await?;
     // The manifest is the sealed record (SPEC-05 X20); `snapshot` keeps the
     // same body for readers of older runs.
@@ -2066,7 +2066,7 @@ pub async fn store_snapshot(
 /// A worker writes a note to its run's history without changing its state,
 /// such as a context that could not be built.
 pub async fn note_fenced(pool: &SqlitePool, fence: &Fence, message: &str) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     hold(&mut tx, fence).await?;
     let state: String = sqlx::query_scalar("SELECT state FROM orch_runs WHERE id = ?1")
         .bind(&fence.run_id)
@@ -2118,7 +2118,7 @@ pub async fn manifest(
 /// can stop it.
 pub async fn record_group(pool: &SqlitePool, fence: &Fence, pid: u32) -> Result<()> {
     let record = crate::exec::group_record(pid).await;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     hold(&mut tx, fence).await?;
     sqlx::query("INSERT OR REPLACE INTO orch_flags (key, value, updated_at) VALUES (?1, ?2, ?3)")
         .bind(format!("pgroup:{}", fence.run_id))
@@ -2134,7 +2134,7 @@ pub async fn record_group(pool: &SqlitePool, fence: &Fence, pid: u32) -> Result<
 /// back to pass on. Only the token's hash is stored.
 pub async fn issue_token(pool: &SqlitePool, fence: &Fence) -> Result<String> {
     let token = crate::gate::new_token()?;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     hold(&mut tx, fence).await?;
     crate::gate::store_token(&mut tx, &fence.run_id, &token).await?;
     tx.commit().await?;
@@ -2143,7 +2143,7 @@ pub async fn issue_token(pool: &SqlitePool, fence: &Fence) -> Result<String> {
 
 /// A worker forgets the process group of its run once the group is stopped.
 pub async fn forget_group(pool: &SqlitePool, fence: &Fence) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     hold(&mut tx, fence).await?;
     sqlx::query("DELETE FROM orch_flags WHERE key = ?1")
         .bind(format!("pgroup:{}", fence.run_id))
@@ -2195,7 +2195,7 @@ pub async fn finish_or_retry(
     outcome: Outcome,
     retry: Option<Requeue>,
 ) -> Result<(Run, RunState)> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     hold(&mut tx, fence).await?;
     let row = get_one(&mut *tx, &fence.run_id).await?;
     let current = RunState::parse(&row.try_get::<String, _>("state")?)?;
@@ -2454,7 +2454,7 @@ pub(crate) async fn create_run_checked(registry: &Registry, new: NewRun) -> Resu
         limits.apply(&mut resolved);
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     let inserted = sqlx::query(
         "INSERT INTO orch_runs
             (id, agent_id, agent_version, vendor, model, state, prompt, trigger_kind, trigger_ref,
@@ -2764,7 +2764,7 @@ pub async fn approve(
     machine: &crate::settings::MachineSettings,
 ) -> Result<Run> {
     ensure_schema(pool).await?;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     // The first statement writes, so two movers of one run are serialized.
     sqlx::query("UPDATE orch_runs SET state = state WHERE id = ?1")
         .bind(id)
@@ -2828,7 +2828,7 @@ pub async fn approve(
 /// 09-17): a worker that starts the run between a read outside it and the
 /// move would otherwise turn `Cancelled` into a refused `Running -> Cancelled`.
 pub async fn cancel(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     // The first statement writes, so the worker's move waits for this one.
     sqlx::query("UPDATE orch_runs SET state = state WHERE id = ?1")
         .bind(id)
@@ -2895,7 +2895,7 @@ pub async fn retry(
     machine: &crate::settings::MachineSettings,
 ) -> Result<Run> {
     ensure_schema(pool).await?;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     // Write first, so the transaction holds the write lock from its start: a
     // read that later upgrades can fail with SQLITE_BUSY under concurrency.
     sqlx::query("UPDATE orch_runs SET state = state WHERE id = ?1")
@@ -2923,7 +2923,7 @@ pub async fn retry_fenced(
     delay_ms: i64,
     machine: &crate::settings::MachineSettings,
 ) -> Result<Run> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     hold(&mut tx, fence).await?;
     if let Requeued::Refused(refusal) =
         requeue(&mut tx, &fence.run_id, reason, delay_ms, machine, true).await?
@@ -3041,7 +3041,19 @@ pub async fn claim_next_within(
         return Ok(None);
     }
     let now = now_ms();
-    let mut tx = pool.begin().await?;
+    // An empty queue is the common case of an idle service: it is read, not
+    // written (SPEC.md "Idle host": the claim query reads first). A run
+    // queued after this read is claimed at the next look.
+    let waiting: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM orch_runs WHERE state = 'queued' AND not_before <= ?1)",
+    )
+    .bind(now)
+    .fetch_one(pool)
+    .await?;
+    if !waiting {
+        return Ok(None);
+    }
+    let mut tx = crate::schema::begin_write(pool).await?;
     let id: Option<String> = sqlx::query_scalar(
         "UPDATE orch_runs
          SET state = 'preparing', lease_owner = ?1, lease_expires_at = ?2, fencing = fencing + 1
@@ -3094,7 +3106,7 @@ pub async fn claim_within(
     if kill_switch(pool).await? {
         return Err(Error::Disabled(KILL_SWITCH_ON.into()));
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     let claimed = sqlx::query(
         "UPDATE orch_runs
          SET state = 'preparing', lease_owner = ?1, lease_expires_at = ?2, fencing = fencing + 1
@@ -3210,7 +3222,7 @@ where
         pause(id.clone()).await;
         // One transaction, and the lease is checked again in the statement:
         // a worker that renewed meanwhile keeps its run.
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::schema::begin_write(pool).await?;
         let taken = sqlx::query(
             "UPDATE orch_runs SET fencing = fencing + 1, state = ?1, ended_at = ?2, lease_owner = NULL
              WHERE id = ?3 AND state = ?4 AND lease_expires_at < ?2",
@@ -3318,7 +3330,7 @@ async fn regate(
 ) -> Result<()> {
     let module = registry.require(crate::settings::Access::Execute)?;
     let checked = refusal(registry, pool, agent_id, vendor).await?;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     let held =
         sqlx::query("UPDATE orch_runs SET state = state WHERE id = ?1 AND state = 'pending'")
             .bind(id)
@@ -3366,7 +3378,7 @@ pub async fn stop_workflow_runs_for_service(pool: &SqlitePool, owner: &str) -> R
             Preparing => Interrupted,
             _ => UnknownOutcome,
         };
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::schema::begin_write(pool).await?;
         let taken = sqlx::query(
             "UPDATE orch_runs SET fencing = fencing + 1, state = ?1, ended_at = ?2, lease_owner = NULL
              WHERE id = ?3 AND state = ?4 AND lease_owner = ?5",
@@ -3695,7 +3707,7 @@ pub async fn append_logs(
     if lines.is_empty() {
         return Ok(());
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     hold(&mut tx, fence).await?;
     let last: i64 =
         sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM orch_run_logs WHERE run_id = ?1")
@@ -3935,7 +3947,7 @@ const PRUNE_WORKFLOW_RUNS_SQL: &str = "SELECT id FROM orch_workflow_runs w
 /// rows go with the run. The audit stays.
 pub async fn prune_runs(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
     ensure_schema(pool).await?;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     let removed = |table: &str| format!("DELETE FROM {table} WHERE run_id IN ({PRUNE_RUNS_SQL})");
     let run_events = sqlx::query(sqlx::AssertSqlSafe(removed("orch_run_events")))
         .bind(before_ms)
@@ -4023,7 +4035,7 @@ pub async fn prune(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
     .await?
     .rows_affected();
     // The manifest goes with the snapshot it seals (SPEC-05 X10, X20).
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     sqlx::query(
         "DELETE FROM orch_context_manifests WHERE run_id IN
             (SELECT id FROM orch_runs WHERE ended_at IS NOT NULL AND ended_at < ?1)",

@@ -446,6 +446,18 @@ fn forget(pool: &SqlitePool) {
         .retain(|entry| entry.strong_count() > 0 && !std::ptr::eq(entry.as_ptr(), mine));
 }
 
+/// Begin a transaction that writes. `BEGIN IMMEDIATE` takes the write lock
+/// first, so the transaction waits for another writer as the pool's busy
+/// timeout says. A deferred transaction that reads before it writes cannot
+/// wait: SQLite refuses its upgrade at once with SQLITE_BUSY (EVIDENCE-11
+/// part C). Every write transaction of the orchestrator begins here, so a
+/// read added before the first write later cannot bring that failure back.
+pub(crate) async fn begin_write(
+    pool: &SqlitePool,
+) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
+    pool.begin_with("BEGIN IMMEDIATE").await
+}
+
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
 pub async fn schema_version(pool: &SqlitePool) -> Result<i64> {

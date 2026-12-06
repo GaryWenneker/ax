@@ -945,7 +945,7 @@ async fn store(pool: &SqlitePool, workflow: &Workflow, actor: &str, expect: Expe
         None => 1,
     };
     let now = now_ms();
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     // Another save may have come first: the write checks the stored version
     // again and then changes no row.
     let written = sqlx::query(
@@ -1848,7 +1848,7 @@ pub(crate) async fn start_in(
     })?;
     let values = resolve_inputs(&workflow, inputs)?;
     let id = uuid::Uuid::new_v4().simple().to_string();
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     let inserted = sqlx::query(
         "INSERT INTO orch_workflow_runs (id, workflow_id, workflow_version, body, state, input, inputs,
              schedule_id, trigger_kind, trigger_ref, idempotency_key, event_depth, created_at)
@@ -2040,7 +2040,7 @@ async fn step_fenced(
     epoch: Option<i64>,
     held: Option<Held<'_>>,
 ) -> Result<bool> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
         .bind(run)
         .execute(&mut *tx)
@@ -2109,7 +2109,7 @@ async fn step_attempt(
     retried: bool,
     held: Held<'_>,
 ) -> Result<bool> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
         .bind(run)
         .execute(&mut *tx)
@@ -2150,7 +2150,7 @@ async fn attach(
     run_id: &str,
     fence: NodeFence,
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
         .bind(run)
         .execute(&mut *tx)
@@ -2848,7 +2848,7 @@ where
 /// takes the write lock first. A cancelled node ends it `cancelled`, else a
 /// failed node `failed`, else it is `completed` (SPEC-10 G11).
 async fn close(pool: &SqlitePool, id: &str) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
         .bind(id)
         .execute(&mut *tx)
@@ -3038,7 +3038,7 @@ async fn reject_waiting_run(
     actor: &str,
     message: &str,
 ) -> Result<bool> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
         .bind(id)
         .execute(&mut *tx)
@@ -3076,7 +3076,7 @@ async fn reject_waiting_run(
 pub async fn cancel(registry: &Registry, id: &str, actor: &str) -> Result<WorkflowRun> {
     let pool = project(registry)?;
     ensure_schema(pool).await?;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     let found = sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
         .bind(id)
         .execute(&mut *tx)
@@ -3192,7 +3192,7 @@ pub async fn retry_node(
     registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     ensure_schema(pool).await?;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::schema::begin_write(pool).await?;
     let found = sqlx::query("UPDATE orch_workflow_runs SET state = state WHERE id = ?1")
         .bind(id)
         .execute(&mut *tx)

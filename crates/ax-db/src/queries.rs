@@ -50,6 +50,20 @@ impl QueryBuilder {
         }
     }
 
+    /// Begin a transaction that writes, with the write lock taken first
+    /// (`BEGIN IMMEDIATE`). A deferred transaction can hold a read snapshot
+    /// before its first write: the FTS index of `nodes` reads its own tables
+    /// when a connection first uses it. SQLite refuses that upgrade at once
+    /// while another process writes, whatever the busy timeout, so a sync
+    /// failed with "database is locked" beside the orchestration service.
+    /// Taking the lock first makes the write wait as the busy timeout says.
+    async fn begin_write(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, AxError> {
+        self.pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| self.sql_err(e))
+    }
+
     /// A query builder on the same pool that memoizes node lookups by name and
     /// by file. Use it only while no nodes are written; writes through it do
     /// not invalidate the cache.
@@ -170,7 +184,7 @@ impl QueryBuilder {
         }
         // 21 columns per row; 400 rows = 8,400 binds per statement.
         const CHUNK: usize = 400;
-        let mut tx = self.pool.begin().await.map_err(|e| self.sql_err(e))?;
+        let mut tx = self.begin_write().await?;
         for chunk in nodes.chunks(CHUNK) {
             let mut qb = sqlx::QueryBuilder::new(
                 "INSERT INTO nodes (
@@ -244,7 +258,7 @@ impl QueryBuilder {
         }
         // 8 columns per row; 875 rows = 7,000 binds per statement.
         const CHUNK: usize = 875;
-        let mut tx = self.pool.begin().await.map_err(|e| self.sql_err(e))?;
+        let mut tx = self.begin_write().await?;
         for chunk in edges.chunks(CHUNK) {
             let mut qb = sqlx::QueryBuilder::new(
                 "INSERT OR IGNORE INTO edges (source, target, kind, metadata, line, col, provenance, confidence) ",
@@ -304,7 +318,7 @@ impl QueryBuilder {
         if crate::replication::is_replica(file_path) {
             return Ok(());
         }
-        let mut tx = self.pool.begin().await.map_err(|e| self.sql_err(e))?;
+        let mut tx = self.begin_write().await?;
         sqlx::query("DELETE FROM unresolved_refs WHERE file_path = ?")
             .bind(file_path)
             .execute(&mut *tx)
@@ -726,7 +740,7 @@ impl QueryBuilder {
         assignments: &[(String, i64, Option<String>)],
     ) -> Result<(), AxError> {
         let now = now_ms();
-        let mut tx = self.pool.begin().await.map_err(|e| self.sql_err(e))?;
+        let mut tx = self.begin_write().await?;
         sqlx::query("DELETE FROM node_communities WHERE node_id NOT GLOB 'ax-replica/*'")
             .execute(&mut *tx)
             .await
@@ -805,7 +819,7 @@ impl QueryBuilder {
         if stale.is_empty() {
             return Ok(0);
         }
-        let mut tx = self.pool.begin().await.map_err(|e| self.sql_err(e))?;
+        let mut tx = self.begin_write().await?;
         for id in &stale {
             sqlx::query("DELETE FROM nodes WHERE id = ?")
                 .bind(id)
@@ -1082,7 +1096,7 @@ impl QueryBuilder {
         }
         // 8 columns per row; 1000 rows = 8,000 binds per statement.
         const CHUNK: usize = 1000;
-        let mut tx = self.pool.begin().await.map_err(|e| self.sql_err(e))?;
+        let mut tx = self.begin_write().await?;
         for chunk in refs.chunks(CHUNK) {
             let mut qb = sqlx::QueryBuilder::new(
                 "INSERT INTO unresolved_refs (from_node_id, reference_name, reference_kind, line, col, candidates, file_path, language) ",
@@ -1173,7 +1187,7 @@ impl QueryBuilder {
         if refs.is_empty() {
             return Ok(());
         }
-        let mut tx = self.pool.begin().await.map_err(|e| self.sql_err(e))?;
+        let mut tx = self.begin_write().await?;
         for ref_ in refs {
             sqlx::query(
                 r#"
@@ -1479,7 +1493,7 @@ impl QueryBuilder {
     /// a failure or an interrupted run never leaves `files` rows, with their
     /// content hashes, next to an emptied graph.
     pub async fn clear_all(&self) -> Result<(), AxError> {
-        let mut tx = self.pool.begin().await.map_err(|e| self.sql_err(e))?;
+        let mut tx = self.begin_write().await?;
         for sql in [
             "DELETE FROM edges WHERE source NOT GLOB 'ax-replica/*'",
             "DELETE FROM unresolved_refs WHERE from_node_id NOT GLOB 'ax-replica/*'",

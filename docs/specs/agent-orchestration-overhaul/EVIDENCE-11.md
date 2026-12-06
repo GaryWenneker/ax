@@ -2,7 +2,7 @@
 
 Spec: [SPEC-11.md](SPEC-11.md) · Plan: [PLAN-11.md](PLAN-11.md) · Draft revision note: [SPEC-11-revision-note.md](SPEC-11-revision-note.md)
 
-Status: **closed pending the after-phase fix batch** (2026-12-06). All six slices are committed (11-F `db4d5bca`). Under the owner's cadence of 2026-12-06 (`aoo-cadence`, `pink-gate`), there was no in-phase review loop; the real defects below are fixed in one batch after the phase; the release build follows after the owner's yes. PLAN-11 boxes were ticked at this close, with the evidence named in *Requirements and their evidence*. Not production-ready.
+Status: **done** (2026-12-06; the after-phase fix batch, parts 1 and 2, is committed). All six slices are committed (11-F `db4d5bca`). Under the owner's cadence of 2026-12-06 (`aoo-cadence`, `pink-gate`), there was no in-phase review loop; the real defects below are fixed in one batch after the phase; the release build follows after the owner's yes. PLAN-11 boxes were ticked at this close, with the evidence named in *Requirements and their evidence*. Not production-ready.
 
 ## Slices
 
@@ -325,11 +325,55 @@ Memory: `ax remember --trigger aoo-11-fix-c` (id b7e1a8cf-4bb7-43db-b120-d5deedb
 
 The full gate run on the combined tree of parts A, B and C (working tree fingerprint unchanged across it): fmt, clippy (0), Rust 2286 passed with the known root-only failure (no test target aborted), parity 28, npm 655, typecheck, vite build, `ax version` "(headless)", e2e `orchestration-views` 83 (seeded), `orchestration` 30, `modules` 3, `workflow-designer` 62. The earlier full gate run on parts A and B alone had failed at the new 11-fix story, which led to part C.
 
+## After-phase fix batch, part 2 (write transactions and performance)
+
+Base 03b745a5. Linux only, debug builds with slim features. The per-item notes, scripts and logs stayed in the session's scratch folder; the numbers and commands are in [evidence/11/measurements.md](evidence/11/measurements.md) ("Fix batch") and [evidence/11/measurements-fix.json](evidence/11/measurements-fix.json).
+
+### D1. `ax sync` refused with "the index is busy" (real defect, fixed)
+
+- **Cause:** two deferred transactions in the indexer read before they write. In WAL mode SQLite cannot upgrade such a transaction while another process writes; it returns *database is locked* at once and ignores the 180 s busy timeout.
+  - `crates/ax-db/src/queries.rs`, all 8 `pool.begin()` sites: the first `INSERT INTO nodes` fires the FTS5 triggers, which read their own tables first.
+  - `crates/ax-policy/src/index.rs` `import_policy_from_files`: reads the stored rules, then upserts and deletes.
+- **Fix:** both start with `BEGIN IMMEDIATE` (a private `begin_write` in queries.rs; index.rs).
+- **Tests, red then green:** `crates/ax-db/tests/index_writes_wait.rs`, `crates/ax-policy/tests/index_waits.rs` (red on 03b745a5 with `(code: 5) database is locked`).
+- **Measured:** 15 `ax sync` passes of 40 changed files beside a process running short write transactions on the same store: 14 of 15 refused before, 0 of 15 after. Under that writer a pass now waits, and took 86–160 s.
+
+### D2. Orchestrator write transactions (no defect; hardened)
+
+- Every transaction in `ax-orchestrator` was audited (first statement inside each). All write transactions already write first (`hold`, a fenced no-op `UPDATE`, or the claim `UPDATE`), so the suspicion listed below for `note_fenced`, `claim_next_within` and `append_logs` does not hold. The only read-only one, `period_refusal`, stays deferred.
+- **Hardening:** every write transaction now starts through `schema::begin_write` (`BEGIN IMMEDIATE`): 21 sites in runs.rs, 3 in schedule.rs, 2 in store.rs, 9 in workflow.rs.
+- **Tests:** `crates/ax-orchestrator/tests/writers_wait.rs`, 5 tests (log batch, `claim_next_within`, `claim_within`, worker note, heartbeat) that hold the write lock from another connection for 500 ms. Not red on 03b745a5, since there was no defect; a `SELECT` put before the first write made the claim and log tests fail with *database is locked*, so they can catch the hazard.
+
+### D3. Idle scheduler writes (real defect, fixed)
+
+- **Cause:** the worker pool ran the claim `UPDATE` in a write transaction every 500 ms with nothing queued: 5 write statements per 2 s tick with the lease renewal. The target is at most 1.
+- **Fix:** `claim_next_within` first checks with an indexed read whether a run waits and returns without a transaction when none does.
+- **Test, red then green:** `crates/ax-orchestrator/tests/idle_writes.rs` counts write statements over 4 ticks: 20 before, 4 after (all lease renewals).
+- System calls stay flat (67 `pwrite64` before, 66 after in 30 s idle): the empty claims wrote no WAL frame. The remaining writes are the lease renewal, which the AUDIT build did not have, and start-up.
+
+### D4. Log batching (real defect, fixed)
+
+- **Cause:** a run's log lines were stored as soon as 200 lines were buffered: 10,000 lines in bursts took 50 transactions 13–64 ms apart. The target is at most 1 transaction per 250 ms per run.
+- **Fix:** `write_logs` (`crates/ax-orchestrator/src/exec.rs`) keeps stores at least 250 ms apart, with batches of up to 5,000 lines.
+- **Test, red then green:** `crates/ax-orchestrator/tests/fence.rs` `log_writes_are_at_most_one_transaction_per_250_ms`: after the fix 5 transactions 251–252 ms apart, every line kept in order.
+
+### D5. Measurements without a code change
+
+- **Preflight with the module off:** like-for-like (the AUDIT commit 7938f5bc and this tree, same build command, the same indexed snapshot, 9 alternating rounds): +3.5% at 03b745a5, −2.4% after the fix batch; target at most 5%: met. A profile shows no orchestrator code running with the module off. The earlier +27% compared different graphs and features.
+- **`ax agent run`, 1-file project:** about 0.94 s. About 90% of the instructions build the run context through the preflight engine (SPEC-05 X20, SPEC-08 C7), mostly the tokenizer start-up; a plain `ax preflight` on the same project takes about 1.0 s. The AUDIT run built no context. No spec target names this; not changed. Release-build cost not measured.
+- **Scheduler tick:** `tests/measure.rs` `measure_tick_latency` (ignored), production timing, 2 busy slots, 30 s: p95 lateness 2–5 ms per component, slowest step 9 ms; target p95 under 1 s: met. Not measured beside `ax sync`.
+- **Host RSS:** about +1.2 MB median, +3 MB high-water mark, with 2 idle slots; target under 30 MB: met **on `ax mcp remote serve`**. SPEC.md names `ax server run`, which needs a replication config; this is a deviation (revision note R26 for the owner).
+- **Large history:** no spec target names history reads; recorded only.
+
+### Gates on part 2
+
+The full gate run on part 2 (working tree fingerprint unchanged across it): fmt, clippy (0), Rust 2294 passed with the known root-only failure (no test target aborted), parity 28, npm 655, typecheck, vite build, `ax version` "(headless)", e2e `orchestration-views` 83 (seeded), `orchestration` 30, `modules` 3, `workflow-designer` 62.
+
 ## For the after-phase fix batch
 
-Open items are those without a bold note; part 2 (performance) follows.
+Every item now has a bold note.
 
-- 11-E measurements (see [evidence/11/measurements.md](evidence/11/measurements.md)): the preflight with the module off measured 27% (an earlier run 9%) over the AUDIT §5 median, against a 5% target, though not like-for-like; `ax agent run` on a 1-file project takes 1.15 s against 0.11 s before (cause not investigated); an idle `ax schedule serve` makes about 5× the write system calls of the baseline (86 against 16 in 30 s), which may break "at most 1 write statement per tick"; one `ax sync` pass of 7 in the first measurement run was refused "the index is busy" after 0.93 s while the orchestrator wrote, inside the 180 s busy timeout. The tick latency, log batching and RSS overhead targets are still unmeasured (phase 12). At 100,000 runs the text query (p95 421 ms) and the budget report (p95 419 ms) are the slowest reads, and handling 10,000 events took 70 s.
+- 11-E measurements (see [evidence/11/measurements.md](evidence/11/measurements.md)): the preflight with the module off measured 27% (an earlier run 9%) over the AUDIT §5 median, against a 5% target, though not like-for-like; `ax agent run` on a 1-file project takes 1.15 s against 0.11 s before (cause not investigated); an idle `ax schedule serve` makes about 5× the write system calls of the baseline (86 against 16 in 30 s), which may break "at most 1 write statement per tick"; one `ax sync` pass of 7 in the first measurement run was refused "the index is busy" after 0.93 s while the orchestrator wrote, inside the 180 s busy timeout. The tick latency, log batching and RSS overhead targets are still unmeasured (phase 12). At 100,000 runs the text query (p95 421 ms) and the budget report (p95 419 ms) are the slowest reads, and handling 10,000 events took 70 s. **Part 2 (D1, D3–D5): preflight met like-for-like; idle writes and log batching were real defects, fixed; the `ax sync` refusal was a real defect in the indexer, fixed; tick latency and RSS met (RSS on another host command, R26); `ax agent run` cost is by design.**
 
 - MCP `agents` computes cost from the latest 500 runs (latest attempt) while `limits.agents`, the CLI and the Budgets page read the ledger over all attempts, so the two can differ for runs with several attempts. **Fixed in part 1 (A1).**
 - AOO-11-06 "the report says so": the export report does not yet name the post-hoc cap. **Fixed in part 1 (A2).**
@@ -338,10 +382,10 @@ Open items are those without a bold note; part 2 (performance) follows.
 - The flake "07-05: Delete asks first" (1 in 3 runs) and the flake "10-R23 A5" in the 11-D gate: both show a deleted workflow's row (its Delete button) still listed after the delete, only in full-suite runs. Investigate as one possible defect (a list read after a delete that shows the old row), not as two flakes. **Real defect, fixed in part 1 (B1).**
 - clippy on `ax-cli` (slim features) reports 3 errors that predate phase 11 (`enum AgentFile` size difference and `for line in &words.target` in `commands/orch.rs`, items after a test module in `server_http.rs`); the gate does not lint `ax-cli`. **Moved to the pink gate (P4).**
 - `ax run budget --help` (`crates/ax-cli/src/commands/orch.rs`) tells users that `--max-cost-per-30-days` is "its name from before 11-B": a slice name in user-facing help. The docs no longer name slices. **Moved to the pink gate (P3).**
-- AOO-11-10 targets for the fix batch or phase 12: the preflight and idle-write measurements above, and the tick latency, log batching rate and RSS overhead, still to be measured (AOO-12-06).
+- AOO-11-10 targets for the fix batch or phase 12: the preflight and idle-write measurements above, and the tick latency, log batching rate and RSS overhead, still to be measured (AOO-12-06). **Measured in part 2 (D5); AOO-11-10 stays open for R26 and the final phase-12 run.**
 - Docs: the site build and `scripts/audit-documentation.mjs` were not run for 11-F; run them before the release build. **Run after part 1: the build passes; the audit's 48 issues predate phase 11 (AOO-11-14 row).**
 - Flakes in the 11-E gate: "08 scenario 12" (the active-agent header showed another agent) and "10-R23 A1, A4" (an e2e story's direct SQLite seed write got "database is locked" against the running server; with 11-E's measured fivefold idle scheduler writes, check whether the server's write pattern makes outside writers fail). **Test defects, fixed in part 1 (B2, B3).**
-- Service-side transactions that read before they write (`note_fenced`, `claim_next_within`, `append_logs` in `crates/ax-orchestrator/src/runs.rs`) can fail at once with SQLITE_BUSY under a concurrent writer, as `workflow::delete` did (part C); a failed `append_logs` would lose log lines. Check and move them to `BEGIN IMMEDIATE` in part 2.
+- Service-side transactions that read before they write (`note_fenced`, `claim_next_within`, `append_logs` in `crates/ax-orchestrator/src/runs.rs`) can fail at once with SQLITE_BUSY under a concurrent writer, as `workflow::delete` did (part C); a failed `append_logs` would lose log lines. Check and move them to `BEGIN IMMEDIATE` in part 2. **Checked in part 2 (D2): all write first, no defect; moved to `BEGIN IMMEDIATE` as hardening.**
 
 ## Pink gate (paused)
 
@@ -351,3 +395,5 @@ Below the bar; not fixed, accepted or dropped; to be discussed with the owner.
 - P2. `crates/ax-admin/web-ui/src/pages/operations.tsx` `onFinished` reloads with `refetch()` (force, not fresh) and can join a status read that started before the operation finished; the status card polls every 20 s, so it corrects itself.
 - P3. `ax run budget --help` names a slice ("its name from before 11-B") in user-facing text.
 - P4. clippy on `ax-cli` (slim features) reports 3 errors that predate phase 11 (`enum AgentFile` size difference and `for line in &words.target` in `commands/orch.rs`, items after a test module in `server_http.rs`); the phase gate does not lint `ax-cli`.
+- P5. ax-memory has deferred transactions whose first write fires the `memories_fts` triggers, the same hazard as D1 (`crates/ax-memory/src/store.rs`, `brain.rs`, `anchors.rs`, `turns.rs` (2), `backup.rs`, `sync_capture.rs`). Not reproduced; a failure there is reported as an error, not lost silently.
+- P6. With D1, an `ax sync` pass beside a writer that holds the lock almost all the time now waits (86–160 s in the stress test) instead of failing.
