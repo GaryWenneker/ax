@@ -248,10 +248,13 @@ fn counts_as_failure(error: &ProviderError) -> bool {
     )
 }
 
-/// The deadline `timeout_ms` from now. A timeout too large for the clock
-/// falls back to the loader's longest timeout instead of panicking.
+/// The deadline `timeout_ms` from now. The timeout is clamped to the loader's
+/// range (1..=`MAX_TIMEOUT_MS`) first, so an in-code config can never set a
+/// deadline beyond the longest timeout, whatever the platform's `Instant`
+/// range is; `checked_add` then only guards a clock at the end of its range.
 fn deadline_after(timeout_ms: u64) -> Instant {
     let now = Instant::now();
+    let timeout_ms = timeout_ms.clamp(1, MAX_TIMEOUT_MS);
     now.checked_add(Duration::from_millis(timeout_ms))
         .or_else(|| now.checked_add(Duration::from_millis(MAX_TIMEOUT_MS)))
         .unwrap_or(now)

@@ -1,0 +1,96 @@
+     Running unittests src/lib.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/ax_memory-60ae9e018530b0b0)
+test provider::executor::tests::out_of_range_in_code_configs_are_clamped ... FAILED
+thread 'provider::executor::tests::out_of_range_in_code_configs_are_clamped' (26178) panicked at crates/ax-memory/src/provider/executor.rs:1270:9:
+test result: FAILED. 114 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.17s
+     Running tests/access.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/access-862288ff4f35012c)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+     Running tests/anchors.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/anchors-c65f07d3652832c9)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.35s
+     Running tests/auto_attach.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/auto_attach-4b2e382a5a56e6db)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+     Running tests/backfill.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/backfill-34f7d50018e8e15a)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+     Running tests/backup.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/backup-76e61b8968c13f49)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+     Running tests/brain.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/brain-b8270e2dddae4705)
+test result: ok. 47 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.39s
+     Running tests/brain_scale.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/brain_scale-b5ddf9b2dfcad5a3)
+test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/build_output.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/build_output-f74458daa76a7b47)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+     Running tests/change_record_noise.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/change_record_noise-565f4e6823a94bf1)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.46s
+     Running tests/current_turn.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/current_turn-0b8a4d86b6451737)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+     Running tests/derived_columns.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/derived_columns-b4ecf9b8f4f139ae)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+     Running tests/episodes.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/episodes-d7ac384df4961541)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+     Running tests/file_change_prune.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/file_change_prune-3e61d058e31e129d)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.08s
+     Running tests/file_changes.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/file_changes-ce6de2716d0da477)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+     Running tests/folder_sync.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/folder_sync-13a41134662ded9f)
+test s7_unreadable_files_and_folders_keep_their_memories ... FAILED
+thread 's7_unreadable_files_and_folders_keep_their_memories' (26628) panicked at crates/ax-memory/tests/folder_sync.rs:301:5:
+test result: FAILED. 9 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.99s
+     Running tests/foreign.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/foreign-56b561caf9e2a4a0)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+     Running tests/fts_reindex.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/fts_reindex-ed9e27575fd201ad)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+     Running tests/history.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/history-1720c7cbb6e261d5)
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.18s
+     Running tests/list_scope.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/list_scope-765ffb2bbed87581)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
+     Running tests/memory_bench.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/memory_bench-b3ddc2f067ec67d6)
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.64s
+     Running tests/memory_files.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/memory_files-09661900058a5ef5)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+     Running tests/memory_filter.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/memory_filter-b1ca408a886e2546)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+     Running tests/memory_links.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/memory_links-f569bdda4f7ef84f)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+     Running tests/memory_provider.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/memory_provider-de2e5f26fd2645f3)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+     Running tests/memory_provider_contract.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/memory_provider_contract-d7ada2009b954fdd)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.14s
+     Running tests/offline_import.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/offline_import-3c922d65ea2eb63a)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.17s
+     Running tests/pmi_sample.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/pmi_sample-08186ba9561ee04e)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+     Running tests/provenance.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/provenance-36616997e5e3b168)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+     Running tests/purge.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/purge-02e5758783e8049e)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+     Running tests/query_incident.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/query_incident-bd1149f4f02f7526)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+     Running tests/recall_statements.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/recall_statements-bd286255442fceb9)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+     Running tests/remember_retry.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/remember_retry-b81992a9ee96ced7)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+     Running tests/restore.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/restore-79bc28b1bf5e0313)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.78s
+     Running tests/scope_guard.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/scope_guard-a4f0171769c3f905)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/shared_sync.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/shared_sync-fb727df82102ef1a)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.54s
+     Running tests/sync_capture.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/sync_capture-ad1d7dda13b6665e)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+     Running tests/temp_dirs.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/temp_dirs-ae7b75585fe65ec7)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/turns.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/turns-63308acda06adb4b)
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s
+     Running tests/turns_fts.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/turns_fts-8227ef4e096c8aad)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+     Running tests/update_delete.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/update_delete-fbd1758dd3f90799)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+     Running tests/vault.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/vault-257e329be0b22bbd)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.78s
+     Running tests/vector_repair.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/vector_repair-a69b2365852bf651)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+     Running unittests src/lib.rs (/tmp/claude-0/s/412758025796/scratchpad/p02b/target/debug/deps/ax_remote_client-96d36560ad2cee86)
+test result: ok. 49 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+   Doc-tests ax_memory
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   Doc-tests ax_remote_client
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

@@ -172,3 +172,22 @@ Raw output: [`evidence/P02-I-C01-recheck-0f1550c/`](evidence/P02-I-C01-recheck-0
 Not run: the default-feature check, which builds old-ax `ax-web` (F012). Cleanup: 28 GiB target, worktree and scratch directory deleted.
 
 **P02-I: VERIFIED.** Open, carried into P02: F003 (token scope, P2) and F012 (boundary process). Out of scope and pre-existing: F009, the main part of F010, F013.
+
+### P02 boundary run at `3b4a0c7` (OD-07: build here, once), 2026-12-06
+
+Raw output: [`evidence/P02-boundary-3b4a0c7/`](evidence/P02-boundary-3b4a0c7/).
+
+| Check | Exit | Result |
+|---|---|---|
+| `cargo fmt --all --check` | 1 | Only origin/main's own 8 files (pre-existing, P02-I-F010) |
+| clippy `-D warnings`, ax-mcp/ax-cli/ax-memory/ax-remote-client, without intelligence | **0** | clean |
+| clippy `-D warnings`, same crates, with intelligence | **0** | clean |
+| ax-memory + ax-remote-client tests | **101** | 391 passed, 2 failed. P02-C02-F01: `out_of_range_in_code_configs_are_clamped`, because `deadline_after(u64::MAX)` is not capped on Linux (`checked_add` succeeds). P02-C02-F02: `folder_sync::s7_unreadable_files_and_folders_keep_their_memories`, root ignores mode `0o000`; the test is unchanged from main (environment, like P02-I-F013) |
+| ax-mcp + ax-cli tests with intelligence (root-only hook test skipped) | **0** | 1045 passed, 0 failed |
+| slim check with / without intelligence | 0 / 0 | compiles |
+
+Not run: the default-feature check (P02-I-F012).
+
+### P02-C02 corrective phase (budget: 1 fix round + 1 recheck)
+
+R01: `deadline_after` now clamps the timeout to 1..=`MAX_TIMEOUT_MS` before adding it to the clock (F01). F02 is environmental and pre-existing; no change. The recheck (ax-memory tests) needs a build.

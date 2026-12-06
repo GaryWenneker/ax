@@ -1,0 +1,15 @@
+== fmt start 12:45:07
+== fmt exit=1 secs=5
+== clippy_plain start 12:45:12
+== clippy_plain exit=0 secs=203
+== clippy_intel start 12:48:35
+== clippy_intel exit=0 secs=37
+== test_memory start 12:49:12
+== test_memory exit=101 secs=110
+== test_intel start 12:51:02
+== test_intel exit=0 secs=391
+== check_slim_intel start 12:57:33
+== check_slim_intel exit=0 secs=61
+== check_slim start 12:58:34
+== check_slim exit=0 secs=22
+DONE

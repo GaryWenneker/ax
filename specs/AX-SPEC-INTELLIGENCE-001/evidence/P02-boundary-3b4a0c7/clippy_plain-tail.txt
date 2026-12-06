@@ -1,0 +1,2 @@
+    Checking ax-cli v2026.3.0 (/tmp/claude-0/s/412758025796/scratchpad/p02b/wt/crates/ax-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3m 21s

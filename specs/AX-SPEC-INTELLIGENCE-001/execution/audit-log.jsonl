@@ -44,3 +44,6 @@
 {"ts":"2026-12-06T12:26:29Z","event":"phase.open","phase":"P02-C01","budget":"1 fix + 1 recheck"}
 {"ts":"2026-12-06T12:35:23Z","event":"round.end","round":"P02-C01-R01","commit":"991ca822","fixed":["F01","F02","F03","F08","F09","F11","F12"]}
 {"ts":"2026-12-06T12:45:01Z","event":"owner.decision","id":"OD-07"}
+{"ts":"2026-12-06T12:59:37Z","event":"boundary.result","phase":"P02","candidate":"3b4a0c78","result":"FAIL","failed":["test_memory (1 defect, 1 environment)"]}
+{"ts":"2026-12-06T12:59:37Z","event":"phase.open","phase":"P02-C02","budget":"1 fix + 1 recheck"}
+{"ts":"2026-12-06T12:59:37Z","event":"round.end","round":"P02-C02-R01","fixed":["P02-C02-F01"]}

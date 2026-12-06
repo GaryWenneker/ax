@@ -157,7 +157,9 @@
     "P02-R03 (80e605f0, cherry-picked)",
     "P02-R04 (569869f5)",
     "P02-R05 audit (f3f09368): no P0/P1",
-    "P02-C01-R01 (3b07a25b, cherry-picked)"
+    "P02-C01-R01 (3b07a25b, cherry-picked)",
+    "P02 boundary at 3b4a0c78 (OD-07): clippy clean, 1045+391 pass, 2 ax-memory failures",
+    "P02-C02-R01 (deadline clamp)"
    ],
    "open_findings": [],
    "corrective": {
@@ -176,6 +178,11 @@
     "closed": [
      "F04 by R04"
     ]
+   },
+   "corrective2": {
+    "id": "P02-C02",
+    "status": "AWAITING_VERIFICATION",
+    "recheck": "ax-memory tests; awaits owner build yes"
    }
   },
   "P03": {

@@ -1,0 +1,4 @@
+{"round":"P02-C02-R01","phase":"P02-C02","kind":"corrective fix round","agent":"orchestrator","trigger":"P02 boundary at 3b4a0c78 (OD-07): ax-memory tests 2 failures",
+ "findings":{"P02-C02-F01":{"class":"P3","status":"FIXED","detail":"deadline_after(u64::MAX) not capped on Linux: Instant::checked_add succeeds for ~5.8e8 years. Clamp timeout to 1..=MAX_TIMEOUT_MS first."},
+ "P02-C02-F02":{"class":"P4 (environment)","status":"PRE_EXISTING","detail":"folder_sync s7 expects mode 0o000 files to be unreadable; container runs as root. Test unchanged from origin/main; same cause as P02-I-F013."}},
+ "files_changed":["crates/ax-memory/src/provider/executor.rs"],"builds_run":[]}
