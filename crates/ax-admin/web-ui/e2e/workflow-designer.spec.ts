@@ -2159,3 +2159,38 @@ test('10-R16 A1: a node added under a renamed node\'s old id gets its own panel,
   await expect(panel(page).getByRole('heading', { name: /Node held/ })).toBeVisible();
   await expect(panel(page).getByRole('textbox', { name: 'Wait (seconds)' })).toHaveValue('60');
 });
+
+test('10-R17 A1: the selected item of the graph list reads at AA contrast, also at 375px', async ({ page }) => {
+  test.setTimeout(120_000);
+  await newWorkflow(page);
+  const tools = page.getByRole('toolbar', { name: 'Designer tools' });
+  await tools.getByRole('button', { name: /^Agent/ }).click();
+  await tools.getByRole('button', { name: /^Wait/ }).click();
+  await nodeOn(page, 'agent-1').click();
+  await expect(page.locator('.wf-list-item[aria-pressed="true"]')).toHaveCount(1);
+  // The hint on the selected item, measured from the colours drawn once its background is (a
+  // transition may still run): at least 4.5:1 (WCAG 1.4.3).
+  const measure = () => page.locator('.wf-list-item[aria-pressed="true"] .hint').first().evaluate((hint) => {
+    // Any CSS colour, as the browser draws it: a pixel painted with it on a canvas.
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    const rgba = (css: string): number[] => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      return [...ctx.getImageData(0, 0, 1, 1).data];
+    };
+    const lum = (c: number[]) => {
+      const [r = 0, g = 0, b = 0] = c.slice(0, 3).map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const fg = rgba(getComputedStyle(hint).color);
+    const bg = rgba(getComputedStyle(hint.closest('.wf-list-item')!).backgroundColor);
+    return { opaque: bg[3] === 255, ratio: (Math.max(lum(fg), lum(bg)) + 0.05) / (Math.min(lum(fg), lum(bg)) + 0.05) };
+  });
+  await expect.poll(async () => (await measure()).opaque, { timeout: 5_000 }).toBe(true);
+  expect((await measure()).ratio, 'selected graph list hint contrast').toBeGreaterThanOrEqual(4.5);
+  for (const width of [375, 1280]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await axeClean(page, `designer with a node selected at ${width}px`);
+  }
+});

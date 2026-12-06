@@ -295,6 +295,8 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .wf-list-item { padding: 2px 4px; overflow-wrap: anywhere; }
 .wf-list-item:focus-visible, .wf-problem:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }
 .wf-list-item[aria-pressed='true'] { outline: 1px solid var(--accent-text); outline-offset: 0; background: color-mix(in srgb, var(--accent) 14%, var(--bg-panel)); }
+/* The dim hint on the tinted background falls under 4.5:1; on the selected item it takes the text colour (10-R17 A1). */
+.wf-list-item[aria-pressed='true'] .hint { color: var(--text); }
 .wf-needs { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .wf-add-need { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: end; }
 .wf-panel-actions { display: flex; flex-wrap: wrap; gap: 6px; }
