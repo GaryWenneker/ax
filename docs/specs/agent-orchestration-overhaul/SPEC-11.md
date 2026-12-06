@@ -2,7 +2,7 @@
 
 Master spec: [SPEC.md](SPEC.md) · Plan: [PLAN-11.md](PLAN-11.md) · Previous: [SPEC-10.md](SPEC-10.md)
 
-Status: **draft, not approved.** Written on 2026-12-06 after phase 10 closed. The owner's instruction was "Fix and continue afterwards with 11". Everything is built in the headless ax and the headless admin; `crates/ax-web` and `crates/ax-desktop-client` are not touched. Phase 11 follows the owner's cadence of 2026-12-06 (memories `pink-gate`, `aoo-cadence`):
+Status: **approved by the owner on 2026-12-06**, with the recommended answer to every question Q11-1 … Q11-13. U1-U11 stand as written. Written on 2026-12-06 after phase 10 closed. The owner's instruction was "Fix and continue afterwards with 11". Everything is built in the headless ax and the headless admin; `crates/ax-web` and `crates/ax-desktop-client` are not touched. Phase 11 follows the owner's cadence of 2026-12-06 (memories `pink-gate`, `aoo-cadence`):
 - no in-phase review loop to wait on;
 - real defects found during the phase are fixed in one batch after it, and below-bar findings are paused in the evidence;
 - the release build runs after the phase, and only after the owner's yes.
