@@ -17,6 +17,7 @@ import { placeNodes, routeEdge, routePath, type Point } from '../workflowLayout'
 import {
   canCancel, isLive, liveStateOf, nodeActions, nodeNote, outputSummary, parseLiveRun, questionAfter, questionGone, reasonCount, reasonOver, stateLabel, stateTone, type LiveNode, type LiveRun, type NodeAction, type RunQuestion,
 } from '../workflowRunModel';
+import { keptRead } from '../orchestrationModel';
 import { StartDialog } from './orchestrationEditors';
 
 const TOOL = 'ax_orchestration';
@@ -30,16 +31,23 @@ const ACTION_TEXT: Record<NodeAction, string> = { approve: 'Approve', reject: 'R
 const isTyping = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 
-/** One workflow run, read again while it goes on; a refused read shows its error, never an empty graph. */
+/**
+ * One workflow run, read again while it goes on; a refused first read shows its error, never an empty
+ * graph. A later poll that fails keeps the last read with an alert, so an open question and its typed
+ * reason stay (review 10-R10 A1).
+ */
 export function WorkflowRunView({ id }: { id: string }) {
   const [live, setLive] = useState(true);
   const query = useQuery(TOOL, { action: 'workflowRun', id }, live ? { refreshMs: REFRESH_MS } : {});
-  const run = query.result && !query.result.isError ? parseLiveRun(query.result.structuredContent ?? null) : null;
+  // A poll that fails keeps the last good read (review 10-R10 A1): an ended run does not start polling again.
+  const good = useRef<unknown>(null);
+  good.current = keptRead(good.current, query.result);
+  const run = good.current === null ? null : parseLiveRun(good.current);
   const ended = run !== null && !isLive(run);
   useEffect(() => { setLive(!ended); }, [ended]);
   return (
     <div className="wf-run-scroll">
-      <QueryView query={query} what="the workflow run" empty="This workflow run was not found." options={{ isEmpty: (data) => parseLiveRun(data) === null }}>
+      <QueryView query={query} what="the workflow run" keepLastRead empty="This workflow run was not found." options={{ isEmpty: (data) => parseLiveRun(data) === null }}>
         {(data) => {
           const parsed = parseLiveRun(data);
           return parsed ? <RunCanvas run={parsed} refetch={query.refetch} /> : null;

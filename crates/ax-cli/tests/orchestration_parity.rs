@@ -1545,3 +1545,51 @@ fn list_limits_are_held_to_one_to_five_hundred_as_in_mcp() {
         );
     }
 }
+
+/// Review 10 round 10 S1, `cli-mcp-parity`: `ax schedule upcoming` names
+/// what a workflow schedule starts as `workflow X`, as `ax schedule list`
+/// does, and never an empty `agent `; `--json` carries `workflow` as MCP
+/// `scheduleUpcoming` does.
+#[test]
+fn upcoming_names_the_workflow_a_schedule_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let flow = write(
+        "flow.json",
+        r#"{"id": "review", "nodes": [{"id": "ask", "kind": "approval"}]}"#,
+    );
+    ok(root, &["workflow", "create", &flow, "--create"]);
+    let body = write(
+        "s.json",
+        r#"{"id": "hourly-review", "workflow": "review", "prompt": "check", "trigger": {"kind": "interval", "everySecs": 3600}}"#,
+    );
+    ok(root, &["schedule", "create", &body]);
+    ok(root, &["schedule", "resume", "hourly-review"]);
+
+    let upcoming: serde_json::Value = serde_json::from_str(&ok(
+        root,
+        &["schedule", "upcoming", "--days", "1", "--json"],
+    ))
+    .unwrap();
+    let entries = upcoming["entries"].as_array().unwrap();
+    assert!(!entries.is_empty(), "{upcoming}");
+    assert_eq!(entries[0]["workflow"], "review", "{upcoming}");
+
+    let text = ok(root, &["schedule", "upcoming", "--days", "1"]);
+    let line = text
+        .lines()
+        .find(|line| line.contains("hourly-review"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        line.contains("hourly-review") && line.contains(" workflow review"),
+        "{text}"
+    );
+    assert!(!line.contains(" agent "), "{text}");
+}

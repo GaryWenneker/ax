@@ -82,6 +82,54 @@ export function stateOf(query: QueryLike, options: StateOptions): ViewState {
   return { state: 'ready', message: null };
 }
 
+/** The last good read of a query and when it was received (ms since epoch). */
+export interface KeptRead {
+  result: Result;
+  at: number;
+}
+
+/**
+ * Review 10-R10 A1: the read to keep. A good result replaces the kept one (the same result keeps
+ * its time); a refusal or no answer keeps what was read before. `query.at` is when the store got
+ * the result; a result without one takes `now`.
+ */
+export function nextKept(previous: KeptRead | null, query: QueryLike & { at: number }, now: number): KeptRead | null {
+  const result = query.result;
+  if (!result || result.isError) return previous;
+  if (previous && previous.result === result) return previous;
+  return { result, at: query.at > 0 ? query.at : now };
+}
+
+export interface KeptView {
+  view: ViewState;
+  /** The data to show: the kept read's while a later read fails. */
+  data: unknown;
+  /** Why the shown read is the last good one and when it was read, or null when it is current. */
+  stale: { message: string; at: number } | null;
+}
+
+/**
+ * Review 10-R10 A1: a poll that fails after a good read keeps that read on screen, so what is
+ * open on it (a question, a typed reason, a drawer) stays; `stale` says why it is the last read.
+ * A first read that fails, or a kept read that was empty or off, shows the failure as before.
+ */
+export function keptViewOf(query: QueryLike, kept: KeptRead | null, options: StateOptions): KeptView {
+  const failure = failureOf(query);
+  if (failure && kept) {
+    const view = stateOf({ result: kept.result, error: null, loading: false }, options);
+    if (view.state === 'ready' || view.state === 'degraded') {
+      return { view, data: kept.result.structuredContent ?? null, stale: { message: failure, at: kept.at } };
+    }
+  }
+  return { view: stateOf(query, options), data: query.result?.structuredContent ?? null, stale: null };
+}
+
+/** The alert over a kept read: what could not be read again, why, and the time of the read shown. */
+export function staleNote(what: string, failure: string, time: string): string {
+  const reason = failure.trim().replace(/[.\s]+$/, '');
+  return `${what[0]?.toUpperCase() ?? ''}${what.slice(1)} could not be read again: ${reason}. This is the last read, from ${time}.`;
+}
+
 /**
  * The last of several calls whose answers replace one another (review 10-R4 A3): each `begin`
  * supersedes the calls before it, and `drop` makes every call in flight stale, as an edit does

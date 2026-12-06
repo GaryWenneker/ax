@@ -715,6 +715,17 @@ pub struct UpcomingEntry {
     pub missed: String,
 }
 
+impl UpcomingEntry {
+    /// What the fire starts, as [`Schedule::target`] says it: `agent X`, or
+    /// `workflow X` for a schedule that starts one (review 10 round 10 S1).
+    pub fn target(&self) -> String {
+        match &self.workflow {
+            Some(workflow) => format!("workflow {workflow}"),
+            None => format!("agent {}", self.agent),
+        }
+    }
+}
+
 /// The fire times of the enabled time schedules in a window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

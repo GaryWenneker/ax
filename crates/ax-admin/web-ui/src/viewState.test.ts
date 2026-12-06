@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Result } from './store/queryStore.ts';
-import { createLatest, createOnce, failureOf, stateOf, type QueryLike } from './viewState.ts';
+import { createLatest, createOnce, failureOf, keptViewOf, nextKept, staleNote, stateOf, type QueryLike } from './viewState.ts';
 
 const ok = (structuredContent: unknown, text = 'done'): Result => ({ text, structuredContent, isError: false });
 const refused = (text: string): Result => ({ text, structuredContent: null, isError: true });
@@ -116,4 +116,54 @@ test('only the answer of the last call begun counts; a drop makes every call in 
   stop();
   latest.begin();
   assert.equal(heard, 2);
+});
+
+// Review 10-R10 A1: a poll that fails after a good read keeps the last good read on screen, with an alert.
+test('a good read is kept; a refusal or no answer keeps the one before (review 10-R10 A1)', () => {
+  const good = ok({ runs: [{ id: 'r' }] });
+  const first = nextKept(null, { ...query({ result: good }), at: 1_000 }, 5_000);
+  assert.deepEqual(first, { result: good, at: 1_000 });
+  // The same result again keeps its time; no answer keeps the read and its time.
+  assert.equal(nextKept(first, { ...query({ result: good }), at: 1_000 }, 9_000), first);
+  assert.equal(nextKept(first, { ...query({ result: good, error: 'Failed to fetch' }), at: 1_000 }, 9_000), first);
+  // A refusal replaces the result in the store, never the kept read.
+  assert.equal(nextKept(first, { ...query({ result: refused('no') }), at: 9_000 }, 9_000), first);
+  // A newer good read replaces it; a result with no time takes the time it was seen.
+  const newer = ok({ runs: [{ id: 's' }] });
+  assert.deepEqual(nextKept(first, { ...query({ result: newer }), at: 0 }, 7_000), { result: newer, at: 7_000 });
+  assert.equal(nextKept(null, { ...query({ error: 'Failed to fetch' }), at: 0 }, 7_000), null);
+});
+
+test('a failed poll after a good read shows the last read and why; the first failure stays an error (review 10-R10 A1)', () => {
+  const good = ok({ runs: [{ id: 'r' }] });
+  const kept = { result: good, at: 1_000 };
+  // No answer: the store keeps the old result but sets error.
+  const lost = keptViewOf(query({ result: good, error: 'Failed to fetch' }), kept, { isEmpty: runs });
+  assert.deepEqual(lost.view, { state: 'ready', message: null });
+  assert.equal(lost.data, good.structuredContent);
+  assert.deepEqual(lost.stale, { message: 'Failed to fetch', at: 1_000 });
+  // A refusal: the store holds the refusal, the view the kept read.
+  const said = keptViewOf(query({ result: refused('orchestration is busy') }), kept, { isEmpty: runs });
+  assert.equal(said.view.state, 'ready');
+  assert.equal(said.data, good.structuredContent);
+  assert.deepEqual(said.stale, { message: 'orchestration is busy', at: 1_000 });
+  // A degraded read stays degraded with its reason.
+  const warned = { result: ok({ runs: [{ id: 'r' }], warning: 'No service holds the lease.' }), at: 2_000 };
+  assert.deepEqual(keptViewOf(query({ error: 'Failed to fetch', result: warned.result }), warned, { isEmpty: runs }).view, { state: 'degraded', message: 'No service holds the lease.' });
+  // The first read failing has nothing kept: an error, never an empty list.
+  assert.deepEqual(keptViewOf(query({ error: 'Failed to fetch' }), null, { isEmpty: runs }), { view: { state: 'unavailable', message: 'Failed to fetch' }, data: null, stale: null });
+  assert.equal(keptViewOf(query({ result: refused('no') }), null, { isEmpty: runs }).view.state, 'failed');
+  // A kept read that was empty or off is not shown in place of the failure.
+  const none = { result: ok({ runs: [] }), at: 1_000 };
+  assert.equal(keptViewOf(query({ result: refused('no') }), none, { isEmpty: runs }).view.state, 'failed');
+  // Without a failure the view is the query's own.
+  const fresh = keptViewOf(query({ result: good }), kept, { isEmpty: runs });
+  assert.deepEqual(fresh, { view: { state: 'ready', message: null }, data: good.structuredContent, stale: null });
+});
+
+test('the alert over a kept read names what, why and when (review 10-R10 A1)', () => {
+  assert.equal(staleNote('the workflow run', 'Failed to fetch', '14:03:05'),
+    'The workflow run could not be read again: Failed to fetch. This is the last read, from 14:03:05.');
+  assert.equal(staleNote('the workflow runs', 'orchestration is busy.  ', '09:00:00'),
+    'The workflow runs could not be read again: orchestration is busy. This is the last read, from 09:00:00.');
 });

@@ -280,7 +280,7 @@ pub enum ScheduleCommand {
     Pause { id: String },
     /// Let a schedule fire again, from now
     Resume { id: String },
-    /// Run a schedule's agent now
+    /// Fire a schedule now: its agent run or workflow run
     Trigger {
         id: String,
         #[arg(
@@ -2004,10 +2004,11 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             }
             for entry in &upcoming.entries {
                 println!(
-                    "{}  {:<24} agent {}{}",
+                    "{}  {:<24} {}{}",
                     both(entry.at, &entry.timezone),
                     entry.schedule_id,
-                    entry.agent,
+                    // `agent X`, or `workflow X` for a schedule that starts one.
+                    entry.target(),
                     if entry.dst_shift {
                         "  (clock change)"
                     } else {

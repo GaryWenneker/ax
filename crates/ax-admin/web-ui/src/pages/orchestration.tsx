@@ -84,11 +84,13 @@ export function Act({ label, of, run, confirm, disabled = false }: { label: stri
 }
 
 /** A list read: a refusal shows the server's text and Retry, never the empty text (SPEC-07 U1). */
-export function Listing({ query, what, empty, rows, degraded = null, children }: {
+export function Listing({ query, what, empty, rows, degraded = null, keepLastRead = false, children }: {
   query: ReturnType<typeof useQuery>;
   what: string;
   empty: string;
   rows: (data: unknown) => readonly unknown[];
+  /** Keep the last good list while a later poll fails (review 10-R10 A1): an open drawer stays. */
+  keepLastRead?: boolean;
   /** Why the rows are shown but not acted on (SPEC-07 U2), or null. */
   degraded?: string | null;
   children: (data: unknown) => ReactNode;
@@ -98,7 +100,7 @@ export function Listing({ query, what, empty, rows, degraded = null, children }:
     <>
       {/* The line follows the list's own answer: not beside the off panel, even before the overview refreshes. */}
       {degraded && stateOf(query, {}).state !== 'disabled' && <p className="orch-degraded" role="status">{degraded}</p>}
-      <QueryView query={query} what={what} empty={empty} options={{ isEmpty: (data) => rows(data).length === 0 }}>{children}</QueryView>
+      <QueryView query={query} what={what} empty={empty} keepLastRead={keepLastRead} options={{ isEmpty: (data) => rows(data).length === 0 }}>{children}</QueryView>
     </>
   );
 }
@@ -539,7 +541,7 @@ export function WorkflowsPage() {
         </Dialog>
       )}
       <PageCard title="Workflow runs" description="Open a run to see it on its graph: each node with its live state, read again while the run goes on. Cancel, Approve, Reject and Retry are on the run.">
-        <Listing query={runs} what="the workflow runs" degraded={degraded} rows={workflowRunRows} empty="No workflow runs yet.">
+        <Listing query={runs} what="the workflow runs" degraded={degraded} rows={workflowRunRows} keepLastRead empty="No workflow runs yet.">
           {(data) => (
             <DataTable label="Workflow runs" what="workflow runs" rows={runTable(data)} columns={WORKFLOW_RUN_COLUMNS} initialSort="created" initialDescending limit={30}
               rowName={(row) => `${String(row.workflow)} run ${short(row.id)}`}

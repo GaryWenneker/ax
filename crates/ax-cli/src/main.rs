@@ -674,7 +674,7 @@ enum Commands {
         #[command(subcommand)]
         action: AgentAction,
     },
-    /// Schedules: when an agent runs
+    /// Schedules: when an agent or a workflow runs
     Schedule {
         #[command(subcommand)]
         action: commands::orch::ScheduleCommand,

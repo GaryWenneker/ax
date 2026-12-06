@@ -949,9 +949,19 @@ test('10-05: a refused read shows its error, never an empty graph; a refused act
   await runPanel(page).getByRole('button', { name: 'Approve gate' }).click();
   await page.getByRole('dialog', { name: 'Approve gate?' }).getByRole('button', { name: 'Approve' }).click();
   await expect(page.locator('.wf-run-said').and(page.getByRole('alert'))).toContainText('not waiting for approval');
-  // The next read is refused: its error and Try again, and no graph.
+  // The next read is refused (review 10-R10 A1): the last read stays, with an alert that says why
+  // and that it is the last read; never an empty graph.
   refuse = true;
+  const stale = page.locator('[data-field="stale-read"]');
+  await expect(stale).toContainText('The workflow run could not be read again: workflow run read refused by the e2e story', { timeout: 15_000 });
+  await expect(stale).toHaveAttribute('role', 'alert');
+  await expect(runCanvas(page)).toHaveCount(1);
+  // Opened again while every read is refused, the first read fails: its error and Try again, and no graph.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.dialog-overlay')).toHaveCount(0);
+  await page.getByRole('button', { name: `Open e2e-live-refused run ${id.slice(0, 8)}` }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'workflow run read refused by the e2e story' })).toBeVisible({ timeout: 15_000 });
+  await expect(stale).toHaveCount(0);
   await expect(runCanvas(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
   await page.unroute(TOOL);
@@ -1780,5 +1790,81 @@ test('10-R9 A2: a Cancel question opened on one run closes when the address swit
     expect(audited('workflow.cancel', runB)).toBe(0);
   } finally {
     for (const run of [runA, runB]) { try { ax('workflow', 'cancel', run); } catch { /* already ended */ } }
+  }
+});
+
+// Review round 10 of SPEC-10, A1: a poll that fails once keeps the last good read on screen, with
+// an alert that says so; the open Reject question and its typed reason stay, and the next poll recovers.
+test('10-R10 A1: a failed poll of the run or of the runs list keeps the run view, the open Reject question and its typed reason', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r10-keep', name: 'E2E r10 keep', nodes: [{ id: 'gate', kind: 'approval' }] });
+  const id = startRun('e2e-r10-keep');
+  const staleRun = page.locator('[data-field="stale-read"]').filter({ hasText: 'The workflow run could not be read again' });
+  const staleRuns = page.locator('[data-field="stale-read"]').filter({ hasText: 'The workflow runs could not be read again' });
+  try {
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await connect(page);
+    await openRun(page, 'e2e-r10-keep', id);
+    await expectState(page, 'gate', 'approval-required', 'Approval required');
+    await runNode(page, 'gate').click();
+    await page.keyboard.press('r');
+    const reject = page.getByRole('dialog', { name: 'Reject gate?' });
+    const reason = reject.getByRole('textbox');
+    await reason.fill('typed before the poll failed');
+
+    // One poll of the run gets no answer: the run, the question and the reason stay, and an alert says why.
+    let runFailed = 0;
+    let runsFailed = 0;
+    let failRuns = false;
+    await page.route(TOOL, async (route) => {
+      const body = route.request().postData() ?? '';
+      if (body.includes('"workflowRun"') && runFailed === 0) {
+        runFailed += 1;
+        await route.abort('failed');
+        return;
+      }
+      if (failRuns && body.includes('"workflowRuns"') && runsFailed === 0) {
+        runsFailed += 1;
+        await route.fulfill({ json: { text: 'orchestration: e2e refusal of workflowRuns', structuredContent: null, isError: true } });
+        return;
+      }
+      await route.continue();
+    });
+    await expect(staleRun).toBeVisible({ timeout: 15_000 });
+    await expect(staleRun).toHaveAttribute('role', 'alert');
+    await expect(staleRun).toContainText('This is the last read, from');
+    expect(runFailed).toBe(1);
+    await expect(reject).toBeVisible();
+    await expect(reason).toHaveValue('typed before the poll failed');
+    await expect(runNode(page, 'gate')).toHaveAttribute('data-state', 'approval-required');
+    await page.screenshot({ path: path.join(SHOTS, '10-R10-run-kept.jpg'), type: 'jpeg', quality: 70 });
+    // The next poll recovers: the alert goes, the question and the reason stay.
+    await expect(staleRun).toHaveCount(0, { timeout: 15_000 });
+    await expect(reject).toBeVisible();
+    await expect(reason).toHaveValue('typed before the poll failed');
+
+    // One poll of the runs list is refused: the list, the drawer and the question stay.
+    failRuns = true;
+    await expect(staleRuns).toBeVisible({ timeout: 15_000 });
+    await expect(staleRuns).toHaveAttribute('role', 'alert');
+    await expect(staleRuns).toContainText('e2e refusal of workflowRuns');
+    expect(runsFailed).toBe(1);
+    await expect(reject).toBeVisible();
+    await expect(reason).toHaveValue('typed before the poll failed');
+    await expect(staleRuns).toHaveCount(0, { timeout: 15_000 });
+    await expect(reject).toBeVisible();
+    await expect(reason).toHaveValue('typed before the poll failed');
+    await page.unroute(TOOL);
+
+    // The question still works: Reject sends the typed reason.
+    await reject.getByRole('button', { name: 'Reject', exact: true }).click();
+    await expect(reject).toHaveCount(0, { timeout: 15_000 });
+    await serverSays(() => {
+      const run = runStatus(id);
+      expect(nodeOf(run, 'gate').state).toBe('failed');
+      expect(nodeOf(run, 'gate').message).toContain('typed before the poll failed');
+    });
+  } finally {
+    try { ax('workflow', 'cancel', id); } catch { /* already ended */ }
   }
 });

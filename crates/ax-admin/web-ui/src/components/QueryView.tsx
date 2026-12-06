@@ -1,9 +1,9 @@
-import { useContext, type ReactNode } from 'react';
+import { useContext, useRef, type ReactNode } from 'react';
 import type { Query } from '../store/hooks';
 import { PageEmpty, Skeleton } from '../ui/Layout';
 import { ActiveConnectionContext } from '../activeConnection';
 import { useOnce } from '../useOnce';
-import { stateOf, type StateOptions } from '../viewState';
+import { keptViewOf, nextKept, staleNote, type KeptRead, type StateOptions } from '../viewState';
 
 /** A failed or refused call: the server's own words and a way to try again. Never an empty state. */
 export function ErrorState({ title, message, onRetry }: { title: string; message: string | null; onRetry?: () => Promise<unknown> }) {
@@ -35,18 +35,26 @@ export function OffPanel({ message }: { message: string | null }) {
 /**
  * Renders a query by its state (SPEC-07 U1, U2): loading, unavailable or
  * failed (with Retry), off, empty, degraded (with the reason above the data)
- * or ready.
+ * or ready. With `keepLastRead`, a read that fails after a good one keeps that
+ * read on screen with an alert that says why and when it was read (review
+ * 10-R10 A1), so what is open on it stays; a first read that fails still shows
+ * its error. The data keeps one place in the tree in every shown state, so a
+ * note that comes or goes never remounts what is under it.
  */
-export function QueryView({ query, what, empty, lines = 6, options = {}, children }: {
+export function QueryView({ query, what, empty, lines = 6, options = {}, keepLastRead = false, children }: {
   query: Query;
   /** What the call reads, for the error title ("the runs"). */
   what: string;
   empty: ReactNode;
   lines?: number;
   options?: StateOptions;
+  /** Keep the last good read while a later read fails (for views read again on a timer). */
+  keepLastRead?: boolean;
   children: (data: unknown) => ReactNode;
 }) {
-  const view = stateOf(query, options);
+  const kept = useRef<KeptRead | null>(null);
+  kept.current = keepLastRead ? nextKept(kept.current, query, Date.now()) : null;
+  const { view, data, stale } = keptViewOf(query, kept.current, options);
   // No connection names the environment it could not reach (SPEC-07 error cases).
   const environment = useContext(ActiveConnectionContext)?.name || 'The environment';
   switch (view.state) {
@@ -60,14 +68,13 @@ export function QueryView({ query, what, empty, lines = 6, options = {}, childre
       return <OffPanel message={view.message} />;
     case 'empty':
       return typeof empty === 'string' ? <PageEmpty title={empty} /> : <>{empty}</>;
-    case 'degraded':
+    default:
       return (
         <>
-          <p className="orch-degraded" role="status">{view.message}</p>
-          {children(query.result?.structuredContent ?? null)}
+          {stale ? <p className="orch-degraded" role="alert" data-field="stale-read">{staleNote(what, stale.message, new Date(stale.at).toLocaleTimeString())}</p> : null}
+          {view.state === 'degraded' ? <p className="orch-degraded" role="status">{view.message}</p> : null}
+          {children(data)}
         </>
       );
-    default:
-      return <>{children(query.result?.structuredContent ?? null)}</>;
   }
 }
