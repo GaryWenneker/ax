@@ -209,3 +209,83 @@ fn every_intelligence_error_code_maps_into_the_taxonomy() {
         Some(ErrorCode::TimeoutUncertain)
     );
 }
+
+/// P02-F001: every code the memory provider layer (`ax_memory::provider`) can
+/// emit is an ADR-002 taxonomy code. ax-memory cannot depend on
+/// `ax-remote-client`, so its list is checked here, where both are linked.
+#[test]
+fn memory_provider_codes_are_taxonomy_codes() {
+    use ax_memory::provider::{ExecuteError, ProviderError};
+    use ax_remote_client::capability::ErrorCode;
+
+    let taxonomy: Vec<&str> = ErrorCode::ALL.iter().map(|c| c.as_str()).collect();
+    assert_eq!(
+        ProviderError::CODES.to_vec(),
+        taxonomy,
+        "ax-memory's provider codes drifted from ErrorCode"
+    );
+
+    let errors = vec![
+        ProviderError::Unsupported { reason: "r".into() },
+        ProviderError::Disabled { reason: "r".into() },
+        ProviderError::Unavailable { reason: "r".into() },
+        ProviderError::Unauthenticated { reason: "r".into() },
+        ProviderError::Unauthorised { reason: "r".into() },
+        ProviderError::Prohibited { reason: "r".into() },
+        ProviderError::Invalid { reason: "r".into() },
+        ProviderError::Conflict { reason: "r".into() },
+        ProviderError::TimeoutUncertain { reason: "r".into() },
+        ProviderError::Internal {
+            message: "m".into(),
+        },
+    ];
+    // No wildcard: a new variant fails to compile until it is listed above.
+    for error in &errors {
+        match error {
+            ProviderError::Unsupported { .. }
+            | ProviderError::Disabled { .. }
+            | ProviderError::Unavailable { .. }
+            | ProviderError::Unauthenticated { .. }
+            | ProviderError::Unauthorised { .. }
+            | ProviderError::Prohibited { .. }
+            | ProviderError::Invalid { .. }
+            | ProviderError::Conflict { .. }
+            | ProviderError::TimeoutUncertain { .. }
+            | ProviderError::Internal { .. } => {}
+        }
+    }
+    let mut executes: Vec<ExecuteError> =
+        errors.iter().cloned().map(ExecuteError::Refused).collect();
+    executes.push(ExecuteError::Cancelled {
+        attempts: Vec::new(),
+    });
+    executes.push(ExecuteError::Exhausted {
+        attempts: Vec::new(),
+    });
+    for execute in &executes {
+        match execute {
+            ExecuteError::Refused(_)
+            | ExecuteError::Cancelled { .. }
+            | ExecuteError::Exhausted { .. } => {}
+        }
+    }
+    let emitted = errors
+        .iter()
+        .map(ProviderError::code)
+        .chain(executes.iter().map(ExecuteError::code));
+    for code in emitted {
+        assert!(
+            ErrorCode::parse(code).is_some(),
+            "memory provider code {code} is not an ADR-002 code"
+        );
+    }
+    assert_eq!(
+        ErrorCode::parse(
+            ExecuteError::Cancelled {
+                attempts: Vec::new()
+            }
+            .code()
+        ),
+        Some(ErrorCode::TimeoutUncertain)
+    );
+}

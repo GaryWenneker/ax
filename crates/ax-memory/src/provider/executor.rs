@@ -8,6 +8,7 @@
 //!   hangs.
 //! - The caller may cancel through a [`CancelToken`]. A cancelled call returns
 //!   promptly, is dropped mid-flight and is not counted against the provider.
+//!   Its code is `timeout_uncertain` (see [`ExecuteError::code`]).
 //! - A [`BreakerBook`] keeps one circuit breaker per provider id. Only
 //!   `timeout_uncertain`, `unavailable` and `internal` answers count as
 //!   failures; other refusals (`unsupported`, `invalid`, ...) are answers and
@@ -154,7 +155,8 @@ pub enum ExecuteError {
     /// Refused before any provider ran: layer disabled, caller not permitted,
     /// or an invalid query.
     Refused(ProviderError),
-    /// The caller cancelled. Not a provider failure.
+    /// The caller cancelled. Not a provider failure. Its code is
+    /// `timeout_uncertain`; see [`ExecuteError::code`].
     Cancelled { attempts: Vec<Attempt> },
     /// Every provider in the order failed or was skipped; `attempts` lists
     /// each one with its code, in order.
@@ -162,12 +164,29 @@ pub enum ExecuteError {
 }
 
 impl ExecuteError {
-    /// Stable code: the refusal's own code, `cancelled`, or `unavailable`
-    /// when no provider could answer.
+    /// Stable ADR-002 code: the refusal's own code, `timeout_uncertain` for a
+    /// cancellation, or `unavailable` when no provider could answer. Every
+    /// value is one of [`ProviderError::CODES`].
+    ///
+    /// Why a cancellation is `timeout_uncertain` (finding P02-F001): ADR-002
+    /// has no separate cancellation code, and its `timeout_uncertain` is
+    /// defined as "timed out or cancelled; whether it took effect is not
+    /// known" (`ax_remote_client::capability::ErrorCode`). That is exactly
+    /// the caller's position: a cancelled execution may have dropped a
+    /// provider call mid-flight, so the caller cannot know how far it got,
+    /// and no answer was produced. The ax-intelligence layer maps its own
+    /// `cancelled` the same way (`ErrorCode::from_intelligence_code`).
+    /// Providers only read, so nothing partial is persisted and retrying is
+    /// safe, which is the retry advice `timeout_uncertain` already carries.
+    /// The other candidates misdescribe it: `conflict` names a state clash,
+    /// `unavailable` blames the providers (a cancellation is not counted
+    /// against them), `internal` a fault in ax. The Rust variant stays
+    /// [`ExecuteError::Cancelled`], so callers that need to tell a
+    /// cancellation from a deadline still can.
     pub fn code(&self) -> &'static str {
         match self {
             ExecuteError::Refused(error) => error.code(),
-            ExecuteError::Cancelled { .. } => "cancelled",
+            ExecuteError::Cancelled { .. } => "timeout_uncertain",
             ExecuteError::Exhausted { .. } => "unavailable",
         }
     }
@@ -184,7 +203,9 @@ impl std::fmt::Display for ExecuteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ExecuteError::Refused(error) => write!(f, "{error}"),
-            ExecuteError::Cancelled { .. } => write!(f, "cancelled: the caller cancelled"),
+            ExecuteError::Cancelled { .. } => {
+                write!(f, "timeout_uncertain: the caller cancelled")
+            }
             ExecuteError::Exhausted { attempts } => {
                 write!(f, "unavailable: no memory provider answered")?;
                 for attempt in attempts {
@@ -667,7 +688,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(2));
-        assert_eq!(error.code(), "cancelled");
+        assert_eq!(error.code(), "timeout_uncertain");
         assert_eq!(
             summary(error.attempts()),
             vec![("slow".to_string(), AttemptStatus::Cancelled, None)]
@@ -681,7 +702,7 @@ mod tests {
             .execute(&[&lexical], &pool(), &query(), &caller(), &token)
             .await
             .unwrap_err();
-        assert_eq!(error.code(), "cancelled");
+        assert_eq!(error.code(), "timeout_uncertain");
         assert_eq!(lexical.calls(), 0);
     }
 
@@ -1067,6 +1088,163 @@ mod tests {
         assert_eq!(hybrid.calls(), 4);
         assert_eq!(
             exec.breakers().state("hybrid", 1_000),
+            crate::provider::BreakerState::Open
+        );
+    }
+
+    /// The ADR-002 taxonomy, copied here because this crate cannot depend on
+    /// `ax-remote-client`. `ax-mcp` checks the copy against `ErrorCode`.
+    const ADR_002_CODES: [&str; 10] = [
+        "unsupported",
+        "disabled",
+        "unavailable",
+        "unauthenticated",
+        "unauthorised",
+        "prohibited",
+        "invalid",
+        "conflict",
+        "timeout_uncertain",
+        "internal",
+    ];
+
+    /// One of each variant. The `match` has no wildcard, so a new variant
+    /// fails to compile here until it is listed.
+    fn every_provider_error() -> Vec<ProviderError> {
+        let all = vec![
+            ProviderError::Unsupported { reason: "r".into() },
+            ProviderError::Disabled { reason: "r".into() },
+            ProviderError::Unavailable { reason: "r".into() },
+            ProviderError::Unauthenticated { reason: "r".into() },
+            ProviderError::Unauthorised { reason: "r".into() },
+            ProviderError::Prohibited { reason: "r".into() },
+            ProviderError::Invalid { reason: "r".into() },
+            ProviderError::Conflict { reason: "r".into() },
+            ProviderError::TimeoutUncertain { reason: "r".into() },
+            internal(),
+        ];
+        for error in &all {
+            match error {
+                ProviderError::Unsupported { .. }
+                | ProviderError::Disabled { .. }
+                | ProviderError::Unavailable { .. }
+                | ProviderError::Unauthenticated { .. }
+                | ProviderError::Unauthorised { .. }
+                | ProviderError::Prohibited { .. }
+                | ProviderError::Invalid { .. }
+                | ProviderError::Conflict { .. }
+                | ProviderError::TimeoutUncertain { .. }
+                | ProviderError::Internal { .. } => {}
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn provider_codes_are_exactly_the_adr_002_taxonomy() {
+        assert_eq!(ProviderError::CODES, ADR_002_CODES);
+        let emitted: Vec<&str> = every_provider_error().iter().map(|e| e.code()).collect();
+        assert_eq!(emitted, ADR_002_CODES.to_vec());
+    }
+
+    #[test]
+    fn execute_error_codes_are_in_the_adr_002_taxonomy() {
+        let mut errors: Vec<ExecuteError> = every_provider_error()
+            .into_iter()
+            .map(ExecuteError::Refused)
+            .collect();
+        errors.push(ExecuteError::Cancelled {
+            attempts: Vec::new(),
+        });
+        errors.push(ExecuteError::Exhausted {
+            attempts: Vec::new(),
+        });
+        for error in &errors {
+            assert!(
+                ADR_002_CODES.contains(&error.code()),
+                "{} is not an ADR-002 code",
+                error.code()
+            );
+            assert!(error.to_string().starts_with(error.code()), "{error}");
+        }
+        // P02-F001: a caller cancellation is `timeout_uncertain`, never `cancelled`.
+        assert_eq!(
+            ExecuteError::Cancelled {
+                attempts: Vec::new()
+            }
+            .code(),
+            "timeout_uncertain"
+        );
+    }
+
+    /// Drives every skip reason and every failure code through `execute` and
+    /// checks each recorded attempt code against the taxonomy.
+    #[tokio::test]
+    async fn every_attempt_code_is_in_the_adr_002_taxonomy() {
+        let config = MemoryProvidersConfig {
+            order: ProviderKind::ALL.to_vec(),
+            breaker: crate::provider::BreakerSettings {
+                failures: 1,
+                cooldown_ms: 3_600_000,
+            },
+            ..enabled()
+        };
+        let exec = executor(config);
+        // Learned is switched off by default: skipped as `disabled`.
+        let learned = Fake::new("learned", ProviderKind::Learned, Behaviour::Answer);
+        let mut external = Fake::new("external", ProviderKind::Hybrid, Behaviour::Answer);
+        external.external = true;
+        let mut off = Fake::new("off", ProviderKind::Hybrid, Behaviour::Answer);
+        off.availability = Availability::Disabled;
+        let mut missing = Fake::new("missing", ProviderKind::Hybrid, Behaviour::Answer);
+        missing.availability = Availability::Unavailable {
+            reason: "gone".into(),
+        };
+        let mut stub = Fake::new("stub", ProviderKind::Hybrid, Behaviour::Answer);
+        stub.availability = Availability::Unimplemented;
+        let failing: Vec<Fake> = every_provider_error()
+            .into_iter()
+            .enumerate()
+            .map(|(n, error)| {
+                let id: &'static str = Box::leak(format!("fail-{n}").into_boxed_str());
+                Fake::new(id, ProviderKind::Lexical, Behaviour::Fail(error))
+            })
+            .collect();
+        let mut providers: Vec<&dyn MemoryProvider> = vec![
+            &learned as &dyn MemoryProvider,
+            &external as &dyn MemoryProvider,
+            &off as &dyn MemoryProvider,
+            &missing as &dyn MemoryProvider,
+            &stub as &dyn MemoryProvider,
+        ];
+        providers.extend(failing.iter().map(|fake| fake as &dyn MemoryProvider));
+
+        let mut codes: Vec<&'static str> = Vec::new();
+        for _ in 0..2 {
+            // The second run finds the breakers of the counted failures open.
+            let error = exec
+                .execute(
+                    &providers,
+                    &pool(),
+                    &query(),
+                    &caller(),
+                    &CancelToken::new(),
+                )
+                .await
+                .unwrap_err();
+            codes.push(error.code());
+            codes.extend(error.attempts().iter().filter_map(|a| a.code));
+        }
+        for code in &codes {
+            assert!(
+                ADR_002_CODES.contains(code),
+                "{code} is not an ADR-002 code"
+            );
+        }
+        for expected in ["disabled", "prohibited", "unavailable", "unsupported"] {
+            assert!(codes.contains(&expected), "{expected} was not exercised");
+        }
+        assert_eq!(
+            exec.breakers().state("fail-9", 10_000),
             crate::provider::BreakerState::Open
         );
     }

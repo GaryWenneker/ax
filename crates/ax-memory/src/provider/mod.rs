@@ -360,7 +360,24 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
-    /// Stable machine-readable code.
+    /// Every code [`ProviderError::code`] can return. These are the ten codes
+    /// of the ADR-002 taxonomy (`ax_remote_client::capability::ErrorCode`),
+    /// which this crate cannot depend on; `ax-mcp` tests that both agree.
+    /// [`ExecuteError::code`] and the executor's attempt codes use this set too.
+    pub const CODES: [&'static str; 10] = [
+        "unsupported",
+        "disabled",
+        "unavailable",
+        "unauthenticated",
+        "unauthorised",
+        "prohibited",
+        "invalid",
+        "conflict",
+        "timeout_uncertain",
+        "internal",
+    ];
+
+    /// Stable machine-readable code, one of [`ProviderError::CODES`].
     pub fn code(&self) -> &'static str {
         match self {
             ProviderError::Unsupported { .. } => "unsupported",
