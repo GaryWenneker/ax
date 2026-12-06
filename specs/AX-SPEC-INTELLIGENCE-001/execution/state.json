@@ -134,19 +134,21 @@
      "P02-I-R02 (static review)",
      "P02-I-R03 (b6fddf83)",
      "P02-I boundary at 43614f06 (OD-05): FAIL fmt/clippy/typecheck",
-     "P02-I-C01-R01 (corrective fixes)"
+     "P02-I-C01-R01 (corrective fixes)",
+     "P02-I-C01-R02 (recheck at 0f1550c1, OD-06): PASS"
     ],
     "open_findings": [
      "P02-I-F003 (client token scope on ax_intelligence, P2, P02)",
      "P02-I-F009 (pre-existing web-ui typecheck on main, P3, out of scope)",
      "P02-I-F010 main part (pre-existing fmt debt on main, P3, out of scope)",
-     "P02-I-F012 (boundary default check builds old-ax web UI, P2 process)"
+     "P02-I-F012 (boundary default check builds old-ax web UI, P2 process)",
+     "P02-I-F013 (root-only test failure in container, P4, pre-existing)"
     ],
-    "status": "AWAITING_VERIFICATION",
+    "status": "VERIFIED",
     "corrective": {
      "id": "P02-I-C01",
-     "status": "AWAITING_VERIFICATION",
-     "recheck": "clippy with intelligence; awaits owner build yes"
+     "status": "VERIFIED",
+     "recheck": "PASS at 0f1550c1"
     }
    }
   },

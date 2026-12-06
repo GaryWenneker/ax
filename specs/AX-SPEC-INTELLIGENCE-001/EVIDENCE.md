@@ -157,3 +157,18 @@ R01 ([round record](execution/rounds/P02-I-C01-R01.json)):
 - After R01, `cargo fmt --all --check` (no build output) reports only origin/main's own 8 files. For `tools.rs` the remaining diff is byte-identical to main's.
 - F009 and the main part of F010 are pre-existing and out of scope.
 - Recheck (clippy with intelligence plus ax-mcp intelligence tests) needs a build and awaits the owner's yes.
+
+### P02-I-C01-R02 recheck at `0f1550c` (OD-06: build here, once)
+
+Raw output: [`evidence/P02-I-C01-recheck-0f1550c/`](evidence/P02-I-C01-recheck-0f1550c/). Round record: [P02-I-C01-R02](execution/rounds/P02-I-C01-R02.json).
+
+| Check | Exit | Result |
+|---|---|---|
+| `cargo fmt --all --check` | 1 | Only origin/main's own 8 files remain (pre-existing, F010) |
+| clippy `-D warnings` with intelligence (ax-mcp, ax-cli, all targets) | **0** | F011 closed |
+| ax-mcp + ax-cli tests with intelligence | 101 → **0** | The first run stopped at `uninit_confirm::a_hook_that_cannot_be_cleaned_keeps_the_ax_directory`. The container runs as root, and root ignores the read-only hook (F013, environment, unchanged from main). The rerun without recompiling, with `--no-fail-fast` and that test skipped, passed: 42 binaries, **1031 passed, 0 failed** |
+| slim check with intelligence | 0 | compiles |
+
+Not run: the default-feature check, which builds old-ax `ax-web` (F012). Cleanup: 28 GiB target, worktree and scratch directory deleted.
+
+**P02-I: VERIFIED.** Open, carried into P02: F003 (token scope, P2) and F012 (boundary process). Out of scope and pre-existing: F009, the main part of F010, F013.

@@ -1,0 +1,10 @@
+== fmt start 11:28:21
+== fmt exit=1 secs=4
+== clippy_intel start 11:28:25
+== clippy_intel exit=0 secs=178
+== test_intel start 11:31:23
+== test_intel exit=101 secs=313
+== check_slim_intel start 11:36:36
+== check_slim_intel exit=0 secs=59
+DONE
+== test_intel_rerun exit=0 secs=157

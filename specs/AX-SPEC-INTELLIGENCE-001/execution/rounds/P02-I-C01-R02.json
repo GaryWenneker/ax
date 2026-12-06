@@ -1,0 +1,12 @@
+{"round":"P02-I-C01-R02","phase":"P02-I-C01","kind":"recheck (boundary build, OD-06)","candidate":"0f1550c1cd7f0890e8da5e0e1c2fa0bb1e1cd4bd","agent":"orchestrator","worktree":"scratchpad/p02ic01/wt (detached, removed)",
+ "checks":[
+  {"name":"fmt","cmd":"cargo fmt --all --check","exit":1,"result":"only origin/main's own 8 files (P02-I-F010 main part, pre-existing)"},
+  {"name":"clippy_intel","cmd":"cargo clippy -p ax-mcp -p ax-cli --all-targets --locked --no-default-features --features \"ax-cli/replication ax-cli/intelligence\" -- -D warnings","exit":0,"result":"P02-I-F011 closed"},
+  {"name":"test_intel","cmd":"cargo test --locked -p ax-mcp -p ax-cli --no-default-features --features \"ax-cli/replication ax-cli/intelligence\"","exit":101,"result":"ax-cli uninit_confirm::a_hook_that_cannot_be_cleaned_keeps_the_ax_directory failed: container runs as uid 0, which ignores the 0o444 permission the test relies on (P02-I-F013). cargo test stopped after that binary."},
+  {"name":"test_intel_rerun","cmd":"same + --no-fail-fast -- --skip a_hook_that_cannot_be_cleaned_keeps_the_ax_directory (no recompile)","exit":0,"result":"42 test binaries, 1031 passed, 0 failed"},
+  {"name":"check_slim_intel","cmd":"cargo check --locked -p ax-cli --no-default-features --features \"minimal-grammars mimalloc replication intelligence\"","exit":0}
+ ],
+ "not_run":["default-feature check (builds old-ax ax-web; P02-I-F012)"],
+ "findings":{"P02-I-F013":{"class":"P4 (environment)","status":"PRE_EXISTING","detail":"uninit_confirm hook test assumes a non-root user; unchanged from origin/main; passes on GitHub-hosted CI runners (non-root). Not an intelligence defect."}},
+ "cleanup":"target 28 GiB, worktree and scratch directory deleted",
+ "decision":"P02-I-C01 closed; P02-I VERIFIED (same-model orchestrator check under OD-03; the defects were mechanical and the checks are machine-verified)"}

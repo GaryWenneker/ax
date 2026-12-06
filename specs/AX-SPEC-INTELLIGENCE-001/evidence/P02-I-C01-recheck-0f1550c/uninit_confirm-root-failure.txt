@@ -1,0 +1,30 @@
+failures:
+
+---- a_hook_that_cannot_be_cleaned_keeps_the_ax_directory stdout ----
+
+thread 'a_hook_that_cannot_be_cleaned_keeps_the_ax_directory' (15126) panicked at crates/ax-cli/tests/uninit_confirm.rs:76:5:
+assertion failed: !out.status.success()
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/std/src/panicking.rs:689:5
+   1: core::panicking::panic_fmt
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:80:14
+   2: core::panicking::panic
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/panicking.rs:150:5
+   3: uninit_confirm::a_hook_that_cannot_be_cleaned_keeps_the_ax_directory
+             at ./tests/uninit_confirm.rs:76:5
+   4: uninit_confirm::a_hook_that_cannot_be_cleaned_keeps_the_ax_directory::{closure#0}
+             at ./tests/uninit_confirm.rs:65:58
+   5: <uninit_confirm::a_hook_that_cannot_be_cleaned_keeps_the_ax_directory::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+   6: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/2d8144b7880597b6e6d3dfd63a9a9efae3f533d3/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+
+failures:
+    a_hook_that_cannot_be_cleaned_keeps_the_ax_directory
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+error: test failed, to rerun pass `-p ax-cli --test uninit_confirm`
