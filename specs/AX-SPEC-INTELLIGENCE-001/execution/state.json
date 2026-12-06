@@ -202,15 +202,16 @@
     "C": "IMPLEMENTED",
     "D": "IMPLEMENTED",
     "E": "IMPLEMENTED",
-    "F": "IN_PROGRESS",
-    "G": "IN_PROGRESS",
-    "H": "NOT_STARTED"
+    "F": "IMPLEMENTED",
+    "G": "IMPLEMENTED",
+    "H": "IN_PROGRESS"
    },
    "plan": "plans/P03-plan.md",
    "rounds": [
     "P03-R00 (orchestrator: ax-capability crate, lockfile, gauntlet script)",
     "P03-R01 (e4917117)",
-    "P03-R02 (f6701b5c)"
+    "P03-R02 (f6701b5c)",
+    "P03-R03 (a8b262d2)"
    ]
   },
   "P04": {

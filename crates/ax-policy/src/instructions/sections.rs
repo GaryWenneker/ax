@@ -124,12 +124,9 @@ pub fn fallback_order() -> String {
         ));
     }
     out.push_str(&format!(
-        "{}. {OFFLINE_STEP} ({}): write offline events as `{OFFLINE_PROTOCOL_PATH}` describes; a pending event is not committed until ax imports it.\n",
+        "{}. {OFFLINE_STEP} (only when no transport works: {} are all unavailable or forbidden): write offline events as `{OFFLINE_PROTOCOL_PATH}` describes; a pending event is not committed until ax imports it.\n",
         Transport::ALL.len() + 1,
-        format!(
-            "only when no transport works: {} are all unavailable or forbidden",
-            listing(&Transport::ALL.map(|t| t.label()))
-        ),
+        listing(&Transport::ALL.map(|t| t.label())),
     ));
     out.push_str(&format!(
         "A refusal is not a fallback trigger: {} (a policy, permission or credential denial) is BLOCKED. Report it and stop that operation; never retry it over another transport or through the offline spool. After `{}`, check whether the call took effect before any retry.\n",
