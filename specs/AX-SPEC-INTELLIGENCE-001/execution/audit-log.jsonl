@@ -18,3 +18,4 @@
 {"ts":"2026-12-06T09:25:34Z","event":"audit.result","round":"P01-R04","part":"architecture+performance","audited_sha":"9d81d674a7bd15a024156d96f8745c5f44fa78d3","result":"PASS except AC04 BLOCKED","record":"execution/audits/P01-R04-architecture.md"}
 {"ts":"2026-12-06T09:25:57Z","event":"audit.result","round":"P01-R04","part":"security+integration+spec","audited_sha":"9d81d674a7bd15a024156d96f8745c5f44fa78d3","result":"P01.H FAIL; AC05 BLOCKED; AC02/AC03 PASS"}
 {"ts":"2026-12-06T09:25:57Z","event":"corrective.start","id":"P01-C01","budget":{"implementation_rounds":1,"re_audits":1},"scope":["P01-F801","P01-F802","P01-F803","P01-F804","P01-F806","P01-F807","P01-F701","P01-F702","P01-F703","P01-F704","P01-F705","P01-F706"]}
+{"ts":"2026-12-06T09:28:44Z","event":"corrective.end","id":"P01-C01","result":"PASS; P01 BLOCKED on owner decisions (ADR-000, ADR approval, build approval)"}

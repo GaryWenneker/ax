@@ -73,7 +73,7 @@
     },
     "P01": {
       "title": "Architecture assessment and baseline",
-      "status": "IN_PROGRESS",
+      "status": "BLOCKED",
       "steps": {
         "A": "IMPLEMENTED",
         "B": "IMPLEMENTED",
@@ -88,11 +88,32 @@
       "blockers": [
         "P01.F measurement: owner build approval (L1)",
         "ADR-000: owner decision on feat/ax-intelligence"
+      ],
+      "acceptance": {
+        "P01-AC01": "PASS",
+        "P01-AC02": "PASS",
+        "P01-AC03": "PASS",
+        "P01-AC04": "BLOCKED (owner build approval, L1)",
+        "P01-AC05": "BLOCKED (owner decisions: ADR-000, ADR approval)",
+        "P01-AC06": "PASS"
+      },
+      "last_audit": {
+        "id": "P01-C01-R02",
+        "audited_sha": "beab535c4e839932c2665f4762fb984d6a55735e",
+        "result": "PASS except owner-blocked AC04/AC05 (L5)"
+      },
+      "rounds": [
+        "P01-R01",
+        "P01-R02",
+        "P01-R03",
+        "P01-R04",
+        "P01-C01-R01",
+        "P01-C01-R02"
       ]
     },
     "P02": {
       "title": "Shared capability and memory provider architecture",
-      "status": "NOT_STARTED",
+      "status": "BLOCKED",
       "steps": {
         "A": "NOT_STARTED",
         "B": "NOT_STARTED",
@@ -102,7 +123,11 @@
         "F": "NOT_STARTED",
         "G": "NOT_STARTED",
         "H": "NOT_STARTED"
-      }
+      },
+      "blocked_by": [
+        "ADR-000 owner decision (feat/ax-intelligence reuse)",
+        "P01 not VERIFIED"
+      ]
     },
     "P03": {
       "title": "Universal agent seeding foundation",

@@ -51,6 +51,6 @@ Run against the frozen P01 candidate commit, after the owner approves the build 
 
 | ID | Path | Finding | Proposed class | Confidence | Blocking |
 |---|---|---|---|---|---|
-| P01-F501 | `benchmarks/memory/results/` | The only stored result is for an older commit (not in this shallow clone), so there is no baseline for the current revision. | P2 | high | blocks P01-AC04 (baselines captured) |
+| P01-F501 | `benchmarks/memory/results/` | The only stored result is for an older commit (`85fa176a`, 2026-11-14), so there is no baseline for the current revision. | P2 | high | blocks P01-AC04 (baselines captured) |
 | P01-F502 | `benchmarks/memory/coding.json` | 19 questions are too few for the spec's "≥5 pp improvement with uncertainty" target. | P2 | high | no (affects P08/P15) |
 | P01-F503 | harness | Latency and RSS tooling exists (P01-F701); binary-size measurement and a combined latency report do not. | P3 | high | no |

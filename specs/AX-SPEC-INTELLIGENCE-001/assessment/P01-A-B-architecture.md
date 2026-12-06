@@ -143,7 +143,7 @@ Spec 6.3 calls for `<existing protected AX storage>/learned-memory/<project-id>/
   - Overlap and missed-run policies exist (`schedule.rs:54`, `:65`).
   - The run state machine, queue, leases with fencing and audit live in `runs.rs` and `service.rs:184-240`.
   - Event sources cover specs, plans, memory and Git (`lib.rs` `sources` module doc).
-- **Off by default.** `orchestration.enabled` defaults off (`settings.rs:26-27` comment: "Defaults: off, nothing automatic"). Nothing runs unless the module is enabled (`lib.rs:1-6`, `exec.rs` `ExecOptions.enabled`).
+- **Off by default.** `orchestration.enabled` defaults off (`settings.rs:28` comment: "Defaults: off, nothing automatic"). Nothing runs unless the module is enabled (`lib.rs:1-6`, `exec.rs` `ExecOptions.enabled`).
 - **Hosted by long-running processes:** `ax mcp remote serve` (`crates/ax-mcp/src/remote/server.rs:3286`), `ax server run` (`crates/ax-cli/src/server_http.rs:749`) and `ax orch` (`crates/ax-cli/src/commands/orch.rs:1304`).
 - **Run model.** A run is an *agent run*. `Runtime` produces a process `CommandSpec`, and `RUNTIMES = ["claude"]` (`settings.rs:26`). A "consolidate/build dataset/train/evaluate" job is not a vendor agent. It needs either a new non-agent runtime/job kind or a separate job type that reuses the leases and the cron code. This is a design decision for P02 or P11, not a defect.
 - **Other background loops** are process-maintenance only:

@@ -79,5 +79,18 @@ Round P01-R01: four read-only agents (P01.A/B architecture, P01.C transport pari
 
 | Step | Artifact | Status |
 |---|---|---|
-| P01.E | [assessment/P01-E-memo-research.md](assessment/P01-E-memo-research.md) | IMPLEMENTED (awaiting phase audit) |
+| P01.A, B | [assessment/P01-A-B-architecture.md](assessment/P01-A-B-architecture.md) | IMPLEMENTED |
+| P01.C | [assessment/P01-C-transport-parity.md](assessment/P01-C-transport-parity.md) | IMPLEMENTED |
+| P01.D | [assessment/P01-D-seeding.md](assessment/P01-D-seeding.md) | IMPLEMENTED |
+| P01.E | [assessment/P01-E-memo-research.md](assessment/P01-E-memo-research.md) | IMPLEMENTED |
 | P01.F | [assessment/P01-F-baseline-protocol.md](assessment/P01-F-baseline-protocol.md) | Protocol IMPLEMENTED; measurement BLOCKED (L1) |
+| P01.G | [adr/P01-G-adrs-and-threat-model.md](adr/P01-G-adrs-and-threat-model.md) | IMPLEMENTED (ADRs PROPOSED) |
+| P01.H | [assessment/P01-H-traceability.md](assessment/P01-H-traceability.md) | IMPLEMENTED |
+
+### P01 boundary
+
+- Build/test: **BLOCKED** (L1). The only build-dependent work is the P01.F baseline measurement, which needs the owner's yes and the owner's machine. Nothing else in P01 needs a build (no `crates/` change: `git diff a7a5a83 beab535 -- crates` is empty).
+- Audit P01-R04 ([architecture](execution/audits/P01-R04-architecture.md), [security/integration](execution/audits/P01-R04-security-integration.md)): P01.H FAIL, AC05 BLOCKED, 13 findings.
+- Corrective phase P01-C01 (budget 1 fix round + 1 re-audit, both used): re-audit [P01-C01-R02](execution/audits/P01-C01-R02.md) PASS for P01.H; F701–F706 and F801–F807 FIXED; housekeeping F901–F904 applied afterwards.
+- Acceptance: AC01 PASS, AC02 PASS, AC03 PASS, AC04 **BLOCKED** (owner build approval), AC05 **BLOCKED** (owner decisions), AC06 PASS. Every audit is same-model (L5).
+- Phase state: **BLOCKED** on owner decisions. Dependent P02 is blocked; nothing in P03–P16 can start without P02.

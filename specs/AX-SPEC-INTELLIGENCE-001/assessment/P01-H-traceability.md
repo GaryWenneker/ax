@@ -56,6 +56,10 @@ Critical path for value that does not depend on MeMo: P02 → P03 → P04 → P0
 | 3 verify actual vendor instruction locations | P05.E/H | P01-D vendor matrix | F310, F311 |
 | 3 CI release invariant (definition, mappings, instructions, tests) | P15.G | ADR-001 | F201, F210 |
 | 3 instruction channel integrity | P03, P05.F, P14.A | threat T13 | F802 |
+| 0.1 build/test only at phase boundaries; rebase every round; Pink Gate paused | all phases | `.agents/rules/development-orchestration.mdc`, `state.json` | — |
+| 0.1 backward compatibility; disabled feature unchanged | P02.H, P10, P12, P15.E | ADR-004, ADR-005 (existing behaviour unchanged) | F103 |
+| 3 offline storage only under policy; never claim unproven persistence | P04.F/G | P01-C offline section; ax `AX: UNPERSISTED` convention | F801 |
+| 3 document integrations needing manual bootstrap | P05.G | P01-D vendor matrix | F310 |
 | 2 MeMo-inspired, not MeMo claims | P08 | P01-E, ADR-009 | F405, F410 |
 
 ## Commit and test links
