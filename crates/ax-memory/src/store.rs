@@ -870,7 +870,7 @@ async fn drop_common_terms(pool: &SqlitePool, fts_query: &str) -> String {
     informative_terms(&counted, total).join(" OR ")
 }
 
-async fn fts_ranking(
+pub(crate) async fn fts_ranking(
     pool: &SqlitePool,
     query: &str,
     overfetch: usize,
@@ -959,7 +959,7 @@ async fn fts_ranking(
         .map_err(|e| db_err(pool, e))
 }
 
-async fn vector_ranking(
+pub(crate) async fn vector_ranking(
     pool: &SqlitePool,
     query: &str,
     overfetch: usize,
@@ -1140,35 +1140,7 @@ async fn recall_scoped_in(
     let ppr_boost: std::collections::HashMap<String, f64> = if archive {
         std::collections::HashMap::new()
     } else {
-        let mut edges: Vec<(String, String)> = Vec::new();
-        let mut seeds: Vec<String> = Vec::new();
-        if !files.is_empty() {
-            for path in files.iter().take(8) {
-                if let Ok(ids) = sqlx::query_scalar::<_, String>(
-                    "SELECT id FROM memories WHERE enabled = 1 AND files LIKE ? LIMIT 32",
-                )
-                .bind(format!("%{path}%"))
-                .fetch_all(pool)
-                .await
-                {
-                    seeds.extend(ids);
-                }
-            }
-            seeds.sort();
-            seeds.dedup();
-            if let Ok(rows) = sqlx::query_as::<_, (String, String)>(
-                "SELECT DISTINCT a.memory_id, b.memory_id
-                 FROM memory_anchors a
-                 JOIN memory_anchors b ON a.node_key = b.node_key AND a.memory_id < b.memory_id
-                 LIMIT 2000",
-            )
-            .fetch_all(pool)
-            .await
-            {
-                edges = rows;
-            }
-        }
-        crate::pagerank::personalized_pagerank(&seeds, &edges, 0.85, 8)
+        anchor_pagerank(pool, files).await
     };
     let query_terms: Vec<String> = query_terms(query);
     let mut rows = get_many(pool, &ids).await?;
@@ -1245,6 +1217,73 @@ async fn recall_scoped_in(
     }
     matches.truncate(limit);
     Ok(matches)
+}
+
+/// Personalized PageRank over `memory_anchors`, seeded by the enabled memories
+/// that name one of `files` (at most eight paths). No files means no seeds and
+/// no edges, so the map is empty. Query errors leave a side empty rather than
+/// failing, as recall always did. Hot recall uses the result as a boost; the
+/// structural memory provider ranks by it.
+pub(crate) async fn anchor_pagerank(
+    pool: &SqlitePool,
+    files: &[String],
+) -> std::collections::HashMap<String, f64> {
+    let mut edges: Vec<(String, String)> = Vec::new();
+    let mut seeds: Vec<String> = Vec::new();
+    if !files.is_empty() {
+        for path in files.iter().take(8) {
+            if let Ok(ids) = sqlx::query_scalar::<_, String>(
+                "SELECT id FROM memories WHERE enabled = 1 AND files LIKE ? LIMIT 32",
+            )
+            .bind(format!("%{path}%"))
+            .fetch_all(pool)
+            .await
+            {
+                seeds.extend(ids);
+            }
+        }
+        seeds.sort();
+        seeds.dedup();
+        if let Ok(rows) = sqlx::query_as::<_, (String, String)>(
+            "SELECT DISTINCT a.memory_id, b.memory_id
+                 FROM memory_anchors a
+                 JOIN memory_anchors b ON a.node_key = b.node_key AND a.memory_id < b.memory_id
+                 LIMIT 2000",
+        )
+        .fetch_all(pool)
+        .await
+        {
+            edges = rows;
+        }
+    }
+    crate::pagerank::personalized_pagerank(&seeds, &edges, 0.85, 8)
+}
+
+/// Those of `ids` that are enabled hot rows of `set` (t1/t2, active or foreign,
+/// no candidates), for a ranking that does not start from the hot rows itself.
+/// Read-only.
+pub(crate) async fn hot_ids_among(
+    pool: &SqlitePool,
+    ids: &[String],
+    set: HotSet,
+) -> Result<std::collections::HashSet<String>, AxError> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let gate = set
+        .narrow_gate()
+        .unwrap_or("AND title NOT LIKE 'Candidate:%'");
+    let sql = format!(
+        "SELECT id FROM ({hot}) WHERE id IN (SELECT value FROM json_each(?))",
+        hot = hot_rows_sql("id", gate)
+    );
+    let ids = serde_json::to_string(ids).unwrap_or_else(|_| "[]".into());
+    let found = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
+        .bind(ids)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| db_err(pool, e))?;
+    Ok(found.into_iter().collect())
 }
 
 /// Keep only hits whose term coverage is close to the best hit. A looser floor

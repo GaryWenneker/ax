@@ -27,6 +27,7 @@ pub mod pagerank;
 pub mod pmi;
 pub mod prospective;
 pub mod provenance;
+pub mod provider;
 pub mod scope;
 pub mod search_text;
 pub mod store;
