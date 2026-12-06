@@ -283,7 +283,7 @@ impl Refresh {
     pub fn reason(&self) -> Option<String> {
         match self {
             Refresh::KeptModified { .. } => {
-                Some("edited inside the ax block; kept, use --force to replace".to_string())
+                Some("edited inside the ax block; kept until a forced refresh".to_string())
             }
             Refresh::KeptNewer { version } => Some(format!(
                 "written by a newer ax (instructions v{version}); kept"
@@ -514,7 +514,7 @@ mod tests {
             }
         );
         assert!(out.state.kept());
-        assert!(out.state.reason().unwrap().contains("--force"));
+        assert!(out.state.reason().unwrap().contains("forced refresh"));
         assert_eq!(out.content, None);
 
         let forced = refresh(&content, NEW, &AX_MARKERS, &[], true);
