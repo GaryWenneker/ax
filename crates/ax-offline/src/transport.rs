@@ -305,6 +305,38 @@ pub fn disposition_of(code: ErrorCode, writes: bool) -> Disposition {
     Failure::from_error_code(code, code.as_str()).disposition_for(writes)
 }
 
+/// What a writer does once it has looked up an uncertain write
+/// ([`Outcome::reconcile`]) by its operation id. The status is the one the
+/// lookup answers (`ax_remember action=status`, `ax offline status
+/// --operation`): `committed`, `pending`, `unknown`, or a status of a write
+/// set aside (`conflict`, `rejected`, a receipt status).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterReconcile {
+    /// It took effect: never write it again.
+    Done,
+    /// It waits in the offline spool under the same id; the next sync
+    /// imports it. Do not write it again.
+    Wait,
+    /// Nothing was written under this id: the same operation (same id) may
+    /// be sent again over the transport that answered uncertainly.
+    RetrySameOperation,
+    /// It was set aside without being applied: a person decides.
+    Review,
+}
+
+/// The step after reconciling an uncertain write whose lookup answered
+/// `status`. Only `unknown` allows a retry, and only of the same operation
+/// id (P04 decision 2): an uncertain write is never repeated blindly or
+/// under a new identity. An unrecognised status is treated as set aside.
+pub fn after_reconcile(status: &str) -> AfterReconcile {
+    match status {
+        "committed" => AfterReconcile::Done,
+        "pending" => AfterReconcile::Wait,
+        "unknown" => AfterReconcile::RetrySameOperation,
+        _ => AfterReconcile::Review,
+    }
+}
+
 /// The operating modes the agent reports (SPEC.md section 8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {

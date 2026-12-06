@@ -39,8 +39,8 @@ pub use spool::{
     ClaimedEvent, Discovered, InitReport, PublishOutcome, Spool, SpoolDir, SpoolError, SpoolStatus,
 };
 pub use transport::{
-    disposition_of, persist_in, Availability, Disposition, Failure, Mode, Outcome, Permissions,
-    RetryPolicy, Transport,
+    after_reconcile, disposition_of, persist_in, AfterReconcile, Availability, Disposition,
+    Failure, Mode, Outcome, Permissions, RetryPolicy, Transport,
 };
 pub use validate::{validate_event, Rejection, RejectionCode, Validated};
 pub use writer::{Identity, Writer, UNRESOLVED_PROJECT};

@@ -100,3 +100,61 @@ fn an_operation_is_found_by_its_id_on_every_door() {
     let (status, _, err) = ax(root, &["offline", "status", "--operation", "../x"]);
     assert_eq!(status, 9, "a bad operation id is invalid: {err}");
 }
+
+/// P04-R04 (P04.H scenarios 7 and 9): the exit codes the CLI really returns
+/// classify back into the transport chain with the right disposition, and a
+/// lookup by operation id decides what follows an uncertain write.
+#[test]
+fn cli_exit_codes_and_operation_lookups_drive_the_chain() {
+    use ax_offline::{after_reconcile, AfterReconcile, Disposition, Failure};
+
+    let dir = project();
+    let root = dir.path();
+
+    // An unknown tool is `unsupported` (an older ax): the chain may try the
+    // next transport.
+    let (status, _, err) = ax(root, &["tool", "ax_does_not_exist"]);
+    let failure = Failure::from_cli_exit(status, &err);
+    assert_eq!(failure.error_code().as_str(), "unsupported", "{err}");
+    assert_eq!(failure.disposition(), Disposition::FallBack);
+
+    // Rejected arguments are `invalid`: the chain stops, no other transport
+    // gets the call.
+    let (status, _, err) = ax(root, &["tool", "ax_remember", "--args", "{}"]);
+    let failure = Failure::from_cli_exit(status, &err);
+    assert_eq!(failure.error_code().as_str(), "invalid", "{err}");
+    assert_eq!(failure.disposition(), Disposition::Stop);
+
+    // Every taxonomy exit code the CLI can return maps back to its code.
+    for code in ax_mcp::tools::ErrorCode::ALL {
+        let exit = code.cli_exit_code();
+        if exit == 1 {
+            continue; // 1 is any generic failure, classified by its text
+        }
+        assert_eq!(
+            ax_offline::transport::error_code_from_cli_exit(exit),
+            Some(code),
+            "{}",
+            code.as_str()
+        );
+    }
+
+    // Reconciliation: a committed operation is never written again; an
+    // unknown one may be retried under the same id.
+    let args = r#"{"body": "Reconciled before any retry.", "operationId": "op-r4-1"}"#;
+    let (status, out, err) = ax(root, &["tool", "ax_remember", "--args", args, "--json"]);
+    assert_eq!(status, 0, "{out}{err}");
+    for (operation, expected) in [
+        ("op-r4-1", AfterReconcile::Done),
+        ("op-r4-never-written", AfterReconcile::RetrySameOperation),
+    ] {
+        let (status, out, err) = ax(
+            root,
+            &["offline", "status", "--operation", operation, "--json"],
+        );
+        assert_eq!(status, 0, "{out}{err}");
+        let value: Value = serde_json::from_str(&out).expect("JSON status");
+        let answer = value["status"].as_str().expect("a status");
+        assert_eq!(after_reconcile(answer), expected, "{value}");
+    }
+}
