@@ -40,3 +40,5 @@
 {"ts":"2026-12-06T12:17:20Z","event":"round.end","round":"P02-R03","commit":"99c607fe","findings":["P02-F001"]}
 {"ts":"2026-12-06T12:24:51Z","event":"round.end","round":"P02-R04","commit":"569869f5"}
 {"ts":"2026-12-06T12:24:51Z","event":"finding.closed","id":"P02-F001","by":"P02-R04"}
+{"ts":"2026-12-06T12:26:29Z","event":"audit.end","round":"P02-R05","audited":"f3f09368","result":"no P0/P1; 2xP2, 5xP3, 3xP4, 2xP5"}
+{"ts":"2026-12-06T12:26:29Z","event":"phase.open","phase":"P02-C01","budget":"1 fix + 1 recheck"}

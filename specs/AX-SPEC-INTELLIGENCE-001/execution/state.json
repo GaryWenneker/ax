@@ -155,9 +155,35 @@
     "P02-R02 (ffd2d241)",
     "P02-R01 (de980f1e, cherry-picked)",
     "P02-R03 (80e605f0, cherry-picked)",
-    "P02-R04 (569869f5)"
+    "P02-R04 (569869f5)",
+    "P02-R05 audit (f3f09368): no P0/P1"
    ],
-   "open_findings": []
+   "open_findings": [
+    "P02-R05-F01 P2",
+    "P02-R05-F02 P2",
+    "P02-R05-F03 P3",
+    "P02-R05-F08 P4",
+    "P02-R05-F09 P4",
+    "P02-R05-F11 P5",
+    "P02-R05-F12 P5"
+   ],
+   "corrective": {
+    "id": "P02-C01",
+    "status": "IN_PROGRESS",
+    "fixing": [
+     "F01",
+     "F02",
+     "F03",
+     "F08",
+     "F09",
+     "F11",
+     "F12"
+    ],
+    "decided": "plans/P02-C01-decisions.md (F05,F06,F07,F10)",
+    "closed": [
+     "F04 by R04"
+    ]
+   }
   },
   "P03": {
    "title": "Universal agent seeding foundation",
