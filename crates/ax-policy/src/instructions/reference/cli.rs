@@ -1,0 +1,214 @@
+//! CLI reference (spec P03.D): finding the `ax` executable, `ax tool <name>`
+//! with JSON arguments, the native subcommands the registry maps, output, and
+//! exit codes.
+//!
+//! Sources mirrored here:
+//! - executable lookup: `ax-installer/src/ax_command.rs` (`AX_BIN`, PATH,
+//!   `install_locations`);
+//! - `ax tool`: `ax-cli/src/commands/tool_cmd.rs` (name prefixing,
+//!   `--args`/`--args-stdin`, `--session`, `--path`, `--json`, `--list`, and
+//!   `isError` turning into an error);
+//! - exit codes: `ax-cli/src/main.rs` (an `Err` exits 1, clap usage errors,
+//!   the deferred status) and `ax-cli/src/commands/mcp.rs` (`ax mcp audit`
+//!   exits 2 on critical findings).
+
+use ax_capability::{Capability, ErrorCode, CAPABILITIES};
+
+use super::{exceptions_section, feature_on, ids, list_line, meaning, no_features, FEATURE_OFF};
+
+/// The label of the native subcommand bullet (tests find the line by it).
+pub(crate) const NATIVE_LABEL: &str = "- Native subcommands";
+
+const REMOTE_ONLY: &str =
+    "remote-only: served only by a configured remote host, so `ax tool` cannot call it";
+
+/// Whether the CLI can reach the tool at all, whatever the features.
+fn served(cap: &Capability) -> bool {
+    cap.cli.tool || cap.cli.native.is_some()
+}
+
+/// Why the CLI cannot reach the tool with these features.
+pub fn unavailable_reason(
+    cap: &Capability,
+    feature_enabled: &dyn Fn(&str) -> bool,
+) -> Option<&'static str> {
+    if !served(cap) {
+        Some(REMOTE_ONLY)
+    } else if !feature_on(cap, feature_enabled) {
+        Some(FEATURE_OFF)
+    } else {
+        None
+    }
+}
+
+fn reachable<'a>(
+    feature_enabled: &'a dyn Fn(&str) -> bool,
+) -> impl Iterator<Item = &'static Capability> + 'a {
+    CAPABILITIES
+        .iter()
+        .filter(move |c| unavailable_reason(c, feature_enabled).is_none())
+}
+
+/// The command line for one tool; `None` when the CLI cannot reach it.
+pub fn invocation(cap: &Capability) -> Option<String> {
+    match (cap.cli.tool, cap.cli.native) {
+        (true, Some(native)) => Some(format!(
+            "ax tool {} --args '<json-object>' (native subcommand: ax {native})",
+            cap.id
+        )),
+        (true, None) => Some(format!("ax tool {} --args '<json-object>'", cap.id)),
+        (false, Some(native)) => Some(format!("ax {native}")),
+        (false, None) => None,
+    }
+}
+
+/// Tools the CLI cannot reach with these features.
+pub fn exceptions(feature_enabled: &dyn Fn(&str) -> bool) -> Vec<&'static str> {
+    CAPABILITIES
+        .iter()
+        .filter(|c| unavailable_reason(c, feature_enabled).is_some())
+        .map(|c| c.id)
+        .collect()
+}
+
+pub fn discovery_text() -> String {
+    discovery_text_for(&no_features)
+}
+
+pub fn discovery_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
+    let mut out = String::from("### Discovery (CLI)\n");
+    out.push_str(
+        "- Find the `ax` executable in this order: the absolute path in `AX_BIN`; the first `ax` on `PATH`; a well-known install location. Unix: `~/.local/bin/ax`, `~/.cargo/bin/ax`, `/opt/homebrew/bin/ax`, `/usr/local/bin/ax`. Windows: `$AX_SLIM_INSTALL_DIR/bin/ax.exe`, `%LOCALAPPDATA%/ax-slim/bin/ax.exe`, `~/.cargo/bin/ax.exe`.\n",
+    );
+    out.push_str(
+        "- The installer writes the path it resolved into agent configs and hooks; use that path when one is written there.\n",
+    );
+    out.push_str(
+        "- `ax tool --list` prints the tools the project's MCP server lists for `tools/list` (`--json` for the raw reply). A tool missing from that list is still callable by name.\n",
+    );
+    let via_tool = ids(reachable(feature_enabled).filter(|c| c.cli.tool));
+    list_line(&mut out, "Callable through `ax tool <name>`", &via_tool);
+    out
+}
+
+/// `ax <native>` (tool id) for every reachable tool with a native subcommand.
+fn native_items(feature_enabled: &dyn Fn(&str) -> bool) -> Vec<String> {
+    reachable(feature_enabled)
+        .filter_map(|c| {
+            c.cli
+                .native
+                .map(|native| format!("`ax {native}` ({})", c.id))
+        })
+        .collect()
+}
+
+pub fn invocation_text() -> String {
+    invocation_text_for(&no_features)
+}
+
+pub fn invocation_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
+    let mut out = String::from("### Invocation (CLI)\n");
+    out.push_str(
+        "- `ax tool <name> --args '<json-object>'` sends a real MCP `tools/call` through the MCP server's own pipeline, in process. A name without the tool prefix gets it, and then `-` becomes `_`: `ax tool explore` is `ax tool ax_explore`, `ax tool cache-status` is `ax tool ax_cache_status`.\n",
+    );
+    out.push_str(
+        "- `--args-stdin` reads the JSON object from stdin instead of `--args`. The arguments must be a JSON object; none means `{}`.\n",
+    );
+    out.push_str(
+        "- `--session <id>` names the chat (default: `AX_SESSION`, then the current CLI session); `--path <dir>` selects the project.\n",
+    );
+    out.push_str(
+        "- Output: the reply's text parts; `--json` prints the whole MCP reply (`content`, `structuredContent`, `isError`).\n",
+    );
+    let natives = native_items(feature_enabled);
+    let label = format!(
+        "{} (same purpose, own flags; see `--help`)",
+        NATIVE_LABEL.trim_start_matches("- ")
+    );
+    list_line(&mut out, &label, &natives);
+    out
+}
+
+pub fn errors_text() -> String {
+    let mut out = String::from("### Exit codes (CLI)\n");
+    out.push_str("- 0: success.\n");
+    out.push_str(
+        "- 1: failure. Any command error, with the message on stderr. `ax tool` exits 1 when the reply has `isError: true` (the reply is printed first) and when `--args` is not a JSON object.\n",
+    );
+    out.push_str(
+        "- 2: a usage error from the argument parser, and `ax mcp audit` when it finds critical issues.\n",
+    );
+    let additive: Vec<String> = ErrorCode::ALL
+        .iter()
+        .filter(|c| c.cli_exit_code() > 2)
+        .map(|c| format!("{} `{}` ({})", c.cli_exit_code(), c.as_str(), meaning(*c)))
+        .collect();
+    let kept: Vec<String> = ErrorCode::ALL
+        .iter()
+        .filter(|c| c.cli_exit_code() <= 2)
+        .map(|c| format!("`{}` keeps {}", c.as_str(), c.cli_exit_code()))
+        .collect();
+    out.push_str(&format!(
+        "- Reserved taxonomy exit codes, defined in the capability registry but not yet emitted by the CLI: {}; {}. Until then, treat every non-zero exit other than 2 as failure and read the message.\n",
+        additive.join(", "),
+        kept.join(", ")
+    ));
+    out
+}
+
+pub fn exceptions_text(feature_enabled: &dyn Fn(&str) -> bool) -> String {
+    exceptions_section("CLI", &|cap| unavailable_reason(cap, feature_enabled))
+}
+
+/// The CLI section: discovery, invocation, exit codes, exceptions.
+pub fn reference(feature_enabled: &dyn Fn(&str) -> bool) -> String {
+    let mut out = String::from("## ax on the command line\n\n");
+    out.push_str(&discovery_text_for(feature_enabled));
+    out.push('\n');
+    out.push_str(&invocation_text_for(feature_enabled));
+    out.push('\n');
+    out.push_str(&errors_text());
+    out.push('\n');
+    out.push_str(&exceptions_text(feature_enabled));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_native_line_starts_with_its_label() {
+        let text = invocation_text_for(&|_| true);
+        assert!(text.lines().any(|l| l.starts_with(NATIVE_LABEL)));
+    }
+
+    #[test]
+    fn invocation_uses_the_registry_native() {
+        for cap in CAPABILITIES {
+            let line = invocation(cap);
+            match cap.cli.native {
+                Some(native) => {
+                    let line = line.expect("a native subcommand is reachable");
+                    assert!(
+                        line.ends_with(&format!("ax {native})")) || line == format!("ax {native}")
+                    );
+                }
+                None => {
+                    if let Some(line) = line {
+                        assert!(!line.contains("native"), "{}", cap.id);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exit_codes_0_1_2_keep_their_meaning() {
+        let text = errors_text();
+        assert!(text.contains("- 0: success."));
+        assert!(text.contains("- 1: failure."));
+        assert!(text.contains("- 2: a usage error"));
+        assert!(text.contains("not yet emitted by the CLI"));
+    }
+}
