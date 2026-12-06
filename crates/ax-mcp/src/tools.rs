@@ -5775,7 +5775,7 @@ mod tests {
             assert!(names.contains(&expected.to_string()), "missing {expected}");
         }
         // The lean filter must still be doing real work.
-        for hidden in crate::tool_filter::GATED_BY_DESIGN {
+        for hidden in crate::tool_filter::gated_by_design() {
             assert!(
                 !names.contains(&hidden.to_string()),
                 "{hidden} must stay opt-in by default"
@@ -5784,7 +5784,7 @@ mod tests {
         assert!(!names.contains(&"ax_files".to_string()));
     }
 
-    /// A typo in `CORE_TOOLS` would silently advertise nothing. Pin every core
+    /// A typo in `core_tools()` would silently advertise nothing. Pin every core
     /// name to a tool that actually exists in the catalog.
     #[test]
     fn exclusions_report_lists_sources_with_their_file() {
@@ -5840,16 +5840,16 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str().map(|s| s.to_string()))
             .collect();
-        for name in crate::tool_filter::CORE_TOOLS {
+        for name in crate::tool_filter::core_tools() {
             assert!(
                 catalog.contains(&name.to_string()),
-                "CORE_TOOLS names {name}, which is not a real tool (typo?)"
+                "core_tools() names {name}, which is not a real tool (typo?)"
             );
         }
-        for name in crate::tool_filter::GATED_BY_DESIGN {
+        for name in crate::tool_filter::gated_by_design() {
             assert!(
                 catalog.contains(&name.to_string()),
-                "GATED_BY_DESIGN names {name}, which is not a real tool (typo?)"
+                "gated_by_design() names {name}, which is not a real tool (typo?)"
             );
         }
     }

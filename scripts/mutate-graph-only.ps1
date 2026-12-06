@@ -157,16 +157,16 @@ $mutants = @(
     @{
         Name   = 'catalog: graph reads hidden again (pre-C6 behaviour)'
         File   = 'crates/ax-mcp/src/tool_filter.rs'
-        # Anchored on is_core_tool's body rather than a CORE_TOOLS entry, because
-        # tool names appear in both CORE_TOOLS and POLICY_REFERENCED_TOOLS and a
-        # plain text replace would hit both, mutating two things at once.
+        # Anchored on is_core_tool's body rather than a registry entry, because
+        # tool names appear in several tier lists and tests, and a
+        # plain text replace would hit several, mutating more than one thing at once.
         From   = @'
 pub fn is_core_tool(name: &str) -> bool {
-    CORE_TOOLS.contains(&name)
+    capability::get(name).is_some_and(|c| c.discovery == Discovery::Core)
 '@
         To     = @'
 pub fn is_core_tool(name: &str) -> bool {
-    CORE_TOOLS.contains(&name) && !name.starts_with("ax_se")
+    capability::get(name).is_some_and(|c| c.discovery == Discovery::Core) && !name.starts_with("ax_se")
 '@
         Test   = @('test', '-p', 'ax-mcp', '--lib', 'tool_filter')
         Why    = 'Finding C6 itself: a graph tool the rules mandate, missing from the catalog.'
@@ -176,7 +176,7 @@ pub fn is_core_tool(name: &str) -> bool {
         File   = 'crates/ax-mcp/src/tool_filter.rs'
         From   = @'
 pub fn is_core_tool(name: &str) -> bool {
-    CORE_TOOLS.contains(&name)
+    capability::get(name).is_some_and(|c| c.discovery == Discovery::Core)
 '@
         To     = @'
 pub fn is_core_tool(name: &str) -> bool {

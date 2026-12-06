@@ -209,7 +209,7 @@ mod tests {
         // Context overhead when a client opts in (AX_MCP_TOOLS=offline).
         let size = tool.to_string().len();
         assert!(size < 3_000, "ax_offline schema is {size} bytes");
-        assert!(crate::tool_filter::GATED_BY_DESIGN.contains(&"ax_offline"));
+        assert!(crate::tool_filter::gated_by_design().contains(&"ax_offline"));
         assert!(!crate::tool_filter::is_core_tool("ax_offline"));
     }
 

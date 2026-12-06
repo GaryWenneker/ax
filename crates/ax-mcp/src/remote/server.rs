@@ -3,6 +3,7 @@ use super::{
     config::{Project, RemoteConfig},
 };
 use crate::{engine::McpEngine, server::handle_request, transport::JsonRpcRequest};
+use ax_remote_client::capability::{self, RemoteTier};
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
@@ -38,37 +39,12 @@ const MAX_HANDLES: usize = 4096;
 /// protocol, which holds no session the session cap could count.
 const MODERN_REQUESTS_PER_MINUTE: u32 = 600;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
-const CONTEXT_TOOLS: &[&str] = &[
-    "ax_preflight",
-    "ax_rules",
-    "ax_skill",
-    "ax_agents",
-    "ax_guard",
-    "ax_explore",
-    "ax_search",
-    "ax_node",
-    "ax_callers",
-    "ax_callees",
-    "ax_impact",
-    "ax_path",
-    "ax_cycles",
-    "ax_api",
-    "ax_context",
-    "ax_session",
-    "ax_durable",
-    "ax_affected",
-    "ax_insights",
-    "ax_graph",
-    "ax_report",
-    "ax_status",
-    "ax_recall",
-    "ax_history",
-    "ax_expand",
-    "ax_stash",
-    "ax_cache_status",
-    "ax_policy_capture",
-];
-const WRITE_TOOLS: &[&str] = &["ax_remember"];
+// The remote tiers come from the capability registry
+// (`ax_remote_client::capability::RemoteTier`): `Context` and `Write` are
+// checked by `tool_permitted`, `Admin`/`AdminMutating` by
+// `admin_tool_permitted` and `admin_call_mutates`. The tests in
+// `registry_tier_tests` pin them to the literal lists they replaced.
+
 /// Argument names a caller may use to name its chat. Remote calls validate all
 /// of them, accept at most one, and replace them with `session`.
 const CHAT_ID_KEYS: [&str; 5] = [
@@ -78,43 +54,19 @@ const CHAT_ID_KEYS: [&str; 5] = [
     "conversationId",
     "chatId",
 ];
-/// Management tools. Listed and callable only with `ax:admin` and an explicit
-/// admin grant on the project (see `Principal::can_admin`).
-const ADMIN_TOOLS: &[&str] = &[
-    "ax_sync",
-    "ax_index",
-    "ax_policy_index",
-    "ax_files",
-    "ax_cost",
-    "ax_tool_economics",
-    "ax_budget",
-    "ax_offline",
-    "ax_optimization_advice",
-    "ax_logs",
-    "ax_policy_manage",
-    "ax_seeding",
-    "ax_sessions",
-    "ax_specs",
-    "ax_settings",
-    // Read-only: what Neural Intelligence reports about itself.
-    "ax_neural_status",
-    // Present only in a build with the `intelligence` feature. Admin for
-    // every action; a write action also runs alone on the project.
-    "ax_intelligence",
-];
-/// Admin tools that change the project. They run alone on the project and take
-/// an index slot. `ax_policy_manage` reads with `action=get` and is then not one;
-/// `ax_specs` and `ax_budget` only change something with a write action.
-const ADMIN_MUTATING_TOOLS: &[&str] = &[
-    "ax_sync",
-    "ax_index",
-    "ax_policy_index",
-    "ax_policy_manage",
-    "ax_seeding",
-    "ax_specs",
-    "ax_budget",
-    "ax_intelligence",
-];
+/// Management tools (registry tiers `Admin` and `AdminMutating`), in registry
+/// order. Listed and callable only with `ax:admin` and an explicit admin grant
+/// on the project (see `Principal::can_admin`). `ax_intelligence` is present
+/// only in a build with the `intelligence` feature; it is admin for every
+/// action and a write action also runs alone on the project.
+///
+/// `AdminMutating` tools change the project: they run alone on the project
+/// and take an index slot. `ax_policy_manage` reads with `action=get` and is
+/// then not one; `ax_specs` and `ax_budget` only change something with a
+/// write action (`admin_call_mutates`).
+fn admin_tools() -> Vec<&'static str> {
+    capability::ids_in_remote_tier(RemoteTier::is_admin).collect()
+}
 const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
 /// A full index of a large project takes longer than a context query. Kept
 /// under ten minutes so a client that waits ten minutes sees this answer.
@@ -837,7 +789,7 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     if name == "ax_memory_manage" {
         return write || !memory_manage_writes(args);
     }
-    CONTEXT_TOOLS.contains(&name) || (write && WRITE_TOOLS.contains(&name))
+    capability::is_remote_context(name) || (write && capability::is_remote_write(name))
 }
 
 async fn project_lock(state: &RemoteState, project: &str) -> Arc<tokio::sync::RwLock<()>> {
@@ -1824,7 +1776,7 @@ async fn replication_call(
 }
 
 pub fn admin_tool_permitted(name: &str, admin: bool) -> bool {
-    admin && ADMIN_TOOLS.contains(&name)
+    admin && capability::is_remote_admin(name)
 }
 
 /// Frontmatter keys a remote caller may set when saving a rule. Everything
@@ -1882,7 +1834,7 @@ fn remote_policy_manage_allowed(args: &Value) -> bool {
         || fm.get("root_id").is_some_and(|id| !id.is_null()))
 }
 
-/// Whether this admin call changes the project (see `ADMIN_MUTATING_TOOLS`).
+/// Whether this admin call changes the project (registry tier `AdminMutating`).
 fn admin_call_mutates(name: &str, args: &Value) -> bool {
     if name == "ax_policy_index" && args.get("action").and_then(Value::as_str) == Some("history") {
         return false;
@@ -1905,7 +1857,7 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
     if name == "ax_intelligence" && !crate::tools::intelligence_writes(args) {
         return false;
     }
-    ADMIN_MUTATING_TOOLS.contains(&name)
+    capability::is_remote_admin_mutating(name)
 }
 
 /// Whether an `ax_seeding` call changes files: apply, and an import that is
@@ -1969,6 +1921,11 @@ fn client_tool_permitted(
         "ax_specs" => "share:read",
         "ax_rules" | "ax_skill" | "ax_agents" | "ax_guard" | "ax_policy_capture"
         | "ax_policy_manage" => "share:read",
+        // Admin-only (registry `ClientScope::AdminGrant`, P02-I-F003): a client
+        // token never holds the admin grant, so `admin_tool_permitted` refuses
+        // it after this pre-check. The pre-check scope is the one the
+        // fall-through gave before, so a client sees the same answer.
+        "ax_intelligence" => capability::ADMIN_GRANT_CLIENT_PRECHECK,
         _ => "context:read",
     };
     client.allows(scope)
@@ -2532,7 +2489,7 @@ async fn post_request(
                 mutation = Some((project_lock(&state, &project.id).await, slot));
             }
         } else if !tool_permitted(&name, &args, write) {
-            if WRITE_TOOLS.contains(&name.as_str())
+            if capability::is_remote_write(&name)
                 || name == "ax_policy_capture"
                 || name == "ax_memory_manage"
             {
@@ -3095,7 +3052,7 @@ fn rewrite_tool_list(
         if admin {
             // The local catalog hides heavy tools unless AX_MCP_TOOLS lists them.
             // An admin grant is the opt-in here, so take them from the full catalog.
-            tools.extend(crate::tools::ToolHandler::tool_definitions(ADMIN_TOOLS));
+            tools.extend(crate::tools::ToolHandler::tool_definitions(&admin_tools()));
         }
         if access_actor(principal, client, admin).is_some() {
             tools.push(crate::access_tool::definition());
@@ -3133,7 +3090,7 @@ fn rewrite_tool_list(
         }
         for tool in tools {
             let name = tool["name"].as_str().unwrap_or("").to_owned();
-            let admin_tool = ADMIN_TOOLS.contains(&name.as_str())
+            let admin_tool = capability::is_remote_admin(&name)
                 || matches!(
                     name.as_str(),
                     "ax_access"
@@ -3150,7 +3107,7 @@ fn rewrite_tool_list(
                         | "ax_policy_share"
                         | "ax_login"
                 );
-            let requires_write = WRITE_TOOLS.contains(&name.as_str())
+            let requires_write = capability::is_remote_write(&name)
                 || (write && matches!(name.as_str(), "ax_policy_capture" | "ax_memory_manage"));
             let policy_capture = name == "ax_policy_capture";
             let memory_manage = name == "ax_memory_manage";
@@ -3164,7 +3121,7 @@ fn rewrite_tool_list(
             tool["securitySchemes"] = json!([{"type":"oauth2", "scopes":scopes}]);
             tool["_meta"]["securitySchemes"] = tool["securitySchemes"].clone();
             let read_only = !requires_write
-                && !ADMIN_MUTATING_TOOLS.contains(&name.as_str())
+                && !capability::is_remote_admin_mutating(&name)
                 && !matches!(
                     name.as_str(),
                     "ax_session"
@@ -3874,7 +3831,7 @@ mod client_scope_tests {
             );
             assert!(admin_call_mutates("ax_seeding", &args), "{args}");
         }
-        assert!(ADMIN_TOOLS.contains(&"ax_seeding"));
+        assert!(capability::is_remote_admin("ax_seeding"));
     }
 
     #[test]
@@ -3974,6 +3931,366 @@ mod client_scope_tests {
             assert!(admin_call_mutates("ax_budget", &write), "{write}");
             assert!(!tool_permitted("ax_budget", &write, true), "{write}");
             assert!(!tool_permitted("ax_budget", &write, false), "{write}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod registry_tier_tests {
+    use super::*;
+    use ax_remote_client::capability::{ClientScope, CAPABILITIES};
+
+    // The literal tier lists the capability registry replaced (P02-R01),
+    // verbatim. Changing a remote tier is a reviewed registry change that also
+    // updates this snapshot.
+    const OLD_CONTEXT_TOOLS: &[&str] = &[
+        "ax_preflight",
+        "ax_rules",
+        "ax_skill",
+        "ax_agents",
+        "ax_guard",
+        "ax_explore",
+        "ax_search",
+        "ax_node",
+        "ax_callers",
+        "ax_callees",
+        "ax_impact",
+        "ax_path",
+        "ax_cycles",
+        "ax_api",
+        "ax_context",
+        "ax_session",
+        "ax_durable",
+        "ax_affected",
+        "ax_insights",
+        "ax_graph",
+        "ax_report",
+        "ax_status",
+        "ax_recall",
+        "ax_history",
+        "ax_expand",
+        "ax_stash",
+        "ax_cache_status",
+        "ax_policy_capture",
+    ];
+    const OLD_WRITE_TOOLS: &[&str] = &["ax_remember"];
+    const OLD_ADMIN_TOOLS: &[&str] = &[
+        "ax_sync",
+        "ax_index",
+        "ax_policy_index",
+        "ax_files",
+        "ax_cost",
+        "ax_tool_economics",
+        "ax_budget",
+        "ax_offline",
+        "ax_optimization_advice",
+        "ax_logs",
+        "ax_policy_manage",
+        "ax_seeding",
+        "ax_sessions",
+        "ax_specs",
+        "ax_settings",
+        // Read-only: what Neural Intelligence reports about itself.
+        "ax_neural_status",
+        // Present only in a build with the `intelligence` feature. Admin for
+        // every action; a write action also runs alone on the project.
+        "ax_intelligence",
+    ];
+    const OLD_ADMIN_MUTATING_TOOLS: &[&str] = &[
+        "ax_sync",
+        "ax_index",
+        "ax_policy_index",
+        "ax_policy_manage",
+        "ax_seeding",
+        "ax_specs",
+        "ax_budget",
+        "ax_intelligence",
+    ];
+
+    /// Every registered id plus names no list holds.
+    fn probe_names() -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = CAPABILITIES.iter().map(|c| c.id).collect();
+        names.extend(["", "ax_unknown", "AX_SYNC", "ax_sync "]);
+        names
+    }
+
+    fn ids(pred: fn(&str) -> bool) -> Vec<&'static str> {
+        CAPABILITIES
+            .iter()
+            .map(|c| c.id)
+            .filter(|id| pred(id))
+            .collect()
+    }
+
+    fn sorted(mut names: Vec<&'static str>) -> Vec<&'static str> {
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn derived_remote_tiers_equal_the_old_literal_lists() {
+        assert_eq!(
+            sorted(ids(capability::is_remote_context)),
+            sorted(OLD_CONTEXT_TOOLS.to_vec())
+        );
+        assert_eq!(
+            sorted(ids(capability::is_remote_write)),
+            sorted(OLD_WRITE_TOOLS.to_vec())
+        );
+        assert_eq!(
+            sorted(ids(capability::is_remote_admin_mutating)),
+            sorted(OLD_ADMIN_MUTATING_TOOLS.to_vec())
+        );
+        // The remote `tools/list` appends the admin tools in this order.
+        assert_eq!(admin_tools(), OLD_ADMIN_TOOLS.to_vec());
+        for name in probe_names() {
+            assert_eq!(
+                capability::is_remote_context(name),
+                OLD_CONTEXT_TOOLS.contains(&name),
+                "{name:?}"
+            );
+            assert_eq!(
+                capability::is_remote_write(name),
+                OLD_WRITE_TOOLS.contains(&name),
+                "{name:?}"
+            );
+            assert_eq!(
+                capability::is_remote_admin(name),
+                OLD_ADMIN_TOOLS.contains(&name),
+                "{name:?}"
+            );
+            assert_eq!(
+                capability::is_remote_admin_mutating(name),
+                OLD_ADMIN_MUTATING_TOOLS.contains(&name),
+                "{name:?}"
+            );
+            for admin in [false, true] {
+                assert_eq!(
+                    admin_tool_permitted(name, admin),
+                    admin && OLD_ADMIN_TOOLS.contains(&name),
+                    "{name:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tool_permitted_matches_the_old_lists() {
+        for name in probe_names() {
+            // These three are decided by their own arms before the lists.
+            if matches!(
+                name,
+                "ax_offline" | "ax_policy_capture" | "ax_memory_manage"
+            ) {
+                continue;
+            }
+            for write in [false, true] {
+                let old =
+                    OLD_CONTEXT_TOOLS.contains(&name) || (write && OLD_WRITE_TOOLS.contains(&name));
+                assert_eq!(
+                    tool_permitted(name, &Value::Null, write),
+                    old,
+                    "{name:?} write={write}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn admin_call_mutates_matches_the_old_list() {
+        // Names without a per-action rule: the list alone decides.
+        for name in probe_names() {
+            if matches!(
+                name,
+                "ax_policy_index"
+                    | "ax_policy_manage"
+                    | "ax_specs"
+                    | "ax_seeding"
+                    | "ax_budget"
+                    | "ax_offline"
+                    | "ax_intelligence"
+            ) {
+                continue;
+            }
+            assert_eq!(
+                admin_call_mutates(name, &json!({})),
+                OLD_ADMIN_MUTATING_TOOLS.contains(&name),
+                "{name:?}"
+            );
+        }
+        assert!(admin_call_mutates("ax_policy_index", &json!({})));
+        assert!(!admin_call_mutates(
+            "ax_policy_index",
+            &json!({"action": "history"})
+        ));
+        assert!(admin_call_mutates(
+            "ax_policy_manage",
+            &json!({"action": "set"})
+        ));
+        assert!(!admin_call_mutates(
+            "ax_policy_manage",
+            &json!({"action": "get"})
+        ));
+    }
+
+    fn client(scopes: &[&str]) -> ax_global_db::access::ClientPrincipal {
+        ax_global_db::access::ClientPrincipal {
+            member_id: "m1".into(),
+            client_id: "c1".into(),
+            role: ax_global_db::access::MemberRole::Readonly,
+            scopes: scopes.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// Arguments for which the tool's action classifier says "writes".
+    fn write_args(id: &str) -> Value {
+        match id {
+            "ax_memory_manage" => json!({"action": crate::tools::MEMORY_MANAGE_WRITE_ACTIONS[0]}),
+            "ax_policy_capture" => json!({"action": "save"}),
+            "ax_policy_manage" => json!({"action": "set"}),
+            "ax_specs" => json!({"action": crate::tools::SPECS_WRITE_ACTIONS[0]}),
+            "ax_seeding" => json!({"action": "apply"}),
+            other => panic!("no write arguments for {other}"),
+        }
+    }
+
+    /// Arguments for which the tool's action classifier says "reads".
+    fn read_args(id: &str) -> Value {
+        match id {
+            "ax_policy_manage" => json!({"action": "get"}),
+            _ => Value::Null,
+        }
+    }
+
+    #[test]
+    fn registry_client_scopes_match_client_tool_permitted() {
+        let nobody = client(&[]);
+        for c in CAPABILITIES {
+            match c.client_scope {
+                ClientScope::OwnGate => {
+                    assert!(
+                        client_tool_permitted(Some(&nobody), c.id, &Value::Null),
+                        "{} is decided by its own gate",
+                        c.id
+                    );
+                }
+                ClientScope::NotRemote => {}
+                ClientScope::Fixed(_) | ClientScope::AdminGrant => {
+                    let scope = c.client_scope_for(false).expect("a scope");
+                    let args = read_args(c.id);
+                    assert!(
+                        client_tool_permitted(Some(&client(&[scope])), c.id, &args),
+                        "{} with {scope}",
+                        c.id
+                    );
+                    assert!(
+                        !client_tool_permitted(Some(&nobody), c.id, &args),
+                        "{} without {scope}",
+                        c.id
+                    );
+                }
+                ClientScope::PerAction { read, write } => {
+                    let reads = read_args(c.id);
+                    assert!(
+                        client_tool_permitted(Some(&client(&[read])), c.id, &reads),
+                        "{} read with {read}",
+                        c.id
+                    );
+                    assert!(
+                        !client_tool_permitted(Some(&nobody), c.id, &reads),
+                        "{} read without {read}",
+                        c.id
+                    );
+                    let writes = write_args(c.id);
+                    assert!(
+                        client_tool_permitted(Some(&client(&[write])), c.id, &writes),
+                        "{} write with {write}",
+                        c.id
+                    );
+                    assert!(
+                        !client_tool_permitted(Some(&client(&[read])), c.id, &writes),
+                        "{} write with only {read}",
+                        c.id
+                    );
+                }
+            }
+        }
+    }
+
+    /// P02-I-F003: the client scope of `ax_intelligence` is explicit, and a
+    /// client token (which never holds the admin grant) never reaches it.
+    #[test]
+    fn intelligence_is_admin_only_for_client_tokens() {
+        let c = capability::get("ax_intelligence").expect("registered");
+        assert_eq!(c.client_scope, ClientScope::AdminGrant);
+        assert!(capability::is_remote_admin_mutating("ax_intelligence"));
+        // Pre-check unchanged: the same answer a client got before.
+        assert!(client_tool_permitted(
+            Some(&client(&[capability::ADMIN_GRANT_CLIENT_PRECHECK])),
+            "ax_intelligence",
+            &Value::Null
+        ));
+        // The decision: the admin grant, or nothing.
+        assert!(!admin_tool_permitted("ax_intelligence", false));
+        for write in [false, true] {
+            assert!(!tool_permitted("ax_intelligence", &Value::Null, write));
+            assert!(!tool_permitted(
+                "ax_intelligence",
+                &json!({"action": "status"}),
+                write
+            ));
+        }
+    }
+
+    #[test]
+    fn remote_only_registry_entries_have_a_definition_and_a_gate() {
+        #[allow(unused_mut)]
+        let mut definitions = vec![
+            crate::access_tool::definition(),
+            crate::remote::api_keys::definition(),
+            crate::remote::knowledge_export::definition(),
+            crate::remote::plugins::definition(),
+            crate::remote::sign_ins::definition(),
+            crate::remote::orchestration::definition(),
+            crate::remote::vault_folders::definition(),
+            server_definition(),
+            crate::remote::login::definition(),
+            crate::remote::policy_review::definition(),
+            crate::remote::policy_pack::definition(),
+            crate::remote::policy_share::definition(),
+        ];
+        #[cfg(feature = "replication")]
+        definitions.push(crate::remote::replication::definition());
+        let defined: Vec<String> = definitions
+            .iter()
+            .filter_map(|d| d["name"].as_str().map(str::to_owned))
+            .collect();
+        let source = include_str!("server.rs");
+        for c in CAPABILITIES {
+            let RemoteTier::RemoteOnly(gate) = c.remote else {
+                continue;
+            };
+            assert!(
+                source.contains(&format!("fn {gate}(")),
+                "{}: gate {gate} is not a function of remote::server",
+                c.id
+            );
+            if c.feature.is_some_and(|f| f == "replication") && !cfg!(feature = "replication") {
+                continue;
+            }
+            assert!(
+                defined.iter().any(|name| name == c.id),
+                "{} is remote-only but has no definition()",
+                c.id
+            );
+        }
+        for name in &defined {
+            let c = capability::get(name)
+                .unwrap_or_else(|| panic!("{name} has a definition but no registry entry"));
+            assert!(
+                matches!(c.remote, RemoteTier::RemoteOnly(_)),
+                "{name} has its own definition but is not RemoteOnly"
+            );
         }
     }
 }

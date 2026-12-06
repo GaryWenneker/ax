@@ -1,6 +1,7 @@
 //! Client side of Ax remote MCP: browser sign-in (OAuth with PKCE) and the token
 //! store. It has no dependency on the indexing engine, so a small tool such as
 //! `ax-admin` can sign in to a remote Ax without linking it.
+pub mod capability;
 pub mod client;
 pub mod credentials;
 pub mod mcp_versions;
