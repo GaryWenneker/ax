@@ -748,7 +748,9 @@ async fn call_tool_and_wrap_as(
             if verbose {
                 push_error(name, msg);
             }
-            let err_val = json!({ "error": msg });
+            // `{"error": msg}` plus the ADR-002 code under `ERROR_DATA_KEY`
+            // when the cause is known (P04-R04: the stdio wire carries it).
+            let err_val = crate::tools::error_value(name, msg);
             let text = tool_result_text(&err_val);
             if records {
                 spawn_record_mcp_call(McpCallRecord {
@@ -3180,6 +3182,47 @@ mod error_codes {
         }
         let unknown = handle_request(&mut engine, "resources/list", json!({})).await;
         assert_eq!(unknown.error_code, METHOD_NOT_FOUND);
+    }
+
+    /// P04-R04: a failed tool call on the stdio wire carries the ADR-002 code
+    /// as error data next to the unchanged `error` text.
+    #[tokio::test]
+    async fn a_coded_tool_error_carries_its_taxonomy_code_on_the_wire() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        ax_core::Ax::init(dir.path()).await.unwrap();
+        let mut engine = McpEngine::with_project_root(dir.path().canonicalize().unwrap());
+        handle_request(
+            &mut engine,
+            "initialize",
+            json!({ "clientInfo": { "name": "gauntlet" } }),
+        )
+        .await;
+        let out = handle_request(
+            &mut engine,
+            "tools/call",
+            json!({ "name": "ax_budget", "arguments": { "action": "no-such-action" } }),
+        )
+        .await
+        .result
+        .expect("an isError reply");
+        assert_eq!(out["isError"], true, "{out}");
+        let structured = &out["structuredContent"];
+        assert!(
+            structured["error"]
+                .as_str()
+                .is_some_and(|e| e.starts_with("unknown action")),
+            "{out}"
+        );
+        assert_eq!(
+            structured[crate::tools::ERROR_DATA_KEY],
+            json!({ "code": "invalid" }),
+            "{out}"
+        );
+        assert_eq!(
+            crate::tools::reply_error_code("ax_budget", &out),
+            Some(crate::tools::ErrorCode::Invalid)
+        );
     }
 }
 

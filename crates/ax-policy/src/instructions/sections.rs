@@ -123,15 +123,17 @@ pub const HTTP_DENIALS: &[(u16, &str)] = &[
 pub const WRITE_GRANT_DENIAL: &str =
     "This tool needs ax:write and an explicit project write grant.";
 
-/// How a refusal looks today, before the taxonomy codes are emitted
-/// (P03-R05-F07). Every one of them is BLOCKED.
+/// How a refusal looks today (P03-R05-F07). Since P04-R02 the CLI exit
+/// status and MCP error data carry the taxonomy code where the cause is
+/// known, but these shapes are what an agent still sees. Every one of them
+/// is BLOCKED.
 pub fn denials_today(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     let http: Vec<String> = HTTP_DENIALS
         .iter()
         .map(|(status, message)| format!("{status} `{message}`"))
         .collect();
     let mut out = format!(
-        "{DENIALS_LABEL} (the codes above are not emitted yet), and each is BLOCKED as well: `ax_guard` replies `\"allowed\": false` with `violations` (`ax policy guard <path>` prints them and exits 1); an ax agent hook denies a read or write; a remote ax host answers HTTP {}, or a tool reply with `isError: true` and `{WRITE_GRANT_DENIAL}`",
+        "{DENIALS_LABEL} (not every refusal carries one of the codes above yet), and each is BLOCKED as well: `ax_guard` replies `\"allowed\": false` with `violations` (`ax policy guard <path>` prints them and exits 1); an ax agent hook denies a read or write; a remote ax host answers HTTP {}, or a tool reply with `isError: true` and `{WRITE_GRANT_DENIAL}`",
         http.join(", ")
     );
     if let Some(codes) = reference::intelligence_denials(feature_enabled) {
@@ -326,8 +328,9 @@ mod tests {
 
     #[test]
     fn todays_denial_shapes_are_listed_as_blocked() {
-        // P03-R05-F07: the taxonomy codes are not emitted yet, so the rule
-        // also names the refusals an agent really sees.
+        // P03-R05-F07: not every refusal carries a taxonomy code yet (P04-R02
+        // codes only the causes it knows), so the rule also names the
+        // refusals an agent really sees.
         let off = fallback_order();
         let on = fallback_order_for(&|_| true);
         for text in [&off, &on] {

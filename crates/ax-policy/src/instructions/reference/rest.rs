@@ -2,9 +2,10 @@
 //! remote ax host. Without one, REST is `unavailable`.
 //!
 //! The routes that serve tools are the MCP-over-HTTP route and the `rest`
-//! mappings of the registry (with their OpenAPI document). Status codes are
-//! the ones the host serves today; the taxonomy's HTTP mapping is not applied
-//! to these routes yet (P02-C01 F05).
+//! mappings of the registry (with their OpenAPI document). The intelligence
+//! route keeps the statuses it served before the taxonomy for its own codes
+//! (a compatibility table, P02-C01 F05); any other taxonomy code gets
+//! `ErrorCode::http_status` (P04-R02). The MCP route's statuses are its own.
 //!
 //! Sources mirrored here:
 //! - routes: `router` and `intelligence_routes` in `ax-mcp/src/remote/server.rs`;
@@ -18,13 +19,14 @@
 //!   `check_transport`, `check_modern_headers`, `delete` in
 //!   `remote/server.rs`;
 //! - intelligence route status codes and error body:
-//!   `ax-mcp/src/remote/intelligence_rest.rs` (`status_of`, `error_body`,
-//!   `openapi`, `query_args`) and `intelligence_rest` in `remote/server.rs`;
+//!   `ax-mcp/src/remote/intelligence_rest.rs` (`COMPATIBILITY_STATUS`,
+//!   `status_of`, `error_body`, `openapi`, `query_args`) and
+//!   `intelligence_rest` in `remote/server.rs`;
 //! - pagination: `nextCursor` in `ax-intelligence/src/dispatch.rs`;
 //! - base URL: `public_url` in `remote/config.rs` and the `remote` block the
 //!   host adds to `ax_status`.
 
-use ax_capability::{Capability, RemoteTier, CAPABILITIES};
+use ax_capability::{Capability, ErrorCode, RemoteTier, CAPABILITIES};
 
 use super::{exceptions_section, feature_on, ids, list_line, no_features, FEATURE_OFF};
 
@@ -45,8 +47,10 @@ const ROUTE_NOTES: &[(&str, &str)] = &[(
 )];
 
 /// The intelligence route's HTTP status per error `code`, as served today
-/// (`intelligence_rest::status_of` and the checks in `intelligence_rest` of
-/// `remote/server.rs`). Kept as a compatibility table (P02-C01 F05).
+/// (`intelligence_rest::COMPATIBILITY_STATUS` through `status_of`, and the
+/// checks in `intelligence_rest` of `remote/server.rs`). Kept as a
+/// compatibility table (P02-C01 F05); a taxonomy code outside it gets its
+/// taxonomy status.
 const INTELLIGENCE_STATUS: &[(u16, &str)] = &[
     (400, "`config_invalid`, `config_escalation`, `unsupported_schema_version`"),
     (403, "`permission_denied` (no `ax:admin` or admin grant)"),
@@ -259,9 +263,23 @@ pub fn errors_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
             table.join("; ")
         ));
     }
-    out.push_str(
-        "- These are the status codes served today; the capability registry's taxonomy status mapping is not applied to these routes yet.\n",
-    );
+    if rest_routes
+        .iter()
+        .any(|c| c.rest.is_some_and(|r| route_note(r.path).is_some()))
+    {
+        let taxonomy: Vec<String> = ErrorCode::ALL
+            .iter()
+            .map(|c| format!("`{}` {}", c.as_str(), c.http_status()))
+            .collect();
+        out.push_str(&format!(
+            "- The statuses above for the intelligence route's own codes are kept for compatibility. A code of the stable error taxonomy that this table does not list gets the taxonomy status: {}. The `{MCP_ROUTE}` statuses are the route's own; a failed tool there is `isError: true` in a 200 reply.\n",
+            taxonomy.join(", ")
+        ));
+    } else {
+        out.push_str(&format!(
+            "- The `{MCP_ROUTE}` statuses are the route's own; a failed tool there is `isError: true` in a 200 reply.\n"
+        ));
+    }
     out.push_str(&format!("- Pagination: none on `{MCP_ROUTE}`."));
     if rest_routes
         .iter()
@@ -334,6 +352,27 @@ mod tests {
     #[test]
     fn rest_is_unavailable_without_a_host() {
         assert!(discovery_text().contains("REST is `unavailable`"));
+    }
+
+    /// P04-R04: the text used to say the taxonomy status mapping was not
+    /// applied. Since P04-R02 the intelligence route keeps its compatibility
+    /// table and gives any other taxonomy code its taxonomy status; the text
+    /// says so, with the statuses generated from `ErrorCode`.
+    #[test]
+    fn the_taxonomy_statuses_are_stated_where_they_apply() {
+        let on = errors_text_for(&|_| true);
+        assert!(!on.contains("not applied"), "{on}");
+        assert!(on.contains("kept for compatibility"), "{on}");
+        for code in ErrorCode::ALL {
+            assert!(
+                on.contains(&format!("`{}` {}", code.as_str(), code.http_status())),
+                "{}",
+                code.as_str()
+            );
+        }
+        let off = errors_text();
+        assert!(!off.contains("not applied"), "{off}");
+        assert!(off.contains("a failed tool there is `isError: true` in a 200 reply"));
     }
 
     #[test]

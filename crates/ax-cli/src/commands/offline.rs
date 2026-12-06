@@ -572,6 +572,7 @@ fn status_text(value: &Value) -> String {
         n("storage_bytes"),
         n("storage_limit_bytes"),
     );
+    out.push_str(&lifecycle_text(value));
     if value["enabled"] == false {
         out.push_str("\noffline import is disabled in ax.json");
     }
@@ -605,6 +606,29 @@ fn status_text(value: &Value) -> String {
     }
     for w in value["configWarnings"].as_array().into_iter().flatten() {
         out.push_str(&format!("\nwarning: {}", w.as_str().unwrap_or("")));
+    }
+    out
+}
+
+/// Where the events stand (the `lifecycle` of `status_json`): `committed`
+/// is applied to ax, `pending` is spooled and not applied yet, and
+/// `unauthorized` was denied by the permissions in force at import (never
+/// applied, never retried automatically). Empty without a lifecycle.
+fn lifecycle_text(value: &Value) -> String {
+    let Some(lifecycle) = value.get("lifecycle").filter(|l| l.is_object()) else {
+        return String::new();
+    };
+    let n = |k: &str| lifecycle[k].as_u64().unwrap_or(0);
+    let mut out = format!(
+        "\ncommitted {}, not yet applied {}, unauthorized {}",
+        n("committed"),
+        n("pending"),
+        n("unauthorized"),
+    );
+    if n("unauthorized") > 0 {
+        out.push_str(
+            "\nunauthorized events were denied by current permissions at import; they wait in conflicts/ for review and are not applied or retried automatically",
+        );
     }
     out
 }
@@ -809,4 +833,45 @@ async fn upload(
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(lifecycle: Value) -> Value {
+        json!({
+            "spool": "/p/.ax/offline",
+            "enabled": true,
+            "status": {"pending": 2, "pending_incomplete": 0, "processing": 0,
+                       "conflicts": 3, "unauthorized": 1, "committed": 4,
+                       "rejected": 0, "synced": 4},
+            "lifecycle": lifecycle,
+            "sync": {},
+            "configWarnings": [],
+        })
+    }
+
+    /// P04-R04: the status text shows the R03 lifecycle counts, so a person
+    /// sees what is applied, what still waits and what permissions denied.
+    #[test]
+    fn status_text_shows_committed_pending_and_unauthorized() {
+        let text = status_text(&value(json!({
+            "pending": 2, "committed": 4, "unauthorized": 1, "conflicts": 2, "rejected": 0
+        })));
+        assert!(
+            text.contains("committed 4, not yet applied 2, unauthorized 1"),
+            "{text}"
+        );
+        assert!(text.contains("denied by current permissions"), "{text}");
+        let quiet = status_text(&value(json!({
+            "pending": 0, "committed": 1, "unauthorized": 0, "conflicts": 0, "rejected": 0
+        })));
+        assert!(quiet.contains("committed 1, not yet applied 0, unauthorized 0"));
+        assert!(!quiet.contains("denied by current permissions"));
+        // An older status without a lifecycle still renders.
+        let old = status_text(&value(Value::Null));
+        assert!(!old.contains("committed"), "{old}");
+        assert!(old.contains("pending 2 (0 incomplete)"), "{old}");
+    }
 }

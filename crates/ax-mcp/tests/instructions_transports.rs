@@ -125,6 +125,17 @@ fn dispatched(arms: &BTreeSet<String>, id: &str) -> bool {
     arms.contains(id) || id.starts_with("ax_neural_")
 }
 
+/// The MCP reference names the error data key the server really sends
+/// (ax-policy cannot depend on ax-mcp, so it keeps its own copy).
+#[test]
+fn the_documented_error_data_key_is_the_one_the_server_sends() {
+    assert_eq!(
+        reference::mcp::ERROR_DATA_KEY,
+        ax_mcp::tools::ERROR_DATA_KEY
+    );
+    assert!(reference::mcp::errors_text().contains(ax_mcp::tools::ERROR_DATA_KEY));
+}
+
 #[test]
 fn every_tool_an_mcp_text_names_as_callable_is_dispatched() {
     let arms = dispatch_arms();
@@ -467,7 +478,7 @@ async fn without_the_feature_no_intelligence_route_is_named_or_served() {
 #[cfg(feature = "intelligence")]
 mod intelligence {
     use super::*;
-    use ax_mcp::remote::intelligence_rest::{openapi, status_of};
+    use ax_mcp::remote::intelligence_rest::{openapi, status_of, COMPATIBILITY_STATUS};
 
     #[tokio::test]
     async fn the_openapi_path_the_text_names_is_served_and_describes_the_route() {
@@ -546,18 +557,29 @@ mod intelligence {
         codes
     }
 
-    /// The codes `status_of` names explicitly.
+    /// The codes `status_of` answers with their own status, not the
+    /// default one. P04-R02 moved them out of the function body into
+    /// `COMPATIBILITY_STATUS`, which left the old parse of `status_of` with
+    /// nothing to find (P04-R04 restores the check): read the table itself,
+    /// pin that `status_of` serves every entry as listed, and keep the
+    /// entries that differ from the default status (the ones the
+    /// instructions must name; the others are "any other code").
     fn status_of_codes() -> BTreeSet<String> {
-        let source = include_str!("../src/remote/intelligence_rest.rs");
-        let start = source.find("pub fn status_of(").expect("status_of");
-        let rest = &source[start..];
-        let end = rest.find("_ =>").expect("the default arm");
-        rest[..end]
-            .split('"')
-            .skip(1)
-            .step_by(2)
-            .map(str::to_string)
-            .collect()
+        let default = status_of("a_code_nobody_uses").as_u16();
+        let mut listed = BTreeSet::new();
+        let mut codes = BTreeSet::new();
+        for (code, status) in COMPATIBILITY_STATUS {
+            assert_eq!(status_of(code).as_u16(), *status, "`{code}`");
+            assert!(listed.insert(*code), "`{code}` listed twice");
+            if *status != default {
+                codes.insert(code.to_string());
+            }
+        }
+        assert!(
+            codes.len() >= 10,
+            "the compatibility table looks wrong: {codes:?}"
+        );
+        codes
     }
 
     /// `text` without the parts in parentheses.

@@ -656,6 +656,10 @@ pub struct UploadReport {
     pub deferred: usize,
     pub conflicts: usize,
     pub rejected: usize,
+    /// Denied by the server's permissions at import (receipt
+    /// `unauthorized`). Kept in `conflicts/` for review as the local engine
+    /// does, never retried automatically; not counted in `conflicts`.
+    pub unauthorized: usize,
     /// Events the server answered without a usable receipt; kept pending.
     pub unanswered: usize,
     /// The transport error that stopped the upload; claimed events went back.
@@ -787,12 +791,18 @@ where
                             report.conflicts += 1;
                             Some(SpoolDir::Conflicts)
                         }
+                        // As the local engine: pending review in
+                        // `conflicts/`, not rejected. Permissions may change;
+                        // a person retries or dismisses it.
+                        ReceiptStatus::Unauthorized => {
+                            report.unauthorized += 1;
+                            Some(SpoolDir::Conflicts)
+                        }
                         ReceiptStatus::Deferred => {
                             report.deferred += 1;
                             None
                         }
                         ReceiptStatus::Rejected
-                        | ReceiptStatus::Unauthorized
                         | ReceiptStatus::UnsupportedVersion
                         | ReceiptStatus::InvalidProject => {
                             report.rejected += 1;
@@ -1109,6 +1119,37 @@ mod tests {
         assert_eq!(sizes, vec![2, 2, 1]);
         let s = spool.status(SystemTime::now()).unwrap();
         assert_eq!((s.pending, s.synced), (0, 5));
+    }
+
+    /// P04-R04: a remote `unauthorized` receipt files the event in
+    /// `conflicts/` for review, as the local import path does, not in
+    /// `rejected/`.
+    #[test]
+    fn a_remote_unauthorized_receipt_waits_in_conflicts() {
+        let (_d, spool) = spool();
+        let e = event(0, json!({"body": "a"}));
+        spool.publish(&e).unwrap();
+        let report = block_on(upload(&spool, "client", 10, |batch| {
+            std::future::ready(Ok(server_receipts(&batch, ReceiptStatus::Unauthorized)))
+        }))
+        .unwrap();
+        assert_eq!(report.unauthorized, 1);
+        assert_eq!((report.conflicts, report.rejected), (0, 0));
+        let s = spool.status(SystemTime::now()).unwrap();
+        assert_eq!((s.pending, s.rejected), (0, 0));
+        assert_eq!((s.conflicts, s.unauthorized), (1, 1));
+        assert_eq!(
+            spool.receipt(&e.event_id).unwrap().unwrap().status,
+            ReceiptStatus::Unauthorized
+        );
+        // Not picked up again by a later upload.
+        let mut sent = 0;
+        block_on(upload(&spool, "client", 10, |batch| {
+            sent += batch.len();
+            std::future::ready(Ok(server_receipts(&batch, ReceiptStatus::Accepted)))
+        }))
+        .unwrap();
+        assert_eq!(sent, 0);
     }
 
     #[test]

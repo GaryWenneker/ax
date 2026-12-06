@@ -11,8 +11,12 @@
 //!   (`resolve_tool_allowlist_from`, `tool_allowed`);
 //! - which listed tools need project policy: `ToolHandler::list_tools` in
 //!   `ax-mcp/src/tools.rs`;
-//! - the failure shape: `ax-mcp/src/server.rs` (`wrap_call_tool_result`) and
+//! - the failure shape: `ax-mcp/src/server.rs` (`wrap_call_tool_result`,
+//!   `call_tool_and_wrap_as` building the value with `tools::error_value`) and
 //!   the `unknown tool` arm of `ToolHandler::call_tool`;
+//! - the error data key: `ax_mcp::tools::ERROR_DATA_KEY` ([`ERROR_DATA_KEY`]
+//!   here; ax-policy cannot depend on ax-mcp, so
+//!   `ax-mcp/tests/instructions_transports.rs` pins that the two agree).
 //! - the structured error body of `ax_intelligence`:
 //!   `ax-intelligence/src/dispatch.rs` (`failure`).
 
@@ -30,6 +34,10 @@ pub const LIST_METHOD: &str = "tools/list";
 /// Listed by `tools/list` only when the project has policy
 /// (`ToolHandler::list_tools`).
 const LISTED_WITH_POLICY: &[&str] = &["ax_rules", "ax_skill", "ax_guard"];
+
+/// The `structuredContent` key of a failed call's taxonomy code
+/// (`ax_mcp::tools::ERROR_DATA_KEY`).
+pub const ERROR_DATA_KEY: &str = "errorData";
 
 /// Tools whose failure text is a JSON object with an error code.
 const STRUCTURED_ERRORS: &[&str] = &["ax_intelligence"];
@@ -160,7 +168,7 @@ pub fn errors_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         .collect();
     if !structured.is_empty() {
         out.push_str(&format!(
-            "- {}: the failure text is a JSON object `{{\"error\": {{\"code\": \"<code>\", \"message\": \"<text>\"}}}}`. The code is that tool's own (for example `disabled`, `budget_exceeded`, `rate_limited`), not a taxonomy code.\n",
+            "- {}: the failure text is a JSON object `{{\"error\": {{\"code\": \"<code>\", \"message\": \"<text>\"}}}}`. The code is that tool's own (for example `disabled`, `budget_exceeded`, `rate_limited`); its taxonomy code is in the error data below.\n",
             structured.join(", ")
         ));
     }
@@ -169,10 +177,11 @@ pub fn errors_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         .map(|c| format!("`{}` ({})", c.as_str(), meaning(*c)))
         .collect();
     out.push_str(&format!(
-        "- Stable error taxonomy, defined in the capability registry but not yet emitted by any tool: {}.\n",
+        "- Error data: when the cause is known, `structuredContent` also carries `{ERROR_DATA_KEY}: {{\"code\": \"<code>\"}}` with a code of the stable error taxonomy; a failure whose cause is not known has no `{ERROR_DATA_KEY}`. A client that gets no `structuredContent` reads the text. Codes: {}.\n",
         codes.join("; ")
     ));
-    // P03-R05-F07: how a refusal looks before the taxonomy is emitted.
+    // P03-R05-F07: how a refusal looks. The taxonomy code (P04-R02) is
+    // carried as error data on top of these replies, not instead of them.
     out.push_str(
         "- Refusals today (BLOCKED: report and stop; never retry over another transport): `ax_guard` replies `\"allowed\": false` with `violations` (rule id and message); an ax agent hook denies a read or write through the client's own deny decision",
     );
@@ -205,6 +214,23 @@ pub fn reference(feature_enabled: &dyn Fn(&str) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P04-R04: the error data is on the wire since P04-R02 (stdio wiring in
+    /// P04-R04), so the text no longer calls the taxonomy "not yet emitted";
+    /// it names the key and every code.
+    #[test]
+    fn the_error_data_key_and_every_code_are_named() {
+        let text = errors_text();
+        assert!(!text.contains("not yet emitted"), "{text}");
+        assert!(text.contains(&format!("`{ERROR_DATA_KEY}: {{\"code\": \"<code>\"}}`")));
+        for code in ErrorCode::ALL {
+            assert!(
+                text.contains(&format!("`{}`", code.as_str())),
+                "{}",
+                code.as_str()
+            );
+        }
+    }
 
     #[test]
     fn listed_with_policy_and_structured_error_tools_are_registered() {

@@ -8,9 +8,12 @@
 //! - `ax tool`: `ax-cli/src/commands/tool_cmd.rs` (name prefixing,
 //!   `--args`/`--args-stdin`, `--session`, `--path`, `--json`, `--list`, and
 //!   `isError` turning into an error);
-//! - exit codes: `ax-cli/src/main.rs` (an `Err` exits 1, clap usage errors,
-//!   the deferred status) and `ax-cli/src/commands/mcp.rs` (`ax mcp audit`
-//!   exits 2 on critical findings).
+//! - exit codes: `ax-cli/src/main.rs` (`error_exit`: an error marked with a
+//!   taxonomy code exits with `ErrorCode::cli_exit_code`, an unmarked `Err`
+//!   exits 1; clap usage errors; the deferred status), `tool_cmd.rs`
+//!   (`reply_failure`/`rpc_failure` map the cause of a failed call) and
+//!   `ax-cli/src/commands/mcp.rs` (`ax mcp audit` exits 2 on critical
+//!   findings).
 
 use ax_capability::{Capability, ErrorCode, CAPABILITIES};
 
@@ -146,7 +149,7 @@ pub fn errors_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     let mut out = String::from("### Exit codes (CLI)\n");
     out.push_str("- 0: success.\n");
     out.push_str(
-        "- 1: failure. Any command error, with the message on stderr. `ax tool` exits 1 when the reply has `isError: true` (the reply is printed first) and when `--args` is not a JSON object.\n",
+        "- 1: failure. A command error whose cause has no taxonomy code, with the message on stderr. `ax tool` exits 1 when the reply has `isError: true` and its cause is not known (the reply is printed first).\n",
     );
     out.push_str(
         "- 2: a usage error from the argument parser, and `ax mcp audit` when it finds critical issues.\n",
@@ -162,9 +165,18 @@ pub fn errors_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         .map(|c| format!("`{}` keeps {}", c.as_str(), c.cli_exit_code()))
         .collect();
     out.push_str(&format!(
-        "- Reserved taxonomy exit codes, defined in the capability registry but not yet emitted by the CLI: {}; {}. Until then, treat every non-zero exit other than 2 as failure and read the message.\n",
+        "- Taxonomy exit codes, from the capability registry: a command error with a known cause exits with its code: {}; {}. Commands that do not know the cause still exit 1, so treat every non-zero exit other than 2 as failure and read the message.\n",
         additive.join(", "),
         kept.join(", ")
+    ));
+    out.push_str(&format!(
+        "- `ax tool` maps the cause of a failed call: an `isError: true` reply exits with the code in its error data (else the code of its error text); a request refused before the tool ran exits with its error data code, rejected arguments `{}` ({}), an unknown method `{}` ({}); `--args` that is not a JSON object is `{}` ({}).\n",
+        ErrorCode::Invalid.as_str(),
+        ErrorCode::Invalid.cli_exit_code(),
+        ErrorCode::Unsupported.as_str(),
+        ErrorCode::Unsupported.cli_exit_code(),
+        ErrorCode::Invalid.as_str(),
+        ErrorCode::Invalid.cli_exit_code(),
     ));
     out.push_str(
         "- Refusals today (BLOCKED: report and stop; never retry over another transport): `ax policy guard <path>` prints each violation as `<rule id>: <message>` on stderr and exits 1; `ax tool ax_guard` replies `\"allowed\": false` with `violations`",
@@ -231,6 +243,18 @@ mod tests {
         assert!(text.contains("- 0: success."));
         assert!(text.contains("- 1: failure."));
         assert!(text.contains("- 2: a usage error"));
-        assert!(text.contains("not yet emitted by the CLI"));
+        // P04-R02 wired the taxonomy exit codes into the CLI (`error_exit`,
+        // `ax tool`), so the text no longer calls them reserved; it states
+        // the codes the CLI now exits with.
+        assert!(!text.contains("not yet emitted"));
+        assert!(text.contains("a command error with a known cause exits with its code"));
+        for code in ErrorCode::ALL {
+            assert!(
+                text.contains(&format!("`{}`", code.as_str())),
+                "{} missing",
+                code.as_str()
+            );
+        }
+        assert!(text.contains("`ax tool` maps the cause of a failed call"));
     }
 }

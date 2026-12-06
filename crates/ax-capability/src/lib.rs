@@ -702,9 +702,10 @@ pub fn is_remote_admin_mutating(id: &str) -> bool {
 /// CLI exit codes 0, 1 and 2 keep their meaning: 0 success, 1 generic
 /// failure (which [`ErrorCode::Internal`] keeps), 2 a usage error (clap) or a
 /// gate that found critical issues (`ax mcp audit`). No code maps to 0 or 2;
-/// the new states are additive from 3. No error path uses these mappings yet:
-/// tools keep their current error text and exit codes until a later round
-/// wires them in.
+/// the new states are additive from 3. Where the cause is known, the CLI
+/// exits with these codes, MCP error data carries the code, and the REST
+/// intelligence route uses the HTTP status for a code outside its
+/// compatibility table (P04-R02); other errors keep their text and exit 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
     /// The operation does not exist in this build or version.

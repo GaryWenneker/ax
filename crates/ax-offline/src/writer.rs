@@ -251,8 +251,19 @@ impl Writer {
     }
 }
 
+/// The reason a [`Failure`] gives for an event the spool refused because it
+/// contains a credential.
+pub const CREDENTIAL_REFUSED: &str = "credentials detected; event not written";
+
 /// How a spool error maps onto the transport rules.
+///
+/// A credential in the event is a refusal by policy (taxonomy `prohibited`,
+/// as a blocked secret is elsewhere): the chain stops in `BLOCKED` and the
+/// reason says so, instead of passing for a serialization failure.
 pub fn spool_failure(error: SpoolError) -> Failure {
+    if error.is_credential_refusal() {
+        return Failure::PolicyDenied(CREDENTIAL_REFUSED.into());
+    }
     match error {
         SpoolError::Disabled => Failure::PolicyDenied("offline persistence disabled".into()),
         SpoolError::ProjectMismatch => Failure::WrongProject,
@@ -490,6 +501,48 @@ mod tests {
             |_| Err(Failure::MissingExecutable),
         );
         assert_eq!(outcome.mode, Mode::Blocked);
+    }
+
+    /// P04-R04: a credential refused at capture is reported as such
+    /// (BLOCKED, `prohibited`), not as a serialization failure, and nothing
+    /// is written.
+    #[test]
+    fn a_credential_refusal_is_its_own_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = writer(dir.path());
+        let event = w.prepare(
+            EventType::DecisionRecorded,
+            json!({"body": "deploy with ghp_abcdefghijklmnopqrstuvwxyz0123456789"}),
+            vec![],
+        );
+        let refused = w.publish(&event).unwrap_err();
+        assert!(refused.is_credential_refusal(), "{refused}");
+        let failure = spool_failure(refused);
+        assert_eq!(failure, Failure::PolicyDenied(CREDENTIAL_REFUSED.into()));
+        assert_eq!(failure.error_code(), ax_capability::ErrorCode::Prohibited);
+        let outcome = w.persist(
+            &event,
+            Permissions::default(),
+            &mut Availability::default(),
+            |_| Err(Failure::Unavailable("down".into())),
+            |_| Err(Failure::MissingExecutable),
+        );
+        assert_eq!(outcome.mode, Mode::Blocked);
+        assert_eq!(outcome.acknowledged_by, None);
+        assert_eq!(
+            outcome.attempts.last().map(|a| (a.transport, a.failure)),
+            Some((Transport::Spool, Some("policy_denied")))
+        );
+        let pending = w
+            .spool()
+            .dir(crate::SpoolDir::Pending)
+            .join(format!("{}.json", event.event_id));
+        assert!(!pending.exists());
+        // Other errors keep their mapping.
+        assert_eq!(
+            spool_failure(SpoolError::Disabled),
+            Failure::PolicyDenied("offline persistence disabled".into())
+        );
     }
 
     #[test]
