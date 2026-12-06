@@ -1,0 +1,7 @@
+{"round":"P05-R01","phase":"P05","steps":["A","B","C"],"base":"f44df444","agent_commits":["b0e57c81"],"integrated":["82db03d9"],
+ "api":{"config":"Mode{Mcp,CliOnly}; Integrations{ides,mode,recorded}; integrations(root); record_integrations(root,&Integrations); KNOWN_INTEGRATIONS; validate_integrations","seeding":"GROUPS; group_names; GroupState; SeedingStatus.groups; Request.enable_groups/disable_groups"},
+ "behaviour":{"groups":"18 Command Center ids incl. supply-chain; every catalog template has group:; disable wins; enable pulls deps; unknown group exit 9","integrations":"init records ides+mode when the IDE question was answered; configure --integrations/--mode records only; ax_seeding integrations action is read-only, changes via apply (ides/mode) so remote write gating holds","essential":"ESSENTIAL_IDS ax, ax-cli excluded from catalogs","upgrade":"pre-group byte-identical copies count as ax's own; seedVersion not bumped","C01-F04":"whole_removal for remove_internal; record_lock records only ax-own bytes"},
+ "for_R03":["TARGETS could derive from KNOWN_INTEGRATIONS","mode switch must remove other-family MCP configs","event_source read_only_call lacks ax_seeding integrations","docs for new flags","ensure_inactive still per-file (I/O mid-failure edge)"],
+ "open_for_owner":["supply-chain group absent from data/skill-groups.json"],
+ "unverified":"no compiler run (owner rule); listed in agent report",
+ "builds_run":[]}

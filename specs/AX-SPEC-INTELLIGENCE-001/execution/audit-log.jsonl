@@ -83,3 +83,4 @@
 {"ts":"2026-12-06T18:18:31Z","event":"boundary.end","phase":"P04-C02 recheck","sha":"2e992017","result":"PASS","evidence":"evidence/P04-C02-recheck-2e99201"}
 {"ts":"2026-12-06T18:18:31Z","event":"phase.verified","phase":"P04"}
 {"ts":"2026-12-06T18:48:56Z","event":"phase.start","phase":"P05","plan":"plans/P05-plan.md"}
+{"ts":"2026-12-06T19:04:43Z","event":"round.integrated","round":"P05-R01","commits":["82db03d9"]}
