@@ -170,7 +170,7 @@ Fresh run on `395dbf8f` (2026-12-06), the gated round-24 commit, with the workin
 
 ## Open
 
-- The release rebuild waits for the owner's yes.
+- Release rebuild done on 2026-12-06 after the owner's yes, on `590352ae`: `slim/build.sh native` gave `ax 2026.3.0 (headless)` (46 MB, linux x86_64), `cargo build --locked --release -p ax-admin` gave `ax-admin 2026.3.0`; `target-slim` and `slim/dist` were removed afterwards. Nothing was published or deployed.
 - The deviations above wait for the owner's review in [SPEC-10-revision-note.md](SPEC-10-revision-note.md).
 - The pink-gate items P1 to P8 are paused for the owner.
 - The after-phase fix batch above is done; the palette stories in `admin.spec.ts` were not run.
