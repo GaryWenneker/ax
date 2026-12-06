@@ -69,3 +69,4 @@
 {"ts":"2026-12-06T15:00:01Z","event":"boundary.end","phase":"P03-C04 recheck","sha":"aaf9f922","result":"FAIL (clippy 2); audit PASS","evidence":"evidence/P03-C04-recheck-aaf9f92"}
 {"ts":"2026-12-06T15:03:22Z","event":"boundary.end","phase":"P03-C05 recheck","sha":"04aaa737","result":"PASS","evidence":"evidence/P03-C05-recheck-04aaa73"}
 {"ts":"2026-12-06T15:03:22Z","event":"phase.verified","phase":"P03"}
+{"ts":"2026-12-06T15:07:22Z","event":"phase.start","phase":"P04","plan":"plans/P04-plan.md"}
