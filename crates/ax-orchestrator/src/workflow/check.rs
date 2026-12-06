@@ -85,13 +85,24 @@ pub fn problems(workflow: &Workflow) -> Vec<Problem> {
 }
 
 pub(super) fn analyse(workflow: &Workflow) -> Analysis {
-    analyse_with(workflow, &BTreeSet::new())
+    analyse_with(workflow, &Unread::default())
 }
 
-/// [`analyse`], where the nodes named in `opaque` stand in for nodes that
-/// cannot be read: what their settings decide (the output a guard or a
-/// mapping reads) is not checked against them (10-R21 S1-S4).
-fn analyse_with(workflow: &Workflow, opaque: &BTreeSet<String>) -> Analysis {
+/// The stand-ins for nodes that cannot be read, by their index in the
+/// workflow's nodes.
+#[derive(Default)]
+struct Unread {
+    /// Every stand-in.
+    at: BTreeSet<usize>,
+    /// The stand-ins whose `needs` could not be read: what they need is not known.
+    needs: BTreeSet<usize>,
+}
+
+/// [`analyse`], where the nodes in `unread` stand in for nodes that cannot
+/// be read: what their settings decide (the output a guard or a mapping
+/// reads, and what they need when their needs cannot be read) is not checked
+/// against them (10-R21 S1-S4, 10-R22 S1-S3).
+fn analyse_with(workflow: &Workflow, unread: &Unread) -> Analysis {
     let mut found = Vec::new();
     if !valid_id(&workflow.id) {
         found.push(top(
@@ -104,7 +115,9 @@ fn analyse_with(workflow: &Workflow, opaque: &BTreeSet<String>) -> Analysis {
     }
     check_inputs(&workflow.inputs, &mut found);
     let mut by_id: BTreeMap<&str, &Node> = BTreeMap::new();
-    for node in &workflow.nodes {
+    let mut index_of: BTreeMap<&str, usize> = BTreeMap::new();
+    for (index, node) in workflow.nodes.iter().enumerate() {
+        index_of.insert(node.id.as_str(), index);
         if by_id.insert(node.id.as_str(), node).is_some() {
             found.push(at(
                 &node.id,
@@ -113,12 +126,19 @@ fn analyse_with(workflow: &Workflow, opaque: &BTreeSet<String>) -> Analysis {
             ));
         }
     }
+    // An id is opaque when the node it names (the last with that id, as in
+    // `by_id`) is a stand-in.
+    let opaque: BTreeSet<&str> = index_of
+        .iter()
+        .filter(|(_, index)| unread.at.contains(index))
+        .map(|(id, _)| *id)
+        .collect();
     let needed: BTreeSet<&str> = workflow
         .nodes
         .iter()
         .flat_map(|node| node.needs.iter().map(String::as_str))
         .collect();
-    for node in &workflow.nodes {
+    for (index, node) in workflow.nodes.iter().enumerate() {
         let id = node.id.as_str();
         if !valid_id(id) {
             found.push(at(id, "id", format!("node id {id:?} is not valid")));
@@ -135,8 +155,13 @@ fn analyse_with(workflow: &Workflow, opaque: &BTreeSet<String>) -> Analysis {
             }
         }
         // Connectivity: in a graph of more than one node, a node that needs
-        // none and that none needs is reached by nothing.
-        if workflow.nodes.len() > 1 && node.needs.is_empty() && !needed.contains(id) {
+        // none and that none needs is reached by nothing. While a node's needs
+        // cannot be read, it may need any node, so this waits.
+        if workflow.nodes.len() > 1
+            && unread.needs.is_empty()
+            && node.needs.is_empty()
+            && !needed.contains(id)
+        {
             found.push(at(
                 id,
                 "needs",
@@ -151,14 +176,21 @@ fn analyse_with(workflow: &Workflow, opaque: &BTreeSet<String>) -> Analysis {
                     "when.node",
                     format!("its guard tests {}, which does not exist", when.node),
                 )),
-                Some(_) if !node.needs.contains(&when.node) => found.push(at(
-                    id,
-                    "when",
-                    format!("it tests {}, so it must also need it", when.node),
-                )),
-                Some(tested) => {
-                    check_guard(node, when, tested, opaque.contains(&when.node), &mut found)
+                Some(_) if !unread.needs.contains(&index) && !node.needs.contains(&when.node) => {
+                    found.push(at(
+                        id,
+                        "when",
+                        format!("it tests {}, so it must also need it", when.node),
+                    ))
                 }
+
+                Some(tested) => check_guard(
+                    node,
+                    when,
+                    tested,
+                    opaque.contains(when.node.as_str()),
+                    &mut found,
+                ),
             }
         }
     }
@@ -225,7 +257,7 @@ fn analyse_with(workflow: &Workflow, opaque: &BTreeSet<String>) -> Analysis {
         };
         for mapping in mappings(prompt) {
             if let Some(problem) =
-                check_mapping(workflow, node, &mapping.token, mine, &by_id, opaque)
+                check_mapping(workflow, node, &mapping.token, mine, &by_id, &opaque)
             {
                 found.push(problem);
             }
@@ -422,30 +454,32 @@ fn check_guard(node: &Node, when: &When, tested: &Node, opaque: bool, found: &mu
             "a guard on a field reads a completed node, not a failed one".into(),
         );
     }
-    if opaque {
-        // The tested node cannot be read yet: its output is not known.
-        return;
-    }
-    let Some(schema) = output_schema(tested) else {
-        return problem(
-            "when.field",
-            format!("its guard reads {}, which declares no output", tested.id),
-        );
-    };
-    let Some(declared) = field_schema(schema, field) else {
-        return problem(
-            "when.field",
-            format!(
-                "its guard reads field {field}, which the output of {} does not declare",
-                tested.id
-            ),
-        );
+    // Whether the field is a number, from the tested node's output; not known
+    // while that node cannot be read, so only its op and value are checked.
+    let numeric = if opaque {
+        None
+    } else {
+        let Some(schema) = output_schema(tested) else {
+            return problem(
+                "when.field",
+                format!("its guard reads {}, which declares no output", tested.id),
+            );
+        };
+        let Some(declared) = field_schema(schema, field) else {
+            return problem(
+                "when.field",
+                format!(
+                    "its guard reads field {field}, which the output of {} does not declare",
+                    tested.id
+                ),
+            );
+        };
+        Some(matches!(
+            declared.get("type").and_then(Value::as_str),
+            Some("number" | "integer")
+        ))
     };
     let op = when.op();
-    let numeric = matches!(
-        declared.get("type").and_then(Value::as_str),
-        Some("number" | "integer")
-    );
     match (op, &when.value) {
         (GuardOp::Exists, _) => {}
         (GuardOp::Eq | GuardOp::Ne, None) => {
@@ -460,7 +494,7 @@ fn check_guard(node: &Node, when: &When, tested: &Node, opaque: bool, found: &mu
             problem("when.value", "guard op in needs a list as its value".into());
         }
         (GuardOp::Lt | GuardOp::Le | GuardOp::Gt | GuardOp::Ge, Some(Value::Number(_)))
-            if numeric => {}
+            if numeric != Some(false) => {}
         (GuardOp::Lt | GuardOp::Le | GuardOp::Gt | GuardOp::Ge, _) => {
             problem(
                 "when.op",
@@ -479,7 +513,7 @@ fn check_mapping(
     token: &str,
     ancestors: &BTreeSet<&str>,
     by_id: &BTreeMap<&str, &Node>,
-    opaque: &BTreeSet<String>,
+    opaque: &BTreeSet<&str>,
 ) -> Option<Problem> {
     let id = node.id.as_str();
     let problem = |text: String| Some(at(id, "prompt", text));
@@ -662,27 +696,39 @@ pub async fn check(registry: &Registry, body: &Value) -> Result<Vec<Problem>> {
     };
     // What the unread nodes' settings decide waits until they read; the
     // rest of them (id, needs, guard) and every other node are checked.
-    let opaque: BTreeSet<String> = unread
-        .iter()
-        .map(|(index, _)| workflow.nodes[*index].id.clone())
-        .collect();
-    found.extend(analyse_with(&workflow, &opaque).problems);
+    let stand_ins = Unread {
+        at: unread.iter().map(|u| u.index).collect(),
+        needs: unread
+            .iter()
+            .filter(|u| u.needs_unknown)
+            .map(|u| u.index)
+            .collect(),
+    };
+    found.extend(analyse_with(&workflow, &stand_ins).problems);
     for (index, node) in workflow.nodes.iter().enumerate() {
-        if unread.iter().any(|(at, _)| *at == index) {
+        if stand_ins.at.contains(&index) {
             continue;
         }
         found.extend(agent_problems(registry, node).await?);
     }
-    found.extend(unread.into_iter().map(|(_, problem)| problem));
+    found.extend(unread.into_iter().map(|u| u.problem));
     Ok(found)
 }
 
-/// The nodes of a body that cannot be read on their own, each by its index
-/// with a problem on it (named by its field when the reader says which), and
-/// the body with each of them in place as an approval node with what of it
-/// can be read (its id, the names it needs, its guard), so it and the other
-/// nodes can be checked.
-fn unread_nodes(mut body: Value) -> (Value, Vec<(usize, Problem)>) {
+/// A node of a body that cannot be read on its own: its index, the problem
+/// on it, and whether its `needs` could not be read either.
+struct UnreadNode {
+    index: usize,
+    problem: Problem,
+    needs_unknown: bool,
+}
+
+/// The nodes of a body that cannot be read on their own, each with a problem
+/// on it (named by its field when the reader says which), and the body with
+/// each of them in place as an approval node with what of it can be read
+/// (its id, the names it needs, its guard), so it and the other nodes can be
+/// checked.
+fn unread_nodes(mut body: Value) -> (Value, Vec<UnreadNode>) {
     let mut found = Vec::new();
     let Some(Value::Array(nodes)) = body.get_mut("nodes") else {
         return (body, found);
@@ -695,28 +741,51 @@ fn unread_nodes(mut body: Value) -> (Value, Vec<(usize, Problem)>) {
             continue;
         };
         let error = error.to_string();
-        let field = if let Some(rest) = error.strip_prefix("missing field `") {
-            rest.split('`').next().unwrap_or_default().to_string()
+        // Needs that are not a list of names, when the node reads without them.
+        let needs_wrong = node.get("needs").is_some_and(
+            |needs| !matches!(needs, Value::Array(names) if names.iter().all(Value::is_string)),
+        ) && {
+            let mut without = node.clone();
+            if let Some(map) = without.as_object_mut() {
+                map.remove("needs");
+            }
+            serde_json::from_value::<Node>(without).is_ok()
+        };
+        let (field, message) = if needs_wrong {
+            (
+                "needs".to_string(),
+                format!("needs is a list of node ids: this node cannot be read: {error}"),
+            )
+        } else if let Some(rest) = error.strip_prefix("missing field `") {
+            let field = rest.split('`').next().unwrap_or_default().to_string();
+            if field == "kind" {
+                (field, format!("this node cannot be read: {error}"))
+            } else {
+                let message = format!("{field} is required: this node cannot be read without it");
+                (field, message)
+            }
         } else if error.contains("variant") || error.contains("tag") {
-            "kind".to_string()
+            (
+                "kind".to_string(),
+                format!("this node cannot be read: {error}"),
+            )
         } else {
-            String::new()
+            (String::new(), format!("this node cannot be read: {error}"))
         };
-        let message = if field.is_empty() || error.starts_with("missing field") && field == "kind" {
-            format!("this node cannot be read: {error}")
-        } else if error.starts_with("missing field") {
-            format!("{field} is required: this node cannot be read without it")
-        } else {
-            format!("this node cannot be read: {error}")
-        };
-        found.push((index, at(&id, field, message)));
         let mut stand_in = Map::new();
-        stand_in.insert("id".into(), Value::String(id));
+        stand_in.insert("id".into(), Value::String(id.clone()));
         stand_in.insert("kind".into(), Value::String("approval".into()));
-        let needs: Vec<Value> = match node.get("needs") {
-            Some(Value::Array(needs)) => needs.iter().filter(|n| n.is_string()).cloned().collect(),
-            Some(need @ Value::String(_)) => vec![need.clone()],
-            _ => Vec::new(),
+        // A list's names are what it needs (an entry that is not a name names
+        // no node); a bare name is one need; anything else says nothing of
+        // what it needs.
+        let (needs, needs_unknown): (Vec<Value>, bool) = match node.get("needs") {
+            None => (Vec::new(), false),
+            Some(Value::Array(needs)) => (
+                needs.iter().filter(|n| n.is_string()).cloned().collect(),
+                false,
+            ),
+            Some(need @ Value::String(_)) => (vec![need.clone()], false),
+            Some(_) => (Vec::new(), true),
         };
         if !needs.is_empty() {
             stand_in.insert("needs".into(), Value::Array(needs));
@@ -727,6 +796,11 @@ fn unread_nodes(mut body: Value) -> (Value, Vec<(usize, Problem)>) {
             }
         }
         *node = Value::Object(stand_in);
+        found.push(UnreadNode {
+            index,
+            problem: at(&id, field, message),
+            needs_unknown,
+        });
     }
     (body, found)
 }

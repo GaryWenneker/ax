@@ -323,18 +323,19 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
     setSelection(null);
   };
 
-  const link = (from: string, to: string) => {
+  const link = (from: string, to: string): boolean => {
     const result = connect(doc, from, to);
     setConnectFrom(null);
     if ('error' in result) {
       setStatus(result.error);
-      return;
+      return false;
     }
     edit((d) => {
       const again = connect(d, from, to);
       return 'doc' in again ? again.doc : d;
     }, `Connected: ${to} needs ${from}.`);
     setSelection({ type: 'edge', from, to });
+    return true;
   };
 
   const relayout = () => {
@@ -367,8 +368,9 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
       if (key === 'Escape') {
         if (connectFrom) { setConnectFrom(null); setStatus('Connect mode stopped.'); return true; }
         if (selected) {
-          // From the panel, focus goes to what was selected (review 10-R12 A2): the panel shows the workflow next.
-          if (inPanel(event.target)) focusNext.current = selected.type === 'node' ? { type: 'node', id: selected.id } : { type: 'edge', from: selected.from, to: selected.to };
+          // From the panel or the toolbar, focus goes to what was selected (review 10-R12 A2, 10-R22 A3): the panel
+          // shows the workflow next, and Connect and Delete selection are disabled.
+          if (!(event.target instanceof Element && event.target.closest('[data-node-id], [data-edge]'))) focusNext.current = selected.type === 'node' ? { type: 'node', id: selected.id } : { type: 'edge', from: selected.from, to: selected.to };
           setSelection(null);
           return true;
         }
@@ -494,7 +496,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
   });
 
   return (
-    <div className="wf-designer" ref={rootRef} onKeyDown={onKeyDown} onFocus={onFocusIn} onBlur={onFocusOut}>
+    <div className="wf-designer" ref={rootRef} data-focus-hold onKeyDown={onKeyDown} onFocus={onFocusIn} onBlur={onFocusOut}>
       <div className="wf-toolbar" role="toolbar" aria-label="Designer tools">
         <span className="wf-toolbar-label">Add</span>
         {(Object.keys(KIND_KEYS) as NodeKind[]).map((kind) => (
@@ -542,6 +544,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
                   onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelection({ type: 'edge', from: e.from, to: e.to }); } }}>
                   <path d={routePath(points)} className="wf-edge-hit" />
                   <path d={routePath(points)} className="wf-edge-focus" aria-hidden="true" />
+                  <path d={routePath(points)} className="wf-edge-gap" aria-hidden="true" />
                   <path d={routePath(points)} className="wf-edge-line" markerEnd="url(#wf-arrow)" />
                   <rect className="wf-edge-handle" x={middle.x - 8} y={middle.y - 8} width={16} height={16} />
                 </g>
@@ -867,7 +870,8 @@ function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, 
   onSelect: (s: Selection) => void;
   onRemove: () => void;
   onStatus: (text: string) => void;
-  onConnect: (from: string, to: string) => void;
+  /** Whether it connected; a refused need stays chosen, with the focus on Add need (10-R22 A3). */
+  onConnect: (from: string, to: string) => boolean;
   /** A rename: the panel stays (10-R15 A3); with Enter, the Node id field keeps focus (review 10-R11 A2). */
   onRenamed: (id: string, byEnter: boolean) => void;
 }) {
@@ -971,7 +975,7 @@ function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, 
                 {others.map((n) => <option key={n.id} value={n.id}>{n.id}</option>)}
               </select>)}
             </Field>
-            <button type="button" className="btn btn-secondary btn-sm" disabled={!needDraft} onClick={() => { onConnect(needDraft, node.id); setNeedDraft(''); }}>Add need</button>
+            <button type="button" className="btn btn-secondary btn-sm" disabled={!needDraft} onClick={() => { if (onConnect(needDraft, node.id)) setNeedDraft(''); }}>Add need</button>
           </div>
         )}
       </fieldset>

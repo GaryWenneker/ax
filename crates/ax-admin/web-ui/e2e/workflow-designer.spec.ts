@@ -2440,3 +2440,158 @@ test('10-R21 A3: a focused edge has its own focus ring, apart from the selected 
   expect(focused).not.toBe('none');
   expect(await ring(ab), 'the selected edge without the focus has no focus ring').toBe('none');
 });
+
+// Review round 22 of SPEC-10: Tab stays in a dialog that holds the focus; outside a dialog, a focused
+// control disabled while busy holds the focus on its card or the designer and gets it back; an edge's
+// line keeps its own colour inside its focus ring.
+
+const focusOnBody = (page: Page) => page.evaluate(() => document.activeElement === null || document.activeElement === document.body);
+
+test('10-R22 A1: Shift+Tab and Tab from a dialog that holds the focus while busy stay in the dialog', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r22-start', name: 'E2E r22 start', nodes: [{ id: 'gate', kind: 'approval' }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.route(TOOL, async (route) => {
+    if ((route.request().postData() ?? '').includes('"workflowStart"')) {
+      await new Promise((done) => setTimeout(done, 3_000));
+      await route.fulfill({ json: { text: 'orchestration: e2e refusal', structuredContent: null, isError: true } });
+      return;
+    }
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Start e2e-r22-start' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Start e2e-r22-start' });
+  const inDialog = () => dialog.evaluate((d) => d.contains(document.activeElement));
+  for (const key of ['Shift+Tab', 'Tab']) {
+    const send = dialog.locator('button[type="submit"]');
+    await expect(send).toHaveText('Start');
+    await send.focus();
+    await page.keyboard.press('Enter');
+    await expect(send).toBeDisabled();
+    await page.keyboard.press(key);
+    expect(await inDialog(), `${key} while busy stays in the dialog`).toBe(true);
+    // The refusal is a toast; the dialog stays open with Start enabled again.
+    await expect(send).toHaveText('Start', { timeout: 10_000 });
+    await expect(send).toBeEnabled();
+    expect(await inDialog(), `after ${key} and the refusal`).toBe(true);
+  }
+  await page.keyboard.press('Escape');
+  await page.unroute(TOOL);
+});
+
+test('10-R22 A2: Edit, Check and Save on the Workflows page keep the focus off the page while busy and get it back', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r22-page', name: 'E2E r22 page', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.route(TOOL, async (route) => {
+    const sent = route.request().postData() ?? '';
+    if (sent.includes('"workflowShow"') || sent.includes('"workflowValidate"')) {
+      await new Promise((done) => setTimeout(done, 1_500));
+      await route.continue();
+      return;
+    }
+    if (sent.includes('"workflowSave"')) {
+      await new Promise((done) => setTimeout(done, 1_500));
+      await route.fulfill({ json: { text: 'orchestration: e2e refusal', structuredContent: null, isError: true } });
+      return;
+    }
+    await route.continue();
+  });
+  const edit = page.getByRole('button', { name: 'Edit e2e-r22-page' });
+  await edit.focus();
+  await page.keyboard.press('Enter');
+  await expect(edit).toBeDisabled();
+  expect(await focusOnBody(page), 'focus on the page while Edit is busy').toBe(false);
+  await expect(canvas(page)).toBeVisible({ timeout: 15_000 });
+  expect(await focusOnBody(page), 'focus on the page after Edit').toBe(false);
+
+  const check = page.getByRole('button', { name: 'Check', exact: true });
+  await check.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: 'Checking…' })).toBeDisabled();
+  expect(await focusOnBody(page), 'focus on the page while Check is busy').toBe(false);
+  await expect(check).toBeEnabled({ timeout: 10_000 });
+  await expect(check).toBeFocused();
+
+  await nodeOn(page, 'pause').click();
+  await panel(page).getByRole('textbox', { name: 'Wait (seconds)' }).fill('7');
+  const save = page.locator('.orch-facts button').nth(1);
+  await expect(save).toHaveText('Save');
+  await save.focus();
+  await page.keyboard.press('Enter');
+  await expect(save).toBeDisabled();
+  expect(await focusOnBody(page), 'focus on the page while Save is busy').toBe(false);
+  await expect(save).toHaveText('Save', { timeout: 10_000 });
+  await expect(save).toBeEnabled();
+  await expect(save).toBeFocused();
+  await page.unroute(TOOL);
+});
+
+test('10-R22 A3: Escape from Connect, and a refused Add need, keep the focus and the designer keys', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r22-keys', name: 'E2E r22 keys', nodes: [
+    { id: 'a', kind: 'wait', secs: 5 }, { id: 'b', kind: 'wait', secs: 5, needs: ['a'] },
+  ] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Edit e2e-r22-keys' }).click();
+  const nodes = canvas(page).locator('[data-node-id]');
+  await expect(nodes).toHaveCount(2);
+  await nodeOn(page, 'a').click();
+  const connectButton = page.getByRole('toolbar', { name: 'Designer tools' }).getByRole('button', { name: /^Connect/ });
+  await connectButton.focus();
+  await page.keyboard.press('Escape');
+  await expect(connectButton).toBeDisabled();
+  expect(await focusOnBody(page), 'focus on the page after Escape from Connect').toBe(false);
+  await page.keyboard.press('w');
+  await expect(nodes).toHaveCount(3);
+
+  // a needing b would make a cycle: refused, and the focus stays on Add need.
+  await nodeOn(page, 'a').click();
+  await panel(page).getByRole('combobox', { name: 'Add a need' }).selectOption('b');
+  const add = panel(page).getByRole('button', { name: 'Add need' });
+  await add.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('status').filter({ hasText: 'would make a cycle' })).toBeVisible();
+  expect(await focusOnBody(page), 'focus on the page after a refused Add need').toBe(false);
+  await expect(add).toBeFocused();
+});
+
+test('10-R22 A4: a focused edge keeps its line on the canvas colour inside its focus ring', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r22-edge', name: 'E2E r22 edge', nodes: [
+    { id: 'a', kind: 'wait', secs: 5 }, { id: 'b', kind: 'wait', secs: 5, needs: ['a'] },
+  ] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Edit e2e-r22-edge' }).click();
+  const ab = page.locator('[data-edge="a→b"]');
+  await ab.focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(ab).toBeFocused();
+  const look = await ab.evaluate((g) => {
+    const gap = g.querySelector('.wf-edge-gap');
+    const halo = g.querySelector('.wf-edge-focus');
+    const backdrop = document.querySelector('.wf-backdrop');
+    return {
+      gap: gap ? getComputedStyle(gap).stroke : null,
+      gapWidth: gap ? parseFloat(getComputedStyle(gap).strokeWidth) : 0,
+      haloWidth: halo ? parseFloat(getComputedStyle(halo).strokeWidth) : 0,
+      canvas: backdrop ? getComputedStyle(backdrop).fill : null,
+      order: [...g.children].map((c) => c.getAttribute('class')),
+    };
+  });
+  expect(look.gap, 'the line sits on the canvas colour inside the ring').toBe(look.canvas);
+  expect(look.haloWidth).toBeGreaterThan(look.gapWidth);
+  // The arrowhead (7 × 1.5 = 10.5 px) fits on the gap.
+  expect(look.gapWidth).toBeGreaterThanOrEqual(11);
+  expect(look.order.indexOf('wf-edge-focus')).toBeLessThan(look.order.indexOf('wf-edge-gap'));
+  expect(look.order.indexOf('wf-edge-gap')).toBeLessThan(look.order.indexOf('wf-edge-line'));
+});

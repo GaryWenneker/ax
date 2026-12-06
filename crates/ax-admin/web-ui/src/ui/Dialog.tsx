@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import Icon from './Icon';
+import { returnWhenEnabled } from './focusKeeper';
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -40,22 +41,6 @@ function clearsField(target: EventTarget | null): boolean {
 }
 
 /**
- * Gives the focus back to `opener` once it can take it (it is enabled again), as long as the focus
- * is still where the dialog left it; a person who moved it meanwhile keeps it there. Tries for 10 s.
- */
-function returnWhenEnabled(opener: HTMLElement, left: Element | null) {
-  let tries = 0;
-  const attempt = () => {
-    const now = document.activeElement;
-    if (!opener.isConnected || (now !== left && now !== document.body && now !== null)) return;
-    opener.focus();
-    if (document.activeElement === opener || ++tries >= 100) return;
-    window.setTimeout(attempt, 100);
-  };
-  window.setTimeout(attempt, 0);
-}
-
-/**
  * A modal dialog: focus stays inside, Escape and the backdrop close it, and
  * the focus goes back to where it was when it closes. With dialogs over each
  * other, Escape closes the topmost one only.
@@ -89,8 +74,9 @@ export default function Dialog({ title, subtitle, onClose, children, footer, siz
       const first = items[0];
       const last = items[items.length - 1];
       if (!first || !last) return;
-      // Focus that is outside the dialog (the control that had it went away, say) comes back in (review 08-5).
-      if (!el.contains(document.activeElement)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+      // Focus that is outside the dialog (the control that had it went away, say) comes back in (review 08-5);
+      // from the dialog itself, which holds the focus while a control is busy, Tab goes on inside (10-R22 A1).
+      if (!el.contains(document.activeElement) || document.activeElement === el) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
       else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     };

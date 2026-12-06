@@ -640,3 +640,65 @@ async fn an_unread_node_hides_nothing_that_does_not_depend_on_its_settings() {
     assert!(has(&problems, "c", "nodes.b.junk is not"), "{problems:#?}");
     assert!(!has(&problems, "d", "nodes.b."), "{problems:#?}");
 }
+
+/// Review round 22 of SPEC-10: a guard's own rules are checked whatever it
+/// tests; a readable node is checked as one, also next to an unread copy of
+/// its id; and needs that cannot be read make no false connectivity problem.
+#[tokio::test]
+async fn an_unread_node_leaves_the_rules_that_do_not_read_it() {
+    let f = fixture().await;
+    let has = |problems: &[workflow::Problem], node: &str, text: &str| {
+        problems
+            .iter()
+            .any(|p| p.node.as_deref() == Some(node) && p.message.contains(text))
+    };
+    let check = |body: serde_json::Value| {
+        let registry = &f.registry;
+        async move { workflow::check(registry, &body).await.unwrap() }
+    };
+    // F1: op and value rules of a guard on an unread node.
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "a", "kind": "agent", "prompt": "p" },
+        { "id": "b", "kind": "approval", "needs": ["a"], "when": { "node": "a", "field": "f", "op": "in", "value": 5 } },
+        { "id": "c", "kind": "approval", "needs": ["a"], "when": { "node": "a", "field": "f", "op": "eq" } },
+        { "id": "d", "kind": "approval", "needs": ["a"], "when": { "node": "a", "field": "f", "op": "gt", "value": "high" } },
+        { "id": "e", "kind": "approval", "needs": ["a"], "when": { "node": "a", "field": "f", "op": "gt", "value": 3 } }
+    ] }))
+    .await;
+    assert!(has(&problems, "b", "needs a list"), "{problems:#?}");
+    assert!(has(&problems, "c", "needs a value"), "{problems:#?}");
+    assert!(has(&problems, "d", "compares numbers"), "{problems:#?}");
+    assert!(!has(&problems, "e", ""), "{problems:#?}");
+    // F2: the readable copy of a shared id is read for guards and mappings.
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "x", "kind": "agent", "prompt": "p" },
+        { "id": "x", "kind": "agent", "agent": "inspector", "prompt": "p",
+          "output": { "schema": { "type": "object", "properties": { "f": { "type": "string" } } } } },
+        { "id": "y", "kind": "agent", "agent": "inspector", "needs": ["x"],
+          "prompt": "{{nodes.x.output.zz}}", "when": { "node": "x", "field": "zz" } }
+    ] }))
+    .await;
+    assert!(
+        has(&problems, "y", "its guard reads field zz"),
+        "{problems:#?}"
+    );
+    assert!(
+        has(&problems, "y", "mapping nodes.x.output.zz reads field zz"),
+        "{problems:#?}"
+    );
+    // F3: needs that cannot be read: no false connectivity or guard-needs problem.
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "a", "kind": "approval" },
+        { "id": "b", "kind": "approval", "needs": { "a": true }, "when": { "node": "a", "outcome": "completed" } }
+    ] }))
+    .await;
+    assert!(!has(&problems, "a", "not connected"), "{problems:#?}");
+    assert!(!has(&problems, "b", "not connected"), "{problems:#?}");
+    assert!(!has(&problems, "b", "must also need it"), "{problems:#?}");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.node.as_deref() == Some("b") && p.field == "needs"),
+        "{problems:#?}"
+    );
+}
