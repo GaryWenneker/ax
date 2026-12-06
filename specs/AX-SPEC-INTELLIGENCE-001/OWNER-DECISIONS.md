@@ -29,3 +29,7 @@ One recheck at `aaf9f922`: clippy with and without intelligence, plus the ax-pol
 ## OD-13 (2026-12-06): P03-C05 clippy recheck
 
 One clippy run of each feature set (with and without intelligence) at `04aaa737`, built incrementally on the existing output. All build output is deleted afterwards. The approval covers this run only.
+
+## OD-14 (2026-12-06): remote offline upload scope (threat T12)
+
+The resilient-memory spec section 5.3 stays as it is: a write grant (OAuth `memory:write`) may call remote `ax_offline` `status` and `import`. P04-R03 had made these admin-only; that change was reverted. The T12 control is the import-time permission re-check from P04-R03: a refused event gets the receipt `Unauthorized` and is never applied.

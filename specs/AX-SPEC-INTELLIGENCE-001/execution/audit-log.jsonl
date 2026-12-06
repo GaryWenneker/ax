@@ -71,3 +71,6 @@
 {"ts":"2026-12-06T15:03:22Z","event":"phase.verified","phase":"P03"}
 {"ts":"2026-12-06T15:07:22Z","event":"phase.start","phase":"P04","plan":"plans/P04-plan.md"}
 {"ts":"2026-12-06T15:20:20Z","event":"round.end","round":"P04-R01","commits":["32a2a181"]}
+{"ts":"2026-12-06T16:17:35Z","event":"owner.decision","id":"OD-14"}
+{"ts":"2026-12-06T16:17:35Z","event":"round.end","round":"P04-R02","commits":["bba1e8a2","5e287dc6"]}
+{"ts":"2026-12-06T16:17:35Z","event":"round.end","round":"P04-R03","commits":["cacea17e"]}

@@ -1,0 +1,11 @@
+{"rounds":["P04-R02","P04-R03"],"phase":"P04","base":"121c8462",
+ "R02":{"agent_commits":["93d822ba","36759a44"],"integrated":["bba1e8a2","5e287dc6"],
+  "content":"ErrorCode carried in CLI errors (coded_error/error_exit; exits 3-11, unmarked stays 1); ax tool maps causes to codes, --turn/--agent-chat-id; ax offline status --operation; MCP error_value/error_code_for (not yet on the stdio wire); operation ledger for ax_spec_plan/revise/amend; ax_remember action=status lookup; REST compatibility table keeps today's statuses",
+  "open_to_R04":["stdio MCP wire: server.rs call_tool_and_wrap_as should use tools::error_value (one line)","ax-policy reference cli/mcp/rest text says the taxonomy is not emitted; update to match","instructions_transports status_of_codes check weakened by the table refactor; restore its strength"],
+  "decided":{"Q3 ax_remember status remote scope":"keep write scope (the writer reconciles its own write)","Q5 typed errors":"text matching accepted for P04; typed error carrier carried to P12"}},
+ "R03":{"agent_commits":["628c2ffa","69e47af5"],"integrated":["13d7b349 (reverted by 51ba3e18, OD-14)","cacea17e"],
+  "content":"original created_at (clamped) and agent_chat_id kept on import; validation rejects implausible times; Importer::permitted + Decision::Unauthorized (kept in conflicts/, not retried); DbImporter refuses memory paths outside the project; remember_operation one transaction; Spool::publish refuses credentials; status lifecycle counts; protocol.md names REST",
+  "open_to_R04":["ax offline status text: show unauthorized/committed","remote upload: Unauthorized should go to conflicts/ like the local path (ops.rs)","writer::spool_failure: credential refusal reported as serialization failure"],
+  "carried_to_P05":["doctor warning for unauthorized events","metrics RunCounts unauthorized field","more Unauthorized causes (working context off, non-writable kind, transports.offline=false)"],
+  "offline_event":"fad58f5f-6280-4959-83a4-fb0a48d5daf0 kept in the repo's gitignored .ax/offline/pending"},
+ "builds_run":[]}

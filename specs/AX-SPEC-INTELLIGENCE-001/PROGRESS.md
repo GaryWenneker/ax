@@ -14,7 +14,7 @@ Only VERIFIED means accepted.
 | P01 | Architecture assessment and baseline | VERIFIED | Baselines at `db04d5b`: preflight p95 4.72 ms, recall p95 3.88 ms (100k rows), slim 47.3 MB; LoCoMo dataset missing |
 | P02 | Shared capability and memory provider architecture | VERIFIED | Registry, error taxonomy, memory provider layer; boundary at `3b4a0c7` + recheck `6042d86`: clippy clean, 1045 + 392 tests pass |
 | P03 | Universal agent seeding foundation | VERIFIED | A–H verified; boundary and four corrective phases (C01–C05) closed; minor findings carried to P05 |
-| P04 | Interface resolution, fallback and offline operation | IN_PROGRESS | Plan written; R01–R03 running in parallel |
+| P04 | Interface resolution, fallback and offline operation | IN_PROGRESS | R01–R03 integrated; R04 (scenario tests and wiring gaps) next |
 | P05 | Selective seeding and vendor integration | NOT_STARTED | |
 | P06 | Knowledge consolidation engine | NOT_STARTED | |
 | P07 | Reflection dataset generation | NOT_STARTED | |
