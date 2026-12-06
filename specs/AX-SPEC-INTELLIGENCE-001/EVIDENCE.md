@@ -287,3 +287,30 @@ R01:
 ### P03-C05 corrective phase (clippy only)
 
 R01: both remaining lints are fixed the same way as in C04. A sweep of every file P03 changed found no other instance of either pattern. The `cfg!` matches whose last arm panics are not flagged. The recheck is clippy only and needs the owner's yes.
+
+### P03-C05 clippy recheck at `04aaa73` (OD-13)
+
+- clippy with and without intelligence (`--all-targets -D warnings`, ax-capability, ax-policy, ax-installer, ax-memory, ax-remote-client, ax-mcp, ax-cli): **0 errors, 0 warnings**.
+- Raw extracts: [`evidence/P03-C05-recheck-04aaa73/`](evidence/P03-C05-recheck-04aaa73/). Build output deleted.
+
+Combined boundary evidence for P03 at the final code:
+- Library and intelligence tests: 2192 passed, 0 failed at `b340c0e`.
+- ax-policy and ax-installer tests: 736 passed, 0 failed at `aaf9f92`. These are the only crates changed after `b340c0e`, apart from one `#[allow]` attribute each in ax-mcp and ax-cli and two test-file patterns.
+- Slim and default checks passed at `b340c0e`.
+- fmt shows only the 8 inherited files.
+- Clippy is clean at `04aaa73`.
+
+### P03 acceptance
+
+| Criterion | Decision | Basis |
+|---|---|---|
+| Enabled operations accurately documented | PASS | R04 registry and transport checks pass |
+| Instructions generated from shared definitions | PASS | R01/R02 plus C01 generation; residual hand-written CLI sentences are C01-F05 (P4, carried to P05) |
+| MCP/CLI/REST alternatives discoverable | PASS | Reference renderers, `ax instructions`, golden tests |
+| Exceptions explicit | PASS | Exception lists checked against the registry for every transport and feature set |
+| No invented invocations or embedded secrets | PASS | R04 validation tests pass |
+| Existing user instructions preserved | PASS | Managed blocks with a version and hash; edited blocks kept; no write, delete or history read through links that lead outside the project (C02–C04) |
+
+**P03: VERIFIED** (same-model audits under OD-03).
+- Carried to P05: C01-F03 to F07, C02-A-F02 to F04 and F06, C03-A-F03 to F05, C04-A-F01 to F03.
+- Environmental (root-only test): C02-F03.

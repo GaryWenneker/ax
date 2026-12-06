@@ -1,0 +1,4 @@
+== clippy_plain
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 20.17s
+== clippy_intel
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 15.71s

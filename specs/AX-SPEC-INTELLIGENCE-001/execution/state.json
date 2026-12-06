@@ -195,16 +195,16 @@
   },
   "P03": {
    "title": "Universal agent seeding foundation",
-   "status": "AWAITING_VERIFICATION",
+   "status": "VERIFIED",
    "steps": {
-    "A": "IMPLEMENTED",
-    "B": "IMPLEMENTED",
-    "C": "IMPLEMENTED",
-    "D": "IMPLEMENTED",
-    "E": "IMPLEMENTED",
-    "F": "IMPLEMENTED",
-    "G": "IMPLEMENTED",
-    "H": "IMPLEMENTED"
+    "A": "VERIFIED",
+    "B": "VERIFIED",
+    "C": "VERIFIED",
+    "D": "VERIFIED",
+    "E": "VERIFIED",
+    "F": "VERIFIED",
+    "G": "VERIFIED",
+    "H": "VERIFIED"
    },
    "plan": "plans/P03-plan.md",
    "rounds": [
@@ -222,11 +222,12 @@
     "P03-C03 recheck 781e6d8 (OD-11): tests 735/0, clippy 2 errors; audit FAIL 2xP3",
     "P03-C04-R01",
     "P03-C04 recheck aaf9f92 (OD-12): tests 736/0, clippy 2 errors; audit PASS (3xP5)",
-    "P03-C05-R01 (clippy)"
+    "P03-C05-R01 (clippy)",
+    "P03-C05 clippy recheck 04aaa73 (OD-13): clean"
    ],
    "corrective": {
     "id": "P03-C01",
-    "status": "AWAITING_VERIFICATION",
+    "status": "VERIFIED",
     "write_path": [
      "F01",
      "F02",
@@ -315,7 +316,7 @@
    },
    "corrective_5": {
     "id": "P03-C05",
-    "status": "AWAITING_RECHECK",
+    "status": "VERIFIED",
     "scope": [
      "clippy: instructions_transports.rs char pattern",
      "clippy: instructions_cmd.rs cfg! match"
@@ -325,7 +326,29 @@
      "C04-A-F02",
      "C04-A-F03"
     ]
-   }
+   },
+   "last_audit": {
+    "id": "P03-C04 re-audit",
+    "audited_sha": "aaf9f922",
+    "result": "PASS (L5: same-model auditor, OD-03)"
+   },
+   "carried_to_P05": [
+    "C01-F03",
+    "C01-F04",
+    "C01-F05",
+    "C01-F06",
+    "C01-F07",
+    "C02-A-F02",
+    "C02-A-F03",
+    "C02-A-F04",
+    "C02-A-F06",
+    "C03-A-F03",
+    "C03-A-F04",
+    "C03-A-F05",
+    "C04-A-F01",
+    "C04-A-F02",
+    "C04-A-F03"
+   ]
   },
   "P04": {
    "title": "Interface resolution, fallback and offline operation",
