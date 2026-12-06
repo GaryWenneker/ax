@@ -11,6 +11,12 @@ pub fn format_tool_result(value: &Value) -> String {
 
 /// Call an ax MCP tool in-process (no stdio JSON-RPC).
 pub async fn call_tool(engine: &mut McpEngine, name: &str, args: Value) -> Result<Value, String> {
+    // `ax preflight`, `ax turn begin` and `ax tool` import offline events
+    // in-process: remote ones are checked against their uploader, as in the
+    // MCP server (P05-C01-A-F02). A remote server's own check stays.
+    if !engine.is_remote() {
+        crate::server::ensure_local_principal_check();
+    }
     let args = crate::request_context::public_args(args);
     let root = crate::server::resolve_request_project_root(engine)
         .ok_or("no initialized project for MCP request")?;

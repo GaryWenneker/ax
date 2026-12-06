@@ -251,7 +251,8 @@ pub async fn run(mode: DoctorMode, path: Option<String>, json: bool) -> Result<(
                     .collect::<Vec<_>>()
                     .join("; ")
             },
-            (!missing.is_empty()).then(|| "ax install --mode cli-only".into()),
+            // P05-C01-A-F09: the same repair as every other instruction check.
+            (!missing.is_empty()).then(|| "ax policy sync --fix".into()),
         ));
         // Detect if something is listening is out of scope; we only assert CLI path independence.
         checks.push(check(

@@ -174,8 +174,12 @@ fn repair_hooks_at_startup(root: &std::path::Path) {
 /// principal a remote event was uploaded by
 /// ([`crate::remote::auth::register_local_principal_check`], P05-R06-F02).
 /// A remote server in the same process keeps its own check. Without any
-/// check, such events are denied as unverifiable.
-fn ensure_local_principal_check() {
+/// check, such events are denied as unverifiable. Besides the stdio server
+/// and `handle_request`, the engine calls it before its background
+/// services and before it opens a project (the offline worker), and
+/// [`crate::invoke::call_tool`] before every in-process tool call
+/// (P05-C01-A-F02).
+pub(crate) fn ensure_local_principal_check() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(crate::remote::auth::register_local_principal_check);
 }

@@ -24,6 +24,8 @@ ax install --mode cli-only --target zed   # shared AGENTS.md only
 
 `--mode cli-only` never writes MCP server configs, plugins, or daemons. Claude Code and Cursor also get the same agent hooks as an MCP install (prompt hook, turn memory, read guard), which call the `ax` CLI; `AX_CLI_ONLY_NO_HOOKS=1` leaves them out.
 
+In a folder that is already an ax project (it has `.ax/` or `ax.json`), the install also records `agents.mode = "cli-only"`, so `ax init`, `ax upgrade` and `ax policy sync --fix` keep the project CLI-only and remove ax's entry from the project's own MCP configs. Elsewhere nothing is recorded; run `ax init --mode cli-only` (or `ax configure --mode cli-only` later) to record the mode.
+
 | Target | Files written |
 |---|---|
 | cursor | `.cursor/rules/ax-cli.mdc` |

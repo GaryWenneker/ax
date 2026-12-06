@@ -2545,8 +2545,9 @@ pub fn transport_warnings_shown(project_root: &Path, warnings: &[String]) -> Vec
 
 /// The preflight `<ax_transports>` block: [`transports_notice`] plus the
 /// warnings found while reading the configuration, such as a project
-/// `ax.json` that is not valid JSON (P04-C01-F03). `None` when the defaults
-/// apply and nothing was noticed, so preflight stays compact.
+/// `ax.json` that is not valid JSON, which forbids every transport except
+/// the CLI until it is fixed (OD-18). `None` when the defaults apply and
+/// nothing was noticed, so preflight stays compact.
 pub fn transports_preflight_notice(
     project_root: &Path,
     loaded: &ax_offline::LoadedTransports,
@@ -8691,9 +8692,10 @@ mod transport_and_id_tests {
         );
     }
 
-    /// P04-C01-F03: a warning of the transports configuration, such as a
-    /// project `ax.json` that is not valid JSON, reaches preflight even when
-    /// the effective settings are the defaults, without the file's path.
+    /// A warning of the transports configuration, such as a project
+    /// `ax.json` that is not valid JSON (OD-18: every transport except the
+    /// CLI is forbidden until it is fixed), reaches preflight without the
+    /// file's path, whatever the effective settings are.
     #[test]
     fn preflight_names_transport_configuration_warnings() {
         let dir = tempfile::tempdir().unwrap();
@@ -8708,7 +8710,7 @@ mod transport_and_id_tests {
 
         let broken = ax_offline::LoadedTransports {
             warnings: vec![format!(
-                "{project_file}: not valid JSON; its transports settings are ignored and the machine settings apply until it is fixed"
+                "{project_file}: not valid JSON; every transport except the CLI is forbidden until it is fixed"
             )],
             ..quiet.clone()
         };

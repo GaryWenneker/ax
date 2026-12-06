@@ -567,6 +567,14 @@ fn sync_policy_and_ide(
         }
     }
     ide.kept.extend(cli.kept);
+    // Lines for the user, on stderr so `--json` stays one document.
+    for note in &cli.notes {
+        eprintln!("ax: {note}");
+    }
+    // P05-C01-A-F06: once, when the Cline rules follow `antigravity`.
+    if let Some(notice) = ax_policy::ide_seed::cline_migration_notice(root) {
+        eprintln!("ax: {notice}");
+    }
     Ok((policy, ide))
 }
 

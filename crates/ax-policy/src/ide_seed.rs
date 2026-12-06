@@ -793,9 +793,88 @@ pub fn project_mode(project_root: &Path) -> Mode {
     }
 }
 
+/// Where ax's Cline rules can be, in either mode: the `.clinerules` file,
+/// or ax's file in a `.clinerules/` folder.
+const CLINE_AX_SURFACES: &[&str] = &[CLINE_FILE, CLINE_FOLDER_FILE, ".clinerules/ax-cli.md"];
+
+/// The file in `.ax/` that records that the Cline migration notice
+/// ([`cline_migration_notice`]) was shown.
+const CLINE_NOTICE_STAMP: &str = "cline-integration-notice";
+
+/// Whether `ides` name `antigravity` but not `cline` (any case).
+fn antigravity_without_cline(ides: &[String]) -> bool {
+    let has = |name: &str| ides.iter().any(|id| id.trim().eq_ignore_ascii_case(name));
+    has("antigravity") && !has("cline")
+}
+
+/// Whether one of ax's Cline rule surfaces inside the project holds an ax
+/// block (either mode's) whose stamp still matches its text.
+fn unmodified_cline_block(project_root: &Path) -> bool {
+    CLINE_AX_SURFACES.iter().any(|rel| {
+        let path = project_root.join(rel);
+        if !path.is_file() || managed::outside_reason(project_root, &path).is_some() {
+            return false;
+        }
+        std::fs::read_to_string(&path).is_ok_and(|content| {
+            [&AX_MARKERS, &AX_CLI_MARKERS].into_iter().any(|markers| {
+                matches!(
+                    managed::block_stamp_state(&content, markers),
+                    Some(managed::StampState::Unmodified { .. })
+                )
+            })
+        })
+    })
+}
+
+/// P05-C01-A-F06: a project that recorded `antigravity` to get the Cline
+/// rules before `cline` could be recorded. While `antigravity` is recorded,
+/// `cline` is not, and a Cline rule surface still holds ax's unmodified
+/// block, the seeds treat `cline` as recorded: the rules are refreshed, not
+/// removed. [`cline_migration_notice`] tells the user once to record it.
+pub fn cline_follows_antigravity(project_root: &Path) -> bool {
+    let integrations = crate::config::integrations(project_root);
+    integrations.recorded
+        && antigravity_without_cline(&integrations.ides)
+        && unmodified_cline_block(project_root)
+}
+
+/// The notice that asks to record `cline` ([`cline_follows_antigravity`]),
+/// once per project: the first call that returns it records that in `.ax/`
+/// (a project whose `.ax/` is missing or leads outside gets it every time).
+/// `None` when the migration does not apply or the notice was shown.
+pub fn cline_migration_notice(project_root: &Path) -> Option<String> {
+    if !cline_follows_antigravity(project_root) {
+        return None;
+    }
+    let ax_dir = project_root.join(".ax");
+    let stamp = ax_dir.join(CLINE_NOTICE_STAMP);
+    if std::fs::symlink_metadata(&stamp).is_ok() {
+        return None;
+    }
+    if ax_dir.is_dir() && managed::outside_reason(project_root, &stamp).is_none() {
+        let _ = ax_utils::atomic_write(&stamp, b"shown\n");
+    }
+    let ides = crate::config::integrations(project_root).ides;
+    let mut list: Vec<String> = ides.iter().map(|id| id.trim().to_string()).collect();
+    list.push("cline".to_string());
+    Some(format!(
+        "`antigravity` no longer selects the Cline rules (.clinerules); ax keeps refreshing \
+         them in this project because they are still ax's. Record Cline to keep them: \
+         `ax configure --integrations {}`.",
+        list.join(",")
+    ))
+}
+
 impl Plan {
     fn read(project_root: &Path) -> Plan {
-        let integrations = crate::config::integrations(project_root);
+        let mut integrations = crate::config::integrations(project_root);
+        // P05-C01-A-F06: the Cline rules a project got through `antigravity`.
+        if integrations.recorded
+            && antigravity_without_cline(&integrations.ides)
+            && unmodified_cline_block(project_root)
+        {
+            integrations.ides.push("cline".to_string());
+        }
         let recorded = recorded_mode(project_root);
         let mode = project_mode(project_root);
         let history = crate::history::project_history_path(project_root);
@@ -1379,6 +1458,12 @@ fn is_shared_instructions_file(rel: &str) -> bool {
     )
 }
 
+/// Whether the file at `path` holds the ax CLI-only block.
+fn has_cli_block(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .is_ok_and(|content| managed::block_range(&content, &AX_CLI_MARKERS).is_some())
+}
+
 fn has_ax_block(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|content| content.contains(AX_SECTION_START))
 }
@@ -1789,7 +1874,8 @@ fn cli_surface_issues(content: &str, kind: vendors::SurfaceKind) -> Vec<String> 
 /// Verify the CLI-only surfaces of a project in cli-only mode
 /// (P05-R06-F06): the baseline (`AGENTS.md`, the shared CLI skill) and each
 /// selected integration's CLI-only surfaces, or, without recorded
-/// integrations, every CLI-only surface that exists. The text is the
+/// integrations, every CLI-only surface that holds ax's CLI-only content (a
+/// shared file with the block, a whole CLI-only file). The text is the
 /// installer's (`ax_installer::cli_only`), which this crate cannot render,
 /// so a surface is checked for its block and the CLI memory procedure; the
 /// ax commands that reseed (`ax init`, `ax upgrade`, `ax policy sync --fix`)
@@ -1804,10 +1890,20 @@ fn verify_cli_family(plan: &Plan, project_root: &Path) -> Vec<InstructionCheck> 
             continue;
         }
         let path = project_root.join(rel);
+        // P05-C01-A-F03: without recorded integrations, the same evidence as
+        // the reseed's (`ax_installer::cli_only`): a shared file counts only
+        // while it holds the ax CLI-only block (a file of the user's without
+        // it is not checked), a whole CLI-only file while it exists.
         let selected = if plan.recorded {
             surface.selected_by(&plan.ides)
         } else {
-            surface.baseline() || std::fs::symlink_metadata(&path).is_ok()
+            surface.baseline()
+                || match surface.kind {
+                    vendors::SurfaceKind::Block => has_cli_block(&path),
+                    vendors::SurfaceKind::File | vendors::SurfaceKind::Json => {
+                        std::fs::symlink_metadata(&path).is_ok()
+                    }
+                }
         };
         if !selected {
             continue;
@@ -3447,6 +3543,95 @@ mod tests {
         );
         // Not selected: no check for another integration's surfaces.
         assert!(!checks.iter().any(|c| c.label == ".cursor/rules/ax-cli.mdc"));
+    }
+
+    /// P05-C01-A-F03: without recorded integrations the cli-only verify
+    /// checks only the surfaces that hold ax's CLI-only content: a shared
+    /// file of the user's without the ax CLI-only block is not checked, so
+    /// it never fails (the reseed would not add a block to it either).
+    #[test]
+    fn an_unrecorded_cli_only_verify_skips_a_users_own_shared_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        sections::set_test_machine_config(Some(None));
+        crate::config::record_integrations(
+            root,
+            &crate::config::Integrations {
+                ides: Vec::new(),
+                mode: Mode::CliOnly,
+                recorded: false,
+            },
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        std::fs::write(root.join(".claude/CLAUDE.md"), "# Our Claude notes\n").unwrap();
+        std::fs::create_dir_all(root.join(".github")).unwrap();
+        std::fs::write(root.join(".github/copilot-instructions.md"), "# Ours\n").unwrap();
+        let procedure = crate::instructions::workflow::MEMORY_PROCEDURE_CLI;
+        let block = managed::stamped_block(
+            &format!("<!-- AX_CLI_START -->\n## ax (CLI-only)\n\n{procedure}\n<!-- AX_CLI_END -->"),
+            &AX_CLI_MARKERS,
+        );
+        std::fs::write(root.join("GEMINI.md"), format!("{block}\n")).unwrap();
+
+        let checks = verify_ide_bootstrap(root);
+        let labels: Vec<&str> = checks.iter().map(|c| c.label.as_str()).collect();
+        assert!(!labels.contains(&".claude/CLAUDE.md"), "{labels:?}");
+        assert!(
+            !labels.contains(&".github/copilot-instructions.md"),
+            "{labels:?}"
+        );
+        assert!(labels.contains(&"AGENTS.md"), "the baseline: {labels:?}");
+        let gemini = checks
+            .iter()
+            .find(|c| c.label == "GEMINI.md")
+            .unwrap_or_else(|| panic!("GEMINI.md holds the block: {labels:?}"));
+        assert!(gemini.ok, "{gemini:?}");
+    }
+
+    /// P05-C01-A-F06: a project that recorded `antigravity` for the Cline
+    /// rules keeps them while they are ax's and unmodified, and is told once
+    /// to record `cline`; an edited block is not adopted.
+    #[test]
+    fn cline_rules_recorded_through_antigravity_are_kept_and_noticed_once() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join(".ax")).unwrap();
+        select(root, &["antigravity", "cline"], Mode::Mcp);
+        seed_ide_agent_workflow(root).unwrap();
+        let written = read(root, ".clinerules");
+        assert!(written.contains(AX_SECTION_START), "{written}");
+
+        // An upgrade from before `cline` could be recorded.
+        select(root, &["antigravity"], Mode::Mcp);
+        assert!(cline_follows_antigravity(root));
+        let result = seed_ide_agent_workflow(root).unwrap();
+        assert!(
+            !result.removed.iter().any(|r| r == ".clinerules"),
+            "{result:?}"
+        );
+        assert_eq!(read(root, ".clinerules"), written);
+        assert!(verify_ide_bootstrap(root)
+            .iter()
+            .any(|c| c.label == ".clinerules" && c.ok));
+        let notice = cline_migration_notice(root).expect("the notice");
+        assert!(
+            notice.contains("ax configure --integrations antigravity,cline"),
+            "{notice}"
+        );
+        assert_eq!(cline_migration_notice(root), None, "shown once");
+
+        // An edited block is the user's: not adopted, and kept by the seed.
+        let edited = written.replacen("## ax", "## ax\n\nOurs.", 1);
+        assert_ne!(edited, written);
+        std::fs::write(root.join(".clinerules"), &edited).unwrap();
+        assert!(!cline_follows_antigravity(root));
+        seed_ide_agent_workflow(root).unwrap();
+        assert_eq!(read(root, ".clinerules"), edited);
+
+        // Recording `cline` ends the migration.
+        select(root, &["antigravity", "cline"], Mode::Mcp);
+        assert!(!cline_follows_antigravity(root));
     }
 
     /// P05: recorded MCP mode removes the CLI-only family's unmodified blocks

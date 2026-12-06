@@ -31,6 +31,10 @@ pub fn refresh_cwd_ide_files() {
         for line in kept_blocks_notice(&kept_entries(&seed)) {
             eprintln!("{line}");
         }
+        // P05-C01-A-F06: once, when the Cline rules follow `antigravity`.
+        if let Some(notice) = ax_policy::ide_seed::cline_migration_notice(&cwd) {
+            eprintln!("ax: {notice}");
+        }
     }
 }
 
@@ -136,6 +140,9 @@ fn refresh_ide_files_for_version(
                     seed.created.extend(cli.created);
                     seed.updated.extend(cli.updated);
                     seed.kept.extend(cli.kept);
+                    for note in &cli.notes {
+                        eprintln!("ax: {note}");
+                    }
                 }
                 Err(e) => eprintln!("ax could not refresh the CLI-only instructions: {e}"),
             }

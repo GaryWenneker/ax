@@ -345,6 +345,9 @@ impl McpEngine {
 
     /// Start the debounced file watcher and connect-time catch-up background services.
     pub fn start_background_services(project_root: &Path) {
+        // Before any background sync: remote events are checked against
+        // their uploader (P05-C01-A-F02).
+        crate::server::ensure_local_principal_check();
         drop(Ax::spawn_background_watch_as(
             project_root.to_path_buf(),
             "mcp",
@@ -435,6 +438,12 @@ impl McpEngine {
             find_nearest_ax_root(&cwd).unwrap_or(cwd)
         };
         self.project_root = Some(root.clone());
+        if !self.remote {
+            // The offline worker started below, and the preflight import of
+            // in-process tool calls, check remote events against their
+            // uploader (P05-C01-A-F02). A remote server keeps its own check.
+            crate::server::ensure_local_principal_check();
+        }
         let ax = self.open_handle(&root).await?;
         let pool = ax.db_pool().clone();
         *self.ax.lock().await = Some(ax);

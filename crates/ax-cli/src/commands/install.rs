@@ -26,6 +26,8 @@ pub fn run(
             install_all: all,
             targets,
             cli_only,
+            // An explicit `ax install --mode cli-only` records the mode.
+            record_mode: cli_only,
         },
     )
 }

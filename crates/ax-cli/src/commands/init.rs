@@ -342,6 +342,13 @@ async fn run_inner(
             &c.kept,
             "",
         );
+        for note in &c.notes {
+            println!("{}", warn_line(note));
+        }
+    }
+    // P05-C01-A-F06: once, when the Cline rules follow `antigravity`.
+    if let Some(notice) = ax_policy::ide_seed::cline_migration_notice(&root) {
+        println!("{}", warn_line(notice));
     }
     if let Some(s) = &sync {
         print_files(
@@ -986,6 +993,9 @@ fn apply_ide_choice(
             install_all: false,
             targets: choice.chosen,
             cli_only: integrations.mode == ax_policy::config::Mode::CliOnly,
+            // P05-C01-A-F04: `record_ide_choice` recorded the mode when it
+            // was answered or given; nothing else is recorded here.
+            record_mode: false,
         },
     )
 }

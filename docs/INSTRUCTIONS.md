@@ -5,7 +5,7 @@ ax tells each agent how to reach it through instruction surfaces: an ax block in
 - `agents.ides`: the integrations you selected (`claude`, `cursor`, `codex`, ...).
 - `agents.mode`: how agents reach ax, `mcp` (the default) or `cli-only`.
 
-`ax init`, `ax policy sync --fix` and the refresh after `ax upgrade` write the surfaces of the selected integrations in the project's mode: the MCP-mode ones, or, once the project is CLI-only (`ax install --mode cli-only` records that, as does `ax configure --mode cli-only`), the CLI-only ones. `ax init` keeps a CLI-only project CLI-only unless you pass `--mode mcp`. `AGENTS.md` is the baseline every integration reads. A surface of an integration you no longer select, or of the other mode, loses its ax content, but only while nobody edited it (see [Ownership](#ownership)).
+`ax init`, `ax policy sync --fix` and the refresh after `ax upgrade` write the surfaces of the selected integrations in the project's mode: the MCP-mode ones, or, once the project is CLI-only (`ax install --mode cli-only` records that in a folder that is already an ax project, one with `.ax/` or `ax.json`, as do `ax init --mode cli-only` and `ax configure --mode cli-only`), the CLI-only ones. `ax init` keeps a CLI-only project CLI-only unless you pass `--mode mcp`, and records no mode you did not choose. Once the mode `cli-only` is recorded, the same commands also remove ax's server entry from the project's own MCP configs (`.mcp.json`, `.vscode/mcp.json`, `.continue/mcpServers/ax.json`); the MCP configs in your home folder serve every project and stay (`ax uninstall` removes ax from them). `AGENTS.md` is the baseline every integration reads. A surface of an integration you no longer select, or of the other mode, loses its ax content, but only while nobody edited it (see [Ownership](#ownership)).
 
 ## Choose integrations and mode: `ax configure`
 
@@ -23,6 +23,8 @@ ax configure --integrations cursor --mode mcp --dry-run
 `--integrations` and `--mode` apply to a project, not to `--machine`. An unknown integration id is refused with the list of valid ids. When only these flags are given, the skills and rules stay as they are. Given together with other changes, they are recorded only when the whole command passes its checks (nothing is recorded on a dry run, a refused group or id, or a declined plan), and `--json` prints one document with `integrations` and `integrationsApplied`. Afterwards run `ax policy sync --fix` to bring the instruction surfaces in line with the new selection, in either mode.
 
 `cline` is an instruction-only integration: ax records it and writes its `.clinerules` surfaces, but has no MCP target for it, so `ax install` skips it with a note and you configure the ax MCP server in Cline by hand.
+
+Upgrading a project that recorded `antigravity` to get the Cline rules: `antigravity` no longer selects `.clinerules`. While `antigravity` is recorded, `cline` is not, and `.clinerules` still holds ax's unmodified block, ax keeps refreshing it as if `cline` were recorded and tells you once to record it: `ax configure --integrations <your list>,cline`.
 
 The same command switches groups of bundled skills and rules on or off:
 
@@ -67,6 +69,8 @@ Either way only unmodified ax content goes: ax blocks are cut from shared files 
 ## Ownership
 
 ax stamps every block and whole file it writes with the instructions version and a fingerprint of its text. ax refreshes or removes a surface only while the stamp matches its content, or while the content equals a text an earlier ax release wrote. A surface you edited, a newer ax wrote, a link, or a path that leads outside the project is kept and reported; `ax policy sync --fix --force-ide` replaces edited ax blocks.
+
+Limitations in CLI-only mode: `--force-ide` does not replace an edited CLI-only block or file (`ax policy sync --fix --force` does), and `ax policy pack import` and the MCP policy tools remove the MCP-mode text but do not write the CLI-only text; run `ax policy sync --fix` afterwards.
 
 ## Learned Memory
 

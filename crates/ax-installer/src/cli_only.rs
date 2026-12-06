@@ -205,6 +205,20 @@ pub fn install_cli_only_with_force(
     selected: &[String],
     force: bool,
 ) -> Result<InstallSummary, String> {
+    install_cli_only_with(project_root, selected, force, true)
+}
+
+/// [`install_cli_only_with_force`]; `record_mode` records `agents.mode =
+/// "cli-only"` in the project (only `ax install --mode cli-only` asks for
+/// that: `ax init` records the mode itself, and only from an answer or
+/// `--mode`, P05-C01-A-F04). The mode is recorded only in a folder that is
+/// already an ax project (P05-C01-A-F07).
+pub fn install_cli_only_with(
+    project_root: &Path,
+    selected: &[String],
+    force: bool,
+    record_mode: bool,
+) -> Result<InstallSummary, String> {
     let targets: Vec<String> = if selected.is_empty() {
         DEFAULT_CLI_ONLY_TARGETS
             .iter()
@@ -227,8 +241,10 @@ pub fn install_cli_only_with_force(
     let mut reports = Vec::new();
     // P05-R06-F03: the project records cli-only mode, so a later `ax init`,
     // `ax upgrade` or `ax policy sync --fix` keeps it CLI-only.
-    if let Some(report) = record_cli_only_mode(project_root) {
-        reports.push(report);
+    if record_mode {
+        if let Some(report) = record_cli_only_mode(project_root) {
+            reports.push(report);
+        }
     }
     for target in &targets {
         reports.push(install_one(project_root, target, force, true)?);
@@ -255,19 +271,33 @@ pub fn install_cli_only_with_force(
     Ok(InstallSummary { reports })
 }
 
+/// Whether `project_root` is already an ax project: it has an `.ax/`
+/// folder or a project config file (`ax.json`).
+fn is_ax_project(project_root: &Path) -> bool {
+    project_root.join(".ax").is_dir() || ax_policy::config::config_path(project_root).is_file()
+}
+
 /// Record `agents.mode = "cli-only"` in the project's `ax.json`, keeping the
 /// recorded integrations (`agents.ides`) and their recorded flag as they
 /// are (P05-R06-F03). Reported as notes only; `None` when the mode was
 /// already recorded. A failure to record is noted, not fatal: the CLI-only
-/// files are written either way.
+/// files are written either way. A folder that is not an ax project yet
+/// gets no `ax.json` or `.ax/` for it, only a note (P05-C01-A-F07).
 fn record_cli_only_mode(project_root: &Path) -> Option<TargetReport> {
     use ax_policy::config::Mode;
     let mut integrations = ax_policy::config::integrations(project_root);
     if integrations.mode == Mode::CliOnly {
         return None;
     }
-    integrations.mode = Mode::CliOnly;
     let mut report = TargetReport::new("mode", "Agent mode");
+    if !is_ax_project(project_root) {
+        report.note(
+            "This folder is not an ax project yet (no .ax/ or ax.json), so agents.mode was not \
+             recorded; `ax init --mode cli-only` sets the project up and records it.",
+        );
+        return Some(report);
+    }
+    integrations.mode = Mode::CliOnly;
     match ax_policy::config::record_integrations(project_root, &integrations) {
         Ok(()) => report.note(
             "Recorded agents.mode = cli-only in ax.json: `ax init`, `ax upgrade` and \
@@ -292,19 +322,32 @@ fn record_cli_only_mode(project_root: &Path) -> Option<TargetReport> {
 /// recorded list, the integrations whose CLI-only surfaces ax already wrote.
 /// The baseline (`AGENTS.md`, the shared CLI skill) is always written.
 /// Unlike `ax install --mode cli-only` it installs no agent hooks in the
-/// home folder and changes no MCP config. `force` replaces an edited ax
-/// block or file. `None` when the project is in MCP mode.
+/// home folder. `force` replaces an edited ax block or file. `None` when
+/// the project is in MCP mode.
+///
+/// With recorded integrations, the unmodified CLI-only surfaces of an
+/// integration that is no longer selected are removed (plan decision 3,
+/// P05-C01-A-F05; report id [`DESELECTED_REPORT`]). Cline rules a project
+/// got through `antigravity` are kept while they are ax's
+/// ([`ax_policy::ide_seed::cline_follows_antigravity`], P05-C01-A-F06).
+/// With the mode `cli-only` recorded, ax's server entry is removed from the
+/// project's own MCP configs, as `ax install --mode cli-only` does
+/// (P05-C01-A-F01; report id [`MCP_ENTRIES_REPORT`]); what ax left alone
+/// there is named in a report with id [`NOTICE_REPORT`].
 pub fn reseed_cli_only(project_root: &Path, force: bool) -> Result<Option<InstallSummary>, String> {
     use ax_policy::config::Mode;
     if ax_policy::ide_seed::project_mode(project_root) != Mode::CliOnly {
         return Ok(None);
     }
     let integrations = ax_policy::config::integrations(project_root);
-    let selected = if integrations.recorded {
-        integrations.ides
+    let mut selected = if integrations.recorded {
+        integrations.ides.clone()
     } else {
         existing_cli_targets(project_root)
     };
+    if integrations.recorded && ax_policy::ide_seed::cline_follows_antigravity(project_root) {
+        selected.push("cline".to_string());
+    }
     let mut targets: Vec<String> = Vec::new();
     for raw in &selected {
         let id = normalize_target(raw);
@@ -317,7 +360,111 @@ pub fn reseed_cli_only(project_root: &Path, force: bool) -> Result<Option<Instal
         reports.push(install_one(project_root, target, force, false)?);
     }
     reports.push(install_shared(project_root, force)?);
+    if integrations.recorded {
+        if let Some(report) = withdraw_deselected(project_root, &targets, force)? {
+            reports.push(report);
+        }
+    }
+    // `integrations` reads an absent mode as MCP: this is the recorded one.
+    if integrations.mode == Mode::CliOnly {
+        reports.extend(withdraw_project_mcp_entries(project_root));
+    }
     Ok(Some(InstallSummary { reports }))
+}
+
+/// Report id of the CLI-only surfaces [`reseed_cli_only`] removed because
+/// their integration is not selected: each note reads `path (removed — why)`.
+pub const DESELECTED_REPORT: &str = "cli-deselected";
+
+/// Report id of ax's MCP server entries [`reseed_cli_only`] removed from the
+/// project's own MCP configs: each note reads `path (removed — why)`.
+pub const MCP_ENTRIES_REPORT: &str = "mcp-entries";
+
+/// Report id of notes [`reseed_cli_only`] has for the user (an MCP config
+/// it left alone, with the reason).
+pub const NOTICE_REPORT: &str = "notice";
+
+/// P05-C01-A-F05: remove the unmodified CLI-only surfaces of every
+/// integration `targets` (normalised ids) does not select, as `ax uninit`
+/// removes them ([`remove_cli_surface`]): edited content is kept and
+/// reported, a shared file is deleted only when the install history says ax
+/// created it. The baseline stays. `None` when nothing was there.
+fn withdraw_deselected(
+    project_root: &Path,
+    targets: &[String],
+    force: bool,
+) -> Result<Option<TargetReport>, String> {
+    use ax_policy::config::Mode;
+    use ax_policy::instructions::reference::vendors;
+    let learned = learned(project_root);
+    let mut report = TargetReport::new(DESELECTED_REPORT, "CLI-only instructions not selected");
+    for rel in applicable_cli_surfaces(project_root) {
+        let Some(surface) = vendors::surface(rel, Mode::CliOnly) else {
+            continue;
+        };
+        if surface.baseline() || surface.selected_by(targets) {
+            continue;
+        }
+        let mut extra = CliRemoval::default();
+        let state = remove_cli_surface(project_root, rel, learned, force, &mut extra)?;
+        match state {
+            managed::Removal::Removed | managed::Removal::RemovedFile => {
+                report.note(format!("{rel} (removed — its integration is not selected)"))
+            }
+            managed::Removal::Absent => {}
+            kept => report
+                .kept
+                .push((project_root.join(rel), kept.reason().unwrap_or_default())),
+        }
+        // A further copy of the block that was kept after one was removed.
+        for entry in extra.kept {
+            let reason = entry
+                .strip_prefix(&format!("{rel} ("))
+                .and_then(|rest| rest.strip_suffix(')'))
+                .unwrap_or(&entry)
+                .to_string();
+            report.kept.push((project_root.join(rel), reason));
+        }
+    }
+    if report.notes.is_empty() && report.kept.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(report))
+}
+
+/// P05-C01-A-F01: remove ax's server entry from the project's own MCP
+/// configs ([`crate::targets::remove_project_mcp_entries`]) in a project
+/// that recorded cli-only mode. The machine-wide configs in the home folder
+/// stay. Returns the reports to add: the removed entries
+/// ([`MCP_ENTRIES_REPORT`]) and what was left alone ([`NOTICE_REPORT`]). A
+/// config ax cannot read (not valid JSON) is named, not fatal: the
+/// instructions are reseeded either way.
+fn withdraw_project_mcp_entries(project_root: &Path) -> Vec<TargetReport> {
+    let mut configs = TargetReport::new(MCP_ENTRIES_REPORT, "ax MCP server entries");
+    if let Err(e) = crate::targets::remove_project_mcp_entries(project_root, &mut configs) {
+        configs.note(format!(
+            "ax's MCP server entry was not removed from the project's MCP configs ({e}); \
+             remove it by hand for cli-only mode."
+        ));
+    }
+    let mut out = Vec::new();
+    if !configs.files.is_empty() {
+        let mut removed = TargetReport::new(MCP_ENTRIES_REPORT, "ax MCP server entries");
+        for file in &configs.files {
+            let rel = relative_id(project_root, &file.path)
+                .unwrap_or_else(|| file.path.display().to_string());
+            removed.note(format!(
+                "{rel} (removed — ax's MCP server entry; the project uses cli-only mode)"
+            ));
+        }
+        out.push(removed);
+    }
+    if !configs.notes.is_empty() {
+        let mut notice = TargetReport::new(NOTICE_REPORT, "Notes");
+        notice.notes = configs.notes;
+        out.push(notice);
+    }
+    out
 }
 
 /// The integrations whose own CLI-only surfaces are in the project: a whole
@@ -980,34 +1127,9 @@ pub struct CliRemoval {
 /// it is emptied and stays.
 pub fn remove_cli_surfaces(project_root: &Path, force: bool) -> Result<CliRemoval, String> {
     let learned = learned(project_root);
-    let cline_folder = project_root.join(".clinerules").is_dir();
     let mut out = CliRemoval::default();
-    for rel in CLI_SURFACES {
-        let rel = *rel;
-        if (rel == ".clinerules" && cline_folder) || (rel == CLINE_FOLDER_RULE && !cline_folder) {
-            continue;
-        }
-        let path = project_root.join(rel);
-        if fs::symlink_metadata(&path).is_err() || path.is_dir() {
-            continue;
-        }
-        let Some(text) = cli_surface(rel, learned) else {
-            continue;
-        };
-        let state = match &text {
-            CliText::Block(template) => {
-                remove_cli_block(project_root, &path, template, force, &mut out, rel)?
-            }
-            CliText::File(template, texts) => managed::remove_owned_file(
-                project_root,
-                &path,
-                template,
-                CommentStyle::Html,
-                texts,
-                force,
-            )
-            .map_err(|e| e.to_string())?,
-        };
+    for rel in applicable_cli_surfaces(project_root) {
+        let state = remove_cli_surface(project_root, rel, learned, force, &mut out)?;
         match state {
             managed::Removal::Removed | managed::Removal::RemovedFile => {
                 out.removed.push(rel.to_string())
@@ -1019,6 +1141,49 @@ pub fn remove_cli_surfaces(project_root: &Path, force: bool) -> Result<CliRemova
         }
     }
     Ok(out)
+}
+
+/// The CLI-only surfaces that can apply to the project: `.clinerules` when
+/// it is a file, ax's file in it when it is a folder.
+fn applicable_cli_surfaces(project_root: &Path) -> impl Iterator<Item = &'static str> {
+    let cline_folder = project_root.join(".clinerules").is_dir();
+    CLI_SURFACES.iter().copied().filter(move |rel| {
+        !((*rel == ".clinerules" && cline_folder) || (*rel == CLINE_FOLDER_RULE && !cline_folder))
+    })
+}
+
+/// Remove ax's CLI-only content at the surface `rel` while it is ax's
+/// (unless `force`); see [`remove_cli_surfaces`]. `Absent` when there is
+/// nothing to remove (no file, a folder, or no CLI-only surface). Kept
+/// extra copies of a block are added to `out`.
+fn remove_cli_surface(
+    project_root: &Path,
+    rel: &str,
+    learned: bool,
+    force: bool,
+    out: &mut CliRemoval,
+) -> Result<managed::Removal, String> {
+    let path = project_root.join(rel);
+    if fs::symlink_metadata(&path).is_err() || path.is_dir() {
+        return Ok(managed::Removal::Absent);
+    }
+    let Some(text) = cli_surface(rel, learned) else {
+        return Ok(managed::Removal::Absent);
+    };
+    match &text {
+        CliText::Block(template) => {
+            remove_cli_block(project_root, &path, template, force, out, rel)
+        }
+        CliText::File(template, texts) => managed::remove_owned_file(
+            project_root,
+            &path,
+            template,
+            CommentStyle::Html,
+            texts,
+            force,
+        )
+        .map_err(|e| e.to_string()),
+    }
 }
 
 /// Remove the CLI-only blocks of one shared file (extra copies too), or the
@@ -1949,6 +2114,7 @@ mod tests {
         // Without an install history nothing proves ax created a file.
         let dir = tempdir().unwrap();
         let root = dir.path();
+        fs::create_dir(root.join(".ax")).unwrap();
         install_cli_only(root, &["gemini".into()]).unwrap();
         let history = ax_policy::history::project_history_path(root);
         assert!(history.is_file(), "the install recorded what it created");
@@ -1988,10 +2154,39 @@ mod tests {
 
         // A project without a list keeps having none.
         let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join(".ax")).unwrap();
         install_cli_only(dir.path(), &[]).unwrap();
         let recorded = ax_policy::config::integrations(dir.path());
         assert_eq!(recorded.mode, Mode::CliOnly);
         assert!(!recorded.recorded);
+
+        // P05-C01-A-F04: the installer `ax init` runs records nothing.
+        let dir = tempdir().unwrap();
+        fs::create_dir(dir.path().join(".ax")).unwrap();
+        let summary = install_cli_only_with(dir.path(), &["claude".into()], false, false).unwrap();
+        assert!(!summary.reports.iter().any(|r| r.id == "mode"));
+        assert!(!dir.path().join("ax.json").exists());
+    }
+
+    /// P05-C01-A-F07: outside an ax project (no `.ax/`, no `ax.json`) the
+    /// install writes the CLI-only files but creates no `ax.json` or `.ax/`
+    /// to record the mode; it says how to record it.
+    #[test]
+    fn a_cli_only_install_outside_an_ax_project_records_nothing() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let summary = install_cli_only(root, &["cursor".into()]).unwrap();
+        assert!(root.join(".cursor/rules/ax-cli.mdc").is_file());
+        assert!(!root.join("ax.json").exists());
+        assert!(!root.join(".ax").exists());
+        assert!(notes(&summary)
+            .iter()
+            .any(|n| n.contains("not an ax project yet")));
+        // The heuristic still reads the folder as CLI-only.
+        assert_eq!(
+            ax_policy::ide_seed::project_mode(root),
+            ax_policy::config::Mode::CliOnly
+        );
     }
 
     /// P05-R06-F06: the reseed writes the CLI-only surfaces of the recorded
@@ -2043,6 +2238,172 @@ mod tests {
             .iter()
             .flat_map(|r| r.files.iter())
             .all(|f| f.action == FileAction::Unchanged));
+    }
+
+    /// P05-C01-A-F01: a reseed in recorded cli-only mode removes ax's entry
+    /// from the project's MCP configs and keeps the other servers.
+    #[test]
+    fn the_reseed_in_recorded_cli_only_mode_removes_the_project_mcp_entries() {
+        use ax_policy::config::{Integrations, Mode};
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        ax_policy::config::record_integrations(
+            root,
+            &Integrations {
+                ides: vec!["claude".into()],
+                mode: Mode::CliOnly,
+                recorded: true,
+            },
+        )
+        .unwrap();
+        fs::write(
+            root.join(".mcp.json"),
+            r#"{"mcpServers": {"ax": {"command": "ax"}, "other": {"command": "other"}}}"#,
+        )
+        .unwrap();
+        let summary = reseed_cli_only(root, false)
+            .unwrap()
+            .expect("cli-only mode");
+        let mcp: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(root.join(".mcp.json")).unwrap()).unwrap();
+        assert!(mcp["mcpServers"].get("ax").is_none(), "{mcp}");
+        assert!(mcp["mcpServers"].get("other").is_some(), "{mcp}");
+        let report = summary
+            .reports
+            .iter()
+            .find(|r| r.id == MCP_ENTRIES_REPORT)
+            .expect("the removal is reported");
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.starts_with(".mcp.json (removed")),
+            "{:?}",
+            report.notes
+        );
+
+        // Without a recorded mode (the heuristic) the MCP configs stay.
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        install_cli_only_with(root, &["claude".into()], false, false).unwrap();
+        let config = r#"{"mcpServers": {"ax": {"command": "ax"}}}"#;
+        fs::write(root.join(".mcp.json"), config).unwrap();
+        reseed_cli_only(root, false)
+            .unwrap()
+            .expect("cli-only by the heuristic");
+        assert_eq!(fs::read_to_string(root.join(".mcp.json")).unwrap(), config);
+    }
+
+    /// P05-C01-A-F05: with recorded integrations the reseed removes the
+    /// unmodified CLI-only surfaces of an integration no longer selected,
+    /// keeps edited ones, the user's text and the baseline.
+    #[test]
+    fn the_reseed_removes_the_cli_surfaces_of_deselected_integrations() {
+        use ax_policy::config::{Integrations, Mode};
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join(".ax")).unwrap();
+        let record = |ides: &[&str]| {
+            ax_policy::config::record_integrations(
+                root,
+                &Integrations {
+                    ides: ides.iter().map(|id| id.to_string()).collect(),
+                    mode: Mode::CliOnly,
+                    recorded: true,
+                },
+            )
+            .unwrap();
+        };
+        record(&["claude", "cursor", "gemini", "windsurf"]);
+        fs::write(root.join("GEMINI.md"), "# Our Gemini notes\n").unwrap();
+        reseed_cli_only(root, false).unwrap().unwrap();
+        assert!(root.join(".cursor/rules/ax-cli.mdc").is_file());
+        assert!(root.join(".windsurfrules").is_file());
+        let windsurf = root.join(".windsurfrules");
+        let edited = fs::read_to_string(&windsurf).unwrap().replacen(
+            "## AX CLI-only",
+            "## AX CLI-only (ours)",
+            1,
+        );
+        fs::write(&windsurf, &edited).unwrap();
+
+        record(&["claude"]);
+        let summary = reseed_cli_only(root, false).unwrap().unwrap();
+        assert!(!root.join(".cursor/rules/ax-cli.mdc").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("GEMINI.md")).unwrap(),
+            "# Our Gemini notes\n"
+        );
+        assert_eq!(fs::read_to_string(&windsurf).unwrap(), edited);
+        assert!(root.join(".claude/rules/ax-cli.md").is_file());
+        assert!(fs::read_to_string(root.join("AGENTS.md"))
+            .unwrap()
+            .contains(AX_CLI_START));
+        let report = summary
+            .reports
+            .iter()
+            .find(|r| r.id == DESELECTED_REPORT)
+            .expect("the removal is reported");
+        for rel in [".cursor/rules/ax-cli.mdc", "GEMINI.md"] {
+            assert!(
+                report
+                    .notes
+                    .iter()
+                    .any(|n| n.starts_with(&format!("{rel} (removed"))),
+                "{rel}: {:?}",
+                report.notes
+            );
+        }
+        assert!(
+            report.kept.iter().any(|(path, _)| path == &windsurf),
+            "{:?}",
+            report.kept
+        );
+        // Nothing left to remove: no report.
+        let again = reseed_cli_only(root, false).unwrap().unwrap();
+        let removed = again
+            .reports
+            .iter()
+            .find(|r| r.id == DESELECTED_REPORT)
+            .map(|r| r.notes.clone())
+            .unwrap_or_default();
+        assert!(removed.is_empty(), "{removed:?}");
+    }
+
+    /// P05-C01-A-F06: Cline rules a cli-only project got through
+    /// `antigravity` (before `cline` could be recorded) stay and are
+    /// refreshed while they are ax's; once edited they are the user's and
+    /// a deselection keeps them.
+    #[test]
+    fn cline_rules_recorded_through_antigravity_stay_in_the_cli_reseed() {
+        use ax_policy::config::{Integrations, Mode};
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let record = |ides: &[&str]| {
+            ax_policy::config::record_integrations(
+                root,
+                &Integrations {
+                    ides: ides.iter().map(|id| id.to_string()).collect(),
+                    mode: Mode::CliOnly,
+                    recorded: true,
+                },
+            )
+            .unwrap();
+        };
+        record(&["antigravity", "cline"]);
+        reseed_cli_only(root, false).unwrap().unwrap();
+        let written = fs::read_to_string(root.join(".clinerules")).unwrap();
+        assert!(written.contains(AX_CLI_START));
+
+        record(&["antigravity"]);
+        assert!(ax_policy::ide_seed::cline_follows_antigravity(root));
+        let summary = reseed_cli_only(root, false).unwrap().unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join(".clinerules")).unwrap(),
+            written
+        );
+        assert!(summary.reports.iter().any(|r| r.id == "cline"));
+        assert!(!summary.reports.iter().any(|r| r.id == DESELECTED_REPORT));
     }
 
     /// P05 decision 6: the CLI-only text and locations for one integration

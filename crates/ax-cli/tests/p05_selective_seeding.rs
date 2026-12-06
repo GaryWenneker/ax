@@ -480,13 +480,17 @@ fn assert_cli_surfaces_of_claude(p: &Project, context: &str) {
     }
 }
 
-/// P05-R06-F03: `ax install --mode cli-only` records the mode, and a later
+/// P05-R06-F03: `ax install --mode cli-only` in an ax project records the
+/// mode (and withdraws the MCP-mode setup `ax init` wrote), and a later
 /// `ax init` without `--mode`, `ax policy sync --fix` and the version
 /// refresh of `ax upgrade` keep the project CLI-only: the CLI-only surfaces
 /// stay and no MCP surface is written.
 #[test]
 fn a_cli_only_install_stays_cli_only_through_init_sync_and_a_version_refresh() {
     let p = Project::new();
+    // P05-C01-A-F07: the mode is recorded only in an ax project.
+    p.init("claude", &[]);
+    assert_eq!(p.agents()["mode"], "mcp", "{}", p.agents());
     p.ok(
         &[
             "install", "--mode", "cli-only", "--target", "claude", "--yes",
@@ -495,6 +499,7 @@ fn a_cli_only_install_stays_cli_only_through_init_sync_and_a_version_refresh() {
     );
     assert_eq!(p.agents()["mode"], "cli-only", "{}", p.agents());
     assert_cli_surfaces_of_claude(&p, "after install");
+    assert_no_mcp_surfaces(&p, "after install");
 
     p.init("claude", &[]);
     assert_eq!(p.agents()["mode"], "cli-only", "init kept the mode");
@@ -517,14 +522,50 @@ fn a_cli_only_install_stays_cli_only_through_init_sync_and_a_version_refresh() {
     assert_eq!(p.snapshot(), once, "the version refresh changed a file");
 }
 
+/// P05-C01-A-F04/F07: `ax install --mode cli-only` outside an ax project
+/// creates no `ax.json` to record the mode, and a later `ax init` without
+/// an answer or `--mode` records none either; the folder stays CLI-only by
+/// its instructions. `ax init --mode cli-only` records it.
+#[test]
+fn a_mode_is_recorded_only_when_chosen_in_an_ax_project() {
+    let p = Project::new();
+    let out = p.ok(
+        &[
+            "install", "--mode", "cli-only", "--target", "claude", "--yes",
+        ],
+        None,
+    );
+    assert!(!p.exists("ax.json"), "{}", text(&out));
+    assert!(!p.exists(".ax/ax.json.lock"), "{}", text(&out));
+    assert!(
+        text(&out).contains("not an ax project yet"),
+        "{}",
+        text(&out)
+    );
+    assert_cli_surfaces_of_claude(&p, "after install");
+
+    // Non-interactive, no answer: no mode is recorded, the surfaces stay
+    // CLI-only.
+    p.ok(&["init", "--non-interactive"], None);
+    assert!(p.agents().get("mode").is_none(), "{}", p.agents());
+    assert_no_mcp_surfaces(&p, "after init");
+    assert_cli_surfaces_of_claude(&p, "after init");
+
+    p.ok(&["init", "--non-interactive", "--mode", "cli-only"], None);
+    assert_eq!(p.agents()["mode"], "cli-only", "{}", p.agents());
+}
+
 /// P05-R06-F06: switching a project to cli-only through `ax configure`
 /// and reseeding with `ax policy sync --fix` writes the CLI-only surfaces of
-/// the recorded integrations; the verify then passes.
+/// the recorded integrations and (P05-C01-A-F01) removes ax's entry from
+/// the project's MCP config; the verify then passes.
 #[test]
 fn a_reseed_in_recorded_cli_only_mode_writes_the_cli_surfaces() {
     let p = Project::new();
     p.init("claude", &[]);
     assert!(!p.exists(".claude/rules/ax-cli.md"));
+    let mcp: Value = serde_json::from_str(&p.read(".mcp.json")).unwrap();
+    assert!(mcp["mcpServers"].get("ax").is_some(), "MCP mode: {mcp}");
     p.ok(&["configure", "--mode", "cli-only"], None);
     let out = p.reseed();
     assert_cli_surfaces_of_claude(&p, "after the reseed");
