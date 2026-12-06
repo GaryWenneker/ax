@@ -337,3 +337,32 @@ R01:
 - The new schema descriptions are trimmed by 214 characters. The ceiling is raised deliberately to 24,500, with the reason in the test: these are P04's required id and reconciliation parameters.
 - `error_exit_codes.rs` reads the exit-code round trip through ax-offline.
 - The spool test detects root through `/proc/self` as well as `USER`.
+
+### P04-C02 recheck at `2e99201` (OD-17)
+
+- clippy with and without intelligence (`--all-targets --keep-going -D warnings`, 9 crates): **clean**.
+- ax-offline, ax-mcp and ax-cli tests: **1246 passed, 0 failed**. The three failures from the boundary run pass. The root-only tests were skipped as before.
+- Raw extracts: [`evidence/P04-C02-recheck-2e99201/`](evidence/P04-C02-recheck-2e99201/). Build output deleted.
+
+Combined boundary evidence for P04 at the final code:
+- Library tests: 1937 passed, 0 failing after C02. The one boundary failure, in ax-offline, passes in the recheck.
+- ax-mcp and ax-cli tests: 1246 passed, 0 failed.
+- Clippy is clean.
+- Slim and default checks passed at `d61348d`. C02 changed only tests and schema description text.
+- fmt shows only the 8 inherited files.
+
+### P04 acceptance
+
+| Criterion | Decision | Basis |
+|---|---|---|
+| Core operations work without MCP | PASS | Resolver and writer chain; scenario tests 1–3 |
+| Permitted REST works without CLI | PASS | REST transport with a configured host; REST-only scenario |
+| No policy bypass | PASS | A forbidden transport is never tried. Refusals stop the chain, including unrecognised CLI failures. Import checks what the submitter may write (C01). The transports configuration is enforced where ax acts (OD-15). |
+| IDs survive transport changes | PASS | Import keeps the original ids, times and chat id. `ax tool` id flags go to the real keys. |
+| Uncertain writes reconciled | PASS | Operation ledger and `status` lookup; interrupted-write scenarios |
+| Permitted pending operations sync without duplicates | PASS | Restart and duplicate scenarios |
+| Inaccessible storage reported honestly | PASS | UNPERSISTED/BLOCKED paths; all-offline scenario |
+
+**P04: VERIFIED** (same-model audits under OD-03).
+- Owner decisions: OD-14 (remote upload stays open to write clients), OD-15 (enforce and report now; automatic client-side fallback in P12), OD-17 (tools/list ceiling 24,500).
+- Carried to P05: R05-F05, F07, F08, F09; C01-F01 to F05; no override for a refused remote event; `ax_status` MCP transport reporting.

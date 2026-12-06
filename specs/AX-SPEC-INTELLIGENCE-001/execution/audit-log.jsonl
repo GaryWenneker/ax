@@ -80,3 +80,5 @@
 {"ts":"2026-12-06T17:18:10Z","event":"round.end","round":"P04-C01-R01","commits":["731d4dbc","fab9b535","2470953f","d1d358cd"]}
 {"ts":"2026-12-06T17:26:14Z","event":"audit.end","round":"P04-C01 re-audit","audited":"53d3a069","result":"PASS; 3xP4 2xP5"}
 {"ts":"2026-12-06T18:01:28Z","event":"boundary.end","phase":"P04","sha":"d61348d7","result":"FAIL (3 tests)","evidence":"evidence/P04-boundary-d61348d"}
+{"ts":"2026-12-06T18:18:31Z","event":"boundary.end","phase":"P04-C02 recheck","sha":"2e992017","result":"PASS","evidence":"evidence/P04-C02-recheck-2e99201"}
+{"ts":"2026-12-06T18:18:31Z","event":"phase.verified","phase":"P04"}
