@@ -195,7 +195,7 @@
   },
   "P03": {
    "title": "Universal agent seeding foundation",
-   "status": "IN_PROGRESS",
+   "status": "AWAITING_VERIFICATION",
    "steps": {
     "A": "IMPLEMENTED",
     "B": "IMPLEMENTED",
@@ -213,11 +213,12 @@
     "P03-R02 (f6701b5c)",
     "P03-R03 (a8b262d2)",
     "P03-R04 (7408d662)",
-    "P03-R05 audit (a70db0e4): FAIL"
+    "P03-R05 audit (a70db0e4): FAIL",
+    "P03-C01-R01 (A 2cac2311, B 01165343)"
    ],
    "corrective": {
     "id": "P03-C01",
-    "status": "IN_PROGRESS",
+    "status": "AWAITING_VERIFICATION",
     "write_path": [
      "F01",
      "F02",
