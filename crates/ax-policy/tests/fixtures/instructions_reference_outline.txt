@@ -1,0 +1,20 @@
+// The headings of ax_policy::instructions::reference::reference(transport, no features),
+// in order, per transport. Checked by tests/instructions_validation.rs.
+[MCP]
+## ax over MCP
+### Discovery (MCP)
+### Invocation (MCP)
+### Errors (MCP)
+### Not available here (MCP)
+[CLI]
+## ax on the command line
+### Discovery (CLI)
+### Invocation (CLI)
+### Exit codes (CLI)
+### Not available here (CLI)
+[REST]
+## ax over REST
+### Discovery (REST)
+### Authentication and invocation (REST)
+### Status codes, pagination and retry (REST)
+### Not available here (REST, on a configured host)

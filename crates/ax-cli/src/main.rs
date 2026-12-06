@@ -32,6 +32,9 @@ mod server_snapshot;
 use ax_replication_setup::server_discovery;
 #[cfg(feature = "replication")]
 mod server_push;
+/// P03.H: the commands the generated agent instructions name, against `Cli`.
+#[cfg(test)]
+mod instructions_cli_tests;
 #[cfg(test)]
 mod test_env;
 mod ui;
