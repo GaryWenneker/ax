@@ -15,7 +15,7 @@ Only VERIFIED means accepted.
 | P02 | Shared capability and memory provider architecture | VERIFIED | Registry, error taxonomy, memory provider layer; boundary at `3b4a0c7` + recheck `6042d86`: clippy clean, 1045 + 392 tests pass |
 | P03 | Universal agent seeding foundation | VERIFIED | A–H verified; boundary and four corrective phases (C01–C05) closed; minor findings carried to P05 |
 | P04 | Interface resolution, fallback and offline operation | VERIFIED | A–H verified; R05 FAIL fixed in C01 (re-audit PASS); boundary test fixes in C02; minor findings carried to P05 |
-| P05 | Selective seeding and vendor integration | IN_PROGRESS | R06 FAIL; P05-C01 fixes integrated; re-audit running |
+| P05 | Selective seeding and vendor integration | IN_PROGRESS | C01 re-audit PASS (1 P3, 5 P4); P05-C02 running before the boundary |
 | P06 | Knowledge consolidation engine | NOT_STARTED | |
 | P07 | Reflection dataset generation | NOT_STARTED | |
 | P08 | Optional training runtime and MeMo research prototype | NOT_STARTED | Feasibility gate (not Pink Gate) |
