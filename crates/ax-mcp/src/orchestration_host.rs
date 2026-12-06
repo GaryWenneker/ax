@@ -461,9 +461,17 @@ impl Services {
     /// get their grace period in parallel, leases are released.
     pub async fn stop(self) {
         self.stopper().signal();
+        // A tick in a provider call gets the same kind of grace period as a
+        // run; after it the loop is cancelled.
         #[cfg(feature = "intelligence")]
         if let Some(jobs) = self.intelligence {
-            let _ = jobs.join.await;
+            let abort = jobs.join.abort_handle();
+            if tokio::time::timeout(std::time::Duration::from_secs(10), jobs.join)
+                .await
+                .is_err()
+            {
+                abort.abort();
+            }
         }
         let joins = self.running.into_iter().map(Supervisor::join);
         futures_join_all(joins).await;
@@ -508,7 +516,13 @@ impl IntelligenceLoop {
             loop {
                 tokio::select! {
                     _ = interval.tick() => {}
-                    _ = stopped.changed() => {}
+                    changed = stopped.changed() => {
+                        // Every sender gone without a stop: stop as well,
+                        // rather than tick back to back.
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
                 }
                 if *stopped.borrow() {
                     break;
@@ -545,10 +559,16 @@ async fn intelligence_tick(roots: &[PathBuf], owner: &str) {
     let Some(paths) = ax_intelligence::dispatch::Paths::from_env() else {
         return;
     };
-    if !machine_may_run_jobs().await {
+    // While intelligence is off nothing is opened: ax works as it does
+    // without the feature. Only configuration files are read.
+    let enabled: Vec<&PathBuf> = roots
+        .iter()
+        .filter(|root| ax_intelligence::config::load(Some(&paths.user_config), root).config.enabled)
+        .collect();
+    if enabled.is_empty() || !machine_may_run_jobs().await {
         return;
     }
-    for root in roots {
+    for root in enabled {
         let db_path = root.join(".ax").join("ax.db");
         if !db_path.is_file() {
             continue;

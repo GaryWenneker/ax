@@ -82,6 +82,14 @@ jobs:
             --exclude ax-web --exclude ax-desktop-client \
             --no-default-features --features ax-cli/replication
 
+      # AX Intelligence is behind a feature, so the run above does not reach
+      # its gated code in ax-mcp and ax-cli.
+      - name: Tests with AX Intelligence
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          AX_TEST_UNIX_SOCKETS: "1"
+        run: cargo nextest run --locked -p ax-mcp -p ax-cli --profile ci --no-default-features --features "ax-cli/replication ax-cli/intelligence"
+
   lint:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
@@ -106,6 +114,9 @@ jobs:
 
       - name: Clippy (deny warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Clippy with AX Intelligence (deny warnings)
+        run: cargo clippy -p ax-mcp -p ax-cli --all-targets --locked --no-default-features --features "ax-cli/replication ax-cli/intelligence" -- -D warnings
 
   installers:
     needs: changes

@@ -467,7 +467,7 @@ async fn intelligence_rest(
     match outcome {
         Ok(value) => {
             if write {
-                admin_audit(&principal, "intelligence_change", "intelligence_action", &action, json!({ "project": project.id })).await;
+                admin_audit(&principal, _client.as_ref(), "intelligence_action", &action, "intelligence_change", json!({ "project": project.id })).await;
             }
             no_store(Json(value).into_response())
         }

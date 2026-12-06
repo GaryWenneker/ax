@@ -1464,6 +1464,8 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     #[cfg(feature = "intelligence")]
     let intelligence_note =
         crate::intelligence_hook::apply(ax.project_root(), &prompt, &mut blocks);
+    #[cfg(feature = "intelligence")]
+    stages.lap("intelligence");
     let ranked = crate::neural_tool::maybe_reorder(ax.project_root(), &prompt, &mut blocks);
     stages.lap("neural");
     out = match &ranked {
