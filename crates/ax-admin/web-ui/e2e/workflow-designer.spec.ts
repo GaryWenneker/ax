@@ -2595,3 +2595,122 @@ test('10-R22 A4: a focused edge keeps its line on the canvas colour inside its f
   expect(look.order.indexOf('wf-edge-focus')).toBeLessThan(look.order.indexOf('wf-edge-gap'));
   expect(look.order.indexOf('wf-edge-gap')).toBeLessThan(look.order.indexOf('wf-edge-line'));
 });
+
+// Review round 23 of SPEC-10: the focus never waits on the page: not after "Save without them", nor after
+// the editor closes or a row goes; Escape moves it only off what it disables; giving it back does not
+// scroll; the arrowhead keeps one size in the focus ring.
+
+test('10-R23 A1, A4: after "Save without them" the focus waits on the editor, and comes back to Save without scrolling', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r23-keys', name: 'E2E r23 keys', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  const db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'));
+  try {
+    db.prepare('UPDATE orch_workflows SET body = ? WHERE id = ?')
+      .run(JSON.stringify({ id: 'e2e-r23-keys', name: 'E2E r23 keys', colour: 'teal', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] }), 'e2e-r23-keys');
+  } finally {
+    db.close();
+  }
+  await page.setViewportSize({ width: 1280, height: 700 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Edit e2e-r23-keys' }).click();
+  await expect(canvas(page)).toBeVisible();
+  await page.route(TOOL, async (route) => {
+    if ((route.request().postData() ?? '').includes('"workflowSave"')) {
+      await new Promise((done) => setTimeout(done, 2_500));
+      await route.fulfill({ json: { text: 'orchestration: e2e refusal', structuredContent: null, isError: true } });
+      return;
+    }
+    await route.continue();
+  });
+  const save = page.locator('.orch-facts button').nth(1);
+  await save.focus();
+  await page.keyboard.press('Enter');
+  const ask = page.getByRole('dialog', { name: 'Save without the unknown keys?' });
+  await ask.getByRole('button', { name: 'Save without them' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(save).toBeDisabled();
+  for (const wait of [100, 700]) {
+    await page.waitForTimeout(wait);
+    expect(await focusOnBody(page), `focus on the page ${wait} ms into the save`).toBe(false);
+  }
+  // The person scrolls away while the save is on its way: the focus coming back does not scroll (A4).
+  const main = page.locator('#main-content');
+  await main.evaluate((el) => { el.scrollTop = 0; });
+  await expect(save).toBeEnabled({ timeout: 10_000 });
+  await expect(save).toBeFocused();
+  expect(await main.evaluate((el) => el.scrollTop), 'scroll after the focus came back').toBe(0);
+  await page.unroute(TOOL);
+});
+
+test('10-R23 A2: Escape on the graph list or Zoom in keeps the focus there', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r23-esc', name: 'E2E r23 esc', nodes: [
+    { id: 'a', kind: 'wait', secs: 5 }, { id: 'b', kind: 'wait', secs: 5, needs: ['a'] },
+  ] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Edit e2e-r23-esc' }).click();
+  const list = page.locator('.wf-list').filter({ has: page.locator('#wf-list-title') });
+  const item = list.getByRole('button', { name: /^a\b/ }).first();
+  await item.click();
+  await item.focus();
+  await page.keyboard.press('Escape');
+  await expect(item).toBeFocused();
+  await nodeOn(page, 'a').click();
+  const zoom = page.getByRole('button', { name: /^Zoom in/ });
+  await zoom.focus();
+  await page.keyboard.press('Escape');
+  await expect(zoom).toBeFocused();
+});
+
+test('10-R23 A3: the arrowhead has one size, whatever the line width', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r23-arrow', name: 'E2E r23 arrow', nodes: [
+    { id: 'a', kind: 'wait', secs: 5 }, { id: 'b', kind: 'wait', secs: 5, needs: ['a'] },
+  ] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Edit e2e-r23-arrow' }).click();
+  const marker = canvas(page).locator('marker#wf-arrow');
+  await expect(marker).toHaveAttribute('markerUnits', 'userSpaceOnUse');
+  const size = Number(await marker.getAttribute('markerWidth'));
+  // It fits in the 12 px gap inside the focus ring.
+  expect(size).toBeLessThanOrEqual(11);
+  expect(size).toBeGreaterThanOrEqual(9);
+});
+
+test('10-R23 A5: after the editor closes or a row goes, the focus is on the page\'s controls, not on the page', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'a-r23-close', name: 'A r23 close', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  storeWorkflow({ id: 'a-r23-gone', name: 'A r23 gone', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  // Ids that sort first, so both rows are on the table's first page in a full run.
+  const edit = page.getByRole('button', { name: 'Edit a-r23-close' });
+  // Close by keyboard: back on its Edit.
+  await edit.click();
+  await expect(canvas(page)).toBeVisible();
+  await page.getByRole('button', { name: 'Close', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(canvas(page)).toHaveCount(0);
+  await expect(edit).toBeFocused();
+  // A save that closes the editor: back on its Edit.
+  await edit.click();
+  await nodeOn(page, 'pause').click();
+  await panel(page).getByRole('textbox', { name: 'Wait (seconds)' }).fill('6');
+  await page.getByRole('button', { name: 'Save', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await expect(canvas(page)).toHaveCount(0, { timeout: 15_000 });
+  await expect(edit).toBeFocused();
+  // Delete a row by keyboard: the focus stays on the Workflows card.
+  await page.getByRole('button', { name: 'Delete a-r23-gone' }).focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('dialog', { name: 'Delete a-r23-gone?' }).getByRole('button', { name: 'Delete' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button', { name: 'Delete a-r23-gone' })).toHaveCount(0, { timeout: 15_000 });
+  await expect.poll(() => focusOnBody(page)).toBe(false);
+});

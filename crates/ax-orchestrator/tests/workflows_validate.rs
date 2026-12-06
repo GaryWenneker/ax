@@ -702,3 +702,68 @@ async fn an_unread_node_leaves_the_rules_that_do_not_read_it() {
         "{problems:#?}"
     );
 }
+
+/// Review round 23 of SPEC-10: each part of a node that cannot be read is a
+/// problem on its own field, and what a node with unknown needs leaves
+/// unknown (its descendants' ancestors) is not claimed.
+#[tokio::test]
+async fn each_unread_part_of_a_node_is_its_own_problem() {
+    let f = fixture().await;
+    let on_field = |problems: &[workflow::Problem], node: &str, field: &str| {
+        problems
+            .iter()
+            .any(|p| p.node.as_deref() == Some(node) && p.field == field)
+    };
+    let check = |body: serde_json::Value| {
+        let registry = &f.registry;
+        async move { workflow::check(registry, &body).await.unwrap() }
+    };
+    // S1: a bad guard op is a problem on the guard, not on kind; the rest is read.
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "a", "kind": "wait", "secs": 5 },
+        { "id": "b", "kind": "wait", "secs": 5, "needs": ["a"], "when": { "node": "a", "outcome": "completed", "op": "bogus" } },
+        { "id": "c", "kind": "agent", "prompt": "x", "needs": ["a"], "when": { "node": "a", "op": "bogus" } }
+    ] }))
+    .await;
+    assert!(on_field(&problems, "b", "when"), "{problems:#?}");
+    assert!(!on_field(&problems, "b", "kind"), "{problems:#?}");
+    assert!(on_field(&problems, "c", "when"), "{problems:#?}");
+    assert!(on_field(&problems, "c", "agent"), "{problems:#?}");
+    // S4: needs with a non-name is a problem on needs, also when more cannot be read.
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "b", "kind": "wait", "secs": 5 },
+        { "id": "a", "kind": "agent", "prompt": "x", "needs": ["b", 5] }
+    ] }))
+    .await;
+    assert!(on_field(&problems, "a", "needs"), "{problems:#?}");
+    assert!(on_field(&problems, "a", "agent"), "{problems:#?}");
+    // S3: needs null is a problem on needs, and says the node needs none.
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "a", "kind": "wait", "secs": 5, "needs": null },
+        { "id": "b", "kind": "wait", "secs": 5 },
+        { "id": "c", "kind": "wait", "secs": 5 }
+    ] }))
+    .await;
+    assert!(on_field(&problems, "a", "needs"), "{problems:#?}");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.node.as_deref() == Some("b") && p.message.contains("not connected")),
+        "{problems:#?}"
+    );
+    // S2: below a node with unknown needs, ancestry is not known.
+    let problems = check(json!({ "id": "w", "name": "W", "nodes": [
+        { "id": "y", "kind": "agent", "agent": "inspector", "prompt": "p",
+          "output": { "schema": { "type": "object", "properties": { "f": { "type": "string" } } } } },
+        { "id": "u", "kind": "wait", "secs": 5, "needs": { "y": true } },
+        { "id": "n", "kind": "agent", "agent": "inspector", "needs": ["u"], "prompt": "{{nodes.y.output.f}}" }
+    ] }))
+    .await;
+    assert!(
+        !problems
+            .iter()
+            .any(|p| p.message.contains("not an ancestor")),
+        "{problems:#?}"
+    );
+    assert!(on_field(&problems, "u", "needs"), "{problems:#?}");
+}

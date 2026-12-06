@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import Icon from './Icon';
-import { returnWhenEnabled } from './focusKeeper';
+import { holderOf, returnWhenEnabled } from './focusKeeper';
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -113,7 +113,11 @@ export default function Dialog({ title, subtitle, onClose, children, footer, siz
       // topmost dialog still open, unless it already is in it, never to <body> under a modal dialog.
       const top = [...stack].reverse().find((entry) => entry.panel?.isConnected)?.panel;
       if (top && !top.contains(document.activeElement)) top.focus();
-      if (before?.isConnected) returnWhenEnabled(before, document.activeElement);
+      if (before?.isConnected) {
+        // No dialog left to hold it (a Save that "Save without them" started, 10-R23 A1): its card holds it.
+        if (!top) holderOf(before)?.focus({ preventScroll: true });
+        returnWhenEnabled(before, document.activeElement);
+      }
     };
     // `before` is read once, on the first render.
   }, []);

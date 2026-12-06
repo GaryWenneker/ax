@@ -239,13 +239,23 @@ fn analyse_with(workflow: &Workflow, unread: &Unread) -> Analysis {
         ));
     }
     // The ancestors of each ordered node: what it needs and what those need.
+    // A node whose needs cannot be read, and every node below it, may have
+    // more ancestors than these (10-R23 S2).
     let mut ancestors: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut ancestry_unknown: BTreeSet<&str> = unread
+        .needs
+        .iter()
+        .map(|index| workflow.nodes[*index].id.as_str())
+        .collect();
     for id in &order {
         let node = by_id[id.as_str()];
         let mut mine = BTreeSet::new();
         for need in node.needs.iter().filter(|n| by_id.contains_key(n.as_str())) {
             mine.insert(need.as_str());
             mine.extend(ancestors[need.as_str()].iter().copied());
+            if ancestry_unknown.contains(need.as_str()) {
+                ancestry_unknown.insert(node.id.as_str());
+            }
         }
         ancestors.insert(node.id.as_str(), mine);
     }
@@ -256,9 +266,15 @@ fn analyse_with(workflow: &Workflow, unread: &Unread) -> Analysis {
             continue;
         };
         for mapping in mappings(prompt) {
-            if let Some(problem) =
-                check_mapping(workflow, node, &mapping.token, mine, &by_id, &opaque)
-            {
+            if let Some(problem) = check_mapping(
+                workflow,
+                node,
+                &mapping.token,
+                mine,
+                ancestry_unknown.contains(node.id.as_str()),
+                &by_id,
+                &opaque,
+            ) {
                 found.push(problem);
             }
         }
@@ -512,6 +528,7 @@ fn check_mapping(
     node: &Node,
     token: &str,
     ancestors: &BTreeSet<&str>,
+    ancestry_unknown: bool,
     by_id: &BTreeMap<&str, &Node>,
     opaque: &BTreeSet<&str>,
 ) -> Option<Problem> {
@@ -524,7 +541,8 @@ fn check_mapping(
             "mapping {token} reads input {name}, which the workflow does not declare"
         )),
         Some(Source::Output(from, field)) => {
-            if !ancestors.contains(from) {
+            // While its ancestry is not known, a node that exists may be one.
+            if !ancestors.contains(from) && !(ancestry_unknown && by_id.contains_key(from)) {
                 return problem(format!(
                     "mapping {token} reads {from}, which is not an ancestor of {id}"
                 ));
@@ -711,94 +729,116 @@ pub async fn check(registry: &Registry, body: &Value) -> Result<Vec<Problem>> {
         }
         found.extend(agent_problems(registry, node).await?);
     }
-    found.extend(unread.into_iter().map(|u| u.problem));
+    found.extend(unread.into_iter().flat_map(|u| u.problems));
     Ok(found)
 }
 
-/// A node of a body that cannot be read on its own: its index, the problem
-/// on it, and whether its `needs` could not be read either.
+/// A node of a body that cannot be read on its own: its index, the problems
+/// on it, and whether its `needs` could not be read as names.
 struct UnreadNode {
     index: usize,
-    problem: Problem,
+    problems: Vec<Problem>,
     needs_unknown: bool,
 }
 
-/// The nodes of a body that cannot be read on their own, each with a problem
-/// on it (named by its field when the reader says which), and the body with
-/// each of them in place as an approval node with what of it can be read
-/// (its id, the names it needs, its guard), so it and the other nodes can be
-/// checked.
+/// The nodes of a body that cannot be read on their own, and the body with
+/// each of them in place as an approval node with what of it can be read (its
+/// id, the names it needs, its guard), so it and the other nodes can be
+/// checked. Each part of such a node that cannot be read is a problem on its
+/// own field: `needs`, `when`, and the rest of the node (named by its field
+/// when the reader says which) (10-R23 S1, S3, S4).
 fn unread_nodes(mut body: Value) -> (Value, Vec<UnreadNode>) {
     let mut found = Vec::new();
     let Some(Value::Array(nodes)) = body.get_mut("nodes") else {
         return (body, found);
     };
     for (index, node) in nodes.iter_mut().enumerate() {
-        let Err(error) = serde_json::from_value::<Node>(node.clone()) else {
+        let Err(whole) = serde_json::from_value::<Node>(node.clone()) else {
             continue;
         };
         let Some(id) = node.get("id").and_then(Value::as_str).map(str::to_string) else {
             continue;
         };
-        let error = error.to_string();
-        // Needs that are not a list of names, when the node reads without them.
-        let needs_wrong = node.get("needs").is_some_and(
-            |needs| !matches!(needs, Value::Array(names) if names.iter().all(Value::is_string)),
-        ) && {
-            let mut without = node.clone();
-            if let Some(map) = without.as_object_mut() {
-                map.remove("needs");
-            }
-            serde_json::from_value::<Node>(without).is_ok()
-        };
-        let (field, message) = if needs_wrong {
-            (
-                "needs".to_string(),
-                format!("needs is a list of node ids: this node cannot be read: {error}"),
-            )
-        } else if let Some(rest) = error.strip_prefix("missing field `") {
-            let field = rest.split('`').next().unwrap_or_default().to_string();
-            if field == "kind" {
-                (field, format!("this node cannot be read: {error}"))
-            } else {
-                let message = format!("{field} is required: this node cannot be read without it");
-                (field, message)
-            }
-        } else if error.contains("variant") || error.contains("tag") {
-            (
-                "kind".to_string(),
-                format!("this node cannot be read: {error}"),
-            )
-        } else {
-            (String::new(), format!("this node cannot be read: {error}"))
-        };
-        let mut stand_in = Map::new();
-        stand_in.insert("id".into(), Value::String(id.clone()));
-        stand_in.insert("kind".into(), Value::String("approval".into()));
-        // A list's names are what it needs (an entry that is not a name names
-        // no node); a bare name is one need; anything else says nothing of
-        // what it needs.
+        let mut problems = Vec::new();
+        // Its needs: a list of names. Null and a bare name say what it needs
+        // (none, that one); a list's names are what it needs (an entry that
+        // is not a name names no node); anything else says nothing of it.
         let (needs, needs_unknown): (Vec<Value>, bool) = match node.get("needs") {
             None => (Vec::new(), false),
-            Some(Value::Array(needs)) => (
-                needs.iter().filter(|n| n.is_string()).cloned().collect(),
+            Some(Value::Null) => (Vec::new(), false),
+            Some(Value::String(name)) => (vec![Value::String(name.clone())], false),
+            Some(Value::Array(names)) => (
+                names.iter().filter(|n| n.is_string()).cloned().collect(),
                 false,
             ),
-            Some(need @ Value::String(_)) => (vec![need.clone()], false),
             Some(_) => (Vec::new(), true),
         };
+        if let Some(raw) = node.get("needs") {
+            if let Err(error) = serde_json::from_value::<Vec<String>>(raw.clone()) {
+                problems.push(at(
+                    &id,
+                    "needs",
+                    format!("needs is a list of node ids: {error}"),
+                ));
+            }
+        }
+        // Its guard.
+        let when = node.get("when").filter(|when| !when.is_null());
+        let mut guard = None;
+        if let Some(when) = when {
+            match serde_json::from_value::<When>(when.clone()) {
+                Ok(_) => guard = Some(when.clone()),
+                Err(error) => problems.push(at(
+                    &id,
+                    "when",
+                    format!("its guard cannot be read: {error}"),
+                )),
+            }
+        }
+        // The rest of it.
+        let mut rest = node.clone();
+        if let Some(map) = rest.as_object_mut() {
+            map.remove("needs");
+            map.remove("when");
+        }
+        if let Err(error) = serde_json::from_value::<Node>(rest) {
+            let error = error.to_string();
+            let kind = node.get("kind").and_then(Value::as_str).unwrap_or_default();
+            let (field, message) = if let Some(rest) = error.strip_prefix("missing field `") {
+                let field = rest.split('`').next().unwrap_or_default().to_string();
+                if field == "kind" {
+                    (field, format!("this node cannot be read: {error}"))
+                } else {
+                    let message =
+                        format!("{field} is required: this node cannot be read without it");
+                    (field, message)
+                }
+            } else if error.contains("unknown variant") && error.contains(&format!("`{kind}`")) {
+                (
+                    "kind".to_string(),
+                    format!("this node cannot be read: {error}"),
+                )
+            } else {
+                (String::new(), format!("this node cannot be read: {error}"))
+            };
+            problems.push(at(&id, field, message));
+        }
+        if problems.is_empty() {
+            problems.push(at(&id, "", format!("this node cannot be read: {whole}")));
+        }
+        let mut stand_in = Map::new();
+        stand_in.insert("id".into(), Value::String(id));
+        stand_in.insert("kind".into(), Value::String("approval".into()));
         if !needs.is_empty() {
             stand_in.insert("needs".into(), Value::Array(needs));
         }
-        if let Some(when) = node.get("when") {
-            if serde_json::from_value::<When>(when.clone()).is_ok() {
-                stand_in.insert("when".into(), when.clone());
-            }
+        if let Some(guard) = guard {
+            stand_in.insert("when".into(), guard);
         }
         *node = Value::Object(stand_in);
         found.push(UnreadNode {
             index,
-            problem: at(&id, field, message),
+            problems,
             needs_unknown,
         });
     }

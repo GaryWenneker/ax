@@ -10,7 +10,8 @@ export function returnWhenEnabled(control: HTMLElement, left: Element | null) {
   const attempt = () => {
     const now = document.activeElement;
     if (!control.isConnected || (now !== left && now !== document.body && now !== null)) return;
-    control.focus();
+    // The person may have scrolled away while the focus waited: giving it back does not scroll (10-R23 A4).
+    control.focus({ preventScroll: true });
     if (document.activeElement === control || ++tries >= 100) return;
     window.setTimeout(attempt, 100);
   };
@@ -18,9 +19,13 @@ export function returnWhenEnabled(control: HTMLElement, left: Element | null) {
 }
 
 /** Where the focus waits for `control`: its designer or other marked holder, else its card, else the main content. */
-function holderOf(control: HTMLElement): HTMLElement | null {
+export function holderOf(control: HTMLElement): HTMLElement | null {
   const holder = control.closest<HTMLElement>('[data-focus-hold], .card') ?? document.querySelector<HTMLElement>('#main-content');
-  if (!holder) return null;
+  return holder ? focusable(holder) : null;
+}
+
+/** `holder`, focusable while it holds the focus. */
+function focusable(holder: HTMLElement): HTMLElement {
   if (!holder.hasAttribute('tabindex')) {
     // Focusable while it holds the focus only; it is not a stop in the Tab order.
     holder.setAttribute('tabindex', '-1');
@@ -37,13 +42,25 @@ function holderOf(control: HTMLElement): HTMLElement | null {
  */
 export function installFocusKeeper(): () => void {
   let last: HTMLElement | null = null;
-  const onFocusIn = (event: FocusEvent) => { last = event.target instanceof HTMLElement ? event.target : null; };
+  // Where the last focused control outside a dialog was: a control that goes away (a deleted row's
+  // button) leaves the focus there, not on <body> (10-R23 A5).
+  let lastHolder: HTMLElement | null = null;
+  const onFocusIn = (event: FocusEvent) => {
+    last = event.target instanceof HTMLElement ? event.target : null;
+    if (last && !last.closest('.dialog')) lastHolder = last.closest<HTMLElement>('[data-focus-hold], .card');
+  };
   // A press moves the focus where the person wants it: nothing is held for the control before it.
-  const onPointerDown = () => { last = null; };
+  const onPointerDown = () => { last = null; lastHolder = null; };
   document.addEventListener('focusin', onFocusIn, true);
   document.addEventListener('pointerdown', onPointerDown, true);
   const observer = new MutationObserver(() => {
-    if (dialogOpen() || !last || !last.isConnected || !last.matches(':disabled')) return;
+    if (dialogOpen() || !last) return;
+    if (!last.isConnected) {
+      const active = document.activeElement;
+      if ((active === null || active === document.body) && lastHolder?.isConnected) focusable(lastHolder).focus({ preventScroll: true });
+      return;
+    }
+    if (!last.matches(':disabled')) return;
     const active = document.activeElement;
     if (active !== null && active !== document.body && active !== last) return;
     const control = last;
@@ -52,7 +69,7 @@ export function installFocusKeeper(): () => void {
     holder.focus({ preventScroll: true });
     returnWhenEnabled(control, holder);
   });
-  observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['disabled'] });
+  observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled'] });
   return () => {
     observer.disconnect();
     document.removeEventListener('focusin', onFocusIn, true);

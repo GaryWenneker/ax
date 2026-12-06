@@ -368,9 +368,9 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
       if (key === 'Escape') {
         if (connectFrom) { setConnectFrom(null); setStatus('Connect mode stopped.'); return true; }
         if (selected) {
-          // From the panel or the toolbar, focus goes to what was selected (review 10-R12 A2, 10-R22 A3): the panel
-          // shows the workflow next, and Connect and Delete selection are disabled.
-          if (!(event.target instanceof Element && event.target.closest('[data-node-id], [data-edge]'))) focusNext.current = selected.type === 'node' ? { type: 'node', id: selected.id } : { type: 'edge', from: selected.from, to: selected.to };
+          // From the panel, or from Connect or Delete selection, which it disables, focus goes to what was selected
+          // (review 10-R12 A2, 10-R22 A3); elsewhere it stays (10-R23 A2).
+          if (inPanel(event.target) || (event.target instanceof Element && event.target.matches('[aria-keyshortcuts="C"], [aria-keyshortcuts="Delete"]'))) focusNext.current = selected.type === 'node' ? { type: 'node', id: selected.id } : { type: 'edge', from: selected.from, to: selected.to };
           setSelection(null);
           return true;
         }
@@ -521,7 +521,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
         <svg ref={svgRef} className={`wf-canvas${connectFrom ? ' wf-canvas--connecting' : ''}`} width={width} height={CANVAS_H} role="group" aria-label="Workflow canvas"
           onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={() => { drag.current = null; setDragAt(null); setLinkAt(null); }}>
           <defs>
-            <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10.5" markerHeight="10.5" orient="auto-start-reverse">
               <path d="M0 0 L10 5 L0 10 z" className="wf-arrow" />
             </marker>
           </defs>

@@ -15,6 +15,7 @@ import {
 import { auditRows, limitsBody, limitsForm, overviewFacts, runsFilterOf, workflowsItemOf, type LimitsForm } from '../orchestrationPagesModel';
 import { useNavigation, useQuery, useStore, useToast, type Query } from '../store/hooks';
 import Dialog from '../ui/Dialog';
+import { returnWhenEnabled } from '../ui/focusKeeper';
 import { PageCard, Skeleton } from '../ui/Layout';
 import { useOnce } from '../useOnce';
 import { failureOf, stateOf } from '../viewState';
@@ -494,6 +495,22 @@ export function WorkflowsPage() {
     setEditing(null);
   };
   const editingId = editing?.source ? String((JSON.parse(editing.source) as { id?: unknown }).id ?? '') : null;
+  // When the editor closes (Close, a save, Discard), the focus it had goes to that workflow's Edit, or to
+  // New workflow, never to <body> (review 10-R23 A5).
+  const closedId = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (editing) { closedId.current = editingId; return; }
+    if (closedId.current === undefined) return;
+    const id = closedId.current;
+    closedId.current = undefined;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
+    const target = (id ? document.querySelector<HTMLElement>(`button[aria-label="Edit ${CSS.escape(id)}"]`) : null)
+      ?? Array.from(document.querySelectorAll<HTMLButtonElement>('.card-actions button')).find((b) => b.textContent === 'New workflow') ?? null;
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    if (document.activeElement !== target) returnWhenEnabled(target, null);
+  }, [editing, editingId]);
   const [starting, setStarting] = useState<string | null>(null);
   const runTable = (data: unknown): Row[] => workflowRunRows(data).map((run) => ({
     id: run.id, workflow: run.workflow, state: run.state, created: run.created,
