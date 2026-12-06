@@ -4,6 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::instructions::audience::{self, Audiences};
+use crate::instructions::managed::{self, Refresh, AX_MARKERS};
+use crate::instructions::{managed_sections, Transport};
 use crate::seed::{InstructionCheck, SyncResult};
 
 // The shared procedures come from `crate::instructions::workflow`, the one
@@ -30,8 +33,71 @@ const MISSING_OFFLINE_PROCEDURE: &str = "missing offline procedure";
 
 const MISSING_MEMORY_PROCEDURE: &str = "missing memory procedure";
 
-const AX_SECTION_START: &str = "<!-- AX_START -->";
-const AX_SECTION_END: &str = "<!-- AX_END -->";
+const AX_SECTION_START: &str = AX_MARKERS.start;
+const AX_SECTION_END: &str = AX_MARKERS.end;
+
+/// Fingerprints ([`managed::legacy_fingerprint`]) of the text between the
+/// markers of every ax block that ax wrote before blocks carried a version
+/// stamp: the CLAUDE, AGENTS/GEMINI/Copilot/Windsurf and Cline blocks of
+/// every release tag and of every commit up to P03-R02 that changed them.
+/// Taken from the history of `ide_seed.rs` and the Cline templates, and
+/// checked against this repository's own seeded files. A block without a
+/// stamp is refreshed only when its text is one of these (or the current
+/// text); any other is the user's and is kept.
+const LEGACY_BLOCK_FINGERPRINTS: &[u64] = &[
+    0x03c7_ea6e_82c2_b789, // v10.0.2:CLINE
+    0x05f0_e02f_ea52_24ee, // v4.11.3:CLINE
+    0x0959_3f49_ddf4_680a, // fcf17028:CLINE
+    0x0cea_2649_ffc0_78ea, // v4.1.0:AGENTS
+    0x17bb_5f6a_4b25_109b, // 1264823e:AGENTS
+    0x1c4d_4946_d2d6_a4b0, // v2.1.10:AGENTS
+    0x2389_9bbb_b76f_fbbf, // 92a1cf9f:AGENTS
+    0x2a2f_aa7c_5b5e_ac34, // v8.4.5:AGENTS
+    0x2d22_13f8_e01f_6671, // v8.4.2:CLINE
+    0x2d2a_a5b4_0fa9_abe1, // 92a1cf9f:CLINE rule
+    0x36b5_fd90_8a90_5410, // 1264823e:CLAUDE
+    0x39e3_558a_6988_8b7d, // v8.4.5:CLAUDE
+    0x47da_82ab_c540_4004, // v2.1.8:AGENTS
+    0x4ca0_95f7_5c87_f384, // v10.0.0:CLINE
+    0x517c_a90a_025c_bcc4, // 5717401a:CLINE
+    0x5240_8c97_8e50_54f6, // v6.2.0:CLINE
+    0x55d8_e3fc_64ec_061c, // v4.11.3:AGENTS
+    0x5640_1324_ff69_cebe, // v10.0.2:CLAUDE
+    0x5c9e_da47_26e7_79e3, // v10.0.2:AGENTS
+    0x6061_5d2f_b5d3_c544, // fcf17028:AGENTS
+    0x6969_283a_c3e3_c67f, // v2.1.8:CLAUDE
+    0x6cb0_ae44_f88b_8959, // fcf17028:CLAUDE
+    0x6e17_7a26_1cd7_f77e, // v8.4.5:CLINE rule
+    0x6fdc_b632_90b6_d5af, // v2.1.10:CLAUDE
+    0x8005_543a_7adf_e117, // 5717401a:CLAUDE
+    0x861b_639a_e6ef_901c, // v2.0.14:CLAUDE
+    0x869f_74f8_817b_a028, // fcf17028:CLINE rule
+    0x8a40_b8de_7061_ed9f, // v2.0.14:AGENTS
+    0x9a59_4880_ae55_531d, // 1264823e:CLINE
+    0x9d95_aa5c_4398_f604, // da502611:CLINE
+    0xa132_e8ca_2ec6_8e3d, // v5.0.0:CLINE
+    0xa75b_61a8_6816_5776, // 5717401a:CLINE rule
+    0xafbe_de4d_6e86_7406, // v10.0.0:AGENTS
+    0xb30d_9982_87ae_e1b5, // v10.0.0:CLAUDE
+    0xb50d_c060_d365_97fc, // v8.4.2:CLAUDE
+    0xb8f5_c4a9_e18b_51af, // v8.4.2:AGENTS
+    0xc441_7ee2_c116_a80a, // v3.1.0:AGENTS
+    0xc8b6_8237_15d3_65b9, // da502611:CLAUDE
+    0xca90_daa9_90f4_faac, // v10.0.0:CLINE rule
+    0xce97_12e0_cafc_2ab5, // 92a1cf9f:CLINE
+    0xd25e_599d_1dea_17ba, // 5717401a:AGENTS
+    0xd479_6ea3_2d69_c08b, // v10.0.2:CLINE rule
+    0xd596_8899_4adb_c4ab, // v8.4.2:CLINE rule
+    0xd6a3_e388_5eb0_e7e8, // v8.4.5:CLINE
+    0xdae0_58dd_63a6_6d2c, // da502611:CLINE rule
+    0xe337_0a30_dd16_6004, // v3.0.0:AGENTS
+    0xe647_f975_385d_6271, // 1264823e:CLINE rule
+    0xea8d_7783_aefe_24c3, // f281cf0d:AGENTS
+    0xf0e5_265e_8188_f3f7, // v5.0.0:AGENTS
+    0xf497_1816_ecfa_67fc, // 92a1cf9f:CLAUDE
+    0xf762_87ae_baff_4b80, // v6.2.0:AGENTS
+    0xf9de_6881_bcd6_ef8e, // da502611:AGENTS
+];
 
 const CURSOR_RULE_FILE: &str = "ax.mdc";
 const MCP_CALLMCP_SHAPE_FILE: &str = "mcp-callmcp-shape.mdc";
@@ -115,11 +181,36 @@ const COPILOT_INSTRUCTIONS_BLOCK: &str = AGENTS_INSTRUCTIONS_BLOCK;
 const WINDSURF_INSTRUCTIONS_BLOCK: &str = AGENTS_INSTRUCTIONS_BLOCK;
 const CLINE_INSTRUCTIONS_BLOCK: &str = include_str!("../templates/ide/cline/ax-block.md");
 
+/// A base block (an `AX_START`…`AX_END` const above) with the managed
+/// sections the project receives (fallback order, continuity, evidence and,
+/// only after an opt-in, the ax repository's governance) before its end
+/// marker. Not yet stamped.
+fn composed_block(base: &str, audiences: Audiences) -> String {
+    let Some(head) = base.strip_suffix(AX_SECTION_END) else {
+        return base.to_string();
+    };
+    format!(
+        "{}\n\n{}\n{AX_SECTION_END}",
+        head.trim_end_matches('\n'),
+        managed_sections(Transport::Mcp, audiences)
+    )
+}
+
+/// The block ax writes for `base` in a project with `audiences`: composed
+/// and stamped with the instructions version and body hash.
+fn managed_block(base: &str, audiences: Audiences) -> String {
+    managed::stamped_block(&composed_block(base, audiences), &AX_MARKERS)
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct IdeSeedResult {
     pub created: Vec<String>,
     pub updated: Vec<String>,
     pub skipped: Vec<String>,
+    /// Managed blocks left as they are although their text is not current:
+    /// the user edited them, or a newer ax wrote them. Each entry is the
+    /// file with the reason; `--force` replaces them.
+    pub kept: Vec<String>,
 }
 
 impl IdeSeedResult {
@@ -134,49 +225,58 @@ impl IdeSeedResult {
     fn record_skipped(&mut self, rel: impl Into<String>) {
         self.skipped.push(rel.into());
     }
+
+    fn record_kept(&mut self, rel: &str, reason: &str) {
+        self.kept.push(format!("{rel} ({reason})"));
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum UpsertAction {
     Created,
     Updated,
     Appended,
     Unchanged,
+    /// The block was kept as it is; the reason is reported.
+    Kept(String),
 }
 
+/// Write the ax block for `template` (an unstamped, composed block) into
+/// `path`: create the file, append a block when it has none, or refresh the
+/// existing block through [`managed::refresh`]. A block the user edited is
+/// kept unless `force` is set. Bytes outside the block are never changed.
 fn replace_or_append_marked_section(
     path: &Path,
-    body: &str,
-    start_marker: &str,
-    end_marker: &str,
+    template: &str,
+    force: bool,
 ) -> std::io::Result<UpsertAction> {
+    let block = managed::stamped_block(template, &AX_MARKERS);
     if !path.exists() {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, format!("{body}\n"))?;
+        std::fs::write(path, format!("{block}\n"))?;
         return Ok(UpsertAction::Created);
     }
 
     let content = std::fs::read_to_string(path)?;
-    let start_idx = content.find(start_marker);
-    let end_idx = content.find(end_marker);
-
-    if let (Some(start), Some(end)) = (start_idx, end_idx) {
-        if end <= start {
-            return append_marked_section(path, &content, body);
+    let outcome = managed::refresh(
+        &content,
+        template,
+        &AX_MARKERS,
+        LEGACY_BLOCK_FINGERPRINTS,
+        force,
+    );
+    match outcome.state {
+        Refresh::Absent => append_marked_section(path, &content, &block),
+        Refresh::Current => Ok(UpsertAction::Unchanged),
+        Refresh::Updated { .. } => {
+            let written = outcome.content.unwrap_or(content);
+            std::fs::write(path, written)?;
+            Ok(UpsertAction::Updated)
         }
-        let existing_block = &content[start..end + end_marker.len()];
-        if existing_block == body {
-            return Ok(UpsertAction::Unchanged);
-        }
-        let before = &content[..start];
-        let after = &content[end + end_marker.len()..];
-        std::fs::write(path, format!("{before}{body}{after}"))?;
-        return Ok(UpsertAction::Updated);
+        kept => Ok(UpsertAction::Kept(kept.reason().unwrap_or_default())),
     }
-
-    append_marked_section(path, &content, body)
 }
 
 fn append_marked_section(path: &Path, content: &str, body: &str) -> std::io::Result<UpsertAction> {
@@ -191,6 +291,7 @@ fn record_upsert(result: &mut IdeSeedResult, rel: &str, action: UpsertAction) {
         UpsertAction::Created => result.record_created(rel),
         UpsertAction::Updated | UpsertAction::Appended => result.record_updated(rel),
         UpsertAction::Unchanged => result.record_skipped(rel),
+        UpsertAction::Kept(reason) => result.record_kept(rel, &reason),
     }
 }
 
@@ -405,80 +506,64 @@ fn claude_rule_path(project_root: &Path) -> PathBuf {
         .join(CLAUDE_RULE_FILE)
 }
 
-fn seed_claude_bootstrap(
-    project_root: &Path,
-    result: &mut IdeSeedResult,
-    force: bool,
-) -> std::io::Result<()> {
-    seed_marked_file(
-        project_root,
-        &project_root.join(".claude").join("CLAUDE.md"),
-        ".claude/CLAUDE.md",
-        CLAUDE_INSTRUCTIONS_BLOCK,
-        result,
-        force,
-    )
+/// One shared instructions file that carries the ax block.
+struct MarkedFile {
+    rel: &'static str,
+    base: &'static str,
+    /// `force` also re-creates the file after the user deleted it on purpose
+    /// (only `.claude/CLAUDE.md`, as before).
+    recreate_with_force: bool,
 }
 
-fn seed_agents_bootstrap(project_root: &Path, result: &mut IdeSeedResult) -> std::io::Result<()> {
-    seed_marked_file(
-        project_root,
-        &project_root.join("AGENTS.md"),
-        "AGENTS.md",
-        AGENTS_INSTRUCTIONS_BLOCK,
-        result,
-        false,
-    )
-}
+/// The shared instruction files, in seeding order.
+const MARKED_FILES: &[MarkedFile] = &[
+    MarkedFile {
+        rel: ".claude/CLAUDE.md",
+        base: CLAUDE_INSTRUCTIONS_BLOCK,
+        recreate_with_force: true,
+    },
+    MarkedFile {
+        rel: "AGENTS.md",
+        base: AGENTS_INSTRUCTIONS_BLOCK,
+        recreate_with_force: false,
+    },
+    MarkedFile {
+        rel: "GEMINI.md",
+        base: GEMINI_INSTRUCTIONS_BLOCK,
+        recreate_with_force: false,
+    },
+    MarkedFile {
+        rel: ".github/copilot-instructions.md",
+        base: COPILOT_INSTRUCTIONS_BLOCK,
+        recreate_with_force: false,
+    },
+    MarkedFile {
+        rel: ".windsurfrules",
+        base: WINDSURF_INSTRUCTIONS_BLOCK,
+        recreate_with_force: false,
+    },
+];
 
-fn seed_gemini_bootstrap(project_root: &Path, result: &mut IdeSeedResult) -> std::io::Result<()> {
-    seed_marked_file(
-        project_root,
-        &project_root.join("GEMINI.md"),
-        "GEMINI.md",
-        GEMINI_INSTRUCTIONS_BLOCK,
-        result,
-        false,
-    )
-}
-
-fn seed_copilot_bootstrap(project_root: &Path, result: &mut IdeSeedResult) -> std::io::Result<()> {
-    seed_marked_file(
-        project_root,
-        &project_root.join(".github").join("copilot-instructions.md"),
-        ".github/copilot-instructions.md",
-        COPILOT_INSTRUCTIONS_BLOCK,
-        result,
-        false,
-    )
-}
-
-fn seed_windsurf_bootstrap(project_root: &Path, result: &mut IdeSeedResult) -> std::io::Result<()> {
-    seed_marked_file(
-        project_root,
-        &project_root.join(".windsurfrules"),
-        ".windsurfrules",
-        WINDSURF_INSTRUCTIONS_BLOCK,
-        result,
-        false,
-    )
-}
-
+/// Create, append or refresh the ax block of one shared file. `force`
+/// replaces a block the user edited.
 fn seed_marked_file(
     project_root: &Path,
-    path: &Path,
-    rel: &str,
-    body: &str,
+    file: &MarkedFile,
+    audiences: Audiences,
     result: &mut IdeSeedResult,
     force: bool,
 ) -> std::io::Result<()> {
-    if !path.exists() && ide_removed(project_root, rel, force)? {
+    let rel = file.rel;
+    let path = project_root.join(rel);
+    let recreate = force && file.recreate_with_force;
+    if !path.exists() && ide_removed(project_root, rel, recreate)? {
         result.record_skipped(rel);
         return Ok(());
     }
-    let action = replace_or_append_marked_section(path, body, AX_SECTION_START, AX_SECTION_END)?;
+    let template = composed_block(file.base, audiences);
+    let action = replace_or_append_marked_section(&path, &template, force)?;
     if action == UpsertAction::Created {
-        note_ide(project_root, rel, force)?;
+        note_ide(project_root, rel, recreate)?;
     }
     record_upsert(result, rel, action);
     Ok(())
@@ -497,8 +582,16 @@ fn cline_template_block() -> &'static str {
         .unwrap_or(CLINE_INSTRUCTIONS_BLOCK)
 }
 
+/// The `.clinerules` file ax writes for a new project: the Cline template
+/// with its ax block composed and stamped.
+fn cline_rule_file(audiences: Audiences) -> String {
+    let block = cline_template_block();
+    CLINE_RULE_BODY.replacen(block, &managed_block(block, audiences), 1)
+}
+
 fn seed_cline_bootstrap(
     project_root: &Path,
+    audiences: Audiences,
     result: &mut IdeSeedResult,
     force: bool,
 ) -> std::io::Result<()> {
@@ -517,18 +610,14 @@ fn seed_cline_bootstrap(
             result.record_skipped(rel);
             return Ok(());
         }
-        std::fs::write(&path, format!("{CLINE_RULE_BODY}\n"))?;
+        std::fs::write(&path, format!("{}\n", cline_rule_file(audiences)))?;
         note_ide(project_root, rel, force)?;
         record_upsert(result, rel, UpsertAction::Created);
         return Ok(());
     }
 
-    let action = replace_or_append_marked_section(
-        &path,
-        cline_template_block(),
-        AX_SECTION_START,
-        AX_SECTION_END,
-    )?;
+    let template = composed_block(cline_template_block(), audiences);
+    let action = replace_or_append_marked_section(&path, &template, force)?;
     record_upsert(result, rel, action);
     Ok(())
 }
@@ -647,7 +736,10 @@ pub fn seed_ide_agent_workflow(project_root: &Path) -> std::io::Result<IdeSeedRe
 }
 
 /// Seed IDE bootstrap files. Shared instruction files (`AGENTS.md`, `.clinerules`, …) only get
-/// their marked ax block replaced or appended; text outside it is kept. Files ax owns as a whole
+/// their marked ax block replaced or appended; text outside it is kept byte for byte. The block
+/// carries a version stamp and body hash ([`managed`]): it is refreshed only while the user has
+/// not edited it; an edited block is kept and listed in [`IdeSeedResult::kept`] unless `force`
+/// is set. Files ax owns as a whole
 /// (`.cursor/rules/ax.mdc`, `.continue/rules/ax.md`, `.claude/rules/ax.md`, …) are refreshed
 /// from their template whenever they drift, with or without `force`. The Continue MCP config
 /// (`.continue/mcpServers/ax.json`) is one users adapt, so an edited copy is kept unless
@@ -657,17 +749,16 @@ pub fn seed_ide_agent_workflow_with_force(
     force: bool,
 ) -> std::io::Result<IdeSeedResult> {
     prepare_ide_history(project_root)?;
+    let audiences = audience::for_project(project_root);
     let mut result = IdeSeedResult::default();
     remove_legacy_cursor_rule(project_root, &mut result);
     for file in dedicated_files(project_root) {
         write_if_missing_or_stale(project_root, &file, &mut result, force)?;
     }
-    seed_claude_bootstrap(project_root, &mut result, force)?;
-    seed_agents_bootstrap(project_root, &mut result)?;
-    seed_gemini_bootstrap(project_root, &mut result)?;
-    seed_copilot_bootstrap(project_root, &mut result)?;
-    seed_windsurf_bootstrap(project_root, &mut result)?;
-    seed_cline_bootstrap(project_root, &mut result, force)?;
+    for file in MARKED_FILES {
+        seed_marked_file(project_root, file, audiences, &mut result, force)?;
+    }
+    seed_cline_bootstrap(project_root, audiences, &mut result, force)?;
     Ok(result)
 }
 
@@ -676,16 +767,13 @@ fn verify_marked_instructions(path: &Path, expected_block: &str) -> Vec<String> 
         return vec!["missing".into()];
     }
     let content = std::fs::read_to_string(path).unwrap_or_default();
-    let Some(start) = content.find(AX_SECTION_START) else {
+    if !content.contains(AX_SECTION_START) || !content.contains(AX_SECTION_END) {
         return vec!["missing AX marker block".into()];
-    };
-    let Some(end) = content.find(AX_SECTION_END) else {
-        return vec!["missing AX marker block".into()];
-    };
-    if end <= start {
-        return vec!["invalid AX marker block".into()];
     }
-    let block = &content[start..end + AX_SECTION_END.len()];
+    let Some((start, end)) = managed::block_range(&content, &AX_MARKERS) else {
+        return vec!["invalid AX marker block".into()];
+    };
+    let block = &content[start..end];
     if block == expected_block {
         return vec![];
     }
@@ -904,6 +992,8 @@ pub fn verify_ide_bootstrap(project_root: &Path) -> Vec<InstructionCheck> {
     let copilot_md = project_root.join(".github").join("copilot-instructions.md");
     let windsurf_rules = project_root.join(".windsurfrules");
     let cline_rules = project_root.join(".clinerules");
+    let audiences = audience::for_project(project_root);
+    let expected = |base: &str| managed_block(base, audiences);
 
     let mut checks = vec![
         verify_cursor_bootstrap(project_root),
@@ -914,37 +1004,37 @@ pub fn verify_ide_bootstrap(project_root: &Path) -> Vec<InstructionCheck> {
         check_instruction(
             ".claude/CLAUDE.md",
             claude_md.clone(),
-            verify_marked_instructions(&claude_md, CLAUDE_INSTRUCTIONS_BLOCK),
+            verify_marked_instructions(&claude_md, &expected(CLAUDE_INSTRUCTIONS_BLOCK)),
             false,
         ),
         check_instruction(
             "AGENTS.md",
             agents_md.clone(),
-            verify_marked_instructions(&agents_md, AGENTS_INSTRUCTIONS_BLOCK),
+            verify_marked_instructions(&agents_md, &expected(AGENTS_INSTRUCTIONS_BLOCK)),
             false,
         ),
         check_instruction(
             "GEMINI.md",
             gemini_md.clone(),
-            verify_marked_instructions(&gemini_md, GEMINI_INSTRUCTIONS_BLOCK),
+            verify_marked_instructions(&gemini_md, &expected(GEMINI_INSTRUCTIONS_BLOCK)),
             false,
         ),
         check_instruction(
             ".github/copilot-instructions.md",
             copilot_md.clone(),
-            verify_marked_instructions(&copilot_md, COPILOT_INSTRUCTIONS_BLOCK),
+            verify_marked_instructions(&copilot_md, &expected(COPILOT_INSTRUCTIONS_BLOCK)),
             false,
         ),
         check_instruction(
             ".windsurfrules",
             windsurf_rules.clone(),
-            verify_marked_instructions(&windsurf_rules, WINDSURF_INSTRUCTIONS_BLOCK),
+            verify_marked_instructions(&windsurf_rules, &expected(WINDSURF_INSTRUCTIONS_BLOCK)),
             false,
         ),
         check_instruction(
             ".clinerules",
             cline_rules.clone(),
-            verify_marked_instructions(&cline_rules, CLINE_INSTRUCTIONS_BLOCK),
+            verify_marked_instructions(&cline_rules, &expected(cline_template_block())),
             false,
         ),
     ];
@@ -1274,20 +1364,27 @@ mod tests {
     fn an_update_refreshes_every_ide_file_without_force() {
         let dir = tempdir().unwrap();
         seed_ide_agent_workflow(dir.path()).unwrap();
-        let stale = "<!-- AX_START -->\n## ax\n\nCall `ax_preflight` exactly once per turn.\n<!-- AX_END -->\n";
-        for relative in [
-            "AGENTS.md",
-            "GEMINI.md",
-            ".windsurfrules",
-            ".github/copilot-instructions.md",
-            ".claude/CLAUDE.md",
-            ".clinerules",
+        // The blocks an earlier ax wrote, without a version stamp. Changed in
+        // P03-R03: an arbitrary hand-written block is no longer overwritten
+        // (it is kept and reported, see
+        // `a_hand_edited_block_is_kept_and_reported_until_forced`), so this
+        // test now starts from texts ax is known to have written.
+        for (relative, stale) in [
+            ("AGENTS.md", AGENTS_INSTRUCTIONS_BLOCK),
+            ("GEMINI.md", GEMINI_INSTRUCTIONS_BLOCK),
+            (".windsurfrules", WINDSURF_INSTRUCTIONS_BLOCK),
+            (
+                ".github/copilot-instructions.md",
+                COPILOT_INSTRUCTIONS_BLOCK,
+            ),
+            (".claude/CLAUDE.md", CLAUDE_INSTRUCTIONS_BLOCK),
+            (".clinerules", cline_template_block()),
         ] {
             let path = dir.path().join(relative);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).unwrap();
             }
-            std::fs::write(&path, stale).unwrap();
+            std::fs::write(&path, format!("{stale}\n")).unwrap();
         }
         std::fs::write(
             cursor_rule_path(dir.path()),
@@ -1307,7 +1404,24 @@ mod tests {
         .unwrap();
         let result = seed_ide_agent_workflow(dir.path()).unwrap();
         assert!(result.updated.iter().any(|path| path == "AGENTS.md"));
+        assert!(result.updated.iter().any(|path| path == ".clinerules"));
         assert!(result.updated.iter().any(|path| path.contains("ax.mdc")));
+        assert!(result.kept.is_empty(), "{:?}", result.kept);
+        for relative in [
+            "AGENTS.md",
+            "GEMINI.md",
+            ".windsurfrules",
+            ".github/copilot-instructions.md",
+            ".claude/CLAUDE.md",
+            ".clinerules",
+        ] {
+            let content = std::fs::read_to_string(dir.path().join(relative)).unwrap();
+            assert!(
+                content.contains("<!-- AX_START -->\n<!-- ax:instructions v="),
+                "{relative}"
+            );
+            assert!(content.contains("**Fallback order:**"), "{relative}");
+        }
         for path in [
             dir.path().join("AGENTS.md"),
             dir.path().join("GEMINI.md"),
@@ -1444,7 +1558,13 @@ mod tests {
             .unwrap();
         assert!(!check.ok);
         assert_eq!(check.issues, vec![MISSING_OFFLINE_PROCEDURE.to_string()]);
+        // Changed in P03-R03: the edit is the user's, so `--fix` alone keeps
+        // the block; `--force` replaces it.
         sync_ide_bootstrap(dir.path(), true).unwrap();
+        assert!(!std::fs::read_to_string(&agents)
+            .unwrap()
+            .contains(OFFLINE_PROCEDURE_SENTENCE));
+        sync_ide_bootstrap_with_force(dir.path(), true, true).unwrap();
         assert!(std::fs::read_to_string(&agents)
             .unwrap()
             .contains(OFFLINE_PROCEDURE_SENTENCE));
@@ -1686,7 +1806,15 @@ mod tests {
         assert!(!check.ok);
         assert_eq!(check.issues, vec![MISSING_MEMORY_PROCEDURE.to_string()]);
 
-        sync_ide_bootstrap(dir.path(), true).unwrap();
+        // Changed in P03-R03: removing the sentence is an edit inside the
+        // block, so `--fix` keeps it (and the check keeps failing); `--force`
+        // repairs it.
+        let kept = sync_ide_bootstrap(dir.path(), true).unwrap();
+        assert!(!std::fs::read_to_string(&agents)
+            .unwrap()
+            .contains(MEMORY_PROCEDURE_SENTENCE));
+        assert!(kept.fail_count > 0);
+        sync_ide_bootstrap_with_force(dir.path(), true, true).unwrap();
         let repaired = std::fs::read_to_string(&agents).unwrap();
         assert!(repaired.contains(MEMORY_PROCEDURE_SENTENCE));
         assert!(repaired.starts_with("# Team notes\nkeep me\n"));
@@ -1795,9 +1923,15 @@ mod tests {
     fn an_existing_clinerules_keeps_text_before_and_after_the_ax_block() {
         let dir = tempdir().unwrap();
         let path = dir.path().join(".clinerules");
+        // An unstamped block in a text an earlier ax wrote: refreshed. (Before
+        // P03-R03 this test used a hand-written `old` block, which is now
+        // kept; see `a_hand_edited_block_is_kept_and_reported_until_forced`.)
         std::fs::write(
             &path,
-            "# Mine\n\n<!-- AX_START -->\nold\n<!-- AX_END -->\n\n## Our own section\nKeep me.\n",
+            format!(
+                "# Mine\n\n{}\n\n## Our own section\nKeep me.\n",
+                cline_template_block().replace("\n", "\r\n")
+            ),
         )
         .unwrap();
         seed_ide_agent_workflow(dir.path()).unwrap();
@@ -1810,7 +1944,8 @@ mod tests {
             content.contains("## Our own section\nKeep me."),
             "{content}"
         );
-        assert!(!content.contains("\nold\n"));
+        assert!(content.contains("<!-- ax:instructions v="));
+        assert!(content.ends_with("\n\n## Our own section\nKeep me.\n"));
         assert!(content.contains("ax_preflight"));
     }
 
@@ -1838,5 +1973,179 @@ mod tests {
         let after = std::fs::read_to_string(dir.path().join(".clinerules")).unwrap();
         assert_eq!(before, after);
         assert!(result.skipped.iter().any(|p| p == ".clinerules"));
+    }
+    /// Text the user wrote around and inside the ax block (P03-R03 refresh).
+    const BEFORE: &str = "# Team notes\r\nKeep this line  \n\n";
+    const AFTER: &str = "\n\n## After\nTrailing text without a newline";
+
+    fn outside_block(content: &str) -> (String, String) {
+        let (start, end) = managed::block_range(content, &AX_MARKERS).unwrap();
+        (content[..start].to_string(), content[end..].to_string())
+    }
+
+    #[test]
+    fn a_refresh_keeps_every_byte_outside_the_block_and_is_idempotent() {
+        let dir = tempdir().unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        std::fs::write(
+            &agents,
+            format!("{BEFORE}{AGENTS_INSTRUCTIONS_BLOCK}{AFTER}"),
+        )
+        .unwrap();
+        let first = seed_ide_agent_workflow(dir.path()).unwrap();
+        assert!(first.updated.iter().any(|p| p == "AGENTS.md"));
+        let once = std::fs::read_to_string(&agents).unwrap();
+        assert_eq!(
+            outside_block(&once),
+            (BEFORE.to_string(), AFTER.to_string())
+        );
+        assert!(once.contains(&managed_block(
+            AGENTS_INSTRUCTIONS_BLOCK,
+            Audiences::CUSTOMER
+        )));
+
+        let second = seed_ide_agent_workflow(dir.path()).unwrap();
+        assert!(second.skipped.iter().any(|p| p == "AGENTS.md"));
+        assert!(second.updated.iter().all(|p| p != "AGENTS.md"));
+        assert_eq!(std::fs::read_to_string(&agents).unwrap(), once);
+    }
+
+    #[test]
+    fn an_unmodified_stamped_block_with_an_older_text_is_updated() {
+        let dir = tempdir().unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        // What an ax with the same version but an older text wrote.
+        let older = managed::stamped_block(AGENTS_INSTRUCTIONS_BLOCK, &AX_MARKERS);
+        std::fs::write(&agents, format!("{BEFORE}{older}{AFTER}")).unwrap();
+        let result = seed_ide_agent_workflow(dir.path()).unwrap();
+        assert!(result.updated.iter().any(|p| p == "AGENTS.md"));
+        let content = std::fs::read_to_string(&agents).unwrap();
+        assert!(content.contains("**Fallback order:**"));
+        assert_eq!(
+            outside_block(&content),
+            (BEFORE.to_string(), AFTER.to_string())
+        );
+    }
+
+    #[test]
+    fn a_hand_edited_block_is_kept_and_reported_until_forced() {
+        let dir = tempdir().unwrap();
+        seed_ide_agent_workflow(dir.path()).unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        let seeded = std::fs::read_to_string(&agents).unwrap();
+        let edited = seeded.replace("## ax\n", "## ax\n\nOur team adds a line here.\n");
+        assert_ne!(seeded, edited);
+        std::fs::write(&agents, format!("{BEFORE}{edited}")).unwrap();
+
+        let kept = seed_ide_agent_workflow(dir.path()).unwrap();
+        assert!(
+            kept.kept.iter().any(|p| p.starts_with("AGENTS.md (")),
+            "{:?}",
+            kept.kept
+        );
+        assert!(kept.updated.iter().all(|p| p != "AGENTS.md"));
+        assert_eq!(
+            std::fs::read_to_string(&agents).unwrap(),
+            format!("{BEFORE}{edited}")
+        );
+
+        // A legacy (unstamped) block whose text ax never wrote is kept too.
+        let gemini = dir.path().join("GEMINI.md");
+        let hand = "<!-- AX_START -->\n## ax\n\nCall `ax_preflight` exactly once per turn.\n<!-- AX_END -->\n";
+        std::fs::write(&gemini, hand).unwrap();
+        let kept = seed_ide_agent_workflow(dir.path()).unwrap();
+        assert!(kept.kept.iter().any(|p| p.starts_with("GEMINI.md (")));
+        assert_eq!(std::fs::read_to_string(&gemini).unwrap(), hand);
+
+        let forced = seed_ide_agent_workflow_with_force(dir.path(), true).unwrap();
+        assert!(forced.kept.is_empty(), "{:?}", forced.kept);
+        let replaced = std::fs::read_to_string(&agents).unwrap();
+        assert!(!replaced.contains("Our team adds a line here."));
+        assert!(replaced.starts_with(BEFORE));
+        assert!(!std::fs::read_to_string(&gemini)
+            .unwrap()
+            .contains("Call `ax_preflight` exactly once per turn.\n<!-- AX_END -->"));
+    }
+
+    #[test]
+    fn every_block_this_repository_seeded_is_a_known_legacy_text() {
+        // The checked-in files of this repository were written by an earlier
+        // ax (before stamps); their blocks must refresh, not be kept.
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for rel in [
+            "AGENTS.md",
+            "GEMINI.md",
+            ".claude/CLAUDE.md",
+            ".clinerules",
+            ".windsurfrules",
+            ".github/copilot-instructions.md",
+        ] {
+            let Ok(content) = std::fs::read_to_string(repo.join(rel)) else {
+                continue;
+            };
+            let Some((start, end)) = managed::block_range(&content, &AX_MARKERS) else {
+                continue;
+            };
+            let inner = &content[start + AX_SECTION_START.len()..end - AX_SECTION_END.len()];
+            if managed::parse_stamp(inner.trim_start().lines().next().unwrap_or("")).is_some() {
+                continue;
+            }
+            assert!(
+                LEGACY_BLOCK_FINGERPRINTS.contains(&managed::legacy_fingerprint(inner)),
+                "{rel}: its ax block is not a known legacy text"
+            );
+        }
+    }
+
+    #[test]
+    fn the_blocks_of_this_version_are_known_legacy_texts_for_the_next() {
+        // The unstamped blocks seeded up to P03-R02 refresh after an upgrade.
+        for base in [
+            CLAUDE_INSTRUCTIONS_BLOCK,
+            AGENTS_INSTRUCTIONS_BLOCK,
+            cline_template_block(),
+        ] {
+            let inner = &base[AX_SECTION_START.len()..base.len() - AX_SECTION_END.len()];
+            assert!(
+                LEGACY_BLOCK_FINGERPRINTS.contains(&managed::legacy_fingerprint(inner)),
+                "{}",
+                &base[..60]
+            );
+        }
+        let mut sorted = LEGACY_BLOCK_FINGERPRINTS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), LEGACY_BLOCK_FINGERPRINTS.len(), "duplicates");
+    }
+
+    #[test]
+    fn internal_governance_reaches_only_a_project_that_opted_in() {
+        let customer = tempdir().unwrap();
+        seed_ide_agent_workflow(customer.path()).unwrap();
+        let internal = tempdir().unwrap();
+        std::fs::write(
+            internal.path().join("ax.json"),
+            r#"{"instructions": {"audience": ["customer", "internal"]}}"#,
+        )
+        .unwrap();
+        seed_ide_agent_workflow(internal.path()).unwrap();
+        for rel in ["AGENTS.md", ".claude/CLAUDE.md", ".clinerules"] {
+            let c = std::fs::read_to_string(customer.path().join(rel)).unwrap();
+            assert!(!c.contains("Pink Gate"), "{rel}");
+            assert!(!c.contains("AX repository governance"), "{rel}");
+            assert!(c.contains("**Fallback order:**"), "{rel}");
+            let i = std::fs::read_to_string(internal.path().join(rel)).unwrap();
+            assert!(i.contains("Pink Gate is PAUSED"), "{rel}");
+            assert!(i.contains("**Fallback order:**"), "{rel}");
+        }
+        for check in verify_ide_bootstrap(internal.path()) {
+            assert!(check.ok, "{}: {:?}", check.label, check.issues);
+        }
+
+        // Opting out again rewrites the unmodified blocks without it.
+        std::fs::write(internal.path().join("ax.json"), "{}").unwrap();
+        seed_ide_agent_workflow(internal.path()).unwrap();
+        let after = std::fs::read_to_string(internal.path().join("AGENTS.md")).unwrap();
+        assert!(!after.contains("Pink Gate"));
     }
 }

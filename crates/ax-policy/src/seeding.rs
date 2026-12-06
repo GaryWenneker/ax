@@ -19,6 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::instructions::audience::{self, Audience, Audiences};
 use crate::revisions::content_hash;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -135,6 +136,14 @@ pub struct Component {
     /// Also stored as a machine skill in `~/.ax/global.db`.
     #[serde(skip)]
     pub global_db: bool,
+    /// Who the component is for (frontmatter `audience`, ADR-010). An
+    /// `internal` component is in the catalog only for a target that opted
+    /// in ([`audiences`]).
+    pub audience: Audience,
+    /// Problems found while reading the embedded frontmatter (an unknown
+    /// `audience` value, for example).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl Component {
@@ -153,24 +162,71 @@ pub fn split_key(key: &str) -> Option<(ComponentKind, &str)> {
     (!id.is_empty()).then_some((kind, id))
 }
 
-/// The catalog of `scope`, built once from the embedded content.
+/// The customer catalog of `scope`: every bundled component except the
+/// `internal` ones (ADR-010). Built once from the embedded content.
 pub fn catalog(scope: SeedScope) -> &'static [Component] {
+    catalog_for(scope, Audiences::CUSTOMER)
+}
+
+/// The catalog of `scope` for `audiences`: `internal` components only when
+/// the audiences include them.
+pub fn catalog_for(scope: SeedScope, audiences: Audiences) -> &'static [Component] {
     static PROJECT: OnceLock<Vec<Component>> = OnceLock::new();
     static MACHINE: OnceLock<Vec<Component>> = OnceLock::new();
-    match scope {
-        SeedScope::Project => PROJECT.get_or_init(build_project_catalog),
-        SeedScope::Machine => MACHINE.get_or_init(build_machine_catalog),
-    }
+    static PROJECT_INTERNAL: OnceLock<Vec<Component>> = OnceLock::new();
+    static MACHINE_INTERNAL: OnceLock<Vec<Component>> = OnceLock::new();
+    let (cell, all): (&OnceLock<Vec<Component>>, fn() -> Vec<Component>) =
+        match (scope, audiences.internal()) {
+            (SeedScope::Project, false) => (&PROJECT, build_project_catalog),
+            (SeedScope::Project, true) => (&PROJECT_INTERNAL, build_project_catalog),
+            (SeedScope::Machine, false) => (&MACHINE, build_machine_catalog),
+            (SeedScope::Machine, true) => (&MACHINE_INTERNAL, build_machine_catalog),
+        };
+    cell.get_or_init(|| {
+        all()
+            .into_iter()
+            .filter(|c| audiences.includes(c.audience))
+            .collect()
+    })
 }
 
+/// The audiences a target receives: the `instructions.audience` key of its
+/// config file (project `ax.json`, machine `~/.ax/config.json`). Customer
+/// only unless the target opted in.
+pub fn audiences(target: &Target) -> Audiences {
+    audience::load(&target.config_path())
+}
+
+/// The catalog a target sees ([`catalog_for`] with [`audiences`]).
+fn target_catalog(target: &Target) -> &'static [Component] {
+    catalog_for(target.scope(), audiences(target))
+}
+
+/// The customer catalog entry for `key`.
 pub fn find(scope: SeedScope, key: &str) -> Option<&'static Component> {
-    catalog(scope).iter().find(|c| c.key == key)
+    find_for(scope, Audiences::CUSTOMER, key)
 }
 
-/// Turn a user-typed id into a catalog key. `kind` comes from the command
-/// (`ax skills …`); a bare id that names both a rule and a skill is refused.
+/// The catalog entry for `key` that `audiences` may see.
+pub fn find_for(scope: SeedScope, audiences: Audiences, key: &str) -> Option<&'static Component> {
+    catalog_for(scope, audiences).iter().find(|c| c.key == key)
+}
+
+/// Turn a user-typed id into a customer catalog key. `kind` comes from the
+/// command (`ax skills …`); a bare id that names both a rule and a skill is
+/// refused.
 pub fn resolve_key(
     scope: SeedScope,
+    kind: Option<ComponentKind>,
+    raw: &str,
+) -> Result<String, String> {
+    resolve_key_for(scope, Audiences::CUSTOMER, kind, raw)
+}
+
+/// As [`resolve_key`], in the catalog `audiences` may see.
+pub fn resolve_key_for(
+    scope: SeedScope,
+    audiences: Audiences,
     kind: Option<ComponentKind>,
     raw: &str,
 ) -> Result<String, String> {
@@ -183,11 +239,11 @@ pub fn resolve_key(
             ));
         }
         let key = key_of(k, id);
-        return find(scope, &key)
+        return find_for(scope, audiences, &key)
             .map(|c| c.key.clone())
             .ok_or_else(|| unknown_id(scope, raw));
     }
-    let matches: Vec<&Component> = catalog(scope)
+    let matches: Vec<&Component> = catalog_for(scope, audiences)
         .iter()
         .filter(|c| c.id == raw && kind.is_none_or(|k| k == c.kind))
         .collect();
@@ -340,6 +396,12 @@ fn component_from_files(
         .unwrap_or_else(|| id.clone());
     let version = fm_value(&fm, "seedVersion").unwrap_or_else(|| "1".into());
     let category = fm_value(&fm, "group").unwrap_or_else(|| "general".into());
+    let (audience, audience_warning) =
+        audience::from_frontmatter(fm_value(&fm, audience::FRONTMATTER_KEY).as_deref());
+    let warnings: Vec<String> = audience_warning
+        .map(|w| format!("{primary_rel}: {w}"))
+        .into_iter()
+        .collect();
     let mut requires = BTreeSet::new();
     if let Some(list) = fm_value(&fm, "requires") {
         for item in parse_list(&list) {
@@ -374,6 +436,8 @@ fn component_from_files(
         requires: requires.into_iter().collect(),
         bodies,
         global_db,
+        audience,
+        warnings,
     })
 }
 
@@ -646,7 +710,7 @@ fn with_new_components(target: &Target, mut selection: Selection) -> Selection {
         return selection;
     }
     let at = now_ms();
-    for c in catalog(target.scope()) {
+    for c in target_catalog(target) {
         if selection.get(&c.key).is_none() && !seen.contains(&c.key) {
             selection.set(&c.key, true, at);
         }
@@ -667,14 +731,14 @@ pub fn enabled_keys(project_root: &Path) -> BTreeSet<String> {
 /// Used by `ax init --profile` before the project's first seed.
 pub fn select_profile(target: &Target, profile: Profile) -> Result<Selection, String> {
     let current = ensure_selection(target)?;
-    let keys = profile_keys(profile, target.scope(), &current);
+    let keys = profile_keys_for(profile, target.scope(), audiences(target), &current);
     let at = now_ms();
     let mut selection = Selection {
         profile: profile.as_str().into(),
         auto_enable_new: current.auto_enable_new,
         ..Selection::default()
     };
-    for c in catalog(target.scope()) {
+    for c in target_catalog(target) {
         let on = keys.contains(&c.key);
         // A never-selected component stays unselected under Clean, so a
         // user's own file with the same id is left alone.
@@ -690,7 +754,7 @@ fn migrate(target: &Target) -> Result<Selection, String> {
     let events = crate::history::read_events(&target.history_path()).unwrap_or_default();
     let mut selection = Selection::default();
     let at = now_ms();
-    for c in catalog(target.scope()) {
+    for c in target_catalog(target) {
         let disk = disk_state(target, c);
         if disk.active {
             selection.set(&c.key, true, at);
@@ -924,7 +988,7 @@ fn status_of(target: &Target, selection: &Selection) -> SeedingStatus {
     let lock = read_lock(target);
     let enabled = selection.enabled_keys();
     let mut counts = Counts::default();
-    let components: Vec<ComponentState> = catalog(target.scope())
+    let components: Vec<ComponentState> = target_catalog(target)
         .iter()
         .map(|c| {
             let disk = disk_state_with(target, c, &lock);
@@ -944,7 +1008,7 @@ fn status_of(target: &Target, selection: &Selection) -> SeedingStatus {
                     counts.skills_enabled += usize::from(on);
                 }
             }
-            let required_by = catalog(target.scope())
+            let required_by = target_catalog(target)
                 .iter()
                 .filter(|o| enabled.contains(&o.key) && o.requires.contains(&c.key))
                 .map(|o| o.key.clone())
@@ -1035,21 +1099,33 @@ impl Profile {
     }
 }
 
-/// The enabled set a profile stands for. Custom and Existing start from
-/// what is enabled now.
+/// The enabled set a profile stands for in the customer catalog. Custom
+/// and Existing start from what is enabled now.
 pub fn profile_keys(profile: Profile, scope: SeedScope, current: &Selection) -> BTreeSet<String> {
+    profile_keys_for(profile, scope, Audiences::CUSTOMER, current)
+}
+
+/// As [`profile_keys`], in the catalog `audiences` may see: `full` holds an
+/// `internal` component only for a target that opted in.
+pub fn profile_keys_for(
+    profile: Profile,
+    scope: SeedScope,
+    audiences: Audiences,
+    current: &Selection,
+) -> BTreeSet<String> {
+    let catalog = catalog_for(scope, audiences);
     match profile {
         Profile::Clean => BTreeSet::new(),
-        Profile::Recommended => catalog(scope)
+        Profile::Recommended => catalog
             .iter()
             .filter(|c| c.recommended)
             .map(|c| c.key.clone())
             .collect(),
-        Profile::Full => catalog(scope).iter().map(|c| c.key.clone()).collect(),
+        Profile::Full => catalog.iter().map(|c| c.key.clone()).collect(),
         Profile::Custom | Profile::Existing => current
             .enabled_keys()
             .into_iter()
-            .filter(|k| find(scope, k).is_some())
+            .filter(|k| find_for(scope, audiences, k).is_some())
             .collect(),
     }
 }
@@ -1110,9 +1186,11 @@ pub fn plan(
     options: PlanOptions,
 ) -> Result<SeedingPlan, String> {
     let scope = target.scope();
+    let audiences = audiences(target);
+    let find = |key: &str| find_for(scope, audiences, key);
     let unknown: Vec<&String> = desired
         .iter()
-        .filter(|k| find(scope, k).is_none())
+        .filter(|k| find(k.as_str()).is_none())
         .collect();
     if !unknown.is_empty() {
         return Err(format!(
@@ -1131,14 +1209,14 @@ pub fn plan(
     let mut added = BTreeSet::new();
     let mut cascaded = BTreeSet::new();
     let mut blocked: BTreeMap<String, String> = BTreeMap::new();
-    let cycles = dependency_cycles(scope);
+    let cycles = dependency_cycles(scope, audiences);
 
     // Settle dependencies to a fixed point: each round either adds a needed
     // component (with_deps), drops a dependant (cascade), or blocks.
     loop {
         let mut changed = false;
         for key in want.clone() {
-            let c = find(scope, &key).expect("checked above");
+            let c = find(key.as_str()).expect("checked above");
             if cycles.contains(&key) {
                 blocked.insert(key.clone(), "is part of a dependency cycle".into());
                 continue;
@@ -1147,7 +1225,7 @@ pub fn plan(
                 if want.contains(need) {
                     continue;
                 }
-                if find(scope, need).is_none() {
+                if find(need.as_str()).is_none() {
                     if !user_item_exists(target, need) {
                         blocked.insert(
                             key.clone(),
@@ -1192,7 +1270,7 @@ pub fn plan(
     let lock = read_lock(target);
     let mut activate: Vec<String> = want.difference(&before).cloned().collect();
     for key in want.intersection(&before) {
-        let c = find(scope, key).expect("checked above");
+        let c = find(key.as_str()).expect("checked above");
         let disk = disk_state_with(target, c, &lock);
         if !disk.active && !disk.inactive {
             activate.push(key.clone());
@@ -1201,7 +1279,7 @@ pub fn plan(
     activate.sort();
     let deactivate: Vec<String> = before
         .difference(&want)
-        .filter(|k| find(scope, k).is_some())
+        .filter(|k| find(k.as_str()).is_some())
         .cloned()
         .collect();
     let keep: Vec<String> = want
@@ -1251,18 +1329,21 @@ pub fn plan_request(
     kind: Option<ComponentKind>,
 ) -> Result<SeedingPlan, String> {
     let scope = target.scope();
+    let audiences = audiences(target);
     let current = ensure_selection(target)?;
     let resolve = |ids: &[String]| -> Result<BTreeSet<String>, String> {
-        ids.iter().map(|id| resolve_key(scope, kind, id)).collect()
+        ids.iter()
+            .map(|id| resolve_key_for(scope, audiences, kind, id))
+            .collect()
     };
     let profile = request.profile.as_deref().map(Profile::parse).transpose()?;
     let mut desired = match (&request.select, profile) {
         (Some(select), _) => resolve(select)?,
-        (None, Some(p)) => profile_keys(p, scope, &current),
+        (None, Some(p)) => profile_keys_for(p, scope, audiences, &current),
         (None, None) => current
             .enabled_keys()
             .into_iter()
-            .filter(|k| find(scope, k).is_some())
+            .filter(|k| find_for(scope, audiences, k).is_some())
             .collect(),
     };
     let every = |which: &str| -> Result<BTreeSet<String>, String> {
@@ -1274,7 +1355,7 @@ pub fn plan_request(
             ),
         };
         let want = want.or(kind);
-        Ok(catalog(scope)
+        Ok(catalog_for(scope, audiences)
             .iter()
             .filter(|c| want.is_none_or(|k| k == c.kind))
             .map(|c| c.key.clone())
@@ -1300,7 +1381,7 @@ pub fn plan_request(
         // a Recommended export stays Recommended).
         _ => [Profile::Clean, Profile::Recommended, Profile::Full]
             .into_iter()
-            .find(|p| profile_keys(*p, scope, &current) == desired)
+            .find(|p| profile_keys_for(*p, scope, audiences, &current) == desired)
             .unwrap_or(Profile::Custom)
             .as_str()
             .to_string(),
@@ -1329,8 +1410,8 @@ fn user_item_exists(target: &Target, key: &str) -> bool {
 }
 
 /// Keys that sit on a dependency cycle within the catalog.
-fn dependency_cycles(scope: SeedScope) -> BTreeSet<String> {
-    let graph: BTreeMap<&str, Vec<&str>> = catalog(scope)
+fn dependency_cycles(scope: SeedScope, audiences: Audiences) -> BTreeSet<String> {
+    let graph: BTreeMap<&str, Vec<&str>> = catalog_for(scope, audiences)
         .iter()
         .map(|c| {
             (
@@ -1458,7 +1539,7 @@ fn reconcile_locked(
     let mut lock = read_lock(target);
     let events = crate::history::read_events(&target.history_path()).unwrap_or_default();
     let mut report = ApplyReport::default();
-    for c in catalog(target.scope()) {
+    for c in target_catalog(target) {
         let disk = disk_state_with(target, c, &lock);
         let result = match selection.get(&c.key) {
             Some(true) => ensure_active(
@@ -1479,7 +1560,7 @@ fn reconcile_locked(
             report.warnings.push(format!("{}: {err}", c.key));
         }
     }
-    lock.seen = catalog(target.scope())
+    lock.seen = target_catalog(target)
         .iter()
         .map(|c| c.key.clone())
         .collect();
@@ -1861,7 +1942,7 @@ pub fn note_user_choice(project_root: &Path, kind: ComponentKind, id: &str, enab
 /// Record one choice in a target's selection without touching files (the
 /// caller already wrote or removed them). Keys outside the catalog are ignored.
 pub fn set_choice(target: &Target, key: &str, enabled: bool) {
-    if find(target.scope(), key).is_none() || !target.exists() {
+    if find_for(target.scope(), audiences(target), key).is_none() || !target.exists() {
         return;
     }
     if let Ok(mut selection) = ensure_selection(target) {
@@ -1897,7 +1978,13 @@ pub fn core_skill_notice(name: &str) -> Option<&'static str> {
 /// the project switched the bundled component off (SPEC D9).
 pub fn blocks_replica_item(project_root: &Path, kind: ComponentKind, id: &str) -> bool {
     let key = key_of(kind, id);
-    if find(SeedScope::Project, &key).is_none() {
+    if find_for(
+        SeedScope::Project,
+        audience::for_project(project_root),
+        &key,
+    )
+    .is_none()
+    {
         return false;
     }
     read_selection(&Target::project(project_root)).is_some_and(|s| s.get(&key) == Some(false))

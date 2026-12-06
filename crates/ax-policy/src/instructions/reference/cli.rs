@@ -19,6 +19,9 @@ use super::{exceptions_section, feature_on, ids, list_line, meaning, no_features
 /// The label of the native subcommand bullet (tests find the line by it).
 pub(crate) const NATIVE_LABEL: &str = "- Native subcommands";
 
+/// The command that lists the tools `ax tool` can call.
+pub const LIST_COMMAND: &str = "ax tool --list";
+
 const REMOTE_ONLY: &str =
     "remote-only: served only by a configured remote host, so `ax tool` cannot call it";
 
@@ -83,9 +86,10 @@ pub fn discovery_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     out.push_str(
         "- The installer writes the path it resolved into agent configs and hooks; use that path when one is written there.\n",
     );
-    out.push_str(
-        "- `ax tool --list` prints the tools the project's MCP server lists for `tools/list` (`--json` for the raw reply). A tool missing from that list is still callable by name.\n",
-    );
+    out.push_str(&format!(
+        "- `{LIST_COMMAND}` prints the tools the project's MCP server lists for `{}` (`--json` for the raw reply). A tool missing from that list is still callable by name.\n",
+        super::mcp::LIST_METHOD
+    ));
     let via_tool = ids(reachable(feature_enabled).filter(|c| c.cli.tool));
     list_line(&mut out, "Callable through `ax tool <name>`", &via_tool);
     out

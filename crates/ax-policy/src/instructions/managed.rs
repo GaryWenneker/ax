@@ -1,0 +1,549 @@
+//! Versioned managed blocks and their refresh (spec P03.G, ADR-010).
+//!
+//! An ax-managed block sits between a start and an end marker inside a file
+//! the user also writes in (`AGENTS.md`, `.claude/CLAUDE.md`, …). The line
+//! right after the start marker records the instructions version and a hash
+//! of the block body as ax wrote it:
+//!
+//! ```text
+//! <!-- AX_START -->
+//! <!-- ax:instructions v=1 sha=0123456789abcdef -->
+//! ## ax
+//! …
+//! <!-- AX_END -->
+//! ```
+//!
+//! The marker strings are unchanged, so every older ax and every `ax upgrade`
+//! still finds the block. The hash is the first 16 hex digits of the BLAKE3
+//! hash of the body (the text after the stamp line up to the end marker),
+//! with CRLF read as LF so a Git checkout with `autocrlf` does not count as
+//! an edit.
+//!
+//! [`refresh`] rewrites a block only when ax owns it (both markers present)
+//! and it is unmodified: its body still has the recorded hash, or, for a
+//! block written before stamps existed, its body is a text ax is known to
+//! have written. A block the user edited is kept and reported. Text outside
+//! the markers is never touched. Full conflict handling is P05.F.
+
+/// The version of the managed instruction text. Raise it when the meaning of
+/// the seeded instructions changes; the hash covers every text change anyway.
+pub const INSTRUCTIONS_VERSION: u32 = 1;
+
+const STAMP_PREFIX: &str = "<!-- ax:instructions v=";
+const STAMP_SHA: &str = " sha=";
+const STAMP_SUFFIX: &str = " -->";
+/// Hex digits of the body hash kept in the stamp.
+const HASH_HEX_LEN: usize = 16;
+
+/// The two marker lines of one managed block family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Markers {
+    pub start: &'static str,
+    pub end: &'static str,
+}
+
+/// The MCP-mode IDE bootstrap blocks (`crate::ide_seed`).
+pub const AX_MARKERS: Markers = Markers {
+    start: "<!-- AX_START -->",
+    end: "<!-- AX_END -->",
+};
+
+/// The CLI-only blocks (`ax_installer::cli_only`).
+pub const AX_CLI_MARKERS: Markers = Markers {
+    start: "<!-- AX_CLI_START -->",
+    end: "<!-- AX_CLI_END -->",
+};
+
+/// The version and hash a stamp records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp {
+    pub version: u32,
+    pub sha: String,
+}
+
+fn normalized(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains("\r\n") {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+/// The 16-hex-digit BLAKE3 hash of a block body, CRLF read as LF.
+pub fn content_hash(body: &str) -> String {
+    let hex = blake3::hash(normalized(body).as_bytes()).to_hex();
+    hex.as_str()[..HASH_HEX_LEN].to_string()
+}
+
+/// The stamp line for `body` at `version`.
+pub fn stamp_line(version: u32, body: &str) -> String {
+    format!(
+        "{STAMP_PREFIX}{version}{STAMP_SHA}{}{STAMP_SUFFIX}",
+        content_hash(body)
+    )
+}
+
+/// The version and hash of a stamp line, `None` when the line is not one.
+pub fn parse_stamp(line: &str) -> Option<Stamp> {
+    let rest = line.trim().strip_prefix(STAMP_PREFIX)?;
+    let rest = rest.strip_suffix(STAMP_SUFFIX)?;
+    let (version, sha) = rest.split_once(STAMP_SHA)?;
+    let version = version.trim().parse().ok()?;
+    let sha = sha.trim();
+    (sha.len() == HASH_HEX_LEN && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| Stamp {
+        version,
+        sha: sha.to_ascii_lowercase(),
+    })
+}
+
+/// The text between the markers of an unstamped `template` block
+/// (`start` + inner + `end`). The whole template when it has no markers.
+fn template_inner<'a>(template: &'a str, markers: &Markers) -> &'a str {
+    let inner = template.strip_prefix(markers.start).unwrap_or(template);
+    inner.strip_suffix(markers.end).unwrap_or(inner)
+}
+
+/// The body of an unstamped `template` block: its inner text without the
+/// line break that follows the start marker.
+fn template_body<'a>(template: &'a str, markers: &Markers) -> &'a str {
+    let inner = template_inner(template, markers);
+    inner
+        .strip_prefix("\r\n")
+        .or_else(|| inner.strip_prefix('\n'))
+        .unwrap_or(inner)
+}
+
+/// `template` (an unstamped block: start marker, line break, body, end
+/// marker) with the stamp of the current [`INSTRUCTIONS_VERSION`] after the
+/// start marker.
+pub fn stamped_block(template: &str, markers: &Markers) -> String {
+    let body = template_body(template, markers);
+    format!(
+        "{}\n{}\n{body}{}",
+        markers.start,
+        stamp_line(INSTRUCTIONS_VERSION, body),
+        markers.end
+    )
+}
+
+/// The fingerprint of an unstamped block's inner text (everything between
+/// the markers), for [`refresh`]'s list of texts earlier ax versions wrote:
+/// 64-bit FNV-1a, CRLF read as LF. It identifies known texts; it is not a
+/// security check.
+pub fn legacy_fingerprint(inner: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in normalized(inner).bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Byte range of the first well-formed block: an end marker that follows a
+/// start marker, paired with the start marker closest before it. The range
+/// runs from the start marker to just after the end marker. Stray or
+/// reversed markers are not a block.
+pub fn block_range(content: &str, markers: &Markers) -> Option<(usize, usize)> {
+    let mut from = 0;
+    while let Some(found) = content[from..].find(markers.end) {
+        let end = from + found;
+        if let Some(start) = content[..end].rfind(markers.start) {
+            return Some((start, end + markers.end.len()));
+        }
+        from = end + markers.end.len();
+    }
+    None
+}
+
+/// What [`refresh`] found and did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refresh {
+    /// No well-formed block: the caller appends one.
+    Absent,
+    /// The block already is the current text with the current stamp.
+    Current,
+    /// The block was rewritten. `from`: the version it had, `None` for a
+    /// block without a stamp. `forced`: it was modified and `force` was set.
+    Updated { from: Option<u32>, forced: bool },
+    /// The user changed the block (its body no longer has the recorded
+    /// hash, or an unstamped body is no text ax wrote). Kept as it is.
+    KeptModified { version: Option<u32> },
+    /// The block is unmodified but a newer ax wrote it. Kept, so two ax
+    /// versions on one machine do not rewrite it back and forth.
+    KeptNewer { version: u32 },
+}
+
+impl Refresh {
+    /// Whether the block was kept although its text differs from the
+    /// current one; the caller reports it.
+    pub fn kept(&self) -> bool {
+        matches!(
+            self,
+            Refresh::KeptModified { .. } | Refresh::KeptNewer { .. }
+        )
+    }
+
+    /// A short reason for a kept block, for reports.
+    pub fn reason(&self) -> Option<String> {
+        match self {
+            Refresh::KeptModified { .. } => {
+                Some("edited inside the ax block; kept, use --force to replace".to_string())
+            }
+            Refresh::KeptNewer { version } => Some(format!(
+                "written by a newer ax (instructions v{version}); kept"
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// The result of [`refresh`]: the state, and the new file content when the
+/// block was rewritten.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefreshOutcome {
+    pub state: Refresh,
+    pub content: Option<String>,
+}
+
+/// Bring the managed block in `content` to `template` (an unstamped block:
+/// start marker, line break, body, end marker).
+///
+/// - No well-formed block: [`Refresh::Absent`], nothing rewritten.
+/// - Stamped block, body hash equal to the recorded hash: rewritten to the
+///   current text and stamp (unless a newer version wrote it).
+/// - Stamped block whose body changed: kept, [`Refresh::KeptModified`].
+/// - Unstamped block whose inner text is the current template or has a
+///   fingerprint in `legacy` (texts earlier ax versions wrote): rewritten.
+///   Any other unstamped block: kept.
+/// - `force` rewrites a kept block.
+///
+/// Bytes before the start marker and after the end marker are kept exactly.
+pub fn refresh(
+    content: &str,
+    template: &str,
+    markers: &Markers,
+    legacy: &[u64],
+    force: bool,
+) -> RefreshOutcome {
+    let Some((start, end)) = block_range(content, markers) else {
+        return RefreshOutcome {
+            state: Refresh::Absent,
+            content: None,
+        };
+    };
+    let new_body = template_body(template, markers);
+    let new_sha = content_hash(new_body);
+    let inner = &content[start + markers.start.len()..end - markers.end.len()];
+
+    let found = stamped_parts(inner);
+    let state = match &found {
+        Some((stamp, body)) => {
+            let same_text = normalized(body) == normalized(new_body);
+            if same_text && stamp.version == INSTRUCTIONS_VERSION && stamp.sha == new_sha {
+                return RefreshOutcome {
+                    state: Refresh::Current,
+                    content: None,
+                };
+            }
+            let unmodified = content_hash(body) == stamp.sha;
+            if same_text {
+                Refresh::Updated {
+                    from: Some(stamp.version),
+                    forced: false,
+                }
+            } else if !unmodified {
+                Refresh::KeptModified {
+                    version: Some(stamp.version),
+                }
+            } else if stamp.version > INSTRUCTIONS_VERSION {
+                Refresh::KeptNewer {
+                    version: stamp.version,
+                }
+            } else {
+                Refresh::Updated {
+                    from: Some(stamp.version),
+                    forced: false,
+                }
+            }
+        }
+        None => {
+            let known = normalized(inner) == normalized(template_inner(template, markers))
+                || legacy.contains(&legacy_fingerprint(inner));
+            if known {
+                Refresh::Updated {
+                    from: None,
+                    forced: false,
+                }
+            } else {
+                Refresh::KeptModified { version: None }
+            }
+        }
+    };
+    let state = match state {
+        kept if kept.kept() && force => Refresh::Updated {
+            from: found.as_ref().map(|(stamp, _)| stamp.version),
+            forced: true,
+        },
+        other => other,
+    };
+    if state.kept() {
+        return RefreshOutcome {
+            state,
+            content: None,
+        };
+    }
+    let rewritten = format!(
+        "{}{}{}",
+        &content[..start],
+        stamped_block(template, markers),
+        &content[end..]
+    );
+    RefreshOutcome {
+        state,
+        content: Some(rewritten),
+    }
+}
+
+/// The stamp and body of a block's inner text, when its first line is a
+/// stamp.
+fn stamped_parts(inner: &str) -> Option<(Stamp, &str)> {
+    let rest = inner
+        .strip_prefix("\r\n")
+        .or_else(|| inner.strip_prefix('\n'))?;
+    let (line, body) = match rest.find('\n') {
+        Some(at) => (&rest[..at], &rest[at + 1..]),
+        None => (rest, ""),
+    };
+    let stamp = parse_stamp(line.trim_end_matches('\r'))?;
+    Some((stamp, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: &str = "<!-- AX_START -->\n## ax\n\nOld text.\n<!-- AX_END -->";
+    const NEW: &str = "<!-- AX_START -->\n## ax\n\nNew text.\n<!-- AX_END -->";
+
+    fn known_old() -> Vec<u64> {
+        vec![legacy_fingerprint(template_inner(OLD, &AX_MARKERS))]
+    }
+
+    fn file(block: &str) -> String {
+        format!("# Team notes\r\nkeep me  \n\n{block}\n\n## After\nkeep me too\n")
+    }
+
+    fn outside(content: &str) -> (String, String) {
+        let (start, end) = block_range(content, &AX_MARKERS).unwrap();
+        (content[..start].to_string(), content[end..].to_string())
+    }
+
+    #[test]
+    fn a_stamp_round_trips_and_keeps_the_markers() {
+        let block = stamped_block(NEW, &AX_MARKERS);
+        assert!(block.starts_with("<!-- AX_START -->\n<!-- ax:instructions v="));
+        assert!(block.ends_with("New text.\n<!-- AX_END -->"));
+        let line = block.lines().nth(1).unwrap();
+        let stamp = parse_stamp(line).unwrap();
+        assert_eq!(stamp.version, INSTRUCTIONS_VERSION);
+        assert_eq!(stamp.sha, content_hash("## ax\n\nNew text.\n"));
+        assert_eq!(stamp.sha.len(), 16);
+        assert_eq!(
+            line,
+            format!(
+                "<!-- ax:instructions v={INSTRUCTIONS_VERSION} sha={} -->",
+                stamp.sha
+            )
+        );
+    }
+
+    #[test]
+    fn parse_stamp_refuses_anything_else() {
+        for line in [
+            "<!-- ax:instructions v=1 -->",
+            "<!-- ax:instructions v=x sha=0123456789abcdef -->",
+            "<!-- ax:instructions v=1 sha=0123 -->",
+            "<!-- ax:instructions v=1 sha=0123456789abcdeg -->",
+            "## ax",
+        ] {
+            assert_eq!(parse_stamp(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_hash_ignores_line_endings_only() {
+        assert_eq!(content_hash("a\r\nb\r\n"), content_hash("a\nb\n"));
+        assert_ne!(content_hash("a\nb\n"), content_hash("a\nb \n"));
+        assert_eq!(legacy_fingerprint("\na\r\n"), legacy_fingerprint("\na\n"));
+    }
+
+    #[test]
+    fn an_unmodified_stamped_block_of_an_older_text_is_updated() {
+        let content = file(&stamped_block(OLD, &AX_MARKERS));
+        let out = refresh(&content, NEW, &AX_MARKERS, &[], false);
+        assert_eq!(
+            out.state,
+            Refresh::Updated {
+                from: Some(INSTRUCTIONS_VERSION),
+                forced: false
+            }
+        );
+        let written = out.content.unwrap();
+        assert!(written.contains(&stamped_block(NEW, &AX_MARKERS)));
+        assert_eq!(outside(&written), outside(&content));
+    }
+
+    #[test]
+    fn a_stamped_block_the_user_edited_is_kept_and_reported() {
+        let edited = stamped_block(OLD, &AX_MARKERS).replace("Old text.", "Our own text.");
+        let content = file(&edited);
+        let out = refresh(&content, NEW, &AX_MARKERS, &[], false);
+        assert_eq!(
+            out.state,
+            Refresh::KeptModified {
+                version: Some(INSTRUCTIONS_VERSION)
+            }
+        );
+        assert!(out.state.kept());
+        assert!(out.state.reason().unwrap().contains("--force"));
+        assert_eq!(out.content, None);
+
+        let forced = refresh(&content, NEW, &AX_MARKERS, &[], true);
+        assert_eq!(
+            forced.state,
+            Refresh::Updated {
+                from: Some(INSTRUCTIONS_VERSION),
+                forced: true
+            }
+        );
+        let written = forced.content.unwrap();
+        assert!(!written.contains("Our own text."));
+        assert_eq!(outside(&written), outside(&content));
+    }
+
+    #[test]
+    fn a_legacy_block_with_a_known_text_is_updated() {
+        let content = file(OLD);
+        let out = refresh(&content, NEW, &AX_MARKERS, &known_old(), false);
+        assert_eq!(
+            out.state,
+            Refresh::Updated {
+                from: None,
+                forced: false
+            }
+        );
+        let written = out.content.unwrap();
+        assert!(written.contains(&stamped_block(NEW, &AX_MARKERS)));
+        assert_eq!(outside(&written), outside(&content));
+    }
+
+    #[test]
+    fn a_legacy_block_with_the_current_text_gets_its_stamp() {
+        let out = refresh(&file(NEW), NEW, &AX_MARKERS, &[], false);
+        assert_eq!(
+            out.state,
+            Refresh::Updated {
+                from: None,
+                forced: false
+            }
+        );
+        assert!(out
+            .content
+            .unwrap()
+            .contains(&stamped_block(NEW, &AX_MARKERS)));
+    }
+
+    #[test]
+    fn a_legacy_block_with_an_unknown_text_is_kept_and_reported() {
+        let content = file("<!-- AX_START -->\n## ax\n\nHand written.\n<!-- AX_END -->");
+        let out = refresh(&content, NEW, &AX_MARKERS, &known_old(), false);
+        assert_eq!(out.state, Refresh::KeptModified { version: None });
+        assert_eq!(out.content, None);
+        let forced = refresh(&content, NEW, &AX_MARKERS, &known_old(), true);
+        assert_eq!(
+            forced.state,
+            Refresh::Updated {
+                from: None,
+                forced: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_second_refresh_changes_nothing() {
+        for start in [file(OLD), file(&stamped_block(OLD, &AX_MARKERS))] {
+            let first = refresh(&start, NEW, &AX_MARKERS, &known_old(), false)
+                .content
+                .unwrap();
+            let second = refresh(&first, NEW, &AX_MARKERS, &known_old(), false);
+            assert_eq!(second.state, Refresh::Current);
+            assert_eq!(second.content, None);
+        }
+    }
+
+    #[test]
+    fn crlf_line_endings_do_not_count_as_an_edit() {
+        let block = stamped_block(NEW, &AX_MARKERS).replace('\n', "\r\n");
+        let out = refresh(&file(&block), NEW, &AX_MARKERS, &[], false);
+        assert_eq!(out.state, Refresh::Current);
+        let old = stamped_block(OLD, &AX_MARKERS).replace('\n', "\r\n");
+        let out = refresh(&file(&old), NEW, &AX_MARKERS, &[], false);
+        assert!(matches!(out.state, Refresh::Updated { forced: false, .. }));
+    }
+
+    #[test]
+    fn a_block_from_a_newer_version_is_kept() {
+        let body = "## ax\n\nNewer text.\n";
+        let block = format!(
+            "<!-- AX_START -->\n{}\n{body}<!-- AX_END -->",
+            stamp_line(INSTRUCTIONS_VERSION + 1, body)
+        );
+        let out = refresh(&file(&block), NEW, &AX_MARKERS, &[], false);
+        assert_eq!(
+            out.state,
+            Refresh::KeptNewer {
+                version: INSTRUCTIONS_VERSION + 1
+            }
+        );
+        assert_eq!(out.content, None);
+    }
+
+    #[test]
+    fn no_block_or_reversed_markers_is_absent() {
+        for content in [
+            "# Only notes\n".to_string(),
+            "<!-- AX_END -->\nnotes\n<!-- AX_START -->\n".to_string(),
+        ] {
+            let out = refresh(&content, NEW, &AX_MARKERS, &[], false);
+            assert_eq!(out.state, Refresh::Absent);
+            assert_eq!(out.content, None);
+        }
+    }
+
+    #[test]
+    fn a_stray_end_marker_before_the_block_is_skipped() {
+        let content = format!(
+            "<!-- AX_END --> quoted\n\n{}\n",
+            stamped_block(OLD, &AX_MARKERS)
+        );
+        let out = refresh(&content, NEW, &AX_MARKERS, &[], false);
+        let written = out.content.unwrap();
+        assert!(written.starts_with("<!-- AX_END --> quoted\n\n"));
+        assert!(written.contains("New text."));
+    }
+
+    #[test]
+    fn the_cli_only_marker_family_works_the_same() {
+        let old = "<!-- AX_CLI_START -->\n## AX CLI-only\nold\n<!-- AX_CLI_END -->";
+        let new = "<!-- AX_CLI_START -->\n## AX CLI-only\nnew\n<!-- AX_CLI_END -->";
+        let content = format!(
+            "mine\n{}\n<!-- AX_START -->\nmcp\n<!-- AX_END -->\n",
+            stamped_block(old, &AX_CLI_MARKERS)
+        );
+        let out = refresh(&content, new, &AX_CLI_MARKERS, &[], false);
+        let written = out.content.unwrap();
+        assert!(written.starts_with("mine\n<!-- AX_CLI_START -->\n<!-- ax:instructions"));
+        assert!(written.ends_with("<!-- AX_START -->\nmcp\n<!-- AX_END -->\n"));
+        assert!(written.contains("\nnew\n"));
+    }
+}

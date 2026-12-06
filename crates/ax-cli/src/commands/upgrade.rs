@@ -1221,8 +1221,18 @@ mod tests {
         let agents = root.join("AGENTS.md");
         assert!(agents.is_file(), "the first run seeds the IDE files");
 
-        let stale = "<!-- AX_START -->\nstale\n<!-- AX_END -->\n";
-        std::fs::write(&agents, stale).unwrap();
+        // An unmodified block an older ax wrote: the seeded block without its
+        // version stamp line. (Since P03-R03 a hand-written block is kept, so
+        // the old `stale` placeholder would no longer be refreshed.)
+        let seeded = std::fs::read_to_string(&agents).unwrap();
+        let stamp = seeded
+            .lines()
+            .find(|line| line.starts_with("<!-- ax:instructions v="))
+            .expect("the seeded block carries a version stamp")
+            .to_string();
+        let stale = seeded.replacen(&format!("{stamp}\n"), "", 1);
+        assert_ne!(stale, seeded);
+        std::fs::write(&agents, &stale).unwrap();
         assert!(!refresh_ide_files_once_per_version(root, "1.0.0"));
         assert_eq!(
             std::fs::read_to_string(&agents).unwrap(),

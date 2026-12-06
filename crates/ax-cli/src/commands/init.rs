@@ -301,6 +301,16 @@ async fn run_inner(
                 "",
             );
         }
+        if !i.kept.is_empty() {
+            print_files(
+                format!(
+                    "Kept {} edited ax block(s); `ax policy sync --fix --force` replaces them",
+                    i.kept.len()
+                ),
+                &i.kept,
+                "",
+            );
+        }
     }
     if let Some(s) = &sync {
         print_files(

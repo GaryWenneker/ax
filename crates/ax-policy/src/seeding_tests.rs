@@ -19,14 +19,28 @@ fn set(target: &Target, desired: &[&str], options: PlanOptions) -> ApplyReport {
 }
 
 fn file_of(target: &Target, key: &str) -> PathBuf {
-    let c = find(target.scope(), key).unwrap();
+    let c = find_for(target.scope(), audiences(target), key).unwrap();
     target.policy_root().join(&c.primary().rel)
 }
 
 fn kept_of(target: &Target, key: &str) -> PathBuf {
-    let c = find(target.scope(), key).unwrap();
+    let c = find_for(target.scope(), audiences(target), key).unwrap();
     target.inactive_root().join(&c.primary().rel)
 }
+
+/// The opt-in to `internal` components (ADR-010) in a target's config.
+const OPT_IN: &str = r#"{"instructions": {"audience": ["customer", "internal"]}}"#;
+
+/// The seven ax-repository rules P01-D F308 lists, `audience: internal`.
+const INTERNAL_KEYS: [&str; 7] = [
+    "rule:codegraph-parity",
+    "rule:docs-with-features",
+    "rule:dutch-pr-comments",
+    "rule:install-version-resolution",
+    "rule:old-coder-mandatory",
+    "rule:release-all-platforms",
+    "rule:web-ui-rebuild",
+];
 
 fn active_files(target: &Target) -> usize {
     let root = target.policy_root();
@@ -65,12 +79,15 @@ const OTHER: &str = "rule:kubernetes-safety";
 
 #[test]
 fn the_catalog_lists_every_bundled_item_once() {
-    let project = catalog(SeedScope::Project);
+    // Since P03-R03 the full list is the opted-in catalog: the customer
+    // catalog leaves the `internal` templates out (ADR-010, P01-D F308).
+    let project = catalog_for(SeedScope::Project, Audiences::WITH_INTERNAL);
     let mut seen = BTreeSet::new();
     for c in project {
         assert!(seen.insert(&c.key), "{} twice", c.key);
         assert!(!c.description.is_empty(), "{} has no description", c.key);
         assert!(!c.files.is_empty());
+        assert!(c.warnings.is_empty(), "{}: {:?}", c.key, c.warnings);
     }
     for t in crate::seed::project_templates() {
         assert!(
@@ -79,9 +96,141 @@ fn the_catalog_lists_every_bundled_item_once() {
             t.rel
         );
     }
-    let machine = catalog(SeedScope::Machine);
+    let machine = catalog_for(SeedScope::Machine, Audiences::WITH_INTERNAL);
     assert!(machine.iter().any(|c| c.key == "rule:old-coder-mandatory"));
     assert!(machine.iter().any(|c| c.key == "skill:review-loop"));
+    let customer_machine = catalog(SeedScope::Machine);
+    assert!(!customer_machine
+        .iter()
+        .any(|c| c.key == "rule:old-coder-mandatory"));
+    assert!(customer_machine
+        .iter()
+        .any(|c| c.key == "skill:review-loop"));
+}
+
+#[test]
+fn exactly_the_seven_ax_repository_rules_are_internal() {
+    let mut internal: Vec<String> = [SeedScope::Project, SeedScope::Machine]
+        .into_iter()
+        .flat_map(|scope| catalog_for(scope, Audiences::WITH_INTERNAL))
+        .filter(|c| c.audience == Audience::Internal)
+        .map(|c| c.key.clone())
+        .collect();
+    internal.sort();
+    assert_eq!(internal, INTERNAL_KEYS);
+    for scope in [SeedScope::Project, SeedScope::Machine] {
+        let customer = catalog(scope);
+        assert!(customer.iter().all(|c| c.audience == Audience::Customer));
+        assert_eq!(
+            catalog_for(scope, Audiences::WITH_INTERNAL).len() - customer.len(),
+            INTERNAL_KEYS
+                .iter()
+                .filter(|k| find_for(scope, Audiences::WITH_INTERNAL, k).is_some())
+                .count()
+        );
+    }
+}
+
+#[test]
+fn internal_templates_are_left_out_of_every_profile_without_opt_in() {
+    let current = Selection::default();
+    for scope in [SeedScope::Project, SeedScope::Machine] {
+        for profile in Profile::ALL {
+            for keys in [
+                profile_keys(profile, scope, &current),
+                profile_keys_for(profile, scope, Audiences::CUSTOMER, &current),
+            ] {
+                for key in INTERNAL_KEYS {
+                    assert!(!keys.contains(key), "{} {key}", profile.as_str());
+                }
+            }
+        }
+        let full = profile_keys_for(Profile::Full, scope, Audiences::WITH_INTERNAL, &current);
+        for key in INTERNAL_KEYS {
+            if find_for(scope, Audiences::WITH_INTERNAL, key).is_some() {
+                assert!(full.contains(key), "{key}: opted-in full lacks it");
+            }
+        }
+        // Recommended never holds them, opted in or not.
+        let rec = profile_keys_for(
+            Profile::Recommended,
+            scope,
+            Audiences::WITH_INTERNAL,
+            &current,
+        );
+        assert!(INTERNAL_KEYS.iter().all(|k| !rec.contains(*k)));
+    }
+}
+
+#[test]
+fn a_customer_full_profile_writes_no_internal_rule_and_an_opted_in_one_does() {
+    let (dir, target) = project();
+    select_profile(&target, Profile::Full).unwrap();
+    reconcile(&target).unwrap();
+    let rules = target.policy_root().join("rules");
+    for key in INTERNAL_KEYS {
+        let id = key.trim_start_matches("rule:");
+        assert!(!rules.join(format!("{id}.mdc")).exists(), "{id}");
+    }
+    assert!(rules.join("utf8-no-bom.mdc").is_file());
+    // A customer cannot name an internal rule either.
+    let err = plan_request(
+        &target,
+        &Request {
+            enable: vec!["web-ui-rebuild".into()],
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap_err();
+    assert!(err.contains("no bundled project rule or skill"), "{err}");
+
+    std::fs::write(dir.path().join("ax.json"), {
+        let mut config: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("ax.json")).unwrap())
+                .unwrap();
+        config["instructions"] = serde_json::json!({"audience": ["customer", "internal"]});
+        config.to_string()
+    })
+    .unwrap();
+    assert!(audiences(&target).includes(Audience::Internal));
+    select_profile(&target, Profile::Full).unwrap();
+    reconcile(&target).unwrap();
+    assert!(rules.join("web-ui-rebuild.mdc").is_file());
+    assert!(rules.join("dutch-pr-comments.mdc").is_file());
+}
+
+#[test]
+fn the_audience_frontmatter_is_read_with_customer_as_the_default() {
+    let component = |frontmatter: &str| {
+        component_from_files(
+            "rules/demo.mdc",
+            vec![ComponentFile {
+                rel: "rules/demo.mdc".into(),
+                body: format!("---\nid: demo\nlevel: INFO\n{frontmatter}---\n\n# Demo\n"),
+            }],
+            Origin::Template,
+            SeedScope::Project,
+            false,
+        )
+        .unwrap()
+    };
+    let absent = component("");
+    assert_eq!(absent.audience, Audience::Customer);
+    assert!(absent.warnings.is_empty());
+    assert_eq!(
+        component("audience: internal\n").audience,
+        Audience::Internal
+    );
+    assert_eq!(
+        component("audience: \"customer\"\n").audience,
+        Audience::Customer
+    );
+    let unknown = component("audience: internals\n");
+    assert_eq!(unknown.audience, Audience::Customer, "never internal");
+    assert_eq!(unknown.warnings.len(), 1);
+    assert!(unknown.warnings[0].contains("rules/demo.mdc"));
+    assert!(unknown.warnings[0].contains("internals"));
 }
 
 #[test]
@@ -452,9 +601,12 @@ fn an_unchanged_file_ax_wrote_is_upgraded_and_an_edited_one_is_not() {
 // ---------------------------------------------------------------------------
 // Dependencies
 
+/// A machine that opted in to `internal` components: the dependency example
+/// below, `old-coder-mandatory`, is `audience: internal` since P03-R03.
 fn machine() -> (tempfile::TempDir, Target) {
     let dir = tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join(".ax/global_policy")).unwrap();
+    std::fs::write(dir.path().join(".ax/config.json"), OPT_IN).unwrap();
     let target = Target::Machine {
         home: dir.path().to_path_buf(),
     };
@@ -466,15 +618,18 @@ const NEEDED: &str = "skill:old-coder";
 
 #[test]
 fn the_machine_catalog_knows_the_old_coder_dependency() {
-    let c = find(SeedScope::Machine, NEEDS).unwrap();
+    let c = find_for(SeedScope::Machine, Audiences::WITH_INTERNAL, NEEDS).unwrap();
     assert!(c.requires.contains(&NEEDED.to_string()), "{:?}", c.requires);
     assert!(find(SeedScope::Machine, NEEDED).is_some());
+    // Without the opt-in the rule is not in the machine catalog at all.
+    assert!(find(SeedScope::Machine, NEEDS).is_none());
 }
 
 #[test]
 fn enabling_without_a_dependency_is_blocked_and_with_deps_adds_it() {
     let (_dir, target) = machine();
     let before = ensure_selection(&target).unwrap();
+    let config = std::fs::read_to_string(target.config_path()).unwrap();
     let blocked = plan(&target, &keys(&[NEEDS]), "custom", PlanOptions::default()).unwrap();
     assert!(blocked.is_blocked());
     assert!(apply(&target, &blocked).is_err());
@@ -483,7 +638,11 @@ fn enabling_without_a_dependency_is_blocked_and_with_deps_adds_it() {
         before,
         "a blocked plan saves nothing"
     );
-    assert!(!target.config_path().exists());
+    // The config holds only the opt-in (P03-R03); before, it did not exist.
+    assert_eq!(
+        std::fs::read_to_string(target.config_path()).unwrap(),
+        config
+    );
     assert_eq!(active_files(&target), 0);
 
     let with = plan(
@@ -555,8 +714,10 @@ fn cycles_are_detected() {
     .collect();
     let cycles = cycles_in(&graph);
     assert_eq!(cycles, keys(&["a", "b", "c"]));
-    assert!(dependency_cycles(SeedScope::Project).is_empty());
-    assert!(dependency_cycles(SeedScope::Machine).is_empty());
+    for audiences in [Audiences::CUSTOMER, Audiences::WITH_INTERNAL] {
+        assert!(dependency_cycles(SeedScope::Project, audiences).is_empty());
+        assert!(dependency_cycles(SeedScope::Machine, audiences).is_empty());
+    }
 }
 
 // ---------------------------------------------------------------------------

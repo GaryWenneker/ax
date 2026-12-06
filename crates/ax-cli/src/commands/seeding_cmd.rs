@@ -580,6 +580,7 @@ fn line_of(row: &ComponentState) -> String {
 /// user cancels.
 fn pick(target: &Target, existing: bool) -> Result<Option<Request>, String> {
     let current = seeding::ensure_selection(target)?;
+    let audiences = seeding::audiences(target);
     let has_selection = !current.enabled_keys().is_empty() || existing;
     let profiles: Vec<Profile> = Profile::ALL
         .into_iter()
@@ -588,7 +589,7 @@ fn pick(target: &Target, existing: bool) -> Result<Option<Request>, String> {
     let labels: Vec<String> = profiles
         .iter()
         .map(|p| {
-            let n = seeding::profile_keys(*p, target.scope(), &current).len();
+            let n = seeding::profile_keys_for(*p, target.scope(), audiences, &current).len();
             match p {
                 Profile::Custom => format!("{:<12} {}", p.as_str(), p.description()),
                 _ => format!("{:<12} {} ({n})", p.as_str(), p.description()),
@@ -628,9 +629,9 @@ fn pick(target: &Target, existing: bool) -> Result<Option<Request>, String> {
     };
     let profile = profiles[choice];
     let request = if profile == Profile::Custom {
-        let catalog = seeding::catalog(target.scope());
+        let catalog = seeding::catalog_for(target.scope(), audiences);
         let start = if current.enabled_keys().is_empty() {
-            seeding::profile_keys(Profile::Recommended, target.scope(), &current)
+            seeding::profile_keys_for(Profile::Recommended, target.scope(), audiences, &current)
         } else {
             current.enabled_keys()
         };

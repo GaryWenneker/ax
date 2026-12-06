@@ -4,6 +4,7 @@ level: CRITICAL
 alwaysApply: true
 tags: ["language", "pull-request"]
 priority: 110
+audience: internal
 ---
 
 # Pull request comment language

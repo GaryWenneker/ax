@@ -378,7 +378,8 @@ fn seed_result_of(
     report: &crate::seeding::ApplyReport,
 ) -> SeedResult {
     let primary = |key: &String| {
-        crate::seeding::find(scope, key)
+        // Any audience: this only names the file a reported key wrote.
+        crate::seeding::find_for(scope, crate::instructions::Audiences::WITH_INTERNAL, key)
             .and_then(|c| c.files.first().cloned())
             .unwrap_or_else(|| key.clone())
     };
@@ -441,8 +442,10 @@ fn restore_project_template(
         Some((kind @ ("rule" | "skill"), rest)) => (Some(kind), rest),
         _ => (None, id),
     };
+    let audiences = crate::instructions::audience::for_project(project_root);
     let matches: Vec<&Template> = TEMPLATES
         .iter()
+        .filter(|template| audiences.includes(template_audience(template.body)))
         .filter(|template| {
             let (kind, template_id) = template_id(template.rel);
             template.rel == id
@@ -500,9 +503,11 @@ fn restore_global_rule(
 ) -> std::io::Result<RestoredItem> {
     if let Some(home) = crate::paths::home_dir() {
         let rules = home.join(".ax").join("global_policy").join("rules");
+        let audiences = crate::instructions::audience::load(&home.join(".ax").join("config.json"));
         if let Some(template) = GLOBAL_RULE_TEMPLATES.iter().find(|template| {
-            template.rel == id
-                || (wanted_kind != Some("skill") && global_rule_id(template.rel) == bare_id)
+            audiences.includes(template_audience(template.body))
+                && (template.rel == id
+                    || (wanted_kind != Some("skill") && global_rule_id(template.rel) == bare_id))
         }) {
             let rule_id = global_rule_id(template.rel);
             std::fs::create_dir_all(&rules)?;
@@ -529,6 +534,23 @@ fn restore_global_rule(
         std::io::ErrorKind::NotFound,
         format!("no bundled rule or skill matches '{id}'"),
     ))
+}
+
+/// The `audience` a bundled template declares (customer when absent or
+/// unknown), so a restore never writes an `internal` template into a target
+/// that did not opt in.
+fn template_audience(body: &str) -> crate::instructions::Audience {
+    let value = body
+        .strip_prefix("---")
+        .and_then(|rest| rest.split_once("\n---"))
+        .and_then(|(frontmatter, _)| {
+            frontmatter.lines().find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                (key.trim() == crate::instructions::audience::FRONTMATTER_KEY)
+                    .then(|| value.trim().to_string())
+            })
+        });
+    crate::instructions::audience::from_frontmatter(value.as_deref()).0
 }
 
 /// The kind and id of a bundled template: `rules/<id>.mdc` is the rule
@@ -1128,9 +1150,13 @@ mod tests {
         select_full(&ax);
         let first = seed_default_policy(&ax).unwrap();
         for t in TEMPLATES {
-            assert!(
+            // Since P03-R03 the `audience: internal` templates (ADR-010,
+            // P01-D F308) are not part of a customer's full profile.
+            let internal = t.body.contains("\naudience: internal\n");
+            assert_eq!(
                 first.created.iter().any(|c| c == t.rel),
-                "{} not written: {:?}",
+                !internal,
+                "{} (internal: {internal}): {:?}",
                 t.rel,
                 first.created
             );
@@ -1220,15 +1246,48 @@ mod tests {
         assert!(!dir.path().join(".agents/skills/startup/SKILL.md").exists());
     }
 
+    /// A machine that opted in to `internal` components: the tests below use
+    /// `old-coder-mandatory`, which is `audience: internal` since P03-R03.
     fn machine(home: &Path) -> (crate::seeding::Target, PathBuf) {
         let rules = home.join(".ax").join("global_policy").join("rules");
         std::fs::create_dir_all(&rules).unwrap();
+        std::fs::write(
+            home.join(".ax").join("config.json"),
+            r#"{"instructions": {"audience": ["customer", "internal"]}}"#,
+        )
+        .unwrap();
         (
             crate::seeding::Target::Machine {
                 home: home.to_path_buf(),
             },
             rules,
         )
+    }
+
+    #[test]
+    fn a_customer_project_cannot_restore_an_internal_template() {
+        let dir = tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".ax")).unwrap();
+        let err = restore_project_template(dir.path(), "web-ui-rebuild");
+        assert!(matches!(err, Ok(None)), "{err:?}");
+        assert!(!dir.path().join(".agents/rules/web-ui-rebuild.mdc").exists());
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"instructions": {"audience": ["customer", "internal"]}}"#,
+        )
+        .unwrap();
+        let restored = restore_project_template(dir.path(), "web-ui-rebuild")
+            .unwrap()
+            .expect("an opted-in project restores it");
+        assert_eq!(restored.action, "restored");
+        assert_eq!(
+            template_audience(include_str!("../templates/rules/web-ui-rebuild.mdc")),
+            crate::instructions::Audience::Internal
+        );
+        assert_eq!(
+            template_audience(include_str!("../templates/rules/utf8-no-bom.mdc")),
+            crate::instructions::Audience::Customer
+        );
     }
 
     #[test]

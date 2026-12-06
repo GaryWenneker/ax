@@ -5,6 +5,7 @@ alwaysApply: true
 triggers: ["new feature", "new command", "MCP tool", "ax web", "CLI", "release", "document", "docs", "website", "homepage"]
 tags: ["docs", "site", "release"]
 priority: 95
+audience: internal
 ---
 # Ship docs and site with every new feature
 

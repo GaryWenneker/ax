@@ -24,6 +24,9 @@ use super::{exceptions_section, feature_on, ids, list_line, meaning, no_features
 /// (`ax_mcp::tool_filter::MCP_TOOLS_ENV`).
 pub const TOOLS_ENV: &str = "AX_MCP_TOOLS";
 
+/// The MCP method that lists the tools a server offers.
+pub const LIST_METHOD: &str = "tools/list";
+
 /// Listed by `tools/list` only when the project has policy
 /// (`ToolHandler::list_tools`).
 const LISTED_WITH_POLICY: &[&str] = &["ax_rules", "ax_skill", "ax_guard"];
@@ -86,9 +89,9 @@ pub fn discovery_text() -> String {
 
 pub fn discovery_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     let mut out = String::from("### Discovery (MCP)\n");
-    out.push_str(
-        "- Send `tools/list` to the ax MCP server. Each entry has the tool `name`, a `description` and its `inputSchema`.\n",
-    );
+    out.push_str(&format!(
+        "- Send `{LIST_METHOD}` to the ax MCP server. Each entry has the tool `name`, a `description` and its `inputSchema`.\n",
+    ));
     let with_policy: Vec<String> = LISTED_WITH_POLICY
         .iter()
         .filter(|id| ax_capability::get(id).is_some())

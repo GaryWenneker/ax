@@ -6,6 +6,7 @@ globs: ["install.ps1", "install.sh", "site/public/install.ps1", "site/public/ins
 triggers: ["install.ps1", "install.sh", "ax upgrade", "latest available", "Test-AxReleaseAsset", "Resolve-AxVersion", "resolve_latest_installable"]
 tags: ["ops", "release", "install"]
 priority: 94
+audience: internal
 ---
 # Install / upgrade — version resolution (CRITICAL)
 

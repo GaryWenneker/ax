@@ -6,6 +6,7 @@ globs: ["crates/ax-web/web-ui/**"]
 triggers: ["ax web", "web-ui", "web ui", "settings page", "vite", "npm run build", "settings.tsx", "index.css", "web-ui/dist"]
 tags: ["ax-web", "ui", "build"]
 priority: 90
+audience: internal
 ---
 # ax web UI — rebuild required after changes
 

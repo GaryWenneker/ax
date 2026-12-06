@@ -164,6 +164,8 @@ pub const CONTINUITY: Workflow = Workflow {
             "Keep the chat transcript, documents and checkpointed tasks in durable storage.",
             "ax_durable",
         ),
+        note("When you switch transport (MCP, CLI, REST), keep the agent, session and turn ids you already have; a new transport never starts a new session or turn."),
+        note("Offline events carry the same session, turn, spec, plan and step ids; prefix an id you invent with `offline:`."),
     ],
 };
 

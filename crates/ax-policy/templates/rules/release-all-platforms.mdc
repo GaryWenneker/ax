@@ -6,6 +6,7 @@ globs: ["site/public/releases/**", "docs/PRODUCTION.md", ".github/workflows/rele
 triggers: ["release", "cut release", "bump version", "publish release", "latest.txt", "verify-release-assets"]
 tags: ["ops", "release"]
 priority: 95
+audience: internal
 ---
 # Release — all platforms + docs (CRITICAL)
 

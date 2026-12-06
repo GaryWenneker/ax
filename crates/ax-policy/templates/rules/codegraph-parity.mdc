@@ -6,6 +6,7 @@ globs: ["**/*.rs", "docs/**"]
 triggers: ["codegraph", "compare matrix", "parity", "EXTRACTION_VERSION"]
 tags: ["codegraph", "parity"]
 priority: 85
+audience: internal
 ---
 # ax ↔ CodeGraph parity (mandatory)
 

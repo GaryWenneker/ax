@@ -48,6 +48,19 @@ fn json(p: &Project, args: &[&str]) -> Value {
     serde_json::from_slice(&ok(p, args).stdout).unwrap()
 }
 
+/// Opt this machine in to `internal` components
+/// (`~/.ax/config.json` → `instructions.audience`), keeping its other keys.
+fn opt_in_to_internal(home: &Path) {
+    let path = home.join(".ax").join("config.json");
+    let mut config: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    config["instructions"] = serde_json::json!({"audience": ["customer", "internal"]});
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, config.to_string()).unwrap();
+}
+
 /// A project directory after `ax init` with `init_args`.
 fn init(init_args: &[&str]) -> Project {
     let dir = tempfile::tempdir().unwrap();
@@ -224,6 +237,16 @@ fn export_then_import_into_another_project() {
 #[test]
 fn a_dependency_is_refused_without_with_deps_on_the_machine() {
     let p = init(&["--clean"]);
+    // Since P03-R03 `old-coder-mandatory` is `audience: internal` (ADR-010):
+    // a machine that did not opt in does not see it at all.
+    let hidden = ax(&p, &["rules", "enable", "old-coder-mandatory", "--machine"]);
+    assert!(!hidden.status.success(), "{}", text(&hidden));
+    assert!(
+        text(&hidden).contains("no bundled machine rule or skill"),
+        "{}",
+        text(&hidden)
+    );
+    opt_in_to_internal(&p.home);
     let refused = ax(&p, &["rules", "enable", "old-coder-mandatory", "--machine"]);
     assert!(!refused.status.success(), "{}", text(&refused));
     assert!(text(&refused).contains("old-coder"), "{}", text(&refused));
