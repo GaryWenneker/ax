@@ -352,7 +352,7 @@
   },
   "P04": {
    "title": "Interface resolution, fallback and offline operation",
-   "status": "IN_PROGRESS",
+   "status": "AWAITING_VERIFICATION",
    "steps": {
     "A": "IMPLEMENTED",
     "B": "IMPLEMENTED",
@@ -370,11 +370,12 @@
     "P04-R03 (cacea17e; T12 gate 13d7b349 reverted by 51ba3e18 per OD-14)",
     "P04-R04 (4efa1a72, 34896b69)",
     "P04-R05 audit (3d38b2c1): FAIL 1xP1 (F01), 1xP2 (F02), 2xP3 (F03, F04), 4xP4, 1xP5",
-    "P04-C01-R01 (A 2470953f d1d358cd, B 731d4dbc fab9b535)"
+    "P04-C01-R01 (A 2470953f d1d358cd, B 731d4dbc fab9b535)",
+    "P04-C01 re-audit (53d3a069): PASS; new 4xP4/P5 carried to P05"
    ],
    "corrective": {
     "id": "P04-C01",
-    "status": "AWAITING_REAUDIT",
+    "status": "REAUDIT_PASS",
     "budget": {
      "implementation_rounds": 1,
      "re_audits": 1
@@ -390,7 +391,12 @@
      "F05",
      "F07",
      "F08",
-     "F09"
+     "F09",
+     "C01-F01",
+     "C01-F02",
+     "C01-F03",
+     "C01-F04",
+     "C01-F05"
     ]
    }
   },
