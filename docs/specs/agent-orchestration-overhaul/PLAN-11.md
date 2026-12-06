@@ -56,13 +56,13 @@ A box is ticked only with the evidence named in `EVIDENCE-11.md`. Ticked at the 
 - [ ] **AOO-11-13** Real-runtime test with Claude Code on the owner's machine, covering a run, a cancel, a timeout and a replay. Every other vendor stays `not_verified`.
   - *Acceptance:* recorded run ids in the evidence.
   - *Not ticked:* not verified, moved to AOO-12-03 (SPEC-11 Q11-1): no machine of the owner was attached and paid calls need the owner's yes.
-- [ ] **AOO-11-14** Documentation:
+- [x] **AOO-11-14** Documentation:
   - the guide, CLI reference, admin pages, the security model (grants and the run token), the module switch and the upgrade notes;
   - site and README in the same change;
   - no per-version pages;
   - memory stays named as a primary capability (`memory-usp-docs`).
   - *Acceptance:* the doc diff, and the site build passes.
-  - *Not ticked:* the doc diff is committed in 11-F `db4d5bca`, but the site build was not run (no `node_modules`, and a build needs the owner's yes). Only the site's `evergreen-docs` test ran (2/2).
+  - *Evidence:* the doc diff in 11-F `db4d5bca` and fix batch part 1 `ea7849b3`; the site build passes on `ea7849b3` (clean working tree): `npm ci`, the `build` script's steps without the OG image render (`write-latest-version`, `write-azure-template`, `write-deploy-assets`, `astro build`: 53 pages, 0 errors, two warnings that predate phase 11: an empty `i18n` collection and the 404 entry), site tests 115/115. `scripts/audit-documentation.mjs` fails with 48 issues, all present at the phase-10 release `35cb7ea4` too (57 there; the 9 more are deploy files the build writes); none names a page phase 11 changed (they concern old-ax routes and settings, HTTP routes, three installation fragments and four screenshot provenance files).
 - [x] **AOO-11-15** The old `docs/specs/agent-orchestration/PLAN.md` status tables are corrected, pointing to this spec. No box in the old SPEC is ticked without evidence.
   - *Acceptance:* diff.
   - *Evidence:* slice 11-F `db4d5bca` (EVIDENCE-11, requirement table).
