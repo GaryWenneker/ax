@@ -17,6 +17,11 @@ use super::resolve_project_root;
 pub enum OfflineCommand {
     /// Counts per folder, storage, snapshot age and configuration warnings
     Status {
+        /// The status of one write by its operation id (also the event id of
+        /// its offline copy): committed, pending, conflict, rejected or
+        /// unknown. Check it before retrying a write that timed out.
+        #[arg(long, value_name = "ID")]
+        operation: Option<String>,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -188,7 +193,19 @@ fn folder(name: &str) -> Result<SpoolDir, String> {
 pub async fn run(command: OfflineCommand) -> Result<(), String> {
     let root = resolve_project_root(None);
     match command {
-        OfflineCommand::Status { json } => {
+        OfflineCommand::Status {
+            json,
+            operation: Some(operation),
+        } => {
+            let value = operation_status(&root, &operation).await?;
+            print(json, &value, || {
+                value["text"].as_str().unwrap_or_default().to_string()
+            });
+        }
+        OfflineCommand::Status {
+            json,
+            operation: None,
+        } => {
             let ax = open_ax(&root).await.ok();
             let value =
                 ax_usage::offline::status_json(&root, ax.as_ref().map(|a| a.db_pool())).await;
@@ -508,6 +525,31 @@ pub async fn run(command: OfflineCommand) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `ax offline status --operation`: the same lookup as `ax_remember
+/// action=status`. An id that is not valid is `invalid` (exit 9); a database
+/// that cannot be opened is `unavailable` (exit 5), since the status is then
+/// not known.
+async fn operation_status(root: &Path, operation: &str) -> Result<Value, String> {
+    use ax_mcp::tools::ErrorCode;
+    if !ax_offline::ids::is_valid_event_id(operation.trim()) {
+        return Err(crate::coded_error(
+            ErrorCode::Invalid,
+            format!(
+                "invalid operation id {operation:?}: use letters, digits, '.', '_' or '-', at most 128"
+            ),
+        ));
+    }
+    let ax = open_ax(root)
+        .await
+        .map_err(|e| crate::coded_error(ErrorCode::Unavailable, e))?;
+    ax_mcp::tools::operation_status(root, ax.db_pool(), operation)
+        .await
+        .map_err(|e| match ax_mcp::tools::error_code_for("ax_remember", &e) {
+            Some(code) => crate::coded_error(code, e),
+            None => e,
+        })
 }
 
 fn status_text(value: &Value) -> String {

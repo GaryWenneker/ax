@@ -3697,16 +3697,60 @@ async fn async_main() {
     }
 
     if let Err(e) = result {
+        let (status, e) = error_exit(&e);
         let root = commands::resolve_project_root(None);
         let holder =
             ax_utils::file_lock::live_lock_holder(&ax_context::directory::get_ax_dir(&root));
         eprintln!("{}", ui::err_line(explain_busy_error(&e, holder)));
-        std::process::exit(1);
+        std::process::exit(status);
     }
     let status = commands::pending_exit_status();
     if status != 0 {
         std::process::exit(status);
     }
+}
+
+/// Start of the mark that carries an ADR-002 code in a command's error text
+/// to the exit path; [`ERROR_CODE_END`] closes it. Control characters, so no
+/// message typed by a person or a tool can contain it by accident.
+const ERROR_CODE_MARK: &str = "\u{1}ax-error-code:";
+const ERROR_CODE_END: char = '\u{2}';
+
+/// A command error that exits with `code`'s CLI status
+/// ([`ax_mcp::tools::ErrorCode::cli_exit_code`]) instead of 1. The mark is
+/// removed before the text is printed. Commands keep returning
+/// `Result<(), String>`; only the ones that know the cause use this.
+pub(crate) fn coded_error(
+    code: ax_mcp::tools::ErrorCode,
+    message: impl std::fmt::Display,
+) -> String {
+    format!(
+        "{ERROR_CODE_MARK}{}{ERROR_CODE_END}{message}",
+        code.as_str()
+    )
+}
+
+/// The exit status and printable text of a command error: the status of the
+/// code a [`coded_error`] carries, else 1 (a generic failure). A mark that
+/// names no taxonomy code is removed and exits 1. Exit 0 and 2 (usage, from
+/// clap) never come from here.
+fn error_exit(error: &str) -> (i32, String) {
+    let Some(start) = error.find(ERROR_CODE_MARK) else {
+        return (1, error.to_string());
+    };
+    let rest = &error[start + ERROR_CODE_MARK.len()..];
+    let Some(end) = rest.find(ERROR_CODE_END) else {
+        return (1, error.to_string());
+    };
+    let text = format!(
+        "{}{}",
+        &error[..start],
+        &rest[end + ERROR_CODE_END.len_utf8()..]
+    );
+    let status = ax_mcp::tools::ErrorCode::parse(&rest[..end])
+        .map(|code| code.cli_exit_code())
+        .unwrap_or(1);
+    (status, text)
 }
 
 /// How long a command may run silently before a person is told that another
@@ -4417,5 +4461,59 @@ mod busy_tests {
         });
         assert_eq!(name.as_deref(), Some("welcome"));
         assert!(!refreshes);
+    }
+}
+
+#[cfg(test)]
+mod exit_code_tests {
+    use super::{coded_error, error_exit};
+    use ax_mcp::tools::ErrorCode;
+
+    /// ADR-002 exit statuses. 0 and 2 are never taken: 0 is success and 2 a
+    /// usage error from clap (or a gate such as `ax mcp audit`).
+    #[test]
+    fn every_taxonomy_code_has_its_exit_status() {
+        let table = [
+            (ErrorCode::Unsupported, 3),
+            (ErrorCode::Disabled, 4),
+            (ErrorCode::Unavailable, 5),
+            (ErrorCode::Unauthenticated, 6),
+            (ErrorCode::Unauthorised, 7),
+            (ErrorCode::Prohibited, 8),
+            (ErrorCode::Invalid, 9),
+            (ErrorCode::Conflict, 10),
+            (ErrorCode::TimeoutUncertain, 11),
+            (ErrorCode::Internal, 1),
+        ];
+        assert_eq!(table.len(), ErrorCode::ALL.len());
+        for (code, status) in table {
+            let (exit, text) = error_exit(&coded_error(code, "it failed"));
+            assert_eq!(exit, status, "{}", code.as_str());
+            assert_eq!(text, "it failed", "the mark is never printed");
+            assert!(exit != 0 && exit != 2, "{}", code.as_str());
+        }
+    }
+
+    #[test]
+    fn an_error_without_a_code_still_exits_1() {
+        assert_eq!(
+            error_exit("plain failure"),
+            (1, "plain failure".to_string())
+        );
+        assert_eq!(error_exit(""), (1, String::new()));
+    }
+
+    #[test]
+    fn a_wrapped_or_unknown_mark_is_removed() {
+        let wrapped = format!(
+            "while syncing: {}",
+            coded_error(ErrorCode::Conflict, "stale")
+        );
+        assert_eq!(
+            error_exit(&wrapped),
+            (10, "while syncing: stale".to_string())
+        );
+        let unknown = "\u{1}ax-error-code:nonsense\u{2}text";
+        assert_eq!(error_exit(unknown), (1, "text".to_string()));
     }
 }
