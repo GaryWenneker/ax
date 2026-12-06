@@ -4,7 +4,7 @@
 
 Spec: [SPEC-10.md](SPEC-10.md) · Evidence: [EVIDENCE-10.md](EVIDENCE-10.md)
 
-The build differs from, or adds to, the approved SPEC-10 in the places below. The review loop is still open (round 7), so this list can grow. For each: where it is, why, and the question.
+The build differs from, or adds to, the approved SPEC-10 in the places below. The review loop closed on round 24 by the owner's decision of 2026-12-06 (see EVIDENCE-10, *Closing decision*). For each: where it is, why, and the question.
 
 | # | Deviation | Where | Why | Question |
 |---|---|---|---|---|
@@ -23,7 +23,12 @@ The build differs from, or adds to, the approved SPEC-10 in the places below. Th
 | R13 | Workflow targets: `queue` and `replace` start each fire (no queue of workflow runs); an event schedule does not fire on events caused by the workflow's own agents unless `allowSelf`; a workflow with a required input without a default cannot be a target. | `schedule.rs`, `events.rs` | A workflow run has no queue; the SPEC-09 self-trigger guard applied to the workflow's agents; a fire cannot supply inputs. | Approve? |
 | R14 | Website Maintainer: a new agent template `website-deployer`; two paused schedules; install refuses missing agents; `--new-id` renames the schedules. | `templates.rs`, `workflow.rs` (`install_template`) | Keeps the deploy grant on its own agent, set by an operator. | Approve? |
 | R15 | Only the declared fields of a validated output are stored; `{{input}}` is now fenced, which changes the prompt text of old workflows. | `workflow.rs` | U3 storage rule and the SPEC-09 fence applied to the old input. | Approve? |
-| R16 | Not built: the admin part of U2 (a workflow target in the schedule editor, trigger badges on the canvas). A target is set over MCP or the CLI. | `crates/ax-admin/web-ui` | Not done in 10-D. | Build it in phase 10, or move it to a later phase? |
+| R16 | The admin part of U2 was built late (10-F, `2e184c5d`): a workflow target in the schedule editor, and a "Started by" section in the designer instead of trigger badges on the canvas. | `crates/ax-admin/web-ui` | Found missing while writing EVIDENCE-10. A list names each schedule's status and reason, which a badge cannot. | Approve the section instead of badges? |
 | R17 | Stand-in runtime markers `E2E-SLOW-ON-REQUEST` and `E2E-FAIL-ONCE`. | `tools/ax-admin-e2e.sh` | To reach running, queued and retry states in the stories. Test-only. | Note only. |
 
-Placeholder for round 7 deviations: <!-- ROUND7-DEVIATIONS -->
+| R18 | Schema step 15: an index on `orch_workflow_runs (schedule_id, created_at)`; `scheduleHistory` returns `workflowRuns`. The spec names step 12; the build ends at 15. | `schema.rs`, `schedule.rs` | Review round 8: a rare schedule's runs fell outside a read window. | Approve? |
+| R19 | CLI `--limit` of schedule history, run list, event list, workflow runs and the audit is held to 1..500, as MCP holds it. | `crates/ax-cli/src/commands/orch.rs` | Review round 9: parity. | Approve? |
+| R20 | A save cannot switch a stored schedule between agent and workflow; schedule preview runs the save's target and kind checks. | `schedule.rs` (`check_preview`) | Review rounds 11 to 13. | Approve? |
+| R21 | A workflow node that cannot be read is reported per part (needs, when, the rest, kind) on the node, and the rest of the workflow is still checked; rules that need its unknown parts are deferred. | `workflow/check.rs` | Review rounds 20 to 24: one bad node hid every other problem. | Approve? |
+| R22 | Admin-wide: `ui/focusKeeper.ts` keeps the focus on a control's card when that control is disabled or removed outside a dialog, on every page; the pressed-toggle style applies to every `.btn[aria-pressed]`. | `crates/ax-admin/web-ui/src/ui/focusKeeper.ts`, `admin.css` | Review rounds 20 to 23: focus was lost to `<body>`. It changes pages outside phase 10. | Approve the app-wide reach? |
+| R23 | The phase closed without a review round of zero findings, under the owner's pink gate and cadence decision of 2026-12-06. | EVIDENCE-10 | Owner decision. | Note only. |
