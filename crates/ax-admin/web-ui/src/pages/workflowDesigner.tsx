@@ -165,6 +165,20 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
     const seq = panelFocus.current.seq;
     window.setTimeout(() => { if (left.isConnected && panelFocus.current.seq === seq) panelFocus.current = { inside: false, field: null, seq }; }, 0);
   };
+  // A press anywhere but on a panel control leaves the panel at once (10-R14 A1). The blur it causes
+  // can apply a rename and remount the panel before the check above runs, which would give focus back
+  // to the field the person clicked away from. A press on a panel control keeps it, also in a browser
+  // where a click on a button does not focus it.
+  useEffect(() => {
+    const onPress = (event: PointerEvent) => {
+      const control = event.target instanceof Element ? event.target.closest(PANEL_FOCUSABLE) : null;
+      if (control && inPanel(control)) return;
+      panelFocus.current = { inside: false, field: null, seq: panelFocus.current.seq + 1 };
+    };
+    document.addEventListener('pointerdown', onPress, true);
+    return () => document.removeEventListener('pointerdown', onPress, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- inPanel reads refs only
+  }, []);
   useEffect(() => {
     const moved = shownPanel.current !== panelKey;
     shownPanel.current = panelKey;

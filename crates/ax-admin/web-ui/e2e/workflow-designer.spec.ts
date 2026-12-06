@@ -2064,3 +2064,29 @@ test('10-R12 A1, A2, A3: a panel change from inside the panel keeps focus in the
   await expect(editor.getByText('A workflow input that is required and has no default cannot be given here: Check and preview says so, and Save stays held.')).toBeVisible();
   await expect(editor.getByText('Save says so.')).toHaveCount(0);
 });
+
+test('10-R14 A1: a rename applied by a click on page text leaves focus where the click put it', async ({ page }) => {
+  test.setTimeout(120_000);
+  await newWorkflow(page);
+  const tools = page.getByRole('toolbar', { name: 'Designer tools' });
+  await tools.getByRole('button', { name: /^Wait/ }).click();
+  await nodeOn(page, 'wait-1').click();
+  const id = panel(page).getByRole('textbox', { name: 'Node id' });
+  await id.fill('pause');
+  // Plain text that takes no focus, outside the designer: the page title in the banner.
+  const heading = page.getByRole('banner').getByText('Workflows', { exact: true });
+  const box = (await heading.boundingBox())!;
+  const hit = await page.evaluate(({ x, y }) => {
+    const el = document.elementFromPoint(x, y);
+    return el ? el.closest('a, button, input, select, textarea, [tabindex]') === null : false;
+  }, { x: box.x + 4, y: box.y + box.height / 2 });
+  expect(hit, 'the point is plain text').toBe(true);
+  await page.mouse.click(box.x + 4, box.y + box.height / 2);
+  await expect(status(page)).toHaveText('Renamed wait-1 to pause.');
+  await expect(panel(page).getByRole('heading', { name: /Node pause/ })).toBeVisible();
+  await expect(page.locator('.wf-panel :focus')).toHaveCount(0);
+  await expect(panel(page).getByRole('textbox', { name: 'Node id' })).not.toBeFocused();
+  // Typing now does not change the node id.
+  await page.keyboard.type('zz');
+  await expect(panel(page).getByRole('textbox', { name: 'Node id' })).toHaveValue('pause');
+});
