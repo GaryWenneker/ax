@@ -834,7 +834,11 @@ fn print_preview(preview: &serde_json::Value) {
     }
     // The per-run cap is checked after the run (SPEC-11 U4).
     if cost["cap"].as_str() == Some("post-hoc") {
-        println!("         cost cap (post-hoc): checked after the run against the reported cost");
+        println!(
+            "         {}: {}",
+            ax_orchestrator::exec::POST_HOC_COST_CAP,
+            ax_orchestrator::exec::POST_HOC_COST_CAP_NOTE
+        );
     }
     let unenforced: Vec<&str> = preview["unenforced"]
         .as_array()

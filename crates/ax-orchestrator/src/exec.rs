@@ -123,6 +123,10 @@ pub fn runtime_for(vendor: &str) -> Result<Box<dyn VendorAdapter>> {
 /// after the run, against the cost the runtime reported (SPEC-11 U4).
 pub const POST_HOC_COST_CAP: &str = "cost cap (post-hoc)";
 
+/// What [`POST_HOC_COST_CAP`] means, in the words the preview and the export
+/// report give after the label.
+pub const POST_HOC_COST_CAP_NOTE: &str = "checked after the run against the reported cost";
+
 /// The restrictions of this agent that the runtime does not enforce while it
 /// runs. The per-run cost cap is listed as [`POST_HOC_COST_CAP`]: it is
 /// checked after the run, for every runtime (SPEC-11 U4, Q11-6). It needs

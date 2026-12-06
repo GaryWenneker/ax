@@ -732,13 +732,18 @@ async fn tool_as(
             let agents = registry.list(true).await.map_err(err)?;
             // Without orchestration tables there are no schedules or runs,
             // and reading must not create the tables.
-            let (schedules, recent) = if stored {
+            // The cost per agent is the budget ledger over every attempt, as
+            // `limits.agents`, `ax run budget` and the admin's Budgets page
+            // give it (SPEC-11 U4); the newest 500 runs give the last run
+            // and the success rate only.
+            let (schedules, recent, costs) = if stored {
                 (
                     schedule::list(&pool).await.map_err(err)?,
                     runs::list_runs(&pool, None, None, 500).await.map_err(err)?,
+                    runs::agent_costs(&pool).await.map_err(err)?,
                 )
             } else {
-                (Vec::new(), Vec::new())
+                (Vec::new(), Vec::new(), Vec::new())
             };
             let rows: Vec<Value> = agents
                 .iter()
@@ -747,6 +752,9 @@ async fn tool_as(
                     let mine: Vec<_> = recent.iter().filter(|run| &run.agent_id == id).collect();
                     let done = mine.iter().filter(|run| run.state.as_str() == "completed").count();
                     let ended = mine.iter().filter(|run| run.state.is_finished()).count();
+                    let cost = costs.iter().find(|cost| &cost.id == id);
+                    let known = cost.map_or(0.0, |cost| cost.known_cost_usd);
+                    let unknown = cost.map_or(0, |cost| cost.runs_with_unknown_cost);
                     json!({
                         "id": id,
                         "name": agent.definition.name,
@@ -758,13 +766,10 @@ async fn tool_as(
                         "lastRun": mine.first().map(|run| run.created_at),
                         "nextRun": schedules.iter().filter(|record| &record.schedule.agent == id).filter_map(|record| record.next_run_at).min(),
                         "successRate": (ended > 0).then(|| done as f64 / ended as f64),
-                        "knownCostUsd": mine.iter().filter_map(|run| run.cost_usd).sum::<f64>(),
-                        "runsWithUnknownCost": mine.iter().filter(|run| run.cost_usd.is_none() && run.state.is_finished() && run.started_at.is_some()).count(),
+                        "knownCostUsd": known,
+                        "runsWithUnknownCost": unknown,
                         // In words: unknown cost is never shown as $0.00 (SPEC-11 U4).
-                        "cost": runs::cost_text(
-                            mine.iter().filter_map(|run| run.cost_usd).sum::<f64>(),
-                            mine.iter().filter(|run| run.cost_usd.is_none() && run.state.is_finished() && run.started_at.is_some()).count() as i64,
-                        ),
+                        "cost": cost.map_or_else(|| runs::cost_text(0.0, 0), |cost| cost.cost.clone()),
                         "version": agent.version,
                     })
                 })

@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import AxeBuilder from '@axe-core/playwright';
+import { openAxDb } from './axDb';
 import { expect, test, type Page, type Request, type Route } from '@playwright/test';
 
 // Every orchestration page at three widths, in its populated, empty, error,
@@ -93,6 +93,10 @@ async function connect(page: Page, key = ADMIN_KEY, name = NAME) {
   await page.getByRole('textbox', { name: 'API key' }).fill(key);
   await page.getByLabel(/^Name/).fill(name);
   await page.getByRole('button', { name: (await fresh.isVisible()) ? 'Connect' : 'Save and connect', exact: true }).click();
+  // Escape closes the Connections list only once the save has landed: pressed while "Save and connect" still
+  // checks the address, it closed the form and the header was read before the save switched the environment
+  // (the flake "08 scenario 12", fix batch 11). The header names the connection once the save is done.
+  await expect(page.getByTestId('active-name')).toHaveText(name, { timeout: 20_000 });
   const overlay = page.locator('.dialog-overlay');
   await expect(async () => {
     if (await overlay.count()) await page.keyboard.press('Escape');
@@ -2902,7 +2906,7 @@ test('a-11-B: Budgets adds, changes and removes a weekly agent limit; a refused 
 // reason and snapshot; Replay starts a replay; a failed read is an error, never "No runs".
 test('11-D: a run outside the newest hundred is found by state and date; its detail has the revision, trigger and reason; Replay starts a replay', async ({ page }) => {
   test.setTimeout(120_000);
-  const db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'));
+  const db = openAxDb(ALPHA_DIR);
   const DAY = 86_400_000;
   const target = db.prepare("SELECT id, created_at AS created FROM orch_runs WHERE agent_id = 'e2e-writer' AND state = 'completed' AND snapshot_hash IS NOT NULL ORDER BY created_at LIMIT 1").get() as { id: string; created: number };
   const old = Date.now() - 40 * DAY;

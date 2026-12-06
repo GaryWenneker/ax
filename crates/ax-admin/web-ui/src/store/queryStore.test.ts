@@ -65,6 +65,29 @@ test('invalidate reloads only watched results of the named tools', async () => {
   stop();
 });
 
+test('a reload after a change reads again: it does not join a read that started before the change, whose answer is dropped', async () => {
+  // Fix batch 11 (the "deleted workflow still listed" flakes 07-05 and 10-R23 A5): a list read in flight when
+  // a delete is made can answer with the deleted row; the reload after the delete must not be that read.
+  const pending: ((r: Result) => void)[] = [];
+  let calls = 0;
+  const store = new QueryStore(() => { calls += 1; return calls === 1 ? Promise.resolve(ok('first')) : new Promise<Result>((r) => { pending.push(r); }); });
+  await store.fetch('ax_orchestration', { action: 'workflows' });
+  const stop = store.subscribe(queryKey('ax_orchestration', { action: 'workflows' }), () => {});
+  // A read that started before the delete (a poll, a reload after an earlier change) is still on its way.
+  const before = store.fetch('ax_orchestration', { action: 'workflows' }, { force: true });
+  // The delete is made; its reload follows.
+  store.invalidate(['ax_orchestration']);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls, 3, 'the reload after the change is a new read');
+  pending[1]?.(ok('after the delete'));
+  await new Promise((r) => setTimeout(r, 0));
+  // The older read answers last, with the deleted row: it is not shown.
+  pending[0]?.(ok('with the deleted row'));
+  await before;
+  assert.equal(store.get(queryKey('ax_orchestration', { action: 'workflows' })).result?.text, 'after the delete');
+  stop();
+});
+
 test('a snapshot survives a restart, counts as old, and is removed by clear', async () => {
   const storage = memoryStorage();
   const first = new QueryStore(async () => ok('saved', { n: 1 }), storage, 'snap');

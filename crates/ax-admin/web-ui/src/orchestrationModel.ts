@@ -1048,6 +1048,14 @@ export function unplannedText(unplanned: Unplanned): string {
   return `${unplanned.scheduleId}: its next fire time cannot be worked out: ${unplanned.error}`;
 }
 
+/**
+ * Fix batch 11, part C: an open question (a confirm dialog) whose row a later read no longer offers (the
+ * run ended, the row was deleted elsewhere) closes; this says so and that nothing was done from here.
+ */
+export function unaskedText(of: string, title: string): string {
+  return `Nothing was done: ${of} changed while "${title}" was open, so the question was closed.`;
+}
+
 /** The `scheduleUpcoming` answer. `unplanned` is empty from an older server that sends none. */
 export function upcomingOf(raw: unknown): { entries: UpcomingEntry[]; capped: boolean; cap: number; unplanned: Unplanned[] } {
   if (!isRecord(raw)) return { entries: [], capped: false, cap: 0, unplanned: [] };

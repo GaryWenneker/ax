@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import AxeBuilder from '@axe-core/playwright';
+import { openAxDb } from './axDb';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 // The workflow designer (docs/specs/agent-orchestration-overhaul/SPEC-10.md U1, U2, U4; scenario 1).
@@ -45,6 +45,10 @@ async function connect(page: Page) {
   await page.getByRole('textbox', { name: 'API key' }).fill(ADMIN_KEY);
   await page.getByLabel(/^Name/).fill(NAME);
   await page.getByRole('button', { name: (await fresh.isVisible()) ? 'Connect' : 'Save and connect', exact: true }).click();
+  // Escape closes the Connections list only once the save has landed: pressed while "Save and connect" still
+  // checks the address, it closed the form and the header was read before the save switched the environment
+  // (the flake "08 scenario 12", fix batch 11). The header names the connection once the save is done.
+  await expect(page.getByTestId('active-name')).toHaveText(NAME, { timeout: 20_000 });
   const overlay = page.locator('.dialog-overlay');
   await expect(async () => {
     if (await overlay.count()) await page.keyboard.press('Escape');
@@ -373,7 +377,7 @@ test('10-R1 finding 4: a draft that does not read stays with its node and holds 
 test('10-R1 finding 6: a stored workflow with keys ax does not know opens with them named, and Save asks before it leaves them out', async ({ page }) => {
   test.setTimeout(120_000);
   storeWorkflow({ id: 'e2e-unknown', name: 'E2E unknown', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
-  const db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'));
+  const db = openAxDb(ALPHA_DIR);
   const body = () => String((db.prepare('SELECT body FROM orch_workflows WHERE id = ?').get('e2e-unknown') as { body: string }).body);
   const version = () => Number((db.prepare('SELECT version FROM orch_workflows WHERE id = ?').get('e2e-unknown') as { version: number }).version);
   try {
@@ -426,7 +430,7 @@ test('10-R2 finding A1: Reload after a conflict reads the unknown keys of the st
   const id = 'e2e-reloaded';
   const plain = { id, name: 'E2E reloaded', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] };
   storeWorkflow(plain);
-  const db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'));
+  const db = openAxDb(ALPHA_DIR);
   const body = () => String((db.prepare('SELECT body FROM orch_workflows WHERE id = ?').get(id) as { body: string }).body);
   const version = () => Number((db.prepare('SELECT version FROM orch_workflows WHERE id = ?').get(id) as { version: number }).version);
   const addColour = () => db.prepare('UPDATE orch_workflows SET body = ? WHERE id = ?').run(JSON.stringify({ ...JSON.parse(body()), colour: 'teal' }), id);
@@ -1170,7 +1174,7 @@ const delayCalls = (page: Page, action: string, ms: number, times = Number.POSIT
 };
 
 const storedBody = (id: string): { nodes: { id: string; secs?: number }[] } => {
-  const db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'));
+  const db = openAxDb(ALPHA_DIR);
   try {
     return JSON.parse(String((db.prepare('SELECT body FROM orch_workflows WHERE id = ?').get(id) as { body: string }).body));
   } finally {
@@ -1663,11 +1667,7 @@ test('10-R8: a workflow schedule\'s History is read by its id, Started by is tru
   const started: string[] = [];
   // The server writes to the same store while this story runs: wait for its
   // write lock instead of failing with "database is locked".
-  const db = () => {
-    const store = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'));
-    store.exec('PRAGMA busy_timeout = 15000');
-    return store;
-  };
+  const db = () => openAxDb(ALPHA_DIR);
   try {
     await page.setViewportSize({ width: 1280, height: 1000 });
     await connect(page);
@@ -2603,7 +2603,7 @@ test('10-R22 A4: a focused edge keeps its line on the canvas colour inside its f
 test('10-R23 A1, A4: after "Save without them" the focus waits on the editor, and comes back to Save without scrolling', async ({ page }) => {
   test.setTimeout(120_000);
   storeWorkflow({ id: 'e2e-r23-keys', name: 'E2E r23 keys', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
-  const db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'));
+  const db = openAxDb(ALPHA_DIR);
   try {
     db.prepare('UPDATE orch_workflows SET body = ? WHERE id = ?')
       .run(JSON.stringify({ id: 'e2e-r23-keys', name: 'E2E r23 keys', colour: 'teal', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] }), 'e2e-r23-keys');
@@ -2713,6 +2713,91 @@ test('10-R23 A5: after the editor closes or a row goes, the focus is on the page
   await page.keyboard.press('Enter');
   await expect(page.getByRole('button', { name: 'Delete a-r23-gone' })).toHaveCount(0, { timeout: 15_000 });
   await expect.poll(() => focusOnBody(page)).toBe(false);
+});
+
+// Fix batch 11 (the flakes "07-05: Delete asks first" and "10-R23 A5"): a list read that was answered before a
+// delete, and arrives after it, must not bring the deleted row back, and the reload after the delete is a new read.
+test('11-fix: a list read on its way when a workflow is deleted does not show the deleted row again', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'a-fix-keep', name: 'A fix keep', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  storeWorkflow({ id: 'a-fix-gone', name: 'A fix gone', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await expect(page.getByRole('button', { name: 'Delete a-fix-gone' })).toBeVisible({ timeout: 20_000 });
+  // The next list read is answered by the server at once (a-fix-gone still stored) and handed to the page
+  // only after the delete, as a slow answer under load would be.
+  let release: () => void = () => {};
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let held = 'none';
+  let lists = 0;
+  await page.route(TOOL, async (route) => {
+    const args = route.request().postDataJSON() as { arguments?: { action?: string }; action?: string };
+    if ((args.arguments?.action ?? args.action) !== 'workflows') return route.continue();
+    lists += 1;
+    if (held !== 'none') return route.continue();
+    held = 'asked';
+    const response = await route.fetch();
+    held = 'answered';
+    await released;
+    return route.fulfill({ response });
+  });
+  // A save reloads the list: that read is the held one.
+  await page.getByRole('button', { name: 'Edit a-fix-keep' }).click();
+  await nodeOn(page, 'pause').click();
+  await panel(page).getByRole('textbox', { name: 'Wait (seconds)' }).fill('6');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(canvas(page)).toHaveCount(0, { timeout: 15_000 });
+  await expect.poll(() => held).toBe('answered');
+  expect(lists).toBe(1);
+  // The delete, while that read is on its way.
+  await page.getByRole('button', { name: 'Delete a-fix-gone' }).click();
+  const ask = page.getByRole('dialog', { name: 'Delete a-fix-gone?' });
+  // The delete's own answer is read, so a refusal is named here. In full gate runs the server
+  // refused it with "database is locked" (fix batch 11, part C: the delete read before it wrote,
+  // and SQLite does not let such a transaction wait for another writer); the page said so in an
+  // error toast, which was gone again by the end of the 10 s the story then waited.
+  const answer = page.waitForResponse((response) => response.url().includes('/remote/tools/') && (response.request().postData() ?? '').includes('"workflowDelete"'));
+  await ask.getByRole('button', { name: 'Delete' }).click();
+  const answered = await (await answer).json() as { isError?: boolean; text?: string };
+  expect(answered.isError ?? false, `the delete was refused: ${answered.text ?? ''}`).toBe(false);
+  await expect(ask).toHaveCount(0);
+  expect(ax('workflow', 'list')).not.toContain('a-fix-gone');
+  // The reload after the delete is its own read, not the held one.
+  await expect.poll(() => lists).toBe(2);
+  await expect(page.getByRole('button', { name: 'Delete a-fix-gone' })).toHaveCount(0);
+  // The held answer, with the deleted row, arrives last and is not shown.
+  release();
+  await page.waitForTimeout(1_000);
+  await expect(page.getByRole('button', { name: 'Delete a-fix-gone' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Edit a-fix-keep' })).toBeVisible();
+  await page.unroute(TOOL);
+});
+
+// Fix batch 11, part C: a question asked on a row that goes away while it is open (here a run that
+// ended elsewhere, so the next read no longer offers Cancel on it) is closed with a message, never
+// silently, and the focus stays on the page's controls.
+test('11-fix: a question whose row goes away while it is open closes with a message', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'a-fixc-wait', name: 'A fixc wait', nodes: [{ id: 'gate', kind: 'approval' }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  const id = startRun('a-fixc-wait');
+  await page.goto('/#/agents/workflows');
+  const cancel = page.getByRole('button', { name: `Cancel a-fixc-wait run ${id.slice(0, 8)}` });
+  await expect(cancel).toBeVisible({ timeout: 20_000 });
+  await cancel.click();
+  const ask = page.getByRole('dialog', { name: 'Cancel this run of a-fixc-wait?' });
+  await expect(ask).toBeVisible();
+  ax('workflow', 'cancel', id);
+  // The runs are read again every 5 s: the ended run offers no Cancel, so its question goes.
+  await expect(ask).toHaveCount(0, { timeout: 20_000 });
+  await expect(page.getByRole('status').filter({ hasText: `Nothing was done: a-fixc-wait run ${id.slice(0, 8)} changed while "Cancel this run of a-fixc-wait?" was open` })).toBeVisible();
+  await expect(cancel).toHaveCount(0);
+  await expect.poll(() => focusOnBody(page)).toBe(false);
+  // Nothing was cancelled from here: the run was cancelled once, by the command line.
+  expect(runStatus(id).state).toBe('cancelled');
+  expect(audited('workflow.cancel', id)).toBe(1);
 });
 
 // Review round 24 of SPEC-10: the Edit the focus goes back to is this page's, not a hidden page's

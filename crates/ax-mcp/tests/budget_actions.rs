@@ -199,3 +199,80 @@ async fn the_preview_lists_the_cost_cap_as_post_hoc() {
     );
     assert_eq!(open["cost"]["cap"], Value::Null, "{}", open["cost"]);
 }
+
+/// AOO-11-07, the fix batch: MCP `agents` gives the cost per agent from the
+/// same source as `limits.agents` (and so `ax run budget` and the admin's
+/// Budgets page): the budget ledger over every attempt of every run. A run
+/// with three attempts counts all three, and a run older than the newest
+/// 500 runs still counts.
+#[tokio::test]
+async fn agents_cost_is_the_ledger_over_every_attempt_as_in_limits() {
+    let p = Project::new().await;
+    p.agent(json!({"id": "helper", "name": "helper", "vendor": "claude"}))
+        .await;
+    p.agent(json!({"id": "busy", "name": "busy", "vendor": "claude"}))
+        .await;
+    let now = ax_orchestrator::runs::now_ms();
+    // helper: an old run of three attempts, each with its reported cost; the
+    // run row keeps the cost of its latest attempt only.
+    p.sql(&format!(
+        "INSERT INTO orch_runs (id, agent_id, state, trigger_kind, attempt, cost_usd,
+                                created_at, started_at, ended_at)
+         VALUES ('old', 'helper', 'completed', 'manual', 3, 1.25, {old}, {old}, {old});
+         INSERT INTO orch_budget_ledger (run_id, attempt, reserved_usd, reported_usd, kind, at)
+         VALUES ('old', 1, NULL, 1.0, 'reported', {old}),
+                ('old', 2, NULL, 2.0, 'reported', {old}),
+                ('old', 3, NULL, 1.25, 'reported', {old});
+         INSERT INTO orch_runs (id, agent_id, state, trigger_kind, attempt, cost_usd,
+                                created_at, started_at, ended_at)
+         VALUES ('recent', 'helper', 'completed', 'manual', 2, 0.5, {now}, {now}, {now});
+         INSERT INTO orch_budget_ledger (run_id, attempt, reserved_usd, reported_usd, kind, at)
+         VALUES ('recent', 1, NULL, 0.75, 'reported', {now}),
+                ('recent', 2, NULL, 0.5, 'reported', {now});",
+        old = now - 3_600_000,
+    ))
+    .await;
+    // 500 newer runs of another agent push the old run out of the newest 500.
+    p.sql(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+         INSERT INTO orch_runs (id, agent_id, state, trigger_kind, attempt, cost_usd,
+                                created_at, started_at, ended_at)
+         SELECT 'busy-' || i, 'busy', 'completed', 'manual', 1, 0.01,
+                {now} - 1000 + i, {now} - 1000 + i, {now} - 1000 + i FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+         INSERT INTO orch_budget_ledger (run_id, attempt, reserved_usd, reported_usd, kind, at)
+         SELECT 'busy-' || i, 1, NULL, 0.01, 'reported', {now} FROM n;"
+    ))
+    .await;
+    let limits = p.ok(json!({"action": "limits"})).await;
+    let ledger = |id: &str| {
+        limits["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {id} in {limits}"))
+    };
+    let agents = p.ok(json!({"action": "agents"})).await;
+    let row = |id: &str| {
+        agents["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {id} in {agents}"))
+    };
+    // Every attempt: 1.00 + 2.00 + 1.25 + 0.75 + 0.50.
+    assert_eq!(ledger("helper")["cost"], "$5.50", "{limits}");
+    for id in ["helper", "busy"] {
+        let (from_agents, from_limits) = (row(id), ledger(id));
+        for key in ["knownCostUsd", "runsWithUnknownCost", "cost"] {
+            assert_eq!(
+                from_agents[key], from_limits[key],
+                "{id} {key}: agents {from_agents} limits {from_limits}"
+            );
+        }
+    }
+}

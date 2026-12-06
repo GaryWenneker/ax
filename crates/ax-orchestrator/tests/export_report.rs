@@ -180,3 +180,63 @@ async fn an_export_to_claude_code_reports_every_property_the_file_cannot_hold() 
         .unwrap();
     assert_eq!(file.report.dropped, vec![], "{:?}", file.report.dropped);
 }
+
+/// SPEC-11 U4 (AOO-11-06): the export report names the per-run cost cap as
+/// `cost cap (post-hoc)`, as `unenforced()` and the agent preview do: the
+/// report lists it under `unenforced`, and the reason for the budget that
+/// the file does not hold says that the cap is checked after the run. An
+/// agent without a cost cap is not said to have one.
+#[tokio::test]
+async fn the_export_report_names_the_cost_cap_as_post_hoc() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = connect(&dir.path().join("ax.db")).await;
+    let registry = Registry::new(connect(&dir.path().join("global.db")).await, Some(project))
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+    for body in [
+        json!({ "id": "capped", "name": "capped", "description": "Capped.",
+                "instructions": "Do it.", "vendor": "claude",
+                "budget": { "maxTurns": 3, "maxCostUsd": 2.5 } }),
+        json!({ "id": "turns", "name": "turns", "description": "Turns.",
+                "instructions": "Do it.", "vendor": "claude",
+                "budget": { "maxTurns": 3, "maxDurationSecs": 60 } }),
+    ] {
+        let definition: AgentDefinition = serde_json::from_value(body).unwrap();
+        registry
+            .create(Scope::Project, definition, "tester")
+            .await
+            .unwrap();
+    }
+    let export = |id: &'static str| {
+        let registry = registry.clone();
+        async move {
+            let resolved = registry.resolve(id, Some("claude")).await.unwrap();
+            let file = vendor::adapter("claude")
+                .unwrap()
+                .export(&resolved)
+                .unwrap();
+            serde_json::to_value(&file.report).unwrap()
+        }
+    };
+    let capped = export("capped").await;
+    assert_eq!(
+        capped["unenforced"],
+        json!([ax_orchestrator::exec::POST_HOC_COST_CAP]),
+        "{capped}"
+    );
+    let budget = capped["dropped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|dropped| dropped["field"] == "budget")
+        .unwrap_or_else(|| panic!("{capped}"));
+    assert!(
+        budget["reason"]
+            .as_str()
+            .unwrap()
+            .contains("cost cap (post-hoc): checked after the run against the reported cost"),
+        "{budget}"
+    );
+    let turns = export("turns").await;
+    assert_eq!(turns["unenforced"], json!([]), "{turns}");
+    assert!(!turns.to_string().contains("post-hoc"), "{turns}");
+}

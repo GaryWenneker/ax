@@ -16,7 +16,7 @@ Spec: [SPEC.md](SPEC.md) (`agent-orchestration-overhaul`, draft). Audit: [AUDIT.
 | 08 | [PLAN-08](PLAN-08.md) (`aoo-plan-08`) | Structured agent editor | 04, 06, 07 | done; all 8 rows ticked (03 as narrowed by SPEC-08 U5, Q8-4) |
 | 09 | [PLAN-09](PLAN-09.md) (`aoo-plan-09`) | Scheduling and event automation | 03, 05, 07 | done after 19 server and 17 admin review rounds (the last of each had no findings); see [EVIDENCE-09](EVIDENCE-09.md). All 7 rows ticked; a draft revision note in SPEC-09 (D1-D9) waits for the owner. |
 | 10 | [PLAN-10](PLAN-10.md) (`aoo-plan-10`) | Visual workflow designer | 03, 05, 07 | done; see [EVIDENCE-10](EVIDENCE-10.md) |
-| 11 | [PLAN-11](PLAN-11.md) (`aoo-plan-11`) | Monitoring, budgets and performance | all earlier | closed pending the after-phase fix batch (checkpoint 2026-12-06): see [EVIDENCE-11](EVIDENCE-11.md); 16 of 21 rows ticked (16 withdrawn); open: 06 (export report), 10 (targets not met or not measured), 11 (previous binary partly verified), 13 (moved to AOO-12-03), 14 (site build not run); draft revision note R1–R25 waits for the owner |
+| 11 | [PLAN-11](PLAN-11.md) (`aoo-plan-11`) | Monitoring, budgets and performance | all earlier | closed pending the after-phase fix batch (checkpoint 2026-12-06): see [EVIDENCE-11](EVIDENCE-11.md); 17 of 21 rows ticked (16 withdrawn); open: 10 (targets not met or not measured), 11 (previous binary partly verified), 13 (moved to AOO-12-03), 14 (site build not run); draft revision note R1–R25 waits for the owner |
 | 12 | [PLAN-12](PLAN-12.md) (`aoo-plan-12`) | Final integration and production readiness | all | not started |
 
 The owner runs the phases in order. Phase 05 must land before any document says unattended runs are safe.

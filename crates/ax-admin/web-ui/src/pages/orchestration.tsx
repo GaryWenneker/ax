@@ -10,7 +10,7 @@ import { ErrorState, QueryView } from '../components/QueryView';
 import {
   CANCELLABLE_RUN_STATES, agentRows, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, nextUpcoming, runRows, RUN_STATES, runsPageOf,
   restoredAsLoading, scheduleContextOf, truthfulScheduleStatus, upcomingPassed, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
-  type Cell, type LogLine, type Row, type Unplanned, type UpcomingTime, unplannedText,
+  type Cell, type LogLine, type Row, type Unplanned, type UpcomingTime, unaskedText, unplannedText,
 } from '../orchestrationModel';
 import { auditRows, budgetView, healthRows, LIMIT_PERIODS, LIMIT_SCOPES, limitBody, limitForm, limitName, overviewFacts, removeBody, replayable, runDetailFacts, runsFilterOf, runsFilterProblem, runsQueryArgs, NO_RUNS_FILTER, type RunsFilter, scopeNeedsTarget, workflowsItemOf, type BudgetUsageRow, type LimitForm, type ScopedLimit } from '../orchestrationPagesModel';
 import { useNavigation, useQuery, useStore, useToast, type Query } from '../store/hooks';
@@ -67,8 +67,19 @@ interface Confirm {
  */
 export function Act({ label, of, run, confirm, disabled = false }: { label: string; of?: string | undefined; run: () => Promise<unknown>; confirm?: Confirm | undefined; disabled?: boolean }) {
   const once = useOnce();
+  const toast = useToast();
   const [asking, setAsking] = useState(false);
   const go = () => once.run(async () => { await run(); setAsking(false); });
+  // The question belongs to its row: when a read no longer offers this action (the run ended, the row was
+  // deleted elsewhere), the button and its open question go with it. That is said, never silent (fix batch
+  // 11, part C); a confirmed action already on its way goes on and says its own outcome. The focus then
+  // stays on the row's card (installFocusKeeper), not on <body>.
+  const open = useRef({ asking, busy: once.busy, title: confirm?.title ?? '', of: of ?? label, toast });
+  open.current = { asking, busy: once.busy, title: confirm?.title ?? '', of: of ?? label, toast };
+  useEffect(() => () => {
+    const left = open.current;
+    if (left.asking && !left.busy) left.toast('warn', unaskedText(left.of, left.title));
+  }, []);
   return (
     <>
       <button type="button" className="btn btn-subtle btn-sm" disabled={disabled || once.busy} aria-busy={once.busy}

@@ -1418,7 +1418,11 @@ fn renamed_schedules(schedules: &[Schedule], template: &str, id: &str) -> Vec<Sc
 /// definition.
 pub async fn delete(pool: &SqlitePool, id: &str, actor: &str) -> Result<()> {
     ensure_schema(pool).await?;
-    let mut tx = pool.begin().await?;
+    // The checks read before the delete writes. A deferred transaction that reads first cannot wait
+    // for another writer when it upgrades: SQLite refuses at once with "database is locked" (fix batch
+    // 11: a Delete confirmed in the admin failed while the service wrote). IMMEDIATE takes the write
+    // lock first, so it waits as the busy timeout says, and the checks see what the delete changes.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let stored: Option<i64> =
         sqlx::query_scalar("SELECT version FROM orch_workflows WHERE id = ?1")
             .bind(id)

@@ -79,7 +79,7 @@ Test files are in `crates/ax-orchestrator/tests` unless another crate is named; 
 | AOO-11-03 retry re-checks in the same transaction | `1aa43043`, `4d293886` | `budget_ledger.rs` scenario 3; `budget_scopes.rs` approval re-checks; `runs_page.rs` requeue and its budget refusal audited (`217ecc48`) | verified | yes |
 | AOO-11-04 fail closed | `1aa43043`, `4d293886` | `budget_ledger.rs` scenario 4; `budget_scopes.rs` unreadable limits fail closed and can be cleared; `crates/ax-cli/tests/orchestration_parity.rs` `run_budget_reports_kind_used_and_remaining_and_fails_closed_as_in_mcp` | verified | yes |
 | AOO-11-05 scopes and periods in ax-usage settings | `4d293886` | `crates/ax-usage/tests/orchestration_limits.rs` (9); `budget_scopes.rs` scenario 5 and a test per scope kind; `crates/ax-mcp/tests/budget_scopes.rs` (4); parity test (`ax budget` lists the limit; opens no orchestrator database while off); e2e "a-11-B: Budgets adds, changes and removes …". Installation counted per project (R6) | verified | yes |
-| AOO-11-06 per-run cap enforced or labelled post-hoc, and the report says so | `1aa43043` | `budget_ledger.rs` scenario 6 (`cost cap (post-hoc)` in `unenforced()` and the preview). The export report does not name it | not met (the report part) | no |
+| AOO-11-06 per-run cap enforced or labelled post-hoc, and the report says so | `1aa43043` | `budget_ledger.rs` scenario 6 (`cost cap (post-hoc)` in `unenforced()` and the preview). The export report names it since fix batch part 1 (`export_report.rs` `the_export_report_names_the_cost_cap_as_post_hoc`, red first) | verified | yes |
 | AOO-11-07 unknown cost everywhere | `1aa43043` | `budget_ledger.rs` scenario 7; `crates/ax-mcp/tests/budget_actions.rs` (`limits.agents` and `agents` give `unknown (2 runs)`); parity test (`helper: unknown (2 runs)`); `orchestrationModel.test.ts`. MCP `agents` counts the latest 500 runs, the others the ledger (fix batch) | verified | yes |
 | AOO-11-08 `kind` per limit | `1aa43043`, `4d293886` | parity test (`--json` has `kind`, `used`, `remaining`); `budget_actions.rs` (`hard`, `estimate`) | verified | yes |
 | AOO-11-09 contention and the N14 decision | `220a56f1` | `measure.rs` contention harness, three runs of 120 s ([evidence/11/measurements.md](evidence/11/measurements.md)): p95 claim at most 4.77 ms, heartbeat at most 6.90 ms, no lease lost. Decision recorded as draft R1, waiting for the owner. The harness differs from the service (R22) | verified (measured; decision drafted) | yes |
@@ -163,25 +163,191 @@ Phase 11 built, in five committed slices (`1aa43043`, `4d293886`, `f6899895`, `2
 - server-side run filters with a cursor, a run detail, paged logs and Replay on MCP and the admin, audit rows for starts, retries, requeues and budget refusals, and ax-admin's reads left out of project activity;
 - an upgrade test from 2026.3.0, a failure suite of eleven named tests, a measurement harness, and the N14 decision (run state stays in `.ax/ax.db`) as draft R1.
 
-16 of 21 rows are ticked (AOO-11-16 is withdrawn). Not ticked: AOO-11-06 (the export report does not name the post-hoc cap), 11-10 (targets not met or not measured), 11-11 (previous binary partly verified), 11-13 (moved to AOO-12-03), and 11-14 (the site build was not run). The deviations wait for the owner in [SPEC-11-revision-note.md](SPEC-11-revision-note.md) (R1 to R25). Only Linux was tested. Not production-ready.
+16 of 21 rows were ticked at the close; AOO-11-06 was ticked after fix batch part 1, so 17 now (AOO-11-16 is withdrawn). Not ticked: 11-10 (targets not met or not measured), 11-11 (previous binary partly verified), 11-13 (moved to AOO-12-03), and 11-14 (the site build was not run). The deviations wait for the owner in [SPEC-11-revision-note.md](SPEC-11-revision-note.md) (R1 to R25). Only Linux was tested. Not production-ready.
 
 The orchestrator sets the phase to done after the fix batch below; the release build follows only after the owner's yes.
 
+## After-phase fix batch, part 1 (correctness and the recurring browser failures)
+
+Two agents in parallel on `d6af074e`, then one full gate run on the combined tree (below). ax MCP not connected (DEGRADED); memories under `aoo-11-fix-a` and `aoo-11-fix-b` with the CLI.
+
+### Part A: correctness and missing tests
+
+#### 1. MCP `agents` cost source (AOO-11-07)
+
+- **What was wrong:** `ax_orchestration` `agents` summed `cost_usd` of the newest 500 runs (`runs::list_runs(…, 500)`), which is the cost of a run's latest attempt only, while `limits.agents`, `ax run budget` and the admin Budgets page read `runs::agent_costs` (the budget ledger over every attempt). A run with several attempts, or any run older than the newest 500, gave two different figures.
+- **Fix:** `crates/ax-mcp/src/remote/orchestration.rs`, action `agents`: `knownCostUsd`, `runsWithUnknownCost` and `cost` now come from `runs::agent_costs` (one read per call; an agent without ledger rows is `$0.00`, 0 unknown). `lastRun` and `successRate` still read the newest 500 runs, as before. No web change was needed. Reference `site/.../reference/mcp-server.md` (`agents`) says the figures come from the ledger, as `limits` gives them.
+- **Test:** `crates/ax-mcp/tests/budget_actions.rs` `agents_cost_is_the_ledger_over_every_attempt_as_in_limits`: an old run of three attempts (1.00, 2.00, 1.25 reported; run row 1.25), a recent run of two attempts (0.75, 0.50), and 500 newer runs of another agent; asserts `limits.agents` helper is `$5.50` and that `agents` equals `limits.agents` on `knownCostUsd`, `runsWithUnknownCost` and `cost` for both agents. **Seen red before the fix** (scratchpad log `item1-red.log`: `agents` gave 0.5, `limits` 5.5), green after (scratchpad log `item1-green.log`).
+
+#### 2. AOO-11-06: the export report names the post-hoc cost cap
+
+- **Where the report is built:** `crates/ax-orchestrator/src/vendor.rs`, `ClaudeCode::export` → `CompatibilityReport` (printed by `ax agent export --vendor` on stderr and by `ax agent sync` per dropped field).
+- **What was wrong:** the report listed `budget` as dropped with "only maxTurns is written; the other limits apply when ax starts the run", and did not say that the cost cap is post-hoc, while `unenforced()` and the preview say `cost cap (post-hoc)`.
+- **Fix:** `CompatibilityReport` gains `unenforced: Vec<String>`, holding `cost cap (post-hoc)` (`exec::POST_HOC_COST_CAP`) when the agent sets `budget.maxCostUsd`; the `budget` reason then ends with `; cost cap (post-hoc): checked after the run against the reported cost`, the preview's words (new const `exec::POST_HOC_COST_CAP_NOTE`, which the CLI preview now prints instead of its own literal). An agent without the cap gets an empty `unenforced` and the old reason. Guide (`agent-orchestration.md`): the export paragraph and the limits paragraph say so.
+- **Test:** `crates/ax-orchestrator/tests/export_report.rs` `the_export_report_names_the_cost_cap_as_post_hoc` (reads the serialized report, so it compiled before the change). **Seen red before the fix** (scratchpad log `item2-red.log`: no `unenforced`, budget reason without the cap), green after (scratchpad log `item2-green.log`). The existing export tests stay green.
+- AOO-11-06 is ticked on this evidence (the report part was the only gap).
+
+#### 3. Scoped-limit refusals end to end (scheduler, service, workflow engine)
+
+- **New test target:** `crates/ax-orchestrator/tests/budget_scopes_service.rs` (2 tests), through the `Supervisor` as a host runs it (scheduler, workflow engine and workers; module and limits read from the settings files; limits set with `runs::set_limit` into the project's `ax.json`; a shell runtime that appends each run's prompt to a file).
+  - `a_scheduled_run_refused_by_a_schedule_limit_through_the_service`: a used-up schedule-scope daily run limit; the fire is `refused` with `over budget: schedule nightly: daily runs: 1 started, the limit is 1; run <id> is budget_exceeded` and a `Not firing: over budget: …` sentence; the run is `budget_exceeded`, never started, no ledger row, no log lines, its prompt never reached the runtime; one audit row `run.budget_refused` by `system` with the limit's sentence and no `run.start`. A control schedule of the same agent in the same service started and ran.
+  - `a_workflow_run_refused_by_a_workflow_limit_through_the_service`: a used-up workflow-scope daily run limit; a schedule starts the workflow through the service; the engine stores the node's run once, `budget_exceeded`, never started, no ledger row or output, prompt never ran; the node is blocked with `over budget` and `workflow flow: daily runs: 1 started, the limit is 1`; the same audit row. A control workflow's node ran in the same service.
+- **Defect found:** none. Both passed on their first run with a correct fixture (the first run failed on the fixture: the workflow save refused the agent for missing git/deploy grants; the grants were added).
+- **Red:** not seen red against a defect. **Red by mutation:** (a) the `run.budget_refused` audit of a refused start disabled in `runs::create_run` → both tests red (scratchpad log `item3-mutation-audit.log`); (b) the scheduler's run not naming its schedule (`schedule_id: None` in `schedule::fire_unrecorded`) → the schedule test red, outcome `started` instead of `refused` (scratchpad log `item3-mutation-schedule.log`). Both mutations reverted (source compared to saved copies). No workflow-specific mutation was made. Five repeated runs green (scratchpad log `item3-repeat.log`).
+
+#### 4. `run.approve_refused` audit row
+
+- **Test:** `crates/ax-orchestrator/tests/runs_page.rs` `a_refused_approval_is_audited_as_approve_refused`: a run that waits for approval under a money limit with nothing bounding its cost; `runs::approve` by `carol` is refused (`Error::Refused`), the run stays `waiting_for_approval`, exactly one `run.approve_refused` row by `carol` whose detail is the refusal given (`approval of run <id> refused: …`), no `run.approve` or `run.budget_refused` row, no ledger row.
+- **Red by mutation only** (the code existed): with the `audit(…, "run.approve_refused", …)` line in `runs::approve` commented out the test failed (scratchpad log `item4-mutation.log`); restored. Not seen red against a real defect.
+
+#### Gates (this batch)
+
+See the report for the final numbers: fmt, clippy (0) on `ax-orchestrator`, `ax-mcp`, `ax-policy`, `ax-usage`; the Rust run of the four crates; CLI parity.
+
+#### Results
+
+- Item 1 had a side effect the full run caught: `crates/ax-mcp/tests/orchestration_actions.rs` `the_overview_names_its_window_blocked_runs_approvals_and_readiness` seeded runs with `cost_usd` but no ledger rows (a store state that 11-A no longer leaves behind), so `agents` now read `$0.00`. The fixture now writes the ledger rows that the queue and the worker leave behind (r-ok reported 1.5, r-bad unknown, r-live reserved). The assertions are unchanged, and the target passed 28/28.
+- fmt clean; clippy (0) on `ax-orchestrator`, `ax-mcp`, `ax-policy`, `ax-usage`, all targets.
+- Full Rust run of the four crates (scratchpad log): 2284 passed, 2 failed. One failure was the known root-only `ax-policy agents::tests::a_policy_file_that_cannot_be_removed_is_named`. The other was the overview test above, fixed afterwards and rerun on its own target only (28/28). The full run was not repeated after that fix. No test target aborted.
+- CLI parity (scratchpad log): 28 passed.
+
+### Part B: the recurring browser failures
+
+#### 1. Deleted workflow still listed ("07-05: Delete asks first", "10-R23 A5") — real defect, fixed
+
+Cause: `crates/ax-admin/web-ui/src/store/queryStore.ts` (HEAD) line 108, `if (running) return running.catch(() => null);` ran also for `force` calls. After any change, `useAction` (`src/pages/orchestration.tsx:36-54`) calls `store.invalidate([TOOL])`, whose reload (HEAD line 157, `fetch(..., { force: true })`) joined a list read that was already in flight. That read had started before the delete (in 10-R23 A5: the list reload after the editor's save just before; in 07-05: the reload after the schedule delete or the page's first read), so the server could answer it with the deleted row. No new read was made after the delete, and the Workflows list has no poll (`useQuery(TOOL, { action: 'workflows' })`, no `refreshMs`), so the deleted row stayed on screen until some other change. Under full-suite load the earlier read is slow enough to still be in flight when Delete is confirmed; alone it is not, which is why reruns passed. The server's delete (`crates/ax-mcp/src/remote/orchestration.rs:1137`, `workflow::delete(...).await`) is awaited before it answers; it is not the cause. A failed delete is shown (toast with the server text, `useAction`).
+
+Fix: `fetch` takes `fresh`: the answer must be read after the call, so an in-flight read is not joined, and (by the existing generation check) its later answer is dropped. `invalidate` uses `{ force: true, fresh: true }` (now lines 111 and 163). Polls and Retry still share an in-flight read.
+
+Tests:
+- Unit, `src/store/queryStore.test.ts:68` "a reload after a change reads again: it does not join a read that started before the change, whose answer is dropped": seen red against HEAD's store (`calls` 2, expected 3), green after the fix.
+- e2e, `e2e/workflow-designer.spec.ts:2720` "11-fix: a list read on its way when a workflow is deleted does not show the deleted row again": holds the list read made by a save (answered by the server before the delete, handed to the page after it), deletes another workflow, then releases it. Seen red with HEAD's store built in (the reload after the delete was not a new read: `lists` 1, expected 2), green with the fix (4.2 s).
+
+#### 2. "database is locked" in "10-R23 A1, A4" — test-harness defect, fixed
+
+Cause: the story opened the store with `new DatabaseSync(path)` (HEAD `e2e/workflow-designer.spec.ts:2606`; the same at 376, 429, 1173 and `e2e/orchestration-views.spec.ts:2905`). node:sqlite's default busy timeout is 0 (checked: `PRAGMA busy_timeout` gives 0 without the option), so the UPDATE failed at once whenever the running server held the write lock at that moment. The server's own pools wait 5–15 s (`busy_timeout(Duration::from_secs(15))` in `crates/ax-mcp/src/remote/server.rs`). One story (HEAD line 1667) already set `PRAGMA busy_timeout = 15000` for this reason; the others did not.
+
+Server: not changed. The idle scheduler writes (11-E measured about five times the expected idle write syscalls) make it more likely that an outside writer meets a held lock, but a writer that waits as SQLite expects (busy timeout) is not failed by that; no evidence was found that the server holds a write lock for long (not measured here; the performance batch owns the write pattern).
+
+Fix: `e2e/axDb.ts` (new) `openAxDb(projectDir)` opens the store with `{ timeout: 15_000 }` (the server's own busy timeout); all six direct opens in the two specs use it.
+
+Test (harness level, not in the suite): scratchpad `fix11b/lockcheck.mjs` — a second process holds `BEGIN IMMEDIATE` for 1.5 s on a WAL store. The default open gives "database is locked" (red); `openAxDb` writes after 1505 ms (green). The e2e failure itself was not reproduced in the suite (timing dependent).
+
+#### 3. "08 scenario 12: a global agent opens read-only" showed "Alpha reader" — test defect, fixed
+
+The "header" in the failure is the active-connection chip (`data-testid="active-name"`, `src/Shell.tsx:356`), not an agent name; the failing line was the connect helper's last check (HEAD `e2e/orchestration-views.spec.ts:101`). The agent page cannot show another agent's name here.
+
+Cause: the previous story (scenario 10) makes "Alpha reader" the active connection (ax-admin keeps one active connection server side). Scenario 12's `connect` then adds "Alpha views" with "Save and connect" and at once started pressing Escape while any overlay showed (HEAD lines 96-100). The save first checks the address and key against the server (`create_connection` → `probe`, `crates/ax-admin/src/server.rs:792`), which is slow under full-suite load; Escape closed the form and then the Connections list while the save was still on its way, the overlay check passed, and the header was read (5 s) before the save landed and switched the environment. Once the save landed, the app reloaded and showed "Alpha views" (the state shown was the true one at each moment). `e2e/orchestration.spec.ts`'s own helper already waited for the save before Escape; the helpers of orchestration-views and workflow-designer did not.
+
+Fix: both helpers wait for the header to name the new connection (the save landed, up to 20 s) before closing the overlays (`e2e/orchestration-views.spec.ts:96-99`, `e2e/workflow-designer.spec.ts:48-51`).
+
+Test: a temporary repro spec (kept as scratchpad `fix11b/zz-fix11b-repro.spec.ts.txt`, removed from `e2e/`): after another page made "Alpha reader" active, "Save and connect" is delayed 8 s via `page.route`. The old helper fails exactly as the flake did (Expected "Alpha views", Received "Alpha reader") — seen red twice; the new helper passes.
+
+
+#### Gates
+
+- `npm test`: 654 passed, 0 failed. `npx tsc --noEmit -p .` and `-p tsconfig.tools.json`: clean.
+- e2e, full specs once each after the fixes: `orchestration-views` (seeded) 83 passed; `orchestration` (unseeded) 30 passed; `modules` (unseeded) 3 passed; `workflow-designer` (seeded) 61 passed (60 + the new story).
+- After the runs: test-results removed, `evidence/` checked out and cleaned; `git status` shows no change under `evidence/`.
+
+### Part C: the new 11-fix story's failure (1 in 4 full runs): a refused delete
+
+The story added in part B failed in the first full gate run on the combined tree and once more in three reruns: the confirm dialog closed, the workflow was still stored 10 s later. Investigated by a third agent:
+
+#### What actually happened (cause)
+
+The premise "no delete reached the server and nothing was shown" was wrong. Instrumented runs (console logs of every `Act` mount/unmount, `go`/run start/run done, every Dialog open/close/Escape/backdrop, every QueryView state change, Shell page set and App reloads, plus every `/remote/tools/` request and its finish, captured with `page.on('console'|'request'|'requestfinished')`) gave, for a natural failure of the 11-fix story (seen once, run alone, right after a build):
+
+```
+1798 Dialog open Delete a-fix-gone?
+1941 confirm clicked / go / run start Delete a-fix-gone
+1955 REQ workflowDelete a-fix-gone
+2024 DONE workflowDelete            <- the server answered
+2026 REQ workflows                  <- the fresh reload after the change
+2028 run done Delete a-fix-gone
+2033 Dialog close Delete a-fix-gone?
+2172 DONE workflows                 <- a-fix-gone still listed (no Act unmount follows)
+```
+
+No `Act` unmount, no remount, no cancel/Escape/backdrop: the dialog closed because `run()` returned. The click reached the live button (it logged "confirm clicked"), so the "detached node" alternative is excluded as well. The delete reached the server, and the server did not delete.
+
+The server's answer, captured by forcing the same situation (a second connection committing small writes to the project's `ax.db` while Delete is confirmed, scratchpad `fix11c/writer2.py`), 3 of 3 runs:
+
+```
+BODY {"isError":true,"structuredContent":null,"text":"storage: error returned from database: (code: 517) database is locked"}
+ALERTS ["storage: error returned from database: (code: 517) database is locked"]
+(the other two: code 5, same text)
+```
+
+Cause: `crates/ax-orchestrator/src/workflow.rs:1421` (HEAD) `workflow::delete` opened a deferred transaction (`pool.begin()`) and read first (the stored version, an active run, the schedules that target it) and only then wrote the DELETEs. SQLite does not let a transaction that already holds a read snapshot wait for the write lock (deadlock avoidance): its upgrade fails at once with SQLITE_BUSY (5), or SQLITE_BUSY_SNAPSHOT (517) when another connection committed after its read. The pool's busy timeout does not apply. Any write by the orchestration service (lease heartbeat, run state, logs) between the reads and the delete fails a person's confirmed delete with "database is locked". Under full-spec load (runs from earlier stories write, the server is slow) the window is hit often; alone almost never. Every other person-initiated write transaction in ax-orchestrator writes first (several say so in comments, e.g. `runs.rs` retry: "a read that later upgrades can fail with SQLITE_BUSY"); `workflow::delete` was the exception.
+
+Why the story said "alerts on the page: []": the page did show the refusal, as an error toast (role alert), which is removed after 8 s; `expect.poll` reports only its last value, taken at 10 s. The diagnostic in the story hid the evidence.
+
+So the UI did not silently lose the action. A separate, real UI defect was found while checking the `Act` pattern (below).
+
+#### Fixes
+
+1. Server (Rust, needed because the cause is there): `crates/ax-orchestrator/src/workflow.rs` `delete` begins with `pool.begin_with("BEGIN IMMEDIATE")` (as `events.rs` and `schema.rs` already do), so it takes the write lock first and waits for another writer as the busy timeout says. Slim ax crate (allowed by slim-ax-only).
+2. 11-fix story (`e2e/workflow-designer.spec.ts`, "11-fix: a list read on its way …"): it reads the delete's own answer (`page.waitForResponse` on the `workflowDelete` call) and fails with the server's text when refused, then checks `ax workflow list` once (the answer has returned, so no 10 s poll). The rest of the story (held list read, fresh reload, held answer dropped) is unchanged and deterministic.
+3. UI, `src/pages/orchestration.tsx` `Act`: the confirm dialog lives in the row's `Act`; when a later read no longer offers that action (a run that ended elsewhere loses Cancel/Approve, a row deleted elsewhere, a failed reload of a list without `keepLastRead`), the open question vanished silently and the focus fell to `<body>`. Now an `Act` that goes away while its question is open and not yet confirmed says so in a status toast: `Nothing was done: <row> changed while "<question>" was open, so the question was closed.` (`unaskedText`, `src/orchestrationModel.ts`). A confirmed action already on its way is not affected (its promise goes on and `useAction` reports the outcome). The focus lands on the row's card (`installFocusKeeper`), checked by the story. This covers every `Act` with `confirm`: Workflows Delete, Workflow runs Cancel, Runs Approve/Cancel, Replay, kill switch, and Schedules Delete (`orchestrationScheduling.tsx`). The other ConfirmDialogs on the orchestration pages (agents, workflowRunView, limits, bulk cancel) keep their question in page/view state, not in a row, so they are not this pattern.
+
+Not done (not shown to be needed): lifting the asking state out of the row, or `keepLastRead` on the Workflows list. No remount of `Act` during a reload was observed in any run (keys are stable; `QueryView` keeps one tree position across ready/degraded/stale).
+
+#### Tests, red → green
+
+- Rust `crates/ax-orchestrator/tests/workflows_validate.rs` `a_delete_waits_for_another_writer_instead_of_failing`: another connection holds `BEGIN IMMEDIATE` for 500 ms while `workflow::delete` runs. Red before the fix: `Storage("error returned from database: (code: 5) database is locked")`; green after (17/17 in the file).
+- e2e, server fix: the 11-fix story with the injected writer: before the fix 3/3 refused ("database is locked", codes 517/5, toast shown); after the fix 3/3 passed (the injection was a temporary edit, removed).
+- e2e, new story `11-fix: a question whose row goes away while it is open closes with a message`: a workflow run waits on an approval node; Cancel on its row in Workflow runs opens "Cancel this run of a-fixc-wait?"; the run is cancelled by `ax workflow cancel`; the next 5 s poll drops the row's Cancel. Red without the `Act` change: the dialog vanished and no status message appeared (`getByRole('status').filter(...)`: element not found). Green with it; also checks the focus is not on `<body>`, the run was cancelled once (audit) and nothing was cancelled from the page.
+- Unit `src/orchestrationModel.test.ts` "fix 11 C …": the message text (trivially red before: the function did not exist).
+- `npm test` 655 passed, 0 failed; `npx tsc --noEmit -p .` and `-p tsconfig.tools.json` clean.
+
+#### Not seen / honest limits
+
+- The natural failure's server body was not captured (that run lacked the body capture). The cause is established by: the natural run's log (delete answered, row still stored, no remount), the forced run's body and alert, the Rust test, and the SQLite rule. A full instrumented `workflow-designer` run (61 passed) did not reproduce the flake naturally.
+- Other read-first transactions remain in service paths (`runs.rs` `note_fenced`, `claim_next_within`, `append_logs`); they are not person actions and were not changed. `period_refusal` reads first but is read-only (rolls back).
+- `ax-cli` (slim features) and `ax-admin` were rebuilt in `target-dev` for the e2e runs.
+
+#### Gates
+
+With the fixes built in (`ax` slim and `ax-admin` in `target-dev`):
+
+- `workflow-designer` (seeded), full spec 3 times: 62 passed, 62 passed, 62 passed (61 + the new story).
+- `orchestration-views` (seeded): 83 passed. `orchestration` (unseeded): 30 passed. `modules` (unseeded): 3 passed.
+- `cargo test -p ax-orchestrator --test workflows_validate`: 17 passed.
+- `npm test` 655 passed; both `tsc` runs clean.
+- Afterwards: `test-results` removed, `evidence/` checked out and cleaned; `git status` shows nothing under `evidence/`.
+
+The temporary instrumentation (console logs in Act, Dialog, QueryView, Shell, App; dump and writer hooks in the spec) was removed; copies are in this folder (`*.instrumented`, `dbg-*.log`, `writer2.py`).
+
+Memory: `ax remember --trigger aoo-11-fix-c` (id b7e1a8cf-4bb7-43db-b120-d5deedb5b136).
+
+### Gates on part 1
+
+The full gate run on the combined tree of parts A, B and C (working tree fingerprint unchanged across it): fmt, clippy (0), Rust 2286 passed with the known root-only failure (no test target aborted), parity 28, npm 655, typecheck, vite build, `ax version` "(headless)", e2e `orchestration-views` 83 (seeded), `orchestration` 30, `modules` 3, `workflow-designer` 62. The earlier full gate run on parts A and B alone had failed at the new 11-fix story, which led to part C.
+
 ## For the after-phase fix batch
+
+Open items are those without a bold note; part 2 (performance) follows.
 
 - 11-E measurements (see [evidence/11/measurements.md](evidence/11/measurements.md)): the preflight with the module off measured 27% (an earlier run 9%) over the AUDIT §5 median, against a 5% target, though not like-for-like; `ax agent run` on a 1-file project takes 1.15 s against 0.11 s before (cause not investigated); an idle `ax schedule serve` makes about 5× the write system calls of the baseline (86 against 16 in 30 s), which may break "at most 1 write statement per tick"; one `ax sync` pass of 7 in the first measurement run was refused "the index is busy" after 0.93 s while the orchestrator wrote, inside the 180 s busy timeout. The tick latency, log batching and RSS overhead targets are still unmeasured (phase 12). At 100,000 runs the text query (p95 421 ms) and the budget report (p95 419 ms) are the slowest reads, and handling 10,000 events took 70 s.
 
-- MCP `agents` computes cost from the latest 500 runs (latest attempt) while `limits.agents`, the CLI and the Budgets page read the ledger over all attempts, so the two can differ for runs with several attempts.
-- AOO-11-06 "the report says so": the export report does not yet name the post-hoc cap.
+- MCP `agents` computes cost from the latest 500 runs (latest attempt) while `limits.agents`, the CLI and the Budgets page read the ledger over all attempts, so the two can differ for runs with several attempts. **Fixed in part 1 (A1).**
+- AOO-11-06 "the report says so": the export report does not yet name the post-hoc cap. **Fixed in part 1 (A2).**
 
-- Scheduled and workflow runs refused by a scoped limit are tested in the orchestrator only, not end to end through the scheduler and the service.
-- The flake "07-05: Delete asks first" (1 in 3 runs) and the flake "10-R23 A5" in the 11-D gate: both show a deleted workflow's row (its Delete button) still listed after the delete, only in full-suite runs. Investigate as one possible defect (a list read after a delete that shows the old row), not as two flakes.
-- clippy on `ax-cli` (slim features) reports 3 errors that predate phase 11 (`enum AgentFile` size difference and `for line in &words.target` in `commands/orch.rs`, items after a test module in `server_http.rs`); the gate does not lint `ax-cli`.
-- `ax run budget --help` (`crates/ax-cli/src/commands/orch.rs`) tells users that `--max-cost-per-30-days` is "its name from before 11-B": a slice name in user-facing help. The docs no longer name slices.
+- Scheduled and workflow runs refused by a scoped limit are tested in the orchestrator only, not end to end through the scheduler and the service. **Tested end to end in part 1 (A3); no defect.**
+- The flake "07-05: Delete asks first" (1 in 3 runs) and the flake "10-R23 A5" in the 11-D gate: both show a deleted workflow's row (its Delete button) still listed after the delete, only in full-suite runs. Investigate as one possible defect (a list read after a delete that shows the old row), not as two flakes. **Real defect, fixed in part 1 (B1).**
+- clippy on `ax-cli` (slim features) reports 3 errors that predate phase 11 (`enum AgentFile` size difference and `for line in &words.target` in `commands/orch.rs`, items after a test module in `server_http.rs`); the gate does not lint `ax-cli`. **Moved to the pink gate (P4).**
+- `ax run budget --help` (`crates/ax-cli/src/commands/orch.rs`) tells users that `--max-cost-per-30-days` is "its name from before 11-B": a slice name in user-facing help. The docs no longer name slices. **Moved to the pink gate (P3).**
 - AOO-11-10 targets for the fix batch or phase 12: the preflight and idle-write measurements above, and the tick latency, log batching rate and RSS overhead, still to be measured (AOO-12-06).
 - Docs: the site build and `scripts/audit-documentation.mjs` were not run for 11-F; run them before the release build.
-- Flakes in the 11-E gate: "08 scenario 12" (the active-agent header showed another agent) and "10-R23 A1, A4" (an e2e story's direct SQLite seed write got "database is locked" against the running server; with 11-E's measured fivefold idle scheduler writes, check whether the server's write pattern makes outside writers fail).
+- Flakes in the 11-E gate: "08 scenario 12" (the active-agent header showed another agent) and "10-R23 A1, A4" (an e2e story's direct SQLite seed write got "database is locked" against the running server; with 11-E's measured fivefold idle scheduler writes, check whether the server's write pattern makes outside writers fail). **Test defects, fixed in part 1 (B2, B3).**
+- Service-side transactions that read before they write (`note_fenced`, `claim_next_within`, `append_logs` in `crates/ax-orchestrator/src/runs.rs`) can fail at once with SQLITE_BUSY under a concurrent writer, as `workflow::delete` did (part C); a failed `append_logs` would lose log lines. Check and move them to `BEGIN IMMEDIATE` in part 2.
 
 ## Pink gate (paused)
 
-None yet.
+Below the bar; not fixed, accepted or dropped; to be discussed with the owner.
+
+- P1. Closing the Add connection form with Escape while "Save and connect" is still checking: the save goes on and switches the environment later; a failure of that save is then not shown (the form that would show it is gone). `crates/ax-admin/web-ui/src/components/ConnectionsPanel.tsx`, `ConnectionForm.tsx`.
+- P2. `crates/ax-admin/web-ui/src/pages/operations.tsx` `onFinished` reloads with `refetch()` (force, not fresh) and can join a status read that started before the operation finished; the status card polls every 20 s, so it corrects itself.
+- P3. `ax run budget --help` names a slice ("its name from before 11-B") in user-facing text.
+- P4. clippy on `ax-cli` (slim features) reports 3 errors that predate phase 11 (`enum AgentFile` size difference and `for line in &words.target` in `commands/orch.rs`, items after a test module in `server_http.rs`); the phase gate does not lint `ax-cli`.

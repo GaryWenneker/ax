@@ -411,6 +411,43 @@ async fn a_workflow_a_schedule_targets_is_not_deleted() {
     workflow::delete(&f.pool, "flow", "gary").await.unwrap();
 }
 
+/// Fix batch 11 (the admin's "a confirmed Delete is lost"): a delete while
+/// another connection writes (the orchestration service, a run's logs) waits
+/// for that write, as the pool's busy timeout says, and is not refused with
+/// "database is locked". A transaction that reads first and then writes
+/// cannot wait: SQLite refuses its upgrade at once (SQLITE_BUSY, or
+/// SQLITE_BUSY_SNAPSHOT when the other write committed after its read).
+#[tokio::test]
+async fn a_delete_waits_for_another_writer_instead_of_failing() {
+    use sqlx::Connection;
+    let f = fixture().await;
+    workflow::save_value(&f.registry, &valid_body(), "gary", Expect::New)
+        .await
+        .unwrap();
+    // Another connection holds the write lock for a moment, as the service does.
+    let path = f._dir.path().join("ax.db");
+    let mut other = sqlx::SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&path)
+            .journal_mode(SqliteJournalMode::Wal),
+    )
+    .await
+    .unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut other)
+        .await
+        .unwrap();
+    let holder = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        sqlx::query("COMMIT").execute(&mut other).await.unwrap();
+        other
+    });
+    let deleted = workflow::delete(&f.pool, "flow", "gary").await;
+    holder.await.unwrap();
+    deleted.unwrap();
+    assert!(workflow::get(&f.pool, "flow").await.is_err());
+}
+
 /// Workflow templates are listed and install as a new workflow, checked as
 /// a save is; a taken id is refused with `exists`.
 #[tokio::test]

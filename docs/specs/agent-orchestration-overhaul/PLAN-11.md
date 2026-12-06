@@ -24,9 +24,9 @@ A box is ticked only with the evidence named in `EVIDENCE-11.md`. Ticked at the 
   - *Acceptance:* test.
 - [x] **AOO-11-05** Budgets live in ax-usage budget settings with scopes: project, agent, schedule, workflow, vendor, installation. Periods: day, week, month. The orchestrator ledger reads those settings.
   - *Acceptance:* `ax budget` shows orchestration scopes, and an agent-scope limit binds a run.
-- [ ] **AOO-11-06** The per-run `maxCostUsd` is enforced where the runtime reports cost during a run (stream parse). Otherwise it is listed in `unenforced()` as `cost cap (post-hoc)`, and the report says so.
+- [x] **AOO-11-06** The per-run `maxCostUsd` is enforced where the runtime reports cost during a run (stream parse). Otherwise it is listed in `unenforced()` as `cost cap (post-hoc)`, and the report says so.
   - *Acceptance:* the fake vendor streams cost and is stopped at the cap, or the agent shows `post-hoc` in validation.
-  - *Not ticked:* the preview and `unenforced()` name `cost cap (post-hoc)` (tested), but the export report does not say so yet; in the after-phase fix batch.
+  - *Evidence:* the preview and `unenforced()` name `cost cap (post-hoc)` (`budget_ledger.rs` scenario 6, `1aa43043`); the export report says so since the after-phase fix batch part 1 (`export_report.rs` `the_export_report_names_the_cost_cap_as_post_hoc`, seen red first; EVIDENCE-11 part A2).
 - [x] **AOO-11-07** Unknown cost is shown as "unknown" everywhere: CLI, MCP and admin per-agent totals.
   - *Acceptance:* an agent with 2 unknown-cost runs shows `unknown (2 runs)`, never `$0.00` (OD-54).
 - [x] **AOO-11-08** Reports label each limit as `hard` (enforced before or during the run) or `estimate` (post-hoc or reported).

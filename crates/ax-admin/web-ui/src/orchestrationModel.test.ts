@@ -121,3 +121,12 @@ test('SPEC-11 scenario 7: an agent row keeps its runs of unknown cost and never 
   // A server that sends no cost figures: said, not $0.00.
   assert.equal(rows[3]?.cost, 'not reported');
 });
+
+import { unaskedText } from './orchestrationModel.ts';
+
+test('fix 11 C: a question closed because its row went away says so and that nothing was done', () => {
+  assert.equal(
+    unaskedText('e2e-release run 8337e8ed', 'Cancel this run of e2e-release?'),
+    'Nothing was done: e2e-release run 8337e8ed changed while "Cancel this run of e2e-release?" was open, so the question was closed.',
+  );
+});

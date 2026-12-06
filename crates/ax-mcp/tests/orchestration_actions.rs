@@ -311,6 +311,15 @@ async fn the_overview_names_its_window_blocked_runs_approvals_and_readiness() {
     // Only these started; a blocked run never did, so it has no cost to be unknown.
     p.sql("UPDATE orch_runs SET started_at = created_at WHERE id IN ('r-ok', 'r-bad', 'r-live')")
         .await;
+    // Their budget ledger rows, as the queue and the worker leave them: the
+    // cost per agent is read from the ledger (SPEC-11 U4).
+    p.sql(
+        "INSERT INTO orch_budget_ledger (run_id, attempt, reserved_usd, reported_usd, kind, at) VALUES
+         ('r-ok', 1, NULL, 1.5, 'reported', 1),
+         ('r-bad', 1, NULL, NULL, 'unknown', 2),
+         ('r-live', 1, NULL, NULL, 'reserved', 5)",
+    )
+    .await;
     p.sql(
         "INSERT INTO orch_run_events (run_id, seq, at, from_state, to_state, message) VALUES
          ('r-blocked', 1, 3, NULL, 'pending', 'created'),

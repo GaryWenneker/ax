@@ -176,6 +176,11 @@ pub struct CompatibilityReport {
     pub vendor: String,
     pub agent: String,
     pub dropped: Vec<Dropped>,
+    /// What ax checks only after the run, by the labels of
+    /// [`crate::exec::unenforced`]: the per-run cost cap as
+    /// `cost cap (post-hoc)` when the agent sets `budget.maxCostUsd`
+    /// (SPEC-11 U4).
+    pub unenforced: Vec<String>,
 }
 
 /// One generated vendor file, relative to the project root.
@@ -922,13 +927,24 @@ impl VendorAdapter for ClaudeCode {
         );
         drop(!merged.tools.deny.is_empty(), "tools.deny", not_in_file);
         let budget = &merged.budget;
+        // The cost cap is post-hoc wherever ax runs the agent; the report
+        // says so in the words of the preview (SPEC-11 U4).
+        let budget_reason = if budget.max_cost_usd.is_some() {
+            format!(
+                "only maxTurns is written; the other limits apply when ax starts the run; {}: {}",
+                crate::exec::POST_HOC_COST_CAP,
+                crate::exec::POST_HOC_COST_CAP_NOTE
+            )
+        } else {
+            "only maxTurns is written; the other limits apply when ax starts the run".to_string()
+        };
         drop(
             budget.max_cost_usd.is_some()
                 || budget.max_input_tokens.is_some()
                 || budget.max_output_tokens.is_some()
                 || budget.max_duration_secs.is_some(),
             "budget",
-            "only maxTurns is written; the other limits apply when ax starts the run",
+            &budget_reason,
         );
         drop(
             merged.execution_policy != Default::default(),
@@ -1037,6 +1053,11 @@ impl VendorAdapter for ClaudeCode {
                 vendor: self.id().into(),
                 agent: agent.id.clone(),
                 dropped,
+                unenforced: budget
+                    .max_cost_usd
+                    .map(|_| crate::exec::POST_HOC_COST_CAP.to_string())
+                    .into_iter()
+                    .collect(),
             },
         })
     }

@@ -701,3 +701,56 @@ async fn an_automatic_requeue_and_its_budget_refusal_are_audited() {
         "{rows:?}"
     );
 }
+
+/// U1, U7: an approval the budget refuses outright (a money limit is set and
+/// nothing bounds the run's cost) leaves the run waiting and is an audit row
+/// `run.approve_refused` by the person, with the reason that names what to
+/// set. No ledger row is reserved and no other row is written for it.
+#[tokio::test]
+async fn a_refused_approval_is_audited_as_approve_refused() {
+    let f = fixture(agent(json!({
+        "executionPolicy": { "requiresApproval": true }
+    })))
+    .await;
+    set(&f, json!({ "maxCostPerDayUsd": 6 })).await;
+    let run = runs::create_run(&f.registry, manual("ann")).await.unwrap();
+    assert_eq!(run.state, RunState::WaitingForApproval, "{run:?}");
+    let error = runs::approve(&f.pool, &run.id, "carol", &f.machine)
+        .await
+        .expect_err("nothing bounds the run's cost under a money limit");
+    assert!(
+        matches!(error, ax_orchestrator::Error::Refused(_)),
+        "{error:?}"
+    );
+    let stored = runs::get_run(&f.pool, &run.id).await.unwrap();
+    assert_eq!(stored.state, RunState::WaitingForApproval);
+    let rows = trail(&f, &run.id).await;
+    let refused: Vec<_> = rows
+        .iter()
+        .filter(|(_, action, _)| action == "run.approve_refused")
+        .collect();
+    assert_eq!(refused.len(), 1, "{rows:?}");
+    let (actor, _, detail) = refused[0];
+    assert_eq!(actor, "carol");
+    assert!(
+        detail.starts_with(&format!("approval of run {} refused: ", run.id)),
+        "{detail}"
+    );
+    // The audit row holds the refusal the person was given.
+    assert_eq!(detail, &error.to_string());
+    assert!(
+        detail.contains("maxCostUsd") || detail.contains("perRunDefaultUsd"),
+        "{detail}"
+    );
+    assert!(
+        !actions(&rows).contains(&"run.approve") && !actions(&rows).contains(&"run.budget_refused"),
+        "{rows:?}"
+    );
+    let reserved: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM orch_budget_ledger WHERE run_id = ?1")
+            .bind(&run.id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(reserved, 0);
+}
