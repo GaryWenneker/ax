@@ -78,6 +78,23 @@ fn texts() -> Vec<(String, String)> {
     for (name, text) in workflow::FRAGMENTS {
         out.push((format!("fragment {name}"), text.to_string()));
     }
+    // C01-F05: the seeded templates, as `ax instructions --integration`
+    // prints them for every integration in both modes.
+    for name in reference::vendors::integration_names() {
+        for surface in ax_policy::manual_bootstrap(None, name).unwrap_or_default() {
+            out.push((format!("seeded {name} mcp {}", surface.path), surface.text));
+        }
+        for surface in ax_installer::cli_only::manual_bootstrap(None, name).unwrap_or_default() {
+            out.push((
+                format!("seeded {name} cli-only {}", surface.path),
+                surface.text,
+            ));
+        }
+    }
+    out.push((
+        "learned memory section".into(),
+        instructions::sections::LEARNED_MEMORY_SECTION.to_string(),
+    ));
     out
 }
 
