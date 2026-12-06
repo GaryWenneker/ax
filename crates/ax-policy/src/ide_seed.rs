@@ -317,16 +317,24 @@ enum UpsertAction {
 /// and every write is atomic ([`managed::write_shared`]). Returns the action
 /// and the number of further ax blocks in the file, which are left alone.
 fn replace_or_append_marked_section(
+    project_root: &Path,
     path: &Path,
     template: &str,
     force: bool,
 ) -> std::io::Result<(UpsertAction, usize)> {
+    // P03-C01-F02: a shared file that links outside the project is the
+    // user's; it is reported and left alone, and the seed goes on.
+    if let Err(e) = managed::resolve_within(project_root, path) {
+        if managed::is_outside_project(&e) {
+            return Ok((UpsertAction::Kept(e.to_string()), 0));
+        }
+    }
     let block = managed::stamped_block(template, &AX_MARKERS);
     if !path.exists() {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        managed::write_shared(path, &format!("{block}\n"))?;
+        managed::write_shared(project_root, path, &format!("{block}\n"))?;
         return Ok((UpsertAction::Created, 0));
     }
 
@@ -339,11 +347,11 @@ fn replace_or_append_marked_section(
         force,
     );
     let action = match outcome.state {
-        Refresh::Absent => append_marked_section(path, &content, &block)?,
+        Refresh::Absent => append_marked_section(project_root, path, &content, &block)?,
         Refresh::Current => UpsertAction::Unchanged,
         Refresh::Updated { .. } => {
             let written = outcome.content.unwrap_or(content);
-            managed::write_shared(path, &written)?;
+            managed::write_shared(project_root, path, &written)?;
             UpsertAction::Updated
         }
         kept => UpsertAction::Kept(kept.reason().unwrap_or_default()),
@@ -353,8 +361,13 @@ fn replace_or_append_marked_section(
 
 /// Append `body` after the file's own text, keeping every byte of it
 /// (trailing whitespace included).
-fn append_marked_section(path: &Path, content: &str, body: &str) -> std::io::Result<UpsertAction> {
-    managed::write_shared(path, &managed::append_block(content, body))?;
+fn append_marked_section(
+    project_root: &Path,
+    path: &Path,
+    content: &str,
+    body: &str,
+) -> std::io::Result<UpsertAction> {
+    managed::write_shared(project_root, path, &managed::append_block(content, body))?;
     Ok(UpsertAction::Appended)
 }
 
@@ -513,7 +526,7 @@ fn write_if_missing_or_stale(
             result.record_skipped(format!("{rel} (edited; kept, use --force to replace)"));
             return Ok(());
         }
-        managed::write_shared(&file.path, file.body)?;
+        managed::write_shared(project_root, &file.path, file.body)?;
         result.record_updated(rel);
         return Ok(());
     }
@@ -532,7 +545,7 @@ fn write_if_missing_or_stale(
     if let Some(parent) = file.path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    managed::write_shared(&file.path, file.body)?;
+    managed::write_shared(project_root, &file.path, file.body)?;
     note_ide(project_root, rel, force)?;
     result.record_created(rel);
     Ok(())
@@ -652,7 +665,7 @@ fn seed_marked_file(
         return Ok(());
     }
     let template = composed_block((file.base)(), audiences);
-    let upsert = replace_or_append_marked_section(&path, &template, force_blocks)?;
+    let upsert = replace_or_append_marked_section(project_root, &path, &template, force_blocks)?;
     if upsert.0 == UpsertAction::Created {
         note_ide(project_root, rel, recreate)?;
     }
@@ -702,14 +715,18 @@ fn seed_cline_bootstrap(
             result.record_skipped(rel);
             return Ok(());
         }
-        managed::write_shared(&path, &format!("{}\n", cline_rule_file(audiences)))?;
+        managed::write_shared(
+            project_root,
+            &path,
+            &format!("{}\n", cline_rule_file(audiences)),
+        )?;
         note_ide(project_root, rel, force)?;
         record_upsert(result, rel, (UpsertAction::Created, 0));
         return Ok(());
     }
 
     let template = composed_block(cline_template_block(), audiences);
-    let upsert = replace_or_append_marked_section(&path, &template, force_blocks)?;
+    let upsert = replace_or_append_marked_section(project_root, &path, &template, force_blocks)?;
     record_upsert(result, rel, upsert);
     Ok(())
 }
@@ -2096,7 +2113,10 @@ mod tests {
             &path,
             format!(
                 "# Mine\n\n{}\n\n## Our own section\nKeep me.\n",
-                cline_template_block().replace("\n", "\r\n")
+                // The current template (base block plus managed sections),
+                // unstamped; the bare base block alone is no text any ax
+                // wrote and is kept, not refreshed.
+                composed_block(cline_template_block(), Audiences::CUSTOMER).replace("\n", "\r\n")
             ),
         )
         .unwrap();

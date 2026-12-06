@@ -167,7 +167,7 @@ pub fn configure_for_init(
 ) -> Result<ApplyReport, String> {
     let target = Target::project(root);
     let request = if options.given() {
-        Some(init_request(options, target.scope())?)
+        Some(init_request(options, &target)?)
     } else if already_initialized {
         None
     } else if interactive && !options.non_interactive && is_terminal() {
@@ -195,9 +195,9 @@ pub fn configure_for_init(
     Ok(report)
 }
 
-fn init_request(options: &InitSeeding, scope: SeedScope) -> Result<Request, String> {
+fn init_request(options: &InitSeeding, target: &Target) -> Result<Request, String> {
     if let Some(file) = &options.import {
-        return import_request(file, scope);
+        return import_request(file, target);
     }
     let profile = if options.clean {
         Some(Profile::Clean.as_str().to_string())
@@ -248,7 +248,7 @@ fn import_request(file: &Path, target: &Target) -> Result<Request, String> {
 pub async fn run_configure(args: ConfigureArgs) -> Result<(), String> {
     let target = target_of(args.path.clone(), args.machine)?;
     if args.remove_internal {
-        return remove_internal(&target, args.dry_run, args.json);
+        return remove_internal(&target, args.dry_run, args.json).await;
     }
     if let Some(dest) = &args.export {
         let export = seeding::export(&target)?;
@@ -302,8 +302,22 @@ pub async fn run_configure(args: ConfigureArgs) -> Result<(), String> {
 
 /// `ax configure --remove-internal`: remove the unchanged, ax-written copies
 /// of internal items this target no longer receives (P03-R05-F06).
-fn remove_internal(target: &Target, dry_run: bool, json: bool) -> Result<(), String> {
+async fn remove_internal(target: &Target, dry_run: bool, json: bool) -> Result<(), String> {
     let out = seeding::remove_internal(target, dry_run)?;
+    // P03-C01-F01: the policy index follows the files, as after an apply and
+    // as the MCP `remove_internal` action does. Without an index there is
+    // nothing to update; `ax init` / `ax index` reads the files.
+    if !dry_run && !out.released.is_empty() {
+        if let Target::Project(root) = target {
+            if let Ok(ax) = ax_core::Ax::open(root).await {
+                let report = ApplyReport {
+                    removed: out.released.clone(),
+                    ..Default::default()
+                };
+                seeding::reindex(ax.db_pool(), root, &report).await?;
+            }
+        }
+    }
     if json {
         println!(
             "{}",

@@ -247,6 +247,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
             // A file the user shares with ax: only the ax block is written.
             let body = rendered(COPILOT_INSTRUCTIONS);
             upsert_marked_file(
+                project_root,
                 project_root.join(".github").join("copilot-instructions.md"),
                 &cli_block(&body),
                 Some(&body),
@@ -254,6 +255,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
                 &mut report,
             )?;
             write_file(
+                project_root,
                 &mut report,
                 project_root
                     .join(".github")
@@ -265,6 +267,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
         }
         "cursor" => {
             write_file(
+                project_root,
                 &mut report,
                 project_root
                     .join(".cursor")
@@ -282,6 +285,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
         }
         "windsurf" => {
             upsert_marked_file(
+                project_root,
                 project_root.join(".windsurfrules"),
                 &cli_block(&rendered(WINDSURF_SNIPPET)),
                 None,
@@ -291,6 +295,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
         }
         "continue" => {
             write_file(
+                project_root,
                 &mut report,
                 project_root
                     .join(".continue")
@@ -303,6 +308,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
         }
         "claude" => {
             write_file(
+                project_root,
                 &mut report,
                 project_root.join(".claude").join("rules").join("ax-cli.md"),
                 &rendered(CLAUDE_RULE),
@@ -315,6 +321,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
                 report.note(HOOKS_NOTE);
             }
             upsert_marked_file(
+                project_root,
                 project_root.join(".claude").join("CLAUDE.md"),
                 &cli_block(&rendered(AGENTS_SNIPPET)),
                 None,
@@ -324,6 +331,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
         }
         "gemini" => {
             upsert_marked_file(
+                project_root,
                 project_root.join("GEMINI.md"),
                 &cli_block(&rendered(GEMINI_SNIPPET)),
                 None,
@@ -342,6 +350,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
                      {CLINE_FOLDER_RULE} and the other files were left alone."
                 ));
                 upsert_marked_file(
+                    project_root,
                     project_root.join(CLINE_FOLDER_RULE),
                     &cli_block(&body),
                     None,
@@ -349,7 +358,14 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
                     &mut report,
                 )?;
             } else {
-                upsert_marked_file(path, &cli_block(&body), Some(&body), force, &mut report)?;
+                upsert_marked_file(
+                    project_root,
+                    path,
+                    &cli_block(&body),
+                    Some(&body),
+                    force,
+                    &mut report,
+                )?;
             }
         }
         t if SHARED_ONLY_TARGETS.contains(&t) => {
@@ -369,6 +385,7 @@ fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetR
 fn install_shared(project_root: &Path, force: bool) -> Result<TargetReport, String> {
     let mut report = TargetReport::new("shared", "Shared agent instructions");
     write_file(
+        project_root,
         &mut report,
         project_root
             .join(".agents")
@@ -378,6 +395,7 @@ fn install_shared(project_root: &Path, force: bool) -> Result<TargetReport, Stri
         &rendered(AGENTS_SKILL),
     )?;
     upsert_marked_file(
+        project_root,
         project_root.join("AGENTS.md"),
         &cli_block(&rendered(AGENTS_SNIPPET)),
         None,
@@ -389,7 +407,12 @@ fn install_shared(project_root: &Path, force: bool) -> Result<TargetReport, Stri
 
 /// Write a file ax owns as a whole (a rule or skill file of its own),
 /// atomically.
-fn write_file(report: &mut TargetReport, path: PathBuf, body: &str) -> Result<(), String> {
+fn write_file(
+    project_root: &Path,
+    report: &mut TargetReport,
+    path: PathBuf,
+    body: &str,
+) -> Result<(), String> {
     let action = if path.exists() {
         FileAction::Updated
     } else {
@@ -400,7 +423,7 @@ fn write_file(report: &mut TargetReport, path: PathBuf, body: &str) -> Result<()
     } else {
         format!("{body}\n")
     };
-    managed::write_shared(&path, &content).map_err(|e| e.to_string())?;
+    managed::write_shared(project_root, &path, &content).map_err(|e| e.to_string())?;
     report.push_file(path, action);
     Ok(())
 }
@@ -435,15 +458,25 @@ fn is_ax_whole_file(content: &str, whole: &str) -> bool {
 /// (`.github/copilot-instructions.md`, `.clinerules`), the text of such a
 /// file; a file that holds exactly an ax text is replaced by the block.
 fn upsert_marked_file(
+    project_root: &Path,
     path: PathBuf,
     template: &str,
     whole: Option<&str>,
     force: bool,
     report: &mut TargetReport,
 ) -> Result<(), String> {
+    // P03-C01-F02: a shared file that links outside the project is the
+    // user's; it is reported and left alone.
+    if let Err(e) = managed::resolve_within(project_root, &path) {
+        if managed::is_outside_project(&e) {
+            report.note(e.to_string());
+            report.push_file(path, FileAction::Unchanged);
+            return Ok(());
+        }
+    }
     let block = format!("{}\n", managed::stamped_block(template, &AX_CLI_MARKERS));
     if !path.exists() {
-        managed::write_shared(&path, &block).map_err(|e| e.to_string())?;
+        managed::write_shared(project_root, &path, &block).map_err(|e| e.to_string())?;
         report.push_file(path, FileAction::Created);
         return Ok(());
     }
@@ -488,7 +521,7 @@ fn upsert_marked_file(
     };
     match written {
         Some(content) => {
-            managed::write_shared(&path, &content).map_err(|e| e.to_string())?;
+            managed::write_shared(project_root, &path, &content).map_err(|e| e.to_string())?;
             report.push_file(path, FileAction::Updated);
         }
         None => report.push_file(path, FileAction::Unchanged),

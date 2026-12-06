@@ -33,6 +33,8 @@
 //! are planned (P05.F, P14.A); until then a stamp is an ownership mark, not
 //! a security control.
 
+use std::path::{Component, Path, PathBuf};
+
 /// The version of the managed instruction text. Raise it when the meaning of
 /// the seeded instructions changes; the hash covers every text change anyway.
 pub const INSTRUCTIONS_VERSION: u32 = 1;
@@ -247,16 +249,133 @@ pub fn append_block(content: &str, block: &str) -> String {
 /// leaves the old file whole ([`ax_utils::atomic_write`], which also keeps
 /// its permissions). A symbolic link is followed and its target written, so
 /// a link such as `CLAUDE.md -> AGENTS.md` stays a link.
-pub fn write_shared(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+///
+/// The written file must lie inside `root` (the project): a link, or a
+/// linked folder, that leads outside it is not followed and the write fails
+/// with an error [`is_outside_project`] recognises (P03-C01-F02). A dangling
+/// link inside the project gets its target created, atomically as well.
+pub fn write_shared(root: &Path, path: &Path, content: &str) -> std::io::Result<()> {
+    let target = resolve_within(root, path)?;
+    ax_utils::atomic_write(&target, content.as_bytes())
+}
+
+/// The file a write to `path` lands on, when it lies inside `root`: `path`
+/// itself, or the target of the link at `path`. A target outside `root`
+/// is an error [`is_outside_project`] recognises.
+pub fn resolve_within(root: &Path, path: &Path) -> std::io::Result<PathBuf> {
     let target = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => match std::fs::canonicalize(path) {
-            Ok(real) => real,
-            // A dangling link: writing through it creates its target.
-            Err(_) => return std::fs::write(path, content),
-        },
+        Ok(meta) if meta.file_type().is_symlink() => link_target(path)?,
         _ => path.to_path_buf(),
     };
-    ax_utils::atomic_write(&target, content.as_bytes())
+    let root_real = std::fs::canonicalize(root)?;
+    let real = real_location(&target)?;
+    if real.starts_with(&root_real) {
+        Ok(target)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            OutsideProject {
+                path: path.to_path_buf(),
+                real,
+            },
+        ))
+    }
+}
+
+/// Whether `err` is the refusal of [`write_shared`] / [`resolve_within`] to
+/// write outside the project.
+pub fn is_outside_project(err: &std::io::Error) -> bool {
+    err.get_ref()
+        .is_some_and(|inner| inner.downcast_ref::<OutsideProject>().is_some())
+}
+
+#[derive(Debug)]
+struct OutsideProject {
+    path: PathBuf,
+    real: PathBuf,
+}
+
+impl std::fmt::Display for OutsideProject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} leads to {}, outside the project; not written",
+            self.path.display(),
+            self.real.display()
+        )
+    }
+}
+
+impl std::error::Error for OutsideProject {}
+
+/// Where the link at `link` points: the canonical path of an existing
+/// target; for a dangling link its stored target, taken relative to the
+/// link's folder, with `.` and `..` removed. The write goes to exactly this
+/// path, so the check in [`resolve_within`] covers it.
+fn link_target(link: &Path) -> std::io::Result<PathBuf> {
+    if let Ok(real) = std::fs::canonicalize(link) {
+        return Ok(real);
+    }
+    let stored = std::fs::read_link(link)?;
+    let joined = if stored.is_absolute() {
+        stored
+    } else {
+        link.parent().unwrap_or(Path::new("")).join(stored)
+    };
+    let mut out = PathBuf::new();
+    for part in joined.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    Ok(out)
+}
+
+/// The real location of a file that may not exist yet: its nearest
+/// existing folder, canonical (so linked folders are resolved), plus the
+/// missing parts. A missing part that is `..` cannot be placed and fails.
+fn real_location(target: &Path) -> std::io::Result<PathBuf> {
+    let name = target.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{}: not a file path", target.display()),
+        )
+    })?;
+    let mut folder = target.parent().unwrap_or(Path::new("")).to_path_buf();
+    if folder.as_os_str().is_empty() {
+        folder = PathBuf::from(".");
+    }
+    let mut missing = vec![name.to_os_string()];
+    loop {
+        match std::fs::canonicalize(&folder) {
+            Ok(real) => {
+                let mut out = real;
+                for part in missing.iter().rev() {
+                    out.push(part);
+                }
+                return Ok(out);
+            }
+            Err(_) => {
+                let last = folder.file_name().map(|n| n.to_os_string());
+                match (last, folder.parent()) {
+                    (Some(last), Some(parent)) => {
+                        missing.push(last);
+                        folder = parent.to_path_buf();
+                    }
+                    _ => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!("{}: cannot be placed", target.display()),
+                        ))
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What [`refresh`] found and did.
@@ -711,8 +830,8 @@ mod tests {
     fn write_shared_replaces_the_content() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub").join("AGENTS.md");
-        write_shared(&path, "one\n").unwrap();
-        write_shared(&path, "two\n").unwrap();
+        write_shared(dir.path(), &path, "one\n").unwrap();
+        write_shared(dir.path(), &path, "two\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
         let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
@@ -729,12 +848,64 @@ mod tests {
         std::fs::write(&target, "old\n").unwrap();
         let link = dir.path().join("CLAUDE.md");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        write_shared(&link, "new\n").unwrap();
+        write_shared(dir.path(), &link, "new\n").unwrap();
         assert!(std::fs::symlink_metadata(&link)
             .unwrap()
             .file_type()
             .is_symlink());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+    }
+
+    /// P03-C01-F02: a link that leads outside the project is not followed;
+    /// the file it points to is untouched and the error names it.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_outside_the_project_is_not_written_through() {
+        let project = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = elsewhere.path().join("CLAUDE.md");
+        std::fs::write(&outside, "theirs\n").unwrap();
+        let link = project.path().join("CLAUDE.md");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let err = write_shared(project.path(), &link, "ours\n").unwrap_err();
+        assert!(is_outside_project(&err), "{err}");
+        assert!(err.to_string().contains("outside the project"), "{err}");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "theirs\n");
+
+        // A dangling link outside: nothing is created there.
+        let gone = elsewhere.path().join("missing.md");
+        let dangling = project.path().join("AGENTS.md");
+        std::os::unix::fs::symlink(&gone, &dangling).unwrap();
+        let err = write_shared(project.path(), &dangling, "ours\n").unwrap_err();
+        assert!(is_outside_project(&err), "{err}");
+        assert!(!gone.exists());
+
+        // A linked folder that leads outside counts as well.
+        let folder = project.path().join(".claude");
+        std::os::unix::fs::symlink(elsewhere.path(), &folder).unwrap();
+        let err = write_shared(project.path(), &folder.join("rules.md"), "ours\n").unwrap_err();
+        assert!(is_outside_project(&err), "{err}");
+        assert!(!elsewhere.path().join("rules.md").exists());
+    }
+
+    /// A dangling link inside the project gets its target created, through
+    /// the atomic write; the link stays a link.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_inside_the_project_creates_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join(".claude").join("CLAUDE.md");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../AGENTS.md", &link).unwrap();
+        write_shared(dir.path(), &link, "new\n").unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
+            "new\n"
+        );
     }
 
     #[cfg(unix)]
@@ -749,7 +920,7 @@ mod tests {
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
         // A user who may write anyway (root) cannot simulate the failure.
         let writable = std::fs::File::create(folder.join("probe")).is_ok();
-        let result = write_shared(&path, "half");
+        let result = write_shared(dir.path(), &path, "half");
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
         if writable {
             return;

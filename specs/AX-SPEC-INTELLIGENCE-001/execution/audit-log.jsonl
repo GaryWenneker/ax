@@ -61,3 +61,5 @@
 {"ts":"2026-12-06T14:13:29Z","event":"round.end","round":"P03-C01-R01","commits":["2cac2311","508e3a8e","01165343"]}
 {"ts":"2026-12-06T14:16:18Z","event":"owner.decision","id":"OD-09"}
 {"ts":"2026-12-06T14:19:56Z","event":"audit.end","round":"P03-C01 re-audit","audited":"f4be0b18","result":"PASS to boundary; new 2xP3, 3xP4, 2xP5"}
+{"ts":"2026-12-06T14:27:00Z","event":"boundary.end","phase":"P03","sha":"35fa5760","result":"FAIL","evidence":"evidence/P03-boundary-35fa576"}
+{"ts":"2026-12-06T14:31:49Z","event":"round.end","round":"P03-C02-R01"}

@@ -1,0 +1,11 @@
+{"round":"P03-C02-R01","phase":"P03-C02","kind":"corrective fix round (orchestrator, small scope)","base":"aa12b08c",
+ "boundary_input":"evidence/P03-boundary-35fa576",
+ "fixed":{
+  "C02-F01":"seeding_cmd.rs init_request takes &Target and passes it to import_request (E0308)",
+  "C02-F02":"ide_seed test fixture is the current composed template, unstamped; the bare base block is correctly kept",
+  "C01-F01":"ax configure --remove-internal reindexes the policy (seeding::reindex) after a removal, matching the MCP action",
+  "C01-F02":"managed::write_shared(root, path, content) and resolve_within: links or linked folders leading outside the project are refused (is_outside_project); seeding keeps and reports, CLI-only notes; dangling link inside the project written atomically; 2 new tests"},
+ "environmental":{"C02-F03":"agents.rs a_policy_file_that_cannot_be_removed_is_named fails as root (0555 folder does not block root); skipped in root runs"},
+ "fmt":"8 inherited files only; no P03 hunk (blame)",
+ "carried":["C01-F03","C01-F04","C01-F05","C01-F06","C01-F07"],
+ "builds_run":[]}

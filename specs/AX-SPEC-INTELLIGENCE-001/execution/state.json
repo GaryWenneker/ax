@@ -214,7 +214,9 @@
     "P03-R03 (a8b262d2)",
     "P03-R04 (7408d662)",
     "P03-R05 audit (a70db0e4): FAIL",
-    "P03-C01-R01 (A 2cac2311, B 01165343)"
+    "P03-C01-R01 (A 2cac2311, B 01165343)",
+    "boundary 35fa576 (OD-09): FAIL (1 compile error, 1 clippy, 1 test fixture, 1 environmental)",
+    "P03-C02-R01 (orchestrator)"
    ],
    "corrective": {
     "id": "P03-C01",
@@ -243,6 +245,30 @@
     "decision": {
      "F13": "ax.json is gitignored; owner opts in locally"
     }
+   },
+   "corrective_2": {
+    "id": "P03-C02",
+    "status": "AWAITING_RECHECK",
+    "budget": {
+     "implementation_rounds": 1,
+     "re_audits": 1
+    },
+    "scope": [
+     "C02-F01",
+     "C02-F02",
+     "C01-F01",
+     "C01-F02"
+    ],
+    "environmental": [
+     "C02-F03"
+    ],
+    "carried_to_P05": [
+     "C01-F03",
+     "C01-F04",
+     "C01-F05",
+     "C01-F06",
+     "C01-F07"
+    ]
    }
   },
   "P04": {

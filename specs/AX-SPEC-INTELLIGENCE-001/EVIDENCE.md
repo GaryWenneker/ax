@@ -212,3 +212,25 @@ R01: `deadline_after` now clamps the timeout to 1..=`MAX_TIMEOUT_MS` before addi
 **P02: VERIFIED** (same-model audit under OD-03).
 - Carried forward: F05, F06, F07 (draft ADR-004 note for the owner) and F10, per [P02-C01 decisions](plans/P02-C01-decisions.md); P02-I-F012.
 - Pre-existing and out of scope: P02-I-F009, the main part of P02-I-F010, P02-I-F013, P02-C02-F02.
+
+### P03 boundary at `35fa576` (OD-09)
+
+| Step | Exit | Result |
+|---|---|---|
+| fmt | 1 | Only the 8 files of inherited debt (main and the merged feat/ax-intelligence); no hunk from P03, checked by blame |
+| clippy (plain) | 101 | `type_complexity` in `seeding.rs`; fixed in `aa12b08c` (`CatalogCell` alias) |
+| clippy (intelligence) | 101 | Same error |
+| tests (ax-capability, ax-policy, ax-installer, ax-mcp) | 101 | 1122 passed, 2 failed (see P03-C02) |
+| tests (intelligence), slim checks, default check | 101 | One compile error: `seeding_cmd.rs:200`, `import_request` takes `&Target` and got a `SeedScope` |
+
+Raw extracts: [`evidence/P03-boundary-35fa576/`](evidence/P03-boundary-35fa576/).
+
+### P03-C02 corrective phase (budget: 1 fix round + 1 recheck)
+
+R01 (orchestrator):
+- **C02-F01 (P1, build):** `init_request` passes the `Target` through to `import_request`.
+- **C02-F02 (P3, test):** `an_existing_clinerules_keeps_text_before_and_after_the_ax_block` wrote the bare base block. Since P03-R03 the template is the base block plus the managed sections, so that fixture is neither current nor a legacy text, and keeping it is correct. The fixture is now the current template, unstamped.
+- **C02-F03 (environmental):** `a_policy_file_that_cannot_be_removed_is_named` (`agents.rs`, unchanged since main) relies on a 0555 folder blocking removal. Root ignores that. It is skipped in the root boundary run, like P02-I-F013.
+- **C01-F01:** `ax configure --remove-internal` now reindexes the policy after a removal, as the MCP action does.
+- **C01-F02:** `managed::write_shared` takes the project root. A link, or a linked folder, that leads outside the project is not written. Seeding reports it as kept, and `ax install` CLI-only reports it in a note. A dangling link inside the project gets its target created atomically. Two new tests cover this.
+- Open (P4/P5, carried to P05): C01-F03 to F07.
