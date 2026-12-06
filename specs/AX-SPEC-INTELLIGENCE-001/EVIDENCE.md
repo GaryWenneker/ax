@@ -25,8 +25,8 @@ Base commit: `a7a5a83ad1fc44992b040e45311fd3044090b6a3`. Round: `P00-R01` (imple
 
 | Step | Evidence | Status |
 |---|---|---|
-| P00.A | Inspected: `.agents/rules/*.mdc` (58 rules, including `slim-ax-only`, `subagents`, `always-commit-and-push-finished-work`, `docs-with-features`, `cli-mcp-parity-ide-rules`, `generated-files`, `english-only`), `.agents/skills/` (`ship`, `subagents`, `pr`, `pre-pr-check`), spec convention `specs/<date>-<slug>/SPEC.md` + `EVIDENCE.md` and `docs/specs/`, evidence locations `docs/evidence/`, `docs/audits/`, `.github/PIPELINES.md`, every workflow trigger (table below). | IMPLEMENTED |
-| P00.B | `.agents/rules/development-orchestration.mdc` (CRITICAL, scope project, tag `ax-repo-internal`, not shared) holds roles, independence, delegation brief, phases/rounds, rebase checkpoint, evidence layout, IDs and states. Pointer added in `AGENTS.md` outside the AX-managed block. | IMPLEMENTED |
+| P00.A | Inspected: `.agents/rules/*.mdc` (59 existing rules, including `slim-ax-only`, `subagents`, `always-commit-and-push-finished-work`, `docs-with-features`, `cli-mcp-parity-ide-rules`, `generated-files`, `english-only`), `.agents/skills/` (`ship`, `subagents`, `pr`, `pre-pr-check`), spec convention `specs/<date>-<slug>/SPEC.md` + `EVIDENCE.md` and `docs/specs/`, evidence locations `docs/evidence/`, `docs/audits/`, `.github/PIPELINES.md`, every workflow trigger (table below). | IMPLEMENTED |
+| P00.B | `.agents/rules/development-orchestration.mdc` (CRITICAL, scope project, tag `ax-repo-internal`, not shared) holds roles, independence, delegation brief, phases/rounds, rebase checkpoint, evidence layout, IDs and states. Pointer added in `AGENTS.md` outside the AX-managed block. Frontmatter `authorisedBy` names the owner assignment as the authority for `status: approved`. The rule is not seeded to customers: the customer catalog is `crates/ax-policy/templates/rules/` (`seed.rs:14-115`, P01-F308), and the new rule is not in it (`ls` check, 2026-12-06). | IMPLEMENTED |
 | P00.C | Rule section "Phases and rounds" item 6: no routine waits; genuine blockers stop dependent work only. | IMPLEMENTED |
 | P00.D | Rule items 2–5. The build-triggering workflow inventory is below: nothing builds on a feature-branch push. | IMPLEMENTED |
 | P00.E | Rule section "Rebase checkpoint after every round"; integration base `origin/main` (`git remote show origin`: HEAD branch main). | IMPLEMENTED |
@@ -42,7 +42,7 @@ Base commit: `a7a5a83ad1fc44992b040e45311fd3044090b6a3`. Round: `P00-R01` (imple
 | `chocolatey.yml`, `homebrew.yml` | `workflow_call` (+ dispatch) | packaging | Only via release. |
 | `dependency-policy.yml` | `pull_request` touching lockfiles, manifests, `.github/workflows/**`, Dockerfiles | dependency checks only | Avoid those paths mid-phase. |
 | `dependency-monitor.yml`, `dependency-autofix.yml` | push to `main` on lockfiles; daily schedule | checks only | Not affected by feature-branch pushes. |
-| `deploy-templates.yml` | push to `main` / PR on `deploy/**`, `render.yaml`, `.do/**` | template validation | Avoid those paths mid-phase. |
+| `deploy-templates.yml` | push to `main`, and pull requests to any branch, on `deploy/**`, `render.yaml`, `.do/**`, `slim/ax-serve-repo.sh` | template validation plus container start-up tests (amd64, arm64) | Avoid those paths mid-phase. |
 | `deploy-maintenance.yml`, `mcp-spec-monitor.yml` | weekly schedule | no | Unrelated. |
 
 Conclusion: pushing `claude/new-session-ei5m3p` triggers no build. Workflows stay manual-only (owner suspension of 2026-10-11 respected; nothing re-enabled).
@@ -50,3 +50,34 @@ Conclusion: pushing `claude/new-session-ei5m3p` triggers no build. Workflows sta
 ### P00 build/test boundary
 
 Build: NOT_APPLICABLE. P00 changes only Markdown, JSON and one `.mdc` policy file. No Rust, TypeScript or workflow file changed, and no existing rule requires a build for policy docs.
+
+### P00-R02 independent audit (2026-12-06)
+
+Record: [execution/audits/P00-R02.md](execution/audits/P00-R02.md). Audited `fc79d37`. Result **FAIL** on documentation defects (P00.E, P00.F; P00-AC03, P00-AC06). Pink Gate, CI and security protections: PASS.
+
+### P00-C01 corrective phase
+
+Budget, recorded before work: 1 implementation round (P00-C01-R01, orchestrator) and 1 re-audit (P00-C01-R02, separate auditor). A second FAIL on the same criteria makes P00 BLOCKED.
+
+| Finding | Fix |
+|---|---|
+| F001 | `state.json`: P00 steps A–G IMPLEMENTED, H AWAITING_VERIFICATION, phase AWAITING_VERIFICATION, rounds and last audit recorded. |
+| F002 | Round end events appended to `audit-log.jsonl`; `rounds/P00-R01.json` corrected; P01 ledger stub below. |
+| F003 | Rule section "Branches and worktrees": naming, path ownership, single integration owner, worktrees for concurrent writers, auditors record the audited commit. |
+| F004 | Rule: integration base from repository configuration, recorded in `state.json` (`integration_base_source`). |
+| F005, F006 | Workflow table and rule count corrected. |
+| F007 | `authorisedBy` frontmatter; seeding exclusion verified: customer catalog is `crates/ax-policy/templates/rules/`, which does not contain this rule. |
+| F009 | Rule sections "Recovery", round-record and finding-field templates, agent report format. |
+| F010 | Justification: spec section 0 says "Begin with P00 and P01"; P01-R01 is read-only; P01 will not be VERIFIED before P00. |
+| F011 | Rule references [[subagents]] and the L5 limitation. |
+| F012 | `rounds/P00-R01.json` records the fetch (`origin/main` = `a7a5a83` at fetch time) and lists itself. |
+| F008 | Deferred (P3): pointer in AGENTS.md plus triggers kept; `alwaysApply` stays false so customer-unrelated sessions are not burdened. |
+
+## P01: Architecture assessment and baseline (in progress)
+
+Round P01-R01: four read-only agents (P01.A/B architecture, P01.C transport parity, P01.D seeding, P01.E MeMo research) at base `a7a5a83`, plus the orchestrator's P01.F protocol. Reports live in `assessment/`.
+
+| Step | Artifact | Status |
+|---|---|---|
+| P01.E | [assessment/P01-E-memo-research.md](assessment/P01-E-memo-research.md) | IMPLEMENTED (awaiting phase audit) |
+| P01.F | [assessment/P01-F-baseline-protocol.md](assessment/P01-F-baseline-protocol.md) | Protocol IMPLEMENTED; measurement BLOCKED (L1) |

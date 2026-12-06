@@ -10,6 +10,7 @@ enabled: true
 status: approved
 scope: project
 group: agent-orchestration
+authorisedBy: "owner assignment AX-SPEC-INTELLIGENCE-001 rev 1.0, step P00.B (2026-12-06)"
 ---
 
 # Phase-based development orchestration (ax repository only)
@@ -23,7 +24,16 @@ This rule governs multi-phase work driven by a master specification in `specs/AX
 1. The orchestrator plans, delegates, integrates and records state. It never approves its own implementation.
 2. Implementation agents write only the paths they were assigned. Auditors (specification, plan, architecture, security, integration, regression, performance) are read-only on code and write only their own audit record.
 3. When no independent reviewer is available, record that as a limitation. Sequential self-review is not independent validation.
-4. Every delegated agent gets: spec id and revision, phase/step/round id, role, dependencies, acceptance criteria, base commit, owned paths, exclusions, budget, stop conditions and report format.
+4. Every delegated agent gets: spec id and revision, phase/step/round id, role, dependencies, acceptance criteria, base commit, owned paths, exclusions, budget, stop conditions and report format. The brief also meets the [[subagents]] rule (skill-load line, the user prompt verbatim, cache ids). Where ax is unavailable, say so in the brief and record it as a limitation.
+5. Agent report: task id, status, summary, changed paths, commit, evidence references, findings, deviations, blockers, proposed next action, resource use. Auditors give PASS / FAIL / BLOCKED / NOT_APPLICABLE per criterion, with evidence and the audited commit.
+
+## Branches and worktrees
+
+1. Branch or worktree names carry the phase and agent: `<writing-branch>` for the orchestrator, `ax-int/<SPEC-ID>/<phase>-<agent>` for a parallel implementer (or the session's assigned branch when the environment fixes one).
+2. Each implementer owns the paths listed in its assignment and nothing else. Two agents never write the same path in one round.
+3. The orchestrator is the single integration owner. Only it changes shared contracts, schemas, lockfiles, generated files, migrations, `PROGRESS.md`, `EVIDENCE.md`, `state.json` and `audit-log.jsonl`.
+4. Concurrent writers use separate worktrees (`git worktree add`); the orchestrator merges them into the writing branch.
+5. Read-only auditors record the commit they audited; they never move a branch.
 
 ## Phases and rounds
 
@@ -37,7 +47,7 @@ This rule governs multi-phase work driven by a master specification in `specs/AX
 ## Rebase checkpoint after every round
 
 1. Commit the round's work on the writing branch. Never discard or stash unrelated user changes.
-2. `git fetch origin`; the integration base is `origin/main` unless the orchestrator records another.
+2. `git fetch origin`. Take the integration base from repository configuration (`git remote show origin` HEAD branch, branch protection) and the orchestrator's assignment, and record it in `state.json`; never assume `main`.
 3. Rebase local, unpublished round commits onto the integration base. Once a branch is published, integrate the base with `git merge` instead of force-pushing. Record which was used.
 4. Resolve conflicts with understanding of both sides; never blindly take ours/theirs.
 5. Record pre/post SHA, upstream SHA, conflicts and affected evidence in the round record. A rebase does not trigger a build. A changed candidate invalidates earlier phase-boundary results.
@@ -54,7 +64,18 @@ Each master spec keeps, in `specs/<SPEC-ID>/`:
 - `execution/rounds/<round-id>.json`, `execution/audits/<audit-id>.json`: one file per record, written by one owner, never edited by another agent.
 - `execution/audit-log.jsonl`: append-only history; the orchestrator appends, nobody rewrites.
 
+Round record (`execution/rounds/<id>.json`): round, phase, steps, kind, agent and role, base SHA, changed files, commit, rebase method, upstream SHA, pre/post SHA, conflicts, builds run, dependency changes, findings, resource use.
+
+Finding fields: ID, spec/phase/step/round, affected paths, description, expected and actual behaviour, supporting evidence, proposed class and confidence, blocking status under existing criteria, remediation proposal, owner, status, deferral reason, revisions.
+
 States: NOT_STARTED, IN_PROGRESS, IMPLEMENTED, AWAITING_VERIFICATION, VERIFIED, BLOCKED, FAILED, DEFERRED, PAUSED. Only VERIFIED is acceptance. Editing a file never makes a step VERIFIED. IDs: `<SPEC-ID>/P10/A`, `P10-R03`, `P10-F004`, `P10-C01`, `P10-AC01`. No secrets and no confidential datasets in evidence. Record failures as well as successes.
+
+## Recovery
+
+1. Read `state.json` and `audit-log.jsonl`; take the last state of every round.
+2. Fetch; compare the recorded candidate SHA with the branch and the integration base.
+3. Evidence recorded against a commit that is no longer the candidate is stale: re-inspect changed areas; boundary results must be re-run at the next boundary.
+4. Do not repeat a VERIFIED step unless a dependency or revision change invalidated it.
 
 ## Pink Gate: PAUSED
 

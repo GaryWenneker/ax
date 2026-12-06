@@ -1,3 +1,9 @@
 {"ts":"2026-12-06T09:10:00Z","spec":"AX-SPEC-INTELLIGENCE-001","event":"spec.received","sha256":"23a05ed7316417e1a3c871c7cb249b541813b4a8ebf67e67308e219543b495e7","actor":"orchestrator"}
 {"ts":"2026-12-06T09:10:00Z","event":"round.start","round":"P00-R01","role":"orchestrator (implementation: governance docs)","base":"a7a5a83ad1fc44992b040e45311fd3044090b6a3"}
 {"ts":"2026-12-06T09:10:00Z","event":"round.start","round":"P01-R01","role":"4 read-only auditors (P01.A/B, C, D, E)","base":"a7a5a83ad1fc44992b040e45311fd3044090b6a3"}
+{"ts":"2026-12-06T09:19:22Z","event":"step.report","step":"P01/E","status":"IMPLEMENTED","artifact":"assessment/P01-E-memo-research.md","note":"refs resolve; paper CC BY 4.0, code MIT VERIFIED; HF data/checkpoints licence UNRESOLVED (P01-F406 blocking only for reuse of those artifacts); main method full SFT not LoRA"}
+{"ts":"2026-12-06T09:20:50Z","event":"round.end","round":"P00-R01","commit":"fc79d379516941919a366e4ab775042c5bb5b0dc","rebase":"no-op, upstream a7a5a83"}
+{"ts":"2026-12-06T09:20:50Z","event":"round.end","round":"P00-R02","kind":"audit","audited_sha":"fc79d379516941919a366e4ab775042c5bb5b0dc","result":"FAIL","record":"execution/audits/P00-R02.md"}
+{"ts":"2026-12-06T09:20:50Z","event":"corrective.start","id":"P00-C01","budget":{"implementation_rounds":1,"re_audits":1}}
+{"ts":"2026-12-06T09:20:50Z","event":"round.start","round":"P00-C01-R01","role":"orchestrator (doc fixes)"}
+{"ts":"2026-12-06T09:21:01Z","event":"step.report","step":"P01/D","status":"IMPLEMENTED","artifact":"assessment/P01-D-seeding.md","note":"14 findings F301-F314; 7 block P03/P05"}

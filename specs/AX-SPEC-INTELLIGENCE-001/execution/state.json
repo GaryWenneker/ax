@@ -28,31 +28,62 @@
   "phases": {
     "P00": {
       "title": "Development governance and evidence infrastructure",
-      "status": "NOT_STARTED",
+      "status": "AWAITING_VERIFICATION",
       "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
+        "A": "IMPLEMENTED",
+        "B": "IMPLEMENTED",
+        "C": "IMPLEMENTED",
+        "D": "IMPLEMENTED",
+        "E": "IMPLEMENTED",
+        "F": "IMPLEMENTED",
+        "G": "IMPLEMENTED",
+        "H": "AWAITING_VERIFICATION"
+      },
+      "rounds": [
+        "P00-R01",
+        "P00-R02",
+        "P00-C01-R01"
+      ],
+      "last_audit": {
+        "id": "P00-R02",
+        "audited_sha": "fc79d379516941919a366e4ab775042c5bb5b0dc",
+        "result": "FAIL (doc defects)"
+      },
+      "corrective": {
+        "id": "P00-C01",
+        "budget": {
+          "implementation_rounds": 1,
+          "re_audits": 1
+        },
+        "scope": [
+          "P00-F001",
+          "P00-F002",
+          "P00-F003",
+          "P00-F004",
+          "P00-F007",
+          "P00-F005",
+          "P00-F006",
+          "P00-F009",
+          "P00-F010",
+          "P00-F011",
+          "P00-F012"
+        ]
       }
     },
     "P01": {
       "title": "Architecture assessment and baseline",
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
+        "A": "IN_PROGRESS",
+        "B": "IN_PROGRESS",
+        "C": "IN_PROGRESS",
+        "D": "IN_PROGRESS",
+        "E": "IMPLEMENTED",
+        "F": "BLOCKED",
         "G": "NOT_STARTED",
         "H": "NOT_STARTED"
-      }
+      },
+      "notes": "P01-R01 read-only audits started concurrently with P00 (spec section 0: \"Begin with P00 and P01\"); P01 will not be marked VERIFIED before P00. P01.F build-dependent measurement BLOCKED on owner build approval (L1)."
     },
     "P02": {
       "title": "Shared capability and memory provider architecture",
@@ -264,5 +295,6 @@
         "H": "NOT_STARTED"
       }
     }
-  }
+  },
+  "integration_base_source": "git remote show origin -> HEAD branch: main (2026-12-06); no other base assigned"
 }
