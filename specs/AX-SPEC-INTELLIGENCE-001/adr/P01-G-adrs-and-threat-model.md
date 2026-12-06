@@ -1,6 +1,6 @@
 # P01.G: runtime boundaries, ADRs and threat model
 
-Task: AX-SPEC-INTELLIGENCE-001/P01/G, round P01-R03. Role: orchestrator (architecture synthesis), built only on the P01.A–F reports in `../assessment/`. Base commit `a7a5a83`. Date 2026-12-06.
+Task: AX-SPEC-INTELLIGENCE-001/P01/G, round P01-R03; amended in corrective round P01-C01-R01. Role: orchestrator (architecture synthesis), built only on the P01.A–F reports in `../assessment/`. Base commit `a7a5a83`. Date 2026-12-06.
 
 Every ADR here is **PROPOSED**. None is accepted until the owner decides. ADR-000 blocks P02.
 
@@ -15,17 +15,18 @@ Every ADR here is **PROPOSED**. None is accepted until the owner decides. ADR-00
 
 ## ADR-000: Reuse of the unmerged `feat/ax-intelligence` work (BLOCKING P02)
 
-- **Context:** `origin/feat/ax-intelligence` (tip `891c8200`, 2026-11-30) holds the approved spec `docs/specs/ax-intelligence/SPEC.md` (revision 2, approved 2026-11-29). It also holds a crate `crates/ax-intelligence` with providers, router, circuit breaker, budget, privacy/policy gate, versioned storage, a job runner with SQLite lease and fencing, learning, proposals and evaluation. Its EVIDENCE.md reports 296 tests and 123/123 mutants. The crate is not merged into `main` (`git merge-base --is-ancestor` false). It covers much of P02.C/F/G, P04, P10.E and P11 (P01-F101).
+- **Context:** `origin/feat/ax-intelligence` (tip `891c8200`, 2026-11-30) holds the approved spec `docs/specs/ax-intelligence/SPEC.md` (revision 2, approved 2026-11-29). It also holds a crate `crates/ax-intelligence` with providers, router, circuit breaker, budget, privacy/policy gate, versioned storage, a job runner with SQLite lease and fencing, learning, proposals and evaluation. Its EVIDENCE.md reports 296 tests and 123/123 mutants. The crate is not merged into `main` (`git merge-base --is-ancestor` false). It covers much of P02.F/G, P04, P10.E and P11 (P01-F101). Proof that the work is unmerged: `crates/ax-intelligence` is absent from `origin/main`'s tree (`--is-ancestor` alone is inconclusive in this shallow clone, P01-F704). Its `provider/` module is a model gateway, not a memory provider. Spec P02.C's "extend existing memory provider abstraction" therefore describes new work (ADR-004).
 - **Options:**
   1. **Rebase and merge `feat/ax-intelligence` first, then build this spec on it (recommended).** Spec 0.1 forbids duplicate subsystems. Its decisions D3 (REST layer), D4 (storage), D6 (JSON config) and D11 (scheduler) already answer open questions here.
   2. Treat it as reference only and build new: duplicates a tested subsystem.
   3. Build this spec independently and merge later: guaranteed semantic conflict.
+- **Reconciliation required before merging (P01-F703):** option 1 brings in a second job runner (D11) beside `ax-orchestrator` (P01-F104), a new `~/.ax/intelligence.db` (D4), and its own learning/versioning beside the `ax-neural` registry (ADR-006). A merge must name, for each, whether it is kept, moved onto the existing component (D11 already plans to move onto orchestration), or dropped.
 - **Owner decision needed.** Merging is the owner's call: it is an approved spec of its own, with a pending owner test and a build that needs approval.
 
 ## ADR-001: Authoritative capability registry
 
 - **Context:** No single definition exists. Schemas, dispatch, discovery tiers, remote permission tiers and CLI flags are maintained in six or more places (P01-F201, F208, F212).
-- **Proposal:** a data-first registry in a slim crate (`ax-mcp` or a new small crate linked by it). One entry per operation holds: id/version, JSON schema, permission tier, scope, availability/feature flag, CLI mapping, REST mapping, errors and idempotency. MCP `tools/list`, remote tiers and seeded instructions are generated from it. `ax tool <name>` already gives CLI coverage of every MCP tool (P01-C), so the CLI mapping is first `ax tool`, then the native subcommand where one exists.
+- **Proposal:** a data-first registry owned by `ax-remote-client`, which is already the shared home of the MCP version table, is linked by ax-mcp and ax-admin, and does not pull in the indexing engine (see `specs/2026-12-04-mcp-dual-era/EVIDENCE.md`, "Registry location"). The orchestrator is the single integration owner of this crate's registry module. One entry per operation holds: id/version, JSON schema, permission tier, scope, availability/feature flag, CLI mapping, REST mapping, errors and idempotency. MCP `tools/list`, remote tiers and seeded instructions are generated from it. `ax tool <name>` already gives CLI coverage of every MCP tool (P01-C), so the CLI mapping is first `ax tool`, then the native subcommand where one exists.
 - **Consequence:** P02.A/B. Local/remote tier divergence (F212) becomes a reviewed table instead of drift.
 
 ## ADR-002: Error taxonomy and exit codes
@@ -34,7 +35,7 @@ Every ADR here is **PROPOSED**. None is accepted until the owner decides. ADR-00
 
 ## ADR-003: REST surface
 
-- **Proposal:** follow ax-intelligence D3. A versioned thin layer in the remote server, `/v1/projects/{project}/…`, calls the same dispatch as MCP under the same bearer auth, scopes and limits, and its OpenAPI is generated from the ADR-001 registry. The ax-web `/api/*` (old ax) is not extended (P01-F202, F204).
+- **Proposal:** follow ax-intelligence D3. A versioned thin layer in the remote server, `/v1/projects/{project}/…`, calls the same dispatch as MCP under the same bearer auth, scopes and limits, and its OpenAPI is generated from the ADR-001 registry. The ax-web `/api/*` (old ax) is not extended (P01-F202, F204). Local or slim installs without a remote host get REST only by running `ax mcp remote serve` on loopback with a token. Otherwise REST is reported as `unavailable`, and P04-AC "permitted REST works without CLI" applies only where a REST host is configured (P01-F806).
 
 ## ADR-004: Memory provider trait and learned memory as advisory
 
@@ -63,7 +64,7 @@ Every ADR here is **PROPOSED**. None is accepted until the owner decides. ADR-00
 ## ADR-009: Training method and reference reuse
 
 - **Context:** MeMo's main method is full SFT; LoRA was weaker in its ablation (F402). Evidence exists only at 1–1.5B and 14B (F403). The code is CUDA-only (F404). Released data and checkpoints have no licence (F406). Evaluation used paid remote judges (F407).
-- **Proposal:** a clean-room re-implementation under the MIT code licence, with attribution. No Glow-AI artifacts. Base models only with verified licences (Gemma/LFM excluded until reviewed). The P08 prototype compares LoRA against full SFT at 1.5B on the same held-out set, because LoRA is the spec's assumption, not the reference result. Local judging only, unless the owner authorises a remote judge. Who runs the multi-turn query protocol is decided in P10 design (F408); proposed answer: the AX router, never the executive agent, so external agents stay unchanged.
+- **Proposal:** re-implement for AX's runtimes. Where MeMo source is reused or adapted, keep its MIT notice and attribute it. The paper (CC BY 4.0) is cited. No Glow-AI artifacts. Base models only with verified licences (Gemma/LFM excluded until reviewed). The P08 prototype compares LoRA against full SFT at 1.5B on the same held-out set, because LoRA is the spec's assumption, not the reference result. Local judging only, unless the owner authorises a remote judge. Who runs the multi-turn query protocol is decided in P10 design (F408); proposed answer: the AX router, never the executive agent, so external agents stay unchanged.
 
 ## ADR-010: Customer seeds vs ax-repo governance
 
@@ -84,6 +85,11 @@ Every ADR here is **PROPOSED**. None is accepted until the owner decides. ADR-00
 | T8 | ax-web REST | Spoofing: unauthenticated admin when exposed | Host guard; opt-in login | Old ax, not extended; new REST requires bearer (ADR-003) |
 | T9 | Learned answers | Spoofing of evidence: fabricated citation IDs | None | Verify every cited ID against the source store → P10.F |
 | T10 | Training jobs | Denial of service: training starves interactive ax | None | Resource limits, idle-only, never in preflight → P08.F, P11.D |
+| T12 | Offline queue `.ax/offline/pending/*.json` | Spoofing/tampering: forged or edited events, spoofed `source.agent`, replayed event ids; remote `ax_offline import` by any `ax:write` principal | Duplicate detection by event id; ready-marker protocol | Authenticate origin where possible; apply current permissions and revocation at import, not at capture; admin scope for remote import → P04.F/G, P14.F (P01-F801) |
+| T13 | Instruction channel (seeded rules/skills, `ax_policy_capture`, shared policy packs, catalog) | Tampering/elevation: injected CRITICAL instructions reach every agent of a project or of every user of a pack | Capture asks the user; `share:write` scope remotely | Signed/hashed managed blocks; provenance on captured rules; review before a shared pack is applied; learned memory never writes policy → P03, P05.F, P14.A (P01-F802) |
+| T14 | Credentials: daemon token file, ax-admin's server-held remote token, REST instructions | Disclosure | Loopback daemon token; keyring in ax-admin | File permissions audit; seeded REST instructions name an env var or keyring, never a value → P03.E, P14.C (P01-F803) |
+| T15 | Remote `ax:context` tier mutating `ax_session`/`ax_durable`/`ax_stash` | Elevation: a read scope writes chat state | Per-project grants | Review the tier table in the ADR-001 registry → P02.B (P01-F803) |
+| T16 | Learned output reaching `ax_guard` or policy | Elevation: an advisory model decides a policy | None needed today | The router never passes learned output to guard/policy evaluation; test in P10.G (P01-F803) |
 | T11 | Build supply chain | `ort download-binaries` at build time | Feature off in shipped builds | Never enable it in slim (F111) → P16.C |
 
 ## Findings
