@@ -594,7 +594,7 @@ fn base_extra_tools() -> Vec<Value> {
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Related project-relative file paths" },
                     "triggers": { "type": "array", "items": { "type": "string" }, "description": "Exact cue names. CLI: --trigger NAME. The reply includes suggested_triggers; those names are not stored unless you pass them." },
-                    "action": { "type": "string", "enum": ["confirm", "useful", "wrong", "purge"], "description": "Acts on the memory named by id instead of storing one. confirm enables a candidate long-term memory (CLI: ax remember --confirm ID); useful and wrong record feedback; purge deletes the memory permanently." },
+                    "action": { "type": "string", "enum": ["confirm", "useful", "wrong", "purge", "status"], "description": "Acts on the memory named by id instead of storing one. confirm enables a candidate long-term memory (CLI: ax remember --confirm ID); useful and wrong record feedback; purge deletes the memory permanently. status reports whether the write with operationId took effect (committed, pending offline, unknown) before a retry (CLI: ax offline status --operation ID)." },
                     "id": { "type": "string", "description": "Memory id the action applies to" },
                     "operationId": { "type": "string", "description": "Idempotency key, also the memory id (CLI: --operation-id). Retrying with the same id stores nothing new; an offline copy with this event_id is recognised as already imported." }
                 }
@@ -826,7 +826,8 @@ fn base_extra_tools() -> Vec<Value> {
                 "planBody": { "type": "string" },
                 "sessionId": { "type": "string" },
                 "turnId": { "type": "string" },
-                "agentId": { "type": "string" }
+                "agentId": { "type": "string" },
+                "operationId": { "type": "string", "description": "Idempotency key: a retry with the same id returns the first result and writes nothing. Look it up with ax_remember action=status." }
             }, "required": ["projectId", "specId", "planId", "planTitle", "planBody", "sessionId", "turnId"] }
         }),
         json!({
@@ -838,7 +839,8 @@ fn base_extra_tools() -> Vec<Value> {
                 "body": { "type": "string" },
                 "sessionId": { "type": "string" },
                 "turnId": { "type": "string" },
-                "agentId": { "type": "string" }
+                "agentId": { "type": "string" },
+                "operationId": { "type": "string", "description": "Idempotency key: a retry with the same id returns the first result and writes nothing. Look it up with ax_remember action=status." }
             },             "required": ["planId", "basedOn", "body", "sessionId", "turnId"] }
         }),
         json!({
@@ -849,7 +851,8 @@ fn base_extra_tools() -> Vec<Value> {
                 "basedOn": { "type": "integer" },
                 "body": { "type": "string" },
                 "sessionId": { "type": "string" },
-                "turnId": { "type": "string" }
+                "turnId": { "type": "string" },
+                "operationId": { "type": "string", "description": "Idempotency key: a retry with the same id returns the first result and writes nothing. Look it up with ax_remember action=status." }
             }, "required": ["specId", "basedOn", "body", "sessionId", "turnId"] }
         }),
         json!({

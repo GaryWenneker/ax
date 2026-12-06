@@ -15,6 +15,9 @@ use ax_types::{
 };
 use serde_json::{json, Value};
 
+/// The ADR-002 error taxonomy, for the CLI exit path and the REST status.
+pub use ax_remote_client::capability::ErrorCode;
+
 use crate::tool_schemas::{
     advertise_fresh, capture_tool, explore_tool, extra_tools, guard_tool, preflight_tool,
     rules_tool, skill_tool,
@@ -443,6 +446,409 @@ impl ToolHandler {
             _ => Err(format!("unknown tool: {}", name)),
         }
     }
+}
+
+/// Key of the ADR-002 error data in a failed tool result:
+/// `{"error": "<text>", "errorData": {"code": "<taxonomy code>"}}`. The
+/// `error` text stays what it was; the data is added only when the cause is
+/// known ([`error_code_for`]).
+pub const ERROR_DATA_KEY: &str = "errorData";
+
+/// Error texts of a policy refusal (ADR-002 `prohibited`).
+const PROHIBITED_ERRORS: &[&str] = &["source cannot be set here"];
+
+/// Error text of an operation id that an earlier, different write used.
+const OPERATION_REUSED: &str = "was already used by";
+
+/// The ADR-002 code of a failed call to `tool` with error text `message`,
+/// when the cause is known: an unknown tool is `unsupported`, a switched-off
+/// feature `disabled`, a policy refusal `prohibited`, a reused operation id
+/// `conflict` and bad arguments `invalid`. `ax_intelligence` failures carry
+/// their own code, mapped through [`ErrorCode::from_intelligence_code`].
+/// `None` otherwise: the caller then reports a generic failure (CLI exit 1).
+pub fn error_code_for(tool: &str, message: &str) -> Option<ErrorCode> {
+    let message = message.trim();
+    let message = message.strip_prefix("Error: ").unwrap_or(message);
+    if message.starts_with("unknown tool: ") {
+        return Some(ErrorCode::Unsupported);
+    }
+    if tool == "ax_intelligence" {
+        let parsed: Option<Value> = serde_json::from_str(message).ok();
+        if let Some(code) = parsed
+            .as_ref()
+            .and_then(|value| value.pointer("/error/code"))
+            .and_then(Value::as_str)
+        {
+            return ErrorCode::from_intelligence_code(code);
+        }
+    }
+    let first = message.lines().next().unwrap_or("");
+    if first.contains(" is disabled") {
+        return Some(ErrorCode::Disabled);
+    }
+    if PROHIBITED_ERRORS.iter().any(|text| first.starts_with(text)) {
+        return Some(ErrorCode::Prohibited);
+    }
+    if first.contains(OPERATION_REUSED) {
+        return Some(ErrorCode::Conflict);
+    }
+    if is_argument_error(first) {
+        return Some(ErrorCode::Invalid);
+    }
+    None
+}
+
+/// The error texts of rejected arguments, from the tools and from
+/// `request_context::validate`.
+fn is_argument_error(first: &str) -> bool {
+    first.ends_with(" required")
+        || first.contains(" required for ")
+        || first.contains(" is required")
+        || first.contains(" are required")
+        || first.contains(" must be ")
+        || first.contains(" must contain ")
+        || first.starts_with("invalid ")
+        || first.starts_with("unknown action")
+        || first.contains("does not identify an initialized project")
+        || first.contains("differs from this MCP server's project")
+}
+
+/// The result value of a failed call: `{"error": message}` as before, plus
+/// [`ERROR_DATA_KEY`] when the cause is known. For the transports that turn a
+/// tool error into an `isError` reply.
+pub fn error_value(tool: &str, message: &str) -> Value {
+    let mut value = json!({ "error": message });
+    if let Some(code) = error_code_for(tool, message) {
+        value[ERROR_DATA_KEY] = code.mcp_error_data();
+    }
+    value
+}
+
+/// The ADR-002 code of an `isError` reply to `tools/call` of `tool`: its
+/// error data when it carries one, else the code of its error text
+/// (`structuredContent.error`, or the `content` text when a client gets no
+/// structured content). `None` for a successful reply or an unknown cause.
+pub fn reply_error_code(tool: &str, reply: &Value) -> Option<ErrorCode> {
+    if reply.get("isError").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let structured = reply.get("structuredContent");
+    if let Some(code) = structured
+        .and_then(|s| s.get(ERROR_DATA_KEY))
+        .and_then(|data| data.get("code"))
+        .and_then(Value::as_str)
+    {
+        return ErrorCode::parse(code);
+    }
+    let message = structured
+        .and_then(|s| s.get("error"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            reply
+                .get("content")
+                .and_then(Value::as_array)
+                .and_then(|parts| parts.first())
+                .and_then(|part| part.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })?;
+    error_code_for(tool, &message)
+}
+
+/// The operation id of a write (`operationId`, or `operation_id`).
+fn operation_id(params: &Value) -> Option<&str> {
+    params
+        .get("operationId")
+        .or_else(|| params.get("operation_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn invalid_operation_id(operation_id: &str) -> String {
+    format!(
+        "invalid operation id {operation_id:?}: use letters, digits, '.', '_' or '-', at most 128"
+    )
+}
+
+/// One row of the operation ledger (`offline_applied`), which records both
+/// imported offline events and online writes made with an operation id.
+struct LedgerEntry {
+    event_type: String,
+    content_hash: String,
+    ids: std::collections::BTreeMap<String, String>,
+    applied_at: i64,
+}
+
+async fn ledger_entry(
+    pool: &sqlx::SqlitePool,
+    operation_id: &str,
+) -> Result<Option<LedgerEntry>, String> {
+    let row: Option<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT event_type, content_hash, canonical_ids, applied_at FROM offline_applied WHERE event_id = ?",
+    )
+    .bind(operation_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(
+        row.map(|(event_type, content_hash, ids, applied_at)| LedgerEntry {
+            event_type,
+            content_hash,
+            ids: serde_json::from_str(&ids).unwrap_or_default(),
+            applied_at,
+        }),
+    )
+}
+
+/// Record an online write under its operation id, as `remember_operation`
+/// does for `ax_remember`: a retry then replays it, and an offline copy with
+/// this event id is recognised as already imported (`ONLINE_CONTENT_HASH`).
+async fn record_operation(
+    pool: &sqlx::SqlitePool,
+    operation_id: &str,
+    tool: &str,
+    ids: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let project = ax_memory::offline::project_identity(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let ids = serde_json::to_string(ids).unwrap_or_else(|_| "{}".into());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    sqlx::query(
+        "INSERT OR IGNORE INTO offline_applied (event_id, content_hash, event_type, project_id, canonical_ids, applied_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(operation_id)
+    .bind(ax_offline::ONLINE_CONTENT_HASH)
+    .bind(tool)
+    .bind(&project)
+    .bind(&ids)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Write tools that take an `operationId` through the operation ledger, with
+/// the result keys recorded as the ids the write produced. `ax_remember`
+/// keeps its own path (`remember_operation`). Left out on purpose:
+/// `ax_spec_create` and `ax_spec_link` (a repeat already returns the first
+/// result), `ax_policy_capture` save (an upsert by rule id), `ax_session`
+/// add/update (add merges, update replaces; the notes live in the usage
+/// database, not in the project's ledger) and `end`/`resume` (a repeat
+/// reports `changed: false`), and `ax_durable` (a transcript log, not a
+/// project write).
+pub const OPERATION_TOOLS: &[(&str, &[&str])] = &[
+    ("ax_spec_plan", &["planId", "planVersion"]),
+    ("ax_spec_revise", &["planId", "planVersion"]),
+    ("ax_spec_amend", &["specId", "specVersion"]),
+];
+
+/// Run a write that returns `{"ok": ...}` once per operation id. Without an
+/// id it runs as before. With one, a recorded id replays the first result
+/// (`replayed: true`) and nothing is written. A write that succeeds records
+/// its ids; when that record fails, the write stands and the reply says so,
+/// because a retry would not be safe to treat as new.
+///
+/// Not one transaction: a crash between the write and its record leaves the
+/// write unrecorded. The spec writes refuse a repeat themselves (a taken plan
+/// id, a stale `basedOn`), so a retry then fails instead of duplicating.
+async fn ledgered<'a, F, Fut>(
+    pool: &'a sqlx::SqlitePool,
+    tool: &str,
+    mut params: Value,
+    run: F,
+) -> Result<Value, String>
+where
+    F: FnOnce(&'a sqlx::SqlitePool, Value) -> Fut,
+    Fut: std::future::Future<Output = Value>,
+{
+    let Some(operation) = operation_id(&params).map(str::to_owned) else {
+        return Ok(run(pool, params).await);
+    };
+    if !ax_offline::ids::is_valid_event_id(&operation) {
+        return Err(invalid_operation_id(&operation));
+    }
+    if let Some(entry) = ledger_entry(pool, &operation).await? {
+        if entry.event_type != tool {
+            return Err(format!(
+                "operation id {operation} {OPERATION_REUSED} {}; use a new id for a different write",
+                entry.event_type
+            ));
+        }
+        let mut reply = json!({
+            "ok": true,
+            "operationId": operation,
+            "replayed": true,
+            "instruction": "This operation id was already applied; nothing new was written.",
+        });
+        // The ledger keeps ids as text; versions are numbers in the reply.
+        for (key, value) in entry.ids {
+            let number = key
+                .ends_with("Version")
+                .then(|| value.parse::<i64>().ok())
+                .flatten();
+            reply[key] = number.map(Value::from).unwrap_or(Value::String(value));
+        }
+        return Ok(reply);
+    }
+    if let Some(map) = params.as_object_mut() {
+        map.remove("operationId");
+        map.remove("operation_id");
+    }
+    let mut result = run(pool, params).await;
+    if result.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Ok(result);
+    }
+    let keys = OPERATION_TOOLS
+        .iter()
+        .find(|(name, _)| *name == tool)
+        .map(|(_, keys)| *keys)
+        .unwrap_or(&[]);
+    let ids: std::collections::BTreeMap<String, String> = keys
+        .iter()
+        .filter_map(|key| {
+            let value = result.get(*key)?;
+            let text = value
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| value.as_i64().map(|n| n.to_string()))?;
+            Some((key.to_string(), text))
+        })
+        .collect();
+    result["operationId"] = json!(operation);
+    if let Err(error) = record_operation(pool, &operation, tool, &ids).await {
+        result["operationWarning"] = json!(format!(
+            "The write succeeded but its operation id was not recorded ({error}); do not retry it."
+        ));
+    }
+    Ok(result)
+}
+
+/// The authoritative status of a write by its operation id, for
+/// reconciliation before a retry (`ax_remember action=status`,
+/// `ax offline status --operation`):
+/// - `committed`: applied, online or from the offline spool, with its ids;
+/// - `pending`: an offline copy waits in the spool and is not committed;
+/// - `conflict` / `rejected`: an offline copy was set aside with a reason;
+/// - another receipt status (`deferred`, `unauthorized`, ...): decided
+///   without being applied;
+/// - `unknown`: nothing with this id, so the write did not take effect and a
+///   retry with the same id is safe.
+pub async fn operation_status(
+    root: &Path,
+    pool: &sqlx::SqlitePool,
+    operation_id: &str,
+) -> Result<Value, String> {
+    let operation = operation_id.trim();
+    if !ax_offline::ids::is_valid_event_id(operation) {
+        return Err(invalid_operation_id(operation));
+    }
+    if let Some(entry) = ledger_entry(pool, operation).await? {
+        let via = if entry.content_hash == ax_offline::ONLINE_CONTENT_HASH {
+            "online"
+        } else {
+            "offline"
+        };
+        return Ok(operation_reply(
+            operation,
+            "committed",
+            json!({
+                "via": via,
+                "eventType": entry.event_type,
+                "ids": entry.ids,
+                "appliedAt": entry.applied_at,
+            }),
+        ));
+    }
+    // `remember_operation` writes the memory before its ledger row.
+    if let Some(memory) = ax_memory::store::get(pool, operation)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(operation_reply(
+            operation,
+            "committed",
+            json!({
+                "via": "online",
+                "eventType": "memory.created",
+                "ids": { "memory_id": memory.id },
+            }),
+        ));
+    }
+    let limits = ax_offline::config::load(root).config.limits();
+    if let Ok(spool) = ax_offline::Spool::open(root, limits) {
+        use ax_offline::SpoolDir;
+        for (dir, status) in [
+            (SpoolDir::Pending, "pending"),
+            (SpoolDir::Processing, "pending"),
+            (SpoolDir::Conflicts, "conflict"),
+            (SpoolDir::Rejected, "rejected"),
+        ] {
+            if spool.dir(dir).join(format!("{operation}.json")).is_file() {
+                let reason = spool
+                    .reason(operation, dir)
+                    .map(|(code, detail)| json!({ "code": code, "detail": detail }));
+                return Ok(operation_reply(
+                    operation,
+                    status,
+                    json!({ "via": "offline", "folder": dir.name(), "reason": reason }),
+                ));
+            }
+        }
+        if let Ok(Some(receipt)) = spool.receipt(operation) {
+            let status = serde_json::to_value(receipt.status)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_else(|| "unknown".into());
+            let committed = receipt.status.permits_cleanup();
+            return Ok(operation_reply(
+                operation,
+                if committed {
+                    "committed"
+                } else {
+                    status.as_str()
+                },
+                json!({
+                    "via": "offline",
+                    "receipt": status,
+                    "ids": receipt.canonical_ids,
+                    "reason": receipt.reason,
+                }),
+            ));
+        }
+    }
+    Ok(operation_reply(operation, "unknown", json!({})))
+}
+
+fn operation_reply(operation: &str, status: &str, extra: Value) -> Value {
+    let advice = match status {
+        "committed" => "It took effect: do not retry it.",
+        "pending" => "It waits offline and is not committed yet: do not retry it; the next sync imports it.",
+        "unknown" => "Nothing was written under this id: a retry with the same id is safe.",
+        _ => "It was set aside without being applied: inspect it with `ax offline inspect` before anything else.",
+    };
+    let mut reply = json!({
+        "ok": true,
+        "operationId": operation,
+        "status": status,
+        "committed": status == "committed",
+        "text": format!("Operation {operation}: {status}. {advice}"),
+    });
+    if let (Some(out), Some(extra)) = (reply.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra {
+            if !value.is_null() {
+                out.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    reply
 }
 
 async fn explore(ax: &mut Ax, params: Value) -> Result<Value, String> {
@@ -2230,15 +2636,33 @@ async fn spec_create(ax: &mut Ax, params: Value) -> Result<Value, String> {
 }
 
 async fn spec_plan(ax: &mut Ax, params: Value) -> Result<Value, String> {
-    Ok(ax_usage::alternative_plan_from_json(ax.db_pool(), params).await)
+    ledgered(
+        ax.db_pool(),
+        "ax_spec_plan",
+        params,
+        ax_usage::alternative_plan_from_json,
+    )
+    .await
 }
 
 async fn spec_amend(ax: &mut Ax, params: Value) -> Result<Value, String> {
-    Ok(ax_usage::revise_spec_from_json(ax.db_pool(), params).await)
+    ledgered(
+        ax.db_pool(),
+        "ax_spec_amend",
+        params,
+        ax_usage::revise_spec_from_json,
+    )
+    .await
 }
 
 async fn spec_revise(ax: &mut Ax, params: Value) -> Result<Value, String> {
-    Ok(ax_usage::revise_plan_from_json(ax.db_pool(), params).await)
+    ledgered(
+        ax.db_pool(),
+        "ax_spec_revise",
+        params,
+        ax_usage::revise_plan_from_json,
+    )
+    .await
 }
 
 async fn spec_link(ax: &mut Ax, params: Value) -> Result<Value, String> {
@@ -2289,6 +2713,10 @@ async fn spec_approve(ax: &mut Ax, mut params: Value) -> Result<Value, String> {
 }
 
 async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    if params.get("action").and_then(Value::as_str) == Some("status") {
+        let operation = operation_id(&params).ok_or("operationId required for action=status")?;
+        return operation_status(ax.project_root(), ax.db_pool(), operation).await;
+    }
     if params.get("action").and_then(Value::as_str) == Some("confirm") {
         let id = params
             .get("id")
@@ -2351,12 +2779,7 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
     };
     ax_memory::assert_scope(ax.project_root(), &input.files).map_err(|e| e.to_string())?;
     let triggers = string_array(params.get("triggers"));
-    let operation = params
-        .get("operationId")
-        .or_else(|| params.get("operation_id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let operation = operation_id(&params);
     let (row, replayed) = match operation {
         Some(op) => ax_memory::offline::remember_operation(ax.db_pool(), op, input, &triggers)
             .await
@@ -5574,10 +5997,11 @@ mod tests {
         // ax_guard runs on paths[] or file alone; action=save needs no prompt.
         assert!(!required("ax_guard").contains(&"path".to_string()));
         assert!(!required("ax_policy_capture").contains(&"prompt".to_string()));
+        // P04-R02 added `status`: the reconciliation lookup by operation id.
         let actions = def("ax_remember")["inputSchema"]["properties"]["action"]["enum"].clone();
         assert_eq!(
             actions,
-            serde_json::json!(["confirm", "useful", "wrong", "purge"])
+            serde_json::json!(["confirm", "useful", "wrong", "purge", "status"])
         );
     }
 
@@ -7667,5 +8091,234 @@ mod tests {
         )
         .await
         .is_err());
+    }
+}
+
+#[cfg(test)]
+mod error_and_operation_tests {
+    use super::*;
+
+    #[test]
+    fn known_causes_get_their_taxonomy_code() {
+        let cases: &[(&str, &str, Option<ErrorCode>)] = &[
+            ("ax_nope", "unknown tool: ax_nope", Some(ErrorCode::Unsupported)),
+            ("ax_remember", "body required", Some(ErrorCode::Invalid)),
+            ("ax_path", "from and to are required", Some(ErrorCode::Invalid)),
+            ("ax_budget", "undo must be true or false", Some(ErrorCode::Invalid)),
+            (
+                "ax_status",
+                "session must contain 1..128 ASCII letters, digits or -_.:",
+                Some(ErrorCode::Invalid),
+            ),
+            (
+                "ax_offline",
+                "offline import is disabled in ax.json",
+                Some(ErrorCode::Disabled),
+            ),
+            (
+                "ax_policy_capture",
+                "source cannot be set here",
+                Some(ErrorCode::Prohibited),
+            ),
+            (
+                "ax_intelligence",
+                r#"{"error":{"code":"budget_exceeded","message":"over"}}"#,
+                Some(ErrorCode::Prohibited),
+            ),
+            (
+                "ax_spec_amend",
+                "operation id op-1 was already used by ax_spec_plan; use a new id for a different write",
+                Some(ErrorCode::Conflict),
+            ),
+            ("ax_agents", "agent not found: nobody", None),
+            ("ax_status", "database is locked", None),
+        ];
+        for (tool, message, expected) in cases {
+            assert_eq!(
+                error_code_for(tool, message),
+                *expected,
+                "{tool}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn error_data_is_added_only_for_a_known_cause_and_keeps_the_text() {
+        let known = error_value("ax_nope", "unknown tool: ax_nope");
+        assert_eq!(known["error"], "unknown tool: ax_nope");
+        assert_eq!(known[ERROR_DATA_KEY], json!({"code": "unsupported"}));
+        let unknown = error_value("ax_status", "database is locked");
+        assert_eq!(unknown, json!({"error": "database is locked"}));
+    }
+
+    #[test]
+    fn an_is_error_reply_maps_to_its_code() {
+        let structured = json!({
+            "content": [{"type": "text", "text": "Error: unknown tool: ax_nope"}],
+            "isError": true,
+            "structuredContent": {"error": "unknown tool: ax_nope"},
+        });
+        assert_eq!(
+            reply_error_code("ax_nope", &structured),
+            Some(ErrorCode::Unsupported)
+        );
+        let with_data = json!({
+            "content": [{"type": "text", "text": "Error: x"}],
+            "isError": true,
+            "structuredContent": {"error": "x", "errorData": {"code": "conflict"}},
+        });
+        assert_eq!(
+            reply_error_code("ax_status", &with_data),
+            Some(ErrorCode::Conflict)
+        );
+        let text_only = json!({
+            "content": [{"type": "text", "text": "Error: body required"}],
+            "isError": true,
+        });
+        assert_eq!(
+            reply_error_code("ax_remember", &text_only),
+            Some(ErrorCode::Invalid)
+        );
+        let unknown = json!({
+            "content": [{"type": "text", "text": "Error: database is locked"}],
+            "isError": true,
+        });
+        assert_eq!(reply_error_code("ax_status", &unknown), None);
+        let ok = json!({"content": [{"type": "text", "text": "fine"}], "isError": false});
+        assert_eq!(reply_error_code("ax_status", &ok), None);
+    }
+
+    async fn project() -> (tempfile::TempDir, Ax) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let ax = Ax::init(dir.path()).await.unwrap();
+        (dir, ax)
+    }
+
+    #[tokio::test]
+    async fn an_operation_id_makes_a_spec_write_retry_safe_and_findable() {
+        let (_dir, mut ax) = project().await;
+        let created = ToolHandler::call_tool(
+            &mut ax,
+            "ax_spec_create",
+            json!({
+                "projectId": "ax", "specId": "spec-a", "specTitle": "Spec",
+                "specBody": "Spec body.", "planId": "plan-a", "planTitle": "Plan",
+                "planBody": "Plan body.", "sessionId": "session-1", "turnId": "turn-1"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(created["ok"], true, "{created}");
+        let plan = json!({
+            "projectId": "ax", "specId": "spec-a", "planId": "plan-b",
+            "planTitle": "Other plan", "planBody": "Another way.",
+            "sessionId": "session-1", "turnId": "turn-2", "operationId": "op-plan-b"
+        });
+        let first = ToolHandler::call_tool(&mut ax, "ax_spec_plan", plan.clone())
+            .await
+            .unwrap();
+        assert_eq!(first["ok"], true, "{first}");
+        assert_eq!(first["operationId"], "op-plan-b");
+        assert!(first.get("replayed").is_none(), "{first}");
+        let again = ToolHandler::call_tool(&mut ax, "ax_spec_plan", plan.clone())
+            .await
+            .unwrap();
+        assert_eq!(again["ok"], true, "{again}");
+        assert_eq!(again["replayed"], true);
+        assert_eq!(again["planId"], "plan-b");
+        assert_eq!(again["planVersion"], first["planVersion"]);
+        let plans: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plans WHERE id = 'plan-b'")
+            .fetch_one(ax.db_pool())
+            .await
+            .unwrap();
+        assert_eq!(plans, 1);
+        // Without the id, the same retry is refused by the store, not duplicated.
+        let mut bare = plan.clone();
+        bare.as_object_mut().unwrap().remove("operationId");
+        let refused = ToolHandler::call_tool(&mut ax, "ax_spec_plan", bare)
+            .await
+            .unwrap();
+        assert_ne!(refused["ok"], true, "{refused}");
+
+        let status = ToolHandler::call_tool(
+            &mut ax,
+            "ax_remember",
+            json!({"action": "status", "operationId": "op-plan-b"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status["status"], "committed", "{status}");
+        assert_eq!(status["committed"], true);
+        assert_eq!(status["via"], "online");
+        assert_eq!(status["eventType"], "ax_spec_plan");
+        assert_eq!(status["ids"]["planId"], "plan-b");
+
+        // The same id for a different write is a conflict, never a replay.
+        let reused = ToolHandler::call_tool(
+            &mut ax,
+            "ax_spec_amend",
+            json!({"specId": "spec-a", "basedOn": 1, "body": "New body.",
+                   "sessionId": "session-1", "turnId": "turn-3", "operationId": "op-plan-b"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error_code_for("ax_spec_amend", &reused),
+            Some(ErrorCode::Conflict),
+            "{reused}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_status_lookup_covers_remember_unknown_and_bad_ids() {
+        let (_dir, mut ax) = project().await;
+        let stored = ToolHandler::call_tool(
+            &mut ax,
+            "ax_remember",
+            json!({"body": "Keep the ledger.", "operationId": "op-mem-1"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored["id"], "op-mem-1", "{stored}");
+        let status = ToolHandler::call_tool(
+            &mut ax,
+            "ax_remember",
+            json!({"action": "status", "operationId": "op-mem-1"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status["status"], "committed", "{status}");
+        assert_eq!(status["eventType"], "memory.created");
+
+        let unknown = ToolHandler::call_tool(
+            &mut ax,
+            "ax_remember",
+            json!({"action": "status", "operationId": "never-written"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unknown["status"], "unknown", "{unknown}");
+        assert_eq!(unknown["committed"], false);
+
+        let bad = ToolHandler::call_tool(
+            &mut ax,
+            "ax_remember",
+            json!({"action": "status", "operationId": "../x"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error_code_for("ax_remember", &bad),
+            Some(ErrorCode::Invalid)
+        );
+        let missing = ToolHandler::call_tool(&mut ax, "ax_remember", json!({"action": "status"}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error_code_for("ax_remember", &missing),
+            Some(ErrorCode::Invalid),
+            "{missing}"
+        );
     }
 }
