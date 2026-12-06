@@ -118,9 +118,9 @@
    "steps": {
     "A": "IN_PROGRESS",
     "B": "IN_PROGRESS",
-    "C": "IN_PROGRESS",
-    "D": "IN_PROGRESS",
-    "E": "IN_PROGRESS",
+    "C": "IMPLEMENTED",
+    "D": "IMPLEMENTED",
+    "E": "IMPLEMENTED",
     "F": "NOT_STARTED",
     "G": "NOT_STARTED",
     "H": "NOT_STARTED"
@@ -151,7 +151,10 @@
      "recheck": "PASS at 0f1550c1"
     }
    },
-   "plan": "plans/P02-plan.md"
+   "plan": "plans/P02-plan.md",
+   "rounds": [
+    "P02-R02 (ffd2d241)"
+   ]
   },
   "P03": {
    "title": "Universal agent seeding foundation",

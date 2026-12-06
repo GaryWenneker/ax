@@ -1,0 +1,6 @@
+{"round":"P02-R02","phase":"P02","steps":["C","D","E"],"kind":"implementation","agent":"general-purpose subagent, isolated worktree","base":"388c43e7","commit":"ffd2d241","integrated":"fast-forward into claude/new-session-ei5m3p",
+ "summary":"MemoryProvider trait (BoxFuture, no new dependency) in ax-memory/src/provider; ProviderQuery/ProviderResult metadata with schemaVersion 1; providers lexical, semantic, structural, hybrid (= recall_scoped), learned stub (Unimplemented, advisory, Hypothesis-only claims). No new tables. Nothing calls the layer yet.",
+ "existing_code_changed":["fts_ranking, vector_ranking -> pub(crate)","anchor_pagerank extracted verbatim from recall_scoped_in (orchestrator reviewed the diff)","hot_ids_among added (read-only)"],
+ "known_gaps":["hybrid at archive depth omits search()'s spread_archive step","freshness.asOfMs refused with unsupported by all providers"],
+ "compile_risks":["Send-ness of boxed futures","glob import of private use items in provider/tests.rs","data-dependent assertions in semantic and isolation tests","vec_version() return type"],
+ "builds_run":[]}

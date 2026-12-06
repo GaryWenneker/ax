@@ -34,3 +34,4 @@
 {"ts":"2026-12-06T12:00:58Z","event":"plan.recorded","phase":"P02","plan":"plans/P02-plan.md"}
 {"ts":"2026-12-06T12:00:58Z","event":"finding.reclassified","id":"P02-I-F003","from":"P2","to":"P3"}
 {"ts":"2026-12-06T12:00:58Z","event":"round.start","rounds":["P02-R01","P02-R02"],"mode":"parallel worktrees"}
+{"ts":"2026-12-06T12:08:45Z","event":"round.end","round":"P02-R02","commit":"ffd2d241"}
