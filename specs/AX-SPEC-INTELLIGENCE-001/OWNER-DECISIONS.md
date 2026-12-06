@@ -13,3 +13,7 @@ Recorded by the orchestrator from the owner's answers in this session (2026-12-0
 | OD-07 | P02 boundary build | "Yes, build here once" | One run of the P02 boundary check set (fmt; clippy -D warnings with and without intelligence; ax-memory, ax-remote-client, ax-mcp, ax-cli tests; slim check; no default-feature check) at candidate `7118cf1d`; output deleted afterwards. Not a precedent. |
 | OD-08 | P02-C02 recheck build | "Yes, recheck once" | One incremental run of the ax-memory and ax-remote-client tests (root-only folder test skipped) plus ax-memory clippy at `6042d86c`; output deleted afterwards. Not a precedent. |
 | OD-09 | P03 boundary build | "Yes, build here once" | One run of the P03 boundary check set (fmt; clippy -D warnings with and without intelligence; ax-capability, ax-policy, ax-installer, ax-memory, ax-mcp, ax-cli tests; slim checks; default-feature check with AX_SKIP_WEB_BUILD=1) at candidate `f4be0b18`+record; output deleted afterwards. Not a precedent. |
+
+## OD-10 (2026-12-06): P03-C02 recheck build
+
+One recheck build of the full P03 boundary set at `b340c0e0`, building incrementally on the output of the OD-09 run. All build output is deleted afterwards. The approval covers this run only.
