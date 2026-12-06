@@ -180,6 +180,18 @@ pub fn note_removed(path: &Path, kind: &str, item_id: &str) -> std::io::Result<(
     Ok(())
 }
 
+/// ax took the file away itself: its integration was deselected or the
+/// project changed mode (P05). Unlike `removed`, this is not the user's
+/// choice: [`leave_absent`] lets a later seed write the file again once it is
+/// wanted.
+pub fn note_withdrawn(path: &Path, kind: &str, item_id: &str) -> std::io::Result<()> {
+    if latest(&read_events(path)?, kind, item_id) == Some("withdrawn") {
+        return Ok(());
+    }
+    push(path, kind, item_id, "withdrawn")?;
+    Ok(())
+}
+
 pub fn note_written(path: &Path, kind: &str, item_id: &str, force: bool) -> std::io::Result<()> {
     let events = read_events(path)?;
     let prev = latest(&events, kind, item_id);

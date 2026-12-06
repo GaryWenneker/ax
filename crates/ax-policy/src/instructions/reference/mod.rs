@@ -25,6 +25,7 @@ use super::Transport;
 pub mod cli;
 pub mod mcp;
 pub mod rest;
+pub mod vendors;
 
 /// How one operation is called on `transport`, or `None` when that transport
 /// cannot reach it (whatever the build's features).

@@ -266,6 +266,65 @@ pub static SECTIONS: &[Section] = &[
     },
 ];
 
+/// The Learned Memory section (P05 decision 4, ADR-004). Seeded only into a
+/// project where the learned memory provider is enabled
+/// ([`learned_memory_enabled`]); every other project gets no Learned Memory
+/// text at all. It names no tool and no command, so it reads the same over
+/// every transport.
+pub const LEARNED_MEMORY_SECTION: &str = "**Learned Memory:** This project enables the learned memory provider (`memoryProviders.providers.learned`). A result it returns is an advisory hypothesis, never authoritative: check it against the code graph, the approved spec or a stored memory before you act on it, never record it as a decision, fix or fact on its own, and when it disagrees with an authoritative source, the authoritative source wins.";
+
+/// The heading that marks [`LEARNED_MEMORY_SECTION`] in a seeded text.
+pub const LEARNED_MEMORY_HEADING: &str = "**Learned Memory:**";
+
+#[cfg(test)]
+thread_local! {
+    /// The machine configuration the tests let [`learned_memory_enabled`]
+    /// read instead of `~/.ax/config.json` (`Some(None)`: no machine file).
+    static TEST_MACHINE_CONFIG: std::cell::RefCell<Option<Option<std::path::PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Read the machine configuration from `path` (`None`: no machine file) in
+/// this thread's tests instead of `~/.ax/config.json`.
+#[cfg(test)]
+pub(crate) fn set_test_machine_config(path: Option<Option<std::path::PathBuf>>) {
+    TEST_MACHINE_CONFIG.with(|c| *c.borrow_mut() = path);
+}
+
+/// The machine configuration file (`~/.ax/config.json`).
+fn machine_config_path() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    {
+        if let Some(path) = TEST_MACHINE_CONFIG.with(|c| c.borrow().clone()) {
+            return path;
+        }
+    }
+    ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json"))
+}
+
+/// Whether the learned memory provider is enabled for the project at
+/// `project_root`: the `memoryProviders` layer and its `learned` switch,
+/// resolved by `ax_memory::provider::load_config` (the machine decides, the
+/// project may only restrict; a broken file fails closed, off).
+pub fn learned_memory_enabled(project_root: &std::path::Path) -> bool {
+    learned_memory_enabled_with(machine_config_path().as_deref(), project_root)
+}
+
+/// [`learned_memory_enabled`] with the machine configuration at `machine`.
+pub fn learned_memory_enabled_with(
+    machine: Option<&std::path::Path>,
+    project_root: &std::path::Path,
+) -> bool {
+    ax_memory::provider::load_config(machine, project_root)
+        .config
+        .kind_enabled(ax_memory::provider::ProviderKind::Learned)
+}
+
+/// [`LEARNED_MEMORY_SECTION`] when `enabled`, else nothing.
+pub fn learned_memory_section(enabled: bool) -> Option<&'static str> {
+    enabled.then_some(LEARNED_MEMORY_SECTION)
+}
+
 /// The sections `audiences` receives, for `transport`, separated by blank
 /// lines. Internal sections are left out unless the project opted in.
 pub fn managed_sections(transport: Transport, audiences: Audiences) -> String {
@@ -461,6 +520,50 @@ mod tests {
             .map(|s| s.id)
             .collect();
         assert_eq!(internal, ["ax_repository_governance"]);
+    }
+
+    /// P05 decision 4: the machine enables learned memory, the project may
+    /// only restrict it; no file, or the project alone, keeps it off.
+    #[test]
+    fn learned_memory_follows_the_machine_and_the_project_restricts() {
+        let machine = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let config = machine.path().join("config.json");
+        assert!(!learned_memory_enabled_with(None, project.path()));
+        assert!(!learned_memory_enabled_with(Some(&config), project.path()));
+
+        // The project alone cannot switch it on.
+        std::fs::write(
+            project.path().join("ax.json"),
+            r#"{"memoryProviders": {"enabled": true, "providers": {"learned": true}}}"#,
+        )
+        .unwrap();
+        assert!(!learned_memory_enabled_with(None, project.path()));
+
+        std::fs::write(
+            &config,
+            r#"{"memoryProviders": {"enabled": true, "providers": {"learned": true}}}"#,
+        )
+        .unwrap();
+        assert!(learned_memory_enabled_with(Some(&config), project.path()));
+
+        // The project restricts it.
+        std::fs::write(
+            project.path().join("ax.json"),
+            r#"{"memoryProviders": {"providers": {"learned": false}}}"#,
+        )
+        .unwrap();
+        assert!(!learned_memory_enabled_with(Some(&config), project.path()));
+
+        assert_eq!(learned_memory_section(false), None);
+        let text = learned_memory_section(true).unwrap();
+        assert!(text.starts_with(LEARNED_MEMORY_HEADING));
+        assert!(text.contains("advisory hypothesis") && text.contains("never authoritative"));
+        // Nothing else the project receives mentions it.
+        for transport in Transport::ALL {
+            assert!(!managed_sections(transport, Audiences::WITH_INTERNAL)
+                .contains(LEARNED_MEMORY_HEADING));
+        }
     }
 
     #[test]

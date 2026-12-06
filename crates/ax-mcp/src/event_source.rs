@@ -108,9 +108,11 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
         ),
         "ax_policy_manage" => action == Some("get"),
         "ax_seeding" => {
-            matches!(action, None | Some("list" | "plan" | "export"))
-                || (action == Some("import")
-                    && args.get("dryRun").and_then(Value::as_bool) == Some(true))
+            matches!(
+                action,
+                None | Some("list" | "plan" | "export" | "integrations")
+            ) || (action == Some("import")
+                && args.get("dryRun").and_then(Value::as_bool) == Some(true))
         }
         "ax_policy_index" => action == Some("history"),
         "ax_policy_capture" => matches!(action, None | Some("propose")),
@@ -167,6 +169,8 @@ mod tests {
             ("ax_policy_manage", json!({"action": "get"})),
             ("ax_policy_index", json!({"action": "history"})),
             ("ax_durable", json!({"action": "read"})),
+            // P05: the integrations action only reads; changes go through apply.
+            ("ax_seeding", json!({"action": "integrations"})),
         ] {
             assert!(read_only_call(name, &args), "{name} {args}");
         }
@@ -189,6 +193,7 @@ mod tests {
             ("ax_policy_capture", json!({"action": "save"})),
             ("ax_durable", json!({})),
             ("ax_durable", json!({"action": "append"})),
+            ("ax_seeding", json!({"action": "apply"})),
             ("ax_preflight", json!({})),
             ("ax_stash", json!({})),
             ("ax_future_tool", json!({})),
