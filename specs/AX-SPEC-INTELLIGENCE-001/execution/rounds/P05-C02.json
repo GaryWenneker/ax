@@ -1,0 +1,5 @@
+{"round":"P05-C02","phase":"P05-C02","base":"2e31008f","agent_commits":["155687c4"],"integrated":["394ebb61"],
+ "fixed":["C01-A-F01 (P3) reseed withdraws project MCP entries in recorded cli-only mode","F02 local principal check in invoke::call_tool, engine init, background services","F03 verify only CLI surfaces carrying the block","F04 init never records mode without an answer","F05 reseed removes deselected CLI surfaces","F06 antigravity->cline migration + one-time notice","F07 mode recorded only in an ax project","F09 partial (doctor hint; limitations documented)","F11 OD-18 wording"],
+ "unchanged":["F08","F10","F12"],
+ "decided":{"F03":"block/stamp rule only, consistent with reseed","F01 heuristic cli-only":"recorded mode only removes MCP entries (consistent with decision 3)","F06 notice":"once per project"},
+ "unverified":"no compiler run (owner rule); boundary build verifies","builds_run":[]}
