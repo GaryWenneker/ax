@@ -55,3 +55,4 @@
 {"ts":"2026-12-06T13:14:11Z","event":"round.end","round":"P03-R01","commit":"e4917117"}
 {"ts":"2026-12-06T13:14:11Z","event":"round.end","round":"P03-R02","commit":"f6701b5c"}
 {"ts":"2026-12-06T13:34:47Z","event":"round.end","round":"P03-R03","commit":"a8b262d2"}
+{"ts":"2026-12-06T13:44:57Z","event":"audit.end","round":"P03-R05","audited":"a70db0e4","result":"FAIL: 1xP1 (pre-existing), 6xP2, 6xP3, 3xP4"}
