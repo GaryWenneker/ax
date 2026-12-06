@@ -773,15 +773,12 @@ fn offline_writes(args: &Value) -> bool {
 }
 
 pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
-    // A client without the admin grant uploads its offline events: the
-    // remote cannot read the client's files (SPEC.md section 5.3). Only
-    // `status` (to learn the project id) and `import` are open to it.
+    // `ax_offline` is registry tier `Admin` for every action, `status` and
+    // `import` included (threat T12: a remote import applies events on the
+    // project's behalf). Only `admin_tool_permitted` opens it; a write grant
+    // alone never does.
     if name == "ax_offline" {
-        return write
-            && matches!(
-                args.get("action").and_then(Value::as_str),
-                Some("status" | "import")
-            );
+        return false;
     }
     if name == "ax_policy_capture" && args.get("action").and_then(Value::as_str) == Some("save") {
         return write;
@@ -1908,6 +1905,9 @@ fn client_tool_permitted(
         "ax_preflight" => "preflight:read",
         "ax_recall" | "ax_history" => "memory:read",
         "ax_remember" => "memory:write",
+        // The registry's client scope; only a pre-check. The call also needs
+        // the project's admin grant (`admin_tool_permitted`, T12), which a
+        // client token never holds.
         "ax_offline" => "memory:write",
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
         "ax_memory_manage" => "memory:read",
@@ -3934,6 +3934,45 @@ mod client_scope_tests {
             assert!(!tool_permitted("ax_budget", &write, true), "{write}");
             assert!(!tool_permitted("ax_budget", &write, false), "{write}");
         }
+    }
+
+    /// T12: remote `ax_offline` (status and import included) is the
+    /// registry's Admin tier. A write principal or a client token with
+    /// `memory:write` cannot import; the admin grant can.
+    #[test]
+    fn remote_offline_import_and_status_need_the_admin_grant() {
+        for args in [
+            json!({"action":"import","events":[]}),
+            json!({"action":"status"}),
+            json!({"action":"sync"}),
+            json!({}),
+        ] {
+            for write in [false, true] {
+                assert!(!tool_permitted("ax_offline", &args, write), "{args}");
+            }
+        }
+        assert!(admin_tool_permitted("ax_offline", true));
+        assert!(!admin_tool_permitted("ax_offline", false));
+        assert!(admin_call_mutates(
+            "ax_offline",
+            &json!({"action":"import"})
+        ));
+        assert!(!admin_call_mutates(
+            "ax_offline",
+            &json!({"action":"status"})
+        ));
+        // A client token passes the registry's pre-check with memory:write,
+        // and is still refused: it never holds the admin grant.
+        let writer = ax_global_db::access::ClientPrincipal {
+            member_id: "m1".into(),
+            client_id: "c1".into(),
+            role: ax_global_db::access::MemberRole::Readonly,
+            scopes: vec!["memory:write".into()],
+        };
+        let import = json!({"action":"import"});
+        assert!(client_tool_permitted(Some(&writer), "ax_offline", &import));
+        assert!(!tool_permitted("ax_offline", &import, true));
+        assert!(!admin_tool_permitted("ax_offline", false));
     }
 }
 
