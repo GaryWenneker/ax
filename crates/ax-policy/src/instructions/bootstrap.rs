@@ -82,6 +82,9 @@ pub fn compact_bootstrap_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         refusals.join(", ")
     ));
     lines.push(
+        "That order is the default: never use a transport ax forbids for this project, not even the offline spool; preflight and `ax status` name the forbidden ones.".to_string(),
+    );
+    lines.push(
         "Keep the same session and turn ids on every transport and in offline events.".to_string(),
     );
     let places: Vec<String> = FULL_PROCEDURES.iter().map(|p| format!("`{p}`")).collect();
@@ -123,6 +126,8 @@ mod tests {
             "exactly once",
             "MCP → CLI → REST → Offline spool",
             "BLOCKED",
+            "never use a transport ax forbids",
+            "`ax status`",
             "Full procedures:",
             "`ax instructions --transport all`",
         ] {

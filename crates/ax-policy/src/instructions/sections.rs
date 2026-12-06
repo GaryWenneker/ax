@@ -36,6 +36,11 @@ pub const OFFLINE_PROTOCOL_PATH: &str = ".ax/offline/protocol.md";
 /// The label of the last fallback step (after every transport).
 pub const OFFLINE_STEP: &str = "Offline spool";
 
+/// The rule that a configured `transports` restriction wins over the default
+/// order (OD-15). Preflight and `ax status` report the restriction; the
+/// seeded text cannot know it, so it says where to look.
+pub const CONFIGURED_TRANSPORTS: &str = "This is the default order. A `transports` setting in the project's `ax.json` or the machine's `~/.ax/config.json` may forbid transports or change the order: never use a forbidden transport, not even the offline spool. Preflight and `ax status` name the forbidden transports and the order that applies.";
+
 fn codes(list: &[ErrorCode]) -> String {
     list.iter()
         .map(|c| format!("`{}`", c.as_str()))
@@ -162,6 +167,8 @@ pub fn fallback_order_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         chain.join(" → "),
         FALLBACK_TRIGGER.as_str()
     );
+    out.push_str(CONFIGURED_TRANSPORTS);
+    out.push('\n');
     for (n, transport) in Transport::ALL.iter().enumerate() {
         let call = match reference::invocation(FALLBACK_EXAMPLE, *transport) {
             Some(call) => format!("`{call}`"),
@@ -288,6 +295,27 @@ mod tests {
             .map(|s| position(&text, s))
             .collect();
         assert!(steps.windows(2).all(|w| w[0] < w[1]), "{text}");
+    }
+
+    #[test]
+    fn a_configured_restriction_wins_over_the_default_order() {
+        // OD-15: the order shown is only the default; a forbidden transport
+        // is never used, and the agent is told where ax names them.
+        let text = fallback_order();
+        let rule = text
+            .lines()
+            .find(|l| l.starts_with("This is the default order."))
+            .expect("the configured-transports rule");
+        for needle in [
+            "`ax.json`",
+            "`~/.ax/config.json`",
+            "never use a forbidden transport, not even the offline spool",
+            "Preflight and `ax status`",
+        ] {
+            assert!(rule.contains(needle), "{needle}: {rule}");
+        }
+        // It comes right after the order and before the first step.
+        assert!(position(&text, "This is the default order.") < position(&text, "\n1. MCP"));
     }
 
     #[test]

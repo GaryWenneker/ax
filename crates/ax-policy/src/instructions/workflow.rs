@@ -174,7 +174,8 @@ pub const OFFLINE_FALLBACK: Workflow = Workflow {
     title: "Fallback and offline",
     steps: &[
         note("When MCP is unreachable, continue through the CLI at full functionality and state `Mode: CLI`; state `Mode: DEGRADED` only when a capability fails through both."),
-        note("When no transport works (not MCP, not the CLI, and not REST, which counts only where a remote ax host is configured), write each decision, lesson, plan step, test result or session note as an offline event with a ready marker under `.ax/offline/pending/`, following `.ax/offline/protocol.md`."),
+        note("When no transport works (not MCP, not the CLI, and not REST, which counts only where a remote ax host is configured) and the offline transport is not forbidden, write each decision, lesson, plan step, test result or session note as an offline event with a ready marker under `.ax/offline/pending/`, following `.ax/offline/protocol.md`."),
+        note("Never use a transport the project or machine configuration forbids; preflight and `ax status` name the forbidden transports and the order that applies."),
         op(
             "ax imports each offline event once when it runs again.",
             "ax_offline",
@@ -601,6 +602,19 @@ mod tests {
             assert!(OFFLINE_PROCEDURE.contains(needle), "{needle}");
         }
         assert!(!OFFLINE_PROCEDURE.contains("No MCP and no CLI"));
+        // OD-15: a configured prohibition holds for the spool as well.
+        assert!(
+            note.contains("the offline transport is not forbidden"),
+            "{note}"
+        );
+        assert!(
+            OFFLINE_FALLBACK
+                .steps
+                .iter()
+                .any(|s| s.intent.starts_with("Never use a transport")
+                    && s.intent.contains("`ax status`")),
+            "the forbidden-transport rule"
+        );
     }
 
     #[test]

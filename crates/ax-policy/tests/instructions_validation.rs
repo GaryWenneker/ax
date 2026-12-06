@@ -566,3 +566,32 @@ fn internal_governance_is_only_in_the_opted_in_sections() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Configured transports (OD-15)
+// ---------------------------------------------------------------------------
+
+/// The seeded blocks say that the fallback order is only the default, that a
+/// forbidden transport is never used, and where ax names the forbidden ones.
+#[test]
+fn seeded_blocks_tell_agents_to_honour_forbidden_transports() {
+    use ax_policy::instructions::sections::CONFIGURED_TRANSPORTS;
+    for rel in [".claude/CLAUDE.md", "AGENTS.md"] {
+        let block = fresh_block(rel);
+        let order = block.find("**Fallback order:**").expect(rel);
+        let rule = block
+            .find(CONFIGURED_TRANSPORTS)
+            .unwrap_or_else(|| panic!("{rel}: {block}"));
+        assert!(order < rule, "{rel}: the rule follows the default order");
+    }
+    for text in [
+        instructions::compact_bootstrap(),
+        instructions::render_all(Transport::Mcp),
+    ] {
+        assert!(text.contains("`ax status`"), "{text}");
+        assert!(
+            text.to_lowercase().contains("never use a transport"),
+            "{text}"
+        );
+    }
+}
