@@ -172,6 +172,16 @@ pub fn errors_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         "- Stable error taxonomy, defined in the capability registry but not yet emitted by any tool: {}.\n",
         codes.join("; ")
     ));
+    // P03-R05-F07: how a refusal looks before the taxonomy is emitted.
+    out.push_str(
+        "- Refusals today (BLOCKED: report and stop; never retry over another transport): `ax_guard` replies `\"allowed\": false` with `violations` (rule id and message); an ax agent hook denies a read or write through the client's own deny decision",
+    );
+    if let Some(codes) = super::intelligence_denials(feature_enabled) {
+        out.push_str(&format!(
+            "; `ax_intelligence` fails with the error code {codes}"
+        ));
+    }
+    out.push_str(".\n");
     out
 }
 

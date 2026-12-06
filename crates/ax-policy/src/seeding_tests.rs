@@ -837,7 +837,7 @@ fn export_and_import_round_trip() {
 
     let (_other_dir, other) = project();
     let parsed: SelectionExport = serde_json::from_str(&text).unwrap();
-    let (desired, unknown) = desired_from_export(SeedScope::Project, &parsed).unwrap();
+    let (desired, unknown) = desired_from_export(&other, &parsed).unwrap();
     assert!(unknown.is_empty());
     let p = plan(&other, &desired, &parsed.profile, PlanOptions::default()).unwrap();
     apply(&other, &p).unwrap();
@@ -850,6 +850,7 @@ fn export_and_import_round_trip() {
 
 #[test]
 fn an_export_from_a_newer_ax_imports_what_it_knows() {
+    let (_dir, target) = project();
     let export = SelectionExport {
         format: EXPORT_FORMAT.into(),
         schema_version: SCHEMA_VERSION,
@@ -860,14 +861,194 @@ fn an_export_from_a_newer_ax_imports_what_it_knows() {
         disabled_rules: vec![],
         disabled_skills: vec![],
     };
-    let (desired, unknown) = desired_from_export(SeedScope::Project, &export).unwrap();
+    let (desired, unknown) = desired_from_export(&target, &export).unwrap();
     assert_eq!(desired, keys(&[RULE]));
     assert_eq!(unknown, vec!["rule:from-the-future".to_string()]);
     let bad = SelectionExport {
         format: "other".into(),
         ..export
     };
-    assert!(desired_from_export(SeedScope::Project, &bad).is_err());
+    assert!(desired_from_export(&target, &bad).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Orphaned internal components (P03-R05-F06) and audience-aware import (F15)
+
+/// Switch a project's opt-in to `internal` components on or off, keeping the
+/// rest of its `ax.json`.
+fn set_internal(dir: &Path, internal: bool) {
+    let path = dir.join("ax.json");
+    let mut config: serde_json::Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if internal {
+        config["instructions"] = serde_json::json!({"audience": ["customer", "internal"]});
+    } else if let Some(map) = config.as_object_mut() {
+        map.remove("instructions");
+    }
+    std::fs::write(&path, config.to_string()).unwrap();
+}
+
+const WEB_UI: &str = "rule:web-ui-rebuild";
+const DUTCH: &str = "rule:dutch-pr-comments";
+
+fn internal_file(target: &Target, key: &str) -> PathBuf {
+    let c = find_for(target.scope(), Audiences::WITH_INTERNAL, key).unwrap();
+    target.policy_root().join(&c.primary().rel)
+}
+
+/// A project that opted in, had two internal rules written by ax, changed
+/// one of them by hand, then dropped the opt-in.
+fn project_with_orphans() -> (tempfile::TempDir, Target, String) {
+    let (dir, target) = project();
+    set_internal(dir.path(), true);
+    set(&target, &[WEB_UI, DUTCH], PlanOptions::default());
+    let dutch = internal_file(&target, DUTCH);
+    let edited = std::fs::read_to_string(&dutch).unwrap() + "\nOur own line.\n";
+    std::fs::write(&dutch, &edited).unwrap();
+    set_internal(dir.path(), false);
+    assert!(!audiences(&target).includes(Audience::Internal));
+    (dir, target, edited)
+}
+
+#[test]
+fn status_names_orphaned_internal_rules_as_no_longer_managed() {
+    let (_dir, target, _) = project_with_orphans();
+    let status = status(&target).unwrap();
+    assert!(status
+        .components
+        .iter()
+        .all(|c| c.component.key != WEB_UI && c.component.key != DUTCH));
+    let by_key = |key: &str| status.orphaned.iter().find(|o| o.key == key).unwrap();
+    for key in [WEB_UI, DUTCH] {
+        let o = by_key(key);
+        assert_eq!(o.note, ORPHAN_NOTE);
+        assert_eq!(o.note, "internal, no longer managed for this audience");
+        assert!(o.active && o.managed, "{key}");
+        assert_eq!(o.selected, Some(true));
+    }
+    assert!(!by_key(WEB_UI).modified);
+    assert!(by_key(DUTCH).modified);
+    // Never written here: not listed.
+    assert!(status
+        .orphaned
+        .iter()
+        .all(|o| o.key == WEB_UI || o.key == DUTCH));
+    // A reconcile leaves both alone.
+    reconcile(&target).unwrap();
+    assert!(internal_file(&target, WEB_UI).is_file());
+    assert!(internal_file(&target, DUTCH).is_file());
+}
+
+#[test]
+fn a_disable_switches_an_orphaned_internal_rule_off_and_keeps_a_changed_one() {
+    let (_dir, target, edited) = project_with_orphans();
+    let plan = plan_request(
+        &target,
+        &Request {
+            disable: vec!["web-ui-rebuild".into(), "dutch-pr-comments".into()],
+            ..Default::default()
+        },
+        Some(ComponentKind::Rule),
+    )
+    .unwrap();
+    assert_eq!(
+        plan.retire_internal,
+        vec![DUTCH.to_string(), WEB_UI.to_string()]
+    );
+    assert!(!plan.is_noop());
+    assert!(plan.deactivate.is_empty());
+    let report = apply(&target, &plan).unwrap();
+    assert!(report.removed.contains(&WEB_UI.to_string()), "{report:?}");
+    assert!(
+        report.kept_inactive.contains(&DUTCH.to_string()),
+        "{report:?}"
+    );
+    assert!(!internal_file(&target, WEB_UI).exists());
+    assert!(!internal_file(&target, DUTCH).exists());
+    let c = find_for(SeedScope::Project, Audiences::WITH_INTERNAL, DUTCH).unwrap();
+    let kept = std::fs::read_to_string(target.inactive_root().join(&c.primary().rel)).unwrap();
+    assert!(kept.contains("Our own line."));
+    assert!(edited.contains("Our own line."));
+    let selection = read_selection(&target).unwrap();
+    assert_eq!(selection.get(WEB_UI), Some(false));
+    assert_eq!(selection.get(DUTCH), Some(false));
+
+    // An id that is neither in the catalog nor an orphan is still refused.
+    assert!(plan_request(
+        &target,
+        &Request {
+            disable: vec!["not-bundled".into()],
+            ..Default::default()
+        },
+        Some(ComponentKind::Rule),
+    )
+    .is_err());
+}
+
+#[test]
+fn remove_internal_removes_only_unchanged_copies_ax_wrote() {
+    let (_dir, target, edited) = project_with_orphans();
+    // An internal rule ax has no lock record for: the user's, kept.
+    let parity = internal_file(&target, "rule:codegraph-parity");
+    let body = &find_for(
+        SeedScope::Project,
+        Audiences::WITH_INTERNAL,
+        "rule:codegraph-parity",
+    )
+    .unwrap()
+    .primary()
+    .body;
+    std::fs::write(&parity, body).unwrap();
+    let web_ui = internal_file(&target, WEB_UI);
+    let dutch = internal_file(&target, DUTCH);
+
+    let dry = remove_internal(&target, true).unwrap();
+    assert!(dry.dry_run);
+    assert_eq!(dry.removed, vec![web_ui.display().to_string()]);
+    assert!(dry.kept.contains(&dutch.display().to_string()));
+    assert!(dry.kept.contains(&parity.display().to_string()));
+    assert!(web_ui.is_file(), "a dry run changes nothing");
+
+    let done = remove_internal(&target, false).unwrap();
+    assert_eq!(done.removed, vec![web_ui.display().to_string()]);
+    assert_eq!(done.released, vec![WEB_UI.to_string()]);
+    assert!(!web_ui.exists());
+    assert_eq!(std::fs::read_to_string(&dutch).unwrap(), edited);
+    assert_eq!(std::fs::read_to_string(&parity).unwrap(), *body);
+    let status = status(&target).unwrap();
+    assert!(status.orphaned.iter().all(|o| o.key != WEB_UI));
+    assert!(status.orphaned.iter().any(|o| o.key == DUTCH && o.modified));
+    assert!(read_selection(&target).unwrap().get(WEB_UI).is_none());
+
+    // Idempotent: nothing more to remove.
+    let again = remove_internal(&target, false).unwrap();
+    assert!(again.removed.is_empty() && again.released.is_empty());
+}
+
+#[test]
+fn an_import_resolves_ids_in_the_catalog_the_target_sees() {
+    let export = SelectionExport {
+        format: EXPORT_FORMAT.into(),
+        schema_version: SCHEMA_VERSION,
+        scope: SeedScope::Project,
+        profile: "custom".into(),
+        rules: vec!["utf8-no-bom".into(), "web-ui-rebuild".into()],
+        skills: vec![],
+        disabled_rules: vec![],
+        disabled_skills: vec![],
+    };
+    let (_c, customer) = project();
+    let (desired, unknown) = desired_from_export(&customer, &export).unwrap();
+    assert_eq!(desired, keys(&[RULE]));
+    assert_eq!(unknown, vec![WEB_UI.to_string()]);
+
+    let (dir, opted) = project();
+    set_internal(dir.path(), true);
+    let (desired, unknown) = desired_from_export(&opted, &export).unwrap();
+    assert_eq!(desired, keys(&[RULE, WEB_UI]));
+    assert!(unknown.is_empty());
 }
 
 #[test]

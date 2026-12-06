@@ -24,6 +24,14 @@
 //! block written before stamps existed, its body is a text ax is known to
 //! have written. A block the user edited is kept and reported. Text outside
 //! the markers is never touched. Full conflict handling is P05.F.
+//!
+//! What the stamp proves (P03-R05-F11): it shows that ax wrote the block and
+//! that nobody changed the body since, so a refresh may replace it. It does
+//! not protect the block's integrity: the hash is unkeyed, so anyone who can
+//! edit the file can write a body with a matching stamp, and ax then treats
+//! that body as its own (and refreshes it on the next run). Signed stamps
+//! are planned (P05.F, P14.A); until then a stamp is an ownership mark, not
+//! a security control.
 
 /// The version of the managed instruction text. Raise it when the meaning of
 /// the seeded instructions changes; the hash covers every text change anyway.

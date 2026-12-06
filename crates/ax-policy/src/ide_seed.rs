@@ -3,6 +3,7 @@
 //! `ax_preflight` entry point is seeded into IDE rules/instructions files.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use crate::instructions::audience::{self, Audiences};
 use crate::instructions::managed::{self, Refresh, AX_MARKERS};
@@ -10,9 +11,11 @@ use crate::instructions::{managed_sections, Transport};
 use crate::seed::{InstructionCheck, SyncResult};
 
 // The shared procedures come from `crate::instructions::workflow`, the one
-// source for every seeded surface (P03.A). The blocks below stay `const`
-// (`concat!` of the workflow macros) because the seeding and verify paths
-// compare and write them as `&'static str`.
+// source for every seeded surface (P03.A). Blocks without a generated part
+// stay `const` (`concat!` of the workflow macros). A block or rule file with
+// a generated tool list (P03-R05-F04) is built once, on first use, into a
+// `LazyLock<String>`; its accessor hands out `&'static str`, so the seeding
+// and verify paths keep comparing and writing `&'static str`.
 use crate::instructions::workflow::{
     capability_discovery_text, cli_fallback_text, directive_capture_text, memory_procedure_text,
     offline_procedure_text, server_name_text, spec_text, transport_mode_text, turn_start_text,
@@ -102,15 +105,49 @@ const LEGACY_BLOCK_FINGERPRINTS: &[u64] = &[
 const CURSOR_RULE_FILE: &str = "ax.mdc";
 const MCP_CALLMCP_SHAPE_FILE: &str = "mcp-callmcp-shape.mdc";
 const LEGACY_CURSOR_RULE_FILE: &str = "ax-agent-workflow.mdc";
-const CURSOR_RULE_BODY: &str = include_str!("../templates/ide/cursor/ax.mdc");
 const MCP_CALLMCP_SHAPE_BODY: &str = include_str!("../templates/ide/cursor/mcp-callmcp-shape.mdc");
 const CLAUDE_RULE_FILE: &str = "ax.md";
-const CLAUDE_RULE_BODY: &str = include_str!("../templates/ide/claude/ax.md");
 const CONTINUE_RULE_FILE: &str = "ax.md";
-const CONTINUE_RULE_BODY: &str = include_str!("../templates/ide/continue/ax.md");
 const CONTINUE_MCP_FILE: &str = "ax.json";
 const CONTINUE_MCP_BODY: &str = include_str!("../templates/ide/continue/mcp-ax.json");
-const CLINE_RULE_BODY: &str = include_str!("../templates/ide/cline/clinerules.md");
+
+/// An MCP-mode template with its placeholders filled
+/// ([`crate::instructions::expand`]: the generated tool reference and CLI
+/// lifecycle).
+fn mcp_template(template: &str) -> String {
+    crate::instructions::expand(template, Transport::Mcp)
+}
+
+static CURSOR_RULE_TEXT: LazyLock<String> =
+    LazyLock::new(|| mcp_template(include_str!("../templates/ide/cursor/ax.mdc")));
+static CLAUDE_RULE_TEXT: LazyLock<String> =
+    LazyLock::new(|| mcp_template(include_str!("../templates/ide/claude/ax.md")));
+static CONTINUE_RULE_TEXT: LazyLock<String> =
+    LazyLock::new(|| mcp_template(include_str!("../templates/ide/continue/ax.md")));
+static CLINE_RULE_TEXT: LazyLock<String> =
+    LazyLock::new(|| mcp_template(include_str!("../templates/ide/cline/clinerules.md")));
+static CLINE_BLOCK_TEXT: LazyLock<String> =
+    LazyLock::new(|| mcp_template(include_str!("../templates/ide/cline/ax-block.md")));
+
+fn cursor_rule_body() -> &'static str {
+    CURSOR_RULE_TEXT.as_str()
+}
+
+fn claude_rule_body() -> &'static str {
+    CLAUDE_RULE_TEXT.as_str()
+}
+
+fn continue_rule_body() -> &'static str {
+    CONTINUE_RULE_TEXT.as_str()
+}
+
+fn cline_rule_body() -> &'static str {
+    CLINE_RULE_TEXT.as_str()
+}
+
+fn cline_instructions_block() -> &'static str {
+    CLINE_BLOCK_TEXT.as_str()
+}
 
 const CLAUDE_INSTRUCTIONS_BLOCK: &str = concat!(
     "<!-- AX_START -->\n## ax\n\n",
@@ -134,7 +171,8 @@ const CLAUDE_INSTRUCTIONS_BLOCK: &str = concat!(
     "\n<!-- AX_END -->"
 );
 
-const AGENTS_INSTRUCTIONS_BLOCK: &str = concat!(
+/// The AGENTS/GEMINI/Copilot/Windsurf block up to its tool reference.
+const AGENTS_BLOCK_HEAD: &str = concat!(
     "<!-- AX_START -->\n## ax\n\n",
     turn_start_text!(),
     " ",
@@ -163,11 +201,12 @@ const AGENTS_INSTRUCTIONS_BLOCK: &str = concat!(
     capability_discovery_text!(),
     "\n\n**Version freshness:** ",
     version_freshness_text!(),
-    r#"
+    "\n\n"
+);
 
-**Tool reference:** `ax_explore`/`ax_search`/`ax_node` for code structure, `ax_impact`/`ax_callers`/`ax_callees` for change impact, `ax_affected` for test coverage, `ax_insights`/`ax_report` for whole-graph architecture, `ax_guard` before writes when CRITICAL rules exist, `ax_diagnostics` for IDE/linter correlation, `ax_policy_capture` for durable rules, `ax_context` for task context, **`ax_sync`** / **`ax_index({force:true})`** for re-index, **`ax_lsp`** for LSP status/enrich, **`ax_ship`** for quality-gate evaluate/ci, **`ax_policy_index`** to refresh rules from disk, **`ax_remember`/`ax_recall`** for memory (`triggers` / `--trigger`, `cue` / `--cue`, `depth=archive`, `action=confirm` / `--confirm`). Prefer these MCP tools over shelling out to the CLI when MCP is connected.
-
-**CLI-only / MCP unavailable:** "#,
+/// The AGENTS/GEMINI/Copilot/Windsurf block after its tool reference.
+const AGENTS_BLOCK_TAIL: &str = concat!(
+    "\n\nPrefer these MCP tools over shelling out to the CLI when MCP is connected.\n\n**CLI-only / MCP unavailable:** ",
     cli_fallback_text!(),
     "\n\nRun preflight exactly once per turn. ",
     transport_mode_text!(),
@@ -176,10 +215,40 @@ const AGENTS_INSTRUCTIONS_BLOCK: &str = concat!(
     "\n<!-- AX_END -->"
 );
 
-const GEMINI_INSTRUCTIONS_BLOCK: &str = AGENTS_INSTRUCTIONS_BLOCK;
-const COPILOT_INSTRUCTIONS_BLOCK: &str = AGENTS_INSTRUCTIONS_BLOCK;
-const WINDSURF_INSTRUCTIONS_BLOCK: &str = AGENTS_INSTRUCTIONS_BLOCK;
-const CLINE_INSTRUCTIONS_BLOCK: &str = include_str!("../templates/ide/cline/ax-block.md");
+/// The block every client that reads AGENTS.md, GEMINI.md, Copilot or
+/// Windsurf instructions gets: the fixed text with the tool reference
+/// generated from the capability registry (always-built tools only, so the
+/// seeded text does not depend on this build's features).
+static AGENTS_BLOCK_TEXT: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{AGENTS_BLOCK_HEAD}{}{AGENTS_BLOCK_TAIL}",
+        crate::instructions::reference::tool_reference(
+            Transport::Mcp,
+            &crate::instructions::reference::no_features
+        )
+        .trim_end()
+    )
+});
+
+fn agents_instructions_block() -> &'static str {
+    AGENTS_BLOCK_TEXT.as_str()
+}
+
+fn gemini_instructions_block() -> &'static str {
+    agents_instructions_block()
+}
+
+fn copilot_instructions_block() -> &'static str {
+    agents_instructions_block()
+}
+
+fn windsurf_instructions_block() -> &'static str {
+    agents_instructions_block()
+}
+
+fn claude_instructions_block() -> &'static str {
+    CLAUDE_INSTRUCTIONS_BLOCK
+}
 
 /// A base block (an `AX_START`…`AX_END` const above) with the managed
 /// sections the project receives (fallback order, continuity, evidence and,
@@ -361,7 +430,7 @@ fn remove_legacy_cursor_rule(project_root: &Path, result: &mut IdeSeedResult) {
 }
 
 fn cursor_bootstrap_stale(content: &str) -> bool {
-    bootstrap_stale(content, CURSOR_RULE_BODY)
+    bootstrap_stale(content, cursor_rule_body())
 }
 
 fn mcp_callmcp_shape_rule_path(project_root: &Path) -> PathBuf {
@@ -389,7 +458,7 @@ fn continue_mcp_path(project_root: &Path) -> PathBuf {
 }
 
 fn continue_bootstrap_stale(content: &str) -> bool {
-    bootstrap_stale(content, CONTINUE_RULE_BODY)
+    bootstrap_stale(content, continue_rule_body())
 }
 
 /// A bootstrap rule is stale when it fails the bootstrap checks or differs
@@ -475,7 +544,7 @@ fn dedicated_files(project_root: &Path) -> Vec<DedicatedFile> {
         DedicatedFile {
             path: cursor_rule_path(project_root),
             rel: format!(".cursor/rules/{CURSOR_RULE_FILE}"),
-            body: CURSOR_RULE_BODY,
+            body: cursor_rule_body(),
             stale: bootstrap_stale,
             on_drift: OnDrift::Refresh,
             present_elsewhere: Some((".cursor/rules", "mdc")),
@@ -491,7 +560,7 @@ fn dedicated_files(project_root: &Path) -> Vec<DedicatedFile> {
         DedicatedFile {
             path: continue_rule_path(project_root),
             rel: format!(".continue/rules/{CONTINUE_RULE_FILE}"),
-            body: CONTINUE_RULE_BODY,
+            body: continue_rule_body(),
             stale: bootstrap_stale,
             on_drift: OnDrift::Refresh,
             present_elsewhere: Some((".continue/rules", "md")),
@@ -509,7 +578,7 @@ fn dedicated_files(project_root: &Path) -> Vec<DedicatedFile> {
         DedicatedFile {
             path: claude_rule_path(project_root),
             rel: format!(".claude/rules/{CLAUDE_RULE_FILE}"),
-            body: CLAUDE_RULE_BODY,
+            body: claude_rule_body(),
             stale: bootstrap_stale,
             on_drift: OnDrift::Refresh,
             present_elsewhere: None,
@@ -527,7 +596,9 @@ fn claude_rule_path(project_root: &Path) -> PathBuf {
 /// One shared instructions file that carries the ax block.
 struct MarkedFile {
     rel: &'static str,
-    base: &'static str,
+    /// The base block (some carry a generated tool list, so it is built on
+    /// first use).
+    base: fn() -> &'static str,
     /// `force` also re-creates the file after the user deleted it on purpose
     /// (only `.claude/CLAUDE.md`, as before).
     recreate_with_force: bool,
@@ -537,27 +608,27 @@ struct MarkedFile {
 const MARKED_FILES: &[MarkedFile] = &[
     MarkedFile {
         rel: ".claude/CLAUDE.md",
-        base: CLAUDE_INSTRUCTIONS_BLOCK,
+        base: claude_instructions_block,
         recreate_with_force: true,
     },
     MarkedFile {
         rel: "AGENTS.md",
-        base: AGENTS_INSTRUCTIONS_BLOCK,
+        base: agents_instructions_block,
         recreate_with_force: false,
     },
     MarkedFile {
         rel: "GEMINI.md",
-        base: GEMINI_INSTRUCTIONS_BLOCK,
+        base: gemini_instructions_block,
         recreate_with_force: false,
     },
     MarkedFile {
         rel: ".github/copilot-instructions.md",
-        base: COPILOT_INSTRUCTIONS_BLOCK,
+        base: copilot_instructions_block,
         recreate_with_force: false,
     },
     MarkedFile {
         rel: ".windsurfrules",
-        base: WINDSURF_INSTRUCTIONS_BLOCK,
+        base: windsurf_instructions_block,
         recreate_with_force: false,
     },
 ];
@@ -580,7 +651,7 @@ fn seed_marked_file(
         result.record_skipped(rel);
         return Ok(());
     }
-    let template = composed_block(file.base, audiences);
+    let template = composed_block((file.base)(), audiences);
     let upsert = replace_or_append_marked_section(&path, &template, force_blocks)?;
     if upsert.0 == UpsertAction::Created {
         note_ide(project_root, rel, recreate)?;
@@ -592,21 +663,21 @@ fn seed_marked_file(
 /// The marked ax block inside the Cline template. Existing `.clinerules` files get
 /// only this block replaced or appended, so their own text is kept.
 fn cline_template_block() -> &'static str {
-    CLINE_RULE_BODY
-        .find(AX_SECTION_START)
+    let body = cline_rule_body();
+    body.find(AX_SECTION_START)
         .and_then(|start| {
-            CLINE_RULE_BODY[start..]
+            body[start..]
                 .find(AX_SECTION_END)
-                .map(|end| &CLINE_RULE_BODY[start..start + end + AX_SECTION_END.len()])
+                .map(|end| &body[start..start + end + AX_SECTION_END.len()])
         })
-        .unwrap_or(CLINE_INSTRUCTIONS_BLOCK)
+        .unwrap_or_else(cline_instructions_block)
 }
 
 /// The `.clinerules` file ax writes for a new project: the Cline template
 /// with its ax block composed and stamped.
 fn cline_rule_file(audiences: Audiences) -> String {
     let block = cline_template_block();
-    CLINE_RULE_BODY.replacen(block, &managed_block(block, audiences), 1)
+    cline_rule_body().replacen(block, &managed_block(block, audiences), 1)
 }
 
 fn seed_cline_bootstrap(
@@ -968,7 +1039,7 @@ fn verify_claude_rule_bootstrap(project_root: &Path) -> InstructionCheck {
     let issues = verify_dedicated_file(&path);
     if path.exists() {
         let content = std::fs::read_to_string(&path).unwrap_or_default();
-        if content.trim() != CLAUDE_RULE_BODY.trim() {
+        if content.trim() != claude_rule_body().trim() {
             return InstructionCheck {
                 label,
                 path,
@@ -1059,25 +1130,25 @@ pub fn verify_ide_bootstrap(project_root: &Path) -> Vec<InstructionCheck> {
         check_instruction(
             "AGENTS.md",
             agents_md.clone(),
-            verify_marked_instructions(&agents_md, &expected(AGENTS_INSTRUCTIONS_BLOCK)),
+            verify_marked_instructions(&agents_md, &expected(agents_instructions_block())),
             false,
         ),
         check_instruction(
             "GEMINI.md",
             gemini_md.clone(),
-            verify_marked_instructions(&gemini_md, &expected(GEMINI_INSTRUCTIONS_BLOCK)),
+            verify_marked_instructions(&gemini_md, &expected(gemini_instructions_block())),
             false,
         ),
         check_instruction(
             ".github/copilot-instructions.md",
             copilot_md.clone(),
-            verify_marked_instructions(&copilot_md, &expected(COPILOT_INSTRUCTIONS_BLOCK)),
+            verify_marked_instructions(&copilot_md, &expected(copilot_instructions_block())),
             false,
         ),
         check_instruction(
             ".windsurfrules",
             windsurf_rules.clone(),
-            verify_marked_instructions(&windsurf_rules, &expected(WINDSURF_INSTRUCTIONS_BLOCK)),
+            verify_marked_instructions(&windsurf_rules, &expected(windsurf_instructions_block())),
             false,
         ),
         check_instruction(
@@ -1167,12 +1238,12 @@ mod tests {
     #[test]
     fn mcp_unreachable_means_cli_mode_not_degraded() {
         let surfaces = [
-            ("cursor", CURSOR_RULE_BODY),
-            ("claude", CLAUDE_RULE_BODY),
-            ("continue", CONTINUE_RULE_BODY),
-            ("cline rules", CLINE_RULE_BODY),
-            ("cline block", CLINE_INSTRUCTIONS_BLOCK),
-            ("agents", AGENTS_INSTRUCTIONS_BLOCK),
+            ("cursor", cursor_rule_body()),
+            ("claude", claude_rule_body()),
+            ("continue", continue_rule_body()),
+            ("cline rules", cline_rule_body()),
+            ("cline block", cline_instructions_block()),
+            ("agents", agents_instructions_block()),
             ("claude block", CLAUDE_INSTRUCTIONS_BLOCK),
             ("cursor callmcp", MCP_CALLMCP_SHAPE_BODY),
             (
@@ -1222,12 +1293,12 @@ mod tests {
     #[test]
     fn every_bootstrap_names_cli_fallback() {
         let surfaces = [
-            ("cursor", CURSOR_RULE_BODY),
-            ("claude", CLAUDE_RULE_BODY),
-            ("continue", CONTINUE_RULE_BODY),
-            ("cline rules", CLINE_RULE_BODY),
-            ("cline block", CLINE_INSTRUCTIONS_BLOCK),
-            ("agents", AGENTS_INSTRUCTIONS_BLOCK),
+            ("cursor", cursor_rule_body()),
+            ("claude", claude_rule_body()),
+            ("continue", continue_rule_body()),
+            ("cline rules", cline_rule_body()),
+            ("cline block", cline_instructions_block()),
+            ("agents", agents_instructions_block()),
             (
                 "degraded-continue",
                 include_str!("../templates/rules/degraded-continue.mdc"),
@@ -1285,12 +1356,12 @@ mod tests {
     #[test]
     fn every_bootstrap_steers_gaps_back_to_the_graph() {
         let surfaces = [
-            ("cursor", CURSOR_RULE_BODY),
-            ("claude", CLAUDE_RULE_BODY),
-            ("continue", CONTINUE_RULE_BODY),
-            ("cline rules", CLINE_RULE_BODY),
-            ("cline block", CLINE_INSTRUCTIONS_BLOCK),
-            ("agents", AGENTS_INSTRUCTIONS_BLOCK),
+            ("cursor", cursor_rule_body()),
+            ("claude", claude_rule_body()),
+            ("continue", continue_rule_body()),
+            ("cline rules", cline_rule_body()),
+            ("cline block", cline_instructions_block()),
+            ("agents", agents_instructions_block()),
             (
                 "explore-before-grep",
                 include_str!("../templates/rules/explore-before-grep.mdc"),
@@ -1316,12 +1387,12 @@ mod tests {
     #[test]
     fn every_seeded_surface_names_the_conversation_cache() {
         let surfaces = [
-            ("cursor", CURSOR_RULE_BODY),
-            ("claude", CLAUDE_RULE_BODY),
-            ("continue", CONTINUE_RULE_BODY),
-            ("cline rules", CLINE_RULE_BODY),
-            ("cline block", CLINE_INSTRUCTIONS_BLOCK),
-            ("agents", AGENTS_INSTRUCTIONS_BLOCK),
+            ("cursor", cursor_rule_body()),
+            ("claude", claude_rule_body()),
+            ("continue", continue_rule_body()),
+            ("cline rules", cline_rule_body()),
+            ("cline block", cline_instructions_block()),
+            ("agents", agents_instructions_block()),
             (
                 "explore-before-grep",
                 include_str!("../templates/rules/explore-before-grep.mdc"),
@@ -1389,7 +1460,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let legacy = legacy_cursor_rule_path(dir.path());
         std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-        std::fs::write(&legacy, CURSOR_RULE_BODY.as_bytes()).unwrap();
+        std::fs::write(&legacy, cursor_rule_body().as_bytes()).unwrap();
         let result = seed_ide_agent_workflow(dir.path()).unwrap();
         assert!(!legacy.exists());
         assert!(cursor_rule_path(dir.path()).exists());
@@ -1434,17 +1505,17 @@ mod tests {
         // P03-R03: an arbitrary hand-written block is no longer overwritten
         // (it is kept and reported, see
         // `a_hand_edited_block_is_kept_and_reported_until_forced`), so this
-        // test now starts from texts ax is known to have written.
+        // test now starts from texts ax is known to have written. Changed in
+        // P03-R05: the current base blocks carry a generated tool list and the
+        // new offline condition, which no unstamped ax wrote, so the test uses
+        // the unstamped blocks of the previous version (fixtures).
         for (relative, stale) in [
-            ("AGENTS.md", AGENTS_INSTRUCTIONS_BLOCK),
-            ("GEMINI.md", GEMINI_INSTRUCTIONS_BLOCK),
-            (".windsurfrules", WINDSURF_INSTRUCTIONS_BLOCK),
-            (
-                ".github/copilot-instructions.md",
-                COPILOT_INSTRUCTIONS_BLOCK,
-            ),
-            (".claude/CLAUDE.md", CLAUDE_INSTRUCTIONS_BLOCK),
-            (".clinerules", cline_template_block()),
+            ("AGENTS.md", LEGACY_AGENTS_BLOCK),
+            ("GEMINI.md", LEGACY_AGENTS_BLOCK),
+            (".windsurfrules", LEGACY_AGENTS_BLOCK),
+            (".github/copilot-instructions.md", LEGACY_AGENTS_BLOCK),
+            (".claude/CLAUDE.md", LEGACY_CLAUDE_BLOCK),
+            (".clinerules", LEGACY_CLINE_BLOCK),
         ] {
             let path = dir.path().join(relative);
             if let Some(parent) = path.parent() {
@@ -1562,15 +1633,15 @@ mod tests {
     #[test]
     fn every_bootstrap_surface_carries_the_offline_procedure_once() {
         for (name, body) in [
-            ("cursor", CURSOR_RULE_BODY),
-            ("claude rule", CLAUDE_RULE_BODY),
+            ("cursor", cursor_rule_body()),
+            ("claude rule", claude_rule_body()),
             ("claude block", CLAUDE_INSTRUCTIONS_BLOCK),
-            ("continue", CONTINUE_RULE_BODY),
-            ("cline rules", CLINE_RULE_BODY),
-            ("cline block", CLINE_INSTRUCTIONS_BLOCK),
+            ("continue", continue_rule_body()),
+            ("cline rules", cline_rule_body()),
+            ("cline block", cline_instructions_block()),
             (
                 "agents, gemini, copilot, windsurf",
-                AGENTS_INSTRUCTIONS_BLOCK,
+                agents_instructions_block(),
             ),
             (
                 "startup skill",
@@ -1638,7 +1709,7 @@ mod tests {
 
     #[test]
     fn instruction_blocks_carry_the_shared_memory_sentence() {
-        for block in [CLAUDE_INSTRUCTIONS_BLOCK, AGENTS_INSTRUCTIONS_BLOCK] {
+        for block in [CLAUDE_INSTRUCTIONS_BLOCK, agents_instructions_block()] {
             assert_eq!(block.matches(MEMORY_PROCEDURE_SENTENCE).count(), 1);
         }
     }
@@ -1653,7 +1724,7 @@ mod tests {
             ("claude block", CLAUDE_INSTRUCTIONS_BLOCK),
             (
                 "agents, gemini, copilot, windsurf",
-                AGENTS_INSTRUCTIONS_BLOCK,
+                agents_instructions_block(),
             ),
         ] {
             for (fragment, text) in [
@@ -1683,15 +1754,44 @@ mod tests {
         }
     }
 
+    /// P03-R05-F04: the tool lists are generated from the capability
+    /// registry, not written by hand, and no placeholder is left unexpanded.
+    #[test]
+    fn the_tool_lists_are_generated_from_the_registry() {
+        let generated = crate::instructions::reference::tool_reference(
+            Transport::Mcp,
+            &crate::instructions::reference::no_features,
+        );
+        let generated = generated.trim_end();
+        for (name, body) in [
+            ("agents", agents_instructions_block()),
+            ("claude rule", claude_rule_body()),
+            ("cursor", cursor_rule_body()),
+            ("continue", continue_rule_body()),
+            ("cline rules", cline_rule_body()),
+            ("cline block", cline_instructions_block()),
+        ] {
+            assert_eq!(body.matches(generated).count(), 1, "{name}");
+            assert!(!body.contains("{{ax:"), "{name}: unexpanded placeholder");
+            assert!(!body.contains("| `ax_preflight` |"), "{name}: hand table");
+            assert!(
+                !body.contains("**Tool reference:** `ax_explore`"),
+                "{name}: hand list"
+            );
+        }
+        let lifecycle = crate::instructions::reference::cli_lifecycle();
+        assert!(cursor_rule_body().contains(&lifecycle));
+    }
+
     /// P01-F311: AGENTS.md, GEMINI.md, Copilot and Windsurf are read by many
     /// clients; only Cursor calls the server `user-ax`.
     #[test]
     fn shared_block_names_the_server_for_every_client() {
         for block in [
-            AGENTS_INSTRUCTIONS_BLOCK,
-            GEMINI_INSTRUCTIONS_BLOCK,
-            COPILOT_INSTRUCTIONS_BLOCK,
-            WINDSURF_INSTRUCTIONS_BLOCK,
+            agents_instructions_block(),
+            gemini_instructions_block(),
+            copilot_instructions_block(),
+            windsurf_instructions_block(),
         ] {
             assert!(!block.contains("whenever the `user-ax` MCP server"));
             assert!(block.contains(crate::instructions::workflow::SERVER_NAME_SENTENCE));
@@ -1832,13 +1932,13 @@ mod tests {
     #[test]
     fn every_seeded_surface_teaches_the_memory_procedure() {
         for (name, body) in [
-            ("cursor", CURSOR_RULE_BODY),
-            ("claude rule", CLAUDE_RULE_BODY),
+            ("cursor", cursor_rule_body()),
+            ("claude rule", claude_rule_body()),
             ("claude block", CLAUDE_INSTRUCTIONS_BLOCK),
-            ("continue", CONTINUE_RULE_BODY),
-            ("cline rules", CLINE_RULE_BODY),
-            ("cline block", CLINE_INSTRUCTIONS_BLOCK),
-            ("agents", AGENTS_INSTRUCTIONS_BLOCK),
+            ("continue", continue_rule_body()),
+            ("cline rules", cline_rule_body()),
+            ("cline block", cline_instructions_block()),
+            ("agents", agents_instructions_block()),
             (
                 "startup skill",
                 include_str!("../templates/skills/startup/SKILL.md"),
@@ -2040,6 +2140,12 @@ mod tests {
         assert_eq!(before, after);
         assert!(result.skipped.iter().any(|p| p == ".clinerules"));
     }
+    /// The unstamped base blocks the previous ax version seeded (P03-R04, at
+    /// 50819032): known legacy texts that a refresh replaces.
+    const LEGACY_AGENTS_BLOCK: &str = include_str!("../tests/fixtures/legacy_blocks/agents.md");
+    const LEGACY_CLAUDE_BLOCK: &str = include_str!("../tests/fixtures/legacy_blocks/claude.md");
+    const LEGACY_CLINE_BLOCK: &str = include_str!("../tests/fixtures/legacy_blocks/cline.md");
+
     /// Text the user wrote around and inside the ax block (P03-R03 refresh).
     const BEFORE: &str = "# Team notes\r\nKeep this line  \n\n";
     const AFTER: &str = "\n\n## After\nTrailing text without a newline";
@@ -2053,11 +2159,9 @@ mod tests {
     fn a_refresh_keeps_every_byte_outside_the_block_and_is_idempotent() {
         let dir = tempdir().unwrap();
         let agents = dir.path().join("AGENTS.md");
-        std::fs::write(
-            &agents,
-            format!("{BEFORE}{AGENTS_INSTRUCTIONS_BLOCK}{AFTER}"),
-        )
-        .unwrap();
+        // Changed in P03-R05: an unstamped block must be a known legacy text
+        // to refresh; the current base (generated tool list) is not one.
+        std::fs::write(&agents, format!("{BEFORE}{LEGACY_AGENTS_BLOCK}{AFTER}")).unwrap();
         let first = seed_ide_agent_workflow(dir.path()).unwrap();
         assert!(first.updated.iter().any(|p| p == "AGENTS.md"));
         let once = std::fs::read_to_string(&agents).unwrap();
@@ -2066,7 +2170,7 @@ mod tests {
             (BEFORE.to_string(), AFTER.to_string())
         );
         assert!(once.contains(&managed_block(
-            AGENTS_INSTRUCTIONS_BLOCK,
+            agents_instructions_block(),
             Audiences::CUSTOMER
         )));
 
@@ -2081,7 +2185,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let agents = dir.path().join("AGENTS.md");
         // What an ax with the same version but an older text wrote.
-        let older = managed::stamped_block(AGENTS_INSTRUCTIONS_BLOCK, &AX_MARKERS);
+        let older = managed::stamped_block(agents_instructions_block(), &AX_MARKERS);
         std::fs::write(&agents, format!("{BEFORE}{older}{AFTER}")).unwrap();
         let result = seed_ide_agent_workflow(dir.path()).unwrap();
         assert!(result.updated.iter().any(|p| p == "AGENTS.md"));
@@ -2237,12 +2341,12 @@ mod tests {
 
     #[test]
     fn the_blocks_of_this_version_are_known_legacy_texts_for_the_next() {
-        // The unstamped blocks seeded up to P03-R02 refresh after an upgrade.
-        for base in [
-            CLAUDE_INSTRUCTIONS_BLOCK,
-            AGENTS_INSTRUCTIONS_BLOCK,
-            cline_template_block(),
-        ] {
+        // The unstamped blocks seeded up to P03-R04 refresh after an upgrade.
+        // Changed in P03-R05: the test reads those blocks from fixtures. Since
+        // P03-R03 every block ax writes is stamped, so the current base texts
+        // (now with a generated tool list) never reach a project unstamped
+        // and need no legacy fingerprint.
+        for base in [LEGACY_CLAUDE_BLOCK, LEGACY_AGENTS_BLOCK, LEGACY_CLINE_BLOCK] {
             let inner = &base[AX_SECTION_START.len()..base.len() - AX_SECTION_END.len()];
             assert!(
                 LEGACY_BLOCK_FINGERPRINTS.contains(&managed::legacy_fingerprint(inner)),

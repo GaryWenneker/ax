@@ -60,6 +60,154 @@ pub fn reference(transport: Transport, feature_enabled: &dyn Fn(&str) -> bool) -
     }
 }
 
+/// The label of the last tool-reference group: tools the shipped policy
+/// names that no workflow step uses.
+pub const POLICY_GROUP: &str = "Also named by the shipped policy";
+
+/// How `cap` is named on `transport` in a short list, in backticks: the tool
+/// id on MCP and REST, the native subcommand or `ax tool <id>` on the CLI.
+/// `None` when the transport cannot reach it at all.
+fn short_name(cap: &Capability, transport: Transport) -> Option<String> {
+    match transport {
+        Transport::Mcp => mcp::invocation(cap).map(|_| format!("`{}`", cap.id)),
+        Transport::Cli => match cap.cli.native {
+            Some(native) => Some(format!("`ax {native}`")),
+            None => cap.cli.tool.then(|| format!("`ax tool {}`", cap.id)),
+        },
+        Transport::Rest => rest::invocation(cap).map(|_| format!("`{}`", cap.id)),
+    }
+}
+
+/// The tools an agent needs most, grouped: the operations of each workflow
+/// ([`super::workflow::WORKFLOWS`], by title, in workflow order), then the
+/// other tools the shipped policy names ([`POLICY_GROUP`]). Each tool once,
+/// where it first occurs; tools `transport` cannot reach or whose feature is
+/// off are left out. Generated: there is no hand-written tool list.
+pub fn tool_groups(
+    transport: Transport,
+    feature_enabled: &dyn Fn(&str) -> bool,
+) -> Vec<(&'static str, Vec<String>)> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut name = |cap: &'static Capability| -> Option<String> {
+        if seen.contains(&cap.id) || !feature_on(cap, feature_enabled) {
+            return None;
+        }
+        let named = short_name(cap, transport)?;
+        seen.push(cap.id);
+        Some(named)
+    };
+    let mut groups = Vec::new();
+    for workflow in super::workflow::WORKFLOWS {
+        let names: Vec<String> = workflow
+            .steps
+            .iter()
+            .filter_map(|step| step.operation)
+            .filter_map(ax_capability::get)
+            .filter_map(&mut name)
+            .collect();
+        if !names.is_empty() {
+            groups.push((workflow.title, names));
+        }
+    }
+    let policy: Vec<String> = CAPABILITIES
+        .iter()
+        .filter(|c| c.policy_referenced)
+        .filter_map(&mut name)
+        .collect();
+    if !policy.is_empty() {
+        groups.push((POLICY_GROUP, policy));
+    }
+    groups
+}
+
+/// The tool reference the seeded blocks and the MCP server instructions
+/// carry: one bullet per [`tool_groups`] group, then where to find every
+/// other operation. Markdown.
+pub fn tool_reference(transport: Transport, feature_enabled: &dyn Fn(&str) -> bool) -> String {
+    let mut out = format!(
+        "**Tool reference ({}):** generated from the capability registry, by workflow.\n",
+        transport.label()
+    );
+    for (title, names) in tool_groups(transport, feature_enabled) {
+        out.push_str(&format!("- {title}: {}.\n", names.join(", ")));
+    }
+    out.push_str(&format!(
+        "- Every other operation: {}. The full reference for every transport: `{} --transport all` (`--json` for JSON).\n",
+        super::sections::discovery_hint_for(transport, feature_enabled),
+        cli::REFERENCE_COMMAND
+    ));
+    out
+}
+
+/// The CLI lifecycle line of the CLI-only templates: the CLI names of the
+/// turn-start, exploration, guard and memory workflows in order, always-built
+/// tools only.
+pub fn cli_lifecycle() -> String {
+    use super::workflow::{GUARD_BEFORE_WRITE, MEMORY, STRUCTURAL_EXPLORATION, TURN_START};
+    let order = [
+        TURN_START.title,
+        STRUCTURAL_EXPLORATION.title,
+        GUARD_BEFORE_WRITE.title,
+        MEMORY.title,
+    ];
+    let steps: Vec<String> = tool_groups(Transport::Cli, &no_features)
+        .into_iter()
+        .filter(|(title, _)| order.contains(title))
+        .map(|(title, names)| format!("{title}: {}", names.join(", ")))
+        .collect();
+    format!(
+        "CLI lifecycle (no MCP; generated from the capability registry): {}.",
+        steps.join(" → ")
+    )
+}
+
+/// The reference `ax instructions` prints: the compact bootstrap when every
+/// transport is asked for, then the full reference of each transport in
+/// `transports`, for the features of the build that renders it.
+pub fn reference_document(
+    transports: &[Transport],
+    feature_enabled: &dyn Fn(&str) -> bool,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if transports.len() == Transport::ALL.len() {
+        parts.push(super::bootstrap::compact_bootstrap_for(feature_enabled));
+        parts.push(super::sections::fallback_order_for(feature_enabled));
+    }
+    for transport in transports {
+        parts.push(reference(*transport, feature_enabled));
+    }
+    let mut out = parts
+        .iter()
+        .map(|p| p.trim_end())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    out.push('\n');
+    out
+}
+
+/// The `ax_intelligence` error codes that are refusals (policy, permission
+/// or privacy), as `ax-intelligence/src/error.rs` (`IntelligenceError::code`)
+/// spells them. Named only when the intelligence feature is built.
+pub const INTELLIGENCE_DENIAL_CODES: [&str; 5] = [
+    "permission_denied",
+    "provider_not_allowed",
+    "blocked_secret",
+    "offline_mode",
+    "disabled",
+];
+
+/// The `ax_intelligence` refusal codes, when its feature is on.
+pub(crate) fn intelligence_denials(feature_enabled: &dyn Fn(&str) -> bool) -> Option<String> {
+    let cap = ax_capability::get("ax_intelligence")?;
+    feature_on(cap, feature_enabled).then(|| {
+        INTELLIGENCE_DENIAL_CODES
+            .iter()
+            .map(|c| format!("`{c}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
+}
+
 /// The heading every exceptions section starts with. Renderers put it last.
 pub(crate) const EXCEPTIONS_HEADING: &str = "Not available here";
 
@@ -67,6 +215,14 @@ pub(crate) const EXCEPTIONS_HEADING: &str = "Not available here";
 /// `*_text()` functions render.
 pub(crate) fn no_features(_: &str) -> bool {
     false
+}
+
+/// Every Cargo feature the capability registry names, sorted, once each.
+pub fn registry_features() -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = CAPABILITIES.iter().filter_map(|c| c.feature).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// Whether the capability's Cargo feature, if it has one, is on.
@@ -349,6 +505,85 @@ mod tests {
         assert_eq!(mcp::discovery_text(), mcp::discovery_text());
         assert_eq!(cli::invocation_text(), cli::invocation_text());
         assert_eq!(rest::errors_text(), rest::errors_text());
+    }
+
+    #[test]
+    fn the_tool_reference_is_generated_from_the_registry_and_the_workflows() {
+        for i in 0..3 {
+            for features in FEATURE_SETS {
+                let t = transport(i);
+                let groups = tool_groups(t, &features);
+                let unreachable = exceptions_for(t, &features);
+                let mut named: Vec<String> = Vec::new();
+                for (title, names) in &groups {
+                    assert!(
+                        *title == POLICY_GROUP
+                            || super::super::workflow::WORKFLOWS
+                                .iter()
+                                .any(|w| w.title == *title),
+                        "{title}"
+                    );
+                    named.extend(tool_ids(&names.join(" ")));
+                }
+                let unique: BTreeSet<&String> = named.iter().collect();
+                assert_eq!(unique.len(), named.len(), "transport {i}: a tool twice");
+                for id in &named {
+                    assert!(ax_capability::get(id).is_some(), "{id}");
+                    assert!(!unreachable.contains(&id.as_str()), "transport {i}: {id}");
+                }
+                // Every reachable tool the policy names is in the reference.
+                for cap in CAPABILITIES.iter().filter(|c| c.policy_referenced) {
+                    let reachable = !unreachable.contains(&cap.id);
+                    let listed = named.iter().any(|n| n == cap.id)
+                        || (t == Transport::Cli
+                            && cap.cli.native.is_some_and(|n| {
+                                groups.iter().any(|(_, g)| g.contains(&format!("`ax {n}`")))
+                            }));
+                    assert_eq!(listed, reachable, "transport {i}: {}", cap.id);
+                }
+                let text = tool_reference(t, &features);
+                assert!(text.contains(&format!("`{} --transport all`", cli::REFERENCE_COMMAND)));
+                assert_eq!(text, tool_reference(t, &features));
+            }
+        }
+    }
+
+    #[test]
+    fn the_cli_lifecycle_names_cli_commands_only() {
+        let line = cli_lifecycle();
+        assert!(line.starts_with("CLI lifecycle (no MCP"), "{line}");
+        for span in line.split('`').skip(1).step_by(2) {
+            assert!(span.starts_with("ax "), "{span}");
+        }
+        for needle in [
+            "`ax preflight`",
+            "`ax explore`",
+            "`ax sync`",
+            "`ax remember`",
+        ] {
+            assert!(line.contains(needle), "{needle}: {line}");
+        }
+    }
+
+    #[test]
+    fn the_reference_document_holds_the_asked_transports() {
+        let all = reference_document(&Transport::ALL, &all_on);
+        for i in 0..3 {
+            assert!(all.contains(reference(transport(i), &all_on).trim_end()));
+        }
+        assert!(all.contains("**Fallback order:**"));
+        let mcp = reference_document(&[Transport::Mcp], &all_off);
+        assert!(mcp.starts_with("## ax over MCP"), "{mcp}");
+        assert!(!mcp.contains("## ax over REST"));
+    }
+
+    #[test]
+    fn intelligence_denials_follow_the_feature() {
+        assert!(intelligence_denials(&all_off).is_none());
+        let codes = intelligence_denials(&all_on).expect("named with the feature");
+        for code in INTELLIGENCE_DENIAL_CODES {
+            assert!(codes.contains(&format!("`{code}`")), "{code}");
+        }
     }
 
     #[test]

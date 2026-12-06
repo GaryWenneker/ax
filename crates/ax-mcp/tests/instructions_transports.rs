@@ -66,7 +66,19 @@ fn mcp_texts() -> Vec<(String, String)> {
             instructions::managed_sections(t, Audiences::WITH_INTERNAL),
         ),
         ("fallback".to_string(), instructions::fallback_order()),
+        (
+            "fallback (this build)".to_string(),
+            instructions::fallback_order_for(&built),
+        ),
         ("bootstrap".to_string(), instructions::compact_bootstrap()),
+        (
+            "bootstrap (this build)".to_string(),
+            instructions::compact_bootstrap_for(&built),
+        ),
+        (
+            "tool reference".to_string(),
+            instructions::tool_reference(t, &built),
+        ),
         ("server instructions".to_string(), server_instructions(true)),
     ];
     for (name, text) in workflow::FRAGMENTS {
@@ -609,5 +621,63 @@ mod intelligence {
                 "`{code}` is answered but not documented"
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Refusals and failures as the remote host answers them today (P03-R05)
+// ---------------------------------------------------------------------------
+
+/// Every HTTP refusal and failure message the texts quote is a literal the
+/// remote host really answers, and the texts name each of them.
+#[test]
+fn the_quoted_refusals_and_failures_are_what_the_host_answers() {
+    use instructions::sections::{HTTP_DENIALS, WRITE_GRANT_DENIAL};
+    let source = include_str!("../src/remote/server.rs");
+    let fallback = instructions::fallback_order_for(&built);
+    for (status, message) in HTTP_DENIALS {
+        assert!(
+            source.contains(&format!("\"{message}\"")),
+            "{status} {message} is not answered by remote/server.rs"
+        );
+        assert!(
+            fallback.contains(&format!("{status} `{message}`")),
+            "the fallback order does not name {status} {message}"
+        );
+    }
+    assert!(source.contains(&format!("\"{WRITE_GRANT_DENIAL}\"")));
+    assert!(fallback.contains(WRITE_GRANT_DENIAL));
+
+    let rest = reference::rest::errors_text_for(&built);
+    for message in [
+        "Ax tool failed",
+        "Ax request failed",
+        "Cannot initialize MCP",
+        "Ax tool timed out",
+        "The operation is still running on the server",
+    ] {
+        assert!(
+            source.contains(&format!("\"{message}\"")),
+            "{message} is not answered by remote/server.rs"
+        );
+        assert!(rest.contains(message), "the REST errors miss {message}");
+    }
+    assert!(source.contains("\"running\":true"));
+    assert!(source.contains("\"reindexing\":true"));
+    assert!(source.contains("HeaderValue::from_static(\"5\")"));
+    assert!(rest.contains("`Retry-After: 5`"));
+}
+
+/// The intelligence denial codes the texts list are refusals of the route
+/// (403 or 422), never a retryable status.
+#[cfg(feature = "intelligence")]
+#[test]
+fn the_listed_intelligence_denials_are_refusals_of_the_route() {
+    use ax_mcp::remote::intelligence_rest::status_of;
+    let fallback = instructions::fallback_order_for(&built);
+    for code in reference::INTELLIGENCE_DENIAL_CODES {
+        let status = status_of(code).as_u16();
+        assert!(matches!(status, 403 | 422), "{code}: {status}");
+        assert!(fallback.contains(&format!("`{code}`")), "{code}");
     }
 }

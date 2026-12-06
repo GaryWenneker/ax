@@ -627,6 +627,16 @@ enum Commands {
     /// Print version
     #[command(long_about = help_text::VERSION_LONG)]
     Version,
+    /// Print the agent instructions reference generated from the capability
+    /// registry (MCP, CLI, REST) for this build
+    Instructions {
+        /// Which transport to describe: mcp, cli, rest or all
+        #[arg(long, default_value = "all", value_parser = ["mcp", "cli", "rest", "all"])]
+        transport: String,
+        /// Print JSON instead of Markdown
+        #[arg(long)]
+        json: bool,
+    },
     /// Self-update from GitHub Releases (getax fallback)
     #[command(long_about = help_text::UPGRADE_LONG)]
     Upgrade {
@@ -3341,6 +3351,9 @@ async fn async_main() {
             staging,
             dest,
         }) => commands::upgrade::run_upgrade_apply(parent_pid, staging, dest),
+        Some(Commands::Instructions { transport, json }) => {
+            commands::instructions_cmd::run(&transport, json)
+        }
         Some(Commands::Version) => {
             let version = format!("{}{}", env!("CARGO_PKG_VERSION"), BUILD_SUFFIX);
             if !ui::print_banner(&version) {
@@ -3729,6 +3742,7 @@ fn wants_busy_notice(cmd: &Option<Commands>) -> bool {
                 | Some(Commands::Daemon { .. })
                 | Some(Commands::Unlock { .. })
                 | Some(Commands::Version)
+                | Some(Commands::Instructions { .. })
                 | Some(Commands::Install { .. })
                 | Some(Commands::Uninstall)
                 | Some(Commands::Upgrade { .. })
@@ -3783,7 +3797,10 @@ fn should_refresh_ide_files(cmd: &Option<Commands>) -> bool {
         && !is_hidden_helper(cmd)
         && !matches!(
             cmd,
-            Some(Commands::Version) | Some(Commands::Uninstall) | Some(Commands::Uninit { .. })
+            Some(Commands::Version)
+                | Some(Commands::Instructions { .. })
+                | Some(Commands::Uninstall)
+                | Some(Commands::Uninit { .. })
         )
 }
 
@@ -3920,6 +3937,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Unlock { .. }) => Some("unlock".into()),
         Some(Commands::Daemon { .. }) => Some("daemon".into()),
         Some(Commands::Version) => Some("version".into()),
+        Some(Commands::Instructions { .. }) => Some("instructions".into()),
         Some(Commands::Upgrade { .. }) => Some("upgrade".into()),
         Some(Commands::Telemetry { .. }) => Some("telemetry".into()),
         Some(Commands::Savings { .. }) => Some("savings".into()),
@@ -3999,6 +4017,7 @@ mod refresh_ide_files_tests {
             &["ax", "turn-hook", "end"],
             &["ax", "watchdog-child", "1", "10"],
             &["ax", "uninstall"],
+            &["ax", "instructions", "--json"],
             &["ax", "uninit"],
             &["ax", "version"],
         ] {

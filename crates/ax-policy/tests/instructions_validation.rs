@@ -253,11 +253,32 @@ fn generated() -> Vec<(String, String)> {
             format!("sections {l} internal"),
             instructions::managed_sections(t, Audiences::WITH_INTERNAL),
         ));
+        out.push((
+            format!("tool reference {l} on"),
+            instructions::tool_reference(t, &all),
+        ));
+        out.push((
+            format!("tool reference {l} off"),
+            instructions::tool_reference(t, &none),
+        ));
     }
     out.push(("fallback order".into(), instructions::fallback_order()));
     out.push((
+        "fallback order on".into(),
+        instructions::fallback_order_for(&all),
+    ));
+    out.push((
         "compact bootstrap".into(),
         instructions::compact_bootstrap(),
+    ));
+    out.push((
+        "compact bootstrap on".into(),
+        instructions::compact_bootstrap_for(&all),
+    ));
+    out.push(("cli lifecycle".into(), instructions::cli_lifecycle()));
+    out.push((
+        "reference document on".into(),
+        instructions::reference_document(&Transport::ALL, &all),
     ));
     out.push((
         "offline procedure".into(),

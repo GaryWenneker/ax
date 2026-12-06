@@ -3287,6 +3287,23 @@ async fn seeding_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             serde_json::to_value(status).map_err(|e| e.to_string())
         }
         "export" => serde_json::to_value(seeding::export(&target)?).map_err(|e| e.to_string()),
+        // P03-R05-F06: remove the unchanged copies ax wrote of internal
+        // items this target no longer receives; a changed file is kept.
+        "remove_internal" => {
+            let dry = params.get("dryRun").and_then(Value::as_bool) == Some(true);
+            let removal = seeding::remove_internal(&target, dry)?;
+            if !dry && !removal.released.is_empty() {
+                if let Target::Project(root) = &target {
+                    // The policy index follows the files, as after an apply.
+                    let report = seeding::ApplyReport {
+                        removed: removal.released.clone(),
+                        ..Default::default()
+                    };
+                    seeding::reindex(ax.db_pool(), root, &report).await?;
+                }
+            }
+            serde_json::to_value(removal).map_err(|e| e.to_string())
+        }
         "plan" | "apply" | "import" => {
             let (request, unknown) = if action == "import" {
                 let selection = params
@@ -3295,7 +3312,7 @@ async fn seeding_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     .ok_or("selection is required: the object export returned")?;
                 let export: seeding::SelectionExport =
                     serde_json::from_value(selection).map_err(|e| format!("selection: {e}"))?;
-                let (desired, unknown) = seeding::desired_from_export(target.scope(), &export)?;
+                let (desired, unknown) = seeding::desired_from_export(&target, &export)?;
                 let request = Request {
                     select: Some(desired.into_iter().collect()),
                     with_deps: true,
@@ -3323,7 +3340,7 @@ async fn seeding_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             Ok(json!({ "plan": plan, "applied": true, "report": report, "unknown": unknown }))
         }
         other => Err(format!(
-            "unknown action '{other}': use list, plan, apply, export or import"
+            "unknown action '{other}': use list, plan, apply, export, import or remove_internal"
         )),
     }
 }
@@ -5444,16 +5461,36 @@ pub fn server_instructions(has_policy: bool) -> String {
          Context cache: an oversized graph reply keeps its head inline and ends with a footer id; other oversized replies become a short stub with an id. Call ax_expand with that id to read the rest. ax_stash stores a chat slice or another tool result the same way. Call ax_cache_status at any time for context-cache and file-token-cache counts (no bodies). Preflight lists recent ids and memory titles, not bodies. This is not a dump of the memory vault.\n\n\
          Conversation cache: A repeated graph call in this conversation returns a short `[ax cache hit]` reference; the answer is already in your context or in ax_expand with its id. Read <ax_session_context> in preflight before searching again; pass fresh: true to force a new query. Editing a cited file invalidates the entry.\n\n\
          Working context: Record a durable fact, file, symbol, decision, or open question with `ax_session` (actions add, update, compact, clear). Preflight shows `<ax_working_context>`; pass its hash as known_context and an unchanged snapshot comes back as one line. Pass the `session` id from `<ax_chat>` to every ax call in this chat; a preflight without it starts a new chat. A changed index marks it stale; compact confirms the notes against the current index.\n\n\
-         Ops (prefer MCP — do NOT shell ax CLI when MCP is connected):\n\
-         - ax_sync after local edits that should refresh the graph\n\
-         - ax_index with force=true for a full rebuild\n\
-         - ax_lsp action=status|enrich for language-server Exact edges\n\
-         - ax_ship mode=evaluate|ci for the quality gate (never process::exit)\n\
-         - ax_policy_index to refresh rules/skills from .ax/policy/\n\
+         Ops (prefer MCP — do NOT shell ax CLI when MCP is connected): refresh the graph after local edits, rebuild it, enrich language-server edges, run the quality gate and refresh policy with the MCP tools the reference below names. Arguments worth knowing: a full rebuild is ax_index with force=true; ax_lsp takes action=status|enrich; ax_ship takes mode=evaluate|ci (it never calls process::exit).\n\n",
+    );
+    // P03-R05-F04: the tool list is generated from the capability registry
+    // and the workflows, for the features this server is built with.
+    s.push_str(&ax_policy::instructions::tool_reference(
+        ax_policy::instructions::Transport::Mcp,
+        &built_feature,
+    ));
+    s.push_str(
+        "\n\
          Shell CLI when MCP is unreachable (state Mode: CLI: a transport change with full functionality, not DEGRADED) or for install/upgrade/web/share/ship --watch. State Mode: DEGRADED only when an ax capability fails through the CLI too (the ax executable cannot be found or the command errors); `ax doctor --capabilities` shows which.\n\n\
          projectPath must identify this MCP server's project; connect a separate server for another monorepo project. Prefer ax over grep/read for code structure.",
     );
+    // P03-R05-F03: the compact bootstrap (transport discovery, fallback
+    // order, where the full reference is) travels with the instructions.
+    s.push_str("\n\n");
+    s.push_str(&ax_policy::instructions::compact_bootstrap_for(
+        &built_feature,
+    ));
     s
+}
+
+/// Whether a Cargo feature the capability registry names is built into this
+/// server.
+fn built_feature(feature: &str) -> bool {
+    match feature {
+        "intelligence" => cfg!(feature = "intelligence"),
+        "replication" => cfg!(feature = "replication"),
+        _ => false,
+    }
 }
 
 /// Whether an `ax_intelligence` call changes something. A build without the
@@ -5735,6 +5772,22 @@ mod tests {
                 || s.contains("Do NOT shell")
                 || s.contains("Shell CLI only")
         );
+    }
+
+    /// P03-R05-F03/F04: the tool list is the generated reference, and the
+    /// compact bootstrap travels with the instructions.
+    #[test]
+    fn server_instructions_carry_the_generated_reference_and_the_bootstrap() {
+        use ax_policy::instructions::{compact_bootstrap_for, tool_reference, Transport};
+        for has_policy in [true, false] {
+            let s = server_instructions(has_policy);
+            let tools = tool_reference(Transport::Mcp, &built_feature);
+            assert_eq!(s.matches(tools.trim_end()).count(), 1);
+            let bootstrap = compact_bootstrap_for(&built_feature);
+            assert!(s.trim_end().ends_with(bootstrap.trim_end()));
+            assert!(s.contains("`ax instructions --transport all`"));
+            assert!(!s.contains("- ax_sync after local edits"), "hand list");
+        }
     }
 
     #[test]

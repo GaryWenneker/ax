@@ -174,7 +174,7 @@ pub const OFFLINE_FALLBACK: Workflow = Workflow {
     title: "Fallback and offline",
     steps: &[
         note("When MCP is unreachable, continue through the CLI at full functionality and state `Mode: CLI`; state `Mode: DEGRADED` only when a capability fails through both."),
-        note("When neither MCP nor the CLI works, write each decision, lesson, plan step, test result or session note as an offline event with a ready marker under `.ax/offline/pending/`, following `.ax/offline/protocol.md`."),
+        note("When no transport works (not MCP, not the CLI, and not REST, which counts only where a remote ax host is configured), write each decision, lesson, plan step, test result or session note as an offline event with a ready marker under `.ax/offline/pending/`, following `.ax/offline/protocol.md`."),
         op(
             "ax imports each offline event once when it runs again.",
             "ax_offline",
@@ -287,11 +287,28 @@ pub const MEMORY_PROCEDURE_PLACEHOLDER: &str = "{{ax:memory_procedure}}";
 pub const OFFLINE_PROCEDURE_PLACEHOLDER: &str = "{{ax:offline_procedure}}";
 /// Placeholder for [`directive_capture`] in a template.
 pub const DIRECTIVE_CAPTURE_PLACEHOLDER: &str = "{{ax:directive_capture}}";
+/// Placeholder for the generated tool reference of the template's transport
+/// ([`reference::tool_reference`], always-built tools only).
+pub const TOOL_REFERENCE_PLACEHOLDER: &str = "{{ax:tool_reference}}";
+/// Placeholder for the generated CLI lifecycle line
+/// ([`reference::cli_lifecycle`]).
+pub const CLI_LIFECYCLE_PLACEHOLDER: &str = "{{ax:cli_lifecycle}}";
 
 /// Fill the shared-fragment placeholders of a template for `transport`.
-/// Text without placeholders comes back unchanged.
+/// Text without placeholders comes back unchanged. Generated lists use the
+/// always-built tools only, so a seeded file reads the same whatever
+/// optional features this ax was built with.
 pub fn expand(template: &str, transport: Transport) -> String {
     let mut out = template.to_string();
+    if out.contains(TOOL_REFERENCE_PLACEHOLDER) {
+        out = out.replace(
+            TOOL_REFERENCE_PLACEHOLDER,
+            reference::tool_reference(transport, &reference::no_features).trim_end(),
+        );
+    }
+    if out.contains(CLI_LIFECYCLE_PLACEHOLDER) {
+        out = out.replace(CLI_LIFECYCLE_PLACEHOLDER, &reference::cli_lifecycle());
+    }
     if out.contains(MEMORY_PROCEDURE_PLACEHOLDER) {
         out = out.replace(MEMORY_PROCEDURE_PLACEHOLDER, &memory_procedure(transport));
     }
@@ -381,12 +398,13 @@ macro_rules! transport_mode_text {
 }
 pub(crate) use transport_mode_text;
 
-/// The fallback when neither MCP nor the CLI works: write offline events
+/// The fallback when no transport works (MCP, then the CLI, then REST where a
+/// remote ax host is configured): write offline events
 /// (AX Resilient Memory, `crates/ax-offline`). Self-contained, so an agent
 /// can follow it without reaching ax.
 macro_rules! offline_procedure_text {
     () => {
-        r#"**No MCP and no CLI:** If neither the ax MCP tools nor the `ax` command work, keep the work as offline events instead of losing it. Read `.ax/offline/protocol.md` when it exists. Take `project_id` from `.ax/offline/manifest.json` (use `offline:unresolved-project` when it is missing or null). For each decision, lesson, plan step, test result you actually ran, or session note, create `.ax/offline/pending/<uuid>.json` with `"protocol": "ax.offline"`, `"schema_version": 1`, `"event_id": "<uuid>"`, `"event_type"` (for example `decision.recorded`), `"publication": "marker"`, `project_id`, `"stream_id": "offline:<agent>-<random>"`, `"sequence"` counting from 0, `"source": {"agent": "<agent>"}` and `payload` (`body` for a decision), then create `.ax/offline/pending/<uuid>.ready.json` with `{"protocol": "ax.offline.ready", "schema_version": 1, "event_id": "<uuid>"}`. Reuse the session, turn, spec, plan and step ids you have; prefix an id you invent with `offline:`. Never put credentials in an event and never edit a published one. Report `AX: OFFLINE` once; if the folder cannot be written, report `AX: UNPERSISTED`. A policy or authorization refusal is `AX: BLOCKED` and never a reason to fall back. ax imports each event once when it runs again."#
+        r#"**No transport works:** If neither the ax MCP tools nor the `ax` command (the CLI) work, and REST is not configured (no remote ax host) or does not answer either, keep the work as offline events instead of losing it. Read `.ax/offline/protocol.md` when it exists. Take `project_id` from `.ax/offline/manifest.json` (use `offline:unresolved-project` when it is missing or null). For each decision, lesson, plan step, test result you actually ran, or session note, create `.ax/offline/pending/<uuid>.json` with `"protocol": "ax.offline"`, `"schema_version": 1`, `"event_id": "<uuid>"`, `"event_type"` (for example `decision.recorded`), `"publication": "marker"`, `project_id`, `"stream_id": "offline:<agent>-<random>"`, `"sequence"` counting from 0, `"source": {"agent": "<agent>"}` and `payload` (`body` for a decision), then create `.ax/offline/pending/<uuid>.ready.json` with `{"protocol": "ax.offline.ready", "schema_version": 1, "event_id": "<uuid>"}`. Reuse the session, turn, spec, plan and step ids you have; prefix an id you invent with `offline:`. Never put credentials in an event and never edit a published one. Report `AX: OFFLINE` once; if the folder cannot be written, report `AX: UNPERSISTED`. A policy or authorization refusal is `AX: BLOCKED` and never a reason to fall back. ax imports each event once when it runs again."#
     };
 }
 pub(crate) use offline_procedure_text;
@@ -562,6 +580,27 @@ mod tests {
         let mcp = expand(&template, Transport::Mcp);
         assert!(mcp.contains(MEMORY_PROCEDURE) && mcp.contains(DIRECTIVE_CAPTURE));
         assert_eq!(expand("plain text", Transport::Cli), "plain text");
+
+        let lists = format!("{TOOL_REFERENCE_PLACEHOLDER}\n\n{CLI_LIFECYCLE_PLACEHOLDER}\n");
+        for transport in Transport::ALL {
+            let text = expand(&lists, transport);
+            assert!(!text.contains("{{ax:"), "{text}");
+            assert!(text.contains(
+                reference::tool_reference(transport, &reference::no_features).trim_end()
+            ));
+            assert!(text.contains(&reference::cli_lifecycle()));
+        }
+    }
+
+    #[test]
+    fn the_offline_condition_names_every_transport() {
+        // P03-R05-F08: offline is the step after MCP, the CLI and REST.
+        let note = OFFLINE_FALLBACK.steps[1].intent;
+        for needle in ["MCP", "CLI", "REST"] {
+            assert!(note.contains(needle), "{needle}: {note}");
+            assert!(OFFLINE_PROCEDURE.contains(needle), "{needle}");
+        }
+        assert!(!OFFLINE_PROCEDURE.contains("No MCP and no CLI"));
     }
 
     #[test]

@@ -977,6 +977,90 @@ pub struct SeedingStatus {
     pub config_path: String,
     pub components: Vec<ComponentState>,
     pub counts: Counts,
+    /// `internal` components this target no longer receives (it did not opt
+    /// in) that are still on disk, in the lock or in the selection
+    /// (P03-R05-F06). ax no longer manages them here: `disable` and
+    /// [`remove_internal`] are the ways out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub orphaned: Vec<OrphanState>,
+}
+
+/// The note every orphaned component carries.
+pub const ORPHAN_NOTE: &str = "internal, no longer managed for this audience";
+
+/// An `internal` component that a target without the opt-in still carries.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanState {
+    pub key: String,
+    pub kind: ComponentKind,
+    pub id: String,
+    /// Always [`ORPHAN_NOTE`].
+    pub note: &'static str,
+    /// The selection's choice, if it holds one.
+    pub selected: Option<bool>,
+    /// A file is in the active policy folder.
+    pub active: bool,
+    /// A kept copy is in the inactive folder.
+    pub inactive: bool,
+    /// ax recorded the files it wrote (the lock): only then can
+    /// [`remove_internal`] tell its own copy from the user's.
+    pub managed: bool,
+    /// An active file differs from what ax wrote, or the kept copy holds
+    /// the user's changes. Such files are never removed.
+    pub modified: bool,
+    /// Where the active file is, when there is one.
+    pub location: Option<String>,
+}
+
+/// `internal` components of the target's scope outside the catalog it sees
+/// (empty for a target that opted in).
+fn internal_outside(target: &Target) -> impl Iterator<Item = &'static Component> {
+    let seen: BTreeSet<&str> = target_catalog(target)
+        .iter()
+        .map(|c| c.key.as_str())
+        .collect();
+    catalog_for(target.scope(), Audiences::WITH_INTERNAL)
+        .iter()
+        .filter(move |c| !seen.contains(c.key.as_str()))
+}
+
+/// The orphaned components of a target ([`SeedingStatus::orphaned`]).
+pub fn orphaned(target: &Target) -> Vec<OrphanState> {
+    let selection = read_selection(target).unwrap_or_default();
+    orphaned_with(target, &selection, &read_lock(target))
+}
+
+fn orphaned_with(target: &Target, selection: &Selection, lock: &LockFile) -> Vec<OrphanState> {
+    internal_outside(target)
+        .filter_map(|c| {
+            let disk = disk_state_with(target, c, lock);
+            let selected = selection.get(&c.key);
+            let managed = lock.components.contains_key(&c.key);
+            if !disk.active && !disk.inactive && !managed && selected.is_none() {
+                return None;
+            }
+            Some(OrphanState {
+                key: c.key.clone(),
+                kind: c.kind,
+                id: c.id.clone(),
+                note: ORPHAN_NOTE,
+                selected,
+                active: disk.active,
+                inactive: disk.inactive,
+                managed,
+                modified: (disk.active && (!managed || !disk.active_managed))
+                    || disk.inactive_modified,
+                location: disk.active.then(|| {
+                    target
+                        .policy_root()
+                        .join(&c.primary().rel)
+                        .display()
+                        .to_string()
+                }),
+            })
+        })
+        .collect()
 }
 
 pub fn status(target: &Target) -> Result<SeedingStatus, String> {
@@ -1040,6 +1124,7 @@ fn status_of(target: &Target, selection: &Selection) -> SeedingStatus {
         config_path: target.config_path().display().to_string(),
         components,
         counts,
+        orphaned: orphaned_with(target, selection, &lock),
     }
 }
 
@@ -1165,11 +1250,16 @@ pub struct SeedingPlan {
     pub blocked: Vec<Blocked>,
     /// The enabled set after the apply.
     pub enabled_after: Vec<String>,
+    /// Orphaned `internal` components a disable names (P03-R05-F06): they
+    /// are switched off like any other (an unchanged copy ax wrote is
+    /// removed, a changed one moved to the inactive folder).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub retire_internal: Vec<String>,
 }
 
 impl SeedingPlan {
     pub fn is_noop(&self) -> bool {
-        self.activate.is_empty() && self.deactivate.is_empty()
+        self.activate.is_empty() && self.deactivate.is_empty() && self.retire_internal.is_empty()
     }
 
     pub fn is_blocked(&self) -> bool {
@@ -1300,6 +1390,7 @@ pub fn plan(
             .map(|(key, reason)| Blocked { key, reason })
             .collect(),
         enabled_after: want.into_iter().collect(),
+        retire_internal: Vec::new(),
     })
 }
 
@@ -1362,7 +1453,27 @@ pub fn plan_request(
             .collect())
     };
     let mut enable = resolve(&request.enable)?;
-    let mut disable = resolve(&request.disable)?;
+    // A disable may name an orphaned `internal` component (P03-R05-F06): the
+    // target no longer sees it, but it can still switch it off.
+    let mut retire = BTreeSet::new();
+    let mut disable_ids = Vec::new();
+    for id in &request.disable {
+        match resolve_key_for(scope, audiences, kind, id) {
+            Ok(key) => disable_ids.push(key),
+            Err(err) => {
+                let orphan = resolve_key_for(scope, Audiences::WITH_INTERNAL, kind, id)
+                    .ok()
+                    .filter(|key| internal_outside(target).any(|c| &c.key == key));
+                match orphan {
+                    Some(key) => {
+                        retire.insert(key);
+                    }
+                    None => return Err(err),
+                }
+            }
+        }
+    }
+    let mut disable: BTreeSet<String> = disable_ids.into_iter().collect();
     if let Some(which) = &request.enable_all {
         enable.extend(every(which)?);
     }
@@ -1386,7 +1497,7 @@ pub fn plan_request(
             .as_str()
             .to_string(),
     };
-    plan(
+    let mut plan = plan(
         target,
         &desired,
         &label,
@@ -1394,7 +1505,9 @@ pub fn plan_request(
             with_deps: request.with_deps,
             cascade: request.cascade,
         },
-    )
+    )?;
+    plan.retire_internal = retire.into_iter().collect();
+    Ok(plan)
 }
 
 /// A rule or skill the user wrote themselves can satisfy a dependency.
@@ -1495,7 +1608,12 @@ pub fn apply(target: &Target, plan: &SeedingPlan) -> Result<ApplyReport, String>
     for key in &plan.activate {
         selection.set(key, true, at);
     }
-    for key in plan.deactivate.iter().chain(&plan.cascaded) {
+    for key in plan
+        .deactivate
+        .iter()
+        .chain(&plan.cascaded)
+        .chain(&plan.retire_internal)
+    {
         selection.set(key, false, at);
     }
     if !plan.profile.is_empty() {
@@ -1504,7 +1622,133 @@ pub fn apply(target: &Target, plan: &SeedingPlan) -> Result<ApplyReport, String>
     // The desired state is durable before any file changes.
     write_selection(target, &selection)?;
     let explicit: BTreeSet<String> = plan.activate.iter().cloned().collect();
-    reconcile_locked(target, &selection, &explicit, false)
+    let mut report = reconcile_locked(target, &selection, &explicit, false)?;
+    if !plan.retire_internal.is_empty() {
+        retire_internal_locked(target, &plan.retire_internal, &mut report)?;
+    }
+    Ok(report)
+}
+
+/// Switch off orphaned `internal` components the way a disable switches off
+/// any component: an unchanged copy ax wrote is removed, a changed one is
+/// moved to the inactive folder (never deleted).
+fn retire_internal_locked(
+    target: &Target,
+    keys: &[String],
+    report: &mut ApplyReport,
+) -> Result<(), String> {
+    let mut lock = read_lock(target);
+    for key in keys {
+        let Some(c) = find_for(target.scope(), Audiences::WITH_INTERNAL, key) else {
+            continue;
+        };
+        let disk = disk_state_with(target, c, &lock);
+        // Without a lock record ax cannot prove the file is its own copy.
+        let disk = DiskState {
+            active_managed: disk.active_managed && lock.components.contains_key(key),
+            ..disk
+        };
+        if let Err(err) = ensure_inactive(target, c, &disk, &mut lock, report) {
+            report.warnings.push(format!("{key}: {err}"));
+        }
+    }
+    write_lock(target, &lock)
+}
+
+/// What [`remove_internal`] did (or, as a dry run, would do).
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanRemoval {
+    pub dry_run: bool,
+    /// Files removed: unchanged copies ax wrote (their hash is the one the
+    /// lock recorded, or the bundled template's).
+    pub removed: Vec<String>,
+    /// Files kept because they differ from what ax wrote, or ax has no lock
+    /// record for them. Never removed.
+    pub kept: Vec<String>,
+    /// Components whose every ax-written file is gone; their lock and
+    /// selection entries are dropped.
+    pub released: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Remove the unchanged, ax-written copies of orphaned `internal`
+/// components (P03-R05-F06). A file whose hash is not one ax wrote (the
+/// lock) or the bundled template, or one ax has no lock record for, is
+/// kept and reported; kept copies in the inactive folder are the user's and
+/// are never touched. With `dry_run` nothing changes.
+pub fn remove_internal(target: &Target, dry_run: bool) -> Result<OrphanRemoval, String> {
+    let mut out = OrphanRemoval {
+        dry_run,
+        ..OrphanRemoval::default()
+    };
+    if !target.exists() {
+        return Ok(out);
+    }
+    let _guard = if dry_run {
+        None
+    } else {
+        Some(ApplyGuard::take(target)?)
+    };
+    let mut lock = read_lock(target);
+    let mut selection = read_selection(target);
+    let root = target.policy_root();
+    let history = target.history_path();
+    let orphans: Vec<&'static Component> = internal_outside(target).collect();
+    for c in orphans {
+        let entry = lock.components.get(&c.key).cloned();
+        let mut kept_any = false;
+        let mut removed_any = false;
+        for file in &c.bodies {
+            let path = root.join(&file.rel);
+            let Some(hash) = file_hash(&path) else {
+                continue;
+            };
+            let ours = entry.is_some() && known_hashes(file, entry.as_ref()).contains(&hash);
+            if !ours {
+                kept_any = true;
+                out.kept.push(path.display().to_string());
+                continue;
+            }
+            if !dry_run {
+                if let Err(e) = std::fs::remove_file(&path) {
+                    kept_any = true;
+                    out.warnings.push(format!("{}: {e}", path.display()));
+                    continue;
+                }
+            }
+            removed_any = true;
+            out.removed.push(path.display().to_string());
+        }
+        if kept_any || (!removed_any && entry.is_none()) {
+            continue;
+        }
+        out.released.push(c.key.clone());
+        if dry_run {
+            continue;
+        }
+        remove_empty_dirs(&root, &c.primary().rel);
+        let mut mirror = ApplyReport::default();
+        if let Err(err) = remove_mirror(target, c, &lock, &mut mirror) {
+            out.warnings.push(format!("{}: {err}", c.key));
+        }
+        if removed_any {
+            for (kind, id) in history_ids(target, c).into_iter().take(1) {
+                let _ = crate::history::note_removed(&history, kind, &id);
+            }
+        }
+        lock.components.remove(&c.key);
+        if let Some(selection) = selection.as_mut() {
+            selection.map_mut(c.kind).remove(&c.id);
+        }
+    }
+    if !dry_run && !out.released.is_empty() {
+        write_lock(target, &lock)?;
+        if let Some(selection) = &selection {
+            write_selection(target, selection)?;
+        }
+    }
+    Ok(out)
 }
 
 /// Make the files follow the saved selection. Never writes a component the
@@ -2033,10 +2277,16 @@ pub fn export(target: &Target) -> Result<SelectionExport, String> {
 
 /// The enabled set an export stands for, and the ids this ax does not know
 /// (skipped with a warning, so an export from a newer ax still imports).
+///
+/// Ids resolve in the catalog the target sees ([`audiences`], P03-R05-F15):
+/// an `internal` id imports into a target that opted in, and counts as
+/// unknown elsewhere.
 pub fn desired_from_export(
-    scope: SeedScope,
+    target: &Target,
     export: &SelectionExport,
 ) -> Result<(BTreeSet<String>, Vec<String>), String> {
+    let scope = target.scope();
+    let audiences = audiences(target);
     if export.format != EXPORT_FORMAT {
         return Err(format!(
             "not an ax seeding export (format '{}')",
@@ -2057,7 +2307,7 @@ pub fn desired_from_export(
     ] {
         for id in ids {
             let key = key_of(kind, id);
-            if find(scope, &key).is_some() {
+            if find_for(scope, audiences, &key).is_some() {
                 desired.insert(key);
             } else {
                 unknown.push(key);

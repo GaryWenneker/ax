@@ -28,25 +28,9 @@ ax is actively developed. **Do not rely on cached knowledge of ax features.** `a
 
 ## Tool reference
 
-| When | Call |
-|---|---|
-| Start of turn (always) | `ax_preflight` |
-| Session start / version check | `ax_status` |
-| Code architecture, how something works | `ax_explore`, `ax_search`, `ax_node` |
-| Impact analysis before changes | `ax_impact`, `ax_callers`, `ax_callees` |
-| Which tests are affected by changes | `ax_affected` |
-| Architecture overview: communities, god nodes, surprising links | `ax_insights` |
-| Full Markdown architecture report | `ax_report` |
-| Pre-write policy guard (CRITICAL rules) | `ax_guard` (`path` + `operation`; also `paths[]` / `action`) |
-| Correlate editor/linter diagnostics with the graph | `ax_diagnostics` (pass `diagnostics[]` gathered from the IDE) |
-| Capture durable rules | `ax_policy_capture` |
-| Incremental re-index after edits | `ax_sync` |
-| Full index rebuild | `ax_index({ "force": true })` |
-| LSP status / Exact-edge enrich | `ax_lsp` (`action`: `status` \| `enrich`) |
-| Quality gate / CI evaluate | `ax_ship` (`mode`: `evaluate` \| `ci`) |
-| Refresh policy from `.agents/` | `ax_policy_index` |
-| Store / search memories | `ax_remember` / `ax_recall` |
-| Build task context | `ax_context` |
+{{ax:tool_reference}}
+
+Arguments worth knowing: `ax_guard` takes `path` + `operation` (also `paths[]` / `action`); `ax_index` with `force: true` rebuilds the whole index; `ax_lsp` takes `action` (`status` | `enrich`); `ax_ship` takes `mode` (`evaluate` | `ci`); `ax_diagnostics` takes the `diagnostics[]` gathered from the IDE; `ax_expand` takes the id from a reply's footer.
 
 **Prefer MCP over shell:** When ax MCP is connected, call these tools directly — do **not** run `ax sync` / `ax lsp` / `ax ship --ci` / `ax policy index` / `ax remember` via the terminal. Shell CLI is for CLI-only projects, `Mode: CLI` (MCP unreachable), or ops with no MCP tool (install, upgrade, web, share, ship --watch).
 
@@ -54,7 +38,7 @@ ax is actively developed. **Do not rely on cached knowledge of ax features.** `a
 
 Prefer MCP when connected. When MCP is unavailable or the project is CLI-only (`ax install --mode cli-only`), use the CLI equivalents — do not skip the workflow: `ax preflight` (or `ax turn begin`), `ax explore` / `ax query` / `ax node`, `ax policy guard <path>`, `ax policy capture` / `ax policy skill`, `ax session` / `ax turn`, `ax sync`, `ax remember --trigger` / `ax recall --cue` / `ax history --depth archive` / `ax remember --confirm`. See `.agents/skills/ax-cli/SKILL.md` when present. Any MCP tool is `ax tool <name> --args '<json>'` (`ax tool --list`). Every CLI call joins a registered session (its id is in `<ax_chat session=…>`), so logging, sessions and turns fill as they do over MCP; keep one chat in one session with `--session <id>` or `AX_SESSION=<id>`, `ax preflight` also closes the previous turn, writing its memory, and opens the next; `ax turn finish --outcome-stdin` adds the outcome.
 
-**No MCP and no CLI:** If neither the ax MCP tools nor the `ax` command work, keep the work as offline events instead of losing it. Read `.ax/offline/protocol.md` when it exists. Take `project_id` from `.ax/offline/manifest.json` (use `offline:unresolved-project` when it is missing or null). For each decision, lesson, plan step, test result you actually ran, or session note, create `.ax/offline/pending/<uuid>.json` with `"protocol": "ax.offline"`, `"schema_version": 1`, `"event_id": "<uuid>"`, `"event_type"` (for example `decision.recorded`), `"publication": "marker"`, `project_id`, `"stream_id": "offline:<agent>-<random>"`, `"sequence"` counting from 0, `"source": {"agent": "<agent>"}` and `payload` (`body` for a decision), then create `.ax/offline/pending/<uuid>.ready.json` with `{"protocol": "ax.offline.ready", "schema_version": 1, "event_id": "<uuid>"}`. Reuse the session, turn, spec, plan and step ids you have; prefix an id you invent with `offline:`. Never put credentials in an event and never edit a published one. Report `AX: OFFLINE` once; if the folder cannot be written, report `AX: UNPERSISTED`. A policy or authorization refusal is `AX: BLOCKED` and never a reason to fall back. ax imports each event once when it runs again.
+**No transport works:** If neither the ax MCP tools nor the `ax` command (the CLI) work, and REST is not configured (no remote ax host) or does not answer either, keep the work as offline events instead of losing it. Read `.ax/offline/protocol.md` when it exists. Take `project_id` from `.ax/offline/manifest.json` (use `offline:unresolved-project` when it is missing or null). For each decision, lesson, plan step, test result you actually ran, or session note, create `.ax/offline/pending/<uuid>.json` with `"protocol": "ax.offline"`, `"schema_version": 1`, `"event_id": "<uuid>"`, `"event_type"` (for example `decision.recorded`), `"publication": "marker"`, `project_id`, `"stream_id": "offline:<agent>-<random>"`, `"sequence"` counting from 0, `"source": {"agent": "<agent>"}` and `payload` (`body` for a decision), then create `.ax/offline/pending/<uuid>.ready.json` with `{"protocol": "ax.offline.ready", "schema_version": 1, "event_id": "<uuid>"}`. Reuse the session, turn, spec, plan and step ids you have; prefix an id you invent with `offline:`. Never put credentials in an event and never edit a published one. Report `AX: OFFLINE` once; if the folder cannot be written, report `AX: UNPERSISTED`. A policy or authorization refusal is `AX: BLOCKED` and never a reason to fall back. ax imports each event once when it runs again.
 
 ## Hard rules
 

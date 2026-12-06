@@ -44,8 +44,14 @@ fn codes(list: &[ErrorCode]) -> String {
 }
 
 /// How an agent discovers what a transport offers, in the words of the
-/// transport reference.
+/// transport reference, for a build without optional features.
 pub fn discovery_hint(transport: Transport) -> String {
+    discovery_hint_for(transport, &reference::no_features)
+}
+
+/// [`discovery_hint`] for these features: a registry REST route's OpenAPI
+/// document is named only when the route's feature is on.
+pub fn discovery_hint_for(transport: Transport, feature_enabled: &dyn Fn(&str) -> bool) -> String {
     match transport {
         Transport::Mcp => format!("`{}`", reference::mcp::LIST_METHOD),
         Transport::Cli => format!("`{}`", reference::cli::LIST_COMMAND),
@@ -55,7 +61,10 @@ pub fn discovery_hint(transport: Transport) -> String {
                 reference::mcp::LIST_METHOD,
                 reference::rest::MCP_ROUTE
             )];
-            for cap in ax_capability::CAPABILITIES {
+            for cap in ax_capability::CAPABILITIES
+                .iter()
+                .filter(|c| reference::feature_on(c, feature_enabled))
+            {
                 if let Some(doc) = cap.rest.and_then(|r| reference::rest::openapi_path(r.path)) {
                     let hint = format!("`GET {doc}` where the host serves it");
                     if !hints.contains(&hint) {
@@ -93,10 +102,57 @@ fn condition(position: usize) -> String {
     }
 }
 
+/// The label of the line that lists how refusals look today.
+pub const DENIALS_LABEL: &str = "Refusals look like this today";
+
+/// HTTP refusals of a remote ax host, verbatim from
+/// `ax-mcp/src/remote/server.rs` (`error`, `challenge`, the tool gates of
+/// `post_request`): the status and the `error` message of the body.
+pub const HTTP_DENIALS: &[(u16, &str)] = &[
+    (401, "Authentication required"),
+    (403, "Access denied"),
+    (403, "Origin is not allowed"),
+    (403, "Insufficient client scope"),
+    (403, "Tool is unavailable remotely"),
+    (403, "Remote policy writes must remain project-local"),
+    (403, "Remote seeding changes must remain project-local"),
+];
+
+/// The tool reply a remote host gives a call that needs the write grant
+/// (`isError: true` inside a 200 JSON-RPC reply; `post_request`).
+pub const WRITE_GRANT_DENIAL: &str =
+    "This tool needs ax:write and an explicit project write grant.";
+
+/// How a refusal looks today, before the taxonomy codes are emitted
+/// (P03-R05-F07). Every one of them is BLOCKED.
+pub fn denials_today(feature_enabled: &dyn Fn(&str) -> bool) -> String {
+    let http: Vec<String> = HTTP_DENIALS
+        .iter()
+        .map(|(status, message)| format!("{status} `{message}`"))
+        .collect();
+    let mut out = format!(
+        "{DENIALS_LABEL} (the codes above are not emitted yet), and each is BLOCKED as well: `ax_guard` replies `\"allowed\": false` with `violations` (`ax policy guard <path>` prints them and exits 1); an ax agent hook denies a read or write; a remote ax host answers HTTP {}, or a tool reply with `isError: true` and `{WRITE_GRANT_DENIAL}`",
+        http.join(", ")
+    );
+    if let Some(codes) = reference::intelligence_denials(feature_enabled) {
+        out.push_str(&format!(
+            "; `ax_intelligence` fails with the error code {codes}"
+        ));
+    }
+    out.push_str(".\n");
+    out
+}
+
 /// The fallback order MCP → CLI → REST → offline spool, generated from
-/// [`Transport::ALL`] and the transport references. A refusal is named as a
+/// [`Transport::ALL`] and the transport references, for a build without
+/// optional features (what seeded files carry). A refusal is named as a
 /// stop, never as a reason to fall back.
 pub fn fallback_order() -> String {
+    fallback_order_for(&reference::no_features)
+}
+
+/// [`fallback_order`] for these features.
+pub fn fallback_order_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     let mut chain: Vec<&str> = Transport::ALL.iter().map(|t| t.label()).collect();
     chain.push(OFFLINE_STEP);
     let mut out = format!(
@@ -120,7 +176,7 @@ pub fn fallback_order() -> String {
             n + 1,
             transport.label(),
             condition(n),
-            discovery_hint(*transport),
+            discovery_hint_for(*transport, feature_enabled),
         ));
     }
     out.push_str(&format!(
@@ -132,6 +188,11 @@ pub fn fallback_order() -> String {
         "A refusal is not a fallback trigger: {} (a policy, permission or credential denial) is BLOCKED. Report it and stop that operation; never retry it over another transport or through the offline spool. After `{}`, check whether the call took effect before any retry.\n",
         codes(&REFUSALS),
         ErrorCode::TimeoutUncertain.as_str()
+    ));
+    out.push_str(&denials_today(feature_enabled));
+    out.push_str(&format!(
+        "The full reference of every transport, for the ax you run: `{} --transport all` (CLI); the ax MCP server sends the compact version with its instructions.\n",
+        reference::cli::REFERENCE_COMMAND
     ));
     out
 }
@@ -261,6 +322,51 @@ mod tests {
         // The refusal rule comes after every step, so no step reads as an
         // exception to it.
         assert!(position(&text, "A refusal") > position(&text, "4. Offline spool"));
+    }
+
+    #[test]
+    fn todays_denial_shapes_are_listed_as_blocked() {
+        // P03-R05-F07: the taxonomy codes are not emitted yet, so the rule
+        // also names the refusals an agent really sees.
+        let off = fallback_order();
+        let on = fallback_order_for(&|_| true);
+        for text in [&off, &on] {
+            let line = text
+                .lines()
+                .find(|l| l.starts_with(DENIALS_LABEL))
+                .expect("denials line");
+            assert!(line.contains("BLOCKED"), "{line}");
+            assert!(line.contains("`ax_guard`") && line.contains("`\"allowed\": false`"));
+            assert!(line.contains("`ax policy guard <path>`"));
+            for (status, message) in HTTP_DENIALS {
+                assert!(line.contains(&format!("{status} `{message}`")), "{message}");
+            }
+            assert!(line.contains(WRITE_GRANT_DENIAL));
+            assert!(position(text, DENIALS_LABEL) > position(text, "A refusal is not"));
+        }
+        let off_line = off.lines().find(|l| l.starts_with(DENIALS_LABEL)).unwrap();
+        let on_line = on.lines().find(|l| l.starts_with(DENIALS_LABEL)).unwrap();
+        for code in reference::INTELLIGENCE_DENIAL_CODES {
+            assert!(on_line.contains(&format!("`{code}`")), "{code}");
+        }
+        assert!(!off_line.contains("ax_intelligence"), "{off_line}");
+    }
+
+    #[test]
+    fn the_openapi_hint_follows_the_feature() {
+        // P03-R04 observation: without the feature, the OpenAPI document of
+        // the intelligence route is not named.
+        assert!(!fallback_order().contains("/v1/openapi/"));
+        assert!(!discovery_hint(Transport::Rest).contains("/v1/openapi/"));
+        assert!(fallback_order_for(&|_| true).contains("/v1/openapi/intelligence.json"));
+    }
+
+    #[test]
+    fn the_fallback_points_to_the_reference_command() {
+        assert!(fallback_order().contains(&format!(
+            "`{} --transport all`",
+            reference::cli::REFERENCE_COMMAND
+        )));
     }
 
     #[test]

@@ -303,11 +303,11 @@ fn base_extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_seeding",
-            "description": "Which optional bundled skills and rules this project uses. ax works without any of them. list (default): every bundled item with its state (enabled, disabled, available), modified/missing/conflict flags, dependencies and the profile. plan: what a request would change, without changing anything. apply: carry the request out (writes or removes files, re-indexes; a file the user changed is moved to .ax/policy-inactive/, never deleted). export: the selection as JSON. import: plan (dryRun) or apply an exported selection. A request is a profile (clean, recommended, full, custom, existing) or select (exact ids), then enable/disable ids, enableAll/disableAll (rule, skill or all), withDeps, cascade.",
+            "description": "Which optional bundled skills and rules this project uses. ax works without any of them. list (default): every bundled item with its state (enabled, disabled, available), modified/missing/conflict flags, dependencies and the profile. plan: what a request would change, without changing anything. apply: carry the request out (writes or removes files, re-indexes; a file the user changed is moved to .ax/policy-inactive/, never deleted). export: the selection as JSON. import: plan (dryRun) or apply an exported selection. list also names orphaned internal items (internal, no longer managed for this audience); disable switches one off, and remove_internal removes the unchanged copies ax wrote of them (dryRun: only report; a changed file is kept). A request is a profile (clean, recommended, full, custom, existing) or select (exact ids), then enable/disable ids, enableAll/disableAll (rule, skill or all), withDeps, cascade.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "plan", "apply", "export", "import"] },
+                    "action": { "type": "string", "enum": ["list", "plan", "apply", "export", "import", "remove_internal"] },
                     "scope": { "type": "string", "enum": ["project", "machine"], "description": "project (default) or this machine's ~/.ax" },
                     "kind": { "type": "string", "enum": ["rule", "skill"], "description": "list: only this kind; plan/apply: how bare ids resolve" },
                     "profile": { "type": "string", "enum": ["clean", "recommended", "full", "custom", "existing"] },
@@ -319,7 +319,7 @@ fn base_extra_tools() -> Vec<Value> {
                     "withDeps": { "type": "boolean", "description": "Enable what newly enabled items need" },
                     "cascade": { "type": "boolean", "description": "Switch off what needs an item that is switched off" },
                     "selection": { "type": "object", "description": "import: an object written by export" },
-                    "dryRun": { "type": "boolean", "description": "import: plan only" }
+                    "dryRun": { "type": "boolean", "description": "import: plan only; remove_internal: report only" }
                 }
             }
         }),

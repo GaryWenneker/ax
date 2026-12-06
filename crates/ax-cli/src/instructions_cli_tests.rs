@@ -48,11 +48,28 @@ fn texts() -> Vec<(String, String)> {
             format!("sections {l}"),
             instructions::managed_sections(t, Audiences::WITH_INTERNAL),
         ));
+        out.push((
+            format!("tool reference {l}"),
+            instructions::tool_reference(t, &built),
+        ));
     }
     out.push(("fallback order".into(), instructions::fallback_order()));
     out.push((
+        "fallback order (this build)".into(),
+        instructions::fallback_order_for(&built),
+    ));
+    out.push((
         "compact bootstrap".into(),
         instructions::compact_bootstrap(),
+    ));
+    out.push((
+        "compact bootstrap (this build)".into(),
+        instructions::compact_bootstrap_for(&built),
+    ));
+    out.push(("cli lifecycle".into(), instructions::cli_lifecycle()));
+    out.push((
+        "reference document".into(),
+        instructions::reference_document(&Transport::ALL, &built),
     ));
     out.push((
         "offline procedure".into(),
@@ -177,6 +194,7 @@ fn every_command_the_instructions_name_is_in_the_clap_tree() {
             "ax turn finish --outcome-stdin",
             "ax mcp remote serve --config <file>",
             "ax doctor --capabilities",
+            "ax instructions --transport all",
         ] {
             assert!(
                 checked.contains(expected),
@@ -270,5 +288,28 @@ fn the_checker_refuses_what_does_not_exist() {
         ] {
             assert!(check(&root, good).is_ok(), "{good}");
         }
+    });
+}
+
+/// P03-R05-F03: `ax instructions` takes every transport name the reference
+/// knows, and `--json`.
+#[test]
+fn the_instructions_command_takes_every_transport() {
+    use clap::Parser;
+    on_big_stack(|| {
+        for name in ["mcp", "cli", "rest", "all"] {
+            assert!(Transport::named(name).is_some(), "{name}");
+            for args in [
+                vec!["ax", "instructions", "--transport", name],
+                vec!["ax", "instructions", "--transport", name, "--json"],
+            ] {
+                assert!(
+                    Cli::try_parse_from(args.iter().copied()).is_ok(),
+                    "{args:?}"
+                );
+            }
+        }
+        assert!(Cli::try_parse_from(["ax", "instructions"]).is_ok());
+        assert!(Cli::try_parse_from(["ax", "instructions", "--transport", "grpc"]).is_err());
     });
 }

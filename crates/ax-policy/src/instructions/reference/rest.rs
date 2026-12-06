@@ -11,8 +11,12 @@
 //! - bearer auth, scopes and grants: `ax-mcp/src/remote/auth.rs`
 //!   (`bearer_token`, `Principal::permits/can_write/can_admin`) and `authorize`
 //!   in `remote/server.rs` (client tokens never carry `ax:admin`);
-//! - MCP route checks and status codes: `post_request`, `check_transport`,
-//!   `check_modern_headers`, `delete` in `remote/server.rs`;
+//! - MCP route checks and status codes: `post_request` (500 `Ax tool failed`,
+//!   503 with `Retry-After: 5` while the project is re-indexed, 504 with
+//!   `"running": true` for a mutating admin call), `complete_result` (500
+//!   `Ax request failed`), `initialize` (500 `Cannot initialize MCP`),
+//!   `check_transport`, `check_modern_headers`, `delete` in
+//!   `remote/server.rs`;
 //! - intelligence route status codes and error body:
 //!   `ax-mcp/src/remote/intelligence_rest.rs` (`status_of`, `error_body`,
 //!   `openapi`, `query_args`) and `intelligence_rest` in `remote/server.rs`;
@@ -233,7 +237,7 @@ pub fn errors_text() -> String {
 pub fn errors_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     let mut out = String::from("### Status codes, pagination and retry (REST)\n");
     out.push_str(&format!(
-        "- `{MCP_ROUTE}`: 200 with the JSON-RPC reply (a failed tool is `isError: true` inside it; an unknown method is JSON-RPC error -32601); 202 for `notifications/initialized`; 400 malformed request; 401 no or invalid token (with a `WWW-Authenticate: Bearer` challenge naming the scope); 403 no project grant, origin not allowed, insufficient client scope, or `Tool is unavailable remotely`; 404 unknown project or session; 405 `DELETE` with the stateless protocol; 406 `Accept` lacks a required type; 415 wrong `Content-Type`; 429 busy or rate limited; 504 `Ax tool timed out` (outcome unknown). An HTTP-level error body is `{{\"error\": \"<message>\"}}`.\n"
+        "- `{MCP_ROUTE}`: 200 with the JSON-RPC reply (a failed tool is `isError: true` inside it; an unknown method is JSON-RPC error -32601); 202 for `notifications/initialized`; 400 malformed request; 401 no or invalid token (with a `WWW-Authenticate: Bearer` challenge naming the scope); 403 no project grant, origin not allowed, insufficient client scope, or `Tool is unavailable remotely`; 404 unknown project or session; 405 `DELETE` with the stateless protocol; 406 `Accept` lacks a required type; 415 wrong `Content-Type`; 429 busy or rate limited; 500 a fault on the host (`Ax tool failed`, `Ax request failed`, `Cannot initialize MCP`); 503 the project is being re-indexed (body `{{\"error\": \"<message>\", \"reindexing\": true}}`, header `Retry-After: 5`); 504 `Ax tool timed out` (outcome unknown), or, for an admin call that changes the project (an index run, for example), the body `{{\"error\": \"The operation is still running on the server\", \"running\": true}}`: the operation goes on after the request ended. An HTTP-level error body is `{{\"error\": \"<message>\"}}`.\n"
     ));
     let rest_routes: Vec<&Capability> = reachable(feature_enabled)
         .filter(|c| c.rest.is_some())
@@ -269,10 +273,10 @@ pub fn errors_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     }
     out.push('\n');
     out.push_str(
-        "- Retry only an idempotent call: on the MCP route a tool listed below, on a REST route a read action over `GET`. Retry only on 429, 504, or 502 with a provider code such as `provider_unavailable`, with exponential backoff and jitter and a small attempt limit.\n",
+        "- Retry only an idempotent call: on the MCP route a tool listed below, on a REST route a read action over `GET`. Retry only on 429, 503, 504 without `\"running\": true`, or 502 with a provider code such as `provider_unavailable`, with exponential backoff and jitter and a small attempt limit. After a 503, wait at least the seconds its `Retry-After` header names.\n",
     );
     out.push_str(
-        "- Never retry a write automatically: after a 504 its outcome is unknown, so read the state first.\n",
+        "- Never retry a write automatically: after a 504 its outcome is unknown, so read the state first. A 504 with `\"running\": true` is never retried: the operation is still running; read its state later.\n",
     );
     let idempotent = ids(reachable(feature_enabled).filter(|c| c.idempotent));
     list_line(&mut out, "Idempotent (safe to retry)", &idempotent);

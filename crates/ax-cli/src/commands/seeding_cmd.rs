@@ -87,6 +87,10 @@ pub struct ConfigureArgs {
     /// Apply a selection written by --export
     #[arg(long, value_name = "FILE")]
     pub import: Option<PathBuf>,
+    /// Remove the unchanged copies ax wrote of internal items this target no
+    /// longer receives (a changed file is kept); with --dry-run, only show them
+    #[arg(long, conflicts_with_all = ["export", "import", "profile", "select", "enable", "disable"])]
+    pub remove_internal: bool,
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -216,11 +220,11 @@ fn init_request(options: &InitSeeding, scope: SeedScope) -> Result<Request, Stri
     })
 }
 
-fn import_request(file: &Path, scope: SeedScope) -> Result<Request, String> {
+fn import_request(file: &Path, target: &Target) -> Result<Request, String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
     let export: SelectionExport =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    let (desired, unknown) = seeding::desired_from_export(scope, &export)?;
+    let (desired, unknown) = seeding::desired_from_export(target, &export)?;
     if !unknown.is_empty() {
         eprintln!(
             "{}",
@@ -243,6 +247,9 @@ fn import_request(file: &Path, scope: SeedScope) -> Result<Request, String> {
 
 pub async fn run_configure(args: ConfigureArgs) -> Result<(), String> {
     let target = target_of(args.path.clone(), args.machine)?;
+    if args.remove_internal {
+        return remove_internal(&target, args.dry_run, args.json);
+    }
     if let Some(dest) = &args.export {
         let export = seeding::export(&target)?;
         let text = serde_json::to_string_pretty(&export).map_err(|e| e.to_string())? + "\n";
@@ -263,7 +270,7 @@ pub async fn run_configure(args: ConfigureArgs) -> Result<(), String> {
         || !args.disable.is_empty()
         || args.import.is_some();
     let request = if let Some(file) = &args.import {
-        let mut r = import_request(file, target.scope())?;
+        let mut r = import_request(file, &target)?;
         r.with_deps |= args.with_deps;
         r.cascade = args.cascade;
         r
@@ -291,6 +298,42 @@ pub async fn run_configure(args: ConfigureArgs) -> Result<(), String> {
     };
     let plan = seeding::plan_request(&target, &request, None)?;
     run_plan(&target, plan, args.dry_run, args.json, args.yes || !asked).await
+}
+
+/// `ax configure --remove-internal`: remove the unchanged, ax-written copies
+/// of internal items this target no longer receives (P03-R05-F06).
+fn remove_internal(target: &Target, dry_run: bool, json: bool) -> Result<(), String> {
+    let out = seeding::remove_internal(target, dry_run)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    if out.removed.is_empty() && out.kept.is_empty() && out.released.is_empty() {
+        println!("{}", dim("No internal items to remove."));
+        return Ok(());
+    }
+    let verb = if dry_run { "Would remove" } else { "Removed" };
+    for path in &out.removed {
+        println!("{}", ok_line(format!("{verb} {path}")));
+    }
+    for path in &out.kept {
+        println!(
+            "{}",
+            warn_line(format!(
+                "Kept {path}: it differs from what ax wrote (or ax has no record of writing it)"
+            ))
+        );
+    }
+    for w in &out.warnings {
+        println!("{}", warn_line(w));
+    }
+    if dry_run {
+        println!("{}", dim("Dry run: nothing was changed."));
+    }
+    Ok(())
 }
 
 /// Print a plan, then apply it unless it is a dry run, blocked or declined.
@@ -495,6 +538,7 @@ fn print_list(
                 "profile": status.profile,
                 "counts": status.counts,
                 "items": rows,
+                "orphaned": status.orphaned,
             }))
             .unwrap_or_default()
         );
@@ -524,6 +568,33 @@ fn print_list(
             last = group;
         }
         println!("    {} {}", mark(row), line_of(row));
+    }
+    let orphans: Vec<_> = status
+        .orphaned
+        .iter()
+        .filter(|o| kind.is_none_or(|k| k == o.kind))
+        .collect();
+    if !orphans.is_empty() {
+        println!("  {}", "not managed here".yellow().bold());
+        for o in &orphans {
+            let mut tags = vec![seeding::ORPHAN_NOTE.to_string()];
+            if o.modified {
+                tags.push("modified".into());
+            }
+            if o.inactive {
+                tags.push("kept copy in the inactive folder".into());
+            }
+            println!(
+                "    {} {} {}",
+                "[?]".dimmed(),
+                o.id.cyan(),
+                dim(format!("({})", tags.join("; ")))
+            );
+        }
+        println!(
+            "  {}",
+            dim("Switch one off with `ax rules disable <id>` (or `ax skills disable <id>`); `ax configure --remove-internal` removes the unchanged copies ax wrote.")
+        );
     }
     println!(
         "  {}",
@@ -738,10 +809,19 @@ fn print_plan(plan: &SeedingPlan) {
     section("Switched off with it (--cascade)", &plan.cascaded, |k| {
         format!("- {}", k.yellow())
     });
+    section(
+        "Switch off (internal, no longer managed for this audience)",
+        &plan.retire_internal,
+        |k| format!("- {}", k.yellow()),
+    );
     for b in &plan.blocked {
         println!("  {} {} {}", "✗".red().bold(), b.key.bold(), dim(&b.reason));
     }
-    if (!plan.deactivate.is_empty() || !plan.cascaded.is_empty()) && !plan.is_blocked() {
+    if (!plan.deactivate.is_empty()
+        || !plan.cascaded.is_empty()
+        || !plan.retire_internal.is_empty())
+        && !plan.is_blocked()
+    {
         let kept = if plan.scope == SeedScope::Machine {
             "~/.ax/global_policy-inactive/"
         } else {

@@ -3,12 +3,13 @@
 //!
 //! Every invocation and discovery string comes from the transport
 //! references and the capability registry; nothing is hand-written here
-//! except the connecting words. The block is provided for surfaces that want
-//! a short entry point. No seeded file uses it yet: the existing managed
+//! except the connecting words. The MCP server appends it to its
+//! `instructions` (P03-R05-F03), and `ax instructions` prints it before the
+//! full reference. No seeded file carries it yet: the existing managed
 //! blocks keep their full text, so file locations and markers stay as they
 //! are (P05 decides which surface carries which text).
 
-use super::sections::{discovery_hint, OFFLINE_PROTOCOL_PATH, OFFLINE_STEP, REFUSALS};
+use super::sections::{discovery_hint_for, OFFLINE_PROTOCOL_PATH, OFFLINE_STEP, REFUSALS};
 use super::{reference, Transport};
 
 /// The most lines [`compact_bootstrap`] may have.
@@ -36,8 +37,15 @@ fn turn_start_name(transport: Transport) -> Option<String> {
     }
 }
 
-/// The compact bootstrap, at most [`MAX_LINES`] lines, Markdown.
+/// The compact bootstrap, at most [`MAX_LINES`] lines, Markdown, for a
+/// build without optional features.
 pub fn compact_bootstrap() -> String {
+    compact_bootstrap_for(&reference::no_features)
+}
+
+/// [`compact_bootstrap`] for these features (the MCP server and
+/// `ax instructions` pass the features they were built with).
+pub fn compact_bootstrap_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     let mut lines: Vec<String> = vec!["## ax".to_string()];
     let starts: Vec<String> = [Transport::Mcp, Transport::Cli]
         .into_iter()
@@ -59,7 +67,7 @@ pub fn compact_bootstrap() -> String {
         lines.push(format!(
             "- {}{note}: {}.",
             transport.label(),
-            discovery_hint(transport)
+            discovery_hint_for(transport, feature_enabled)
         ));
     }
     let mut chain: Vec<&str> = Transport::ALL.iter().map(|t| t.label()).collect();
@@ -78,6 +86,10 @@ pub fn compact_bootstrap() -> String {
     );
     let places: Vec<String> = FULL_PROCEDURES.iter().map(|p| format!("`{p}`")).collect();
     lines.push(format!("Full procedures: {}.", places.join(", ")));
+    lines.push(format!(
+        "Full reference of every transport for the ax you run: `{} --transport all` (add --json for JSON).",
+        reference::cli::REFERENCE_COMMAND
+    ));
     let mut out = lines.join("\n");
     out.push('\n');
     out
@@ -112,6 +124,7 @@ mod tests {
             "MCP → CLI → REST → Offline spool",
             "BLOCKED",
             "Full procedures:",
+            "`ax instructions --transport all`",
         ] {
             assert!(text.contains(needle), "{needle}: {text}");
         }
@@ -146,7 +159,9 @@ mod tests {
                 );
             } else if span.starts_with("ax ") {
                 assert!(
-                    span == reference::cli::LIST_COMMAND || natives.contains(span),
+                    span == reference::cli::LIST_COMMAND
+                        || span.starts_with(reference::cli::REFERENCE_COMMAND)
+                        || natives.contains(span),
                     "{span} is neither `ax tool` discovery nor a registered native command"
                 );
             } else if let Some(path) = span
@@ -168,6 +183,14 @@ mod tests {
         assert!(reference::reference(Transport::Cli, &all_on)
             .contains(&format!("`{}`", reference::cli::LIST_COMMAND)));
         assert!(reference::reference(Transport::Rest, &all_on).contains(reference::rest::MCP_ROUTE));
+    }
+
+    #[test]
+    fn the_bootstrap_fits_with_every_feature_set() {
+        let on = compact_bootstrap_for(&|_| true);
+        assert!(on.lines().count() <= MAX_LINES, "{on}");
+        assert!(on.contains("/v1/openapi/intelligence.json"));
+        assert!(!compact_bootstrap().contains("/v1/openapi/"));
     }
 
     #[test]

@@ -22,6 +22,11 @@ pub(crate) const NATIVE_LABEL: &str = "- Native subcommands";
 /// The command that lists the tools `ax tool` can call.
 pub const LIST_COMMAND: &str = "ax tool --list";
 
+/// The command that prints this reference for the build it runs in
+/// (`ax-cli/src/commands/instructions_cmd.rs`): `--transport
+/// mcp|cli|rest|all` and `--json`.
+pub const REFERENCE_COMMAND: &str = "ax instructions";
+
 const REMOTE_ONLY: &str =
     "remote-only: served only by a configured remote host, so `ax tool` cannot call it";
 
@@ -134,6 +139,10 @@ pub fn invocation_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
 }
 
 pub fn errors_text() -> String {
+    errors_text_for(&no_features)
+}
+
+pub fn errors_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     let mut out = String::from("### Exit codes (CLI)\n");
     out.push_str("- 0: success.\n");
     out.push_str(
@@ -157,6 +166,15 @@ pub fn errors_text() -> String {
         additive.join(", "),
         kept.join(", ")
     ));
+    out.push_str(
+        "- Refusals today (BLOCKED: report and stop; never retry over another transport): `ax policy guard <path>` prints each violation as `<rule id>: <message>` on stderr and exits 1; `ax tool ax_guard` replies `\"allowed\": false` with `violations`",
+    );
+    if let Some(codes) = super::intelligence_denials(feature_enabled) {
+        out.push_str(&format!(
+            "; `ax intelligence` and `ax tool ax_intelligence` fail with the error code {codes}"
+        ));
+    }
+    out.push_str(".\n");
     out
 }
 
@@ -171,7 +189,7 @@ pub fn reference(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     out.push('\n');
     out.push_str(&invocation_text_for(feature_enabled));
     out.push('\n');
-    out.push_str(&errors_text());
+    out.push_str(&errors_text_for(feature_enabled));
     out.push('\n');
     out.push_str(&exceptions_text(feature_enabled));
     out

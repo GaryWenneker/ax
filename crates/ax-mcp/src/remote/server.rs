@@ -1860,12 +1860,14 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
     capability::is_remote_admin_mutating(name)
 }
 
-/// Whether an `ax_seeding` call changes files: apply, and an import that is
-/// not a dry run.
+/// Whether an `ax_seeding` call changes files: apply, and an import or a
+/// remove_internal that is not a dry run.
 fn seeding_writes(args: &Value) -> bool {
     match args.get("action").and_then(Value::as_str) {
         Some("apply") => true,
-        Some("import") => args.get("dryRun").and_then(Value::as_bool) != Some(true),
+        Some("import") | Some("remove_internal") => {
+            args.get("dryRun").and_then(Value::as_bool) != Some(true)
+        }
         _ => false,
     }
 }
