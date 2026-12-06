@@ -513,11 +513,7 @@ fn write_file(
     legacy_texts: &[u64],
     force: bool,
 ) -> Result<bool, String> {
-    let template = if body.ends_with('\n') {
-        body.to_string()
-    } else {
-        format!("{body}\n")
-    };
+    let template = whole_template(body);
     // P03-C02-A-F01: a file under a link that leads outside the project is
     // the user's; it is noted and left alone.
     let outside = |report: &mut TargetReport, path: PathBuf, e: std::io::Error| {
@@ -698,6 +694,226 @@ fn cli_kept_reason(state: &Refresh) -> Option<String> {
                 .to_string(),
         ),
         other => other.reason(),
+    }
+}
+
+/// The text of a whole file ax owns: `body` ending in a line break.
+fn whole_template(body: &str) -> String {
+    if body.ends_with('\n') {
+        body.to_string()
+    } else {
+        format!("{body}\n")
+    }
+}
+
+/// What ax writes at one CLI-only surface.
+enum CliText {
+    /// An unstamped block (with markers) in a shared file.
+    Block(String),
+    /// The unstamped text of a whole file, and the texts earlier releases
+    /// wrote there.
+    File(String, &'static [u64]),
+}
+
+/// The CLI-only text for the surface at `rel` (a path of the vendor table,
+/// `ax_policy::instructions::reference::vendors`), as an install with
+/// `learned` writes it. `None` for a path that is no CLI-only surface.
+fn cli_surface(rel: &str, learned: bool) -> Option<CliText> {
+    let block = |template: &str| Some(CliText::Block(learned_block(&rendered(template), learned)));
+    let file = |template: &str, texts: &'static [u64]| {
+        Some(CliText::File(
+            whole_template(&learned_file(&rendered(template), learned)),
+            texts,
+        ))
+    };
+    match rel {
+        "AGENTS.md" | ".claude/CLAUDE.md" => block(AGENTS_SNIPPET),
+        "GEMINI.md" => block(GEMINI_SNIPPET),
+        ".windsurfrules" => block(WINDSURF_SNIPPET),
+        ".github/copilot-instructions.md" => block(COPILOT_INSTRUCTIONS),
+        ".clinerules" | CLINE_FOLDER_RULE => block(CLINE_RULES),
+        ".agents/skills/ax-cli/SKILL.md" => file(AGENTS_SKILL, legacy::CLI_AGENTS_SKILL),
+        ".github/skills/ax-cli/SKILL.md" => file(COPILOT_SKILL, legacy::CLI_COPILOT_SKILL),
+        ".cursor/rules/ax-cli.mdc" => file(CURSOR_RULE, legacy::CLI_CURSOR_RULE),
+        ".continue/rules/ax-cli.md" => file(CONTINUE_RULE, legacy::CLI_CONTINUE_RULE),
+        ".claude/rules/ax-cli.md" => file(CLAUDE_RULE, legacy::CLI_CLAUDE_RULE),
+        _ => None,
+    }
+}
+
+/// The CLI-only surfaces of `integration`, with the exact text ax writes,
+/// for a manual setup (`ax instructions --integration <name> --mode
+/// cli-only`). The texts are those of `project_root` (its Learned Memory
+/// setting) when given. `None` for an unknown integration.
+pub fn manual_bootstrap(
+    project_root: Option<&Path>,
+    integration: &str,
+) -> Option<Vec<ax_policy::ManualSurface>> {
+    use ax_policy::config::Mode;
+    use ax_policy::instructions::reference::vendors;
+    if !vendors::is_integration(integration) {
+        return None;
+    }
+    let learned = project_root.is_some_and(learned);
+    let surfaces = vendors::surfaces_for(integration, Mode::CliOnly)
+        .into_iter()
+        .filter_map(|surface| {
+            let text = match cli_surface(surface.path, learned)? {
+                CliText::Block(template) => managed::stamped_block(&template, &AX_CLI_MARKERS),
+                CliText::File(template, _) => managed::stamped_file(&template, CommentStyle::Html),
+            };
+            Some(ax_policy::ManualSurface {
+                path: surface.path.to_string(),
+                kind: surface.kind.as_str(),
+                source: surface.source,
+                status: surface.status.as_str(),
+                note: surface.note,
+                text,
+            })
+        })
+        .collect();
+    Some(surfaces)
+}
+
+/// Every CLI-only surface, for removal.
+const CLI_SURFACES: &[&str] = &[
+    "AGENTS.md",
+    ".claude/CLAUDE.md",
+    "GEMINI.md",
+    ".windsurfrules",
+    ".github/copilot-instructions.md",
+    ".clinerules",
+    CLINE_FOLDER_RULE,
+    ".agents/skills/ax-cli/SKILL.md",
+    ".github/skills/ax-cli/SKILL.md",
+    ".cursor/rules/ax-cli.mdc",
+    ".continue/rules/ax-cli.md",
+    ".claude/rules/ax-cli.md",
+];
+
+/// What [`remove_cli_surfaces`] did: the surfaces whose ax content went,
+/// and the ones kept, each with the reason.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CliRemoval {
+    pub removed: Vec<String>,
+    pub kept: Vec<String>,
+}
+
+/// Remove ax's CLI-only content from the project (`ax uninit`): the
+/// `AX_CLI_START` blocks and the whole CLI-only files, only while they are
+/// ax's (stamped and unmodified, or an unstamped text an ax wrote) unless
+/// `force`. Edited content, links and files outside the project are kept
+/// and listed. A shared file left with nothing but whitespace is deleted
+/// (CLI-only installs keep no install history; such a file held only ax's
+/// block).
+pub fn remove_cli_surfaces(project_root: &Path, force: bool) -> Result<CliRemoval, String> {
+    let learned = learned(project_root);
+    let cline_folder = project_root.join(".clinerules").is_dir();
+    let mut out = CliRemoval::default();
+    for rel in CLI_SURFACES {
+        let rel = *rel;
+        if (rel == ".clinerules" && cline_folder) || (rel == CLINE_FOLDER_RULE && !cline_folder) {
+            continue;
+        }
+        let path = project_root.join(rel);
+        if fs::symlink_metadata(&path).is_err() || path.is_dir() {
+            continue;
+        }
+        let Some(text) = cli_surface(rel, learned) else {
+            continue;
+        };
+        let state = match &text {
+            CliText::Block(template) => {
+                remove_cli_block(project_root, &path, template, force, &mut out, rel)?
+            }
+            CliText::File(template, texts) => managed::remove_owned_file(
+                project_root,
+                &path,
+                template,
+                CommentStyle::Html,
+                texts,
+                force,
+            )
+            .map_err(|e| e.to_string())?,
+        };
+        match state {
+            managed::Removal::Removed | managed::Removal::RemovedFile => {
+                out.removed.push(rel.to_string())
+            }
+            managed::Removal::Absent => {}
+            kept => out
+                .kept
+                .push(format!("{rel} ({})", kept.reason().unwrap_or_default())),
+        }
+    }
+    Ok(out)
+}
+
+/// Remove the CLI-only blocks of one shared file (extra copies too), or the
+/// whole file an earlier install wrote over it; the stray v8.4.5 lifecycle
+/// paragraph goes with its block. Returns the state to report: removed when
+/// anything went, else the first state found.
+fn remove_cli_block(
+    project_root: &Path,
+    path: &Path,
+    template: &str,
+    force: bool,
+    out: &mut CliRemoval,
+    rel: &str,
+) -> Result<managed::Removal, String> {
+    use managed::Removal;
+    let options = managed::RemoveOptions {
+        template: Some(template),
+        legacy: LEGACY_CLI_BLOCK_FINGERPRINTS,
+        created_by_ax: true,
+        force,
+    };
+    if managed::outside_reason(project_root, path).is_none() {
+        if let Ok(content) = fs::read_to_string(path) {
+            if let Some(stripped) = legacy::without_lifecycle_after_end(&content) {
+                if managed::strip_block(&stripped, &AX_CLI_MARKERS, &options).0 == Removal::Removed
+                {
+                    managed::write_shared(project_root, path, &stripped)
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            // A whole file an earlier CLI-only install wrote over a shared
+            // file holds only ax text.
+            if managed::block_range(&content, &AX_CLI_MARKERS).is_none()
+                && LEGACY_CLI_FILE_FINGERPRINTS
+                    .contains(&managed::legacy_fingerprint(content.trim_end()))
+            {
+                return managed::remove_owned_file(
+                    project_root,
+                    path,
+                    "",
+                    CommentStyle::Html,
+                    LEGACY_CLI_FILE_FINGERPRINTS,
+                    force,
+                )
+                .map_err(|e| e.to_string());
+            }
+        }
+    }
+    let mut removed = None;
+    loop {
+        match managed::remove_block(project_root, path, &AX_CLI_MARKERS, &options)
+            .map_err(|e| e.to_string())?
+        {
+            Removal::Removed => removed = Some(Removal::Removed),
+            Removal::RemovedFile => return Ok(Removal::RemovedFile),
+            Removal::Absent => return Ok(removed.unwrap_or(Removal::Absent)),
+            kept => {
+                if removed.is_some() {
+                    // Report the kept copy too; the removal is reported by
+                    // the caller.
+                    out.kept
+                        .push(format!("{rel} ({})", kept.reason().unwrap_or_default()));
+                    return Ok(Removal::Removed);
+                }
+                return Ok(kept);
+            }
+        }
     }
 }
 
@@ -1463,5 +1679,71 @@ mod tests {
             "{:?}",
             notes(&summary)
         );
+    }
+
+    /// `ax uninit`: the CLI-only content goes while it is ax's; edited
+    /// content and the user's text stay.
+    #[test]
+    fn removing_the_cli_surfaces_keeps_edited_content_and_user_text() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("GEMINI.md"), "# Our Gemini notes\n").unwrap();
+        install_cli_only(root, &[]).unwrap();
+        let rule = root.join(".claude/rules/ax-cli.md");
+        let edited = format!("{}\nOurs.\n", fs::read_to_string(&rule).unwrap());
+        fs::write(&rule, &edited).unwrap();
+
+        let removal = remove_cli_surfaces(root, false).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("GEMINI.md")).unwrap(),
+            "# Our Gemini notes\n"
+        );
+        assert_eq!(fs::read_to_string(&rule).unwrap(), edited);
+        assert!(
+            removal
+                .kept
+                .iter()
+                .any(|k| k.starts_with(".claude/rules/ax-cli.md (")),
+            "{removal:?}"
+        );
+        for rel in [
+            "AGENTS.md",
+            ".agents/skills/ax-cli/SKILL.md",
+            ".cursor/rules/ax-cli.mdc",
+            ".windsurfrules",
+            ".clinerules",
+            ".github/copilot-instructions.md",
+        ] {
+            assert!(!root.join(rel).exists(), "{rel}: {removal:?}");
+            assert!(removal.removed.iter().any(|r| r == rel), "{rel}");
+        }
+    }
+
+    /// P05 decision 6: the CLI-only text and locations for one integration
+    /// are exactly what an install writes.
+    #[test]
+    fn manual_cli_bootstrap_matches_what_an_install_writes() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        install_cli_only(root, &["cursor".into()]).unwrap();
+        let surfaces = manual_bootstrap(Some(root), "cursor").unwrap();
+        let paths: Vec<&str> = surfaces.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "AGENTS.md",
+                ".agents/skills/ax-cli/SKILL.md",
+                ".cursor/rules/ax-cli.mdc"
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(".cursor/rules/ax-cli.mdc")).unwrap(),
+            surfaces[2].text
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            format!("{}\n", surfaces[0].text)
+        );
+        assert!(manual_bootstrap(None, "notepad").is_none());
     }
 }

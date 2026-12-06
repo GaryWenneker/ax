@@ -131,6 +131,11 @@ enum Commands {
         /// Delete without asking (required when there is no terminal)
         #[arg(long, short = 'y')]
         yes: bool,
+        /// Leave ax's instruction blocks and files (AGENTS.md, IDE rules) in
+        /// place. Without it ax removes only the ax content nobody edited,
+        /// after asking on a terminal
+        #[arg(long)]
+        keep_instructions: bool,
     },
     /// Full re-index
     #[command(long_about = help_text::INDEX_LONG)]
@@ -636,6 +641,14 @@ enum Commands {
         /// Print JSON instead of Markdown
         #[arg(long)]
         json: bool,
+        /// Print the exact ax text one integration reads and where it goes
+        /// (for example cursor, claude, codex, cline), for a manual setup
+        #[arg(long)]
+        integration: Option<String>,
+        /// With --integration: the mode to print, mcp or cli-only (default:
+        /// the project's recorded mode, else mcp)
+        #[arg(long, requires = "integration")]
+        mode: Option<String>,
     },
     /// Self-update from GitHub Releases (getax fallback)
     #[command(long_about = help_text::UPGRADE_LONG)]
@@ -2628,7 +2641,11 @@ async fn async_main() {
         Some(Commands::Rules { action }) => {
             commands::seeding_cmd::run_items(ax_policy::seeding::ComponentKind::Rule, action).await
         }
-        Some(Commands::Uninit { path, yes }) => commands::uninit::run(path, yes).await,
+        Some(Commands::Uninit {
+            path,
+            yes,
+            keep_instructions,
+        }) => commands::uninit::run(path, yes, keep_instructions).await,
         Some(Commands::Index {
             path,
             force,
@@ -3351,9 +3368,17 @@ async fn async_main() {
             staging,
             dest,
         }) => commands::upgrade::run_upgrade_apply(parent_pid, staging, dest),
-        Some(Commands::Instructions { transport, json }) => {
-            commands::instructions_cmd::run(&transport, json)
-        }
+        Some(Commands::Instructions {
+            transport,
+            json,
+            integration,
+            mode,
+        }) => match integration {
+            Some(name) => {
+                commands::instructions_cmd::run_integration(&name, mode.as_deref(), json)
+            }
+            None => commands::instructions_cmd::run(&transport, json),
+        },
         Some(Commands::Version) => {
             let version = format!("{}{}", env!("CARGO_PKG_VERSION"), BUILD_SUFFIX);
             if !ui::print_banner(&version) {

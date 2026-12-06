@@ -62,9 +62,129 @@ pub fn run(transport: &str, json: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The surfaces and exact text one integration gets in `mode` (P05
+/// decision 6), for the project in the current directory (its Learned
+/// Memory setting; the audiences in MCP mode). `None` for an unknown
+/// integration.
+fn integration_surfaces(
+    name: &str,
+    mode: ax_policy::config::Mode,
+) -> Option<Vec<ax_policy::ManualSurface>> {
+    let cwd = std::env::current_dir().ok();
+    match mode {
+        ax_policy::config::Mode::Mcp => ax_policy::manual_bootstrap(cwd.as_deref(), name),
+        ax_policy::config::Mode::CliOnly => {
+            ax_installer::cli_only::manual_bootstrap(cwd.as_deref(), name)
+        }
+    }
+}
+
+/// The surfaces as Markdown: per location its path, how ax writes it, the
+/// vendor's documented source and whether ax verified it, then the text.
+fn integration_markdown(
+    name: &str,
+    mode: ax_policy::config::Mode,
+    list: &[ax_policy::ManualSurface],
+) -> String {
+    use ax_policy::instructions::reference::vendors;
+    let mut out = format!(
+        "# ax instructions for {name} ({} mode)\n\nCopy each text to its location. A block goes into the file as it is, \
+         markers and stamp line included, so a later `ax policy sync --fix` refreshes it; a file \
+         is written whole.\n\nLimitation: {}.\n",
+        mode.as_str(),
+        vendors::LIMITATION
+    );
+    for surface in list {
+        let note = if surface.note.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", surface.note)
+        };
+        out.push_str(&format!(
+            "\n## `{}`\n\n{} · {} · source: {}{note}\n\n````text\n{}\n````\n",
+            surface.path,
+            surface.kind,
+            surface.status,
+            surface.source,
+            surface.text.trim_end()
+        ));
+    }
+    out
+}
+
+/// `ax instructions --integration <name> [--mode mcp|cli-only] [--json]`:
+/// print the exact block(s) or file(s) ax writes for one integration and
+/// where they go. An unknown integration or mode is an invalid argument
+/// (exit 9).
+pub fn run_integration(name: &str, mode: Option<&str>, json: bool) -> Result<(), String> {
+    use ax_mcp::tools::ErrorCode;
+    use ax_policy::instructions::reference::vendors;
+    let mode = match mode {
+        Some(raw) => ax_policy::config::Mode::parse(raw).ok_or_else(|| {
+            crate::coded_error(
+                ErrorCode::Invalid,
+                format!("unknown mode `{raw}` (use mcp or cli-only)"),
+            )
+        })?,
+        None => std::env::current_dir()
+            .map(|cwd| ax_policy::config::integrations(&cwd).mode)
+            .unwrap_or_default(),
+    };
+    let Some(list) = integration_surfaces(name, mode) else {
+        return Err(crate::coded_error(
+            ErrorCode::Invalid,
+            format!(
+                "unknown integration `{name}` (use one of: {})",
+                vendors::integration_names().join(", ")
+            ),
+        ));
+    };
+    if json {
+        let out = serde_json::json!({
+            "integration": name.trim().to_ascii_lowercase(),
+            "mode": mode.as_str(),
+            "instructions_version": managed::INSTRUCTIONS_VERSION,
+            "limitation": vendors::LIMITATION,
+            "surfaces": list,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+    } else {
+        print!("{}", integration_markdown(name, mode, &list));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_integration_is_an_invalid_argument() {
+        let err = run_integration("notepad", None, false).unwrap_err();
+        assert!(err.contains("unknown integration `notepad`"), "{err}");
+        assert!(err.contains("cursor") && err.contains("cline"), "{err}");
+        let err = run_integration("cursor", Some("grpc"), false).unwrap_err();
+        assert!(err.contains("unknown mode"), "{err}");
+    }
+
+    #[test]
+    fn the_integration_text_names_every_location_and_its_status() {
+        use ax_policy::config::Mode;
+        for mode in [Mode::Mcp, Mode::CliOnly] {
+            let list = integration_surfaces("cursor", mode).unwrap();
+            let text = integration_markdown("cursor", mode, &list);
+            for surface in &list {
+                assert!(text.contains(&format!("## `{}`", surface.path)), "{text}");
+                assert!(text.contains(surface.text.trim_end()), "{}", surface.path);
+            }
+            assert!(text.contains("documented-unverified"));
+            assert!(text.contains("vendor discovery is documented, not verified by ax"));
+        }
+        assert!(integration_surfaces("notepad", Mode::Mcp).is_none());
+    }
 
     #[test]
     fn every_registry_feature_is_reported_with_this_build() {
