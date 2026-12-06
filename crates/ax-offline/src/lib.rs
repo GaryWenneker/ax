@@ -9,6 +9,7 @@
 //!
 //! Specification: `docs/specs/resilient-memory/SPEC.md`.
 
+pub mod authority;
 pub mod clients;
 pub mod config;
 pub mod engine;
@@ -24,6 +25,7 @@ pub mod transport;
 pub mod validate;
 pub mod writer;
 
+pub use authority::{RemoteGrants, Submitter};
 pub use config::{LoadedConfig, LoadedTransports, OfflineConfig, TransportConfig, Trigger};
 pub use engine::{
     run, AppliedRecord, Decision, ImportError, Importer, RunOptions, RunReport, ONLINE_CONTENT_HASH,

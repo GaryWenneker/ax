@@ -658,6 +658,143 @@ async fn a_denied_memory_is_unauthorized_kept_for_review_and_not_retried() {
     assert_eq!(files_in(&spool, SpoolDir::Conflicts), 1);
 }
 
+/// P04-R05-F01 (T12, OD-14): an event a remote client uploaded is checked
+/// against that client's grants by every import that meets it, the local
+/// preflight sync included. A `memory:write` client applies memories, never
+/// specs; an event of the local spool keeps today's checks.
+#[tokio::test]
+async fn a_remote_submitter_applies_only_what_its_grants_write_online() {
+    let (tmp, db, spool, project) = open().await;
+    let writer = ax_offline::Submitter::Remote(ax_offline::RemoteGrants {
+        write: true,
+        admin: false,
+        client_scopes: Some(vec!["memory:write".into()]),
+    });
+    let memory = event(
+        &project,
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "Uploaded by a memory writer."}),
+    );
+    let spec = event(
+        &project,
+        EventType::SpecCreated,
+        1,
+        json!({"title": "Uploaded spec", "body": "Not for a memory writer."}),
+    );
+    let local_spec = event(
+        &project,
+        EventType::SpecCreated,
+        2,
+        json!({"title": "Local spec", "body": "Written on this machine."}),
+    );
+    for e in [&memory, &spec] {
+        ax_memory::offline::record_submitter(db.pool(), &e.event_id, &writer)
+            .await
+            .unwrap();
+    }
+    // A local submitter records nothing.
+    ax_memory::offline::record_submitter(
+        db.pool(),
+        &local_spec.event_id,
+        &ax_offline::Submitter::Local,
+    )
+    .await
+    .unwrap();
+    for e in [&memory, &spec, &local_spec] {
+        spool.publish(e).unwrap();
+    }
+
+    let report = sync(tmp.path(), &db).await;
+    // The local spec waits for `ax_usage` (importer_unavailable) as before.
+    assert_eq!(
+        (report.accepted, report.unauthorized, report.deferred),
+        (1, 1, 1),
+        "{report:?}"
+    );
+    assert!(ax_memory::get(db.pool(), &memory.event_id)
+        .await
+        .unwrap()
+        .is_some());
+    let receipt = spool.receipt(&spec.event_id).unwrap().unwrap();
+    assert_eq!(receipt.status, ReceiptStatus::Unauthorized);
+    assert_eq!(
+        receipt.reason.as_deref(),
+        Some("submitter_not_permitted: ax_spec_create")
+    );
+    assert_eq!(
+        spool.receipt(&local_spec.event_id).unwrap().unwrap().status,
+        ReceiptStatus::Deferred
+    );
+
+    // A remote event that names a foreign path is still refused by the
+    // online check as well.
+    let foreign = event(
+        &project,
+        EventType::DecisionRecorded,
+        3,
+        json!({"body": "Change the hosts file.", "files": ["/etc/hosts"]}),
+    );
+    ax_memory::offline::record_submitter(db.pool(), &foreign.event_id, &writer)
+        .await
+        .unwrap();
+    let mut importer = DbImporter::new(db.pool()).with_root(tmp.path());
+    let bytes = serde_json::to_vec(&foreign).unwrap();
+    let validated = validate_event(
+        &bytes,
+        &foreign.event_id,
+        Some(&project),
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        importer.permitted(&validated).await.unwrap().as_deref(),
+        Some("foreign_memory_path")
+    );
+    // An unreadable record denies.
+    sqlx::query("UPDATE project_metadata SET value = 'nonsense' WHERE key = ?")
+        .bind(format!("offline_submitter:{}", foreign.event_id))
+        .execute(db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        importer.permitted(&validated).await.unwrap().as_deref(),
+        Some("submitter_unreadable")
+    );
+}
+
+/// OD-15 (P04-R05-F02): while the `transports` configuration forbids the
+/// offline transport, import leaves every spooled event pending.
+#[tokio::test]
+async fn a_forbidden_offline_transport_leaves_events_pending() {
+    let (tmp, db, spool, project) = open().await;
+    let e = event(
+        &project,
+        EventType::DecisionRecorded,
+        0,
+        json!({"body": "Imported once the transport is permitted again."}),
+    );
+    spool.publish(&e).unwrap();
+    std::fs::write(
+        tmp.path().join("ax.json"),
+        r#"{"transports":{"offline":false}}"#,
+    )
+    .unwrap();
+    let outcome = sync_offline(tmp.path(), db.pool(), "test", SyncBudget::FULL)
+        .await
+        .unwrap();
+    assert_eq!(outcome, SyncOutcome::Disabled);
+    assert_eq!(files_in(&spool, SpoolDir::Pending), 1);
+    assert!(spool.receipt(&e.event_id).unwrap().is_none());
+    assert_eq!(applied_rows(&db).await, 0);
+
+    std::fs::remove_file(tmp.path().join("ax.json")).unwrap();
+    if ax_offline::config::offline_refusal(tmp.path()).is_none() {
+        let report = sync(tmp.path(), &db).await;
+        assert_eq!(report.accepted, 1, "{report:?}");
+    }
+}
+
 #[tokio::test]
 async fn an_operation_writes_its_memory_and_record_together() {
     let (_tmp, db, _spool, _project) = open().await;

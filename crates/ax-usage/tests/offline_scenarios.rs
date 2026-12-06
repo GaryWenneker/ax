@@ -175,14 +175,24 @@ async fn the_same_event_id_imported_remotely_twice_is_applied_once() {
     let text = serde_json::to_string_pretty(&event).unwrap();
     let batch = vec![(event.event_id.clone(), text)];
 
-    let first = ax_usage::offline::import_submitted(&p.root, p.db.pool(), &batch)
-        .await
-        .unwrap();
+    let first = ax_usage::offline::import_submitted(
+        &p.root,
+        p.db.pool(),
+        &batch,
+        &ax_offline::Submitter::Local,
+    )
+    .await
+    .unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].status, ReceiptStatus::Accepted, "{first:?}");
-    let again = ax_usage::offline::import_submitted(&p.root, p.db.pool(), &batch)
-        .await
-        .unwrap();
+    let again = ax_usage::offline::import_submitted(
+        &p.root,
+        p.db.pool(),
+        &batch,
+        &ax_offline::Submitter::Local,
+    )
+    .await
+    .unwrap();
     assert_eq!(again.len(), 1);
     assert!(
         matches!(

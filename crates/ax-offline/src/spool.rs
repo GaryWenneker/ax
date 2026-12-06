@@ -98,6 +98,9 @@ pub enum SpoolError {
     },
     /// Offline persistence is switched off for this project.
     Disabled,
+    /// The `transports` configuration forbids the offline transport for
+    /// this project (OD-15): a refusal by policy, nothing was written.
+    TransportForbidden,
     Json(serde_json::Error),
 }
 
@@ -123,6 +126,7 @@ impl std::fmt::Display for SpoolError {
             Self::InvalidEventId => write!(f, "invalid event id"),
             Self::TooLarge { size, limit } => write!(f, "event is {size} bytes, limit {limit}"),
             Self::Disabled => write!(f, "offline persistence is disabled for this project"),
+            Self::TransportForbidden => f.write_str(crate::config::OFFLINE_FORBIDDEN),
             Self::Json(e) => write!(f, "json: {e}"),
         }
     }
@@ -384,6 +388,19 @@ impl Spool {
         }
     }
 
+    /// The project this spool belongs to: `<project>/.ax/offline`.
+    pub fn project_root(&self) -> Option<&Path> {
+        self.root.parent().and_then(Path::parent)
+    }
+
+    /// Whether the `transports` configuration of this spool's project
+    /// forbids the offline transport (cached; see
+    /// [`crate::config::load_transports`]).
+    fn offline_forbidden(&self) -> bool {
+        self.project_root()
+            .is_some_and(|root| crate::config::offline_refusal(root).is_some())
+    }
+
     fn enabled(&self) -> Result<Option<Manifest>> {
         let manifest = self.manifest()?;
         if manifest.as_ref().is_some_and(|m| !m.enabled) {
@@ -399,6 +416,10 @@ impl Spool {
     /// that validation uses at import. [`Spool::publish_bytes`] does not
     /// scan: it carries bytes another writer already published (a remote
     /// upload), which validation quarantines with a receipt instead.
+    ///
+    /// Both refuse with [`SpoolError::TransportForbidden`] when the
+    /// `transports` configuration of the project forbids the offline
+    /// transport (OD-15).
     pub fn publish(&self, event: &Event) -> Result<PublishOutcome> {
         if event.publication != Publication::Atomic {
             let mut atomic = event.clone();
@@ -425,6 +446,9 @@ impl Spool {
             });
         }
         self.enabled()?;
+        if self.offline_forbidden() {
+            return Err(SpoolError::TransportForbidden);
+        }
         let pending = self.dir(SpoolDir::Pending);
         ensure_real_dir(&pending)?;
         let target = pending.join(format!("{event_id}.json"));

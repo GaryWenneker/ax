@@ -2069,6 +2069,20 @@ async fn post_request(
     };
     let write = principal.can_write(&project);
     let admin = principal.can_admin(&project);
+    // The caller's authority for events it uploads with `ax_offline import`:
+    // the import applies only what these grants could write online (T12,
+    // OD-14). Every request runs inside it, so no tool call of a remote
+    // caller is ever imported as the project's own spool.
+    let submitter = {
+        let allows = client
+            .as_ref()
+            .map(|client| move |scope: &str| client.allows(scope));
+        crate::offline_tool::remote_submitter(
+            write,
+            admin,
+            allows.as_ref().map(|f| f as &dyn Fn(&str) -> bool),
+        )
+    };
     let mut timeout = TOOL_TIMEOUT;
     let mut mutation = None;
     let mut shared = None;
@@ -2585,7 +2599,11 @@ async fn post_request(
         let mut task = tokio::spawn(async move {
             let _held = (permit, principal_permit, slot, running);
             let _exclusive = lock.write_owned().await;
-            let outcome = handle_request(&mut engine.engine, &method, params).await;
+            let outcome = crate::offline_tool::with_submitter(
+                submitter,
+                handle_request(&mut engine.engine, &method, params),
+            )
+            .await;
             (outcome, engine)
         });
         match tokio::time::timeout(timeout, &mut task).await {
@@ -2645,9 +2663,11 @@ async fn post_request(
             },
             None => None,
         };
-        match tokio::time::timeout(timeout, handle_request(&mut engine.engine, &method, params))
-            .await
-        {
+        let call = crate::offline_tool::with_submitter(
+            submitter,
+            handle_request(&mut engine.engine, &method, params),
+        );
+        match tokio::time::timeout(timeout, call).await {
             Ok(outcome) => (outcome, engine),
             Err(_) => return error(StatusCode::GATEWAY_TIMEOUT, "Ax tool timed out"),
         }

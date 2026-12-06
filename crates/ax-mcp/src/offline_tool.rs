@@ -12,6 +12,51 @@ use serde_json::{json, Value};
 
 const MAX_LIMIT: usize = 500;
 
+tokio::task_local! {
+    /// The authority of the caller of this request, set by the remote
+    /// server around every request it handles.
+    static SUBMITTER: ax_offline::Submitter;
+}
+
+/// Run `request` with `submitter` as the authority under which an
+/// `ax_offline import` in it applies events (T12, OD-14). The remote server
+/// wraps every request it handles; a call outside such a scope is the
+/// local stdio server, whose caller owns the project.
+pub async fn with_submitter<F: std::future::Future>(
+    submitter: ax_offline::Submitter,
+    request: F,
+) -> F::Output {
+    SUBMITTER.scope(submitter, request).await
+}
+
+/// The authority of a remote caller: its project write and admin grants,
+/// and the registry scopes its client token holds (`None` without a client
+/// token). `client_allows` answers whether the token holds one scope.
+pub fn remote_submitter(
+    write: bool,
+    admin: bool,
+    client_allows: Option<&dyn Fn(&str) -> bool>,
+) -> ax_offline::Submitter {
+    ax_offline::Submitter::Remote(ax_offline::RemoteGrants {
+        write,
+        admin,
+        client_scopes: client_allows.map(|allows| {
+            ax_offline::authority::registry_client_scopes()
+                .into_iter()
+                .filter(|&scope| allows(scope))
+                .map(str::to_string)
+                .collect()
+        }),
+    })
+}
+
+/// The authority of the current request.
+fn submitter() -> ax_offline::Submitter {
+    SUBMITTER
+        .try_with(ax_offline::Submitter::clone)
+        .unwrap_or(ax_offline::Submitter::Local)
+}
+
 fn limit(params: &Value) -> usize {
     params
         .get("limit")
@@ -133,7 +178,14 @@ pub async fn offline_tool(ax: &Ax, params: Value) -> Result<Value, String> {
                 None | Some(Value::Null) => None,
                 Some(v) => Some(ax_offline::clients::parse_report(v)?),
             };
-            let receipts = ax_usage::offline::import_submitted_from(root, ax.db_pool(), &pairs, client).await?;
+            let receipts = ax_usage::offline::import_submitted_from(
+                root,
+                ax.db_pool(),
+                &pairs,
+                client,
+                &submitter(),
+            )
+            .await?;
             Ok(json!({ "receipts": receipts }))
         }
         "clients" => {
@@ -244,6 +296,36 @@ mod tests {
         assert!(read_only_call("ax_offline", &call("clients")));
         assert!(read_only_call("ax_offline", &call("settings")));
         assert!(!read_only_call("ax_offline", &call("configure")));
+    }
+
+    /// P04-R05-F01: a remote request imports under its caller's grants; a
+    /// call outside the remote server's scope is the local stdio server.
+    #[tokio::test]
+    async fn a_remote_request_imports_under_its_callers_grants() {
+        use ax_offline::{RemoteGrants, Submitter};
+        assert_eq!(super::submitter(), Submitter::Local);
+        let only_memory_write = |scope: &str| scope == "memory:write";
+        let remote = super::remote_submitter(true, false, Some(&only_memory_write));
+        assert_eq!(
+            remote,
+            Submitter::Remote(RemoteGrants {
+                write: true,
+                admin: false,
+                client_scopes: Some(vec!["memory:write".to_string()]),
+            })
+        );
+        let seen = super::with_submitter(remote.clone(), async { super::submitter() }).await;
+        assert_eq!(seen, remote);
+        assert_eq!(super::submitter(), Submitter::Local);
+        // A credential without a client token: only the project grants count.
+        assert_eq!(
+            super::remote_submitter(true, true, None),
+            Submitter::Remote(RemoteGrants {
+                write: true,
+                admin: true,
+                client_scopes: None,
+            })
+        );
     }
 
     #[test]

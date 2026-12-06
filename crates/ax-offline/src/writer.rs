@@ -255,6 +255,11 @@ impl Writer {
 /// contains a credential.
 pub const CREDENTIAL_REFUSED: &str = "credentials detected; event not written";
 
+/// The reason a [`Failure`] gives for an event the spool refused because the
+/// `transports` configuration forbids the offline transport (OD-15).
+pub const TRANSPORT_FORBIDDEN_REFUSED: &str =
+    "offline transport forbidden by configuration; event not written";
+
 /// How a spool error maps onto the transport rules.
 ///
 /// A credential in the event is a refusal by policy (taxonomy `prohibited`,
@@ -266,6 +271,7 @@ pub fn spool_failure(error: SpoolError) -> Failure {
     }
     match error {
         SpoolError::Disabled => Failure::PolicyDenied("offline persistence disabled".into()),
+        SpoolError::TransportForbidden => Failure::PolicyDenied(TRANSPORT_FORBIDDEN_REFUSED.into()),
         SpoolError::ProjectMismatch => Failure::WrongProject,
         SpoolError::Collision { .. } | SpoolError::InvalidEventId | SpoolError::TooLarge { .. } => {
             Failure::Invalid("event refused by the spool".into())
@@ -543,6 +549,53 @@ mod tests {
             spool_failure(SpoolError::Disabled),
             Failure::PolicyDenied("offline persistence disabled".into())
         );
+    }
+
+    /// OD-15 (P04-R05-F02): when the project's `transports` configuration
+    /// forbids the offline transport, publishing is a policy refusal
+    /// (BLOCKED, `prohibited`) with its own reason, and nothing is written.
+    #[test]
+    fn a_forbidden_offline_transport_refuses_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = writer(dir.path());
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"transports":{"offline":false}}"#,
+        )
+        .unwrap();
+        let event = w.prepare(EventType::DecisionRecorded, json!({"body": "b"}), vec![]);
+        let refused = w.publish(&event).unwrap_err();
+        assert!(
+            matches!(refused, SpoolError::TransportForbidden),
+            "{refused}"
+        );
+        let failure = spool_failure(refused);
+        assert_eq!(
+            failure,
+            Failure::PolicyDenied(TRANSPORT_FORBIDDEN_REFUSED.into())
+        );
+        assert_eq!(failure.error_code(), ax_capability::ErrorCode::Prohibited);
+        assert_eq!(failure.stop_mode(), Mode::Blocked);
+        let outcome = w.persist(
+            &event,
+            Permissions::default(),
+            &mut Availability::default(),
+            |_| Err(Failure::Unavailable("down".into())),
+            |_| Err(Failure::MissingExecutable),
+        );
+        assert_eq!(outcome.mode, Mode::Blocked);
+        assert_eq!(outcome.acknowledged_by, None);
+        let pending = w
+            .spool()
+            .dir(crate::SpoolDir::Pending)
+            .join(format!("{}.json", event.event_id));
+        assert!(!pending.exists());
+        // Permitted again: the same event is written.
+        std::fs::write(dir.path().join("ax.json"), r#"{"transports":{}}"#).unwrap();
+        if crate::config::offline_refusal(dir.path()).is_none() {
+            w.publish(&event).unwrap();
+            assert!(pending.exists());
+        }
     }
 
     #[test]

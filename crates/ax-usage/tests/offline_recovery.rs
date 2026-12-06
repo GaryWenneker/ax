@@ -250,7 +250,13 @@ async fn a_client_uploads_to_a_remote_project_and_a_lost_answer_is_safe() {
     let report = ops::upload(&client, "client", usize::MAX, |batch| {
         let (pool, root) = (pool.clone(), root.clone());
         async move {
-            ax_usage::offline::import_submitted(&root, &pool, &batch).await?;
+            ax_usage::offline::import_submitted(
+                &root,
+                &pool,
+                &batch,
+                &ax_offline::Submitter::Local,
+            )
+            .await?;
             Err("connection reset".to_string())
         }
     })
@@ -262,7 +268,10 @@ async fn a_client_uploads_to_a_remote_project_and_a_lost_answer_is_safe() {
     // Resend: the server returns the stored receipts; nothing is doubled.
     let report = ops::upload(&client, "client", usize::MAX, |batch| {
         let (pool, root) = (pool.clone(), root.clone());
-        async move { ax_usage::offline::import_submitted(&root, &pool, &batch).await }
+        async move {
+            ax_usage::offline::import_submitted(&root, &pool, &batch, &ax_offline::Submitter::Local)
+                .await
+        }
     })
     .await
     .unwrap();
@@ -291,6 +300,7 @@ async fn the_server_refuses_events_of_another_project_and_oversized_batches() {
         &server.root,
         server.db.pool(),
         &[(foreign.event_id.clone(), body)],
+        &ax_offline::Submitter::Local,
     )
     .await
     .unwrap();
@@ -307,11 +317,14 @@ async fn the_server_refuses_events_of_another_project_and_oversized_batches() {
     let too_many: Vec<(String, String)> = (0..101)
         .map(|n| (format!("e{n}"), "{}".to_string()))
         .collect();
-    assert!(
-        ax_usage::offline::import_submitted(&server.root, server.db.pool(), &too_many)
-            .await
-            .is_err()
-    );
+    assert!(ax_usage::offline::import_submitted(
+        &server.root,
+        server.db.pool(),
+        &too_many,
+        &ax_offline::Submitter::Local
+    )
+    .await
+    .is_err());
 }
 
 #[tokio::test]

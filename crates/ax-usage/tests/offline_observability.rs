@@ -99,6 +99,7 @@ async fn an_upload_keeps_the_clients_own_counts_as_last_known() {
         server.db.pool(),
         &[(e.event_id.clone(), body)],
         Some(report),
+        &ax_offline::Submitter::Local,
     )
     .await
     .unwrap();

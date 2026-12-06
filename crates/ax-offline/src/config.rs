@@ -693,20 +693,39 @@ fn parse_order(list: &[Value], shown: &str, warnings: &mut Vec<String>) -> Vec<T
 /// that is not true or false forbids that transport, and an object that is
 /// not an object forbids every transport for this file. An `order` that is
 /// not a list is ignored (the file sets no order).
+///
+/// A file that does not exist sets nothing (the defaults). A file that
+/// exists but cannot be read (permissions, not a file) or is not valid JSON
+/// fails closed too: it forbids every transport for its layer, with a
+/// warning, so a prohibition it may hold is never lost silently.
 fn read_transports(
     path: &Path,
     warnings: &mut Vec<String>,
     sources: &mut Vec<PathBuf>,
 ) -> TransportsSection {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return TransportsSection::default();
-    };
     let shown = path.display().to_string();
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return TransportsSection::default();
+        }
+        Err(e) => {
+            warnings.push(format!(
+                "{shown}: cannot be read ({}); this file forbids every transport",
+                e.kind()
+            ));
+            sources.push(path.to_path_buf());
+            return TransportsSection::deny_all();
+        }
+    };
     let root: Value = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(_) => {
-            warnings.push(format!("{shown}: not valid JSON; transport defaults used"));
-            return TransportsSection::default();
+            warnings.push(format!(
+                "{shown}: not valid JSON; this file forbids every transport"
+            ));
+            sources.push(path.to_path_buf());
+            return TransportsSection::deny_all();
         }
     };
     let section = match root.get("transports") {
@@ -750,9 +769,95 @@ fn read_transports(
 
 /// Transport settings for the project at `project_root`: the machine file
 /// `~/.ax/config.json` and the project's `ax.json` (or `.ax.json`).
+///
+/// Cached per pair of files: a call that finds both files unchanged (same
+/// modification time and size, or still absent) costs two `stat` calls and
+/// returns the settings read before. `Spool::publish` and every import ask
+/// for them, so preflight must not parse JSON each time. A file whose
+/// metadata cannot be read is never cached; it is read again (and fails
+/// closed).
 pub fn load_transports(project_root: &Path) -> LoadedTransports {
     let machine = user_config_path();
-    load_transports_from(Some(&project_config_path(project_root)), machine.as_deref())
+    cached_transports(&project_config_path(project_root), machine.as_deref())
+}
+
+/// Why offline publication and import refuse when the transports
+/// configuration forbids the offline transport.
+pub const OFFLINE_FORBIDDEN: &str =
+    "offline transport forbidden by the transports configuration (ax.json or ~/.ax/config.json)";
+
+/// The reason the transports configuration of the project at
+/// `project_root` forbids the offline transport, or `None` when it is
+/// permitted. Offline publication and import refuse with this reason
+/// (OD-15).
+pub fn offline_refusal(project_root: &Path) -> Option<String> {
+    if load_transports(project_root)
+        .config
+        .allows(Transport::Spool)
+    {
+        None
+    } else {
+        Some(OFFLINE_FORBIDDEN.to_string())
+    }
+}
+
+/// One version of a configuration file: `None` when it does not exist,
+/// otherwise its modification time and size.
+type FileStamp = Option<(std::time::SystemTime, u64)>;
+
+/// `Err` when the metadata cannot be read for another reason than absence.
+fn file_stamp(path: &Path) -> Result<FileStamp, ()> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some((
+            meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+            meta.len(),
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+type TransportsKey = (PathBuf, Option<PathBuf>);
+type TransportsEntry = (FileStamp, Option<FileStamp>, LoadedTransports);
+type TransportsCache = std::sync::Mutex<std::collections::HashMap<TransportsKey, TransportsEntry>>;
+
+/// Entries kept at most; the cache is emptied when it would grow past this.
+const TRANSPORTS_CACHE_MAX: usize = 64;
+
+fn transports_cache() -> &'static TransportsCache {
+    static CACHE: std::sync::OnceLock<TransportsCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn cached_transports(project_file: &Path, machine_file: Option<&Path>) -> LoadedTransports {
+    let (Ok(project_stamp), Ok(machine_stamp)) = (
+        file_stamp(project_file),
+        machine_file.map(file_stamp).transpose(),
+    ) else {
+        return load_transports_from(Some(project_file), machine_file);
+    };
+    let key: TransportsKey = (
+        project_file.to_path_buf(),
+        machine_file.map(Path::to_path_buf),
+    );
+    if let Some((p, m, loaded)) = transports_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+    {
+        if *p == project_stamp && *m == machine_stamp {
+            return loaded.clone();
+        }
+    }
+    let loaded = load_transports_from(Some(project_file), machine_file);
+    let mut cache = transports_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache.len() >= TRANSPORTS_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(key, (project_stamp, machine_stamp, loaded.clone()));
+    loaded
 }
 
 /// Transport settings from explicit files (tests, tools). Missing files are
@@ -1163,5 +1268,59 @@ mod tests {
         let loaded = transports(None, Some(r#"{"transports":{"order":"mcp"}}"#));
         assert_eq!(loaded.config, TransportConfig::default());
         assert_eq!(loaded.warnings.len(), 1);
+    }
+
+    /// P04-R05-F06: a file that exists but cannot be read or parsed forbids
+    /// every transport for its layer; only a missing file means defaults.
+    #[test]
+    fn an_unreadable_or_broken_file_forbids_every_transport() {
+        for (machine, project) in [(Some("{not json"), None), (None, Some("{not json"))] {
+            let loaded = transports(machine, project);
+            assert!(loaded.config.order.is_empty(), "{:?}", loaded.config);
+            assert_eq!(loaded.config.permissions, Permissions::NONE);
+            assert!(
+                loaded
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("not valid JSON; this file forbids every transport")),
+                "{:?}",
+                loaded.warnings
+            );
+        }
+        // A directory where the file should be: it exists, but cannot be read.
+        let dir = tempfile::tempdir().unwrap();
+        let unreadable = dir.path().join("ax.json");
+        std::fs::create_dir(&unreadable).unwrap();
+        let loaded = load_transports_from(Some(&unreadable), None);
+        assert_eq!(loaded.config.permissions, Permissions::NONE);
+        assert!(loaded.config.order.is_empty());
+        assert!(
+            loaded.warnings.iter().any(|w| w.contains("cannot be read")),
+            "{:?}",
+            loaded.warnings
+        );
+        // A missing file is the defaults, without a warning.
+        let missing = dir.path().join("absent.json");
+        let loaded = load_transports_from(Some(&missing), Some(&missing));
+        assert_eq!(loaded.config, TransportConfig::default());
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn the_cached_loader_sees_a_changed_file_and_names_the_offline_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // The machine file is the caller's own; the project restricts it.
+        let permitted_by_machine = offline_refusal(root).is_none();
+        write(root, "ax.json", r#"{"transports":{"offline":false}}"#);
+        assert_eq!(offline_refusal(root).as_deref(), Some(OFFLINE_FORBIDDEN));
+        assert_eq!(offline_refusal(root).as_deref(), Some(OFFLINE_FORBIDDEN));
+        // A different size is a new version, whatever the clock says.
+        write(
+            root,
+            "ax.json",
+            r#"{"transports":{"offline":true, "mcp":true}}"#,
+        );
+        assert_eq!(offline_refusal(root).is_none(), permitted_by_machine);
     }
 }

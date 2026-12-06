@@ -671,6 +671,10 @@ pub struct UploadReport {
 /// the server returns, exactly as the local engine would. When `send` fails,
 /// every claimed event goes back to `pending/`: the server is idempotent per
 /// event id and content hash, so resending after a lost answer is safe.
+///
+/// While the `transports` configuration of the spool's project forbids the
+/// offline transport, nothing is claimed or sent: the events stay pending
+/// and [`UploadReport::failed`] gives the reason (OD-15).
 pub async fn upload<F, Fut>(
     spool: &Spool,
     worker: &str,
@@ -682,6 +686,13 @@ where
     Fut: std::future::Future<Output = std::result::Result<Vec<Receipt>, String>>,
 {
     let mut report = UploadReport::default();
+    if let Some(refusal) = spool
+        .project_root()
+        .and_then(crate::config::offline_refusal)
+    {
+        report.failed = Some(refusal);
+        return Ok(report);
+    }
     spool.release_stale_claims(SystemTime::now())?;
     let manifest_project = spool.manifest()?.and_then(|m| m.project_id);
     let batch_size = spool.limits().max_batch_size.max(1);

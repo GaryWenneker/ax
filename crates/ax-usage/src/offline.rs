@@ -422,6 +422,11 @@ pub struct SyncResult {
     /// The snapshot written in this sync, if it was due.
     pub snapshot: Option<PathBuf>,
     pub snapshot_error: Option<String>,
+    /// Why nothing was imported although offline import is enabled: the
+    /// `transports` configuration forbids the offline transport (OD-15).
+    /// The outcome is then [`SyncOutcome::Disabled`] and the spooled events
+    /// stay pending.
+    pub refusal: Option<String>,
 }
 
 /// Preflight's sync: create the spool if the project has `.ax`, import
@@ -525,6 +530,19 @@ async fn sync_inner(
             outcome: SyncOutcome::Disabled,
             snapshot: None,
             snapshot_error: None,
+            refusal: None,
+        };
+        return (result, None);
+    }
+    // A forbidden offline transport: no spool is created, nothing is
+    // imported (the events stay pending) and no snapshot is written for
+    // offline agents (OD-15).
+    if let Some(refusal) = ax_offline::config::offline_refusal(root) {
+        let result = SyncResult {
+            outcome: SyncOutcome::Disabled,
+            snapshot: None,
+            snapshot_error: None,
+            refusal: Some(refusal),
         };
         return (result, None);
     }
@@ -547,6 +565,7 @@ async fn sync_inner(
                 outcome: SyncOutcome::Idle,
                 snapshot: None,
                 snapshot_error: Some(e.to_string()),
+                refusal: None,
             };
             return (result, Some(e.to_string()));
         }
@@ -568,6 +587,7 @@ async fn sync_inner(
         outcome,
         snapshot,
         snapshot_error,
+        refusal: None,
     };
     (result, None)
 }
@@ -587,7 +607,7 @@ pub async fn sync_for(root: &Path, pool: &SqlitePool, trigger: Trigger) -> Optio
         _ => SyncBudget::FULL,
     };
     let result = sync(root, pool, trigger.as_str(), budget).await;
-    if trigger != Trigger::Preflight {
+    if trigger != Trigger::Preflight && result.refusal.is_none() {
         if let Ok(spool) = Spool::open(root, config.limits()) {
             let retention = if config.archive_synced_events {
                 config.limits().retention
@@ -669,21 +689,32 @@ pub const MAX_SUBMITTED_EVENTS: usize = 100;
 /// spool is imported, and the receipt of every submitted event is returned.
 /// An event decided before (a resend after a lost answer) gets its stored
 /// receipt back without being imported twice.
+///
+/// The events are imported under `submitter`, the authority of whoever sent
+/// them: a remote caller's grants ([`ax_offline::Submitter::Remote`]) may
+/// apply only the event types whose online write those grants allow; the
+/// others get the receipt `unauthorized` (T12, OD-14).
 pub async fn import_submitted(
     root: &Path,
     pool: &SqlitePool,
     events: &[(String, String)],
+    submitter: &ax_offline::Submitter,
 ) -> Result<Vec<ax_offline::Receipt>, String> {
-    import_submitted_from(root, pool, events, None).await
+    import_submitted_from(root, pool, events, None, submitter).await
 }
 
 /// [`import_submitted`] plus what the uploading client says about its own
 /// spool; kept as that client's last known state (SPEC.md section 5.5).
+///
+/// Refused as a whole, before anything is written, when offline import is
+/// disabled or the `transports` configuration forbids the offline
+/// transport (OD-15); the client keeps its events.
 pub async fn import_submitted_from(
     root: &Path,
     pool: &SqlitePool,
     events: &[(String, String)],
     client: Option<ax_offline::clients::ClientReport>,
+    submitter: &ax_offline::Submitter,
 ) -> Result<Vec<ax_offline::Receipt>, String> {
     use ax_offline::{PublishOutcome, Receipt, ReceiptStatus, SpoolError};
     if events.len() > MAX_SUBMITTED_EVENTS {
@@ -692,6 +723,9 @@ pub async fn import_submitted_from(
     let config = ax_offline::config::load(root).config;
     if !config.enabled {
         return Err("offline import is disabled for this project".into());
+    }
+    if let Some(refusal) = ax_offline::config::offline_refusal(root) {
+        return Err(refusal);
     }
     let project = project_identity(pool).await.map_err(|e| e.to_string())?;
     let (spool, _) =
@@ -717,6 +751,14 @@ pub async fn import_submitted_from(
             r.reason = Some(reason.into());
             r
         };
+        // The authority goes in before the event, so every import that
+        // meets it (this one, or a later preflight sync if it has to wait)
+        // checks it against the submitter, never as a local event.
+        if ax_offline::ids::is_valid_event_id(event_id) {
+            ax_memory::offline::record_submitter(pool, event_id, submitter)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         match spool.publish_bytes(event_id, body.as_bytes()) {
             Ok(PublishOutcome::Published | PublishOutcome::AlreadyPublished) => {
                 queued.push(event_id.clone())
@@ -776,7 +818,11 @@ pub fn result_json(result: &SyncResult) -> Value {
     let import = match &result.outcome {
         SyncOutcome::NoSpool => json!({"status": "no_spool"}),
         SyncOutcome::Idle => json!({"status": "idle"}),
-        SyncOutcome::Disabled => json!({"status": "disabled"}),
+        SyncOutcome::Disabled => match &result.refusal {
+            // BLOCKED by configuration: the events stay pending.
+            Some(reason) => json!({"status": "forbidden", "reason": reason}),
+            None => json!({"status": "disabled"}),
+        },
         SyncOutcome::ProjectMismatch { manifest, database } => {
             json!({"status": "project_mismatch", "manifest": manifest, "database": database})
         }
@@ -800,6 +846,9 @@ pub fn result_json(result: &SyncResult) -> Value {
 /// Status of the spool for `ax offline status` and `ax_offline status`.
 pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
     let loaded = ax_offline::config::load(root);
+    // Set when the transports configuration forbids the offline transport:
+    // nothing is published or imported, and pending events wait (OD-15).
+    let refusal = ax_offline::config::offline_refusal(root);
     let database = match pool {
         Some(pool) => project_identity(pool).await.ok(),
         None => None,
@@ -811,6 +860,7 @@ pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
                 "spool": Value::Null,
                 "error": e.to_string(),
                 "enabled": loaded.config.enabled,
+                "transportRefusal": refusal,
                 "databaseProject": database,
                 "configWarnings": loaded.warnings,
             })
@@ -822,6 +872,7 @@ pub async fn status_json(root: &Path, pool: Option<&SqlitePool>) -> Value {
     json!({
         "spool": spool.root().display().to_string(),
         "enabled": loaded.config.enabled,
+        "transportRefusal": refusal,
         "databaseProject": database,
         "status": status.as_ref().ok(),
         "statusError": status.as_ref().err(),

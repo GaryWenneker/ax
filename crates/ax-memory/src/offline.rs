@@ -31,7 +31,13 @@
 //! Permissions are those in force at import ([`Importer::permitted`]), not
 //! those of the moment of capture: a memory that names files outside the
 //! project is refused as `ax_remember` refuses it (`foreign_memory_path`),
-//! and the event waits in `conflicts/` with receipt `unauthorized`.
+//! and the event waits in `conflicts/` with receipt `unauthorized`. An
+//! event a remote client uploaded is also checked against that client's
+//! grants ([`record_submitter`], [`ax_offline::Submitter`]): it is applied
+//! only when the client could have made the same write online.
+//!
+//! Nothing is imported while the `transports` configuration forbids the
+//! offline transport ([`SyncOutcome::Disabled`]); the events stay pending.
 //!
 //! [`sync_offline`] is the bounded entry point for triggers (startup,
 //! preflight, recovery of a transport, session boundaries).
@@ -129,6 +135,64 @@ async fn is_authorized(
     })
     .await?;
     Ok(value.as_deref() == Some(content_hash))
+}
+
+/// `project_metadata` key prefix of the authority a remote client uploaded
+/// one event under (T12, OD-14); the value is the JSON of an
+/// [`ax_offline::Submitter`]. An event without such a row comes from the
+/// project's own spool ([`ax_offline::Submitter::Local`]).
+const SUBMITTER_PREFIX: &str = "offline_submitter:";
+
+/// Record that `event_id` was submitted under `submitter`, before the event
+/// is published into the spool. Whichever import later meets the event (the
+/// upload itself, preflight, a manual sync) checks it against this
+/// authority, so a remote event that waits never gains the local one. A
+/// local submitter writes no row; the latest remote upload of an id wins.
+pub async fn record_submitter(
+    pool: &SqlitePool,
+    event_id: &str,
+    submitter: &ax_offline::Submitter,
+) -> Result<(), AxError> {
+    if !submitter.is_remote() {
+        return Ok(());
+    }
+    let key = format!("{SUBMITTER_PREFIX}{event_id}");
+    let value = serde_json::to_string(submitter).map_err(|e| AxError::Other(e.to_string()))?;
+    retry_locked(|| {
+        sqlx::query(
+            "INSERT INTO project_metadata (key, value, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(&key)
+        .bind(&value)
+        .bind(now_ms_pub())
+        .execute(pool)
+    })
+    .await
+    .map_err(|e| crate::store::db_err_pub(pool, e))?;
+    Ok(())
+}
+
+/// Why the recorded submitter of `event` may not apply it, or `None`. An
+/// unreadable record denies (fails closed).
+async fn submitter_denial(
+    pool: &SqlitePool,
+    event: &Validated,
+) -> Result<Option<String>, sqlx::Error> {
+    let key = format!("{SUBMITTER_PREFIX}{}", event.event.event_id);
+    let value: Option<String> = retry_locked(|| {
+        sqlx::query_scalar("SELECT value FROM project_metadata WHERE key = ?")
+            .bind(&key)
+            .fetch_optional(pool)
+    })
+    .await?;
+    Ok(match value {
+        None => None,
+        Some(text) => match serde_json::from_str::<ax_offline::Submitter>(&text) {
+            Ok(submitter) => submitter.denial(event.event_type),
+            Err(_) => Some("submitter_unreadable".into()),
+        },
+    })
 }
 
 /// Applies offline events to the memory vault of one database.
@@ -811,7 +875,16 @@ pub fn denied_now(project_root: Option<&Path>, event: &Validated) -> Option<Stri
 }
 
 impl Importer for DbImporter<'_> {
+    /// The authority the event was submitted under (a remote upload may
+    /// apply only what its grants could write online), then the checks of
+    /// the online writes.
     async fn permitted(&mut self, event: &Validated) -> Result<Option<String>, ImportError> {
+        if let Some(reason) = submitter_denial(self.pool, event)
+            .await
+            .map_err(store_error)?
+        {
+            return Ok(Some(reason));
+        }
         Ok(denied_now(self.project_root.as_deref(), event))
     }
 
@@ -1128,7 +1201,10 @@ pub enum SyncOutcome {
         manifest: String,
         database: String,
     },
-    /// `"offline": {"enabled": false}` in `ax.json` or `~/.ax/config.json`.
+    /// `"offline": {"enabled": false}` in `ax.json` or `~/.ax/config.json`,
+    /// or the `"transports"` configuration forbids the offline transport
+    /// (OD-15; [`ax_offline::config::offline_refusal`] gives the reason).
+    /// Nothing was imported and every spooled event stays pending.
     Disabled,
     Ran(RunReport),
 }
@@ -1166,7 +1242,9 @@ pub async fn sync_offline_with<I: Importer>(
         return Ok(SyncOutcome::NoSpool);
     }
     let config = ax_offline::config::load(project_root).config;
-    if !config.enabled {
+    // A forbidden offline transport is never imported: the events stay in
+    // `pending/`, untouched, until the configuration permits it again.
+    if !config.enabled || ax_offline::config::offline_refusal(project_root).is_some() {
         return Ok(SyncOutcome::Disabled);
     }
     let spool = Spool::open(project_root, config.limits())
