@@ -1041,6 +1041,7 @@ dependencies = [
 name = "ax-offline"
 version = "2026.3.0"
 dependencies = [
+ "ax-capability",
  "ax-utils",
  "blake3",
  "chrono",

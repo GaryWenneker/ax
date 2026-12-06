@@ -6,6 +6,11 @@
 //! size limits (`max_event_size_bytes`, `max_storage_mb`) take the smaller
 //! value, so a project cannot loosen what the user restricted. Out-of-range
 //! values are clamped and reported; unknown keys are reported, never fatal.
+//!
+//! The same files carry a `"transports"` object (spec
+//! AX-SPEC-INTELLIGENCE-001 P04.B, plan decision 1), read by
+//! [`load_transports`]. Its rules differ: there the machine file decides and
+//! the project file may only restrict (see [`load_transports_from`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::limits::Limits;
+use crate::transport::{Permissions, Transport};
 
 /// Effective offline settings for one project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -588,6 +594,251 @@ pub fn save_project(
     result.map(|_| path).map_err(|e| format!("{shown}: {e}"))
 }
 
+/// Which transports may carry ax operations, and in what order: the
+/// `"transports"` object of `~/.ax/config.json` and the project's `ax.json`
+/// (P04 plan decision 1, ADR-007).
+///
+/// ```json
+/// {"transports": {"order": ["mcp", "cli", "rest", "offline"],
+///                 "mcp": true, "cli": true, "rest": true, "offline": true}}
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransportConfig {
+    /// The permitted transports, most preferred first. A transport that is
+    /// not permitted is not in this list.
+    pub order: Vec<Transport>,
+    pub permissions: Permissions,
+}
+
+impl Default for TransportConfig {
+    /// The spec order (MCP, CLI, REST, offline), every transport permitted.
+    fn default() -> Self {
+        Self {
+            order: Transport::PRIORITY.to_vec(),
+            permissions: Permissions::default(),
+        }
+    }
+}
+
+impl TransportConfig {
+    /// Permitted and in the order.
+    pub fn allows(&self, t: Transport) -> bool {
+        self.permissions.allows(t) && self.order.contains(&t)
+    }
+
+    /// The transports this configuration forbids, in the default order.
+    pub fn forbidden(&self) -> Vec<Transport> {
+        Transport::PRIORITY
+            .into_iter()
+            .filter(|t| !self.allows(*t))
+            .collect()
+    }
+}
+
+/// The transport settings plus what was noticed while reading them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedTransports {
+    pub config: TransportConfig,
+    /// Unknown keys, wrong types, adjusted orders, unreadable files. Never
+    /// values of keys.
+    pub warnings: Vec<String>,
+    /// Files that had a `"transports"` object.
+    pub sources: Vec<PathBuf>,
+}
+
+/// One file's `"transports"` object as written.
+#[derive(Debug, Default)]
+struct TransportsSection {
+    /// Known transport names in their first place; `None` when not set.
+    order: Option<Vec<Transport>>,
+    flags: BTreeMap<Transport, bool>,
+}
+
+impl TransportsSection {
+    fn flag(&self, t: Transport) -> Option<bool> {
+        self.flags.get(&t).copied()
+    }
+
+    /// Every transport forbidden: what a file whose object cannot be read
+    /// as one restricts to.
+    fn deny_all() -> Self {
+        Self {
+            order: None,
+            flags: Transport::PRIORITY
+                .into_iter()
+                .map(|t| (t, false))
+                .collect(),
+        }
+    }
+}
+
+fn parse_order(list: &[Value], shown: &str, warnings: &mut Vec<String>) -> Vec<Transport> {
+    let mut out = Vec::new();
+    for item in list {
+        match item.as_str().and_then(Transport::parse) {
+            Some(t) if out.contains(&t) => warnings.push(format!(
+                "{shown}: transports.order names `{}` twice; the first place counts",
+                t.as_str()
+            )),
+            Some(t) => out.push(t),
+            None => warnings.push(format!(
+                "{shown}: transports.order has an entry that is not mcp, cli, rest or offline; it is ignored"
+            )),
+        }
+    }
+    out
+}
+
+/// Read one file's `"transports"` object. A wrong type fails closed: a flag
+/// that is not true or false forbids that transport, and an object that is
+/// not an object forbids every transport for this file. An `order` that is
+/// not a list is ignored (the file sets no order).
+fn read_transports(
+    path: &Path,
+    warnings: &mut Vec<String>,
+    sources: &mut Vec<PathBuf>,
+) -> TransportsSection {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return TransportsSection::default();
+    };
+    let shown = path.display().to_string();
+    let root: Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => {
+            warnings.push(format!("{shown}: not valid JSON; transport defaults used"));
+            return TransportsSection::default();
+        }
+    };
+    let section = match root.get("transports") {
+        None | Some(Value::Null) => return TransportsSection::default(),
+        Some(section) => section,
+    };
+    sources.push(path.to_path_buf());
+    let Some(obj) = section.as_object() else {
+        warnings.push(format!(
+            "{shown}: \"transports\" is not an object; this file forbids every transport"
+        ));
+        return TransportsSection::deny_all();
+    };
+    let mut s = TransportsSection::default();
+    for (key, value) in obj {
+        if key == "order" {
+            match value.as_array() {
+                Some(list) => s.order = Some(parse_order(list, &shown, warnings)),
+                None => warnings.push(format!(
+                    "{shown}: transports.order is not a list; it is ignored"
+                )),
+            }
+        } else if let Some(t) = Transport::parse(key) {
+            match value.as_bool() {
+                Some(b) => {
+                    s.flags.insert(t, b);
+                }
+                None => {
+                    warnings.push(format!(
+                        "{shown}: transports.{key} is not true or false; `{key}` is forbidden"
+                    ));
+                    s.flags.insert(t, false);
+                }
+            }
+        } else {
+            warnings.push(format!("{shown}: unknown transports key `{key}`"));
+        }
+    }
+    s
+}
+
+/// Transport settings for the project at `project_root`: the machine file
+/// `~/.ax/config.json` and the project's `ax.json` (or `.ax.json`).
+pub fn load_transports(project_root: &Path) -> LoadedTransports {
+    let machine = user_config_path();
+    load_transports_from(Some(&project_config_path(project_root)), machine.as_deref())
+}
+
+/// Transport settings from explicit files (tests, tools). Missing files are
+/// defaults: the spec order, every transport permitted.
+///
+/// The machine file decides; the project file may only restrict (ADR-007):
+/// - A transport is permitted only when neither file sets it to `false` and
+///   every `order` that is set lists it. Leaving a transport out of `order`
+///   forbids it. A project `true` never permits what the machine forbids.
+/// - The machine order is the preference. A project `order` is read as
+///   demotions: each transport's slot is the later of its machine slot and
+///   its project slot, and ties follow the project order. So the result
+///   only departs from the machine order where the project asked for it,
+///   and the project can push a transport down but never pull one up past a
+///   transport the machine prefers and the project does not demote. When
+///   the project order cannot be followed exactly, a warning says so.
+pub fn load_transports_from(
+    project_file: Option<&Path>,
+    machine_file: Option<&Path>,
+) -> LoadedTransports {
+    let mut warnings = Vec::new();
+    let mut sources = Vec::new();
+    let machine = machine_file
+        .map(|p| read_transports(p, &mut warnings, &mut sources))
+        .unwrap_or_default();
+    let project = project_file
+        .map(|p| read_transports(p, &mut warnings, &mut sources))
+        .unwrap_or_default();
+    let machine_order = machine
+        .order
+        .clone()
+        .unwrap_or_else(|| Transport::PRIORITY.to_vec());
+    let mut permissions = Permissions::NONE;
+    for t in Transport::PRIORITY {
+        let machine_permits = machine.flag(t) != Some(false) && machine_order.contains(&t);
+        let project_lists = match &project.order {
+            None => true,
+            Some(o) => o.contains(&t),
+        };
+        let project_permits = project.flag(t) != Some(false) && project_lists;
+        if !machine_permits && project.flag(t) == Some(true) {
+            warnings.push(format!(
+                "transports.{}: the machine configuration forbids it; a project cannot permit it",
+                t.as_str()
+            ));
+        }
+        permissions.set(t, machine_permits && project_permits);
+    }
+    let permitted = |list: &[Transport]| -> Vec<Transport> {
+        list.iter()
+            .copied()
+            .filter(|t| permissions.allows(*t))
+            .collect()
+    };
+    let machine_ranked = permitted(machine_order.as_slice());
+    let order = match &project.order {
+        None => machine_ranked,
+        Some(project_order) => {
+            // Every permitted transport is in both lists: a project order
+            // that leaves one out forbids it.
+            let project_ranked = permitted(project_order.as_slice());
+            let rank = |list: &[Transport], t: Transport| {
+                list.iter().position(|x| *x == t).unwrap_or(list.len())
+            };
+            let mut merged = machine_ranked.clone();
+            merged.sort_by_key(|t| {
+                let m = rank(machine_ranked.as_slice(), *t);
+                let p = rank(project_ranked.as_slice(), *t);
+                (m.max(p), p)
+            });
+            if merged != project_ranked {
+                warnings.push(
+                    "transports.order: a project may move a transport later than the machine order, never earlier; the project order was adjusted"
+                        .into(),
+                );
+            }
+            merged
+        }
+    };
+    LoadedTransports {
+        config: TransportConfig { order, permissions },
+        warnings,
+        sources,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -742,5 +993,175 @@ mod tests {
                 );
             }
         }
+    }
+
+    use crate::transport::Transport::{Cli, Mcp, Rest, Spool};
+
+    fn transports(machine: Option<&str>, project: Option<&str>) -> LoadedTransports {
+        let dir = tempfile::tempdir().unwrap();
+        let m = machine.map(|b| write(dir.path(), "machine.json", b));
+        let p = project.map(|b| write(dir.path(), "ax.json", b));
+        load_transports_from(p.as_deref(), m.as_deref())
+    }
+
+    #[test]
+    fn no_transport_settings_give_the_spec_order_all_permitted() {
+        let loaded = transports(None, None);
+        assert_eq!(loaded.config, TransportConfig::default());
+        assert_eq!(loaded.config.order, vec![Mcp, Cli, Rest, Spool]);
+        assert_eq!(loaded.config.permissions, Permissions::default());
+        assert!(loaded.warnings.is_empty());
+        assert!(loaded.config.forbidden().is_empty());
+        // An `"offline"` section alone does not touch the transports.
+        let loaded = transports(Some(r#"{"offline":{"enabled":false}}"#), None);
+        assert_eq!(loaded.config, TransportConfig::default());
+        assert!(loaded.sources.is_empty());
+    }
+
+    #[test]
+    fn a_project_cannot_permit_what_the_machine_forbids() {
+        let loaded = transports(
+            Some(r#"{"transports":{"rest":false}}"#),
+            Some(r#"{"transports":{"rest":true,"order":["rest","mcp","cli","offline"]}}"#),
+        );
+        let c = &loaded.config;
+        assert!(!c.permissions.rest);
+        assert!(!c.allows(Rest));
+        assert!(!c.order.contains(&Rest));
+        assert_eq!(c.forbidden(), vec![Rest]);
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("transports.rest") && w.contains("cannot permit")),
+            "{:?}",
+            loaded.warnings
+        );
+        // Leaving a transport out of the machine order forbids it as well.
+        let loaded = transports(
+            Some(r#"{"transports":{"order":["cli","mcp"]}}"#),
+            Some(r#"{"transports":{"rest":true,"offline":true}}"#),
+        );
+        assert_eq!(loaded.config.order, vec![Cli, Mcp]);
+        assert_eq!(loaded.config.forbidden(), vec![Rest, Spool]);
+    }
+
+    #[test]
+    fn a_project_may_forbid_and_remove_transports() {
+        let loaded = transports(
+            None,
+            Some(r#"{"transports":{"cli":false,"order":["mcp","cli","rest"]}}"#),
+        );
+        let c = &loaded.config;
+        assert_eq!(c.order, vec![Mcp, Rest]);
+        assert_eq!(
+            c.permissions,
+            Permissions {
+                mcp: true,
+                cli: false,
+                rest: true,
+                spool: false,
+            }
+        );
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn a_project_may_move_a_transport_later_never_earlier() {
+        // MCP moved to the end: followed exactly.
+        let loaded = transports(
+            None,
+            Some(r#"{"transports":{"order":["cli","rest","offline","mcp"]}}"#),
+        );
+        assert_eq!(loaded.config.order, vec![Cli, Rest, Spool, Mcp]);
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        // Offline pulled to the front: refused; only the demotion of REST
+        // below offline is kept.
+        let loaded = transports(
+            None,
+            Some(r#"{"transports":{"order":["offline","mcp","cli","rest"]}}"#),
+        );
+        assert_eq!(loaded.config.order, vec![Mcp, Cli, Spool, Rest]);
+        assert!(
+            loaded.warnings.iter().any(|w| w.contains("never earlier")),
+            "{:?}",
+            loaded.warnings
+        );
+        // REST pulled to the front: it may not ask for a slot before its
+        // machine slot (2), so MCP stays first; it passes the CLI only
+        // because the project put the CLI in slot 2.
+        let loaded = transports(
+            None,
+            Some(r#"{"transports":{"order":["rest","mcp","cli","offline"]}}"#),
+        );
+        assert_eq!(loaded.config.order, vec![Mcp, Rest, Cli, Spool]);
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        // Under a machine order that prefers the CLI, the slots are the
+        // machine's: offline asks for slot 0 and keeps its machine slot 3;
+        // the CLI and MCP are demoted to the project's slots 3 and 2.
+        let loaded = transports(
+            Some(r#"{"transports":{"order":["cli","mcp","rest","offline"]}}"#),
+            Some(r#"{"transports":{"order":["offline","rest","mcp","cli"]}}"#),
+        );
+        assert_eq!(loaded.config.order, vec![Rest, Mcp, Spool, Cli]);
+    }
+
+    #[test]
+    fn the_merged_order_only_departs_from_the_machine_where_the_project_asked() {
+        let machine = ["mcp", "cli", "rest", "offline"];
+        let mut perms: Vec<Vec<&str>> = vec![vec![]];
+        for name in machine {
+            let mut next = Vec::new();
+            for p in &perms {
+                for i in 0..=p.len() {
+                    let mut q = p.clone();
+                    q.insert(i, name);
+                    next.push(q);
+                }
+            }
+            perms = next;
+        }
+        assert_eq!(perms.len(), 24);
+        for project in perms {
+            let body = serde_json::json!({"transports": {"order": &project}}).to_string();
+            let order = transports(None, Some(&body)).config.order;
+            assert_eq!(order.len(), 4);
+            let pos = |list: &[&str], t: Transport| list.iter().position(|n| *n == t.as_str());
+            for (i, a) in order.iter().enumerate() {
+                for b in &order[i + 1..] {
+                    // `a` before `b` against the machine order: the project
+                    // must have asked for it.
+                    if pos(&machine[..], *a) > pos(&machine[..], *b) {
+                        assert!(
+                            pos(&project[..], *a) < pos(&project[..], *b),
+                            "{project:?} -> {order:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bad_transport_settings_warn_and_fail_closed() {
+        let loaded = transports(
+            None,
+            Some(
+                r#"{"transports":{"mcp":"yes","order":["mcp","cli","cli","ftp","rest","offline"],"retry":3}}"#,
+            ),
+        );
+        assert!(!loaded.config.permissions.mcp, "a non-boolean flag forbids");
+        assert_eq!(loaded.config.order, vec![Cli, Rest, Spool]);
+        assert_eq!(loaded.warnings.len(), 4, "{:?}", loaded.warnings);
+        assert!(loaded
+            .warnings
+            .iter()
+            .any(|w| w.contains("unknown transports key `retry`")));
+        let loaded = transports(Some(r#"{"transports":["mcp"]}"#), None);
+        assert!(loaded.config.order.is_empty());
+        assert_eq!(loaded.config.permissions, Permissions::NONE);
+        let loaded = transports(None, Some(r#"{"transports":{"order":"mcp"}}"#));
+        assert_eq!(loaded.config, TransportConfig::default());
+        assert_eq!(loaded.warnings.len(), 1);
     }
 }

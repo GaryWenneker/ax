@@ -1,39 +1,76 @@
 //! Transport selection, failure classification and operating modes (SPEC.md
-//! section 3.1 of the request, Phase C steps C.1, C.2, C.6, C.7).
+//! section 3.1 of the request, Phase C steps C.1, C.2, C.6, C.7; spec
+//! AX-SPEC-INTELLIGENCE-001 P04.B and P04.C).
 //!
-//! MCP comes first, the CLI second, the offline spool third. A transport is
-//! skipped only when it is *unavailable*; a refusal (policy, authorization,
-//! validation, wrong project) stops the chain, because falling back would
-//! bypass the refusal. A write whose outcome is unknown is never retried on
-//! another transport under a new identity.
+//! The default order is MCP, the CLI, REST, then the offline spool. A
+//! transport is skipped only when it is *unavailable*; a refusal (policy,
+//! authentication, authorization, validation, conflict, wrong project) stops
+//! the chain, because falling back would bypass the refusal (threat T7). A
+//! write whose outcome is unknown is never retried on another transport
+//! under a new identity: it is reconciled.
+//!
+//! [`Failure`] maps both ways onto the stable error taxonomy
+//! ([`ax_capability::ErrorCode`], ADR-002), so a code that arrives as MCP
+//! error data, a CLI exit code or an HTTP status gets the same disposition.
 
 use std::time::{Duration, Instant};
 
-/// The persistence mechanisms, in priority order.
+use ax_capability::ErrorCode;
+
+/// The persistence mechanisms, in default priority order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Transport {
     Mcp,
     Cli,
+    /// The remote REST API. A transport only with a configured remote host
+    /// and token (ADR-003), and only for capabilities with a REST mapping.
+    Rest,
+    /// The offline event spool (`"offline"` in configuration and logs).
     Spool,
 }
 
 impl Transport {
-    pub const PRIORITY: [Transport; 3] = [Self::Mcp, Self::Cli, Self::Spool];
+    /// The default order (spec P04.B): MCP, CLI, REST, offline.
+    pub const PRIORITY: [Transport; 4] = [Self::Mcp, Self::Cli, Self::Rest, Self::Spool];
+
+    /// The local chain without REST: MCP, CLI, offline. This was the whole
+    /// chain before REST existed; [`crate::writer::Writer::persist`] keeps
+    /// using it.
+    pub const LOCAL: [Transport; 3] = [Self::Mcp, Self::Cli, Self::Spool];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Mcp => "mcp",
             Self::Cli => "cli",
+            Self::Rest => "rest",
             Self::Spool => "offline",
         }
+    }
+
+    /// The transport a configuration name stands for (`mcp`, `cli`, `rest`,
+    /// `offline`). Matching is exact.
+    pub fn parse(name: &str) -> Option<Transport> {
+        Self::PRIORITY.into_iter().find(|t| t.as_str() == name)
     }
 
     /// The operating mode reached when this transport acknowledged a write.
     pub fn acknowledged_mode(self) -> Mode {
         match self {
             Self::Mcp => Mode::Connected,
-            Self::Cli => Mode::Degraded,
+            Self::Cli | Self::Rest => Mode::Degraded,
             Self::Spool => Mode::Offline,
+        }
+    }
+
+    /// The persistence line for a write this transport acknowledged. The
+    /// lines of [`Mode::Degraded`] name the CLI; a REST acknowledgement uses
+    /// this line instead.
+    pub fn acknowledgement_line(self) -> &'static str {
+        match self {
+            Self::Mcp => "Memory persistence: acknowledged via MCP.",
+            Self::Cli => "Memory persistence: acknowledged via CLI.",
+            Self::Rest => "Memory persistence: acknowledged via REST.",
+            Self::Spool => "Memory persistence: local event published. Synchronization: pending.",
         }
     }
 }
@@ -55,10 +92,19 @@ pub enum Failure {
     Ambiguous(String),
     /// Organizational or project policy forbids this operation.
     PolicyDenied(String),
-    /// Authentication or authorization failed.
+    /// Authorization failed: a valid credential without the grant or scope.
     Unauthorized(String),
+    /// Authentication failed: no valid credential.
+    Unauthenticated(String),
     /// The request itself is invalid.
     Invalid(String),
+    /// The call conflicts with the current state.
+    Conflict(String),
+    /// The feature exists but is switched off.
+    Disabled(String),
+    /// A fault in ax itself. It is not known to be safe to repeat a write
+    /// elsewhere, so the chain stops.
+    Internal(String),
     /// The transport is bound to another project.
     WrongProject,
 }
@@ -88,16 +134,98 @@ impl Failure {
             Self::Ambiguous(_) => Disposition::Reconcile,
             Self::PolicyDenied(_)
             | Self::Unauthorized(_)
+            | Self::Unauthenticated(_)
             | Self::Invalid(_)
+            | Self::Conflict(_)
+            | Self::Disabled(_)
+            | Self::Internal(_)
             | Self::WrongProject => Disposition::Stop,
+        }
+    }
+
+    /// [`Failure::disposition`] for a call that does (`writes`) or does not
+    /// change state. Only an ambiguous answer differs: a read has no effect
+    /// to reconcile, so it falls back like an unavailable transport. A write
+    /// is always reconciled, never retried directly (P04 decision 2).
+    pub fn disposition_for(&self, writes: bool) -> Disposition {
+        match self {
+            Self::Ambiguous(_) if !writes => Disposition::FallBack,
+            _ => self.disposition(),
         }
     }
 
     /// The mode a stop leaves the agent in.
     pub fn stop_mode(&self) -> Mode {
         match self {
-            Self::PolicyDenied(_) | Self::Unauthorized(_) | Self::WrongProject => Mode::Blocked,
+            Self::PolicyDenied(_)
+            | Self::Unauthorized(_)
+            | Self::Unauthenticated(_)
+            | Self::Disabled(_)
+            | Self::WrongProject => Mode::Blocked,
             _ => Mode::Unpersisted,
+        }
+    }
+
+    /// The taxonomy code (ADR-002) of this failure.
+    ///
+    /// Lossy in three places, each within one disposition: `MissingExecutable`
+    /// and `Busy` become `unavailable`, `IncompatibleVersion` becomes
+    /// `unsupported`, and `WrongProject` becomes `invalid` (the transport's
+    /// configuration does not fit this project).
+    pub fn error_code(&self) -> ErrorCode {
+        match self {
+            Self::Unavailable(_) | Self::MissingExecutable | Self::Busy => ErrorCode::Unavailable,
+            Self::UnsupportedOperation(_) | Self::IncompatibleVersion(_) => ErrorCode::Unsupported,
+            Self::Ambiguous(_) => ErrorCode::TimeoutUncertain,
+            Self::PolicyDenied(_) => ErrorCode::Prohibited,
+            Self::Unauthorized(_) => ErrorCode::Unauthorised,
+            Self::Unauthenticated(_) => ErrorCode::Unauthenticated,
+            Self::Invalid(_) | Self::WrongProject => ErrorCode::Invalid,
+            Self::Conflict(_) => ErrorCode::Conflict,
+            Self::Disabled(_) => ErrorCode::Disabled,
+            Self::Internal(_) => ErrorCode::Internal,
+        }
+    }
+
+    /// The failure a taxonomy code reports. `detail` is a short reason for
+    /// logs; it must not carry payload or credentials. For every code,
+    /// `Failure::from_error_code(c, ..).error_code() == c`.
+    ///
+    /// Dispositions that follow (P04 decision 2):
+    /// - `prohibited`, `unauthorised`, `unauthenticated`, `invalid`,
+    ///   `conflict`: stop; never retried over another transport.
+    /// - `disabled`, `internal`: stop as well (conservative: another transport
+    ///   that reaches the same project meets the same state).
+    /// - `unavailable`: falls through to the next transport.
+    /// - `unsupported`: falls through. The resolver routes a capability only
+    ///   to transports that map it, so `unsupported` from one transport means
+    ///   an older version there, not a refusal.
+    /// - `timeout_uncertain`: reconcile on a write; fall back on a read
+    ///   ([`Failure::disposition_for`]).
+    pub fn from_error_code(code: ErrorCode, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        match code {
+            ErrorCode::Unsupported => Self::UnsupportedOperation(detail),
+            ErrorCode::Disabled => Self::Disabled(detail),
+            ErrorCode::Unavailable => Self::Unavailable(detail),
+            ErrorCode::Unauthenticated => Self::Unauthenticated(detail),
+            ErrorCode::Unauthorised => Self::Unauthorized(detail),
+            ErrorCode::Prohibited => Self::PolicyDenied(detail),
+            ErrorCode::Invalid => Self::Invalid(detail),
+            ErrorCode::Conflict => Self::Conflict(detail),
+            ErrorCode::TimeoutUncertain => Self::Ambiguous(detail),
+            ErrorCode::Internal => Self::Internal(detail),
+        }
+    }
+
+    /// Classify a finished CLI call by its exit code first: the taxonomy exit
+    /// codes (3 to 11, [`ErrorCode::cli_exit_code`]) are exact. Any other
+    /// code (1 generic, 2 usage) falls back to the stderr text
+    /// ([`Failure::from_cli`]).
+    pub fn from_cli_exit(exit_code: i32, stderr: &str) -> Self {
+        match error_code_from_cli_exit(exit_code) {
+            Some(code) => Self::from_error_code(code, "cli exit code"),
+            None => Self::from_cli(None, stderr),
         }
     }
 
@@ -120,6 +248,8 @@ impl Failure {
         } else if lower.contains("unrecognized subcommand") || lower.contains("unexpected argument")
         {
             Self::UnsupportedOperation("cli has no such command".into())
+        } else if lower.contains("unauthenticated") || lower.contains("not authenticated") {
+            Self::Unauthenticated("cli refused".into())
         } else if lower.contains("not authorized")
             || lower.contains("unauthorized")
             || lower.contains("forbidden")
@@ -147,10 +277,32 @@ impl Failure {
             Self::Ambiguous(_) => "ambiguous_outcome",
             Self::PolicyDenied(_) => "policy_denied",
             Self::Unauthorized(_) => "unauthorized",
+            Self::Unauthenticated(_) => "unauthenticated",
             Self::Invalid(_) => "invalid",
+            Self::Conflict(_) => "conflict",
+            Self::Disabled(_) => "disabled",
+            Self::Internal(_) => "internal",
             Self::WrongProject => "wrong_project",
         }
     }
+}
+
+/// The taxonomy code of a CLI exit code. `None` for 0, 1 and 2, which keep
+/// their meaning (success, generic failure, usage error) and say nothing
+/// about the taxonomy, and for any code outside the table.
+pub fn error_code_from_cli_exit(exit_code: i32) -> Option<ErrorCode> {
+    if matches!(exit_code, 0..=2) {
+        return None;
+    }
+    ErrorCode::ALL
+        .into_iter()
+        .find(|c| c.cli_exit_code() == exit_code)
+}
+
+/// What the chain does after a transport answered with `code`, for a call
+/// that does (`writes`) or does not change state.
+pub fn disposition_of(code: ErrorCode, writes: bool) -> Disposition {
+    Failure::from_error_code(code, code.as_str()).disposition_for(writes)
 }
 
 /// The operating modes the agent reports (SPEC.md section 8).
@@ -200,6 +352,7 @@ impl Mode {
 pub struct Permissions {
     pub mcp: bool,
     pub cli: bool,
+    pub rest: bool,
     pub spool: bool,
 }
 
@@ -208,17 +361,36 @@ impl Default for Permissions {
         Self {
             mcp: true,
             cli: true,
+            rest: true,
             spool: true,
         }
     }
 }
 
 impl Permissions {
+    /// No transport permitted.
+    pub const NONE: Permissions = Permissions {
+        mcp: false,
+        cli: false,
+        rest: false,
+        spool: false,
+    };
+
     pub fn allows(self, t: Transport) -> bool {
         match t {
             Transport::Mcp => self.mcp,
             Transport::Cli => self.cli,
+            Transport::Rest => self.rest,
             Transport::Spool => self.spool,
+        }
+    }
+
+    pub fn set(&mut self, t: Transport, allowed: bool) {
+        match t {
+            Transport::Mcp => self.mcp = allowed,
+            Transport::Cli => self.cli = allowed,
+            Transport::Rest => self.rest = allowed,
+            Transport::Spool => self.spool = allowed,
         }
     }
 }
@@ -262,7 +434,7 @@ impl RetryPolicy {
 #[derive(Debug, Clone)]
 pub struct Availability {
     policy: RetryPolicy,
-    down_since: [Option<Instant>; 3],
+    down_since: [Option<Instant>; 4],
     reported: Option<Mode>,
 }
 
@@ -270,7 +442,7 @@ impl Availability {
     pub fn new(policy: RetryPolicy) -> Self {
         Self {
             policy,
-            down_since: [None; 3],
+            down_since: [None; 4],
             reported: None,
         }
     }
@@ -283,7 +455,8 @@ impl Availability {
         match t {
             Transport::Mcp => 0,
             Transport::Cli => 1,
-            Transport::Spool => 2,
+            Transport::Rest => 2,
+            Transport::Spool => 3,
         }
     }
 
@@ -340,10 +513,36 @@ pub struct Outcome {
     pub reconcile: bool,
 }
 
-/// Run `attempt` against each permitted transport in priority order and
-/// apply the failure rules. `attempt` receives the transport and must reuse
-/// the same operation id on every call; `sleep` is injected for tests.
+/// Run `attempt` against each permitted transport in [`Transport::PRIORITY`]
+/// order and apply the failure rules. `attempt` receives the transport and
+/// must reuse the same operation id on every call; `sleep` is injected for
+/// tests.
 pub fn persist<F, S>(
+    permissions: Permissions,
+    availability: &mut Availability,
+    attempt: F,
+    sleep: S,
+) -> Outcome
+where
+    F: FnMut(Transport) -> Result<(), Failure>,
+    S: FnMut(Duration),
+{
+    persist_in(
+        &Transport::PRIORITY,
+        permissions,
+        availability,
+        attempt,
+        sleep,
+    )
+}
+
+/// [`persist`] over an explicit `order`: a configured order
+/// ([`crate::config::TransportConfig::order`]) or the transports a
+/// [`crate::resolve::Resolution`] returned. A transport that `permissions`
+/// forbids is never tried, whatever `order` says; a repeated transport is
+/// tried once.
+pub fn persist_in<F, S>(
+    order: &[Transport],
     permissions: Permissions,
     availability: &mut Availability,
     mut attempt: F,
@@ -354,7 +553,12 @@ where
     S: FnMut(Duration),
 {
     let mut attempts = Vec::new();
-    for transport in Transport::PRIORITY {
+    let mut seen: Vec<Transport> = Vec::new();
+    for &transport in order {
+        if seen.contains(&transport) {
+            continue;
+        }
+        seen.push(transport);
         if !permissions.allows(transport) {
             continue;
         }
@@ -421,12 +625,7 @@ where
             }
         }
     }
-    let mode = if permissions
-        == (Permissions {
-            mcp: false,
-            cli: false,
-            spool: false,
-        }) {
+    let mode = if order.iter().all(|t| !permissions.allows(*t)) {
         Mode::Blocked
     } else {
         Mode::Unpersisted
@@ -488,18 +687,27 @@ mod tests {
         assert_eq!(calls, vec![Transport::Mcp, Transport::Cli]);
     }
 
+    // P04-R01: REST joined `Transport::PRIORITY` between the CLI and the
+    // spool, so the chain now asks REST before it spools. These tests answer
+    // REST as unavailable (no remote host, ADR-003) to keep pinning the spool
+    // fallback, and count four attempts instead of three.
     #[test]
     fn spool_when_both_are_unavailable() {
-        let (o, _, _) = run(
+        let (o, calls, _) = run(
             Permissions::default(),
             &[
                 (Transport::Mcp, Err(Failure::Unavailable("down".into()))),
                 (Transport::Cli, Err(Failure::MissingExecutable)),
+                (
+                    Transport::Rest,
+                    Err(Failure::Unavailable("no remote host".into())),
+                ),
                 (Transport::Spool, Ok(())),
             ],
         );
         assert_eq!(o.mode, Mode::Offline);
         assert_eq!(o.acknowledged_by, Some(Transport::Spool));
+        assert_eq!(calls, Transport::PRIORITY.to_vec());
     }
 
     #[test]
@@ -510,13 +718,87 @@ mod tests {
                 (Transport::Mcp, Err(Failure::Unavailable("down".into()))),
                 (Transport::Cli, Err(Failure::MissingExecutable)),
                 (
+                    Transport::Rest,
+                    Err(Failure::Unavailable("no remote host".into())),
+                ),
+                (
                     Transport::Spool,
                     Err(Failure::Unavailable("read-only".into())),
                 ),
             ],
         );
         assert_eq!(o.mode, Mode::Unpersisted);
-        assert_eq!(o.attempts.len(), 3);
+        assert_eq!(o.attempts.len(), 4);
+    }
+
+    #[test]
+    fn the_default_order_is_mcp_cli_rest_offline() {
+        assert_eq!(
+            Transport::PRIORITY.map(Transport::as_str),
+            ["mcp", "cli", "rest", "offline"]
+        );
+        for t in Transport::PRIORITY {
+            assert_eq!(Transport::parse(t.as_str()), Some(t));
+        }
+        assert_eq!(Transport::parse("spool"), None);
+        assert_eq!(Transport::parse("MCP"), None);
+    }
+
+    #[test]
+    fn rest_acknowledges_when_mcp_and_cli_are_unavailable() {
+        let (o, calls, _) = run(
+            Permissions::default(),
+            &[
+                (Transport::Mcp, Err(Failure::Unavailable("down".into()))),
+                (Transport::Cli, Err(Failure::MissingExecutable)),
+                (Transport::Rest, Ok(())),
+            ],
+        );
+        assert_eq!(o.acknowledged_by, Some(Transport::Rest));
+        assert_eq!(o.mode, Mode::Degraded);
+        assert_eq!(calls, vec![Transport::Mcp, Transport::Cli, Transport::Rest]);
+        assert_eq!(
+            Transport::Rest.acknowledgement_line(),
+            "Memory persistence: acknowledged via REST."
+        );
+    }
+
+    #[test]
+    fn an_explicit_order_is_followed_and_forbidden_transports_skipped() {
+        let mut availability = Availability::default();
+        let mut calls = Vec::new();
+        let perms = Permissions {
+            cli: false,
+            ..Permissions::default()
+        };
+        let o = persist_in(
+            &[
+                Transport::Rest,
+                Transport::Cli,
+                Transport::Mcp,
+                Transport::Rest,
+            ],
+            perms,
+            &mut availability,
+            |t| {
+                calls.push(t);
+                match t {
+                    Transport::Mcp => Ok(()),
+                    _ => Err(Failure::Unavailable("down".into())),
+                }
+            },
+            |_| {},
+        );
+        assert_eq!(calls, vec![Transport::Rest, Transport::Mcp]);
+        assert_eq!(o.acknowledged_by, Some(Transport::Mcp));
+        let o = persist_in(
+            &[Transport::Cli],
+            perms,
+            &mut availability,
+            |_| panic!("a forbidden transport was tried"),
+            |_| {},
+        );
+        assert_eq!(o.mode, Mode::Blocked);
     }
 
     #[test]
@@ -567,9 +849,12 @@ mod tests {
 
     #[test]
     fn a_forbidden_transport_is_not_tried() {
+        // P04-R01: `Permissions` gained `rest`; it is forbidden here too, so
+        // the test keeps pinning the CLI being skipped between MCP and spool.
         let perms = Permissions {
             mcp: true,
             cli: false,
+            rest: false,
             spool: true,
         };
         let (o, calls, _) = run(
@@ -581,14 +866,118 @@ mod tests {
         );
         assert_eq!(calls, vec![Transport::Mcp, Transport::Spool]);
         assert_eq!(o.mode, Mode::Offline);
-        let none = Permissions {
-            mcp: false,
-            cli: false,
-            spool: false,
-        };
-        let (o, calls, _) = run(none, &[]);
+        let (o, calls, _) = run(Permissions::NONE, &[]);
         assert!(calls.is_empty());
         assert_eq!(o.mode, Mode::Blocked);
+    }
+
+    #[test]
+    fn failure_and_error_code_map_both_ways() {
+        for code in ErrorCode::ALL {
+            let failure = Failure::from_error_code(code, "detail");
+            assert_eq!(failure.error_code(), code, "{code:?}");
+            assert_eq!(
+                Failure::from_cli_exit(code.cli_exit_code(), "").error_code(),
+                {
+                    // Exit code 1 is the generic failure, not only `internal`: it
+                    // is classified by its text, which here says nothing.
+                    if code == ErrorCode::Internal {
+                        ErrorCode::Unavailable
+                    } else {
+                        code
+                    }
+                }
+            );
+        }
+        assert_eq!(
+            Failure::MissingExecutable.error_code(),
+            ErrorCode::Unavailable
+        );
+        assert_eq!(Failure::Busy.error_code(), ErrorCode::Unavailable);
+        assert_eq!(Failure::WrongProject.error_code(), ErrorCode::Invalid);
+        assert_eq!(
+            Failure::IncompatibleVersion("v0".into()).error_code(),
+            ErrorCode::Unsupported
+        );
+        for exit in [0, 1, 2, 12, -1] {
+            assert_eq!(error_code_from_cli_exit(exit), None, "{exit}");
+        }
+        assert_eq!(error_code_from_cli_exit(8), Some(ErrorCode::Prohibited));
+    }
+
+    #[test]
+    fn refusal_codes_stop_the_chain() {
+        for code in [
+            ErrorCode::Prohibited,
+            ErrorCode::Unauthorised,
+            ErrorCode::Unauthenticated,
+            ErrorCode::Invalid,
+            ErrorCode::Conflict,
+        ] {
+            for writes in [true, false] {
+                assert_eq!(disposition_of(code, writes), Disposition::Stop, "{code:?}");
+            }
+            let (o, calls, _) = run(
+                Permissions::default(),
+                &[(Transport::Mcp, Err(Failure::from_error_code(code, "no")))],
+            );
+            assert_eq!(calls, vec![Transport::Mcp], "{code:?} fell through");
+            assert!(o.acknowledged_by.is_none());
+            assert!(!o.reconcile);
+        }
+        for code in [
+            ErrorCode::Prohibited,
+            ErrorCode::Unauthorised,
+            ErrorCode::Unauthenticated,
+        ] {
+            assert_eq!(
+                Failure::from_error_code(code, "no").stop_mode(),
+                Mode::Blocked
+            );
+        }
+    }
+
+    #[test]
+    fn only_unavailable_falls_through() {
+        assert_eq!(
+            disposition_of(ErrorCode::Unavailable, true),
+            Disposition::FallBack
+        );
+        let (o, calls, _) = run(
+            Permissions::default(),
+            &[
+                (
+                    Transport::Mcp,
+                    Err(Failure::from_error_code(ErrorCode::Unavailable, "down")),
+                ),
+                (Transport::Cli, Ok(())),
+            ],
+        );
+        assert_eq!(calls, vec![Transport::Mcp, Transport::Cli]);
+        assert_eq!(o.acknowledged_by, Some(Transport::Cli));
+    }
+
+    #[test]
+    fn an_uncertain_write_goes_to_reconcile_never_to_a_retry() {
+        assert_eq!(
+            disposition_of(ErrorCode::TimeoutUncertain, true),
+            Disposition::Reconcile
+        );
+        // A read has no effect to reconcile.
+        assert_eq!(
+            disposition_of(ErrorCode::TimeoutUncertain, false),
+            Disposition::FallBack
+        );
+        let (o, calls, sleeps) = run(
+            Permissions::default(),
+            &[(
+                Transport::Mcp,
+                Err(Failure::from_error_code(ErrorCode::TimeoutUncertain, "t")),
+            )],
+        );
+        assert!(o.reconcile);
+        assert_eq!(calls, vec![Transport::Mcp]);
+        assert!(sleeps.is_empty(), "an uncertain write was retried");
     }
 
     #[test]

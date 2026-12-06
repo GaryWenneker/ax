@@ -18,12 +18,13 @@ pub mod metrics;
 pub mod model;
 pub mod ops;
 pub mod reconstruct;
+pub mod resolve;
 pub mod spool;
 pub mod transport;
 pub mod validate;
 pub mod writer;
 
-pub use config::{LoadedConfig, OfflineConfig, Trigger};
+pub use config::{LoadedConfig, LoadedTransports, OfflineConfig, TransportConfig, Trigger};
 pub use engine::{
     run, AppliedRecord, Decision, ImportError, Importer, RunOptions, RunReport, ONLINE_CONTENT_HASH,
 };
@@ -33,10 +34,14 @@ pub use model::{
     Snapshot, Source,
 };
 pub use reconstruct::{reconstruct, Reconstruction};
+pub use resolve::{resolve, Excluded, Exclusion, Probe, Resolution, ResolveError, StaticProbe};
 pub use spool::{
     ClaimedEvent, Discovered, InitReport, PublishOutcome, Spool, SpoolDir, SpoolError, SpoolStatus,
 };
-pub use transport::{Availability, Failure, Mode, Outcome, Permissions, RetryPolicy, Transport};
+pub use transport::{
+    disposition_of, persist_in, Availability, Disposition, Failure, Mode, Outcome, Permissions,
+    RetryPolicy, Transport,
+};
 pub use validate::{validate_event, Rejection, RejectionCode, Validated};
 pub use writer::{Identity, Writer, UNRESOLVED_PROJECT};
 

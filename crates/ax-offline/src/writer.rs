@@ -164,12 +164,13 @@ impl Writer {
         self.spool.publish(event)
     }
 
-    /// Persist `event` through MCP, then the CLI, then the spool. `mcp` and
-    /// `cli` perform the operation on their transport and must pass
-    /// `event.event_id` along as the operation id where the transport takes
-    /// one. After an ambiguous answer the same event (same id) is written to
-    /// the spool, marked `ambiguous_outcome`, so the importer can reconcile it
-    /// against what may already have landed.
+    /// Persist `event` through MCP, then the CLI, then the spool
+    /// ([`Transport::LOCAL`]; REST is not part of this chain, see
+    /// [`Writer::persist_via`]). `mcp` and `cli` perform the operation on
+    /// their transport and must pass `event.event_id` along as the operation
+    /// id where the transport takes one. After an ambiguous answer the same
+    /// event (same id) is written to the spool, marked `ambiguous_outcome`,
+    /// so the importer can reconcile it against what may already have landed.
     pub fn persist<M, C>(
         &self,
         event: &Event,
@@ -182,17 +183,51 @@ impl Writer {
         M: FnMut(&Event) -> Result<(), Failure>,
         C: FnMut(&Event) -> Result<(), Failure>,
     {
-        let mut outcome = transport::persist(
+        self.persist_via(
+            event,
+            &Transport::LOCAL,
+            permissions,
+            availability,
+            |t, e| match t {
+                Transport::Mcp => mcp(e),
+                Transport::Cli => cli(e),
+                Transport::Rest | Transport::Spool => {
+                    Err(Failure::Unavailable("transport not supplied".into()))
+                }
+            },
+        )
+    }
+
+    /// Persist `event` over `order` (a configured order or the transports a
+    /// [`crate::resolve::Resolution`] returned). `attempt` performs the
+    /// operation on MCP, the CLI or REST and must pass `event.event_id` along
+    /// as the operation id; the spool is handled here and never reaches
+    /// `attempt`. A transport `permissions` forbids is never tried. After an
+    /// ambiguous answer the same event (same id) is written to the spool,
+    /// marked `ambiguous_outcome`, when the spool is permitted and in
+    /// `order`; it is never sent to another transport.
+    pub fn persist_via<A>(
+        &self,
+        event: &Event,
+        order: &[Transport],
+        permissions: Permissions,
+        availability: &mut Availability,
+        mut attempt: A,
+    ) -> Outcome
+    where
+        A: FnMut(Transport, &Event) -> Result<(), Failure>,
+    {
+        let mut outcome = transport::persist_in(
+            order,
             permissions,
             availability,
             |t| match t {
-                Transport::Mcp => mcp(event),
-                Transport::Cli => cli(event),
                 Transport::Spool => self.spool_attempt(event),
+                other => attempt(other, event),
             },
             std::thread::sleep,
         );
-        if outcome.reconcile && permissions.spool {
+        if outcome.reconcile && permissions.spool && order.contains(&Transport::Spool) {
             let mut marked = event.clone();
             marked.source.transport = "offline".into();
             marked.source.reason = Some("ambiguous_outcome".into());
@@ -342,6 +377,100 @@ mod tests {
         let stored: Event = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(stored.event_id, event.event_id);
         assert_eq!(stored.source.reason.as_deref(), Some("ambiguous_outcome"));
+    }
+
+    #[test]
+    fn rest_carries_the_same_operation_id_and_never_the_spool() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = writer(dir.path());
+        let event = w.prepare(EventType::DecisionRecorded, json!({"body": "b"}), vec![]);
+        let mut seen = Vec::new();
+        let outcome = w.persist_via(
+            &event,
+            &Transport::PRIORITY,
+            Permissions::default(),
+            &mut Availability::default(),
+            |t, e| {
+                seen.push((t, e.event_id.clone()));
+                match t {
+                    Transport::Rest => Ok(()),
+                    _ => Err(Failure::Unavailable("down".into())),
+                }
+            },
+        );
+        assert_eq!(outcome.acknowledged_by, Some(Transport::Rest));
+        assert_eq!(outcome.mode, Mode::Degraded);
+        assert_eq!(
+            seen,
+            vec![
+                (Transport::Mcp, event.event_id.clone()),
+                (Transport::Cli, event.event_id.clone()),
+                (Transport::Rest, event.event_id.clone()),
+            ]
+        );
+        let pending = w
+            .spool()
+            .dir(crate::SpoolDir::Pending)
+            .join(format!("{}.json", event.event_id));
+        assert!(!pending.exists(), "an acknowledged write was also spooled");
+    }
+
+    #[test]
+    fn an_ambiguous_rest_write_is_reconciled_not_repeated() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = writer(dir.path());
+        let event = w.prepare(EventType::DecisionRecorded, json!({"body": "b"}), vec![]);
+        let mut calls = Vec::new();
+        let outcome = w.persist_via(
+            &event,
+            &[Transport::Rest, Transport::Mcp, Transport::Spool],
+            Permissions::default(),
+            &mut Availability::default(),
+            |t, _| {
+                calls.push(t);
+                Err(Failure::from_error_code(
+                    ax_capability::ErrorCode::TimeoutUncertain,
+                    "gateway timeout",
+                ))
+            },
+        );
+        assert_eq!(
+            calls,
+            vec![Transport::Rest],
+            "an uncertain write was repeated"
+        );
+        assert!(outcome.reconcile);
+        // Kept under the same id for reconciliation, not sent anywhere else.
+        assert_eq!(outcome.acknowledged_by, Some(Transport::Spool));
+        let path = w
+            .spool()
+            .dir(crate::SpoolDir::Pending)
+            .join(format!("{}.json", event.event_id));
+        let stored: Event = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(stored.source.reason.as_deref(), Some("ambiguous_outcome"));
+    }
+
+    #[test]
+    fn a_forbidden_transport_is_never_handed_the_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = writer(dir.path());
+        let event = w.prepare(EventType::DecisionRecorded, json!({"body": "b"}), vec![]);
+        let perms = Permissions {
+            mcp: false,
+            rest: false,
+            ..Permissions::default()
+        };
+        let outcome = w.persist_via(
+            &event,
+            &Transport::PRIORITY,
+            perms,
+            &mut Availability::default(),
+            |t, _| {
+                assert_eq!(t, Transport::Cli, "a forbidden transport was tried");
+                Err(Failure::MissingExecutable)
+            },
+        );
+        assert_eq!(outcome.acknowledged_by, Some(Transport::Spool));
     }
 
     #[test]
