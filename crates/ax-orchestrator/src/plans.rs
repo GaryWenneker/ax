@@ -37,6 +37,53 @@ fn hot_reads() -> Vec<HotRead> {
             index: "orch_runs_schedule",
         },
         HotRead {
+            name: "runs page: a state, newest first",
+            sql: runs::list_runs_sql(&RunFilter {
+                state: Some("failed".into()),
+                ..RunFilter::default()
+            }),
+            index: "orch_runs_state",
+        },
+        HotRead {
+            name: "runs page: a date range, newest first",
+            sql: runs::list_runs_sql(&RunFilter {
+                from: Some(1),
+                to: Some(2),
+                ..RunFilter::default()
+            }),
+            index: "orch_runs_created",
+        },
+        HotRead {
+            name: "runs page: a state and a date range",
+            sql: runs::list_runs_sql(&RunFilter {
+                state: Some("failed".into()),
+                from: Some(1),
+                to: Some(2),
+                ..RunFilter::default()
+            }),
+            index: "orch_runs_state",
+        },
+        HotRead {
+            name: "runs page: trigger, vendor and text, the next page",
+            sql: runs::list_runs_sql(&RunFilter {
+                trigger: Some("manual".into()),
+                vendor: Some("claude".into()),
+                text: Some("x".into()),
+                cursor: Some("5:a".into()),
+                ..RunFilter::default()
+            }),
+            index: "orch_runs_created",
+        },
+        HotRead {
+            name: "runs page: an agent, the next page",
+            sql: runs::list_runs_sql(&RunFilter {
+                agent: Some("a".into()),
+                cursor: Some("5:a".into()),
+                ..RunFilter::default()
+            }),
+            index: "orch_runs_agent",
+        },
+        HotRead {
             name: "runs of a schedule in the last hour (maxRunsPerHour)",
             sql: runs::SCHEDULE_RUNS_LAST_HOUR_SQL.to_string(),
             index: "orch_runs_schedule",

@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
-  CANCELLABLE_RUN_STATES, FINISHED_RUN_STATES, nextRunCall, mergeLogs, scheduleBody, scheduleStatus, sourceLink,
+  CANCELLABLE_RUN_STATES, FINISHED_RUN_STATES, RUN_STATES, nextRunCall, mergeLogs, scheduleBody, scheduleStatus, sourceLink,
   editedSchedule, saveArgs, saveRefusal, scheduleForm, vendorRows, wallTimeIn, workerHost, zonedToUtc, EMPTY_SCHEDULE, hostDegraded, keptRead, agentRead, readSaysOff,
 } from './orchestrationModel.ts';
 
@@ -57,6 +57,8 @@ test('C9: zonedToUtc puts a gap time at the first minute after it and a repeated
 
 test('U10: RunDetail stops at a finished state and asks only for lines after the last seq', () => {
   assert.deepEqual([...FINISHED_RUN_STATES].sort(), [...contract.finishedRunStates].sort());
+  // SPEC-11 U6: the State filter offers every state the server names.
+  assert.deepEqual(RUN_STATES, contract.runStates);
   let calls = 0;
   let seq = 0;
   let state = 'running';
@@ -69,7 +71,7 @@ test('U10: RunDetail stops at a finished state and asks only for lines after the
   for (let tick = 0; tick < 10; tick++) {
     const call = nextRunCall('r1', state, seq);
     if (call === null) break;
-    assert.deepEqual(call, { action: 'run', id: 'r1', afterSeq: seq });
+    assert.deepEqual(call, { action: 'run', id: 'r1', afterSeq: seq, limit: 500 });
     const answer = answers[calls] ?? answers[answers.length - 1]!;
     calls += 1;
     const merged = mergeLogs(lines, answer.logs);
@@ -83,6 +85,8 @@ test('U10: RunDetail stops at a finished state and asks only for lines after the
   // A line sent twice is kept once.
   assert.deepEqual(mergeLogs([{ seq: 1, text: 'a' }], [{ seq: 1, text: 'a' }, { seq: 2, text: 'b' }]).lines.map((l) => l.seq), [1, 2]);
   assert.equal(nextRunCall('r1', 'completed', 0), null);
+  // SPEC-11 U6: the log comes a page at a time; a finished run is read on while more lines follow.
+  assert.deepEqual(nextRunCall('r1', 'completed', 500, true), { action: 'run', id: 'r1', afterSeq: 500, limit: 500 });
 });
 
 test('U8: a schedule is active only with the module on, the kill switch off and a host', () => {

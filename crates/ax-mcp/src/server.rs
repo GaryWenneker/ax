@@ -161,6 +161,32 @@ fn negotiate_protocol_version(params: &Value) -> &'static str {
         .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[0])
 }
 
+tokio::task_local! {
+    /// Set for a read that ax-admin makes with the admin key (SPEC-11 U7,
+    /// Q11-11): its polling is not project activity, so it writes no MCP call
+    /// row and no session event to usage.db, and no verbose log line.
+    static UNRECORDED: bool;
+}
+
+/// Runs `call` with its activity recorded or, with `unrecorded`, not.
+pub async fn recording<F: std::future::Future>(unrecorded: bool, call: F) -> F::Output {
+    UNRECORDED.scope(unrecorded, call).await
+}
+
+/// Whether this call's activity is recorded (see [`recording`]).
+fn recorded() -> bool {
+    !UNRECORDED
+        .try_with(|unrecorded| *unrecorded)
+        .unwrap_or(false)
+}
+
+/// [`spawn_record_mcp_call`] for a call whose activity is recorded.
+fn record_call(record: McpCallRecord) {
+    if recorded() {
+        spawn_record_mcp_call(record);
+    }
+}
+
 pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value) -> RequestOutcome {
     let project_root = resolve_request_project_root(engine);
     let has_policy = project_root
@@ -210,7 +236,9 @@ pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value)
                     return RequestOutcome::invalid_params(message);
                 }
             }
-            let verbose = verbose_enabled(project_root.as_deref());
+            // A read ax-admin makes with the admin key leaves no verbose log
+            // line (SPEC-11 U7).
+            let verbose = recorded() && verbose_enabled(project_root.as_deref());
             if verbose {
                 // Resolved once per call; remote callers never get the host's Cursor session.
                 let session = if engine.is_remote() {
@@ -457,7 +485,7 @@ async fn call_tool_and_wrap_as(
             if verbose {
                 push_outbound(name, &wrapped, false, started.elapsed().as_millis() as i64);
             }
-            spawn_record_mcp_call(McpCallRecord {
+            record_call(McpCallRecord {
                 tool: name.to_string(),
                 project: project_root.map(|p| p.display().to_string()),
                 response_chars: text.len() as i64,
@@ -506,7 +534,7 @@ async fn call_tool_and_wrap_as(
         engine.turns().on_write(&conversation);
     }
     if let Ok(value) = result.as_ref() {
-        if name != "ax_durable" && !conversation.is_empty() {
+        if name != "ax_durable" && !conversation.is_empty() && recorded() {
             let summary: String = tool_result_text(value).chars().take(160).collect();
             if let Some(root) = project_root {
                 // Recording failures only omit optional transcript diagnostics.
@@ -628,14 +656,16 @@ async fn call_tool_and_wrap_as(
                 ax_usage::CacheOutcome::Stubbed { id, .. } => Some(id.clone()),
                 ax_usage::CacheOutcome::Passthrough => None,
             };
-            ax_usage::spawn_note_session_event(
-                Some(conversation.clone()),
-                name.to_string(),
-                annotated,
-                cache_id,
-                project_root.map(std::path::Path::to_path_buf),
-            );
-            spawn_record_mcp_call(McpCallRecord {
+            if recorded() {
+                ax_usage::spawn_note_session_event(
+                    Some(conversation.clone()),
+                    name.to_string(),
+                    annotated,
+                    cache_id,
+                    project_root.map(std::path::Path::to_path_buf),
+                );
+            }
+            record_call(McpCallRecord {
                 tool: name.to_string(),
                 project,
                 response_chars,
@@ -676,7 +706,7 @@ async fn call_tool_and_wrap_as(
             }
             let err_val = json!({ "error": msg });
             let text = tool_result_text(&err_val);
-            spawn_record_mcp_call(McpCallRecord {
+            record_call(McpCallRecord {
                 tool: name.to_string(),
                 project,
                 response_chars: text.len() as i64,

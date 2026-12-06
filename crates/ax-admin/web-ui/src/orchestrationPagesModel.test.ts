@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { auditRows, budgetView, eventRows, healthRows, knownCost, limitBody, limitForm, limitName, overviewFacts, removeBody } from './orchestrationPagesModel.ts';
+import { auditRows, budgetView, eventRows, healthRows, knownCost, limitBody, limitForm, limitName, NO_RUNS_FILTER, overviewFacts, removeBody, replayable, runDetailFacts, runsFilterProblem, runsQueryArgs } from './orchestrationPagesModel.ts';
+import { runsPageOf } from './orchestrationModel.ts';
 
 const OVERVIEW = {
   orchestrationEnabled: true,
@@ -207,4 +208,60 @@ test('SPEC-11 scenario 4: limits that cannot be read are shown with their file, 
   // An 11-A server sends no file list: the one error is still shown.
   assert.deepEqual(budgetView({ source: 'unreadable', raw: 'not json', error: 'expected value', usage: [], agents: [] }).errors,
     [{ file: 'the stored limits', raw: 'not json', error: 'expected value' }]);
+});
+
+test('SPEC-11 U6: the Runs filters are sent to the server; the dates are whole UTC days', () => {
+  assert.deepEqual(runsQueryArgs(NO_RUNS_FILTER), {});
+  assert.deepEqual(runsQueryArgs({ state: 'failed', trigger: 'schedule', agent: 'writer', vendor: 'claude', from: '2026-10-01', to: '2026-10-03', query: '  disk full ' }), {
+    state: 'failed', trigger: 'schedule', id: 'writer', vendor: 'claude',
+    from: Date.UTC(2026, 9, 1), to: Date.UTC(2026, 9, 4), query: 'disk full',
+  });
+  // An empty field is no filter, not an empty value.
+  assert.deepEqual(runsQueryArgs({ ...NO_RUNS_FILTER, query: '   ', to: '2026-02-28' }), { to: Date.UTC(2026, 2, 1) });
+  assert.equal(runsFilterProblem(NO_RUNS_FILTER), null);
+  assert.equal(runsFilterProblem({ ...NO_RUNS_FILTER, from: '2026-10-05', to: '2026-10-01' }), 'The From date is after the To date.');
+  assert.equal(runsFilterProblem({ ...NO_RUNS_FILTER, from: '2026-13-01' }), 'From is not a date (YYYY-MM-DD).');
+  // A date that cannot be read is not sent at all.
+  assert.deepEqual(runsQueryArgs({ ...NO_RUNS_FILTER, from: 'yesterday' }), {});
+});
+
+test('SPEC-11 U6: a page of runs carries the cursor of the next page; the last page has none', () => {
+  const page = runsPageOf({ runs: [{ id: 'r-1', agentId: 'a', state: 'failed', triggerKind: 'manual', createdAt: 5 }], nextCursor: '5:r-1' });
+  assert.equal(page.rows.length, 1);
+  assert.equal(page.rows[0]?.id, 'r-1');
+  assert.equal(page.nextCursor, '5:r-1');
+  assert.equal(runsPageOf({ runs: [], nextCursor: null }).nextCursor, null);
+  assert.deepEqual(runsPageOf(null), { rows: [], nextCursor: null });
+});
+
+test('SPEC-11 U6: the run detail shows revision, runtime, model, trigger, blocking reason, snapshot and cost with its kind', () => {
+  const facts = runDetailFacts({
+    run: { agentVersion: 3, vendor: 'claude', model: 'sonnet', triggerKind: 'schedule', triggerRef: 'nightly@5', costUsd: 0.25, costKind: 'reported', attempt: 2 },
+    blockingReason: 'the agent requires approval',
+    snapshot: { hash: 'abc123', manifestId: 'm-1' },
+  });
+  const byField = new Map(facts.map((fact) => [fact.field, fact.value]));
+  assert.equal(byField.get('run.agentVersion'), 'v3');
+  assert.equal(byField.get('run.vendor'), 'claude');
+  assert.equal(byField.get('run.model'), 'sonnet');
+  assert.equal(byField.get('run.trigger'), 'schedule (nightly@5)');
+  assert.equal(byField.get('run.cost'), '$0.25 (reported)');
+  assert.equal(byField.get('blockingReason'), 'the agent requires approval');
+  assert.equal(byField.get('snapshot'), 'abc123 (manifest m-1)');
+  assert.equal(byField.get('run.attempt'), '2');
+  // What the server did not send or does not know is said, never blank or $0.00.
+  const bare = new Map(runDetailFacts({ run: { triggerKind: 'manual', costKind: 'unknown' }, blockingReason: null, snapshot: null }).map((fact) => [fact.field, fact.value]));
+  assert.equal(bare.get('run.agentVersion'), 'unknown');
+  assert.equal(bare.get('run.model'), "the runtime's default");
+  assert.equal(bare.get('run.cost'), 'unknown');
+  assert.equal(bare.get('blockingReason'), 'none');
+  assert.equal(bare.get('snapshot'), 'none');
+  assert.deepEqual(runDetailFacts(null), []);
+});
+
+test('SPEC-11 U6: Replay is offered for a finished run with a snapshot only', () => {
+  assert.equal(replayable('completed', { hash: 'h' }), true);
+  assert.equal(replayable('failed', { hash: 'h' }), true);
+  assert.equal(replayable('running', { hash: 'h' }), false);
+  assert.equal(replayable('completed', null), false);
 });

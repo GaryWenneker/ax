@@ -327,6 +327,81 @@ export function runsFilterOf(item: string | null): { args: Record<string, string
   return { args: { correlation: value }, label: `Runs with correlation ${value}`, run: null };
 }
 
+/** The Runs page's server filters (SPEC-11 U6): each empty field is no filter. Dates are UTC days. */
+export interface RunsFilter { state: string; trigger: string; agent: string; vendor: string; from: string; to: string; query: string }
+export const NO_RUNS_FILTER: RunsFilter = { state: '', trigger: '', agent: '', vendor: '', from: '', to: '', query: '' };
+
+const DAY_MS = 86_400_000;
+
+/** A UTC date `YYYY-MM-DD` as the milliseconds of its midnight; null when it is not one. */
+export function utcDayMs(date: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return null;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const ms = Date.UTC(y, mo - 1, d);
+  const back = new Date(ms);
+  return back.getUTCFullYear() === y && back.getUTCMonth() === mo - 1 && back.getUTCDate() === d ? ms : null;
+}
+
+/** The `runs` arguments of a filter: From is the start of its day, To the end of its day. */
+export function runsQueryArgs(filter: RunsFilter): Record<string, string | number> {
+  const args: Record<string, string | number> = {};
+  const put = (key: string, value: string) => { if (value.trim()) args[key] = value.trim(); };
+  put('state', filter.state);
+  put('trigger', filter.trigger);
+  put('id', filter.agent);
+  put('vendor', filter.vendor);
+  const from = utcDayMs(filter.from);
+  const to = utcDayMs(filter.to);
+  if (from !== null) args.from = from;
+  if (to !== null) args.to = to + DAY_MS;
+  put('query', filter.query);
+  return args;
+}
+
+/** What is wrong with a filter, in words, or null. */
+export function runsFilterProblem(filter: RunsFilter): string | null {
+  for (const [label, value] of [['From', filter.from], ['To', filter.to]] as const) {
+    if (value && utcDayMs(value) === null) return `${label} is not a date (YYYY-MM-DD).`;
+  }
+  const from = utcDayMs(filter.from);
+  const to = utcDayMs(filter.to);
+  if (from !== null && to !== null && from > to) return 'The From date is after the To date.';
+  return null;
+}
+
+export interface RunFact { label: string; value: string; field: string }
+
+/** The detail fields of a `run` answer (SPEC-11 U6), each with the server field it comes from. */
+export function runDetailFacts(raw: unknown): RunFact[] {
+  if (!isRecord(raw) || !isRecord(raw.run)) return [];
+  const run = raw.run;
+  const version = num(run.agentVersion);
+  const usd = num(run.costUsd);
+  const kind = text(run.costKind);
+  const reference = text(run.triggerRef);
+  const attempt = num(run.attempt);
+  const snapshot = isRecord(raw.snapshot) ? raw.snapshot : null;
+  const manifest = snapshot ? text(snapshot.manifestId) : '';
+  return [
+    { label: 'Agent revision', value: version === null ? 'unknown' : `v${version}`, field: 'run.agentVersion' },
+    { label: 'Runtime', value: text(run.vendor) || 'unknown', field: 'run.vendor' },
+    { label: 'Model', value: text(run.model) || "the runtime's default", field: 'run.model' },
+    { label: 'Trigger', value: `${text(run.triggerKind) || 'unknown'}${reference ? ` (${reference})` : ''}`, field: 'run.trigger' },
+    { label: 'Attempt', value: attempt === null ? 'unknown' : String(attempt), field: 'run.attempt' },
+    { label: 'Cost', value: usd === null ? 'unknown' : `$${usd.toFixed(2)}${kind ? ` (${kind})` : ''}`, field: 'run.cost' },
+    { label: 'Blocked', value: text(raw.blockingReason) || 'none', field: 'blockingReason' },
+    { label: 'Snapshot', value: snapshot ? `${text(snapshot.hash)}${manifest ? ` (manifest ${manifest})` : ''}` : 'none', field: 'snapshot' },
+  ];
+}
+
+const REPLAYABLE = ['completed', 'failed', 'cancelled', 'timed_out', 'budget_exceeded', 'interrupted', 'unknown_outcome'];
+
+/** Replay is offered for a run that has finished and has a snapshot to replay. */
+export function replayable(state: string, snapshot: unknown): boolean {
+  return REPLAYABLE.includes(state) && isRecord(snapshot);
+}
+
 export interface AuditRow {
   id: string;
   at: number | null;

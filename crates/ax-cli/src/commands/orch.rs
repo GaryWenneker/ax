@@ -344,7 +344,7 @@ pub enum ScheduleCommand {
 
 #[derive(Subcommand)]
 pub enum RunCommand {
-    /// Runs, newest first
+    /// Runs, newest first, filtered by the server, a page at a time
     List {
         #[arg(long)]
         agent: Option<String>,
@@ -352,6 +352,32 @@ pub enum RunCommand {
         event: Option<String>,
         #[arg(long, help = "Only runs with this correlation id")]
         correlation: Option<String>,
+        #[arg(
+            long,
+            help = "Only runs in this state (failed, waiting_for_approval, ...)"
+        )]
+        state: Option<String>,
+        #[arg(
+            long,
+            help = "Only runs with this trigger (manual, schedule, event, replay, workflow, ...)"
+        )]
+        trigger: Option<String>,
+        #[arg(long, help = "Only runs of this runtime")]
+        vendor: Option<String>,
+        #[arg(
+            long,
+            help = "Only runs created at or after: milliseconds since the epoch or a UTC date YYYY-MM-DD"
+        )]
+        from: Option<String>,
+        #[arg(
+            long,
+            help = "Only runs created before: milliseconds since the epoch, or a UTC date YYYY-MM-DD (to the end of that day)"
+        )]
+        to: Option<String>,
+        #[arg(long, help = "Only runs whose id, agent or reason holds this text")]
+        query: Option<String>,
+        #[arg(long, help = "The next page: the cursor the previous page printed")]
+        cursor: Option<String>,
         #[arg(
             long,
             default_value_t = 20,
@@ -372,6 +398,14 @@ pub enum RunCommand {
         id: String,
         #[arg(long)]
         follow: bool,
+        #[arg(
+            long,
+            default_value_t = 0,
+            help = "Only the lines after this sequence number"
+        )]
+        after_seq: i64,
+        #[arg(long, help = "At most this many lines, 1 to 500")]
+        limit: Option<i64>,
     },
     /// Cancel a run
     Cancel { id: String },
@@ -734,6 +768,39 @@ fn problem_count(count: usize) -> String {
     } else {
         format!("{count} problems")
     }
+}
+
+/// A time given on the command line: milliseconds since the epoch, or a
+/// UTC date `YYYY-MM-DD`. A date is its midnight, or with `end_of_day` the
+/// next midnight, so `--to` takes in the whole day it names, as the admin's
+/// To date does.
+fn when_ms(flag: &str, at: &str, end_of_day: bool) -> Result<i64, String> {
+    if let Ok(ms) = at.parse::<i64>() {
+        return Ok(ms);
+    }
+    let parts: Vec<&str> = at.split('-').collect();
+    let date = match parts.as_slice() {
+        [y, m, d] if y.len() == 4 && m.len() == 2 && d.len() == 2 => {
+            match (y.parse::<i64>(), m.parse::<i64>(), d.parse::<i64>()) {
+                (Ok(y), Ok(m @ 1..=12), Ok(d @ 1..=31)) => Some((y, m, d)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let Some((y, m, d)) = date else {
+        return Err(format!(
+            "{flag} {at}: give milliseconds since the epoch or a UTC date YYYY-MM-DD"
+        ));
+    };
+    // Days from 1970-01-01 to the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468 + i64::from(end_of_day);
+    Ok(days * 86_400_000)
 }
 
 /// A `--limit` held to 1 to 500, as MCP clamps `limit` (review 10 round 9 S1,
@@ -2278,22 +2345,51 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             agent,
             event,
             correlation,
+            state,
+            trigger,
+            vendor,
+            from,
+            to,
+            query,
+            cursor,
             limit,
             json,
         } => {
+            // The filters and page of MCP `runs` (SPEC-11 U6).
             let filter = runs::RunFilter {
                 agent,
                 event,
                 correlation,
+                state,
+                trigger,
+                vendor,
+                from: from
+                    .as_deref()
+                    .map(|at| when_ms("--from", at, false))
+                    .transpose()?,
+                to: to
+                    .as_deref()
+                    .map(|at| when_ms("--to", at, true))
+                    .transpose()?,
+                text: query,
+                cursor,
                 ..runs::RunFilter::default()
             };
-            let found = runs::list_runs_where(pool, &filter, list_limit(limit))
+            let page = runs::list_runs_page(pool, &filter, list_limit(limit))
                 .await
                 .map_err(err)?;
+            let next = page
+                .next_cursor
+                .as_ref()
+                .map(|cursor| format!("next page: --cursor {cursor}"));
             if json {
-                return print_json(&found);
+                // The list stays an array; the next page is said beside it.
+                if let Some(next) = &next {
+                    eprintln!("{next}");
+                }
+                return print_json(&page.runs);
             }
-            for run in found {
+            for run in page.runs {
                 println!(
                     "{} {:<20} {:<24} {:<8} {}",
                     run.id,
@@ -2306,20 +2402,65 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
                     }
                 );
             }
+            if let Some(next) = next {
+                println!("{next}");
+            }
             Ok(())
         }
         RunCommand::Show { id, json } => {
-            let run = runs::get_run(pool, &id).await.map_err(err)?;
-            let events = runs::events(pool, &id).await.map_err(err)?;
+            // The detail of MCP `run` (SPEC-11 U6).
+            let detail = runs::run_detail(pool, &id).await.map_err(err)?;
             if json {
-                return print_json(&serde_json::json!({ "run": run, "events": events }));
+                return print_json(&detail);
             }
+            let run = &detail.run;
             println!(
                 "run {} of {} is {}",
                 run.id,
                 run.agent_id,
                 run.state.as_str()
             );
+            println!(
+                "  agent revision: {}",
+                run.agent_version
+                    .map_or("unknown".to_string(), |version| format!("v{version}"))
+            );
+            println!(
+                "  runtime: {}; model: {}",
+                run.vendor.as_deref().unwrap_or("unknown"),
+                run.model.as_deref().unwrap_or("the runtime's default")
+            );
+            println!(
+                "  trigger: {}{}",
+                run.trigger_kind,
+                run.trigger_ref
+                    .as_deref()
+                    .map(|reference| format!(" ({reference})"))
+                    .unwrap_or_default()
+            );
+            println!(
+                "  cost: {}",
+                match run.cost_usd {
+                    Some(cost) => format!("${cost:.4} ({})", run.cost_kind),
+                    None => "unknown".into(),
+                }
+            );
+            if let Some(reason) = &detail.blocking_reason {
+                println!("  blocked: {reason}");
+            }
+            match &detail.snapshot {
+                Some(snapshot) => println!(
+                    "  snapshot: {}{}",
+                    snapshot.hash,
+                    snapshot
+                        .manifest_id
+                        .as_deref()
+                        .map(|manifest| format!(" (manifest {manifest})"))
+                        .unwrap_or_default()
+                ),
+                None => println!("  snapshot: none"),
+            }
+            let events = detail.events.clone();
             // What the vendor reported in its output (SPEC-06 V5).
             if let Some(turns) = run.turns {
                 println!("  turns: {turns}");
@@ -2332,12 +2473,37 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             }
             Ok(())
         }
-        RunCommand::Logs { id, follow } => {
-            let mut after = 0;
+        RunCommand::Logs {
+            id,
+            follow,
+            after_seq,
+            limit,
+        } => {
+            if after_seq < 0 {
+                return Err("--after-seq is a log sequence number: 0 or more".into());
+            }
+            let mut after = after_seq;
             loop {
-                for line in runs::logs(pool, &id, after).await.map_err(err)? {
+                // A page as MCP `run` gives it with afterSeq and limit.
+                let page = match limit {
+                    Some(limit) => runs::logs_page(pool, &id, after, list_limit(limit))
+                        .await
+                        .map_err(err)?,
+                    None => runs::LogPage {
+                        lines: runs::logs(pool, &id, after).await.map_err(err)?,
+                        more: false,
+                    },
+                };
+                for line in &page.lines {
                     after = line.seq;
                     println!("{}", line.text);
+                }
+                if page.more && !follow {
+                    eprintln!("more output: --after-seq {after}");
+                    return Ok(());
+                }
+                if page.more {
+                    continue;
                 }
                 if !follow
                     || runs::get_run(pool, &id)

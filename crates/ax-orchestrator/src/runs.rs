@@ -464,6 +464,28 @@ pub async fn audit(
     Ok(())
 }
 
+/// Append an audit row inside a transaction that also changes the run, so
+/// the change and its audit row are stored together (SPEC-11 U7).
+pub(crate) async fn audit_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    actor: &str,
+    action: &str,
+    subject: &str,
+    detail: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO orch_audit (at, actor, action, subject, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(now_ms())
+    .bind(actor)
+    .bind(action)
+    .bind(subject)
+    .bind(crate::redact(detail))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// Audit an operator's acceptance of unenforced controls for a run that was
 /// just created. When the audit row cannot be written the run is cancelled, so
 /// no queued run exists without its audit and a retry does not leave a second
@@ -2250,6 +2272,7 @@ pub async fn finish_or_retry(
             &retry.reason,
             retry.delay_ms,
             &retry.machine,
+            true,
         )
         .await?
         {
@@ -2547,6 +2570,27 @@ pub(crate) async fn create_run_checked(registry: &Registry, new: NewRun) -> Resu
     .execute(&mut *tx)
     .await?;
     add_event(&mut tx, &id, Some(Pending), to, &message).await?;
+    // A person's start and every budget refusal are audit rows, stored with
+    // the run (SPEC-11 U7). A person's own run is manual, of no schedule or
+    // workflow, and its reference is the person; a schedule a person fires
+    // is audited as `schedule.trigger`.
+    let person = (new.trigger_kind == "manual"
+        && new.schedule_id.is_none()
+        && new.workflow_run_id.is_none())
+    .then(|| new.trigger_ref.as_deref().unwrap_or("person"));
+    if let Some(person) = person {
+        audit_in(&mut tx, person, "run.start", &id, to.as_str()).await?;
+    }
+    if to == BudgetExceeded {
+        audit_in(
+            &mut tx,
+            person.unwrap_or("system"),
+            "run.budget_refused",
+            &id,
+            &message,
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok((get_run(pool, &id).await?, true))
 }
@@ -2681,6 +2725,14 @@ pub async fn retry_run(registry: &Registry, id: &str, actor: &str) -> Result<Run
     match retry(pool, id, &format!("retried by {actor}"), 0, &module.machine).await {
         Ok(run) => {
             audit(pool, actor, "run.retry", id, run.state.as_str()).await?;
+            if run.state == BudgetExceeded {
+                let reason = events(pool, id)
+                    .await?
+                    .pop()
+                    .map(|event| event.message)
+                    .unwrap_or_default();
+                audit(pool, actor, "run.budget_refused", id, &reason).await?;
+            }
             Ok(run)
         }
         Err(error) => {
@@ -2738,6 +2790,7 @@ pub async fn approve(
         }
         BudgetVerdict::Over(reason) => {
             move_run(&mut tx, id, BudgetExceeded, &reason, true).await?;
+            audit_in(&mut tx, actor, "run.budget_refused", id, &reason).await?;
             tx.commit().await?;
             audit(
                 pool,
@@ -2849,7 +2902,9 @@ pub async fn retry(
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    if let Requeued::Refused(refusal) = requeue(&mut tx, id, reason, delay_ms, machine).await? {
+    if let Requeued::Refused(refusal) =
+        requeue(&mut tx, id, reason, delay_ms, machine, false).await?
+    {
         tx.rollback().await?;
         return Err(Error::Refused(format!(
             "retry of run {id} refused: {refusal}"
@@ -2871,7 +2926,7 @@ pub async fn retry_fenced(
     let mut tx = pool.begin().await?;
     hold(&mut tx, fence).await?;
     if let Requeued::Refused(refusal) =
-        requeue(&mut tx, &fence.run_id, reason, delay_ms, machine).await?
+        requeue(&mut tx, &fence.run_id, reason, delay_ms, machine, true).await?
     {
         tx.rollback().await?;
         return Err(Error::Refused(format!(
@@ -2893,12 +2948,16 @@ enum Requeued {
     Refused(String),
 }
 
+/// `automatic`: the system requeues after a failed attempt; the requeue and
+/// a budget refusal are then audited here, in the transaction (SPEC-11 U7).
+/// A person's retry is audited by [`retry_run`].
 async fn requeue(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: &str,
     reason: &str,
     delay_ms: i64,
     machine: &crate::settings::MachineSettings,
+    automatic: bool,
 ) -> Result<Requeued> {
     let row = sqlx::query("SELECT state, cost_bound_usd FROM orch_runs WHERE id = ?1")
         .bind(id)
@@ -2928,6 +2987,9 @@ async fn requeue(
             .await?;
             add_event(tx, id, Some(from), Retrying, reason).await?;
             add_event(tx, id, Some(Retrying), BudgetExceeded, &over).await?;
+            if automatic {
+                audit_in(tx, "system", "run.budget_refused", id, &over).await?;
+            }
             Requeued::Exceeded
         }
         BudgetVerdict::Fits => {
@@ -2945,6 +3007,9 @@ async fn requeue(
             reserve_attempt(tx, id, reserve).await?;
             add_event(tx, id, Some(from), Retrying, reason).await?;
             add_event(tx, id, Some(Retrying), Queued, "queued for another attempt").await?;
+            if automatic {
+                audit_in(tx, "system", "run.requeue", id, reason).await?;
+            }
             Requeued::Queued
         }
     };
@@ -3339,7 +3404,8 @@ pub async fn active_of(pool: &SqlitePool, owner: &str) -> Result<Vec<String>> {
     .await?)
 }
 
-/// What [`list_runs_where`] keeps: every field that is set must match.
+/// What [`list_runs_where`] and [`list_runs_page`] keep: every field that
+/// is set must match (SPEC-11 U6).
 #[derive(Debug, Clone, Default)]
 pub struct RunFilter {
     pub agent: Option<String>,
@@ -3347,21 +3413,94 @@ pub struct RunFilter {
     /// The event that started the run (its `trigger_ref`).
     pub event: Option<String>,
     pub correlation: Option<String>,
+    /// One run state (`failed`, `waiting_for_approval`, ...).
+    pub state: Option<String>,
+    /// The trigger kind: `manual`, `schedule`, `event`, `replay`, ...
+    pub trigger: Option<String>,
+    pub vendor: Option<String>,
+    /// Created at or after, milliseconds since the epoch.
+    pub from: Option<i64>,
+    /// Created before, milliseconds since the epoch.
+    pub to: Option<i64>,
+    /// Found in the run id, the agent or the reason, whatever its case.
+    pub text: Option<String>,
+    /// Where the previous page ended: its `next_cursor`.
+    pub cursor: Option<String>,
 }
 
-/// The read of [`list_runs_where`]: one condition per filter that is set,
-/// so the agent and schedule indexes serve it (SPEC-11 U8). The values are
-/// bound in the order agent, schedule, event, correlation, then the limit.
-pub(crate) fn list_runs_sql(filter: &RunFilter) -> String {
-    let conditions: Vec<&str> = [
-        (filter.agent.is_some(), "agent_id = ?"),
-        (filter.schedule.is_some(), "schedule_id = ?"),
-        (filter.event.is_some(), "trigger_ref = ?"),
-        (filter.correlation.is_some(), "correlation_id = ?"),
-    ]
-    .into_iter()
-    .filter_map(|(set, condition)| set.then_some(condition))
-    .collect();
+/// One value of a [`list_runs_query`], bound in order.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Bound {
+    Text(String),
+    Number(i64),
+}
+
+/// Where a page of runs ended: the creation time and id of its last run, in
+/// the order `created_at DESC, id`.
+fn parse_cursor(cursor: &str) -> Result<(i64, String)> {
+    cursor
+        .split_once(':')
+        .and_then(|(at, id)| Some((at.parse::<i64>().ok()?, id)))
+        .filter(|(_, id)| !id.is_empty())
+        .map(|(at, id)| (at, id.to_string()))
+        .ok_or_else(|| {
+            Error::Invalid(format!(
+                "cursor {cursor:?} is not one a page of runs gave: pass nextCursor as it came"
+            ))
+        })
+}
+
+fn cursor_of(run: &Run) -> String {
+    format!("{}:{}", run.created_at, run.id)
+}
+
+/// The read of [`list_runs_where`] and [`list_runs_page`]: one condition per
+/// filter that is set, so the indexes of schema step 17 serve it (SPEC-11
+/// U8), with the values to bind in order, the limit last.
+pub(crate) fn list_runs_query(filter: &RunFilter) -> Result<(String, Vec<Bound>)> {
+    let mut conditions: Vec<&str> = Vec::new();
+    let mut binds = Vec::new();
+    let mut text = |condition: &'static str, value: Option<String>| {
+        if let Some(value) = value {
+            conditions.push(condition);
+            binds.push(Bound::Text(value));
+        }
+    };
+    text("agent_id = ?", filter.agent.clone());
+    text("schedule_id = ?", filter.schedule.clone());
+    text("trigger_ref = ?", filter.event.clone());
+    text("correlation_id = ?", filter.correlation.clone());
+    let state = match &filter.state {
+        Some(state) => Some(RunState::parse(state)?.as_str().to_string()),
+        None => None,
+    };
+    text("state = ?", state);
+    text("trigger_kind = ?", filter.trigger.clone());
+    text("vendor = ?", filter.vendor.clone());
+    if let Some(from) = filter.from {
+        conditions.push("created_at >= ?");
+        binds.push(Bound::Number(from));
+    }
+    if let Some(to) = filter.to {
+        conditions.push("created_at < ?");
+        binds.push(Bound::Number(to));
+    }
+    if let Some(needle) = filter.text.as_deref().filter(|text| !text.is_empty()) {
+        // `instr`, not LIKE: a % or _ in the text is text.
+        conditions.push(
+            "(instr(lower(id), ?) > 0 OR instr(lower(agent_id), ?) > 0 \
+             OR instr(lower(COALESCE(error, '')), ?) > 0)",
+        );
+        let needle = needle.to_lowercase();
+        binds.extend(std::iter::repeat_n(Bound::Text(needle), 3));
+    }
+    if let Some(cursor) = &filter.cursor {
+        let (at, id) = parse_cursor(cursor)?;
+        // After the last run of the page in `created_at DESC, id` order;
+        // written as a range on created_at so the index seeks to it.
+        conditions.push("created_at <= ? AND (created_at < ? OR id > ?)");
+        binds.extend([Bound::Number(at), Bound::Number(at), Bound::Text(id)]);
+    }
     let mut sql = String::from("SELECT * FROM orch_runs ");
     if !conditions.is_empty() {
         sql.push_str("WHERE ");
@@ -3369,28 +3508,24 @@ pub(crate) fn list_runs_sql(filter: &RunFilter) -> String {
         sql.push(' ');
     }
     sql.push_str("ORDER BY created_at DESC, id LIMIT ?");
-    sql
+    Ok((sql, binds))
 }
 
-/// Runs that match `filter`, newest first.
-pub async fn list_runs_where(
-    pool: &SqlitePool,
-    filter: &RunFilter,
-    limit: i64,
-) -> Result<Vec<Run>> {
+/// The SQL of [`list_runs_query`], for the query plans.
+#[cfg(test)]
+pub(crate) fn list_runs_sql(filter: &RunFilter) -> String {
+    list_runs_query(filter).expect("a valid filter").0
+}
+
+async fn fetch_runs(pool: &SqlitePool, filter: &RunFilter, limit: i64) -> Result<Vec<Run>> {
     ensure_schema(pool).await?;
-    let sql = list_runs_sql(filter);
+    let (sql, binds) = list_runs_query(filter)?;
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-    for value in [
-        &filter.agent,
-        &filter.schedule,
-        &filter.event,
-        &filter.correlation,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        query = query.bind(value);
+    for value in binds {
+        query = match value {
+            Bound::Text(text) => query.bind(text),
+            Bound::Number(number) => query.bind(number),
+        };
     }
     query
         .bind(limit)
@@ -3399,6 +3534,40 @@ pub async fn list_runs_where(
         .iter()
         .map(run_from)
         .collect()
+}
+
+/// Runs that match `filter`, newest first.
+pub async fn list_runs_where(
+    pool: &SqlitePool,
+    filter: &RunFilter,
+    limit: i64,
+) -> Result<Vec<Run>> {
+    fetch_runs(pool, filter, limit).await
+}
+
+/// One page of runs (SPEC-11 U6): at most `limit`, newest first, and the
+/// cursor of the next page when more match.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunPage {
+    pub runs: Vec<Run>,
+    pub next_cursor: Option<String>,
+}
+
+/// Runs that match `filter`, newest first, a page of at most `limit`, from
+/// the filter's cursor on. Filtered by the server: a run outside the newest
+/// ones is found (Q11-13).
+pub async fn list_runs_page(pool: &SqlitePool, filter: &RunFilter, limit: i64) -> Result<RunPage> {
+    // One more than the page: whether a next page exists, without a count.
+    let mut runs = fetch_runs(pool, filter, limit + 1).await?;
+    let more = runs.len() as i64 > limit;
+    runs.truncate(limit.max(0) as usize);
+    let next_cursor = if more {
+        runs.last().map(cursor_of)
+    } else {
+        None
+    };
+    Ok(RunPage { runs, next_cursor })
 }
 
 /// Runs, newest first.
@@ -3570,6 +3739,110 @@ pub async fn logs(pool: &SqlitePool, id: &str, after_seq: i64) -> Result<Vec<Log
             })
         })
         .collect()
+}
+
+/// A page of output: at most the limit asked for, and whether more lines
+/// follow (SPEC-11 U6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogPage {
+    pub lines: Vec<LogLine>,
+    pub more: bool,
+}
+
+/// At most `limit` log lines after `after_seq`, in order, and whether more
+/// follow. Poll with the last seq to follow a run.
+pub async fn logs_page(pool: &SqlitePool, id: &str, after_seq: i64, limit: i64) -> Result<LogPage> {
+    if limit < 1 {
+        return Err(Error::Invalid(format!(
+            "the log limit is 1 or more, not {limit}"
+        )));
+    }
+    let rows = sqlx::query(
+        "SELECT seq, at, stream, text FROM orch_run_logs
+         WHERE run_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+    )
+    .bind(id)
+    .bind(after_seq)
+    .bind(limit + 1)
+    .fetch_all(pool)
+    .await?;
+    let mut lines = rows
+        .iter()
+        .map(|row| {
+            Ok(LogLine {
+                seq: row.try_get("seq")?,
+                at: row.try_get("at")?,
+                stream: row.try_get("stream")?,
+                text: row.try_get("text")?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let more = lines.len() as i64 > limit;
+    lines.truncate(limit as usize);
+    Ok(LogPage { lines, more })
+}
+
+/// Where a run's context snapshot is: its hash and, for a sealed manifest,
+/// the manifest id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotRef {
+    pub hash: String,
+    pub manifest_id: Option<String>,
+}
+
+/// One run as its detail shows it (SPEC-11 U6): the run (agent revision,
+/// runtime, model, trigger and its reference, cost with its kind), its state
+/// changes, what keeps it from going on, and its snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunDetail {
+    pub run: Run,
+    pub events: Vec<RunEvent>,
+    pub blocking_reason: Option<String>,
+    pub snapshot: Option<SnapshotRef>,
+}
+
+/// What keeps a run from going on, from its own state changes: the reason
+/// of a run that was blocked (its last change says `blocked: …`), and of a
+/// run that waits for approval, went over a budget or was skipped. `None`
+/// for any other run.
+pub fn blocking_reason(state: RunState, events: &[RunEvent]) -> Option<String> {
+    let last = events.last()?;
+    if last.message.starts_with("blocked:")
+        || matches!(state, WaitingForApproval | BudgetExceeded | Skipped)
+    {
+        Some(last.message.clone())
+    } else {
+        None
+    }
+}
+
+/// One run with its state changes, blocking reason and snapshot.
+pub async fn run_detail(pool: &SqlitePool, id: &str) -> Result<RunDetail> {
+    let run = get_run(pool, id).await?;
+    let events = events(pool, id).await?;
+    let snapshot = match &run.snapshot_hash {
+        // A sealed manifest is named by its own id and hash (SPEC-05 X20).
+        Some(hash) => Some(match manifest(pool, id).await? {
+            Some((manifest, sealed, _)) => SnapshotRef {
+                hash: sealed,
+                manifest_id: Some(manifest),
+            },
+            None => SnapshotRef {
+                hash: hash.clone(),
+                manifest_id: None,
+            },
+        }),
+        None => None,
+    };
+    Ok(RunDetail {
+        blocking_reason: blocking_reason(run.state, &events),
+        snapshot,
+        run,
+        events,
+    })
 }
 
 /// The vendor matrix cell a cross-vendor replay needs to be `supported`.

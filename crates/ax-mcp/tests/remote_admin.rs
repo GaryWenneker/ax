@@ -5935,3 +5935,125 @@ async fn a_remote_grant_change_through_policy_manage_is_the_credentials() {
         "{actors:?}"
     );
 }
+
+/// Opens a session that names its client, as ax-admin names itself.
+async fn open_as(app: &Router, project: &str, secret: &str, client: &str) -> String {
+    let (status, session, _) = send(
+        app,
+        project,
+        secret,
+        None,
+        common::initialize_request(client),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    session.expect("session id")
+}
+
+/// What a project's activity stores hold for one tool: MCP call rows in
+/// usage.db, session events in usage.db, and lines of the project's verbose
+/// log that name it.
+async fn activity(root: &std::path::Path, tool: &str) -> (i64, i64, usize) {
+    let usage = common::isolate_process().join("usage.db");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite:{}", usage.display()))
+        .await
+        .unwrap();
+    let scope = root.canonicalize().unwrap().to_string_lossy().into_owned();
+    let calls: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM mcp_call_log WHERE tool = ?1 AND (project = ?2 OR project = ?3)",
+    )
+    .bind(tool)
+    .bind(root.display().to_string())
+    .bind(&scope)
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(0);
+    let events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM mcp_session_index WHERE tool = ?1 AND project = ?2",
+    )
+    .bind(tool)
+    .bind(&scope)
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(0);
+    pool.close().await;
+    let mut lines = 0;
+    if let Ok(entries) = std::fs::read_dir(root.join(".ax")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.contains("verbose") || name.ends_with(".log") {
+                let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+                lines += text.lines().filter(|line| line.contains(tool)).count();
+            }
+        }
+    }
+    (calls, events, lines)
+}
+
+/// SPEC-11 U7, Q11-11, scenario 11: read calls of ax-admin made with the
+/// admin key write no MCP call row to usage.db, no session event and nothing
+/// to the project's verbose log; the same reads from another client with the
+/// same key are recorded as before. Each store is checked.
+#[tokio::test]
+async fn ax_admin_reads_with_the_admin_key_leave_no_project_activity() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    let admin = open_as(&app, "alpha", ADMIN_KEY, "ax-admin").await;
+    for (tool, arguments) in [
+        ("ax_search", json!({"query": "remote_fixture"})),
+        ("ax_cache_status", json!({})),
+        ("ax_logs", json!({})),
+    ] {
+        let (status, body) = call(&app, "alpha", ADMIN_KEY, &admin, tool, arguments).await;
+        assert_eq!(status, StatusCode::OK, "{tool}: {body}");
+        assert_ne!(body["result"]["isError"], json!(true), "{tool}: {body}");
+    }
+    // ax_orchestration is answered before the engine: it records no call either.
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &admin,
+        "ax_orchestration",
+        json!({"action": "module"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The same key from another client: recorded, which also shows the
+    // stores are written in this test.
+    let other = open_as(&app, "alpha", ADMIN_KEY, "admin-test").await;
+    call(&app, "alpha", ADMIN_KEY, &other, "ax_cycles", json!({})).await;
+    let deadline = std::time::Instant::now() + WAIT_DEADLINE;
+    loop {
+        let (calls, events, lines) = activity(&root, "ax_cycles").await;
+        if calls >= 1 && events >= 1 && lines >= 1 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the other client's call was not recorded: {calls} calls, {events} events, {lines} log lines"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The background writers of the earlier calls had their chance first.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for tool in [
+        "ax_search",
+        "ax_cache_status",
+        "ax_logs",
+        "ax_orchestration",
+    ] {
+        assert_eq!(activity(&root, tool).await, (0, 0, 0), "{tool}");
+    }
+    // A change is not a read: ax-admin's sync is still recorded.
+    let (status, body) = call(&app, "alpha", ADMIN_KEY, &admin, "ax_sync", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let deadline = std::time::Instant::now() + WAIT_DEADLINE;
+    while activity(&root, "ax_sync").await.0 < 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ax-admin's sync was not recorded"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

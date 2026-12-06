@@ -16,6 +16,7 @@
     "runs",
     "run",
     "runSnapshot",
+    "runReplay",
     "runStart",
     "runCancel",
     "runApprove",
@@ -89,11 +90,15 @@
       "scheduleSave",
       "workflowSave"
     ],
+    "cursor": [
+      "runs"
+    ],
     "event": [
       "runs"
     ],
     "from": [
-      "scheduleUpcoming"
+      "scheduleUpcoming",
+      "runs"
     ],
     "fromRun": [
       "events"
@@ -114,6 +119,9 @@
     "key": [
       "eventEmit"
     ],
+    "mode": [
+      "runReplay"
+    ],
     "newId": [
       "agentClone",
       "templateInstall",
@@ -126,6 +134,9 @@
     "payload": [
       "eventEmit"
     ],
+    "query": [
+      "runs"
+    ],
     "reason": [
       "workflowReject"
     ],
@@ -136,7 +147,11 @@
       "eventEmit"
     ],
     "to": [
-      "scheduleUpcoming"
+      "scheduleUpcoming",
+      "runs"
+    ],
+    "trigger": [
+      "runs"
     ],
     "type": [
       "events",

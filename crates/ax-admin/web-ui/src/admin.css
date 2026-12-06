@@ -185,6 +185,11 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .orch-sort:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }
 .orch-actions { display: flex; gap: 4px; justify-content: flex-end; }
 .orch-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.orch-facts dt { font-weight: 600; } .orch-facts dd { margin: 0; } .orch-facts > div { display: flex; gap: 6px; }
+.orch-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin-bottom: 12px; }
+.orch-filter-field { display: grid; gap: 2px; font-size: 12px; min-width: 0; }
+.orch-filter-buttons { display: flex; gap: 6px; }
+.orch-more { display: flex; justify-content: center; margin: 8px 0 0; }
 .orch-times, .orch-nodes, .orch-caps, .orch-flows { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 .orch-flows, .orch-caps { list-style: none; padding-left: 0; }
 .orch-caps li { display: flex; justify-content: space-between; gap: 12px; }

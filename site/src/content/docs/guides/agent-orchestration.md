@@ -198,6 +198,10 @@ ax run snapshot <run-id>
 
 ax resolves the agent, stores a snapshot of what the run was given with its hash, starts the vendor runtime as a child process, records its output line by line, and stops it at the timeout.
 
+`ax run list` filters on the server: `--state`, `--trigger`, `--agent`, `--vendor`, `--from` and `--to` (UTC days or milliseconds) and `--query` (text in the run's id, agent or reason). A run that is not among the newest is found all the same, and `--cursor` reads the next, older page. In ax-admin the Runs page has the same filters above its table (**Apply filters**, **Clear filters**), and **Load older runs** reads the next page with the cursor; a page that could not be read says so, and is never shown as the end of the list. A run's detail shows its agent revision, runtime, model, trigger with its reference, attempt, cost with its kind, the reason it is blocked and its snapshot. The output is read in pages of 500 lines after the last line shown (`ax run logs --after-seq --limit`, remote `run` with `afterSeq` and `limit`).
+
+The person who starts a run by hand (`ax agent run`, remote `run`) is in the audit trail as `run.start`; a scheduled, event or workflow run is not, its trigger names it. A retry (`run.retry`), an automatic requeue after a failure (`run.requeue`) and every refusal by a budget (`run.budget_refused`, with the reason: at the start, at a retry or requeue, and at an approval over the limit) are audited as well.
+
 `ax run cancel` (remote `runCancel`) ends a run that no worker holds at once (`cancelled`) and asks the worker of a running run to stop it (`cancelling`). A run that is already `cancelling` is left as it is: a second cancel does not mark it `cancelled` while its process may still run. Its worker ends it once the process stopped; when that worker is gone, its lease expires and the run becomes `unknown_outcome`, since nothing confirmed that its process stopped. The cancel still holds: the run is never started again by itself, and when it is a workflow node's run, the node ends `cancelled` (not *interrupted by a restart*) and makes no new attempt, even with `retries` left.
 
 - **A vendor needs a runtime.** A run is refused when it is queued, before anything is stored, if no runtime on this machine serves its vendor: `failed: no runtime for vendor 'nope'`. ax has a runtime for `claude`. An agent without a vendor uses the machine's default runtime, and is refused when there is none.
@@ -651,6 +655,8 @@ ax run replay <run-id> --mode latest
 ax run diff <run-id> <replay-id>
 ax run prune --days 30
 ```
+
+Replay is the remote action `runReplay` (`id`, `mode` `original` or `latest`, optional `vendor`) and **Replay** in a finished run's detail in ax-admin, which asks first. It needs the right to start runs, starts the replay without push or deployment permission, and is audited as `run.replay`. The context is reproduced; a model may still answer differently.
 
 ### Retention
 

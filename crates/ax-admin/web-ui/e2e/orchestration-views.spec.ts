@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page, type Request, type Route } from '@playwright/test';
 
@@ -2893,6 +2894,95 @@ test('a-11-B: Budgets adds, changes and removes a weekly agent limit; a refused 
     await expect(page.getByRole('main').locator('[data-field="budget-limits"]')).toHaveCount(0);
   } finally {
     try { ax('run', 'budget', '--scope', 'agent', '--clear'); } catch { /* nothing left to clear */ }
+  }
+});
+
+// SPEC-11 U6: the Runs page filters on the server, with a cursor for older runs. A run that is not among
+// the newest hundred is found by its state and date; the detail names the revision, trigger, blocking
+// reason and snapshot; Replay starts a replay; a failed read is an error, never "No runs".
+test('11-D: a run outside the newest hundred is found by state and date; its detail has the revision, trigger and reason; Replay starts a replay', async ({ page }) => {
+  test.setTimeout(120_000);
+  const db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'));
+  const DAY = 86_400_000;
+  const target = db.prepare("SELECT id, created_at AS created FROM orch_runs WHERE agent_id = 'e2e-writer' AND state = 'completed' AND snapshot_hash IS NOT NULL ORDER BY created_at LIMIT 1").get() as { id: string; created: number };
+  const old = Date.now() - 40 * DAY;
+  const day = new Date(old).toISOString().slice(0, 10);
+  const frame = page.locator('.page-frame:not([hidden])');
+  try {
+    // 110 newer runs push the seeded run out of the newest hundred; their ids sort first (a-11d-…).
+    const insert = db.prepare("INSERT INTO orch_runs (id, agent_id, agent_version, vendor, state, trigger_kind, created_at) VALUES (?, 'e2e-writer', 1, 'claude', 'completed', 'manual', ?)");
+    for (let n = 0; n < 110; n += 1) insert.run(`a-11d-${String(n).padStart(3, '0')}`, Date.now() - 2 * DAY - n * 1_000);
+    db.prepare('UPDATE orch_runs SET created_at = ? WHERE id = ?').run(old, target.id);
+    await connect(page);
+    await page.goto('/#/agents/runs');
+    const table = page.getByRole('table', { name: 'Runs' });
+    await expect(table).toBeVisible();
+    // The newest hundred came; older ones are read with the cursor, not filtered in the browser.
+    await expect(page.getByRole('main').getByRole('button', { name: 'Load older runs' })).toBeVisible();
+    const filters = page.getByRole('form', { name: 'Run filters' });
+    // A From after the To is said and cannot be applied.
+    await filters.getByLabel('From (UTC date)').fill('2026-02-02');
+    await filters.getByLabel('To (UTC date)').fill('2026-02-01');
+    await expect(filters.getByRole('alert')).toContainText('The From date is after the To date.');
+    await expect(filters.getByRole('button', { name: 'Apply filters' })).toBeDisabled();
+    // State and date: the server finds the run of 40 days ago.
+    await filters.getByRole('combobox', { name: 'State' }).selectOption('completed');
+    await filters.getByLabel('From (UTC date)').fill(day);
+    await filters.getByLabel('To (UTC date)').fill(day);
+    await filters.getByRole('button', { name: 'Apply filters' }).click();
+    await expect(table.getByRole('row')).toHaveCount(2);
+    await expect(page.getByRole('main').getByRole('button', { name: 'Load older runs' })).toHaveCount(0);
+    // The CLI finds the same run with the same filters.
+    const cli = JSON.parse(ax('run', 'list', '--state', 'completed', '--from', day, '--to', day, '--json')) as { id: string }[];
+    expect(cli.map((run) => run.id)).toEqual([target.id]);
+    await noSidewaysScroll(page, 'runs 11-D filtered');
+    await axeClean(page, 'runs 11-D filtered');
+    // The detail: revision, runtime, trigger, cost with its kind, no blocking reason, the snapshot.
+    await table.getByRole('row').nth(1).getByRole('button', { name: /^Open run/ }).click();
+    const drawer = page.getByRole('dialog');
+    const facts = drawer.getByRole('definition');
+    await expect(facts.first()).toBeVisible();
+    await expect(drawer.locator('[data-field="run.agentVersion"]')).toContainText(/v\d+/);
+    await expect(drawer.locator('[data-field="run.vendor"]')).toContainText('claude');
+    await expect(drawer.locator('[data-field="run.trigger"]')).toContainText('manual');
+    await expect(drawer.locator('[data-field="run.cost"]')).toBeVisible();
+    await expect(drawer.locator('[data-field="blockingReason"]')).toContainText('none');
+    await expect(drawer.locator('[data-field="snapshot"]')).not.toContainText('none');
+    await expect(drawer.getByLabel('Output')).toContainText('e2e stand-in runtime: line one');
+    await axeClean(page, 'run detail 11-D');
+    await page.screenshot({ path: path.join(SHOTS, 'run-detail-11d-1280.jpg'), type: 'jpeg', quality: 70 });
+    // Replay asks first, then starts a replay of this run.
+    await drawer.getByRole('button', { name: /^Replay/ }).click();
+    const ask = page.getByRole('dialog', { name: /^Replay run/ });
+    await expect(ask).toContainText('without push or deployment permission');
+    await ask.getByRole('button', { name: 'Replay', exact: true }).click();
+    await expect.poll(() => Number((db.prepare('SELECT count(*) AS n FROM orch_runs WHERE replay_of = ?').get(target.id) as { n: number }).n)).toBe(1);
+    expect(Number((db.prepare("SELECT count(*) AS n FROM orch_audit WHERE action = 'run.replay' AND subject = ?").get(target.id) as { n: number }).n)).toBe(1);
+    await page.keyboard.press('Escape');
+    // The blocked reviewer run names why it is blocked.
+    await filters.getByRole('button', { name: 'Clear filters' }).click();
+    await filters.getByLabel('Agent', { exact: true }).fill('e2e-reviewer');
+    await filters.getByRole('button', { name: 'Apply filters' }).click();
+    await expect(table.getByRole('row').filter({ hasText: 'e2e-reviewer' }).first()).toBeVisible();
+    await expect(table.getByRole('row').filter({ hasText: 'e2e-writer' })).toHaveCount(0);
+    await table.getByRole('row').filter({ hasText: 'e2e-reviewer' }).first().getByRole('button', { name: /^Open run/ }).click();
+    await expect(page.getByRole('dialog').locator('[data-field="blockingReason"]')).not.toContainText('none');
+    await page.keyboard.press('Escape');
+    // A failed read is an error with the server's text, never "No runs".
+    await page.route(TOOL, async (route) => {
+      if (actionOf(route) === 'runs') await route.fulfill({ json: { text: 'the runs could not be read here', isError: true, structuredContent: null } });
+      else await route.continue();
+    });
+    await page.reload();
+    await expect(page.getByRole('main').getByRole('alert').filter({ hasText: 'the runs could not be read here' }).first()).toBeVisible();
+    await expect(frame.getByText(/^No runs/)).toHaveCount(0);
+  } finally {
+    db.prepare("DELETE FROM orch_runs WHERE id LIKE 'a-11d-%'").run();
+    db.prepare('UPDATE orch_runs SET created_at = ? WHERE id = ?').run(target.created, target.id);
+    for (const row of db.prepare('SELECT id FROM orch_runs WHERE replay_of = ?').all(target.id) as { id: string }[]) {
+      try { ax('run', 'cancel', row.id); } catch { /* it has finished */ }
+    }
+    db.close();
   }
 });
 

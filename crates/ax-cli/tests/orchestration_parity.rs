@@ -2154,3 +2154,187 @@ fn run_prune_reports_and_changes_the_default_retention() {
     assert_eq!(report["prunedRuns"]["runs"], 0, "{report}");
     assert!(refused(root, &["run", "prune", "--run-days", "0"]).contains("--run-days"));
 }
+
+/// SPEC-11 U6, `cli-mcp-parity`: `ax run list` filters by the server and
+/// pages with the cursor of MCP `runs`; `ax run show --json` has the detail
+/// fields of MCP `run`; `ax run logs --limit` pages the log as `run` does
+/// with `limit`; `ax run replay` and MCP `runReplay` start the same replay
+/// and refuse the same run.
+#[test]
+fn run_list_show_logs_and_replay_match_the_mcp_runs_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let agent = root.join("helper.json");
+    std::fs::write(
+        &agent,
+        r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+    )
+    .unwrap();
+    ok(root, &["agent", "create", &agent.to_string_lossy()]);
+    ok(root, &["agent", "enable", "helper"]);
+    ok(root, &["run", "kill-switch", "status"]);
+    let day = 86_400_000_i64;
+    // 2027-01-01T00:00:00Z.
+    let jan = 1_798_761_600_000_i64;
+    let mut statements = Vec::new();
+    for n in 0..30 {
+        statements.push(format!(
+            "INSERT INTO orch_runs (id, agent_id, vendor, state, trigger_kind, created_at)
+             VALUES ('n-{n:02}', 'helper', 'claude', 'completed', 'manual', {})",
+            jan + 10 * day - n
+        ));
+    }
+    statements.push(format!(
+        "INSERT INTO orch_runs (id, agent_id, agent_version, vendor, model, state, trigger_kind,
+                                trigger_ref, error, snapshot_hash, started_at, ended_at, created_at)
+         VALUES ('old', 'helper', 1, 'claude', 'sonnet', 'failed', 'schedule', 'nightly',
+                 'exit 1', 'h-1', {jan}, {jan}, {jan});
+         INSERT INTO orch_runs (id, agent_id, vendor, state, trigger_kind, created_at)
+         VALUES ('waits', 'helper', 'claude', 'waiting_for_approval', 'manual', {jan});
+         INSERT INTO orch_run_events (run_id, seq, at, from_state, to_state, message)
+         VALUES ('waits', 1, {jan}, 'pending', 'waiting_for_approval', 'the agent requires approval');
+         INSERT INTO orch_run_logs (run_id, seq, at, stream, text)
+         VALUES ('waits', 1, 1, 'stdout', 'one'), ('waits', 2, 2, 'stdout', 'two'),
+                ('waits', 3, 3, 'stdout', 'three')"
+    ));
+    let db = root.join(".ax").join("ax.db");
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(statements.join(";\n")))
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    });
+    let mcp = |args: serde_json::Value| -> Result<serde_json::Value, String> {
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(ax_mcp::remote::orchestration::tool(root, &args, "tester"))
+    };
+    let ids = |runs: &serde_json::Value| -> Vec<String> {
+        runs.as_array()
+            .unwrap_or_else(|| panic!("{runs}"))
+            .iter()
+            .map(|run| run["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    // A state and date filter; the date as a UTC day or as milliseconds. A `--to`
+    // date takes in the whole day, as the admin's To date does (11-D).
+    let cli = json_of(&ok(
+        root,
+        &[
+            "run",
+            "list",
+            "--state",
+            "failed",
+            "--from",
+            "2027-01-01",
+            "--to",
+            "2027-01-01",
+            "--json",
+        ],
+    ));
+    let by_mcp = mcp(serde_json::json!({"action": "runs", "state": "failed",
+        "from": jan, "to": jan + day}))
+    .unwrap();
+    assert_eq!(ids(&cli), ["old"]);
+    assert_eq!(ids(&cli), ids(&by_mcp["runs"]));
+    for (flag, value, mcp_key, mcp_value) in [
+        ("--trigger", "schedule", "trigger", "schedule"),
+        ("--query", "EXIT", "query", "EXIT"),
+        ("--vendor", "claude", "vendor", "claude"),
+    ] {
+        let cli = json_of(&ok(
+            root,
+            &["run", "list", flag, value, "--limit", "50", "--json"],
+        ));
+        let by_mcp =
+            mcp(serde_json::json!({"action": "runs", mcp_key: mcp_value, "limit": 50})).unwrap();
+        assert_eq!(ids(&cli), ids(&by_mcp["runs"]), "{flag}");
+    }
+    // The pages and their cursor.
+    let (code, first, err) = ax(root, &["run", "list", "--limit", "10", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let by_mcp = mcp(serde_json::json!({"action": "runs", "limit": 10})).unwrap();
+    assert_eq!(ids(&json_of(&first)), ids(&by_mcp["runs"]));
+    let cursor = by_mcp["nextCursor"].as_str().unwrap();
+    assert!(
+        err.contains(&format!("next page: --cursor {cursor}")),
+        "{err}"
+    );
+    let text = ok(root, &["run", "list", "--limit", "10"]);
+    assert!(
+        text.contains(&format!("next page: --cursor {cursor}")),
+        "{text}"
+    );
+    let second = json_of(&ok(
+        root,
+        &["run", "list", "--limit", "10", "--cursor", cursor, "--json"],
+    ));
+    let by_mcp = mcp(serde_json::json!({"action": "runs", "limit": 10, "cursor": cursor})).unwrap();
+    assert_eq!(ids(&second), ids(&by_mcp["runs"]));
+    for (flag, value) in [
+        ("--state", "asleep"),
+        ("--cursor", "nope"),
+        ("--from", "May 1"),
+    ] {
+        let text = refused(root, &["run", "list", flag, value]);
+        let named = if flag == "--from" { "--from" } else { value };
+        assert!(text.contains(named), "{flag}: {text}");
+    }
+    // The detail.
+    let shown = json_of(&ok(root, &["run", "show", "waits", "--json"]));
+    let by_mcp = mcp(serde_json::json!({"action": "run", "id": "waits"})).unwrap();
+    assert_eq!(shown["blockingReason"], "the agent requires approval");
+    for key in ["run", "events", "blockingReason", "snapshot"] {
+        assert_eq!(shown[key], by_mcp[key], "{key}");
+    }
+    let old = json_of(&ok(root, &["run", "show", "old", "--json"]));
+    assert_eq!(old["snapshot"]["hash"], "h-1", "{old}");
+    let text = ok(root, &["run", "show", "old"]);
+    for said in [
+        "agent revision: v1",
+        "runtime: claude; model: sonnet",
+        "trigger: schedule (nightly)",
+        "snapshot: h-1",
+    ] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    // The log, a page at a time.
+    let (code, out, err) = ax(root, &["run", "logs", "waits", "--limit", "2"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "one\ntwo\n");
+    assert!(err.contains("more output: --after-seq 2"), "{err}");
+    let by_mcp = mcp(serde_json::json!({"action": "run", "id": "waits", "limit": 2})).unwrap();
+    assert_eq!(by_mcp["logsMore"], true);
+    assert_eq!(
+        ok(root, &["run", "logs", "waits", "--after-seq", "2"]),
+        "three\n"
+    );
+    // Replay: the same new run from either, and the same refusal.
+    let cli = json_of(&ok(root, &["run", "replay", "old", "--no-wait", "--json"]));
+    let by_mcp = mcp(serde_json::json!({"action": "runReplay", "id": "old"})).unwrap();
+    for replay in [&cli, &by_mcp] {
+        assert_eq!(replay["triggerKind"], "replay", "{replay}");
+        assert_eq!(replay["replayOf"], "old", "{replay}");
+        assert_eq!(replay["replayMode"], "original", "{replay}");
+        assert_eq!(replay["agentId"], "helper", "{replay}");
+    }
+    let cli_refused = refused(root, &["run", "replay", "waits", "--no-wait"]);
+    let mcp_refused = mcp(serde_json::json!({"action": "runReplay", "id": "waits"})).unwrap_err();
+    assert!(mcp_refused.contains("has no snapshot"), "{mcp_refused}");
+    assert!(cli_refused.contains(&mcp_refused), "{cli_refused}");
+    let audit = json_of(&ok(root, &["audit", "--json"]));
+    let replays = audit
+        .as_array()
+        .or_else(|| audit["entries"].as_array())
+        .unwrap_or_else(|| panic!("{audit}"))
+        .iter()
+        .filter(|entry| entry["action"] == "run.replay")
+        .count();
+    assert_eq!(replays, 2, "{audit}");
+}

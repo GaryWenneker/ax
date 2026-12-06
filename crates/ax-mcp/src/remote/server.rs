@@ -1575,6 +1575,54 @@ async fn replication_call(
     rpc(id, Ok(result))
 }
 
+/// The client name ax-admin gives when it opens a session (`clientInfo`).
+const ADMIN_CLIENT: &str = "ax-admin";
+
+/// Tools that only read, whatever their arguments.
+const READ_TOOLS: &[&str] = &[
+    "ax_status",
+    "ax_rules",
+    "ax_skill",
+    "ax_agents",
+    "ax_explore",
+    "ax_search",
+    "ax_node",
+    "ax_callers",
+    "ax_callees",
+    "ax_impact",
+    "ax_path",
+    "ax_cycles",
+    "ax_api",
+    "ax_context",
+    "ax_affected",
+    "ax_insights",
+    "ax_report",
+    "ax_recall",
+    "ax_history",
+    "ax_expand",
+    "ax_cache_status",
+    "ax_files",
+    "ax_cost",
+    "ax_tool_economics",
+    "ax_optimization_advice",
+    "ax_logs",
+    "ax_sessions",
+    "ax_neural_status",
+];
+
+/// Whether a call only reads (SPEC-11 U7, Q11-11): a read tool, or an admin
+/// tool with a read action. A call that may change something, or a tool not
+/// named here, is recorded as before.
+fn admin_read(name: &str, args: &Value) -> bool {
+    match name {
+        "ax_policy_index" | "ax_policy_manage" | "ax_specs" | "ax_budget" => {
+            !admin_call_mutates(name, args)
+        }
+        "ax_memory_manage" => !memory_manage_writes(args),
+        _ => READ_TOOLS.contains(&name),
+    }
+}
+
 pub fn admin_tool_permitted(name: &str, admin: bool) -> bool {
     admin && ADMIN_TOOLS.contains(&name)
 }
@@ -1782,6 +1830,8 @@ async fn post(
     };
     let owner: HandleOwner = (principal.id.clone(), project.id.clone());
     let mut settings_call = false;
+    // A read ax-admin makes with the admin key (SPEC-11 U7).
+    let mut unrecorded = false;
     if request.method == "tools/call" {
         let params = request.params.get_or_insert_with(|| json!({}));
         let name = params
@@ -2212,6 +2262,9 @@ async fn post(
                 "Remote policy writes must remain project-local",
             );
         }
+        unrecorded = admin
+            && admin_read(&name, &args)
+            && engine.engine.policy_sessions().client_name() == ADMIN_CLIENT;
         let mut args = match validated_call_args(&request.id, &project, args) {
             Ok(args) => args,
             Err(response) => return *response,
@@ -2342,9 +2395,12 @@ async fn post(
         };
         match tokio::time::timeout(
             timeout,
-            crate::orchestration_host::as_caller(
-                caller,
-                handle_request(&mut engine.engine, &method, params),
+            crate::server::recording(
+                unrecorded,
+                crate::orchestration_host::as_caller(
+                    caller,
+                    handle_request(&mut engine.engine, &method, params),
+                ),
             ),
         )
         .await

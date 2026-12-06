@@ -8,11 +8,11 @@ import { Frame } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  CANCELLABLE_RUN_STATES, agentRows, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, nextUpcoming, runRows,
+  CANCELLABLE_RUN_STATES, agentRows, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, nextUpcoming, runRows, RUN_STATES, runsPageOf,
   restoredAsLoading, scheduleContextOf, truthfulScheduleStatus, upcomingPassed, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
   type Cell, type LogLine, type Row, type Unplanned, type UpcomingTime, unplannedText,
 } from '../orchestrationModel';
-import { auditRows, budgetView, healthRows, LIMIT_PERIODS, LIMIT_SCOPES, limitBody, limitForm, limitName, overviewFacts, removeBody, runsFilterOf, scopeNeedsTarget, workflowsItemOf, type BudgetUsageRow, type LimitForm, type ScopedLimit } from '../orchestrationPagesModel';
+import { auditRows, budgetView, healthRows, LIMIT_PERIODS, LIMIT_SCOPES, limitBody, limitForm, limitName, overviewFacts, removeBody, replayable, runDetailFacts, runsFilterOf, runsFilterProblem, runsQueryArgs, NO_RUNS_FILTER, type RunsFilter, scopeNeedsTarget, workflowsItemOf, type BudgetUsageRow, type LimitForm, type ScopedLimit } from '../orchestrationPagesModel';
 import { useNavigation, useQuery, useStore, useToast, type Query } from '../store/hooks';
 import Dialog from '../ui/Dialog';
 import { returnWhenEnabled } from '../ui/focusKeeper';
@@ -296,23 +296,26 @@ export function useTruthfulSchedules() {
   }));
 }
 
+// SPEC-11 U6: the Runs page filters on the server; the table only sorts and pages what came.
 const RUN_COLUMNS: readonly DataColumn<Row>[] = [
   { key: 'created', label: 'Started', render: time('created') },
-  { key: 'agent', label: 'Agent', filter: true, search: true },
-  { key: 'state', label: 'State', filter: true, render: (row) => <State value={row.state} /> },
-  { key: 'trigger', label: 'Trigger', filter: true },
-  { key: 'vendor', label: 'Vendor', filter: true },
+  { key: 'agent', label: 'Agent' },
+  { key: 'state', label: 'State', render: (row) => <State value={row.state} /> },
+  { key: 'trigger', label: 'Trigger' },
+  { key: 'vendor', label: 'Vendor' },
   { key: 'attempt', label: 'Attempt' },
   { key: 'seconds', label: 'Seconds' },
   { key: 'costUsd', label: 'Cost', render: (row) => cost(row.costUsd ?? null, row.costKind ?? null) },
-  { key: 'error', label: 'Reason', search: true },
+  { key: 'error', label: 'Reason' },
 ];
 
 export function RunDetail({ id }: { id: string }) {
   const connection = useActiveConnection();
+  const act = useAction();
   // `readAt`: when the last good read came (0: none yet). `stale`: why a later poll failed while that read stays.
-  type View = { id: string; state: string; events: Record<string, unknown>[]; lines: LogLine[]; lastSeq: number; error: string | null; loaded: boolean; readAt: number; stale: { message: string; at: number } | null };
-  const fresh = (run: string): View => ({ id: run, state: '', events: [], lines: [], lastSeq: 0, error: null, loaded: false, readAt: 0, stale: null });
+  // `more`: the server has more log lines after `lastSeq` (SPEC-11 U6: the log comes a page at a time).
+  type View = { id: string; state: string; detail: unknown; events: Record<string, unknown>[]; lines: LogLine[]; lastSeq: number; more: boolean; error: string | null; loaded: boolean; readAt: number; stale: { message: string; at: number } | null };
+  const fresh = (run: string): View => ({ id: run, state: '', detail: null, events: [], lines: [], lastSeq: 0, more: false, error: null, loaded: false, readAt: 0, stale: null });
   const [view, setView] = useState<View>(() => fresh(id));
   const [attempt, setAttempt] = useState(0);
   // Another run in the same place starts from nothing: no lines, state or seq of the run before it.
@@ -320,7 +323,7 @@ export function RunDetail({ id }: { id: string }) {
   // SPEC-07 U10: one call at a time, only the lines after the last seq, and none once the run has finished.
   useEffect(() => {
     if (view.error !== null) return undefined;
-    const call = nextRunCall(id, view.state, view.lastSeq);
+    const call = nextRunCall(id, view.state, view.lastSeq, view.more);
     if (call === null) return undefined;
     let live = true;
     // A poll that fails after a good read keeps the state, events and lines read so far, says why, and
@@ -336,7 +339,7 @@ export function RunDetail({ id }: { id: string }) {
           failed(result.text || 'The environment refused the call');
           return;
         }
-        const data = (result.structuredContent ?? {}) as { run?: { state?: unknown }; events?: unknown; logs?: unknown };
+        const data = (result.structuredContent ?? {}) as { run?: { state?: unknown }; events?: unknown; logs?: unknown; logsMore?: unknown };
         const incoming = Array.isArray(data.logs) ? (data.logs as Record<string, unknown>[]).map((line) => ({ seq: Number(line.seq), text: String(line.text ?? '') })) : [];
         setView((old) => {
           if (old.id !== id) return old;
@@ -344,19 +347,23 @@ export function RunDetail({ id }: { id: string }) {
           return {
             id: old.id,
             state: typeof data.run?.state === 'string' ? data.run.state : old.state,
+            detail: data,
             events: Array.isArray(data.events) ? (data.events as Record<string, unknown>[]) : old.events,
-            lines: merged.lines, lastSeq: merged.lastSeq, error: null, loaded: true, readAt: Date.now(), stale: null,
+            lines: merged.lines, lastSeq: merged.lastSeq, more: data.logsMore === true,
+            error: null, loaded: true, readAt: Date.now(), stale: null,
           };
         });
       }, (e: unknown) => {
         if (live) failed(e instanceof Error ? e.message : 'The environment could not be reached');
       });
-    }, view.loaded ? 3_000 : 0);
+    }, !view.loaded || view.more ? 0 : 3_000);
     return () => { live = false; clearTimeout(timer); };
   }, [id, view, attempt, connection.id]);
+  const facts = runDetailFacts(view.detail);
+  const snapshot = (view.detail as { snapshot?: unknown } | null)?.snapshot ?? null;
   return (
     <section aria-label={`Run ${short(id)}`}>
-      <p className="hint">State changes and output. The output follows the run until it has finished.</p>
+      <p className="hint">The run's details, state changes and output. The output follows the run until it has finished.</p>
       {view.error !== null ? (
         <ErrorState title="This run could not be read" message={view.error}
           onRetry={async () => { setView((old) => ({ ...old, error: null })); setAttempt((n) => n + 1); }} />
@@ -364,6 +371,17 @@ export function RunDetail({ id }: { id: string }) {
         <>
           {view.stale && <p className="orch-degraded" role="alert" data-field="stale-read">{staleNote('the run', view.stale.message, new Date(view.stale.at).toLocaleTimeString())}</p>}
           <p className="hint" data-field="run.state">State: <State value={view.state} /></p>
+          <dl className="orch-facts" aria-label="Run details">
+            {facts.map((fact) => (
+              <div key={fact.field} data-field={fact.field}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>
+            ))}
+          </dl>
+          {replayable(view.state, snapshot) && (
+            <p className="orch-actions">
+              <Act label="Replay" of={`run ${short(id)}`} run={() => act({ action: 'runReplay', id })}
+                confirm={{ title: `Replay run ${short(id)}?`, message: 'A new run starts with the context this run had, without push or deployment permission. A model may still answer differently.', confirmLabel: 'Replay' }} />
+            </p>
+          )}
           <ol className="orch-times">
             {view.events.map((event) => <li key={String(event.seq)}>{when(typeof event.at === 'number' ? event.at : null)}: {String(event.to).replace(/_/g, ' ')}{event.message ? ` (${String(event.message)})` : ''}</li>)}
           </ol>
@@ -376,11 +394,74 @@ export function RunDetail({ id }: { id: string }) {
 
 const RUN_LIMIT = 100;
 
+/** The server filters of the Runs page (SPEC-11 U6): applied with Apply, cleared with Clear. */
+function RunsFilters({ value, onApply }: { value: RunsFilter; onApply: (filter: RunsFilter) => void }) {
+  const [draft, setDraft] = useState<RunsFilter>(value);
+  useEffect(() => setDraft(value), [value]);
+  const problem = runsFilterProblem(draft);
+  const field = (key: keyof RunsFilter, label: string, type = 'text') => (
+    <label className="orch-filter-field">
+      <span>{label}</span>
+      <input className="stg-input" type={type} value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />
+    </label>
+  );
+  return (
+    <form className="orch-filters" aria-label="Run filters" onSubmit={(event) => { event.preventDefault(); if (!problem) onApply(draft); }}>
+      <label className="orch-filter-field">
+        <span>State</span>
+        <select className="stg-input" value={draft.state} onChange={(event) => setDraft({ ...draft, state: event.target.value })}>
+          <option value="">any</option>
+          {RUN_STATES.map((state) => <option key={state} value={state}>{state.replace(/_/g, ' ')}</option>)}
+        </select>
+      </label>
+      {field('trigger', 'Trigger')}
+      {field('agent', 'Agent')}
+      {field('vendor', 'Vendor')}
+      {field('from', 'From (UTC date)', 'date')}
+      {field('to', 'To (UTC date)', 'date')}
+      {field('query', 'Search id, agent or reason', 'search')}
+      <span className="orch-filter-buttons">
+        <button type="submit" className="btn btn-primary btn-sm" disabled={problem !== null}>Apply filters</button>
+        <button type="button" className="btn btn-subtle btn-sm" onClick={() => onApply(NO_RUNS_FILTER)}>Clear filters</button>
+      </span>
+      {problem && <p className="orch-degraded" role="alert">{problem}</p>}
+    </form>
+  );
+}
+
+/** Older pages of runs, read with the cursor of the page before (SPEC-11 U6). */
+type Older = { key: string; rows: Row[]; cursor: string | null; loading: boolean; error: string | null };
+
 export function RunsPage() {
   // SPEC-09 U5: the address can name a run to open, or an event or correlation to filter by.
   const nav = useNavigation();
+  const connection = useActiveConnection();
   const filter = runsFilterOf(nav.item);
-  const query = useQuery(TOOL, { action: 'runs', limit: RUN_LIMIT, ...filter.args }, { refreshMs: 5_000 });
+  const [server, setServer] = useState<RunsFilter>(NO_RUNS_FILTER);
+  const args = { action: 'runs', limit: RUN_LIMIT, ...filter.args, ...runsQueryArgs(server) };
+  const key = JSON.stringify(args);
+  const query = useQuery(TOOL, args, { refreshMs: 5_000 });
+  const first = runsPageOf(query.result && !query.result.isError ? query.result.structuredContent : null);
+  const [older, setOlder] = useState<Older>({ key, rows: [], cursor: null, loading: false, error: null });
+  // Other filters: the older pages of the filters before are dropped.
+  if (older.key !== key) setOlder({ key, rows: [], cursor: null, loading: false, error: null });
+  const nextCursor = older.key === key && (older.rows.length > 0 || older.error !== null) ? older.cursor : first.nextCursor;
+  const loadOlder = () => {
+    if (!nextCursor) return;
+    const shown = first.rows;
+    setOlder((old) => ({ ...old, loading: true, error: null }));
+    void callTool(connection.id, TOOL, { ...args, cursor: nextCursor }).then((result) => {
+      if (result.isError) throw new Error(result.text || 'The environment refused the call');
+      const page = runsPageOf(result.structuredContent);
+      // The first page as it was read is kept with the older pages, so a newer run arriving on the
+      // next poll cannot push a run out between the first page and the older ones.
+      setOlder((old) => (old.key !== key ? old : { key, rows: [...(old.rows.length === 0 ? shown : old.rows), ...page.rows], cursor: page.nextCursor, loading: false, error: null }));
+    }).catch((e: unknown) => {
+      // A failed page is said, never shown as the end of the list.
+      setOlder((old) => (old.key !== key ? old : { ...old, cursor: nextCursor, loading: false, error: e instanceof Error ? e.message : 'The environment could not be reached' }));
+    });
+  };
+  const filtered = filter.label !== null || Object.keys(runsQueryArgs(server)).length > 0;
   const degraded = useHostDegraded();
   const act = useAction();
   const [cancelling, setCancelling] = useState<{ rows: Row[]; clear: () => void } | null>(null);
@@ -398,23 +479,40 @@ export function RunsPage() {
       onRun: () => setCancelling({ rows: active, clear }),
     }];
   };
+  const loaded = (data: unknown): Row[] => {
+    const seen = new Set<string>();
+    return [...runRows(data), ...(older.key === key ? older.rows : [])].filter((row) => !seen.has(row.id) && Boolean(seen.add(row.id)));
+  };
   return (
-    <Frame title="Runs" about="Every run of every agent, newest first. A cost that the runtime did not report is shown as unknown.">
+    <Frame title="Runs" about="Every run of every agent, newest first, filtered by the server. A cost that the runtime did not report is shown as unknown.">
       <PageCard title={filter.label ?? 'Runs'} actions={filter.label ? <button type="button" className="btn btn-subtle btn-sm" onClick={() => nav.setItem(null)}>Show all runs</button> : undefined}>
-        <Listing query={query} what="the runs" degraded={degraded} rows={runRows} keepLastRead empty={filter.label ? 'No runs match.' : 'No runs yet.'}>
+        <RunsFilters value={server} onApply={setServer} />
+        <Listing query={query} what="the runs" degraded={degraded} rows={runRows} keepLastRead empty={filtered ? 'No runs match.' : 'No runs yet.'}>
           {(data) => (
-            <DataTable label="Runs" what="runs" rows={runRows(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending limit={RUN_LIMIT}
-              rowName={(row) => `run ${short(row.id)} of ${String(row.agent)}`} bulk={bulk}
-              detail={(row) => <RunDetail id={row.id} />}
-              actions={(row) => (
-                <>
-                  {row.state === 'waiting_for_approval' && <Act label="Approve" of={`run ${short(row.id)}`} run={() => act({ action: 'runApprove', id: row.id })}
-                    confirm={{ title: `Approve the run of ${String(row.agent)}?`, message: 'The run starts with the permissions and budget of its agent.', confirmLabel: 'Approve' }} />}
-                  {CANCELLABLE_RUN_STATES.includes(String(row.state)) && <Act label="Cancel" of={`run ${short(row.id)}`} run={() => act({ action: 'runCancel', id: row.id })}
-                    confirm={{ title: `Cancel the run of ${String(row.agent)}?`, message: 'A running run is stopped; what it already did stays.', confirmLabel: 'Cancel the run' }} />}
-                  {['failed', 'timed_out', 'interrupted'].includes(String(row.state)) && <Act label="Retry" of={`run ${short(row.id)}`} run={() => act({ action: 'runRetry', id: row.id })} />}
-                </>
-              )} />
+            <>
+              <DataTable label="Runs" what="runs" rows={loaded(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending
+                rowName={(row) => `run ${short(row.id)} of ${String(row.agent)}`} bulk={bulk}
+                detail={(row) => <RunDetail id={row.id} />}
+                actions={(row) => (
+                  <>
+                    {row.state === 'waiting_for_approval' && <Act label="Approve" of={`run ${short(row.id)}`} run={() => act({ action: 'runApprove', id: row.id })}
+                      confirm={{ title: `Approve the run of ${String(row.agent)}?`, message: 'The run starts with the permissions and budget of its agent.', confirmLabel: 'Approve' }} />}
+                    {CANCELLABLE_RUN_STATES.includes(String(row.state)) && <Act label="Cancel" of={`run ${short(row.id)}`} run={() => act({ action: 'runCancel', id: row.id })}
+                      confirm={{ title: `Cancel the run of ${String(row.agent)}?`, message: 'A running run is stopped; what it already did stays.', confirmLabel: 'Cancel the run' }} />}
+                    {['failed', 'timed_out', 'interrupted'].includes(String(row.state)) && <Act label="Retry" of={`run ${short(row.id)}`} run={() => act({ action: 'runRetry', id: row.id })} />}
+                  </>
+                )} />
+              {older.key === key && older.error !== null && (
+                <p className="orch-degraded" role="alert" data-field="older-runs-error">Older runs could not be read: {older.error}</p>
+              )}
+              {nextCursor && (
+                <p className="orch-more">
+                  <button type="button" className="btn btn-subtle btn-sm" disabled={older.loading} aria-busy={older.loading} onClick={loadOlder}>
+                    {older.loading ? 'Loading older runs…' : 'Load older runs'}
+                  </button>
+                </p>
+              )}
+            </>
           )}
         </Listing>
       </PageCard>

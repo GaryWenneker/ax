@@ -17,6 +17,33 @@ expected index: orch_runs_schedule
 sql: SELECT * FROM orch_runs WHERE schedule_id = ? ORDER BY created_at DESC, id LIMIT ?
   SEARCH orch_runs USING INDEX orch_runs_schedule (schedule_id=?)
 
+## runs page: a state, newest first
+expected index: orch_runs_state
+sql: SELECT * FROM orch_runs WHERE state = ? ORDER BY created_at DESC, id LIMIT ?
+  SEARCH orch_runs USING INDEX orch_runs_state (state=?)
+  USE TEMP B-TREE FOR ORDER BY
+
+## runs page: a date range, newest first
+expected index: orch_runs_created
+sql: SELECT * FROM orch_runs WHERE created_at >= ? AND created_at < ? ORDER BY created_at DESC, id LIMIT ?
+  SEARCH orch_runs USING INDEX orch_runs_created (created_at>? AND created_at<?)
+
+## runs page: a state and a date range
+expected index: orch_runs_state
+sql: SELECT * FROM orch_runs WHERE state = ? AND created_at >= ? AND created_at < ? ORDER BY created_at DESC, id LIMIT ?
+  SEARCH orch_runs USING INDEX orch_runs_state (state=?)
+  USE TEMP B-TREE FOR ORDER BY
+
+## runs page: trigger, vendor and text, the next page
+expected index: orch_runs_created
+sql: SELECT * FROM orch_runs WHERE trigger_kind = ? AND vendor = ? AND (instr(lower(id), ?) > 0 OR instr(lower(agent_id), ?) > 0 OR instr(lower(COALESCE(error, '')), ?) > 0) AND created_at <= ? AND (created_at < ? OR id > ?) ORDER BY created_at DESC, id LIMIT ?
+  SEARCH orch_runs USING INDEX orch_runs_created (created_at<?)
+
+## runs page: an agent, the next page
+expected index: orch_runs_agent
+sql: SELECT * FROM orch_runs WHERE agent_id = ? AND created_at <= ? AND (created_at < ? OR id > ?) ORDER BY created_at DESC, id LIMIT ?
+  SEARCH orch_runs USING INDEX orch_runs_agent (agent_id=? AND created_at<?)
+
 ## runs of a schedule in the last hour (maxRunsPerHour)
 expected index: orch_runs_schedule
 sql: SELECT COUNT(*) FROM orch_runs WHERE schedule_id = ?1 AND id != ?2 AND created_at > ?3 AND state NOT IN ('skipped', 'budget_exceeded')

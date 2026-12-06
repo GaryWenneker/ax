@@ -229,9 +229,18 @@ const fakeRuns = () => ({
 
 test('07-07: the runs table sorts, searches, filters, pages and opens a run in a drawer', async ({ page }) => {
   await connectAdmin(page);
+  // SPEC-11 U6: the filters and the search go to the server; this stand-in applies them as the server does.
+  const asked: Record<string, unknown>[] = [];
   await page.route(TOOL, async (route) => {
     const action = actionOf(route);
-    if (action === 'runs') await route.fulfill({ json: { text: '30 runs', structuredContent: fakeRuns(), isError: false } });
+    if (action === 'runs') {
+      const args = (route.request().postDataJSON() as { arguments?: Record<string, unknown> }).arguments ?? {};
+      asked.push(args);
+      const all = fakeRuns();
+      const runs = all.runs.filter((run) => (args.id === undefined || run.agentId === args.id)
+        && (args.query === undefined || [run.id, run.agentId, run.error ?? ''].some((field) => field.toLowerCase().includes(String(args.query).toLowerCase()))));
+      await route.fulfill({ json: { text: `${runs.length} runs`, structuredContent: { ...all, runs, nextCursor: null }, isError: false } });
+    }
     else if (action === 'run') await route.fulfill({ json: { text: 'run', structuredContent: { events: [{ seq: 1, at: 1_700_000_000_000, to: 'failed', message: 'e2e detail event' }], logs: [{ seq: 1, text: 'e2e output line' }] }, isError: false } });
     else await route.continue();
   });
@@ -245,16 +254,22 @@ test('07-07: the runs table sorts, searches, filters, pages and opens a run in a
   await page.getByRole('button', { name: 'Next' }).click();
   await expect(page.getByText('26–30 of 30 runs')).toBeVisible();
   await expect(page.getByText('Page 2 of 2')).toBeVisible();
-  // Filter: only alpha-agent (i % 3 === 0: 10 runs); a filter goes back to page 1.
-  await page.getByLabel('Filter runs by agent').selectOption('alpha-agent');
-  await expect(page.getByText('1–10 of 10 (30 loaded) runs')).toBeVisible();
-  // Search in the reason column.
-  await page.getByLabel('Search runs').fill('e2e reason 15');
-  await expect(page.getByText('1–1 of 1 (30 loaded) runs')).toBeVisible();
-  await page.getByLabel('Search runs').fill('nothing like this');
-  await expect(table.getByText('No runs match the search and filters.')).toBeVisible();
-  await page.getByLabel('Search runs').fill('');
-  await page.getByLabel('Filter runs by agent').selectOption('');
+  // Filter on the server: only alpha-agent (i % 3 === 0: 10 runs); new filters start at page 1.
+  const filters = page.getByRole('form', { name: 'Run filters' });
+  await filters.getByLabel('Agent', { exact: true }).fill('alpha-agent');
+  await filters.getByRole('button', { name: 'Apply filters' }).click();
+  await expect(page.getByText('1–10 of 10 runs')).toBeVisible();
+  expect(asked.at(-1)).toMatchObject({ action: 'runs', id: 'alpha-agent' });
+  // Search the id, agent and reason, also on the server.
+  await filters.getByLabel('Search id, agent or reason').fill('e2e reason 15');
+  await filters.getByRole('button', { name: 'Apply filters' }).click();
+  await expect(page.getByText('1–1 of 1 runs')).toBeVisible();
+  expect(asked.at(-1)).toMatchObject({ id: 'alpha-agent', query: 'e2e reason 15' });
+  await filters.getByLabel('Search id, agent or reason').fill('nothing like this');
+  await filters.getByRole('button', { name: 'Apply filters' }).click();
+  await expect(page.getByRole('main').getByText('No runs match.')).toBeVisible();
+  await filters.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(page.getByText('1–25 of 30 runs')).toBeVisible();
   // Sort by seconds ascending: the first row is run 00.
   await table.getByRole('button', { name: /^Seconds/ }).click();
   await expect(table.getByRole('columnheader', { name: /Seconds/ })).toHaveAttribute('aria-sort', 'ascending');

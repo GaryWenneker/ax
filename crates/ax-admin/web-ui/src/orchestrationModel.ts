@@ -262,6 +262,12 @@ export function runRows(raw: unknown): Row[] {
   }));
 }
 
+/** One page of `runs` (SPEC-11 U6): its rows and the cursor of the next page, null on the last. */
+export function runsPageOf(raw: unknown): { rows: Row[]; nextCursor: string | null } {
+  if (!isRecord(raw)) return { rows: [], nextCursor: null };
+  return { rows: runRows(raw), nextCursor: text(raw.nextCursor) || null };
+}
+
 export function workflowRows(raw: unknown): Row[] {
   if (!isRecord(raw)) return [];
   return list(raw.workflows).map((entry) => {
@@ -842,14 +848,22 @@ export function wallTimeIn(ms: number, zone: string): string {
 
 // SPEC-07 U10 and U12: the run states the server names (orchestrationContract.json keeps them in step).
 
+/** Every run state, in the server's order: the Runs page's State filter (SPEC-11 U6). */
+export const RUN_STATES: readonly string[] = ['pending', 'queued', 'preparing', 'waiting_for_approval', 'running', 'cancelling', 'completed', 'failed', 'cancelled', 'timed_out', 'budget_exceeded', 'retrying', 'skipped', 'interrupted', 'unknown_outcome'];
 /** A person can cancel a run in these states. */
 export const CANCELLABLE_RUN_STATES: readonly string[] = ['pending', 'queued', 'preparing', 'waiting_for_approval', 'running'];
 /** Nothing more happens to a run in these states without a person. */
 export const FINISHED_RUN_STATES: readonly string[] = ['completed', 'failed', 'cancelled', 'timed_out', 'budget_exceeded', 'skipped', 'interrupted', 'unknown_outcome'];
 
-/** The next `run` call of a run detail: only the lines after `lastSeq`, and none once the run has finished. */
-export function nextRunCall(id: string, state: string, lastSeq: number): { action: 'run'; id: string; afterSeq: number } | null {
-  return FINISHED_RUN_STATES.includes(state) ? null : { action: 'run', id, afterSeq: lastSeq };
+/** The most log lines one `run` call returns (SPEC-11 U6: `logs(after_seq, limit)`). */
+export const RUN_LOG_PAGE = 500;
+
+/**
+ * The next `run` call of a run detail: only the lines after `lastSeq`, a page at a time, and none once the
+ * run has finished and the server said no more lines follow (`more`).
+ */
+export function nextRunCall(id: string, state: string, lastSeq: number, more = false): { action: 'run'; id: string; afterSeq: number; limit: number } | null {
+  return FINISHED_RUN_STATES.includes(state) && !more ? null : { action: 'run', id, afterSeq: lastSeq, limit: RUN_LOG_PAGE };
 }
 
 export interface LogLine { seq: number; text: string }
