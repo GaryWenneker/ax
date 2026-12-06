@@ -2334,13 +2334,17 @@ ax run cancel <run-id>
 ax run retry <run-id>
 ax run approve <run-id>
 ax run snapshot <run-id>
-ax run budget --max-cost-per-day 10 --max-runs-per-day 50
+ax run budget --max-cost-per-day 10 --max-runs-per-day 50 --per-run-default 2
+ax run budget                                     # each limit's kind, used and remaining; the cost per agent
+ax run budget --json                              # the same as MCP `limits`
 ax run kill-switch on
 ax run replay <run-id> --mode original
 ax run diff <run-id> <replay-id>
 ax run prune --days 30
 ax run prune --auto-days 30
 ```
+
+`budget` sets the period limits: `--max-runs-per-day`, `--max-cost-per-day`, `--max-cost-per-30-days`, and `--per-run-default`, the amount reserved for a run whose agent sets no `budget.maxCostUsd` (it wins over the machine's `orchestration.defaultMaxCostUsd`); `--clear` removes them all. It then prints each limit with its kind (`hard`: checked before the run with a reservation; `estimate`: the per-run cost cap, checked after the run), what is used and what remains, and the cost of each agent over every attempt, with runs of unknown cost as `unknown (N runs)`. Earlier versions printed only the stored limits, as JSON; `--json` now prints the whole report, with the stored limits at its top level as before, `source` (`project`, `machine`, `none` or `unreadable`), `raw` and `error` (stored limits that cannot be parsed), `usage` and `agents`. Limits that cannot be parsed are shown, not an error, and `--clear` or a new set replaces them. `approve` and `retry` check the budget again: one that would pass a limit makes the run `budget_exceeded`, and one under a cost limit with nothing to reserve is refused with what to set.
 
 `list` shows the newest runs, 20 unless `--limit` says otherwise. `--limit` on `ax run list`, `ax schedule history`, `ax workflow runs` and `ax event list` (default 20) and on `ax audit` (default 50) takes 1 to 500, as the remote `ax_orchestration` takes `limit`: a value outside is held to the nearest, so `--limit 0` lists one entry and `--limit=-1` lists one, not every entry.
 

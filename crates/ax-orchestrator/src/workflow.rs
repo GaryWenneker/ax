@@ -2924,7 +2924,8 @@ pub async fn approve_node(
                 "node {node} is not waiting for approval"
             )));
         };
-        runs::approve(pool, &run, actor).await?;
+        let module = registry.require(crate::settings::Access::Execute)?;
+        runs::approve(pool, &run, actor, &module.machine).await?;
     }
     runs::audit(pool, actor, "workflow.approve", id, node).await?;
     advance(registry, id).await

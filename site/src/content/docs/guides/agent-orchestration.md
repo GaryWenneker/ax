@@ -236,14 +236,21 @@ An agent that allowed pushing or deployment before grants existed now needs the 
 
 ### Cost
 
-A run's cost is `reported` when the runtime printed one, otherwise `unknown`. Unknown is never shown or counted as zero. For Claude Code, ax reads the JSON result Claude Code prints (`--output-format json`): the run's stored output is its `result` text, and `total_cost_usd`, `num_turns` and `session_id` go to the run's cost (`reported`), `turns` and `vendorSession` (`ax run show` prints the last two). The raw JSON stays in the run's logs. When there is no `result` (a run that hit its turn limit, for example) the output is the printed text, as for any other runtime, and when the text is not JSON, cost, turns and session are unknown. Claude Code's documentation calls `total_cost_usd` a client-side estimate, not billing data. Budgets keep summing the runs' cost; there is no separate ledger. This reading follows Claude Code's documented result shape and is not yet checked against a recorded run.
+A run's cost is `reported` when the runtime printed one, otherwise `unknown`. Unknown is never shown or counted as zero. For Claude Code, ax reads the JSON result Claude Code prints (`--output-format json`): the run's stored output is its `result` text, and `total_cost_usd`, `num_turns` and `session_id` go to the run's cost (`reported`), `turns` and `vendorSession` (`ax run show` prints the last two). The raw JSON stays in the run's logs. When there is no `result` (a run that hit its turn limit, for example) the output is the printed text, as for any other runtime, and when the text is not JSON, cost, turns and session are unknown. Claude Code's documentation calls `total_cost_usd` a client-side estimate, not billing data. This reading follows Claude Code's documented result shape and is not yet checked against a recorded run.
 
 ```bash
-ax run budget --max-cost-per-day 10 --max-runs-per-day 50
-ax run budget
+ax run budget --max-cost-per-day 10 --max-runs-per-day 50 --per-run-default 2
+ax run budget           # each limit with its kind, used and remaining, and the cost per agent
+ax run budget --json    # the same as MCP `limits`
 ```
 
-Period limits are checked when a run is created, in the same transaction, so two runs cannot both take the last of a limit. A run reserves its agent's `budget.maxCostUsd`. Under a cost limit, an agent with no `maxCostUsd` cannot be bounded, so its run waits for approval (`ax run approve <run-id>`).
+Period limits are checked when a run is created, in the same transaction, so two runs cannot both take the last of a limit. A queued run reserves an amount: its agent's `budget.maxCostUsd`, else the limits' `perRunDefaultUsd`, else the machine's `orchestration.defaultMaxCostUsd`. Under a cost limit, a run for which none of these is set cannot be bounded: it waits for approval, and approving it is refused, naming what to set, until one is.
+
+Budgets are kept in a ledger: one row per attempt of a run, with what the attempt reserved and what the runtime reported, never overwritten by a later attempt. Spend is the sum over the ledger: the reported cost where it is known, the reservation where it is not, so an attempt of unknown cost is never counted as zero. The budget is checked again, in the same transaction, when a person approves a run (`ax run approve`) and when a run is retried (by a person with `ax run retry`, or by the executor after a failed attempt): an approval or a retry that would pass a limit makes the run `budget_exceeded` and starts nothing, and a retry that fits reserves a new ledger row. A person's retry is in the audit trail (`run.retry`). An upgrade moves each existing run into the ledger once, as one row for its latest attempt.
+
+Each limit has a kind. `hard`: checked before the run starts (runs per day, and the money limits, with each run's reservation). `estimate`: checked after the run against the cost the runtime reported; that is the agent's own `budget.maxCostUsd`, which is listed as `cost cap (post-hoc)` in the agent preview: a run is not stopped when it passes it, it ends `budget_exceeded` afterwards. The cost per agent counts every attempt and shows runs of unknown cost as `unknown (N runs)`, never `$0.00`.
+
+Limits that cannot be parsed fail closed: every run under them waits for approval, approving is refused while they stay unreadable, and `ax run budget`, MCP `limits` and the admin's Budgets page show the stored text and the parse error. `ax run budget --clear` or a new set replaces them.
 
 ### Stop everything
 

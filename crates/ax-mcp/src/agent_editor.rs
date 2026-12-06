@@ -79,6 +79,25 @@ fn controls(agent: &ResolvedAgent, vendor: Option<&str>) -> Value {
     Value::Array(rows)
 }
 
+/// What the vendor's runtime does not enforce while the agent runs, as
+/// `exec::unenforced` lists it for a run: the restrictions (push and
+/// deployment switched off without their grant, as a run does) and
+/// `cost cap (post-hoc)` when the agent sets `budget.maxCostUsd`.
+fn unenforced_labels(agent: &ResolvedAgent, vendor: Option<&str>) -> Vec<String> {
+    let mut agent = agent.clone();
+    if !agent.grants.contains_key("git") {
+        agent.merged.permissions.git_push = false;
+    }
+    if !agent.grants.contains_key("deploy") {
+        agent.merged.permissions.deploy = false;
+    }
+    let enforced = vendor
+        .and_then(|vendor| ax_orchestrator::vendor::adapter(vendor).ok())
+        .map(|adapter| adapter.enforced())
+        .unwrap_or_default();
+    ax_orchestrator::exec::unenforced(&agent, enforced)
+}
+
 /// The agent resolved for `vendor`, the stored record of its id, and whether
 /// a draft differs from that record.
 async fn resolve(
@@ -225,10 +244,25 @@ pub async fn preview(
     // The same provider a run's context comes from (SPEC-05 F), not a copy.
     let context = ax_mcp_context(root, resolved, prompt).await;
     let budget = &resolved.merged.budget;
-    let (bound, bound_from) = match (budget.max_cost_usd, module.machine.default_max_cost_usd) {
-        (Some(cost), _) => (Some(cost), Some("agent")),
-        (None, Some(cost)) => (Some(cost), Some("machine default")),
-        (None, None) => (None, None),
+    // What the queue reserves: the agent's cap, else the period limits'
+    // per-run default, else the machine's default (SPEC-11 U1). An off
+    // module reads no orchestration state.
+    let per_run_default = match registry.project() {
+        Some(pool) if module.enabled => ax_orchestrator::runs::period_limits(pool)
+            .await
+            .ok()
+            .and_then(|stored| stored.limits.per_run_default_usd),
+        _ => None,
+    };
+    let (bound, bound_from) = match (
+        budget.max_cost_usd,
+        per_run_default,
+        module.machine.default_max_cost_usd,
+    ) {
+        (Some(cost), _, _) => (Some(cost), Some("agent")),
+        (None, Some(cost), _) => (Some(cost), Some("period limits")),
+        (None, None, Some(cost)) => (Some(cost), Some("machine default")),
+        (None, None, None) => (None, None),
     };
     let mut blockers = Vec::new();
     if !module.enabled {
@@ -294,7 +328,14 @@ pub async fn preview(
         "origins": serde_json::to_value(&preview.origins).map_err(err)?,
         "context": context,
         "controls": shown_controls,
-        "cost": { "boundUsd": bound, "from": bound_from },
+        // The per-run cap is checked after the run, for every runtime
+        // (SPEC-11 U4): `cap` says so when the agent sets one.
+        "cost": {
+            "boundUsd": bound,
+            "from": bound_from,
+            "cap": budget.max_cost_usd.map(|_| "post-hoc"),
+        },
+        "unenforced": unenforced_labels(resolved, runtime.as_deref()),
         "limits": {
             // The run's limits: the machine's defaults fill what the agent
             // leaves open, as a run fills them (review 08-1).

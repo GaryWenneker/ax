@@ -110,7 +110,11 @@ async fn a_draft_is_previewed_with_origins_controls_cost_and_readiness() {
     );
     assert_eq!(origins["tools.allow"][0]["id"], json!("child"), "{origins}");
     assert_eq!(shown["resolved"]["model"], json!("sonnet"));
-    assert_eq!(shown["cost"], json!({"boundUsd": 2.5, "from": "agent"}));
+    // SPEC-11 U4: the agent's cap is checked after the run.
+    assert_eq!(
+        shown["cost"],
+        json!({"boundUsd": 2.5, "from": "agent", "cap": "post-hoc"})
+    );
     let control = |key: &str| {
         shown["controls"]
             .as_array()

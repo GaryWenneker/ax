@@ -119,12 +119,23 @@ pub fn runtime_for(vendor: &str) -> Result<Box<dyn VendorAdapter>> {
     }
 }
 
-/// The restrictions of this agent that the runtime does not enforce.
+/// How the per-run cost cap (`budget.maxCostUsd`) is listed: it is checked
+/// after the run, against the cost the runtime reported (SPEC-11 U4).
+pub const POST_HOC_COST_CAP: &str = "cost cap (post-hoc)";
+
+/// The restrictions of this agent that the runtime does not enforce while it
+/// runs. The per-run cost cap is listed as [`POST_HOC_COST_CAP`]: it is
+/// checked after the run, for every runtime (SPEC-11 U4, Q11-6). It needs
+/// no grant, so [`unenforced_controls`] does not hold it.
 pub fn unenforced(agent: &ResolvedAgent, enforced: Enforced) -> Vec<String> {
-    unenforced_controls(agent, enforced)
+    let mut listed: Vec<String> = unenforced_controls(agent, enforced)
         .into_iter()
         .map(|(_, label)| label.to_string())
-        .collect()
+        .collect();
+    if agent.merged.budget.max_cost_usd.is_some() {
+        listed.push(POST_HOC_COST_CAP.to_string());
+    }
+    listed
 }
 
 /// The restrictions the runtime does not enforce, each with the grant key
@@ -1306,6 +1317,7 @@ async fn finish(
     let retry = (run.attempt <= retries && may_retry).then(|| runs::Requeue {
         reason: format!("attempt {} failed", run.attempt),
         delay_ms: (10_000_i64 << (run.attempt - 1).clamp(0, 6)).min(600_000),
+        machine: registry.module().machine,
     });
     // One transaction; a cancel that came first wins (SPEC-05 X3).
     let (finished, state) = runs::finish_or_retry(

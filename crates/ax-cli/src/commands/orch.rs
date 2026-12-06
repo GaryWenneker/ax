@@ -425,8 +425,20 @@ pub enum RunCommand {
         max_cost_per_day: Option<f64>,
         #[arg(long)]
         max_cost_per_30_days: Option<f64>,
+        #[arg(
+            long,
+            help = "Reserve this many dollars for a run whose agent sets no budget.maxCostUsd \
+                    (wins over the machine's defaultMaxCostUsd)"
+        )]
+        per_run_default: Option<f64>,
         #[arg(long, help = "Remove every period limit")]
         clear: bool,
+        #[arg(
+            long,
+            help = "Print the limits with each one's kind, used and remaining, and the cost \
+                    per agent, as JSON (MCP `limits`)"
+        )]
+        json: bool,
     },
 }
 
@@ -699,6 +711,19 @@ fn print_preview(preview: &serde_json::Value) {
     match cost["boundUsd"].as_f64() {
         Some(bound) => println!("cost:    at most ${bound} a run ({})", shown(&cost["from"])),
         None => println!("cost:    no bound"),
+    }
+    // The per-run cap is checked after the run (SPEC-11 U4).
+    if cost["cap"].as_str() == Some("post-hoc") {
+        println!("         cost cap (post-hoc): checked after the run against the reported cost");
+    }
+    let unenforced: Vec<&str> = preview["unenforced"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|label| label.as_str())
+        .collect();
+    if !unenforced.is_empty() {
+        println!("unenforced: {}", unenforced.join(", "));
     }
     println!("controls:");
     for control in preview["controls"].as_array().into_iter().flatten() {
@@ -1099,7 +1124,9 @@ fn run_operations(command: &RunCommand) -> Vec<Operation> {
             max_runs_per_day: None,
             max_cost_per_day: None,
             max_cost_per_30_days: None,
+            per_run_default: None,
             clear: false,
+            ..
         } => Operation::Read,
         C::Budget { .. } => Operation::SetBudget,
     }]
@@ -1184,7 +1211,9 @@ fn run_access(command: &RunCommand) -> Access {
             max_runs_per_day: None,
             max_cost_per_day: None,
             max_cost_per_30_days: None,
+            per_run_default: None,
             clear: false,
+            ..
         } => Access::Read,
         C::Retry { .. } | C::Approve { .. } | C::Replay { .. } => Access::Execute,
         // Turning the kill switch off, changing limits and pruning data.
@@ -2305,26 +2334,41 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             max_runs_per_day,
             max_cost_per_day,
             max_cost_per_30_days,
+            per_run_default,
             clear,
+            json,
         } => {
-            let mut limits = runs::period_limits(pool).await.map_err(err)?;
+            // Limits that cannot be parsed are shown, not an error, and a
+            // clear or a new set replaces them (SPEC-11 U2).
+            let stored = runs::period_limits(pool).await.map_err(err)?;
             let change = clear
                 || max_runs_per_day.is_some()
                 || max_cost_per_day.is_some()
-                || max_cost_per_30_days.is_some();
-            if clear {
-                limits = runs::PeriodLimits::default();
-            }
-            limits.max_runs_per_day = max_runs_per_day.or(limits.max_runs_per_day);
-            limits.max_cost_per_day_usd = max_cost_per_day.or(limits.max_cost_per_day_usd);
-            limits.max_cost_per_30_days_usd =
-                max_cost_per_30_days.or(limits.max_cost_per_30_days_usd);
+                || max_cost_per_30_days.is_some()
+                || per_run_default.is_some();
             if change {
+                let mut limits = if clear {
+                    runs::PeriodLimits::default()
+                } else {
+                    stored.limits
+                };
+                limits.max_runs_per_day = max_runs_per_day.or(limits.max_runs_per_day);
+                limits.max_cost_per_day_usd = max_cost_per_day.or(limits.max_cost_per_day_usd);
+                limits.max_cost_per_30_days_usd =
+                    max_cost_per_30_days.or(limits.max_cost_per_30_days_usd);
+                limits.per_run_default_usd = per_run_default.or(limits.per_run_default_usd);
                 runs::set_period_limits(pool, limits, &who)
                     .await
                     .map_err(err)?;
             }
-            print_json(&limits)
+            let report = runs::budget_report(pool, &session.registry.module().machine)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&report);
+            }
+            println!("{}", report.text());
+            Ok(())
         }
         RunCommand::Replay {
             id,

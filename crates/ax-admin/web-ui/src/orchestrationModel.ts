@@ -1,6 +1,8 @@
 // What the Agents, Schedules, Workflows, Runs, Workers and Vendors pages know
 // without React: how an `ax_orchestration` answer reads, and how rows sort.
 
+import { knownCost } from './orchestrationPagesModel.ts';
+
 export type Cell = string | number | null;
 export type Row = { id: string } & Record<string, Cell>;
 
@@ -42,6 +44,9 @@ export function agentRows(raw: unknown): Row[] {
     id: text(a.id), name: text(a.name), scope: text(a.scope), vendor: text(a.vendor) || null, model: text(a.model) || null,
     status: text(a.status), schedules: num(a.schedules), lastRun: num(a.lastRun), nextRun: num(a.nextRun),
     successRate: num(a.successRate), knownCostUsd: num(a.knownCostUsd), version: num(a.version),
+    // SPEC-11 U4: runs of unknown cost are kept and said, never shown as $0.00.
+    runsWithUnknownCost: num(a.runsWithUnknownCost),
+    cost: text(a.cost) || knownCost(num(a.knownCostUsd), num(a.runsWithUnknownCost)),
   }));
 }
 

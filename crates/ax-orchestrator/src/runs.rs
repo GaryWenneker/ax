@@ -103,7 +103,7 @@ impl RunState {
                 Cancelled,
                 BudgetExceeded,
             ],
-            WaitingForApproval => &[Queued, Cancelled],
+            WaitingForApproval => &[Queued, Cancelled, BudgetExceeded],
             Queued => &[Preparing, Cancelled, Skipped],
             Preparing => &[Running, Failed, Cancelled, BudgetExceeded, Interrupted],
             Running => &[
@@ -118,7 +118,7 @@ impl RunState {
             Cancelling => &[Cancelled, UnknownOutcome, Failed],
             Failed | TimedOut => &[Retrying],
             Interrupted => &[Retrying, UnknownOutcome],
-            Retrying => &[Queued],
+            Retrying => &[Queued, BudgetExceeded],
             Completed | Cancelled | BudgetExceeded | Skipped | UnknownOutcome => &[],
         }
     }
@@ -663,19 +663,79 @@ pub struct PeriodLimits {
     /// The same over the last 30 days.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_per_30_days_usd: Option<f64>,
+    /// What a run reserves under these limits when its agent sets no
+    /// `budget.maxCostUsd`. It wins over the machine's `defaultMaxCostUsd`
+    /// (SPEC-11 U1, Q11-4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_run_default_usd: Option<f64>,
 }
 
-/// The stored period limits.
-pub async fn period_limits(pool: &SqlitePool) -> Result<PeriodLimits> {
+impl PeriodLimits {
+    /// True when a money limit is set.
+    pub fn limits_money(&self) -> bool {
+        self.max_cost_per_day_usd.is_some() || self.max_cost_per_30_days_usd.is_some()
+    }
+
+    /// True when nothing binds: no limit and no per-run default.
+    pub fn is_empty(&self) -> bool {
+        *self == PeriodLimits::default()
+    }
+}
+
+/// The period limits as stored: the value, and when it cannot be parsed,
+/// the text as stored and the parse error (SPEC-11 U2). Limits that cannot
+/// be parsed fail closed: every run under them needs approval.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredLimits {
+    /// The parsed limits; empty when none are stored or they cannot be parsed.
+    pub limits: PeriodLimits,
+    /// The stored text, when it cannot be parsed.
+    pub raw: Option<String>,
+    /// Why the stored text cannot be parsed.
+    pub error: Option<String>,
+}
+
+impl StoredLimits {
+    fn read(value: Option<String>) -> Self {
+        match value {
+            None => Self::default(),
+            Some(text) => match serde_json::from_str::<PeriodLimits>(&text) {
+                Ok(limits) => Self {
+                    limits,
+                    raw: None,
+                    error: None,
+                },
+                Err(error) => Self {
+                    limits: PeriodLimits::default(),
+                    raw: Some(text),
+                    error: Some(error.to_string()),
+                },
+            },
+        }
+    }
+
+    /// Why runs under these limits need approval, when they cannot be parsed.
+    fn unreadable(&self) -> Option<String> {
+        self.error.as_ref().map(|error| {
+            format!(
+                "the period limits cannot be read ({error}), so every run needs approval and \
+                 none can be approved; set them again with `ax run budget` or clear them with \
+                 `ax run budget --clear`"
+            )
+        })
+    }
+}
+
+/// The stored period limits. A value that cannot be parsed is returned with
+/// its text and the parse error, not as an error.
+pub async fn period_limits(pool: &SqlitePool) -> Result<StoredLimits> {
     ensure_schema(pool).await?;
     let value: Option<String> =
         sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = 'period_limits'")
             .fetch_optional(pool)
             .await?;
-    match value {
-        Some(text) => serde_json::from_str(&text).map_err(|e| Error::Invalid(e.to_string())),
-        None => Ok(PeriodLimits::default()),
-    }
+    Ok(StoredLimits::read(value))
 }
 
 /// Store the period limits.
@@ -685,6 +745,7 @@ pub async fn set_period_limits(pool: &SqlitePool, limits: PeriodLimits, actor: &
     if limits.max_runs_per_day.is_some_and(|runs| runs <= 0)
         || !positive(limits.max_cost_per_day_usd)
         || !positive(limits.max_cost_per_30_days_usd)
+        || !positive(limits.per_run_default_usd)
     {
         return Err(Error::Invalid("a limit is above 0".into()));
     }
@@ -699,6 +760,373 @@ pub async fn set_period_limits(pool: &SqlitePool, limits: PeriodLimits, actor: &
     audit(pool, actor, "budget.set", "project", &text).await
 }
 
+/// One attempt of a run in the budget ledger (SPEC-11 U1): what it
+/// reserved and what the runtime reported. A row is written when the attempt
+/// is queued and is never overwritten by a later attempt.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerRow {
+    pub run_id: String,
+    pub attempt: i64,
+    pub reserved_usd: Option<f64>,
+    pub reported_usd: Option<f64>,
+    /// `reserved` while the attempt has not ended, `reported` when the
+    /// runtime reported its cost, `unknown` when it ended without one.
+    pub kind: String,
+    pub at: i64,
+}
+
+/// A ledger row as it is read: run, attempt, reserved, reported, kind, at.
+type LedgerTuple = (String, i64, Option<f64>, Option<f64>, String, i64);
+
+/// The ledger rows of one run, by attempt.
+pub async fn ledger(pool: &SqlitePool, run_id: &str) -> Result<Vec<LedgerRow>> {
+    ensure_schema(pool).await?;
+    let rows: Vec<LedgerTuple> = sqlx::query_as(
+        "SELECT run_id, attempt, reserved_usd, reported_usd, kind, at FROM orch_budget_ledger
+         WHERE run_id = ?1 ORDER BY attempt",
+    )
+    .bind(run_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(run_id, attempt, reserved_usd, reported_usd, kind, at)| LedgerRow {
+                run_id,
+                attempt,
+                reserved_usd,
+                reported_usd,
+                kind,
+                at,
+            },
+        )
+        .collect())
+}
+
+/// What one limit can promise and how much of it is used now (SPEC-11 U4).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitUsage {
+    /// The limit's key, as stored (`maxRunsPerDay`, …), or
+    /// `budget.maxCostUsd` for the per-run cap of each agent.
+    pub key: String,
+    pub label: String,
+    /// `hard`: checked before the run starts, with a reservation for money.
+    /// `estimate`: checked after the run, against the cost it reported.
+    pub kind: String,
+    /// `runs` or `usd`.
+    pub unit: String,
+    pub limit: Option<f64>,
+    pub used: Option<f64>,
+    pub remaining: Option<f64>,
+    /// Of `used`, what attempts reserved without a reported cost (still
+    /// going, or ended with an unknown cost).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reserved_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// The cost of one agent's runs, every attempt counted. An attempt that
+/// ended without a reported cost is counted as unknown, never as $0.00.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCost {
+    pub id: String,
+    pub known_cost_usd: f64,
+    pub runs_with_unknown_cost: i64,
+    /// `$1.50`, `unknown (2 runs)` or `$1.50 + 2 unknown`.
+    pub cost: String,
+}
+
+/// Known cost and runs of unknown cost in words: `$1.50`,
+/// `unknown (2 runs)` or `$1.50 + 2 unknown`. The admin's `knownCost`
+/// writes the same.
+pub fn cost_text(known_usd: f64, unknown_runs: i64) -> String {
+    if unknown_runs > 0 && known_usd == 0.0 {
+        let plural = if unknown_runs == 1 { "" } else { "s" };
+        return format!("unknown ({unknown_runs} run{plural})");
+    }
+    if unknown_runs > 0 {
+        return format!("${known_usd:.2} + {unknown_runs} unknown");
+    }
+    format!("${known_usd:.2}")
+}
+
+/// The cost per agent over every attempt in the budget ledger. A run counts
+/// as one of unknown cost when one of its attempts ended, after the run had
+/// started, without a reported cost.
+pub async fn agent_costs(pool: &SqlitePool) -> Result<Vec<AgentCost>> {
+    ensure_schema(pool).await?;
+    let rows: Vec<(String, f64, i64)> = sqlx::query_as(
+        "SELECT r.agent_id, TOTAL(l.reported_usd),
+                COUNT(DISTINCT CASE WHEN l.reported_usd IS NULL AND r.started_at IS NOT NULL
+                          AND (l.attempt < r.attempt
+                               OR r.state NOT IN ('pending', 'queued', 'waiting_for_approval',
+                                                  'preparing', 'running', 'cancelling',
+                                                  'retrying'))
+                     THEN r.id END)
+         FROM orch_budget_ledger l JOIN orch_runs r ON r.id = l.run_id
+         WHERE r.state != 'skipped'
+         GROUP BY r.agent_id ORDER BY r.agent_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, known_cost_usd, unknown)| AgentCost {
+            cost: cost_text(known_cost_usd, unknown),
+            id,
+            known_cost_usd,
+            runs_with_unknown_cost: unknown,
+        })
+        .collect())
+}
+
+/// The period limits, what each can promise and how much of it is used,
+/// and the cost per agent: what `ax run budget`, MCP `limits` and the
+/// admin's Budgets page show (SPEC-11 U2, U4).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetReport {
+    /// The project's own limits as stored; empty when none are stored or
+    /// they cannot be parsed.
+    #[serde(flatten)]
+    pub limits: PeriodLimits,
+    /// Which limits bind: `project`, `machine` (the machine's
+    /// `monthlyLimitUsd`, for a project without its own), `none`, or
+    /// `unreadable` (stored limits that cannot be parsed: every run needs
+    /// approval).
+    pub source: String,
+    /// The stored text, when it cannot be parsed.
+    pub raw: Option<String>,
+    /// Why the stored text cannot be parsed.
+    pub error: Option<String>,
+    pub usage: Vec<LimitUsage>,
+    pub agents: Vec<AgentCost>,
+}
+
+impl BudgetReport {
+    /// The report in words, one line each, as `ax run budget` prints it and
+    /// MCP `limits` gives it as its text.
+    pub fn text(&self) -> String {
+        let money = |usd: f64| format!("${usd:.2}");
+        let mut lines = Vec::new();
+        match self.source.as_str() {
+            "unreadable" => lines.push(format!(
+                "The period limits cannot be read ({}); stored value: {}. Every run needs \
+                 approval and none can be approved until they are set again with \
+                 `ax run budget` or cleared with `ax run budget --clear`.",
+                self.error.as_deref().unwrap_or_default(),
+                self.raw.as_deref().unwrap_or_default()
+            )),
+            "none" => lines.push("No period limits are set.".to_string()),
+            "machine" => lines.push(
+                "Period limits: the machine's monthlyLimitUsd (this project sets none)".to_string(),
+            ),
+            _ => lines.push("Period limits:".to_string()),
+        }
+        for entry in &self.usage {
+            let line = match (entry.limit, entry.used, entry.remaining) {
+                (Some(limit), Some(used), Some(remaining)) if entry.unit == "runs" => format!(
+                    "  {}: {used} of {limit} used, {remaining} remaining ({})",
+                    entry.label, entry.kind
+                ),
+                (Some(limit), Some(used), Some(remaining)) => {
+                    let reserved = match entry.reserved_usd {
+                        Some(reserved) if reserved > 0.0 => format!(
+                            " ({} of it reserved without a reported cost)",
+                            money(reserved)
+                        ),
+                        _ => String::new(),
+                    };
+                    format!(
+                        "  {}: {} of {} used{reserved}, {} remaining ({})",
+                        entry.label,
+                        money(used),
+                        money(limit),
+                        money(remaining),
+                        entry.kind
+                    )
+                }
+                _ => format!(
+                    "  {}: {} ({})",
+                    entry.label,
+                    entry.note.as_deref().unwrap_or_default(),
+                    entry.kind
+                ),
+            };
+            lines.push(line);
+        }
+        if let Some(default) = self.limits.per_run_default_usd {
+            lines.push(format!(
+                "  reserved for a run whose agent sets no budget.maxCostUsd: {}",
+                money(default)
+            ));
+        }
+        if self.agents.is_empty() {
+            lines.push("Cost per agent: no attempt recorded".to_string());
+        } else {
+            lines.push("Cost per agent, every attempt:".to_string());
+            for agent in &self.agents {
+                lines.push(format!("  {}: {}", agent.id, agent.cost));
+            }
+        }
+        lines.join("\n")
+    }
+}
+
+/// The machine's limits for a project that sets none: its
+/// `monthlyLimitUsd` as a 30-day limit.
+fn machine_limits(machine: &crate::settings::MachineSettings) -> Option<PeriodLimits> {
+    machine.monthly_limit_usd.map(|limit| PeriodLimits {
+        max_cost_per_30_days_usd: Some(limit),
+        ..PeriodLimits::default()
+    })
+}
+
+/// The limits that bind a run now, read in `conn`: the project's own, or
+/// the machine's when the project has none (never set, or cleared to `{}`).
+/// `Err` holds the stored limits when they cannot be parsed.
+async fn binding_limits(
+    conn: &mut sqlx::SqliteConnection,
+    machine: Option<PeriodLimits>,
+) -> Result<(StoredLimits, Option<PeriodLimits>, &'static str)> {
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = 'period_limits'")
+            .fetch_optional(&mut *conn)
+            .await?;
+    let stored = StoredLimits::read(value);
+    if stored.error.is_some() {
+        return Ok((stored, None, "unreadable"));
+    }
+    if !stored.limits.is_empty() {
+        let own = stored.limits;
+        return Ok((stored, Some(own), "project"));
+    }
+    match machine {
+        Some(limits) => Ok((stored, Some(limits), "machine")),
+        None => Ok((stored, None, "none")),
+    }
+}
+
+/// Money used since `since`, over the budget ledger, and the part of it
+/// that is reservations without a reported cost. An attempt counts its
+/// reported cost, or its reservation when none was reported: unknown is
+/// never zero. A run skipped from the queue never started and counts nothing.
+async fn spent(conn: &mut sqlx::SqliteConnection, since: i64) -> Result<(f64, f64)> {
+    let (used, reserved): (f64, f64) = sqlx::query_as(
+        "SELECT TOTAL(COALESCE(l.reported_usd, l.reserved_usd, 0.0)),
+                TOTAL(CASE WHEN l.reported_usd IS NULL THEN COALESCE(l.reserved_usd, 0.0)
+                           ELSE 0.0 END)
+         FROM orch_budget_ledger l JOIN orch_runs r ON r.id = l.run_id
+         WHERE l.at >= ?1 AND r.state != 'skipped'",
+    )
+    .bind(since)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok((used, reserved))
+}
+
+/// Runs started since `since`, refused and skipped ones left out, and the
+/// run `exclude`.
+async fn started(conn: &mut sqlx::SqliteConnection, since: i64, exclude: &str) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM orch_runs WHERE created_at >= ?1 AND id != ?2
+         AND state NOT IN ('skipped', 'budget_exceeded')",
+    )
+    .bind(since)
+    .bind(exclude)
+    .fetch_one(&mut *conn)
+    .await?)
+}
+
+/// The period limits with their use now, and the cost per agent.
+pub async fn budget_report(
+    pool: &SqlitePool,
+    machine: &crate::settings::MachineSettings,
+) -> Result<BudgetReport> {
+    ensure_schema(pool).await?;
+    let mut conn = pool.acquire().await?;
+    let (stored, binding, source) = binding_limits(&mut conn, machine_limits(machine)).await?;
+    let now = now_ms();
+    let day_start = now - now.rem_euclid(DAY_MS);
+    let mut usage = Vec::new();
+    if let Some(limits) = binding {
+        if let Some(max) = limits.max_runs_per_day {
+            let used = started(&mut conn, day_start, "").await? as f64;
+            usage.push(LimitUsage {
+                key: "maxRunsPerDay".into(),
+                label: "runs per UTC day".into(),
+                kind: "hard".into(),
+                unit: "runs".into(),
+                limit: Some(max as f64),
+                used: Some(used),
+                remaining: Some((max as f64 - used).max(0.0)),
+                reserved_usd: None,
+                note: None,
+            });
+        }
+        for (key, label, limit, since) in [
+            (
+                "maxCostPerDayUsd",
+                "cost per UTC day",
+                limits.max_cost_per_day_usd,
+                day_start,
+            ),
+            (
+                "maxCostPer30DaysUsd",
+                "cost per 30 days",
+                limits.max_cost_per_30_days_usd,
+                now - 30 * DAY_MS,
+            ),
+        ] {
+            let Some(limit) = limit else { continue };
+            let (used, reserved) = spent(&mut conn, since).await?;
+            usage.push(LimitUsage {
+                key: key.into(),
+                label: label.into(),
+                kind: "hard".into(),
+                unit: "usd".into(),
+                limit: Some(limit),
+                used: Some(used),
+                remaining: Some((limit - used).max(0.0)),
+                reserved_usd: Some(reserved),
+                note: Some(
+                    "checked before each run with its reservation; an attempt without a \
+                     reported cost counts its reservation"
+                        .into(),
+                ),
+            });
+        }
+    }
+    usage.push(LimitUsage {
+        key: "budget.maxCostUsd".into(),
+        label: "per-run cost cap (post-hoc)".into(),
+        kind: "estimate".into(),
+        unit: "usd".into(),
+        limit: None,
+        used: None,
+        remaining: None,
+        reserved_usd: None,
+        note: Some(
+            "each agent's own cap, checked after the run against the cost the runtime \
+             reported; a run is not stopped when it passes it"
+                .into(),
+        ),
+    });
+    drop(conn);
+    Ok(BudgetReport {
+        limits: stored.limits,
+        source: source.into(),
+        raw: stored.raw,
+        error: stored.error,
+        usage,
+        agents: agent_costs(pool).await?,
+    })
+}
+
 /// What a new run meets when it is checked against the period limits.
 enum BudgetVerdict {
     Fits,
@@ -709,43 +1137,42 @@ enum BudgetVerdict {
 
 const DAY_MS: i64 = 86_400_000;
 
-/// Runs inside the transaction that inserted the run, so two runs cannot
-/// both take the last of a limit.
+/// What a run is checked with: the limits that bind now, read in `tx`, and
+/// what the run reserves. The reserve is the run's own bound (its agent's
+/// `budget.maxCostUsd`), else the limits' `perRunDefaultUsd`, else the
+/// machine's `defaultMaxCostUsd` (SPEC-11 U1, Q11-4).
+///
+/// Runs inside the transaction that stores the run's move (its insert, its
+/// approval or its retry), so two runs cannot both take the last of a limit.
+/// The run `id` is left out of the run count; its earlier attempts' ledger
+/// rows count, as they spent.
 async fn budget_verdict(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: &str,
-    reserve: Option<f64>,
-    machine_default: Option<PeriodLimits>,
-) -> Result<BudgetVerdict> {
-    let value: Option<String> =
-        sqlx::query_scalar("SELECT value FROM orch_flags WHERE key = 'period_limits'")
-            .fetch_optional(&mut **tx)
-            .await?;
-    // The project's own limits win; the machine's default applies when the
-    // project has none (never set, cleared to `{}`, or a value that does not
-    // parse). Without a machine default an unreadable value still binds
-    // nothing: OD-32 (fail-open), handled with the budget phase.
-    let own = value
-        .and_then(|text| serde_json::from_str::<PeriodLimits>(&text).ok())
-        .filter(|limits| *limits != PeriodLimits::default());
-    let Some(limits) = own.or(machine_default) else {
-        return Ok(BudgetVerdict::Fits);
+    own_bound: Option<f64>,
+    machine: &crate::settings::MachineSettings,
+) -> Result<(BudgetVerdict, Option<f64>)> {
+    let (stored, binding, _) = binding_limits(tx, machine_limits(machine)).await?;
+    let per_run_default = binding.and_then(|limits| limits.per_run_default_usd);
+    let reserve = own_bound
+        .or(per_run_default)
+        .or(machine.default_max_cost_usd);
+    // Limits that cannot be parsed fail closed (SPEC-11 U2).
+    if let Some(reason) = stored.unreadable() {
+        return Ok((BudgetVerdict::NeedsApproval(reason), reserve));
+    }
+    let Some(limits) = binding else {
+        return Ok((BudgetVerdict::Fits, reserve));
     };
     let now = now_ms();
     let day_start = now - now.rem_euclid(DAY_MS);
     if let Some(max) = limits.max_runs_per_day {
-        let started: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM orch_runs WHERE created_at >= ?1 AND id != ?2
-             AND state NOT IN ('skipped', 'budget_exceeded')",
-        )
-        .bind(day_start)
-        .bind(id)
-        .fetch_one(&mut **tx)
-        .await?;
+        let started = started(tx, day_start, id).await?;
         if started >= max {
-            return Ok(BudgetVerdict::Over(format!(
-                "{started} runs today; the limit is {max}"
-            )));
+            return Ok((
+                BudgetVerdict::Over(format!("{started} runs today; the limit is {max}")),
+                reserve,
+            ));
         }
     }
     for (limit, since, label) in [
@@ -758,27 +1185,51 @@ async fn budget_verdict(
     ] {
         let Some(limit) = limit else { continue };
         let Some(reserve) = reserve else {
-            return Ok(BudgetVerdict::NeedsApproval(
-                "a cost limit is set and this agent has no budget.maxCostUsd, so its cost cannot be bounded".into(),
-            ));
+            return Ok((BudgetVerdict::NeedsApproval(NO_BOUND.into()), None));
         };
-        // A finished run counts its reported cost, or its reservation when the
-        // runtime reported none: unknown is never counted as zero.
-        let used: f64 = sqlx::query_scalar(
-            "SELECT TOTAL(COALESCE(cost_usd, reserved_usd, 0.0)) FROM orch_runs
-             WHERE created_at >= ?1 AND id != ?2 AND state NOT IN ('skipped', 'budget_exceeded')",
-        )
-        .bind(since)
-        .bind(id)
-        .fetch_one(&mut **tx)
-        .await?;
+        let (used, _) = spent(tx, since).await?;
         if used + reserve > limit {
-            return Ok(BudgetVerdict::Over(format!(
-                "${used:.2} used or reserved {label} plus ${reserve:.2} for this run passes the limit of ${limit:.2}"
-            )));
+            return Ok((
+                BudgetVerdict::Over(format!(
+                    "${used:.2} used or reserved {label} plus ${reserve:.2} for this run passes the limit of ${limit:.2}"
+                )),
+                Some(reserve),
+            ));
         }
     }
-    Ok(BudgetVerdict::Fits)
+    Ok((BudgetVerdict::Fits, reserve))
+}
+
+/// Why a run waits for approval, and an approval is refused, when a money
+/// limit is set and nothing bounds the run's cost.
+const NO_BOUND: &str = "a cost limit is set and this agent has no budget.maxCostUsd, so its cost \
+     cannot be bounded; set budget.maxCostUsd on the agent, perRunDefaultUsd on the period \
+     limits (`ax run budget --per-run-default`), or the machine's \
+     orchestration.defaultMaxCostUsd";
+
+/// The attempt the run is on reserves `reserve`: its ledger row, and the
+/// run's `reserved_usd` as the latest attempt's. A row that exists is kept.
+async fn reserve_attempt(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+    reserve: Option<f64>,
+) -> Result<()> {
+    sqlx::query("UPDATE orch_runs SET reserved_usd = ?1 WHERE id = ?2")
+        .bind(reserve)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO orch_budget_ledger (run_id, attempt, reserved_usd, reported_usd, kind, at)
+         SELECT id, attempt, ?1, NULL, 'reserved', ?2 FROM orch_runs WHERE id = ?3
+         ON CONFLICT (run_id, attempt) DO NOTHING",
+    )
+    .bind(reserve)
+    .bind(now_ms())
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Read one run.
@@ -1109,10 +1560,13 @@ pub async fn finish(pool: &SqlitePool, fence: &Fence, outcome: Outcome) -> Resul
 }
 
 /// The next attempt a worker asks for when its attempt fails.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Requeue {
     pub reason: String,
     pub delay_ms: i64,
+    /// The machine settings the next attempt's reservation and budget
+    /// re-check use.
+    pub machine: crate::settings::MachineSettings,
 }
 
 /// [`finish`] that also queues the next attempt when the run ended `failed`
@@ -1152,6 +1606,24 @@ pub async fn finish_or_retry(
     .bind(&fence.run_id)
     .execute(&mut *tx)
     .await?;
+    // The attempt's ledger row gets what the runtime reported; earlier
+    // attempts keep theirs (SPEC-11 U1).
+    sqlx::query(
+        "INSERT INTO orch_budget_ledger (run_id, attempt, reserved_usd, reported_usd, kind, at)
+         SELECT id, attempt, reserved_usd, ?1, ?2, ?3 FROM orch_runs WHERE id = ?4
+         ON CONFLICT (run_id, attempt)
+         DO UPDATE SET reported_usd = excluded.reported_usd, kind = excluded.kind",
+    )
+    .bind(outcome.cost_usd)
+    .bind(if outcome.cost_usd.is_some() {
+        "reported"
+    } else {
+        "unknown"
+    })
+    .bind(now_ms())
+    .bind(&fence.run_id)
+    .execute(&mut *tx)
+    .await?;
     // A workflow node's declared output is checked on the result as the
     // runtime gave it, before redaction, and stored with the run's end
     // (SPEC-10 U3).
@@ -1175,41 +1647,55 @@ pub async fn finish_or_retry(
         .bind(format!("pgroup:{}", fence.run_id))
         .execute(&mut *tx)
         .await?;
+    let mut refused = None;
     if let Some(retry) = retry.filter(|_| matches!(state, Failed | TimedOut)) {
-        requeue(&mut tx, &fence.run_id, &retry.reason, retry.delay_ms).await?;
+        // A retry the budget refuses leaves the attempt's end as it is.
+        if let Requeued::Refused(reason) = requeue(
+            &mut tx,
+            &fence.run_id,
+            &retry.reason,
+            retry.delay_ms,
+            &retry.machine,
+        )
+        .await?
+        {
+            refused = Some(reason);
+        }
     }
     tx.commit().await?;
+    if let Some(reason) = refused {
+        // The run's end is stored; a lost audit row must not undo it.
+        let _ = audit(
+            pool,
+            "system",
+            "run.retry",
+            &fence.run_id,
+            &format!("refused: {reason}"),
+        )
+        .await;
+    }
     Ok((get_run(pool, &fence.run_id).await?, state))
 }
 
 /// The approval and budget gates of a `pending` run, inside the transaction
-/// that moves it on: the state it goes to and why. A run that fits reserves
-/// its budget.
+/// that moves it on: the state it goes to and why. A run that is queued
+/// reserves its attempt in the ledger; one that waits for approval reserves
+/// when it is approved (SPEC-11 U1).
 async fn gates(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     id: &str,
     resolved: &crate::resolve::ResolvedAgent,
     module: &crate::settings::ModuleStatus,
 ) -> Result<(RunState, String)> {
-    // The machine's default per-run limit stands in for an agent that sets none.
-    let reserve = resolved
-        .merged
-        .budget
-        .max_cost_usd
-        .or(module.machine.default_max_cost_usd);
-    let fallback = module.machine.monthly_limit_usd.map(|limit| PeriodLimits {
-        max_cost_per_30_days_usd: Some(limit),
-        ..PeriodLimits::default()
-    });
-    let verdict = budget_verdict(tx, id, reserve, fallback).await?;
-    if matches!(verdict, BudgetVerdict::Fits) {
-        sqlx::query("UPDATE orch_runs SET reserved_usd = ?1 WHERE id = ?2")
-            .bind(reserve)
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
-    }
-    Ok(match verdict {
+    let own = resolved.merged.budget.max_cost_usd;
+    // The run's own bound, which its approval and its retries reserve.
+    sqlx::query("UPDATE orch_runs SET cost_bound_usd = ?1 WHERE id = ?2")
+        .bind(own)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    let (verdict, reserve) = Box::pin(budget_verdict(tx, id, own, &module.machine)).await?;
+    let (to, message) = match verdict {
         BudgetVerdict::Over(reason) => (BudgetExceeded, reason),
         BudgetVerdict::NeedsApproval(reason) => (WaitingForApproval, reason),
         BudgetVerdict::Fits if resolved.merged.execution_policy.requires_approval => (
@@ -1217,7 +1703,11 @@ async fn gates(
             "the agent requires approval".to_string(),
         ),
         BudgetVerdict::Fits => (Queued, "queued".to_string()),
-    })
+    };
+    if to == Queued {
+        reserve_attempt(tx, id, reserve).await?;
+    }
+    Ok((to, message))
 }
 
 /// Whether the period limits would refuse a new run of `agent_id` now, and
@@ -1237,17 +1727,14 @@ pub(crate) async fn period_refusal(
     if let Some(limits) = limits {
         limits.apply(&mut resolved);
     }
-    let reserve = resolved
-        .merged
-        .budget
-        .max_cost_usd
-        .or(module.machine.default_max_cost_usd);
-    let fallback = module.machine.monthly_limit_usd.map(|limit| PeriodLimits {
-        max_cost_per_30_days_usd: Some(limit),
-        ..PeriodLimits::default()
-    });
     let mut tx = pool.begin().await?;
-    let verdict = budget_verdict(&mut tx, "", reserve, fallback).await?;
+    let (verdict, _) = Box::pin(budget_verdict(
+        &mut tx,
+        "",
+        resolved.merged.budget.max_cost_usd,
+        &module.machine,
+    ))
+    .await?;
     tx.rollback().await?;
     Ok(match verdict {
         BudgetVerdict::Over(reason) => Some(reason),
@@ -1560,8 +2047,8 @@ pub async fn active_count(pool: &SqlitePool) -> Result<i64> {
 /// A person approves a waiting run, through the module gate. Interfaces call
 /// this; [`approve`] is the store operation without the gate.
 pub async fn approve_run(registry: &Registry, id: &str, actor: &str) -> Result<Run> {
-    registry.require(crate::settings::Access::Execute)?;
-    approve(project(registry)?, id, actor).await
+    let module = registry.require(crate::settings::Access::Execute)?;
+    approve(project(registry)?, id, actor, &module.machine).await
 }
 
 /// A person queues a failed run again, through the module gate.
@@ -1571,7 +2058,7 @@ pub async fn approve_run(registry: &Registry, id: &str, actor: &str) -> Result<R
 /// (SPEC-10 U6). The error names the workflow retry, which makes a new
 /// attempt of the node and reopens its workflow run.
 pub async fn retry_run(registry: &Registry, id: &str, actor: &str) -> Result<Run> {
-    registry.require(crate::settings::Access::Execute)?;
+    let module = registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     let run = get_run(pool, id).await?;
     if let (Some(workflow_run), Some(node)) = (&run.workflow_run_id, &run.node_id) {
@@ -1582,17 +2069,84 @@ pub async fn retry_run(registry: &Registry, id: &str, actor: &str) -> Result<Run
              reopens the workflow run"
         )));
     }
-    retry(pool, id, &format!("retried by {actor}"), 0).await
+    // A person's retry is audited, also when it is refused (SPEC-11 U7).
+    match retry(pool, id, &format!("retried by {actor}"), 0, &module.machine).await {
+        Ok(run) => {
+            audit(pool, actor, "run.retry", id, run.state.as_str()).await?;
+            Ok(run)
+        }
+        Err(error) => {
+            if matches!(error, Error::Refused(_)) {
+                audit(pool, actor, "run.retry", id, &format!("refused: {error}")).await?;
+            }
+            Err(error)
+        }
+    }
 }
 
 /// A person approves a waiting run.
+///
+/// The budget is checked again in the transaction that queues the run
+/// (SPEC-11 U1): a run that fits reserves its attempt in the ledger; one
+/// that would pass a limit becomes `budget_exceeded`; and the approval is
+/// refused, the run left waiting, when a money limit is set and nothing
+/// bounds the run's cost, or the limits cannot be parsed. The refusal names
+/// what to set.
 ///
 /// A run of a `replace` schedule replaced nothing while it waited (review
 /// 09-18): once approved it will run, so it cancels the schedule's earlier
 /// active runs now. A catch-up time queued behind its siblings is not told
 /// apart here, so approving it replaces the earlier runs of its tick too.
-pub async fn approve(pool: &SqlitePool, id: &str, actor: &str) -> Result<Run> {
-    let run = transition_by_person(pool, id, Queued, &format!("approved by {actor}")).await?;
+pub async fn approve(
+    pool: &SqlitePool,
+    id: &str,
+    actor: &str,
+    machine: &crate::settings::MachineSettings,
+) -> Result<Run> {
+    ensure_schema(pool).await?;
+    let mut tx = pool.begin().await?;
+    // The first statement writes, so two movers of one run are serialized.
+    sqlx::query("UPDATE orch_runs SET state = state WHERE id = ?1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let row = get_one(&mut *tx, id).await?;
+    let from = RunState::parse(&row.try_get::<String, _>("state")?)?;
+    if !from.next().contains(&Queued) {
+        return Err(Error::InvalidTransition {
+            from: from.as_str().into(),
+            to: Queued.as_str().into(),
+        });
+    }
+    let own: Option<f64> = row.try_get("cost_bound_usd")?;
+    let (verdict, reserve) = Box::pin(budget_verdict(&mut tx, id, own, machine)).await?;
+    let run = match verdict {
+        BudgetVerdict::NeedsApproval(reason) => {
+            tx.rollback().await?;
+            let reason = format!("approval of run {id} refused: {reason}");
+            audit(pool, actor, "run.approve_refused", id, &reason).await?;
+            return Err(Error::Refused(reason));
+        }
+        BudgetVerdict::Over(reason) => {
+            move_run(&mut tx, id, BudgetExceeded, &reason, true).await?;
+            tx.commit().await?;
+            audit(
+                pool,
+                actor,
+                "run.approve",
+                id,
+                &format!("budget_exceeded: {reason}"),
+            )
+            .await?;
+            return get_run(pool, id).await;
+        }
+        BudgetVerdict::Fits => {
+            reserve_attempt(&mut tx, id, reserve).await?;
+            move_run(&mut tx, id, Queued, &format!("approved by {actor}"), true).await?;
+            tx.commit().await?;
+            get_run(pool, id).await?
+        }
+    };
     audit(pool, actor, "run.approve", id, "").await?;
     if let Some(schedule_id) = run.schedule_id.as_deref() {
         // A schedule deleted since the run was stored has no policy left to apply.
@@ -1665,8 +2219,20 @@ pub(crate) async fn cancel_in(
 }
 
 /// Queue a failed, timed-out or interrupted run again as its next attempt.
-/// One transaction: a crash cannot leave the run in `retrying`.
-pub async fn retry(pool: &SqlitePool, id: &str, reason: &str, delay_ms: i64) -> Result<Run> {
+/// One transaction: a crash cannot leave the run in `retrying`. The budget
+/// is checked again in it (SPEC-11 U1): an attempt that fits reserves a new
+/// ledger row, one that would pass a limit makes the run `budget_exceeded`
+/// and starts nothing, and the retry is refused, the run left as it is, when
+/// a money limit is set and nothing bounds its cost or the limits cannot be
+/// parsed.
+pub async fn retry(
+    pool: &SqlitePool,
+    id: &str,
+    reason: &str,
+    delay_ms: i64,
+    machine: &crate::settings::MachineSettings,
+) -> Result<Run> {
+    ensure_schema(pool).await?;
     let mut tx = pool.begin().await?;
     // Write first, so the transaction holds the write lock from its start: a
     // read that later upgrades can fail with SQLITE_BUSY under concurrency.
@@ -1674,24 +2240,48 @@ pub async fn retry(pool: &SqlitePool, id: &str, reason: &str, delay_ms: i64) -> 
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    requeue(&mut tx, id, reason, delay_ms).await?;
+    if let Requeued::Refused(refusal) = requeue(&mut tx, id, reason, delay_ms, machine).await? {
+        tx.rollback().await?;
+        return Err(Error::Refused(format!(
+            "retry of run {id} refused: {refusal}"
+        )));
+    }
     tx.commit().await?;
     get_run(pool, id).await
 }
 
 /// A worker queues the run it held again after a failed attempt. Refused when
-/// the fence no longer holds.
+/// the fence no longer holds, and as [`retry`] is by the budget.
 pub async fn retry_fenced(
     pool: &SqlitePool,
     fence: &Fence,
     reason: &str,
     delay_ms: i64,
+    machine: &crate::settings::MachineSettings,
 ) -> Result<Run> {
     let mut tx = pool.begin().await?;
     hold(&mut tx, fence).await?;
-    requeue(&mut tx, &fence.run_id, reason, delay_ms).await?;
+    if let Requeued::Refused(refusal) =
+        requeue(&mut tx, &fence.run_id, reason, delay_ms, machine).await?
+    {
+        tx.rollback().await?;
+        return Err(Error::Refused(format!(
+            "retry of run {} refused: {refusal}",
+            fence.run_id
+        )));
+    }
     tx.commit().await?;
     get_run(pool, &fence.run_id).await
+}
+
+/// What [`requeue`] did.
+enum Requeued {
+    /// The next attempt is queued with its reservation.
+    Queued,
+    /// The next attempt would pass a limit: the run is `budget_exceeded`.
+    Exceeded,
+    /// Nothing changed: the budget cannot be checked for the next attempt.
+    Refused(String),
 }
 
 async fn requeue(
@@ -1699,36 +2289,62 @@ async fn requeue(
     id: &str,
     reason: &str,
     delay_ms: i64,
-) -> Result<()> {
-    let state: String = sqlx::query_scalar("SELECT state FROM orch_runs WHERE id = ?1")
+    machine: &crate::settings::MachineSettings,
+) -> Result<Requeued> {
+    let row = sqlx::query("SELECT state, cost_bound_usd FROM orch_runs WHERE id = ?1")
         .bind(id)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| Error::not_found("run", id.to_string()))?;
-    let from = RunState::parse(&state)?;
+    let from = RunState::parse(&row.try_get::<String, _>("state")?)?;
     if !from.next().contains(&Retrying) {
         return Err(Error::InvalidTransition {
             from: from.as_str().into(),
             to: Retrying.as_str().into(),
         });
     }
-    sqlx::query(
-        "UPDATE orch_runs SET state = 'queued', attempt = attempt + 1, not_before = ?1,
-            ended_at = NULL, exit_code = NULL, error = NULL WHERE id = ?2",
-    )
-    .bind(now_ms() + delay_ms)
-    .bind(id)
-    .execute(&mut **tx)
-    .await?;
-    add_event(tx, id, Some(from), Retrying, reason).await?;
-    add_event(tx, id, Some(Retrying), Queued, "queued for another attempt").await?;
+    let own: Option<f64> = row.try_get("cost_bound_usd")?;
+    let (verdict, reserve) = Box::pin(budget_verdict(tx, id, own, machine)).await?;
+    let outcome = match verdict {
+        BudgetVerdict::NeedsApproval(refusal) => return Ok(Requeued::Refused(refusal)),
+        BudgetVerdict::Over(over) => {
+            // Nothing starts: the run ends here, the attempt it had is its last.
+            sqlx::query(
+                "UPDATE orch_runs SET state = 'budget_exceeded', ended_at = ?1 WHERE id = ?2",
+            )
+            .bind(now_ms())
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+            add_event(tx, id, Some(from), Retrying, reason).await?;
+            add_event(tx, id, Some(Retrying), BudgetExceeded, &over).await?;
+            Requeued::Exceeded
+        }
+        BudgetVerdict::Fits => {
+            // The run shows its latest attempt: the new one has no cost yet.
+            sqlx::query(
+                "UPDATE orch_runs SET state = 'queued', attempt = attempt + 1, not_before = ?1,
+                    ended_at = NULL, exit_code = NULL, error = NULL, cost_usd = NULL,
+                    cost_kind = 'unknown'
+                 WHERE id = ?2",
+            )
+            .bind(now_ms() + delay_ms)
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+            reserve_attempt(tx, id, reserve).await?;
+            add_event(tx, id, Some(from), Retrying, reason).await?;
+            add_event(tx, id, Some(Retrying), Queued, "queued for another attempt").await?;
+            Requeued::Queued
+        }
+    };
     // The process group recorded for the previous attempt is that attempt's
     // only; the next attempt records its own.
     sqlx::query("DELETE FROM orch_flags WHERE key = ?1")
         .bind(format!("pgroup:{id}"))
         .execute(&mut **tx)
         .await?;
-    Ok(())
+    Ok(outcome)
 }
 
 /// Claim the next queued run for a worker, atomically. The claim carries a

@@ -595,3 +595,72 @@ async fn s13_step_fifteen_indexes_the_workflow_runs_of_a_schedule() {
     .unwrap();
     assert_eq!(named, 1);
 }
+
+/// SPEC-11 U1: step 16 adds the budget ledger and writes one row per run
+/// that was queued, from the 2026.3.0 schema: its attempt, what it
+/// reserved and what was reported. A run waiting for approval, a skipped
+/// one and one refused before a reservation get none; spend read from the
+/// ledger is what the runs held before the step.
+#[tokio::test]
+async fn s14_step_sixteen_moves_each_run_into_the_budget_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open(&dir.path().join("a.db"), false).await;
+    script(&pool, FIRST_RELEASE).await;
+    script(
+        &pool,
+        "INSERT INTO orch_runs (id, agent_id, state, trigger_kind, attempt, reserved_usd, cost_usd,
+                                cost_kind, created_at, started_at)
+             VALUES ('done', 'a', 'completed', 'manual', 2, 4.0, 1.5, 'reported', 10, 11);
+         INSERT INTO orch_runs (id, agent_id, state, trigger_kind, reserved_usd, created_at, started_at)
+             VALUES ('lost', 'a', 'failed', 'manual', 3.0, 20, 21);
+         INSERT INTO orch_runs (id, agent_id, state, trigger_kind, reserved_usd, created_at)
+             VALUES ('next', 'a', 'queued', 'manual', 2.0, 30);
+         INSERT INTO orch_runs (id, agent_id, state, trigger_kind, reserved_usd, created_at)
+             VALUES ('wait', 'a', 'waiting_for_approval', 'manual', 2.0, 40);
+         INSERT INTO orch_runs (id, agent_id, state, trigger_kind, created_at)
+             VALUES ('over', 'a', 'budget_exceeded', 'manual', 50);
+         INSERT INTO orch_runs (id, agent_id, state, trigger_kind, created_at)
+             VALUES ('skip', 'a', 'skipped', 'manual', 60)",
+    )
+    .await;
+    ensure_schema(&pool).await.unwrap();
+    assert_eq!(schema_version(&pool).await.unwrap(), SCHEMA_VERSION);
+    const { assert!(SCHEMA_VERSION >= 16) };
+    type Row = (String, i64, Option<f64>, Option<f64>, String, i64);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT run_id, attempt, reserved_usd, reported_usd, kind, at FROM orch_budget_ledger
+         ORDER BY run_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (
+                "done".into(),
+                2,
+                Some(4.0),
+                Some(1.5),
+                "reported".into(),
+                10
+            ),
+            ("lost".into(), 1, Some(3.0), None, "unknown".into(), 20),
+            ("next".into(), 1, Some(2.0), None, "reserved".into(), 30),
+        ]
+    );
+    // The run's own bound, which an approval or a retry reserves.
+    let bound: Option<f64> =
+        sqlx::query_scalar("SELECT cost_bound_usd FROM orch_runs WHERE id = 'wait'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(bound, Some(2.0));
+    // Run once more, nothing is added.
+    ensure_schema(&pool).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM orch_budget_ledger")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 3);
+}

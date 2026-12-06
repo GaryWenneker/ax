@@ -8,11 +8,11 @@ import { Frame } from '../components/cards';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  CANCELLABLE_RUN_STATES, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, nextUpcoming, runRows,
+  CANCELLABLE_RUN_STATES, agentRows, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, nextUpcoming, runRows,
   restoredAsLoading, scheduleContextOf, truthfulScheduleStatus, upcomingPassed, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
   type Cell, type LogLine, type Row, type Unplanned, type UpcomingTime, unplannedText,
 } from '../orchestrationModel';
-import { auditRows, limitsBody, limitsForm, overviewFacts, runsFilterOf, workflowsItemOf, type LimitsForm } from '../orchestrationPagesModel';
+import { auditRows, budgetView, limitsBody, limitsForm, overviewFacts, runsFilterOf, workflowsItemOf, type BudgetUsageRow, type LimitsForm } from '../orchestrationPagesModel';
 import { useNavigation, useQuery, useStore, useToast, type Query } from '../store/hooks';
 import Dialog from '../ui/Dialog';
 import { returnWhenEnabled } from '../ui/focusKeeper';
@@ -617,7 +617,40 @@ const LIMIT_FIELDS: readonly { key: keyof LimitsForm; label: string; hint: strin
   { key: 'maxRunsPerDay', label: 'Runs per day', hint: 'Runs started per UTC day.' },
   { key: 'maxCostPerDayUsd', label: 'Cost per day (USD)', hint: 'Reported cost of finished runs plus what running ones reserved, per UTC day.' },
   { key: 'maxCostPer30DaysUsd', label: 'Cost per 30 days (USD)', hint: 'The same over the last 30 days.' },
+  { key: 'perRunDefaultUsd', label: 'Per-run default (USD)', hint: 'Reserved for a run whose agent sets no cost cap. Without it, such a run under a cost limit cannot be approved.' },
 ];
+
+const USAGE_COLUMNS: readonly DataColumn<BudgetUsageRow>[] = [
+  { key: 'limit', label: 'Limit' },
+  { key: 'kind', label: 'Kind', render: (row) => <Badge icon={row.kind === 'hard' ? 'lock' : 'info'} label={row.kind} tone={row.kind === 'hard' ? 'ok' : 'warn'} /> },
+  { key: 'used', label: 'Used' },
+  { key: 'remaining', label: 'Remaining' },
+];
+
+const AGENT_COST_COLUMNS: readonly DataColumn<Row>[] = [
+  { key: 'id', label: 'Agent', search: true },
+  { key: 'cost', label: 'Cost, every attempt' },
+];
+
+/** What each limit can promise and how much of it is used, and the cost per agent (SPEC-11 U2, U4). */
+function BudgetUse({ value }: { value: unknown }) {
+  const view = budgetView(value);
+  const agents = agentRows({ agents: view.agents });
+  return (
+    <div className="orch-budget-use" data-field="budget-use">
+      {view.unreadable && (
+        <p className="orch-degraded" role="alert" data-field="budget-unreadable">
+          The stored period limits cannot be read ({view.unreadable.error}); stored value: <code>{view.unreadable.raw}</code>.
+          Every run needs approval and none can be approved until the limits are saved again below.
+        </p>
+      )}
+      {view.source === 'machine' && <p className="admin-field-hint">This project sets no limits: the machine's monthly limit applies.</p>}
+      <DataTable label="Limit use" what="limits" rows={view.usage} columns={USAGE_COLUMNS} initialSort="limit" rowName={(row) => row.limit} />
+      <p className="admin-field-hint">Hard: checked before each run starts, with a reservation for money. Estimate: checked after the run, against the cost the runtime reported.</p>
+      <DataTable label="Cost per agent" what="agents" rows={agents} columns={AGENT_COST_COLUMNS} initialSort="id" rowName={(row) => row.id} />
+    </div>
+  );
+}
 
 function LimitsEditor({ stored }: { stored: unknown }) {
   const act = useAction();
@@ -652,11 +685,16 @@ function LimitsEditor({ stored }: { stored: unknown }) {
   );
 }
 
-/** The period limits (SPEC-07 U11, C4). Budget scopes per agent or schedule come in phase 11. */
+/** The period limits (SPEC-07 U11, C4) with their use (SPEC-11 U4). Budget scopes per agent or schedule come with slice 11-B. */
 export function BudgetsPage() {
   const query = useQuery(TOOL, { action: 'limits' });
   return (
     <Frame title="Budgets" about="How many runs, and how much money, this project may spend per period. An empty field is no limit. Budgets per agent, schedule or workflow are not available yet.">
+      <PageCard title="Use" description="What each limit can promise, how much of it is used now, and what each agent cost. An unknown cost is never shown as $0.00.">
+        <QueryView query={query} what="the budget use" empty="" lines={3}>
+          {(value) => <BudgetUse value={value} />}
+        </QueryView>
+      </PageCard>
       <PageCard title="Period limits" description="Changing them needs the operator role. The environment checks them before each run starts.">
         <QueryView query={query} what="the period limits" empty="" lines={3}>
           {(value) => <LimitsEditor key={JSON.stringify(value)} stored={value} />}

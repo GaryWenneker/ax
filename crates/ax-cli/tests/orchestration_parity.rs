@@ -1775,3 +1775,124 @@ fn schedule_update_refuses_a_switch_between_agent_and_workflow_as_in_mcp() {
     let copy = json_of(&ok(root, &["schedule", "show", "flowing-2", "--json"]));
     assert_eq!(copy["schedule"]["workflow"], "review", "{copy}");
 }
+
+/// SPEC-11 U2, U4 (scenarios 4, 6-8), `cli-mcp-parity`: `ax run budget`
+/// takes `--per-run-default` and gives `--json` with each limit's `kind`,
+/// `used` and `remaining` and the cost per agent, as MCP `limits` does;
+/// limits that cannot be parsed are shown with their text and error and
+/// `--clear` still works; `ax agent preview` lists the post-hoc cost cap.
+#[test]
+fn run_budget_reports_kind_used_and_remaining_and_fails_closed_as_in_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["init", &root.display().to_string()]);
+    ok(root, &["settings", "set", "orchestration.enabled=true"]);
+    let write = |name: &str, body: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let helper = write(
+        "helper.json",
+        r#"{"id": "helper", "name": "helper", "vendor": "claude", "budget": {"maxCostUsd": 2.5}}"#,
+    );
+    ok(root, &["agent", "create", &helper]);
+
+    // Scenario 6: the cap is post-hoc, in the text and in the JSON.
+    let text = ok(root, &["agent", "preview", "helper"]);
+    assert!(text.contains("cost cap (post-hoc)"), "{text}");
+    let shown = json_of(&ok(root, &["agent", "preview", "helper", "--json"]));
+    assert!(
+        shown["unenforced"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("cost cap (post-hoc)")),
+        "{shown}"
+    );
+
+    // Scenario 8: kind, used and remaining per limit.
+    ok(
+        root,
+        &[
+            "run",
+            "budget",
+            "--max-runs-per-day",
+            "4",
+            "--max-cost-per-day",
+            "10",
+            "--per-run-default",
+            "2",
+        ],
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let db = root.join(".ax").join("ax.db");
+    let sql = |statement: String| {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display()))
+                .await
+                .unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
+                .execute(&pool)
+                .await
+                .unwrap();
+            pool.close().await;
+        })
+    };
+    // Scenario 7: two runs that ran and ended without a reported cost.
+    for id in ["r-1", "r-2"] {
+        sql(format!(
+            "INSERT INTO orch_runs (id, agent_id, state, trigger_kind, reserved_usd, created_at,
+                                    started_at)
+             VALUES ('{id}', 'helper', 'completed', 'manual', 2.5, {now}, {now});
+             INSERT INTO orch_budget_ledger (run_id, attempt, reserved_usd, reported_usd, kind, at)
+             VALUES ('{id}', 1, 2.5, NULL, 'unknown', {now})"
+        ));
+    }
+    let report = json_of(&ok(root, &["run", "budget", "--json"]));
+    assert_eq!(report["source"], "project", "{report}");
+    assert_eq!(report["perRunDefaultUsd"], 2.0, "{report}");
+    let usage = |key: &str| -> serde_json::Value {
+        report["usage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["key"] == key)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {key}: {report}"))
+    };
+    assert_eq!(usage("maxRunsPerDay")["kind"], "hard");
+    assert_eq!(usage("maxRunsPerDay")["used"], 2.0);
+    assert_eq!(usage("maxRunsPerDay")["remaining"], 2.0);
+    assert_eq!(usage("maxCostPerDayUsd")["used"], 5.0);
+    assert_eq!(usage("maxCostPerDayUsd")["remaining"], 5.0);
+    assert_eq!(usage("budget.maxCostUsd")["kind"], "estimate");
+    assert_eq!(report["agents"][0]["cost"], "unknown (2 runs)", "{report}");
+    let text = ok(root, &["run", "budget"]);
+    assert!(text.contains("helper: unknown (2 runs)"), "{text}");
+    assert!(
+        text.contains("(hard)") && text.contains("(estimate)"),
+        "{text}"
+    );
+
+    // Scenario 4: a garbled value is shown, not an error, and --clear works.
+    sql("UPDATE orch_flags SET value = 'not json' WHERE key = 'period_limits'".to_string());
+    let text = ok(root, &["run", "budget"]);
+    assert!(
+        text.contains("cannot be read") && text.contains("not json"),
+        "{text}"
+    );
+    let report = json_of(&ok(root, &["run", "budget", "--json"]));
+    assert_eq!(report["source"], "unreadable", "{report}");
+    assert_eq!(report["raw"], "not json", "{report}");
+    assert!(report["error"].is_string(), "{report}");
+    ok(root, &["run", "budget", "--clear"]);
+    let report = json_of(&ok(root, &["run", "budget", "--json"]));
+    assert_eq!(report["source"], "none", "{report}");
+    sql("UPDATE orch_flags SET value = 'not json' WHERE key = 'period_limits'".to_string());
+    ok(root, &["run", "budget", "--max-runs-per-day", "3"]);
+    let report = json_of(&ok(root, &["run", "budget", "--json"]));
+    assert_eq!(report["maxRunsPerDay"], 3, "{report}");
+}

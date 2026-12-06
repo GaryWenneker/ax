@@ -1496,8 +1496,9 @@ async fn ensure_schema_is_idempotent_and_writes_nothing_when_complete() {
     // 18 tables, plus the service lease (SPEC-03), the schema steps (SPEC-04
     // R14), the event outcomes (SPEC-09 C7), the debounce of event triggers
     // and the writes of runs (SPEC-09 C3, C5), and the bursts that fired
-    // (review 09 round 9).
-    assert_eq!(tables.len(), 26);
+    // (review 09 round 9), and the budget ledger (SPEC-11 U1).
+    assert_eq!(tables.len(), 27);
+    assert!(tables.contains(&"orch_budget_ledger".to_string()));
     assert!(tables.contains(&"orch_event_bursts".to_string()));
     assert!(tables.contains(&"orch_event_pending".to_string()));
     assert!(tables.contains(&"orch_write_marks".to_string()));
@@ -2120,7 +2121,7 @@ async fn a_partly_created_schema_is_completed() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(tables, 26);
+    assert_eq!(tables, 27);
 }
 
 #[tokio::test]

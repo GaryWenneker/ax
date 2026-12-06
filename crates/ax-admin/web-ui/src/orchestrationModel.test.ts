@@ -17,9 +17,9 @@ test('unknown cost is said and never shown as zero', () => {
   assert.equal(percent(0.5), '50%');
 });
 
-test('an agents answer becomes rows with the twelve columns', () => {
+test('an agents answer becomes rows with the fourteen columns', () => {
   const rows = agentRows({ agents: [{ id: 'a', name: 'A', scope: 'project', vendor: 'claude', model: null, status: 'enabled', schedules: 2, lastRun: 5, nextRun: null, successRate: 0.5, knownCostUsd: 1, version: 3 }] });
-  assert.equal(Object.keys(rows[0] ?? {}).length, 12);
+  assert.equal(Object.keys(rows[0] ?? {}).length, 14);
   assert.equal(rows[0]?.model, null);
   assert.deepEqual(agentRows('nonsense'), []);
 });
@@ -105,4 +105,19 @@ test('the structured source is JSON and says why it is not', () => {
   assert.equal(show(['a', 'b']), 'a, b');
   assert.equal(show(null), '-');
   assert.equal(show({ a: 1 }), '{"a":1}');
+});
+
+test('SPEC-11 scenario 7: an agent row keeps its runs of unknown cost and never shows them as $0.00', () => {
+  const rows = agentRows({ agents: [
+    { id: 'a', knownCostUsd: 0, runsWithUnknownCost: 2 },
+    { id: 'b', knownCostUsd: 1.5, runsWithUnknownCost: 1, cost: '$1.50 + 1 unknown' },
+    { id: 'c', knownCostUsd: 2, runsWithUnknownCost: 0 },
+    { id: 'd' },
+  ] });
+  assert.equal(rows[0]?.runsWithUnknownCost, 2);
+  assert.equal(rows[0]?.cost, 'unknown (2 runs)');
+  assert.equal(rows[1]?.cost, '$1.50 + 1 unknown');
+  assert.equal(rows[2]?.cost, '$2.00');
+  // A server that sends no cost figures: said, not $0.00.
+  assert.equal(rows[3]?.cost, 'not reported');
 });

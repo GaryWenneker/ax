@@ -2779,6 +2779,48 @@ test('fix 10-A4: every text, icon and the border of a selected option list row m
   expect(below).toEqual([]);
 });
 
+test('11-A: Budgets shows each limit with its kind, used and remaining, the cost per agent, and limits that cannot be read', async ({ page }) => {
+  ax('run', 'budget', '--max-runs-per-day', '500', '--max-cost-per-day', '100', '--per-run-default', '2');
+  try {
+    await connect(page);
+    await page.goto('/#/agents/budgets');
+    const use = page.getByRole('table', { name: 'Limit use' });
+    const runsRow = use.getByRole('row').filter({ hasText: 'runs per UTC day' });
+    await expect(runsRow).toContainText('hard');
+    await expect(runsRow).toContainText(/\d+ of 500/);
+    const money = use.getByRole('row').filter({ hasText: 'cost per UTC day' });
+    await expect(money).toContainText('hard');
+    await expect(money).toContainText(/\$\d+\.\d\d of \$100\.00/);
+    await expect(use.getByRole('row').filter({ hasText: 'per-run cost cap (post-hoc)' })).toContainText('estimate');
+    await expect(page.getByRole('textbox', { name: 'Per-run default (USD)' })).toHaveValue('2');
+    // Each agent's cost is a known amount or said as unknown, never an unknown shown as $0.00.
+    const agents = page.getByRole('table', { name: 'Cost per agent' });
+    await expect(agents).toBeVisible();
+    for (const cell of await agents.locator('tbody td').allTextContents()) {
+      expect(cell).not.toMatch(/^unknown \(0/);
+    }
+    await noSidewaysScroll(page, 'budgets 11-A');
+    await axeClean(page, 'budgets 11-A');
+    await page.screenshot({ path: path.join(SHOTS, 'budgets-use-1280.jpg'), fullPage: true, type: 'jpeg', quality: 70 });
+    // Limits that cannot be parsed: the stored text and the error, and the form stays to set them again.
+    await page.route(TOOL, async (route) => {
+      if (actionOf(route) === 'limits') {
+        await route.fulfill({ json: { text: 'unreadable', isError: false, structuredContent: {
+          source: 'unreadable', raw: 'not json', error: 'expected value at line 1 column 1', usage: [], agents: [],
+        } } });
+      } else await route.continue();
+    });
+    await page.reload();
+    const alert = page.getByRole('main').locator('[data-field="budget-unreadable"]');
+    await expect(alert).toContainText('cannot be read (expected value at line 1 column 1)');
+    await expect(alert).toContainText('not json');
+    await expect(page.getByRole('textbox', { name: 'Runs per day' })).toBeVisible();
+    await axeClean(page, 'budgets unreadable');
+  } finally {
+    ax('run', 'budget', '--clear');
+  }
+});
+
 // Last: it stops the remote server.
 test('with the server stopped a page says the environment cannot be reached, naming the connection', async ({ page }) => {
   await connect(page);

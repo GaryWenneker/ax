@@ -77,7 +77,9 @@ async fn a_stale_worker_writes_nothing() {
     // The lease ran out: recovery takes the run, a person queues it again,
     // and worker B claims it with a higher token.
     assert_eq!(runs::recover_expired(&f.pool).await.unwrap().len(), 1);
-    runs::retry(&f.pool, &run.id, "again", 0).await.unwrap();
+    runs::retry(&f.pool, &run.id, "again", 0, &Default::default())
+        .await
+        .unwrap();
     let second = runs::claim(&f.pool, &run.id, "worker-b", 60_000)
         .await
         .unwrap();
@@ -125,7 +127,7 @@ async fn a_stale_worker_writes_nothing() {
         "finish",
     );
     refused(
-        runs::retry_fenced(&f.pool, &stale, "stale retry", 0)
+        runs::retry_fenced(&f.pool, &stale, "stale retry", 0, &Default::default())
             .await
             .map(|_| ()),
         "retry",
@@ -222,7 +224,11 @@ async fn a_failure_inside_create_retry_or_recovery_leaves_nothing_half_done() {
     .execute(&f.pool)
     .await
     .unwrap();
-    assert!(runs::retry(&f.pool, &run.id, "again", 0).await.is_err());
+    assert!(
+        runs::retry(&f.pool, &run.id, "again", 0, &Default::default())
+            .await
+            .is_err()
+    );
     assert_eq!(
         runs::get_run(&f.pool, &run.id).await.unwrap().state,
         RunState::Failed

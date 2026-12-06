@@ -310,11 +310,14 @@ async fn an_agent_that_requires_approval_waits_for_a_person() {
         .unwrap()
         .is_none());
     assert_eq!(
-        runs::approve(&f.pool, &run.id, "gary").await.unwrap().state,
+        runs::approve(&f.pool, &run.id, "gary", &Default::default())
+            .await
+            .unwrap()
+            .state,
         RunState::Queued
     );
     assert!(matches!(
-        runs::approve(&f.pool, &run.id, "gary").await,
+        runs::approve(&f.pool, &run.id, "gary", &Default::default()).await,
         Err(Error::InvalidTransition { .. })
     ));
 }
@@ -361,7 +364,7 @@ async fn one_claim_wins_and_a_stale_worker_cannot_write() {
         Err(Error::StaleWorker(_))
     ));
     assert_eq!(
-        runs::retry(&f.pool, &run.id, "again", 0)
+        runs::retry(&f.pool, &run.id, "again", 0, &Default::default())
             .await
             .unwrap()
             .attempt,
@@ -577,7 +580,7 @@ async fn period_limits_reserve_before_a_run_starts() {
     runs::set_period_limits(&f.pool, limits, "gary")
         .await
         .unwrap();
-    assert_eq!(runs::period_limits(&f.pool).await.unwrap(), limits);
+    assert_eq!(runs::period_limits(&f.pool).await.unwrap().limits, limits);
     // 4 + 4 fits in 10; the third reservation would make 12.
     for _ in 0..2 {
         let run = runs::create_run(&f.registry, manual("worker"))
@@ -626,8 +629,12 @@ async fn an_agent_whose_cost_cannot_be_bounded_waits_for_approval_under_a_cost_l
         .await
         .unwrap();
     assert_eq!(run.state, RunState::WaitingForApproval);
-    let approved = runs::approve(&f.pool, &run.id, "gary").await.unwrap();
-    assert_eq!(approved.state, RunState::Queued);
+    // SPEC-11 U1: an approval reserves, so with nothing to reserve it is
+    // refused (tests/budget_ledger.rs has the rest).
+    assert!(matches!(
+        runs::approve(&f.pool, &run.id, "gary", &Default::default()).await,
+        Err(Error::Refused(_))
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

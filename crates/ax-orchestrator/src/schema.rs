@@ -4,7 +4,7 @@
 use crate::error::Result;
 use sqlx::SqlitePool;
 
-const TABLES: [&str; 25] = [
+const TABLES: [&str; 26] = [
     "orch_agents",
     "orch_agent_revisions",
     "orch_agent_overrides",
@@ -30,6 +30,7 @@ const TABLES: [&str; 25] = [
     "orch_event_pending",
     "orch_write_marks",
     "orch_event_bursts",
+    "orch_budget_ledger",
 ];
 
 const SCHEMA: &str = "
@@ -123,6 +124,7 @@ CREATE TABLE IF NOT EXISTS orch_runs (
     cost_usd REAL,
     reserved_usd REAL,
     cost_kind TEXT NOT NULL DEFAULT 'unknown',
+    cost_bound_usd REAL,
     turns INTEGER,
     vendor_session TEXT,
     limits TEXT,
@@ -299,7 +301,17 @@ CREATE TABLE IF NOT EXISTS orch_event_bursts (
     deadline INTEGER NOT NULL,
     fired_at INTEGER NOT NULL,
     PRIMARY KEY (schedule_id, event_id)
-)";
+);
+CREATE TABLE IF NOT EXISTS orch_budget_ledger (
+    run_id TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    reserved_usd REAL,
+    reported_usd REAL,
+    kind TEXT NOT NULL DEFAULT 'reserved',
+    at INTEGER NOT NULL,
+    PRIMARY KEY (run_id, attempt)
+);
+CREATE INDEX IF NOT EXISTS orch_budget_ledger_at ON orch_budget_ledger (at)";
 
 /// The number of schema steps this build knows (SPEC-04 R14).
 ///
@@ -354,7 +366,16 @@ CREATE TABLE IF NOT EXISTS orch_event_bursts (
 /// - Step 15 adds the index `orch_workflow_runs_schedule` on
 ///   `(schedule_id, created_at)` (review round 8 F1): a schedule's history
 ///   reads the workflow runs it started by its id, newest first.
-pub const SCHEMA_VERSION: i64 = 15;
+/// - Step 16 adds the budget ledger `orch_budget_ledger` (SPEC-11 U1): one
+///   row per attempt of a run, with what it reserved and what the runtime
+///   reported, never overwritten by a later attempt; and a run's own cost
+///   bound `orch_runs.cost_bound_usd` (its agent's `budget.maxCostUsd` as
+///   the run resolved it), which an approval or a retry reserves. Each
+///   existing run that was queued gets one row for its current attempt from
+///   `reserved_usd`, `cost_usd` and `attempt`, dated at its creation; a run
+///   that waits for approval gets none (its approval reserves). An old
+///   run's cost bound is its `reserved_usd`.
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// The last schema step this store recorded; `0` when it has none. Creates
 /// nothing, so it works on a read-only pool and on a module that is off.
@@ -564,6 +585,43 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
         .execute(&mut *tx)
         .await?;
         record(&mut tx, 15, now).await?;
+    }
+    if done < 16 {
+        // The budget ledger (SPEC-11 U1). A store made by step 1 of this
+        // version already has the table and the column, and no runs.
+        for statement in statements().filter(|s| s.starts_with("CREATE TABLE")) {
+            sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+                .execute(&mut *tx)
+                .await?;
+        }
+        repair(&mut tx, &reference).await?;
+        sqlx::query("CREATE INDEX IF NOT EXISTS orch_budget_ledger_at ON orch_budget_ledger (at)")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE orch_runs SET cost_bound_usd = reserved_usd WHERE cost_bound_usd IS NULL",
+        )
+        .execute(&mut *tx)
+        .await?;
+        // One row per run that was queued: the ones refused or skipped
+        // before a reservation, and the ones waiting for approval, have none.
+        sqlx::query(
+            "INSERT OR IGNORE INTO orch_budget_ledger
+                 (run_id, attempt, reserved_usd, reported_usd, kind, at)
+             SELECT id, attempt, reserved_usd, cost_usd,
+                    CASE WHEN cost_usd IS NOT NULL THEN 'reported'
+                         WHEN state IN ('queued', 'preparing', 'running', 'cancelling', 'retrying')
+                         THEN 'reserved'
+                         ELSE 'unknown' END,
+                    created_at
+             FROM orch_runs
+             WHERE state NOT IN ('pending', 'waiting_for_approval', 'skipped')
+               AND (reserved_usd IS NOT NULL OR cost_usd IS NOT NULL OR started_at IS NOT NULL
+                    OR state IN ('queued', 'preparing', 'running', 'cancelling', 'retrying'))",
+        )
+        .execute(&mut *tx)
+        .await?;
+        record(&mut tx, 16, now).await?;
     }
     tx.commit().await?;
     Ok(())

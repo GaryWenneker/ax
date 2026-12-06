@@ -258,6 +258,8 @@ export interface LimitsForm {
   maxRunsPerDay: string;
   maxCostPerDayUsd: string;
   maxCostPer30DaysUsd: string;
+  /** What a run reserves when its agent sets no budget.maxCostUsd (SPEC-11 U1). */
+  perRunDefaultUsd: string;
 }
 
 /** The stored limits as form text; an absent limit is an empty field. */
@@ -267,7 +269,10 @@ export function limitsForm(raw: unknown): LimitsForm {
     const value = num(data[key]);
     return value === null ? '' : String(value);
   };
-  return { maxRunsPerDay: field('maxRunsPerDay'), maxCostPerDayUsd: field('maxCostPerDayUsd'), maxCostPer30DaysUsd: field('maxCostPer30DaysUsd') };
+  return {
+    maxRunsPerDay: field('maxRunsPerDay'), maxCostPerDayUsd: field('maxCostPerDayUsd'), maxCostPer30DaysUsd: field('maxCostPer30DaysUsd'),
+    perRunDefaultUsd: field('perRunDefaultUsd'),
+  };
 }
 
 /** What `limitsSet` stores, or what is wrong with the form. An empty field is no limit. */
@@ -279,7 +284,7 @@ export function limitsBody(form: LimitsForm): { body: Record<string, number> | n
     if (/^\d+$/.test(runs)) body.maxRunsPerDay = Number(runs);
     else problems.push('Runs per day is a whole number of 0 or more.');
   }
-  for (const [key, label] of [['maxCostPerDayUsd', 'Cost per day'], ['maxCostPer30DaysUsd', 'Cost per 30 days']] as const) {
+  for (const [key, label] of [['maxCostPerDayUsd', 'Cost per day'], ['maxCostPer30DaysUsd', 'Cost per 30 days'], ['perRunDefaultUsd', 'Per-run default']] as const) {
     const value = form[key].trim();
     if (value === '') continue;
     const amount = Number(value);
@@ -289,3 +294,54 @@ export function limitsBody(form: LimitsForm): { body: Record<string, number> | n
   return problems.length > 0 ? { body: null, problems } : { body, problems };
 }
 
+
+/** One limit as the Budgets page lists it: what it is, what it can promise, how much is used. */
+export type BudgetUsageRow = {
+  id: string;
+  limit: string;
+  /** `hard`: checked before the run with a reservation; `estimate`: checked after the run (SPEC-11 U4). */
+  kind: string;
+  used: string;
+  remaining: string;
+};
+
+export interface BudgetView {
+  /** `project`, `machine`, `none` or `unreadable`; null from an older server. */
+  source: string | null;
+  /** Stored limits that cannot be parsed, with their text and the parse error (SPEC-11 U2). */
+  unreadable: { raw: string; error: string } | null;
+  usage: BudgetUsageRow[];
+  /** The cost per agent, every attempt counted. */
+  agents: Record<string, unknown>[];
+}
+
+const dollars = (value: number): string => '$' + value.toFixed(2);
+
+/** The `limits` answer as the Budgets page shows it. A figure the server did not send is said, never 0. */
+export function budgetView(raw: unknown): BudgetView {
+  if (!isRecord(raw)) return { source: null, unreadable: null, usage: [], agents: [] };
+  const source = text(raw.source) || null;
+  const unreadable = source === 'unreadable' || text(raw.error) !== ''
+    ? { raw: text(raw.raw), error: text(raw.error) }
+    : null;
+  const usage = list(raw.usage).map((entry): BudgetUsageRow => {
+    const usd = text(entry.unit) === 'usd';
+    const amount = (value: number | null): string => (value === null ? NOT_REPORTED : usd ? dollars(value) : String(value));
+    const limit = num(entry.limit);
+    const used = num(entry.used);
+    const remaining = num(entry.remaining);
+    const reserved = num(entry.reservedUsd);
+    let usedText: string;
+    if (limit === null) usedText = text(entry.note) || '-';
+    else if (used === null) usedText = NOT_REPORTED;
+    else {
+      const held = reserved !== null && reserved > 0 ? ' (' + dollars(reserved) + ' reserved, cost not reported yet)' : '';
+      usedText = amount(used) + ' of ' + amount(limit) + held;
+    }
+    return {
+      id: text(entry.key), limit: text(entry.label) || text(entry.key), kind: text(entry.kind) || NOT_REPORTED,
+      used: usedText, remaining: limit === null ? '-' : amount(remaining),
+    };
+  });
+  return { source, unreadable, usage, agents: list(raw.agents) };
+}
