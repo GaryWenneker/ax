@@ -1252,6 +1252,26 @@ fn workflow_commands_match_the_mcp_workflow_actions() {
     let stored = refused(root, &["workflow", "create", &broken, "--create"]);
     assert!(stored.contains("nodes[2].colour"), "{stored}");
 
+    // 10-R20: a node that cannot be read is named on it, the rest is still
+    // checked, and one problem is counted as one.
+    let unread = write(
+        "unread.json",
+        r#"{"id": "unread", "nodes": [
+            {"id": "ask", "kind": "approval"},
+            {"id": "pause", "kind": "wait", "needs": ["ask"]},
+            {"id": "after", "kind": "approval", "needs": ["nowhere"]}]}"#,
+    );
+    let listed = refused(root, &["workflow", "validate", &unread]);
+    assert!(listed.contains("node pause: secs is required"), "{listed}");
+    assert!(listed.contains("nowhere"), "{listed}");
+    let single = write(
+        "single.json",
+        r#"{"id": "single", "nodes": [{"id": "pause", "kind": "wait", "secs": 0}]}"#,
+    );
+    let listed = refused(root, &["workflow", "validate", &single]);
+    assert!(listed.contains("is not valid: 1 problem"), "{listed}");
+    assert!(!listed.contains("1 problems"), "{listed}");
+
     // JSON and YAML are one canonical form.
     let from_json = write(
         "gate.json",

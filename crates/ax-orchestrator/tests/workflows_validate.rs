@@ -484,3 +484,72 @@ async fn an_agent_node_without_a_prompt_is_a_problem_on_its_prompt() {
     let shown = workflow::show(&f.registry, "flow").await.unwrap();
     on(&shown.problems, "inspect", "prompt");
 }
+
+/// 10-R20 S1: a node that cannot be read (a missing `agent` or `secs`, a
+/// value of the wrong type, an unknown kind) is a problem on that node, and
+/// the problems of the other nodes are still in the same answer.
+#[tokio::test]
+async fn a_node_that_cannot_be_read_is_a_problem_on_it_and_the_rest_is_checked() {
+    let f = fixture().await;
+    let body = json!({
+        "id": "broken", "name": "Broken",
+        "nodes": [
+            { "id": "a", "kind": "approval", "timeoutSecs": 0 },
+            { "id": "b", "kind": "agent", "prompt": "hi", "needs": ["a"] },
+            { "id": "c", "kind": "approval", "needs": ["zz"] },
+            { "id": "d", "kind": "wait", "needs": ["a"] },
+            { "id": "e", "kind": "wait", "secs": -1, "needs": ["a"] },
+            { "id": "g", "kind": "bogus", "needs": ["a"] },
+            { "id": "h", "kind": "approval", "needs": ["b"] },
+            { "id": "m", "kind": "agent", "agent": "inspector", "needs": ["b"],
+              "prompt": "Use {{nodes.b.output.summary}}" }
+        ]
+    });
+    let problems = workflow::check(&f.registry, &body).await.unwrap();
+    assert_eq!(on(&problems, "b", "agent").field, "agent", "{problems:#?}");
+    assert_eq!(on(&problems, "d", "secs").field, "secs", "{problems:#?}");
+    on(&problems, "e", "");
+    assert_eq!(on(&problems, "g", "kind").field, "kind", "{problems:#?}");
+    // The other nodes' problems are in the same answer.
+    on(&problems, "a", "timeoutSecs");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.node.as_deref() == Some("c") && p.message.contains("zz")),
+        "{problems:#?}"
+    );
+    // No answer says the whole workflow cannot be read, and h, which needs
+    // the unread b, has no problem of its own.
+    assert!(
+        problems
+            .iter()
+            .all(|p| p.node.is_some() || p.edge.is_some()),
+        "{problems:#?}"
+    );
+    assert!(
+        problems.iter().all(|p| p.node.as_deref() != Some("h")),
+        "{problems:#?}"
+    );
+    // A mapping to the unread b waits until b reads.
+    assert!(
+        problems
+            .iter()
+            .all(|p| !(p.node.as_deref() == Some("m") && p.message.contains("nodes.b."))),
+        "{problems:#?}"
+    );
+    // A save is refused with the same list and stores nothing.
+    assert!(matches!(
+        workflow::save_value(&f.registry, &body, "gary", Expect::Any).await,
+        Err(Error::Problems(_))
+    ));
+    // A body whose top level cannot be read still says so once.
+    let mut bad = valid_body();
+    bad["name"] = json!(5);
+    let problems = workflow::check(&f.registry, &bad).await.unwrap();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.node.is_none() && p.message.contains("cannot be read")),
+        "{problems:#?}"
+    );
+}

@@ -563,6 +563,7 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
                   aria-describedby={nodeProblems.length > 0 ? `${ref}-desc` : undefined}
                   onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activateNode(n.id); } }}>
                   {nodeProblems.length > 0 && <desc id={`${ref}-desc`}>{nodeProblems.map((p) => p.message).join('; ')}</desc>}
+                  <rect className="wf-focus-ring" x={-5} y={-5} width={b.w + 10} height={b.h + 10} aria-hidden="true" />
                   <rect className="wf-node-box" width={b.w} height={b.h} />
                   <text id={`${ref}-id`} className="wf-node-id" x={10} y={18}>{`${n.id} `}</text>
                   <text id={`${ref}-sub`} className="wf-node-sub" x={10} y={33}>{`${nodeSummary(n)} `}</text>

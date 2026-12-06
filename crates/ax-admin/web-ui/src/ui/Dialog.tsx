@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import Icon from './Icon';
 
@@ -40,6 +40,22 @@ function clearsField(target: EventTarget | null): boolean {
 }
 
 /**
+ * Gives the focus back to `opener` once it can take it (it is enabled again), as long as the focus
+ * is still where the dialog left it; a person who moved it meanwhile keeps it there. Tries for 10 s.
+ */
+function returnWhenEnabled(opener: HTMLElement, left: Element | null) {
+  let tries = 0;
+  const attempt = () => {
+    const now = document.activeElement;
+    if (!opener.isConnected || (now !== left && now !== document.body && now !== null)) return;
+    opener.focus();
+    if (document.activeElement === opener || ++tries >= 100) return;
+    window.setTimeout(attempt, 100);
+  };
+  window.setTimeout(attempt, 0);
+}
+
+/**
  * A modal dialog: focus stays inside, Escape and the backdrop close it, and
  * the focus goes back to where it was when it closes. With dialogs over each
  * other, Escape closes the topmost one only.
@@ -48,9 +64,11 @@ export default function Dialog({ title, subtitle, onClose, children, footer, siz
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   useEffect(() => { close.current = onClose; }, [onClose]);
+  // What opened it, read while it renders the first time: a field inside that takes the focus on
+  // mount (autoFocus) does so before any effect runs, and would otherwise be taken for it (10-R20 A3).
+  const [before] = useState(() => document.activeElement as HTMLElement | null);
 
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
     const el = panel.current;
     // A field inside may already have taken the focus on mount.
     if (el && !el.contains(document.activeElement)) {
@@ -89,12 +107,18 @@ export default function Dialog({ title, subtitle, onClose, children, footer, siz
       lost.disconnect();
       document.removeEventListener('keydown', onKey, true);
       stack.splice(stack.indexOf(self), 1);
-      if (before?.isConnected) { before.focus?.(); return; }
-      // What opened it went away while it was open (the module went off, review 08-6): the focus goes to the
+      if (before?.isConnected) {
+        before.focus?.();
+        if (document.activeElement === before) return;
+      }
+      // What opened it went away while it was open (the module went off, review 08-6), or cannot take the
+      // focus now (disabled while the change it asked for is on its way, 10-R20 A2): the focus goes to the
       // topmost dialog still open, unless it already is in it, never to <body> under a modal dialog.
       const top = [...stack].reverse().find((entry) => entry.panel?.isConnected)?.panel;
       if (top && !top.contains(document.activeElement)) top.focus();
+      if (before?.isConnected) returnWhenEnabled(before, document.activeElement);
     };
+    // `before` is read once, on the first render.
   }, []);
 
   return createPortal(

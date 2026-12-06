@@ -662,6 +662,15 @@ fn err(error: impl std::fmt::Display) -> String {
 /// The most entries one list read returns, as MCP `ax_orchestration` holds `limit`.
 const MAX_LIST_LIMIT: i64 = 500;
 
+/// "1 problem", "2 problems": the count a refused workflow save names.
+fn problem_count(count: usize) -> String {
+    if count == 1 {
+        "1 problem".to_string()
+    } else {
+        format!("{count} problems")
+    }
+}
+
 /// A `--limit` held to 1 to 500, as MCP clamps `limit` (review 10 round 9 S1,
 /// `cli-mcp-parity`): 0 lists one entry, not none, and a negative value lists
 /// one, not every entry (SQLite reads `LIMIT -1` as no limit).
@@ -2701,7 +2710,7 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
                 .map_err(|error| match error {
                     ax_orchestrator::Error::Problems(problems) => {
                         print_problems("Problems", &problems);
-                        format!("{id} was not stored: {} problems", problems.len())
+                        format!("{id} was not stored: {}", problem_count(problems.len()))
                     }
                     other => err(other),
                 })?;
@@ -2732,8 +2741,8 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
                     ax_orchestrator::Error::Problems(problems) => {
                         print_problems("Problems", &problems);
                         format!(
-                            "v{version} of {id} was not restored: {} problems",
-                            problems.len()
+                            "v{version} of {id} was not restored: {}",
+                            problem_count(problems.len())
                         )
                     }
                     other => err(other),
@@ -2767,7 +2776,10 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             } else {
                 print_problems("Problems", &problems);
             }
-            Err(format!("{file} is not valid: {} problems", problems.len()))
+            Err(format!(
+                "{file} is not valid: {}",
+                problem_count(problems.len())
+            ))
         }
         WorkflowCommand::Run {
             id,

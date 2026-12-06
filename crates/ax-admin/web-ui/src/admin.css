@@ -260,7 +260,11 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .wf-node--wait .wf-node-box { stroke-dasharray: 6 3; }
 .wf-node.is-ancestor .wf-node-box, .wf-node.is-dependant .wf-node-box { stroke-width: 2.5; }
 .wf-node.has-problem .wf-node-box { stroke: var(--danger); stroke-width: 2.5; }
-.wf-node.is-selected .wf-node-box, .wf-node:focus-visible .wf-node-box { stroke: var(--text-hi); stroke-width: 3; }
+.wf-node.is-selected .wf-node-box { stroke: var(--text-hi); stroke-width: 3; }
+/* The keyboard focus is a ring around the node, apart from the selected border (10-R20 A1, A5). */
+.wf-focus-ring { fill: none; stroke: none; pointer-events: none; rx: 7; }
+.wf-node:focus-visible .wf-focus-ring { stroke: var(--accent-text); stroke-width: 2; }
+@media (forced-colors: active) { .wf-node:focus-visible .wf-focus-ring { stroke: Highlight; } }
 .wf-node-id { fill: var(--text-hi); font-family: var(--font-mono); font-size: 12px; font-weight: 600; }
 .wf-node-sub { fill: var(--text); font-size: 11px; }
 .wf-node-tags { fill: var(--text); font-size: 10px; }
@@ -313,7 +317,6 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .wf-run-node { cursor: pointer; }
 .wf-run-label { font-size: 11px; font-weight: 600; }
 .wf-run-node .wf-node-box { stroke-width: 2.5; }
-.wf-run-node.is-selected .wf-node-box, .wf-run-node:focus-visible .wf-node-box { stroke: var(--text-hi); stroke-width: 3.5; }
 .wf-run-badge { display: inline-block; padding: 0 6px; border: 1px solid currentColor; border-radius: 3px; font-size: var(--fs-xs); font-weight: 600; line-height: 1.5; }
 .wf-tone--ok { color: var(--ok); }
 .wf-tone--warn { color: var(--warn); }
@@ -325,6 +328,8 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .wf-run-node.wf-tone--danger .wf-node-box { stroke: var(--danger); }
 .wf-run-node.wf-tone--info .wf-node-box { stroke: var(--info); }
 .wf-run-node.wf-tone--dim .wf-node-box { stroke: var(--text-dim); stroke-dasharray: 4 3; }
+/* After the state colours, so a selected node shows it (10-R20 A1). */
+.wf-run-node.is-selected .wf-node-box { stroke: var(--text-hi); stroke-width: 3.5; }
 .wf-run-node.wf-tone--ok .wf-run-label { fill: var(--ok); }
 .wf-run-node.wf-tone--warn .wf-run-label { fill: var(--warn); }
 .wf-run-node.wf-tone--danger .wf-run-label { fill: var(--danger); }
@@ -334,4 +339,10 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .wf-source-head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
 /* SPEC-07 U6: a global agent row opens as a button. */
 .btn-reset { background: none; border: 0; padding: 0; margin: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+/* A pressed toggle shows it, also in forced colours, where a background tint is gone (10-R20 A4).
+   With the keyboard focus on it, the focus outline stays outside and the pressed line goes inside. */
+.btn[aria-pressed='true'] { --btn-bg: color-mix(in srgb, var(--accent) 14%, var(--bg-panel)); }
+.btn[aria-pressed='true']:not(:focus-visible) { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.btn[aria-pressed='true']:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-text); }
+@media (forced-colors: active) { .btn[aria-pressed='true'] { border-style: double; border-width: 3px; } }
 .btn-reset:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }

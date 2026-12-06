@@ -260,6 +260,7 @@ function RunCanvas({ run, refetch }: { run: LiveRun; refetch: () => Promise<unkn
                   onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelected(n.id); } }}>
                   {/* Named by its visible text (each line ends in a space); the whole note is its description. */}
                   {note && <desc id={`${uid}-${index}-desc`}>{note}</desc>}
+                  <rect className="wf-focus-ring" x={-5} y={-5} width={b.w + 10} height={b.h + 10} aria-hidden="true" />
                   <rect className="wf-node-box" width={b.w} height={b.h} />
                   <text className="wf-node-id" x={10} y={17}>{`${n.id} `}</text>
                   <text className="wf-run-label" x={10} y={32}>{`${n.kind} · ${stateLabel(live)} `}</text>

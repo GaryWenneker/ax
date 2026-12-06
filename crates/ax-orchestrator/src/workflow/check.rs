@@ -624,19 +624,99 @@ pub async fn check(registry: &Registry, body: &Value) -> Result<Vec<Problem>> {
     if !body.is_object() {
         return Ok(vec![top("", "a workflow is a JSON object")]);
     }
-    let (mut found, workflow) = match parse_lenient(body) {
-        Ok((workflow, unknown)) => (unknown, workflow),
+    let (mut found, workflow, unread) = match parse_lenient(body) {
+        Ok((workflow, unknown)) => (unknown, workflow, Vec::new()),
         Err(error) => {
-            let (mut unknown, _) = unknown_keys(body);
-            unknown.push(top("", format!("the workflow cannot be read: {error}")));
-            return Ok(unknown);
+            let (mut unknown, clean) = unknown_keys(body);
+            // A node that cannot be read is a problem on it, and the rest is
+            // still checked (10-R20 S1).
+            let (clean, unread) = unread_nodes(clean);
+            match serde_json::from_value::<Workflow>(clean) {
+                Ok(workflow) if !unread.is_empty() => (unknown, workflow, unread),
+                _ => {
+                    unknown.push(top("", format!("the workflow cannot be read: {error}")));
+                    return Ok(unknown);
+                }
+            }
         }
     };
-    found.extend(problems(&workflow));
+    // What the unread nodes' settings decide waits until they read: the
+    // problems of their stand-ins, a mapping to one of them, and a guard that
+    // tests one of them are left out with them.
+    let ids: Vec<&str> = unread.iter().filter_map(|p| p.node.as_deref()).collect();
+    let guarded: Vec<&str> = workflow
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.when
+                .as_ref()
+                .is_some_and(|w| ids.contains(&w.node.as_str()))
+        })
+        .map(|n| n.id.as_str())
+        .collect();
+    let about_unread = |problem: &Problem| {
+        let node = problem.node.as_deref();
+        node.is_some_and(|node| ids.contains(&node))
+            || (node.is_some_and(|node| guarded.contains(&node))
+                && problem.field.starts_with("when"))
+            || ids
+                .iter()
+                .any(|id| problem.message.contains(&format!("nodes.{id}.")))
+    };
+    found.extend(problems(&workflow).into_iter().filter(|p| !about_unread(p)));
     for node in &workflow.nodes {
+        if ids.contains(&node.id.as_str()) {
+            continue;
+        }
         found.extend(agent_problems(registry, node).await?);
     }
+    found.extend(unread);
     Ok(found)
+}
+
+/// The nodes of a body that cannot be read on their own, each as a problem on
+/// it (named by its field when the reader says which), and the body with
+/// each of them in place as an approval node with its id and needs, so the
+/// other nodes can be checked.
+fn unread_nodes(mut body: Value) -> (Value, Vec<Problem>) {
+    let mut found = Vec::new();
+    let Some(Value::Array(nodes)) = body.get_mut("nodes") else {
+        return (body, found);
+    };
+    for node in nodes.iter_mut() {
+        let Err(error) = serde_json::from_value::<Node>(node.clone()) else {
+            continue;
+        };
+        let Some(id) = node.get("id").and_then(Value::as_str).map(str::to_string) else {
+            continue;
+        };
+        let error = error.to_string();
+        let field = if let Some(rest) = error.strip_prefix("missing field `") {
+            rest.split('`').next().unwrap_or_default().to_string()
+        } else if error.contains("variant") || error.contains("tag") {
+            "kind".to_string()
+        } else {
+            String::new()
+        };
+        let message = if field.is_empty() || error.starts_with("missing field") && field == "kind" {
+            format!("this node cannot be read: {error}")
+        } else if error.starts_with("missing field") {
+            format!("{field} is required: this node cannot be read without it")
+        } else {
+            format!("this node cannot be read: {error}")
+        };
+        found.push(at(&id, field, message));
+        let mut stand_in = Map::new();
+        stand_in.insert("id".into(), Value::String(id));
+        stand_in.insert("kind".into(), Value::String("approval".into()));
+        if let Some(Value::Array(needs)) = node.get("needs") {
+            if needs.iter().all(Value::is_string) {
+                stand_in.insert("needs".into(), Value::Array(needs.clone()));
+            }
+        }
+        *node = Value::Object(stand_in);
+    }
+    (body, found)
 }
 
 /// The checks of an agent node against its agent.

@@ -2220,3 +2220,133 @@ test('10-R18 A1: the selected item of a run\'s node list reads at AA contrast, a
   await axeClean(page, 'run view with a pending node selected');
   await page.keyboard.press('Escape');
 });
+
+// Review round 20 of SPEC-10: a selected node and a focused node look different, in the designer and in a run;
+// a pressed toggle shows it; a dialog gives the focus back to what opened it, also after a refused change.
+
+/** The stroke of a node's box and of its focus ring, as the browser paints them. */
+const nodeLook = (node: Locator) => node.evaluate((g) => {
+  const box = g.querySelector('.wf-node-box');
+  const ring = g.querySelector('.wf-focus-ring');
+  return {
+    box: box ? getComputedStyle(box).stroke : null,
+    ring: ring ? getComputedStyle(ring).stroke : null,
+    textHi: getComputedStyle(document.documentElement).getPropertyValue('--text-hi').trim(),
+  };
+});
+
+/** The text-hi colour as `rgb(...)`, the way a computed stroke says it. */
+const textHi = (page: Page) => page.evaluate(() => {
+  const probe = document.createElement('span');
+  probe.style.color = 'var(--text-hi)';
+  document.body.append(probe);
+  const value = getComputedStyle(probe).color;
+  probe.remove();
+  return value;
+});
+
+test('10-R20 A1, A5: a selected node keeps its selected border over its state colour, and a focused node has its own focus ring', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r20-look', name: 'E2E r20 look', nodes: [
+    { id: 'gate', kind: 'approval' },
+    { id: 'after', kind: 'wait', secs: 5, needs: ['gate'] },
+  ] });
+  const id = startRun('e2e-r20-look');
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await openRun(page, 'e2e-r20-look', id);
+  await expectState(page, 'gate', 'approval-required', 'Approval required');
+  const hi = await textHi(page);
+  // Run view: the selected node's border is the selected colour, not its state's colour (A1).
+  await runNode(page, 'gate').click();
+  await expect.poll(async () => (await nodeLook(runNode(page, 'gate'))).box).toBe(hi);
+  // A node with the keyboard focus shows a focus ring; the selected one, without the focus, shows none.
+  await runNode(page, 'after').focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(runNode(page, 'after')).toBeFocused();
+  const focused = await nodeLook(runNode(page, 'after'));
+  expect(focused.ring, 'focus ring of the focused run node').not.toBeNull();
+  expect(focused.ring).not.toBe('none');
+  expect((await nodeLook(runNode(page, 'gate'))).ring).toBe('none');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.dialog-overlay')).toHaveCount(0);
+
+  // Designer: the same for a node being edited (A5).
+  await page.getByRole('button', { name: 'Edit e2e-r20-look' }).click();
+  await nodeOn(page, 'gate').click();
+  await expect.poll(async () => (await nodeLook(nodeOn(page, 'gate'))).box).toBe(hi);
+  await nodeOn(page, 'after').focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(nodeOn(page, 'after')).toBeFocused();
+  const designed = await nodeLook(nodeOn(page, 'after'));
+  expect(designed.ring, 'focus ring of the focused designer node').not.toBeNull();
+  expect(designed.ring).not.toBe('none');
+  expect((await nodeLook(nodeOn(page, 'gate'))).ring).toBe('none');
+});
+
+test('10-R20 A4: the Dependency view toggle shows when it is on, also in forced colours', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r20-dep', name: 'E2E r20 dep', nodes: [{ id: 'pause', kind: 'wait', secs: 5 }] });
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.goto('/#/agents/workflows');
+  await page.getByRole('button', { name: 'Edit e2e-r20-dep' }).click();
+  const toggle = page.getByRole('button', { name: /^Dependency view/ });
+  const look = () => toggle.evaluate((el) => { const s = getComputedStyle(el); return `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor}`; });
+  // The view starts on: it is switched off first.
+  if (await toggle.getAttribute('aria-pressed') === 'true') await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await toggle.evaluate((el) => (el as HTMLElement).blur());
+  const off = await look();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await toggle.evaluate((el) => (el as HTMLElement).blur());
+  const on = await look();
+  expect(on, 'a pressed toggle looks pressed').not.toBe(off);
+  expect(on.startsWith('solid')).toBe(true);
+  await page.emulateMedia({ forcedColors: 'active' });
+  expect((await look()).startsWith('solid'), 'pressed in forced colours').toBe(true);
+});
+
+test('10-R20 A2, A3: a dialog gives the focus back to what opened it, after a refused Approve or Cancel run and after Escape on Reject', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-r20-focus', name: 'E2E r20 focus', nodes: [{ id: 'gate', kind: 'approval' }] });
+  const id = startRun('e2e-r20-focus');
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await connect(page);
+  await page.route(TOOL, async (route) => {
+    const sent = route.request().postData() ?? '';
+    if (sent.includes('"workflowApprove"') || sent.includes('"workflowCancel"')) {
+      await route.fulfill({ json: { text: 'orchestration: e2e refusal', structuredContent: null, isError: true } });
+      return;
+    }
+    await route.continue();
+  });
+  await openRun(page, 'e2e-r20-focus', id);
+  await expectState(page, 'gate', 'approval-required', 'Approval required');
+  await runNode(page, 'gate').click();
+  const approve = runPanel(page).getByRole('button', { name: 'Approve gate' });
+  // A refused Approve: the focus comes back to Approve gate, never to the page under the drawer (A2).
+  await approve.click();
+  await page.getByRole('dialog', { name: 'Approve gate?' }).getByRole('button', { name: 'Approve' }).click();
+  await expect(page.locator('.wf-run-said').and(page.getByRole('alert'))).toContainText('e2e refusal');
+  await expect(approve).toBeEnabled();
+  await expect(approve).toBeFocused();
+  // A refused Cancel run: the same for Cancel run.
+  const cancel = page.getByRole('button', { name: /^Cancel run/ });
+  await cancel.click();
+  await page.getByRole('dialog', { name: 'Cancel this run of e2e-r20-focus?' }).getByRole('button', { name: 'Cancel the run' }).click();
+  await expect(page.locator('.wf-run-said').and(page.getByRole('alert'))).toContainText('e2e refusal');
+  await expect(cancel).toBeEnabled();
+  await expect(cancel).toBeFocused();
+  // Reject's dialog focuses its reason on opening; Escape gives the focus back to Reject gate (A3).
+  const reject = runPanel(page).getByRole('button', { name: 'Reject gate' });
+  await reject.click();
+  await expect(page.getByRole('dialog', { name: 'Reject gate?' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Reject gate?' })).toHaveCount(0);
+  await expect(reject).toBeFocused();
+  await page.unroute(TOOL);
+});
