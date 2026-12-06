@@ -116,11 +116,11 @@
    "title": "Shared capability and memory provider architecture",
    "status": "IN_PROGRESS",
    "steps": {
-    "A": "NOT_STARTED",
-    "B": "NOT_STARTED",
-    "C": "NOT_STARTED",
-    "D": "NOT_STARTED",
-    "E": "NOT_STARTED",
+    "A": "IN_PROGRESS",
+    "B": "IN_PROGRESS",
+    "C": "IN_PROGRESS",
+    "D": "IN_PROGRESS",
+    "E": "IN_PROGRESS",
     "F": "NOT_STARTED",
     "G": "NOT_STARTED",
     "H": "NOT_STARTED"
@@ -138,7 +138,7 @@
      "P02-I-C01-R02 (recheck at 0f1550c1, OD-06): PASS"
     ],
     "open_findings": [
-     "P02-I-F003 (client token scope on ax_intelligence, P2, P02)",
+     "P02-I-F003 (reclassified P3: client tokens cannot reach ax_intelligence; scope made explicit in P02-R01)",
      "P02-I-F009 (pre-existing web-ui typecheck on main, P3, out of scope)",
      "P02-I-F010 main part (pre-existing fmt debt on main, P3, out of scope)",
      "P02-I-F012 (boundary default check builds old-ax web UI, P2 process)",
@@ -150,7 +150,8 @@
      "status": "VERIFIED",
      "recheck": "PASS at 0f1550c1"
     }
-   }
+   },
+   "plan": "plans/P02-plan.md"
   },
   "P03": {
    "title": "Universal agent seeding foundation",
