@@ -361,13 +361,14 @@
     "E": "IMPLEMENTED",
     "F": "IMPLEMENTED",
     "G": "IMPLEMENTED",
-    "H": "PLANNED"
+    "H": "IMPLEMENTED"
    },
    "plan": "plans/P04-plan.md",
    "rounds": [
     "P04-R01 (32a2a181)",
     "P04-R02 (bba1e8a2, 5e287dc6)",
-    "P04-R03 (cacea17e; T12 gate 13d7b349 reverted by 51ba3e18 per OD-14)"
+    "P04-R03 (cacea17e; T12 gate 13d7b349 reverted by 51ba3e18 per OD-14)",
+    "P04-R04 (4efa1a72, 34896b69)"
    ]
   },
   "P05": {
