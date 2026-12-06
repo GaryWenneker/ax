@@ -17,3 +17,7 @@ Recorded by the orchestrator from the owner's answers in this session (2026-12-0
 ## OD-10 (2026-12-06): P03-C02 recheck build
 
 One recheck build of the full P03 boundary set at `b340c0e0`, building incrementally on the output of the OD-09 run. All build output is deleted afterwards. The approval covers this run only.
+
+## OD-11 (2026-12-06): P03-C03 small recheck
+
+One recheck at `781e6d8c`: clippy with and without intelligence, plus the ax-policy and ax-installer tests, built incrementally on the existing output. All build output is deleted afterwards. The approval covers this run only.
