@@ -2970,8 +2970,9 @@ pub async fn run_event(command: EventCommand) -> Result<(), String> {
                     row.schedule_id,
                     row.outcome,
                     row.reason,
-                    // A workflow schedule's run is a workflow run (10-R11 S3).
-                    row.run_text()
+                    // A workflow schedule's run is a workflow run (10-R11 S3),
+                    // named once: not again after a reason that names it (10-R16 S1).
+                    row.run_note()
                         .map(|run| format!(" ({run})"))
                         .unwrap_or_default()
                 );

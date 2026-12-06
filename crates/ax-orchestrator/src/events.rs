@@ -191,6 +191,17 @@ impl DetailRow {
             None => format!("run {run}"),
         })
     }
+
+    /// [`Self::run_text`] for a line that prints it after the reason: `None`
+    /// when the reason already names the run, as a started row's does
+    /// (10-R16 S1).
+    pub fn run_note(&self) -> Option<String> {
+        let run = self.run_id.as_deref()?;
+        if self.reason.contains(run) {
+            return None;
+        }
+        self.run_text()
+    }
 }
 
 /// One event with a row per schedule (SPEC-09 U5).

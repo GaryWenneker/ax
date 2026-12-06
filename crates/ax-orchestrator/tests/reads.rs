@@ -541,6 +541,11 @@ async fn events_are_read_with_filters_outcome_summaries_and_a_detail_per_schedul
     // 10-R11 S3: an agent schedule's row has no workflow; its run is a run.
     assert_eq!(fired.workflow, None);
     assert_eq!(fired.run_text(), Some(format!("run {}", run.id)));
+    // 10-R16 S1: a reason that names the run gets no note after it.
+    assert_eq!(
+        fired.run_note(),
+        (!fired.reason.contains(run.id.as_str())).then(|| format!("run {}", run.id))
+    );
     let filtered = detail
         .rows
         .iter()

@@ -145,7 +145,14 @@ export function WorkflowDesigner({ doc, onChange, problems, disabled, disabledRe
   // A rename keeps the panel (10-R15 A3): it is the same node, and a remount would detach the control
   // the click that applied the rename was pressing, so that click would be lost.
   const [renamed, setRenamed] = useState<{ id: string; key: string } | null>(null);
-  const panelKey = selectedNode ? (renamed?.id === selectedNode.id ? renamed.key : `node:${selectedNode.id}`) : selectedEdge ? `edge:${edgeKey(selectedEdge.from, selectedEdge.to)}` : 'workflow';
+  // Another node may take the old id later (a new node gets the first free id): its own key then has a
+  // suffix no node id can hold, so it never shares the renamed node's panel or drafts (10-R16 A1).
+  const nodeKey = (id: string) => {
+    const natural = `node:${id}`;
+    if (renamed?.id === id) return renamed.key;
+    return renamed?.key === natural ? `${natural}|after ${renamed.id}` : natural;
+  };
+  const panelKey = selectedNode ? nodeKey(selectedNode.id) : selectedEdge ? `edge:${edgeKey(selectedEdge.from, selectedEdge.to)}` : 'workflow';
   const panelFocus = useRef<{ inside: boolean; field: string | null; seq: number }>({ inside: false, field: null, seq: 0 });
   const shownPanel = useRef(panelKey);
   const press = useRef<'panel' | 'outside' | null>(null);

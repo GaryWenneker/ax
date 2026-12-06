@@ -2134,3 +2134,28 @@ test('10-R15 A1, A2, A3: a press that moves no focus keeps the designer keys; a 
   await page.keyboard.press('Delete');
   await expect(status(page)).toHaveText('Removed the connection from wait-1 to wait-2.');
 });
+
+test('10-R16 A1: a node added under a renamed node\'s old id gets its own panel, without the renamed node\'s draft', async ({ page }) => {
+  test.setTimeout(120_000);
+  await newWorkflow(page);
+  const tools = page.getByRole('toolbar', { name: 'Designer tools' });
+  await tools.getByRole('button', { name: /^Wait/ }).click();
+  await nodeOn(page, 'wait-1').click();
+  await panel(page).getByRole('textbox', { name: 'Wait (seconds)' }).fill('abc');
+  const id = panel(page).getByRole('textbox', { name: 'Node id' });
+  await id.fill('held');
+  await id.press('Enter');
+  await expect(status(page)).toHaveText('Renamed wait-1 to held.');
+  // The renamed node keeps its panel and its draft.
+  await expect(panel(page).getByRole('textbox', { name: 'Wait (seconds)' })).toHaveValue('abc');
+  await tools.getByRole('button', { name: /^Wait/ }).click();
+  await expect(nodeOn(page, 'wait-1')).toHaveCount(1);
+  await nodeOn(page, 'wait-1').click();
+  await expect(panel(page).getByRole('heading', { name: /Node wait-1/ })).toBeVisible();
+  await expect(panel(page).getByRole('textbox', { name: 'Wait (seconds)' })).toHaveValue('60');
+  await expect(page.getByText(/of wait-1 does not read/)).toHaveCount(0);
+  // The renamed node again: its own stored value, in a panel of its own.
+  await nodeOn(page, 'held').click();
+  await expect(panel(page).getByRole('heading', { name: /Node held/ })).toBeVisible();
+  await expect(panel(page).getByRole('textbox', { name: 'Wait (seconds)' })).toHaveValue('60');
+});

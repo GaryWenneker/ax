@@ -406,6 +406,10 @@ async fn an_event_starts_the_workflow_once_with_the_payload_fenced() {
         detail.rows[0].run_text().as_deref(),
         Some(format!("workflow run {id}").as_str())
     );
+    // 10-R16 S1: the started row's reason names the run, so the note that
+    // `ax event show` adds after it is empty.
+    assert!(detail.rows[0].reason.contains(id.as_str()), "{detail:?}");
+    assert_eq!(detail.rows[0].run_note(), None);
 
     // The input reaches the agent node's prompt inside a fence.
     let run = workflow::approve_node(&f.registry, id, "ask", "gary")
