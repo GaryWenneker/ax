@@ -2326,7 +2326,7 @@ Each entry names who (`actor`), what (`action`, `subject`) and when (`at`, milli
 ```bash
 ax run list --agent reviewer
 ax run list --event <event-id>                    # the agent runs an event started
-ax run list --correlation <correlation-id>        # the runs of one chain of events
+ax run list --correlation <correlation-id>        # the agent runs of one chain of events (a workflow run's id for the chain inside it)
 ax run list --limit 100                           # 1 to 500, default 20
 ax run show <run-id>
 ax run logs <run-id> --follow

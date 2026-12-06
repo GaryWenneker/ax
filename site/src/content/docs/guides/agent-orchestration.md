@@ -558,7 +558,7 @@ Each outcome is stored per event and schedule, and a fire attempt is also the sc
 
 ### Which run caused an event
 
-An agent cannot trigger itself forever, because the events its work causes carry its run. That run sets the event's correlation id, its origin agent, and its depth (the run's depth plus one). A run started by an event carries the event's correlation id and depth. An event caused by a run:
+An agent cannot trigger itself forever, because the events its work causes carry its run. That run sets the event's correlation id, its origin agent, and its depth (the run's depth plus one). A run started by an event carries the event's correlation id and depth. A workflow run starts a correlation of its own: the agent runs of its nodes carry the workflow run's id as their correlation id, and so do the events they cause, so a chain that passes through a workflow goes on under the workflow run's id. The event that started the workflow run names it in its row. An event caused by a run:
 
 - `run.completed` and `run.failed`: the run that ended.
 - `ax event emit` and `eventEmit` from inside a run: that run. The run comes from the process's identity (see [What a run may change](#what-a-run-may-change)), not from a variable it could change.

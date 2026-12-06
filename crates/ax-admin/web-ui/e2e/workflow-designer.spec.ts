@@ -59,6 +59,32 @@ async function axeClean(page: Page, label: string) {
   expect(found, `${label}: axe`).toEqual([]);
 }
 
+/** The lowest contrast of any text in a pressed list item, from the colours drawn once its background
+ * is (a transition may still run), or null while the background is not drawn yet (10-R17, 10-R18). */
+async function pressedItemContrast(page: Page): Promise<number | null> {
+  return page.locator('.wf-list-item[aria-pressed="true"]').first().evaluate((item) => {
+    // Any CSS colour, as the browser draws it: a pixel painted with it on a canvas.
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    const rgba = (css: string): number[] => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      return [...ctx.getImageData(0, 0, 1, 1).data];
+    };
+    const lum = (c: number[]) => {
+      const [r = 0, g = 0, b = 0] = c.slice(0, 3).map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const bg = rgba(getComputedStyle(item).backgroundColor);
+    if (bg[3] !== 255) return null;
+    const texts = [item, ...item.querySelectorAll('*')].filter((el) => [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()));
+    return Math.min(...texts.map((el) => {
+      const fg = lum(rgba(getComputedStyle(el).color));
+      return (Math.max(fg, lum(bg)) + 0.05) / (Math.min(fg, lum(bg)) + 0.05);
+    }));
+  });
+}
+
 async function noSidewaysScroll(page: Page, label: string) {
   const { scroll, client } = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
   expect(scroll, `${label}: the page is ${scroll}px wide in a ${client}px viewport`).toBeLessThanOrEqual(client);
@@ -2168,29 +2194,29 @@ test('10-R17 A1: the selected item of the graph list reads at AA contrast, also 
   await tools.getByRole('button', { name: /^Wait/ }).click();
   await nodeOn(page, 'agent-1').click();
   await expect(page.locator('.wf-list-item[aria-pressed="true"]')).toHaveCount(1);
-  // The hint on the selected item, measured from the colours drawn once its background is (a
-  // transition may still run): at least 4.5:1 (WCAG 1.4.3).
-  const measure = () => page.locator('.wf-list-item[aria-pressed="true"] .hint').first().evaluate((hint) => {
-    // Any CSS colour, as the browser draws it: a pixel painted with it on a canvas.
-    const ctx = document.createElement('canvas').getContext('2d')!;
-    const rgba = (css: string): number[] => {
-      ctx.clearRect(0, 0, 1, 1);
-      ctx.fillStyle = css;
-      ctx.fillRect(0, 0, 1, 1);
-      return [...ctx.getImageData(0, 0, 1, 1).data];
-    };
-    const lum = (c: number[]) => {
-      const [r = 0, g = 0, b = 0] = c.slice(0, 3).map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
-      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    };
-    const fg = rgba(getComputedStyle(hint).color);
-    const bg = rgba(getComputedStyle(hint.closest('.wf-list-item')!).backgroundColor);
-    return { opaque: bg[3] === 255, ratio: (Math.max(lum(fg), lum(bg)) + 0.05) / (Math.min(lum(fg), lum(bg)) + 0.05) };
-  });
-  await expect.poll(async () => (await measure()).opaque, { timeout: 5_000 }).toBe(true);
-  expect((await measure()).ratio, 'selected graph list hint contrast').toBeGreaterThanOrEqual(4.5);
+  // Every text on the selected item, measured from the colours drawn: at least 4.5:1 (WCAG 1.4.3).
+  await expect.poll(() => pressedItemContrast(page), { timeout: 5_000 }).not.toBeNull();
+  expect(await pressedItemContrast(page), 'selected graph list item contrast').toBeGreaterThanOrEqual(4.5);
   for (const width of [375, 1280]) {
     await page.setViewportSize({ width, height: 1000 });
     await axeClean(page, `designer with a node selected at ${width}px`);
   }
+});
+
+test('10-R18 A1: the selected item of a run\'s node list reads at AA contrast, also with a dim state badge', async ({ page }) => {
+  test.setTimeout(120_000);
+  storeWorkflow({ id: 'e2e-contrast', name: 'E2E contrast', nodes: [
+    { id: 'gate', kind: 'approval' },
+    { id: 'after', kind: 'wait', secs: 5, needs: ['gate'] },
+  ] });
+  const id = startRun('e2e-contrast');
+  await openRun(page, 'e2e-contrast', id);
+  const list = page.locator('.wf-list').filter({ has: page.locator('#wf-run-list-title') });
+  // A pending node: its state badge is in the dim tone.
+  await list.getByRole('button', { name: /^after/ }).click();
+  await expect(list.locator('.wf-list-item[aria-pressed="true"] .wf-tone--dim')).toHaveCount(1);
+  await expect.poll(() => pressedItemContrast(page), { timeout: 5_000 }).not.toBeNull();
+  expect(await pressedItemContrast(page), 'selected run node list item contrast').toBeGreaterThanOrEqual(4.5);
+  await axeClean(page, 'run view with a pending node selected');
+  await page.keyboard.press('Escape');
 });
