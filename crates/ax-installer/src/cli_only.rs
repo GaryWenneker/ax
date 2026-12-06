@@ -4,6 +4,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ax_policy::instructions::managed::{self, Refresh, AX_CLI_MARKERS};
+
 use crate::report::{FileAction, InstallSummary, TargetReport};
 use crate::targets::display_name;
 
@@ -18,8 +20,50 @@ const CONTINUE_RULE: &str = include_str!("templates/cli_only_continue_rule.md");
 const CLAUDE_RULE: &str = include_str!("templates/cli_only_claude_rule.md");
 const CLINE_RULES: &str = include_str!("templates/cli_only_cline_rules.md");
 
-const AX_CLI_START: &str = "<!-- AX_CLI_START -->";
-const AX_CLI_END: &str = "<!-- AX_CLI_END -->";
+const AX_CLI_START: &str = AX_CLI_MARKERS.start;
+const AX_CLI_END: &str = AX_CLI_MARKERS.end;
+
+/// Fingerprints ([`managed::legacy_fingerprint`]) of the text between the
+/// markers of every CLI-only block ax wrote before blocks carried a version
+/// stamp: the `AGENTS.md` / `.claude/CLAUDE.md` snippet and the Windsurf /
+/// Gemini snippet of every release tag since CLI-only mode (v8.4.0) and of
+/// every later commit that changed them before the templates took
+/// placeholders (P03-R01). Taken from the history of
+/// `src/templates/cli_only_*_snippet.md`. A block without a stamp is
+/// refreshed only when its text is one of these (or the current text); any
+/// other is the user's and is kept.
+const LEGACY_CLI_BLOCK_FINGERPRINTS: &[u64] = &[
+    0x02c9_d0c3_0ac9_6709, // v10.0.0:agents_snippet
+    0x0bd1_01ea_dd6c_08b1, // v8.4.0:agents_snippet
+    0x689d_3cb4_5fc8_e244, // v8.4.2:windsurf_snippet (= gemini)
+    0x6d80_b967_088e_7588, // 5717401a:windsurf_snippet (= gemini)
+    0x85dc_4025_5cf0_b4df, // 5717401a:agents_snippet
+    0xae19_ffba_9654_0e00, // v8.4.5:agents_snippet
+    0xc283_5e96_bf6a_1a42, // v10.0.0:windsurf_snippet (= gemini)
+    0xee77_7c71_e770_cdad, // 92a1cf9f:agents_snippet
+];
+
+/// Fingerprints ([`managed::legacy_fingerprint`] of the text without its
+/// trailing whitespace) of the whole `.github/copilot-instructions.md` and
+/// `.clinerules` files earlier CLI-only installs wrote over the user's
+/// file. Such a file holds only ax text, so it is replaced by the managed
+/// block instead of getting a second copy appended. Same history as
+/// [`LEGACY_CLI_BLOCK_FINGERPRINTS`].
+const LEGACY_CLI_FILE_FINGERPRINTS: &[u64] = &[
+    0x015e_34e9_dddc_eaba, // v10.0.0:cline_rules
+    0x3ec8_0537_b1be_5afb, // v8.4.0:copilot_instructions
+    0x4888_acde_c250_4325, // 5717401a:copilot_instructions
+    0x48f6_d82a_f85e_0d06, // v10.0.0:copilot_instructions
+    0x4b08_1bbf_b7cf_f0f2, // 5717401a:cline_rules
+    0x656c_72c3_4692_a0ed, // v8.4.5:copilot_instructions
+    0x8c35_3b4c_ea25_50e9, // v8.4.5:cline_rules
+    0xa392_e58a_de36_5032, // 92a1cf9f:copilot_instructions
+    0xd4d2_ddef_f6b5_9a00, // v8.4.2:cline_rules
+];
+
+/// The rule file ax writes inside a `.clinerules/` folder (Cline reads every
+/// file in it); the folder's other files are the user's.
+const CLINE_FOLDER_RULE: &str = ".clinerules/ax-cli.md";
 
 /// The memory procedure every CLI-only surface teaches, verbatim. Its one
 /// source is `ax_policy::instructions` (P03.A); the templates carry a
@@ -60,18 +104,25 @@ pub fn verify_cli_only(project_root: &Path) -> Vec<(String, String)> {
     CLI_ONLY_FILES
         .iter()
         .filter_map(|rel| {
+            let rel = if *rel == ".clinerules" && project_root.join(rel).is_dir() {
+                CLINE_FOLDER_RULE
+            } else {
+                *rel
+            };
             let content = fs::read_to_string(project_root.join(rel)).ok()?;
             let section = cli_only_section(&content)?;
             (!section.contains(MEMORY_PROCEDURE_CLI_SENTENCE))
-                .then(|| ((*rel).to_string(), MISSING_MEMORY_PROCEDURE.to_string()))
+                .then(|| (rel.to_string(), MISSING_MEMORY_PROCEDURE.to_string()))
         })
         .collect()
 }
 
 fn cli_only_section(content: &str) -> Option<&str> {
-    let section = match (content.find(AX_CLI_START), content.find(AX_CLI_END)) {
-        (Some(start), Some(end)) if start < end => &content[start..end],
-        _ => content,
+    // The same block the installer refreshes: markers in a fenced example
+    // do not count.
+    let section = match managed::block_range(content, &AX_CLI_MARKERS) {
+        Some((start, end)) => &content[start..end],
+        None => content,
     };
     section.contains("AX CLI-only").then_some(section)
 }
@@ -124,6 +175,17 @@ pub fn install_cli_only(
     project_root: &Path,
     selected: &[String],
 ) -> Result<InstallSummary, String> {
+    install_cli_only_with_force(project_root, selected, false)
+}
+
+/// [`install_cli_only`]; `force` also replaces an ax CLI-only block the user
+/// edited (by default it is kept and reported in the target's notes).
+/// Text outside the block is kept either way.
+pub fn install_cli_only_with_force(
+    project_root: &Path,
+    selected: &[String],
+    force: bool,
+) -> Result<InstallSummary, String> {
     let targets: Vec<String> = if selected.is_empty() {
         DEFAULT_CLI_ONLY_TARGETS
             .iter()
@@ -145,9 +207,9 @@ pub fn install_cli_only(
 
     let mut reports = Vec::new();
     for target in &targets {
-        reports.push(install_one(project_root, target)?);
+        reports.push(install_one(project_root, target, force)?);
     }
-    reports.push(install_shared(project_root)?);
+    reports.push(install_shared(project_root, force)?);
     Ok(InstallSummary { reports })
 }
 
@@ -160,7 +222,7 @@ fn normalize_target(raw: &str) -> String {
     }
 }
 
-fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String> {
+fn install_one(project_root: &Path, target: &str, force: bool) -> Result<TargetReport, String> {
     let (id, label): (&'static str, &'static str) = match target {
         "vscode" => ("vscode", display_name("vscode")),
         "cursor" => ("cursor", display_name("cursor")),
@@ -182,10 +244,14 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
 
     match id {
         "vscode" => {
-            write_file(
-                &mut report,
+            // A file the user shares with ax: only the ax block is written.
+            let body = rendered(COPILOT_INSTRUCTIONS);
+            upsert_marked_file(
                 project_root.join(".github").join("copilot-instructions.md"),
-                &rendered(COPILOT_INSTRUCTIONS),
+                &cli_block(&body),
+                Some(&body),
+                force,
+                &mut report,
             )?;
             write_file(
                 &mut report,
@@ -217,7 +283,9 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
         "windsurf" => {
             upsert_marked_file(
                 project_root.join(".windsurfrules"),
-                &rendered(WINDSURF_SNIPPET),
+                &cli_block(&rendered(WINDSURF_SNIPPET)),
+                None,
+                force,
                 &mut report,
             )?;
         }
@@ -248,26 +316,41 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
             }
             upsert_marked_file(
                 project_root.join(".claude").join("CLAUDE.md"),
-                &format!(
-                    "{AX_CLI_START}\n{}\n{AX_CLI_END}\n",
-                    rendered(AGENTS_SNIPPET)
-                ),
+                &cli_block(&rendered(AGENTS_SNIPPET)),
+                None,
+                force,
                 &mut report,
             )?;
         }
         "gemini" => {
             upsert_marked_file(
                 project_root.join("GEMINI.md"),
-                &rendered(GEMINI_SNIPPET),
+                &cli_block(&rendered(GEMINI_SNIPPET)),
+                None,
+                force,
                 &mut report,
             )?;
         }
         "cline" => {
-            write_file(
-                &mut report,
-                project_root.join(".clinerules"),
-                &rendered(CLINE_RULES),
-            )?;
+            let body = rendered(CLINE_RULES);
+            let path = project_root.join(".clinerules");
+            if path.is_dir() {
+                // Cline also reads a `.clinerules/` folder of rule files. The
+                // folder and its files are the user's: ax adds its own file.
+                report.note(format!(
+                    ".clinerules is a folder of Cline rules; the ax CLI-only rules went to \
+                     {CLINE_FOLDER_RULE} and the other files were left alone."
+                ));
+                upsert_marked_file(
+                    project_root.join(CLINE_FOLDER_RULE),
+                    &cli_block(&body),
+                    None,
+                    force,
+                    &mut report,
+                )?;
+            } else {
+                upsert_marked_file(path, &cli_block(&body), Some(&body), force, &mut report)?;
+            }
         }
         t if SHARED_ONLY_TARGETS.contains(&t) => {
             report.note(format!(
@@ -283,7 +366,7 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
     Ok(report)
 }
 
-fn install_shared(project_root: &Path) -> Result<TargetReport, String> {
+fn install_shared(project_root: &Path, force: bool) -> Result<TargetReport, String> {
     let mut report = TargetReport::new("shared", "Shared agent instructions");
     write_file(
         &mut report,
@@ -296,19 +379,17 @@ fn install_shared(project_root: &Path) -> Result<TargetReport, String> {
     )?;
     upsert_marked_file(
         project_root.join("AGENTS.md"),
-        &format!(
-            "{AX_CLI_START}\n{}\n{AX_CLI_END}\n",
-            rendered(AGENTS_SNIPPET)
-        ),
+        &cli_block(&rendered(AGENTS_SNIPPET)),
+        None,
+        force,
         &mut report,
     )?;
     Ok(report)
 }
 
+/// Write a file ax owns as a whole (a rule or skill file of its own),
+/// atomically.
 fn write_file(report: &mut TargetReport, path: PathBuf, body: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
     let action = if path.exists() {
         FileAction::Updated
     } else {
@@ -319,54 +400,113 @@ fn write_file(report: &mut TargetReport, path: PathBuf, body: &str) -> Result<()
     } else {
         format!("{body}\n")
     };
-    fs::write(&path, content).map_err(|e| e.to_string())?;
+    managed::write_shared(&path, &content).map_err(|e| e.to_string())?;
     report.push_file(path, action);
     Ok(())
 }
 
-/// Byte range of a well-formed managed block: an END marker that follows a
-/// START marker, paired with the START closest before it. Stray or reversed
-/// markers (a hand edit, a merge conflict, a quoted marker) are not a block.
-fn managed_block_range(content: &str) -> Option<(usize, usize)> {
-    let first_start = content.find(AX_CLI_START)?;
-    let after_start = first_start + AX_CLI_START.len();
-    let e = after_start + content[after_start..].find(AX_CLI_END)?;
-    let s = content[..e].rfind(AX_CLI_START)?;
-    Some((s, e + AX_CLI_END.len()))
+/// The unstamped CLI-only block for `text`: `text` itself when it already
+/// is one (a snippet that carries its own markers), else `text` between the
+/// markers, as every earlier ax wrote it.
+fn cli_block(text: &str) -> String {
+    let trimmed = text.trim_end();
+    if trimmed.starts_with(AX_CLI_START) && trimmed.ends_with(AX_CLI_END) {
+        trimmed.to_string()
+    } else {
+        format!("{AX_CLI_START}\n{text}\n{AX_CLI_END}")
+    }
 }
 
-fn upsert_marked_file(path: PathBuf, block: &str, report: &mut TargetReport) -> Result<(), String> {
-    let block = if block.ends_with('\n') {
-        block.to_string()
-    } else {
-        format!("{block}\n")
-    };
-    if path.exists() {
-        let mut content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        if let Some((s, end)) = managed_block_range(&content) {
-            content.replace_range(s..end, block.trim_end());
-            if !content.ends_with('\n') {
-                content.push('\n');
-            }
-            fs::write(&path, &content).map_err(|e| e.to_string())?;
-            report.push_file(path, FileAction::Updated);
-        } else {
-            if !content.ends_with('\n') {
-                content.push('\n');
-            }
-            content.push('\n');
-            content.push_str(&block);
-            fs::write(&path, &content).map_err(|e| e.to_string())?;
-            report.push_file(path, FileAction::Updated);
-        }
-    } else {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        fs::write(&path, &block).map_err(|e| e.to_string())?;
+/// Whether `content` is a whole file an earlier CLI-only install wrote
+/// (`whole`: the text this version would have written as the whole file).
+fn is_ax_whole_file(content: &str, whole: &str) -> bool {
+    let fingerprint = managed::legacy_fingerprint(content.trim_end());
+    fingerprint == managed::legacy_fingerprint(whole.trim_end())
+        || LEGACY_CLI_FILE_FINGERPRINTS.contains(&fingerprint)
+}
+
+/// Create, append or refresh the ax CLI-only block (`template`: unstamped,
+/// with markers) in a file the user shares with ax. The block carries a
+/// version stamp and hash ([`managed`]); an unmodified block is refreshed,
+/// one the user edited is kept and reported unless `force`. Bytes outside
+/// the block are never changed and every write is atomic.
+///
+/// `whole`: for files earlier CLI-only installs wrote as a whole
+/// (`.github/copilot-instructions.md`, `.clinerules`), the text of such a
+/// file; a file that holds exactly an ax text is replaced by the block.
+fn upsert_marked_file(
+    path: PathBuf,
+    template: &str,
+    whole: Option<&str>,
+    force: bool,
+    report: &mut TargetReport,
+) -> Result<(), String> {
+    let block = format!("{}\n", managed::stamped_block(template, &AX_CLI_MARKERS));
+    if !path.exists() {
+        managed::write_shared(&path, &block).map_err(|e| e.to_string())?;
         report.push_file(path, FileAction::Created);
+        return Ok(());
+    }
+    let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let outcome = managed::refresh(
+        &content,
+        template,
+        &AX_CLI_MARKERS,
+        LEGACY_CLI_BLOCK_FINGERPRINTS,
+        force,
+    );
+    if outcome.duplicates > 0 {
+        report.note(format!(
+            "{}: {} more ax CLI-only block(s) further down were left as they are; only the \
+             first is refreshed, remove the extra copies by hand.",
+            path.display(),
+            outcome.duplicates
+        ));
+    }
+    let written = match outcome.state {
+        Refresh::Absent => match whole {
+            Some(whole) if is_ax_whole_file(&content, whole) => {
+                report.note(format!(
+                    "{}: the CLI-only text an earlier ax wrote over the whole file is now a \
+                     managed ax block; add your own text outside it.",
+                    path.display()
+                ));
+                Some(block)
+            }
+            _ => Some(managed::append_block(&content, &block)),
+        },
+        Refresh::Current => None,
+        Refresh::Updated { .. } => outcome.content,
+        kept => {
+            report.note(format!(
+                "{}: {}",
+                path.display(),
+                cli_kept_reason(&kept).unwrap_or_default()
+            ));
+            None
+        }
+    };
+    match written {
+        Some(content) => {
+            managed::write_shared(&path, &content).map_err(|e| e.to_string())?;
+            report.push_file(path, FileAction::Updated);
+        }
+        None => report.push_file(path, FileAction::Unchanged),
     }
     Ok(())
+}
+
+/// Why a CLI-only block was kept, in words that fit `ax install` (which has
+/// no `--force`).
+fn cli_kept_reason(state: &Refresh) -> Option<String> {
+    match state {
+        Refresh::KeptModified { .. } => Some(
+            "edited inside the ax CLI-only block; kept. Delete the block (both markers) and \
+             install again to get the current text."
+                .to_string(),
+        ),
+        other => other.reason(),
+    }
 }
 
 #[cfg(test)]
@@ -659,23 +799,241 @@ mod tests {
 
     #[test]
     fn reinstall_restores_the_procedure_and_keeps_user_text() {
+        // Since P03-C01 the CLI-only block is stamped, and a block the user
+        // edited is kept (P03-R05-F02). Repair therefore applies to an
+        // unmodified block an earlier ax wrote without a stamp, here the
+        // current text without its stamp line; the edited case is
+        // `an_edited_cli_block_is_kept_and_reported_until_forced`.
         let dir = tempdir().unwrap();
         let root = dir.path();
         install_cli_only(root, &[]).unwrap();
         let path = root.join("AGENTS.md");
         let body = fs::read_to_string(&path).unwrap();
-        let stripped = body.replace(MEMORY_PROCEDURE_CLI_SENTENCE, "");
+        let unstamped = without_stamp(&body);
         fs::write(
             &path,
-            format!("# Team\nkeep me\n\n{stripped}\n## After\nkeep me too\n"),
+            format!("# Team\nkeep me\n\n{unstamped}\n## After\nkeep me too\n"),
         )
         .unwrap();
         install_cli_only(root, &[]).unwrap();
         let repaired = fs::read_to_string(&path).unwrap();
         assert!(repaired.contains(MEMORY_PROCEDURE_CLI_SENTENCE));
+        assert!(repaired.contains("<!-- ax:instructions v="), "{repaired}");
         assert!(repaired.starts_with("# Team\nkeep me\n"));
         assert!(repaired.contains("## After\nkeep me too\n"));
         assert!(verify_cli_only(root).is_empty());
+    }
+
+    /// `content` with the stamp line after the start marker removed: the
+    /// block as ax wrote it before stamps.
+    fn without_stamp(content: &str) -> String {
+        let stamp = content
+            .lines()
+            .find(|line| line.starts_with("<!-- ax:instructions v="))
+            .expect("a stamped block");
+        content.replacen(&format!("{stamp}\n"), "", 1)
+    }
+
+    fn notes(summary: &InstallSummary) -> Vec<String> {
+        summary
+            .reports
+            .iter()
+            .flat_map(|r| r.notes.iter().cloned())
+            .collect()
+    }
+
+    #[test]
+    fn copilot_instructions_keep_the_user_text() {
+        // P03-R05-F01: the file used to be overwritten as a whole.
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join(".github").join("copilot-instructions.md");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let team = "# Our Copilot rules\n\nUse tabs.  ";
+        fs::write(&path, team).unwrap();
+        install_cli_only(root, &["vscode".into()]).unwrap();
+        let first = fs::read_to_string(&path).unwrap();
+        assert!(first.starts_with(team), "{first}");
+        assert!(first.contains(AX_CLI_START) && first.contains(AX_CLI_END));
+        assert!(first.contains(MEMORY_PROCEDURE_CLI_SENTENCE));
+        assert!(verify_cli_only(root).is_empty());
+        install_cli_only(root, &["vscode".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), first);
+    }
+
+    #[test]
+    fn clinerules_keep_the_user_text() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join(".clinerules");
+        let team = "# Team rules\n\nAlways run the linter.\n";
+        fs::write(&path, team).unwrap();
+        install_cli_only(root, &["cline".into()]).unwrap();
+        let first = fs::read_to_string(&path).unwrap();
+        assert!(first.starts_with(team), "{first}");
+        assert!(first.contains(MEMORY_PROCEDURE_CLI_SENTENCE));
+        install_cli_only(root, &["cline".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), first);
+    }
+
+    #[test]
+    fn a_clinerules_folder_gets_its_own_ax_file() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let folder = root.join(".clinerules");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("team.md"), "# Team\n").unwrap();
+        let summary = install_cli_only(root, &["cline".into()]).unwrap();
+        assert!(folder.is_dir());
+        assert_eq!(
+            fs::read_to_string(folder.join("team.md")).unwrap(),
+            "# Team\n"
+        );
+        let ax = fs::read_to_string(root.join(CLINE_FOLDER_RULE)).unwrap();
+        assert!(ax.contains(MEMORY_PROCEDURE_CLI_SENTENCE));
+        assert!(
+            notes(&summary)
+                .iter()
+                .any(|n| n.contains(CLINE_FOLDER_RULE)),
+            "{:?}",
+            notes(&summary)
+        );
+        assert!(verify_cli_only(root).is_empty());
+    }
+
+    #[test]
+    fn a_whole_file_an_earlier_install_wrote_becomes_the_block() {
+        // The copilot and cline files the previous version wrote as a whole
+        // hold only ax text: they are replaced, not given a second copy.
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let copilot = root.join(".github").join("copilot-instructions.md");
+        fs::create_dir_all(copilot.parent().unwrap()).unwrap();
+        fs::write(&copilot, format!("{}\n", rendered(COPILOT_INSTRUCTIONS))).unwrap();
+        fs::write(root.join(".clinerules"), rendered(CLINE_RULES)).unwrap();
+        install_cli_only(root, &["vscode".into(), "cline".into()]).unwrap();
+        for (path, body) in [
+            (copilot, rendered(COPILOT_INSTRUCTIONS)),
+            (root.join(".clinerules"), rendered(CLINE_RULES)),
+        ] {
+            let written = fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                written,
+                format!(
+                    "{}\n",
+                    managed::stamped_block(&cli_block(&body), &AX_CLI_MARKERS)
+                ),
+                "{}",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn an_edited_cli_block_is_kept_and_reported_until_forced() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        install_cli_only(root, &["gemini".into()]).unwrap();
+        let path = root.join("AGENTS.md");
+        let body = fs::read_to_string(&path).unwrap();
+        let edited = format!(
+            "# Team\n\n{}",
+            body.replacen(AX_CLI_END, "Our own line.\n<!-- AX_CLI_END -->", 1)
+        );
+        fs::write(&path, &edited).unwrap();
+
+        let summary = install_cli_only(root, &["gemini".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+        assert!(
+            notes(&summary)
+                .iter()
+                .any(|n| n.contains("AGENTS.md") && n.contains("kept")),
+            "{:?}",
+            notes(&summary)
+        );
+
+        install_cli_only_with_force(root, &["gemini".into()], true).unwrap();
+        let forced = fs::read_to_string(&path).unwrap();
+        assert!(forced.starts_with("# Team\n\n"), "{forced}");
+        assert!(!forced.contains("Our own line."), "{forced}");
+        assert!(forced.contains(MEMORY_PROCEDURE_CLI_SENTENCE));
+    }
+
+    #[test]
+    fn a_stamped_cli_block_of_an_older_text_is_refreshed() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let older = managed::stamped_block(
+            &format!("{AX_CLI_START}\n## AX CLI-only\nolder text\n{AX_CLI_END}"),
+            &AX_CLI_MARKERS,
+        );
+        let path = root.join("AGENTS.md");
+        fs::write(&path, format!("# Team  \n\n{older}\n\n## After\n")).unwrap();
+        install_cli_only(root, &["zed".into()]).unwrap();
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.starts_with("# Team  \n\n"), "{written}");
+        assert!(written.ends_with("\n\n## After\n"), "{written}");
+        assert!(!written.contains("older text"));
+        assert!(written.contains(MEMORY_PROCEDURE_CLI_SENTENCE));
+    }
+
+    #[test]
+    fn an_unknown_unstamped_cli_block_is_kept() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("AGENTS.md");
+        let original = format!("{AX_CLI_START}\n## AX CLI-only\nhand written\n{AX_CLI_END}\n");
+        fs::write(&path, &original).unwrap();
+        let summary = install_cli_only(root, &["zed".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(notes(&summary).iter().any(|n| n.contains("kept")));
+    }
+
+    #[test]
+    fn a_fenced_example_block_is_not_the_managed_block() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("AGENTS.md");
+        let example = format!("# Notes\n\n```md\n{AX_CLI_START}\nexample\n{AX_CLI_END}\n```\n");
+        fs::write(&path, &example).unwrap();
+        install_cli_only(root, &["zed".into()]).unwrap();
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.starts_with(&example), "{written}");
+        assert!(written.contains(MEMORY_PROCEDURE_CLI_SENTENCE));
+        assert_eq!(written.matches(AX_CLI_START).count(), 2);
+        assert!(verify_cli_only(root).is_empty());
+        install_cli_only(root, &["zed".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), written);
+    }
+
+    #[test]
+    fn duplicate_cli_blocks_are_reported_and_kept() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        install_cli_only(root, &["zed".into()]).unwrap();
+        let path = root.join("AGENTS.md");
+        let once = fs::read_to_string(&path).unwrap();
+        let twice = format!("{once}\n{once}");
+        fs::write(&path, &twice).unwrap();
+        let summary = install_cli_only(root, &["zed".into()]).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), twice);
+        assert!(
+            notes(&summary)
+                .iter()
+                .any(|n| n.contains("1 more ax CLI-only block")),
+            "{:?}",
+            notes(&summary)
+        );
+    }
+
+    #[test]
+    fn legacy_cli_fingerprints_have_no_duplicates() {
+        for list in [LEGACY_CLI_BLOCK_FINGERPRINTS, LEGACY_CLI_FILE_FINGERPRINTS] {
+            let mut sorted = list.to_vec();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(sorted.len(), list.len());
+        }
     }
 
     #[test]

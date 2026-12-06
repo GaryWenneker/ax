@@ -315,6 +315,10 @@ pub struct SyncResult {
     pub checks: Vec<InstructionCheck>,
     pub fixed: Vec<String>,
     pub fail_count: usize,
+    /// Managed blocks a fix left as they are (edited by the user, written by
+    /// a newer ax, or extra copies), each with its reason. Empty without
+    /// `fix`.
+    pub kept: Vec<String>,
 }
 
 fn policy_path(policy_root: &Path, rel: &str) -> PathBuf {

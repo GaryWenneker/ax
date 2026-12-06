@@ -1882,10 +1882,14 @@ Verify managed policy instruction files (`.agents/skills/startup/SKILL.md`, …)
 |---|---|
 | `--fix` | Restore **missing** managed files from embedded init templates |
 | `--force` | With `--fix`, also overwrite drifted/customized managed files (destructive) |
+| `--force-ide` | With `--fix`, replace only the ax blocks in IDE instruction files (`AGENTS.md`, `.claude/CLAUDE.md`, `.clinerules`, …) even where they were edited. Text outside the blocks, the `.agents` templates and an edited `.continue/mcpServers/ax.json` are kept |
+
+With `--fix`, an ax block you edited is kept and listed with its reason; `--force-ide` replaces it.
 
 ```bash
 ax policy sync
 ax policy sync --fix
+ax policy sync --fix --force-ide
 ax policy sync --fix --force
 ax policy history
 ax policy restore-item <id>

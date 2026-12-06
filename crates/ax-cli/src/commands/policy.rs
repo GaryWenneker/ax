@@ -534,7 +534,34 @@ pub async fn run_guard(
     Ok(())
 }
 
-pub async fn run_sync(path: Option<String>, fix: bool, force: bool) -> Result<(), String> {
+/// The policy and IDE halves of `ax policy sync`. `force` overwrites drifted
+/// `.agents` templates and forces every IDE file; `force_ide` (with `fix`)
+/// replaces only the ax blocks in IDE instruction files, so customised
+/// `.agents` templates stay as they are (P03-R05-F09).
+fn sync_policy_and_ide(
+    root: &std::path::Path,
+    fix: bool,
+    force: bool,
+    force_ide: bool,
+) -> Result<(ax_policy::SyncResult, ax_policy::SyncResult), String> {
+    let ax_dir = root.join(".ax");
+    let policy =
+        ax_policy::sync_instructions_with_force(&ax_dir, fix, force).map_err(|e| e.to_string())?;
+    let ide = if fix && force_ide && !force {
+        ax_policy::sync_ide_bootstrap_forcing_blocks(root)
+    } else {
+        ax_policy::sync_ide_bootstrap_with_force(root, fix, force)
+    }
+    .map_err(|e| e.to_string())?;
+    Ok((policy, ide))
+}
+
+pub async fn run_sync(
+    path: Option<String>,
+    fix: bool,
+    force: bool,
+    force_ide: bool,
+) -> Result<(), String> {
     let root = resolve_project_root(path);
     let ax_dir = root.join(".ax");
     if !ax_dir.is_dir() {
@@ -544,8 +571,7 @@ pub async fn run_sync(path: Option<String>, fix: bool, force: bool) -> Result<()
     let mut fail_count = 0usize;
     let mut all_fixed: Vec<String> = Vec::new();
 
-    let policy =
-        ax_policy::sync_instructions_with_force(&ax_dir, fix, force).map_err(|e| e.to_string())?;
+    let (policy, ide) = sync_policy_and_ide(&root, fix, force, force_ide)?;
     for check in &policy.checks {
         if check.optional && !check.path.exists() {
             continue;
@@ -559,8 +585,6 @@ pub async fn run_sync(path: Option<String>, fix: bool, force: bool) -> Result<()
     fail_count += policy.fail_count;
     all_fixed.extend(policy.fixed);
 
-    let ide =
-        ax_policy::sync_ide_bootstrap_with_force(&root, fix, force).map_err(|e| e.to_string())?;
     println!("IDE bootstrap:");
     for check in &ide.checks {
         if check.optional && !check.path.exists() {
@@ -580,6 +604,10 @@ pub async fn run_sync(path: Option<String>, fix: bool, force: bool) -> Result<()
         for rel in &all_fixed {
             println!("  {rel}");
         }
+    }
+    // P03-R05-F12: report the ax blocks the fix left as they are.
+    for line in super::upgrade::kept_blocks_notice(&ide.kept) {
+        eprintln!("{line}");
     }
     if fail_count > 0 {
         super::exit_with_status(1);
@@ -1923,6 +1951,54 @@ mod tests {
                 .collect(),
             ..DedupReport::default()
         }
+    }
+
+    /// P03-R05-F09: `--force-ide` replaces an edited ax block in the IDE files
+    /// and leaves a customised `.agents` template alone; `--fix` alone keeps
+    /// and reports the edited block.
+    #[test]
+    fn force_ide_replaces_ide_blocks_and_keeps_agents_templates() {
+        use ax_policy::seeding::{select_profile, Profile, Target};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ax = root.join(".ax");
+        std::fs::create_dir_all(&ax).unwrap();
+        select_profile(&Target::project(root), Profile::Full).unwrap();
+        ax_policy::seed_default_policy(&ax).unwrap();
+        super::sync_policy_and_ide(root, true, false, false).unwrap();
+
+        let startup = root.join(".agents/skills/startup/SKILL.md");
+        let custom = format!(
+            "{}\n<!-- our team's own step -->\n",
+            std::fs::read_to_string(&startup).unwrap()
+        );
+        std::fs::write(&startup, &custom).unwrap();
+        let agents = root.join("AGENTS.md");
+        let seeded = std::fs::read_to_string(&agents).unwrap();
+        let edited = format!(
+            "# Team\n\n{}",
+            seeded.replacen("<!-- AX_END -->", "Our own line.\n<!-- AX_END -->", 1)
+        );
+        std::fs::write(&agents, &edited).unwrap();
+
+        let (_, ide) = super::sync_policy_and_ide(root, true, false, false).unwrap();
+        assert!(
+            ide.kept.iter().any(|entry| entry.starts_with("AGENTS.md")),
+            "{:?}",
+            ide.kept
+        );
+        assert_eq!(std::fs::read_to_string(&agents).unwrap(), edited);
+
+        let (_, ide) = super::sync_policy_and_ide(root, true, false, true).unwrap();
+        assert!(ide.kept.is_empty(), "{:?}", ide.kept);
+        let replaced = std::fs::read_to_string(&agents).unwrap();
+        assert!(replaced.starts_with("# Team\n\n"), "{replaced}");
+        assert!(!replaced.contains("Our own line."), "{replaced}");
+        assert_eq!(
+            std::fs::read_to_string(&startup).unwrap(),
+            custom,
+            "--force-ide must not touch the .agents templates"
+        );
     }
 
     #[test]

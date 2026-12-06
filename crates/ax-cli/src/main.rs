@@ -2151,6 +2151,12 @@ enum PolicyCommands {
             help = "Also overwrite drifted/customized managed files with embedded templates (destructive)"
         )]
         force: bool,
+        #[arg(
+            long = "force-ide",
+            requires = "fix",
+            help = "Replace only the ax blocks in IDE instruction files (AGENTS.md, CLAUDE.md, .clinerules, ...) even where they were edited; text outside the blocks and the .agents templates are kept"
+        )]
+        force_ide: bool,
     },
     /// Propose or save a policy rule from directive language in a prompt
     Capture {
@@ -3144,7 +3150,12 @@ async fn async_main() {
                 delete,
                 json,
             } => commands::policy::run_guard(path, file, delete, json).await,
-            PolicyCommands::Sync { path, fix, force } => commands::policy::run_sync(path, fix, force).await,
+            PolicyCommands::Sync {
+                path,
+                fix,
+                force,
+                force_ide,
+            } => commands::policy::run_sync(path, fix, force, force_ide).await,
             PolicyCommands::Test {
                 path,
                 json,
@@ -4061,6 +4072,38 @@ mod option_value_tests {
         assert!(!parses(&["ax", "memory", "list", "--scope", "everything"]));
         assert!(!parses(&["ax", "memory", "list", "--scope", "Kept"]));
         assert!(!parses(&["ax", "memory", "list", "--scope"]));
+    }
+
+    /// `--force-ide` (P03-R05-F09) is its own flag: it needs `--fix` and does
+    /// not set `--force`, which would also rewrite the `.agents` templates.
+    #[test]
+    fn policy_sync_force_ide_is_separate_from_force() {
+        use super::{Commands, PolicyCommands};
+        assert!(parses(&["ax", "policy", "sync", "--fix", "--force-ide"]));
+        assert!(!parses(&["ax", "policy", "sync", "--force-ide"]));
+        let flags = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                match Cli::try_parse_from(["ax", "policy", "sync", "--fix", "--force-ide"])
+                    .unwrap()
+                    .command
+                {
+                    Some(Commands::Policy {
+                        action:
+                            PolicyCommands::Sync {
+                                fix,
+                                force,
+                                force_ide,
+                                ..
+                            },
+                    }) => (fix, force, force_ide),
+                    _ => panic!("not `ax policy sync`"),
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(flags, (true, false, true));
     }
 
     #[test]

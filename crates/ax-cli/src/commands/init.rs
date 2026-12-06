@@ -304,7 +304,7 @@ async fn run_inner(
         if !i.kept.is_empty() {
             print_files(
                 format!(
-                    "Kept {} edited ax block(s); `ax policy sync --fix --force` replaces them",
+                    "Kept {} edited ax block(s); `ax policy sync --fix --force-ide` replaces them",
                     i.kept.len()
                 ),
                 &i.kept,

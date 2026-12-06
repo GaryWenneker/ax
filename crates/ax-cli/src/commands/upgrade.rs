@@ -27,27 +27,62 @@ pub fn refresh_cwd_ide_files() {
     let Ok(cwd) = std::env::current_dir() else {
         return;
     };
-    refresh_ide_files_once_per_version(&cwd, env!("CARGO_PKG_VERSION"));
+    if let Some(seed) = refresh_ide_files_for_version(&cwd, env!("CARGO_PKG_VERSION")) {
+        for line in kept_blocks_notice(&seed.kept) {
+            eprintln!("{line}");
+        }
+    }
+}
+
+/// The lines that tell the user which ax blocks a refresh left as they are
+/// (edited by them, written by a newer ax, or extra copies), and how to
+/// replace them. Empty when nothing was kept.
+pub fn kept_blocks_notice(kept: &[String]) -> Vec<String> {
+    if kept.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![format!(
+        "ax kept {} ax instruction block(s) it did not refresh; \
+         `ax policy sync --fix --force-ide` replaces them:",
+        kept.len()
+    )];
+    lines.extend(kept.iter().map(|entry| format!("  {entry}")));
+    lines
 }
 
 /// Seed the managed IDE files of `project_root` when its `.ax/` stamp names a
 /// different ax version than `version`. Returns whether the seed ran.
+#[cfg(test)]
 fn refresh_ide_files_once_per_version(project_root: &Path, version: &str) -> bool {
+    refresh_ide_files_for_version(project_root, version).is_some()
+}
+
+/// Seed the managed IDE files of `project_root` when its `.ax/` stamp names a
+/// different ax version than `version`. `None` when the seed did not run;
+/// otherwise its result, with the blocks it kept (empty when the seed ran
+/// and failed).
+fn refresh_ide_files_for_version(
+    project_root: &Path,
+    version: &str,
+) -> Option<ax_policy::IdeSeedResult> {
     let ax_dir = project_root.join(".ax");
     if !ax_dir.is_dir() {
-        return false;
+        return None;
     }
     let stamp = ax_dir.join(IDE_SEED_STAMP);
     if std::fs::read_to_string(&stamp)
         .map(|seen| seen.trim() == version)
         .unwrap_or(false)
     {
-        return false;
+        return None;
     }
-    if ax_policy::seed_ide_agent_workflow(project_root).is_ok() {
-        let _ = ax_utils::atomic_write(&stamp, version.as_bytes());
+    match ax_policy::seed_ide_agent_workflow(project_root) {
+        Ok(seed) => {
+            let _ = ax_utils::atomic_write(&stamp, version.as_bytes());
+            Some(seed)
+        }
+        Err(_) => Some(ax_policy::IdeSeedResult::default()),
     }
-    true
 }
 
 pub async fn run(
@@ -1246,6 +1281,52 @@ mod tests {
             stale,
             "a new version refreshes the files"
         );
+    }
+
+    #[test]
+    fn a_new_version_reports_the_ax_blocks_it_kept() {
+        // P03-R05-F12: the per-version refresh used to drop the kept list.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join(".ax")).unwrap();
+        let first = refresh_ide_files_for_version(root, "1.0.0").expect("the seed runs");
+        assert!(first.kept.is_empty(), "{:?}", first.kept);
+
+        let agents = root.join("AGENTS.md");
+        let seeded = std::fs::read_to_string(&agents).unwrap();
+        let edited = seeded.replacen("<!-- AX_END -->", "Our own line.\n<!-- AX_END -->", 1);
+        assert_ne!(edited, seeded);
+        std::fs::write(&agents, &edited).unwrap();
+
+        let second = refresh_ide_files_for_version(root, "1.1.0").expect("the seed runs");
+        assert!(
+            second
+                .kept
+                .iter()
+                .any(|entry| entry.starts_with("AGENTS.md")),
+            "{:?}",
+            second.kept
+        );
+        assert_eq!(std::fs::read_to_string(&agents).unwrap(), edited);
+        let notice = kept_blocks_notice(&second.kept);
+        assert!(
+            notice[0].contains("ax policy sync --fix --force-ide"),
+            "{notice:?}"
+        );
+        assert!(notice.iter().any(|line| line.contains("AGENTS.md")));
+        assert!(kept_blocks_notice(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_current_block_is_left_as_it_is_by_a_new_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join(".ax")).unwrap();
+        assert!(refresh_ide_files_once_per_version(root, "1.0.0"));
+        let agents = root.join("AGENTS.md");
+        let current = std::fs::read_to_string(&agents).unwrap();
+        assert!(refresh_ide_files_once_per_version(root, "1.1.0"));
+        assert_eq!(std::fs::read_to_string(&agents).unwrap(), current);
     }
 
     /// A fake release host: GitHub fails for the archive, the CDN serves `cdn_archive`,

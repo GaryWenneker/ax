@@ -139,20 +139,116 @@ pub fn legacy_fingerprint(inner: &str) -> u64 {
     hash
 }
 
-/// Byte range of the first well-formed block: an end marker that follows a
-/// start marker, paired with the start marker closest before it. The range
-/// runs from the start marker to just after the end marker. Stray or
-/// reversed markers are not a block.
-pub fn block_range(content: &str, markers: &Markers) -> Option<(usize, usize)> {
-    let mut from = 0;
-    while let Some(found) = content[from..].find(markers.end) {
-        let end = from + found;
-        if let Some(start) = content[..end].rfind(markers.start) {
-            return Some((start, end + markers.end.len()));
+/// Byte ranges of the closed fenced code blocks (```` ``` ```` or `~~~`,
+/// at most three spaces of indentation) in `content`, each from the start of
+/// its opening line to the end of its closing line. A fence that is never
+/// closed is not counted: a stray fence line must not hide every block after
+/// it, or each run would append another block.
+fn fenced_ranges(content: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut open: Option<(usize, u8, usize)> = None;
+    let mut at = 0;
+    for line in content.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let text = line.trim_end_matches(['\n', '\r']);
+        let indent = text.len() - text.trim_start_matches(' ').len();
+        if indent > 3 {
+            continue;
         }
-        from = end + markers.end.len();
+        let text = &text[indent..];
+        let Some(&mark) = text
+            .as_bytes()
+            .first()
+            .filter(|b| **b == b'`' || **b == b'~')
+        else {
+            continue;
+        };
+        let run = text.bytes().take_while(|b| *b == mark).count();
+        if run < 3 {
+            continue;
+        }
+        match open {
+            None => open = Some((start, mark, run)),
+            Some((from, open_mark, open_run))
+                if mark == open_mark && run >= open_run && text[run..].trim().is_empty() =>
+            {
+                out.push((from, at));
+                open = None;
+            }
+            Some(_) => {}
+        }
     }
-    None
+    out
+}
+
+/// Byte ranges of every well-formed block, in file order. A block is an end
+/// marker paired with the closest start marker before it (and after the
+/// previous block). Stray or reversed markers are not a block, and markers
+/// inside a fenced code block (an example in the user's text) are ignored.
+pub fn block_ranges(content: &str, markers: &Markers) -> Vec<(usize, usize)> {
+    let fences = fenced_ranges(content);
+    let fenced = |at: usize| fences.iter().any(|&(from, to)| at >= from && at < to);
+    let starts: Vec<usize> = content
+        .match_indices(markers.start)
+        .map(|(at, _)| at)
+        .filter(|at| !fenced(*at))
+        .collect();
+    let mut out = Vec::new();
+    let mut floor = 0;
+    for (end, _) in content.match_indices(markers.end) {
+        if end < floor || fenced(end) {
+            continue;
+        }
+        if let Some(&start) = starts
+            .iter()
+            .rev()
+            .find(|&&start| start >= floor && start + markers.start.len() <= end)
+        {
+            out.push((start, end + markers.end.len()));
+            floor = end + markers.end.len();
+        }
+    }
+    out
+}
+
+/// Byte range of the first well-formed block (see [`block_ranges`]): from
+/// the start marker to just after the end marker.
+pub fn block_range(content: &str, markers: &Markers) -> Option<(usize, usize)> {
+    block_ranges(content, markers).into_iter().next()
+}
+
+/// `content` with `block` appended. Every byte of `content` is kept,
+/// trailing whitespace included; only the line breaks needed to put the
+/// block after a blank line are added, and the result ends with a line
+/// break.
+pub fn append_block(content: &str, block: &str) -> String {
+    let sep = if content.is_empty() || content.ends_with("\n\n") || content.ends_with("\n\r\n") {
+        ""
+    } else if content.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    let end = if block.ends_with('\n') { "" } else { "\n" };
+    format!("{content}{sep}{block}{end}")
+}
+
+/// Write `content` to a file the user shares with ax, atomically: a
+/// temporary file in the same folder is renamed over it, so a failed write
+/// leaves the old file whole ([`ax_utils::atomic_write`], which also keeps
+/// its permissions). A symbolic link is followed and its target written, so
+/// a link such as `CLAUDE.md -> AGENTS.md` stays a link.
+pub fn write_shared(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => match std::fs::canonicalize(path) {
+            Ok(real) => real,
+            // A dangling link: writing through it creates its target.
+            Err(_) => return std::fs::write(path, content),
+        },
+        _ => path.to_path_buf(),
+    };
+    ax_utils::atomic_write(&target, content.as_bytes())
 }
 
 /// What [`refresh`] found and did.
@@ -203,6 +299,10 @@ impl Refresh {
 pub struct RefreshOutcome {
     pub state: Refresh,
     pub content: Option<String>,
+    /// Further well-formed blocks after the first. Only the first is
+    /// refreshed; the others are left as they are and reported, since they
+    /// may hold text the user moved there.
+    pub duplicates: usize,
 }
 
 /// Bring the managed block in `content` to `template` (an unstamped block:
@@ -218,6 +318,9 @@ pub struct RefreshOutcome {
 /// - `force` rewrites a kept block.
 ///
 /// Bytes before the start marker and after the end marker are kept exactly.
+/// Markers inside fenced code blocks are not a block; when the file holds
+/// more than one block, only the first is refreshed and the others are
+/// counted in [`RefreshOutcome::duplicates`].
 pub fn refresh(
     content: &str,
     template: &str,
@@ -225,12 +328,15 @@ pub fn refresh(
     legacy: &[u64],
     force: bool,
 ) -> RefreshOutcome {
-    let Some((start, end)) = block_range(content, markers) else {
+    let ranges = block_ranges(content, markers);
+    let Some(&(start, end)) = ranges.first() else {
         return RefreshOutcome {
             state: Refresh::Absent,
             content: None,
+            duplicates: 0,
         };
     };
+    let duplicates = ranges.len() - 1;
     let new_body = template_body(template, markers);
     let new_sha = content_hash(new_body);
     let inner = &content[start + markers.start.len()..end - markers.end.len()];
@@ -243,6 +349,7 @@ pub fn refresh(
                 return RefreshOutcome {
                     state: Refresh::Current,
                     content: None,
+                    duplicates,
                 };
             }
             let unmodified = content_hash(body) == stamp.sha;
@@ -290,6 +397,7 @@ pub fn refresh(
         return RefreshOutcome {
             state,
             content: None,
+            duplicates,
         };
     }
     let rewritten = format!(
@@ -301,6 +409,7 @@ pub fn refresh(
     RefreshOutcome {
         state,
         content: Some(rewritten),
+        duplicates,
     }
 }
 
@@ -530,6 +639,120 @@ mod tests {
         let written = out.content.unwrap();
         assert!(written.starts_with("<!-- AX_END --> quoted\n\n"));
         assert!(written.contains("New text."));
+    }
+
+    #[test]
+    fn append_keeps_the_trailing_whitespace_of_the_file() {
+        // P03-R05-F14: the user's bytes stay; only the separator is added.
+        assert_eq!(append_block("", "B"), "B\n");
+        assert_eq!(append_block("notes  ", "B\n"), "notes  \n\nB\n");
+        assert_eq!(append_block("notes \t\n", "B"), "notes \t\n\nB\n");
+        assert_eq!(append_block("notes\n\n\n", "B"), "notes\n\n\nB\n");
+        assert_eq!(append_block("notes\r\n\r\n", "B"), "notes\r\n\r\nB\n");
+    }
+
+    #[test]
+    fn markers_inside_a_fenced_example_are_not_the_block() {
+        for fence in ["```", "~~~", "````markdown"] {
+            let close = &fence[..fence
+                .find(|c: char| c.is_alphabetic())
+                .unwrap_or(fence.len())];
+            let example =
+                format!("# How it looks\n\n{fence}\n<!-- AX_START -->\nexample\n<!-- AX_END -->\n{close}\n\n");
+            assert_eq!(block_range(&example, &AX_MARKERS), None, "{fence}");
+            assert_eq!(
+                refresh(&example, NEW, &AX_MARKERS, &[], false).state,
+                Refresh::Absent
+            );
+
+            let content = format!("{example}{}\n", stamped_block(OLD, &AX_MARKERS));
+            let out = refresh(&content, NEW, &AX_MARKERS, &[], false);
+            let written = out.content.unwrap();
+            assert!(written.starts_with(&example), "{fence}: {written}");
+            assert!(written.contains("New text."));
+            assert_eq!(out.duplicates, 0);
+        }
+    }
+
+    #[test]
+    fn an_unclosed_fence_does_not_hide_the_block() {
+        // Otherwise every run would append another block inside it.
+        let content = format!("```\nnever closed\n\n{}\n", stamped_block(OLD, &AX_MARKERS));
+        assert!(block_range(&content, &AX_MARKERS).is_some());
+    }
+
+    #[test]
+    fn with_duplicate_blocks_only_the_first_is_refreshed_and_the_rest_counted() {
+        let first = stamped_block(OLD, &AX_MARKERS);
+        let second = "<!-- AX_START -->\nmy copy\n<!-- AX_END -->";
+        let content = format!("top\n{first}\nmiddle\n{second}\nend\n{first}\n");
+        assert_eq!(block_ranges(&content, &AX_MARKERS).len(), 3);
+        let out = refresh(&content, NEW, &AX_MARKERS, &[], false);
+        assert_eq!(out.duplicates, 2);
+        let written = out.content.unwrap();
+        let expected_tail = format!("\nmiddle\n{second}\nend\n{first}\n");
+        assert!(written.ends_with(&expected_tail), "{written}");
+        assert!(written.starts_with(&format!("top\n{}", stamped_block(NEW, &AX_MARKERS))));
+
+        let current = format!("{}\n{second}\n", stamped_block(NEW, &AX_MARKERS));
+        let out = refresh(&current, NEW, &AX_MARKERS, &[], false);
+        assert_eq!((out.state, out.duplicates), (Refresh::Current, 1));
+    }
+
+    #[test]
+    fn write_shared_replaces_the_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub").join("AGENTS.md");
+        write_shared(&path, "one\n").unwrap();
+        write_shared(&path, "two\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
+        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("AGENTS.md")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_shared_writes_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("AGENTS.md");
+        std::fs::write(&target, "old\n").unwrap();
+        let link = dir.path().join("CLAUDE.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        write_shared(&link, "new\n").unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_leaves_the_original_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("locked");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("AGENTS.md");
+        std::fs::write(&path, "# Team notes\n").unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // A user who may write anyway (root) cannot simulate the failure.
+        let writable = std::fs::File::create(folder.join("probe")).is_ok();
+        let result = write_shared(&path, "half");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if writable {
+            return;
+        }
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Team notes\n");
+        assert_eq!(
+            std::fs::read_dir(&folder).unwrap().count(),
+            1,
+            "temp file left"
+        );
     }
 
     #[test]

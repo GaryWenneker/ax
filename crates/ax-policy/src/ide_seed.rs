@@ -244,19 +244,21 @@ enum UpsertAction {
 /// Write the ax block for `template` (an unstamped, composed block) into
 /// `path`: create the file, append a block when it has none, or refresh the
 /// existing block through [`managed::refresh`]. A block the user edited is
-/// kept unless `force` is set. Bytes outside the block are never changed.
+/// kept unless `force` is set. Bytes outside the block are never changed,
+/// and every write is atomic ([`managed::write_shared`]). Returns the action
+/// and the number of further ax blocks in the file, which are left alone.
 fn replace_or_append_marked_section(
     path: &Path,
     template: &str,
     force: bool,
-) -> std::io::Result<UpsertAction> {
+) -> std::io::Result<(UpsertAction, usize)> {
     let block = managed::stamped_block(template, &AX_MARKERS);
     if !path.exists() {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, format!("{block}\n"))?;
-        return Ok(UpsertAction::Created);
+        managed::write_shared(path, &format!("{block}\n"))?;
+        return Ok((UpsertAction::Created, 0));
     }
 
     let content = std::fs::read_to_string(path)?;
@@ -267,31 +269,47 @@ fn replace_or_append_marked_section(
         LEGACY_BLOCK_FINGERPRINTS,
         force,
     );
-    match outcome.state {
-        Refresh::Absent => append_marked_section(path, &content, &block),
-        Refresh::Current => Ok(UpsertAction::Unchanged),
+    let action = match outcome.state {
+        Refresh::Absent => append_marked_section(path, &content, &block)?,
+        Refresh::Current => UpsertAction::Unchanged,
         Refresh::Updated { .. } => {
             let written = outcome.content.unwrap_or(content);
-            std::fs::write(path, written)?;
-            Ok(UpsertAction::Updated)
+            managed::write_shared(path, &written)?;
+            UpsertAction::Updated
         }
-        kept => Ok(UpsertAction::Kept(kept.reason().unwrap_or_default())),
-    }
+        kept => UpsertAction::Kept(kept.reason().unwrap_or_default()),
+    };
+    Ok((action, outcome.duplicates))
 }
 
+/// Append `body` after the file's own text, keeping every byte of it
+/// (trailing whitespace included).
 fn append_marked_section(path: &Path, content: &str, body: &str) -> std::io::Result<UpsertAction> {
-    let trimmed = content.trim_end();
-    let sep = if trimmed.is_empty() { "" } else { "\n\n" };
-    std::fs::write(path, format!("{trimmed}{sep}{body}\n"))?;
+    managed::write_shared(path, &managed::append_block(content, body))?;
     Ok(UpsertAction::Appended)
 }
 
-fn record_upsert(result: &mut IdeSeedResult, rel: &str, action: UpsertAction) {
+/// The report line for further ax blocks in one file.
+fn duplicate_blocks_reason(duplicates: usize) -> String {
+    format!(
+        "{duplicates} more ax block(s) further down were left as they are; \
+         only the first is refreshed, remove the extra copies by hand"
+    )
+}
+
+fn record_upsert(
+    result: &mut IdeSeedResult,
+    rel: &str,
+    (action, duplicates): (UpsertAction, usize),
+) {
     match action {
         UpsertAction::Created => result.record_created(rel),
         UpsertAction::Updated | UpsertAction::Appended => result.record_updated(rel),
         UpsertAction::Unchanged => result.record_skipped(rel),
         UpsertAction::Kept(reason) => result.record_kept(rel, &reason),
+    }
+    if duplicates > 0 {
+        result.record_kept(rel, &duplicate_blocks_reason(duplicates));
     }
 }
 
@@ -426,7 +444,7 @@ fn write_if_missing_or_stale(
             result.record_skipped(format!("{rel} (edited; kept, use --force to replace)"));
             return Ok(());
         }
-        std::fs::write(&file.path, file.body.as_bytes())?;
+        managed::write_shared(&file.path, file.body)?;
         result.record_updated(rel);
         return Ok(());
     }
@@ -445,7 +463,7 @@ fn write_if_missing_or_stale(
     if let Some(parent) = file.path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&file.path, file.body.as_bytes())?;
+    managed::write_shared(&file.path, file.body)?;
     note_ide(project_root, rel, force)?;
     result.record_created(rel);
     Ok(())
@@ -544,14 +562,16 @@ const MARKED_FILES: &[MarkedFile] = &[
     },
 ];
 
-/// Create, append or refresh the ax block of one shared file. `force`
-/// replaces a block the user edited.
+/// Create, append or refresh the ax block of one shared file.
+/// `force_blocks` replaces a block the user edited; `force` re-creates a
+/// file the user deleted on purpose.
 fn seed_marked_file(
     project_root: &Path,
     file: &MarkedFile,
     audiences: Audiences,
     result: &mut IdeSeedResult,
     force: bool,
+    force_blocks: bool,
 ) -> std::io::Result<()> {
     let rel = file.rel;
     let path = project_root.join(rel);
@@ -561,11 +581,11 @@ fn seed_marked_file(
         return Ok(());
     }
     let template = composed_block(file.base, audiences);
-    let action = replace_or_append_marked_section(&path, &template, force)?;
-    if action == UpsertAction::Created {
+    let upsert = replace_or_append_marked_section(&path, &template, force_blocks)?;
+    if upsert.0 == UpsertAction::Created {
         note_ide(project_root, rel, recreate)?;
     }
-    record_upsert(result, rel, action);
+    record_upsert(result, rel, upsert);
     Ok(())
 }
 
@@ -594,6 +614,7 @@ fn seed_cline_bootstrap(
     audiences: Audiences,
     result: &mut IdeSeedResult,
     force: bool,
+    force_blocks: bool,
 ) -> std::io::Result<()> {
     let path = project_root.join(".clinerules");
     let rel = ".clinerules";
@@ -610,15 +631,15 @@ fn seed_cline_bootstrap(
             result.record_skipped(rel);
             return Ok(());
         }
-        std::fs::write(&path, format!("{}\n", cline_rule_file(audiences)))?;
+        managed::write_shared(&path, &format!("{}\n", cline_rule_file(audiences)))?;
         note_ide(project_root, rel, force)?;
-        record_upsert(result, rel, UpsertAction::Created);
+        record_upsert(result, rel, (UpsertAction::Created, 0));
         return Ok(());
     }
 
     let template = composed_block(cline_template_block(), audiences);
-    let action = replace_or_append_marked_section(&path, &template, force)?;
-    record_upsert(result, rel, action);
+    let upsert = replace_or_append_marked_section(&path, &template, force_blocks)?;
+    record_upsert(result, rel, upsert);
     Ok(())
 }
 
@@ -748,6 +769,27 @@ pub fn seed_ide_agent_workflow_with_force(
     project_root: &Path,
     force: bool,
 ) -> std::io::Result<IdeSeedResult> {
+    seed_ide(project_root, force, force)
+}
+
+/// Seed IDE bootstrap files like [`seed_ide_agent_workflow`], but replace
+/// the ax block in shared instruction files even where the user edited it
+/// (`ax policy sync --fix --force-ide`). Nothing else is forced: files the
+/// user deleted on purpose stay deleted, an edited Continue MCP config is
+/// kept, and the `.agents` policy templates are not touched.
+pub fn seed_ide_agent_workflow_forcing_blocks(
+    project_root: &Path,
+) -> std::io::Result<IdeSeedResult> {
+    seed_ide(project_root, false, true)
+}
+
+/// `force`: re-create deleted files and replace an edited Continue MCP
+/// config. `force_blocks`: replace edited ax blocks in shared files.
+fn seed_ide(
+    project_root: &Path,
+    force: bool,
+    force_blocks: bool,
+) -> std::io::Result<IdeSeedResult> {
     prepare_ide_history(project_root)?;
     let audiences = audience::for_project(project_root);
     let mut result = IdeSeedResult::default();
@@ -756,9 +798,16 @@ pub fn seed_ide_agent_workflow_with_force(
         write_if_missing_or_stale(project_root, &file, &mut result, force)?;
     }
     for file in MARKED_FILES {
-        seed_marked_file(project_root, file, audiences, &mut result, force)?;
+        seed_marked_file(
+            project_root,
+            file,
+            audiences,
+            &mut result,
+            force,
+            force_blocks,
+        )?;
     }
-    seed_cline_bootstrap(project_root, audiences, &mut result, force)?;
+    seed_cline_bootstrap(project_root, audiences, &mut result, force, force_blocks)?;
     Ok(result)
 }
 
@@ -1067,6 +1116,22 @@ pub fn sync_ide_bootstrap_with_force(
     fix: bool,
     force: bool,
 ) -> std::io::Result<SyncResult> {
+    sync_ide(project_root, fix, force, force)
+}
+
+/// Verify and repair the IDE bootstrap files, replacing edited ax blocks
+/// in shared instruction files ([`seed_ide_agent_workflow_forcing_blocks`]).
+/// This is `ax policy sync --fix --force-ide`; it forces nothing else.
+pub fn sync_ide_bootstrap_forcing_blocks(project_root: &Path) -> std::io::Result<SyncResult> {
+    sync_ide(project_root, true, false, true)
+}
+
+fn sync_ide(
+    project_root: &Path,
+    fix: bool,
+    force: bool,
+    force_blocks: bool,
+) -> std::io::Result<SyncResult> {
     let mut result = SyncResult::default();
     result.checks = verify_ide_bootstrap(project_root);
     result.fail_count = result
@@ -1076,9 +1141,10 @@ pub fn sync_ide_bootstrap_with_force(
         .count();
 
     if fix {
-        let seed = seed_ide_agent_workflow_with_force(project_root, force)?;
+        let seed = seed_ide(project_root, force, force_blocks)?;
         result.fixed.extend(seed.created);
         result.fixed.extend(seed.updated);
+        result.kept.extend(seed.kept);
         result.checks = verify_ide_bootstrap(project_root);
         result.fail_count = result
             .checks
@@ -2065,6 +2131,78 @@ mod tests {
         assert!(!std::fs::read_to_string(&gemini)
             .unwrap()
             .contains("Call `ax_preflight` exactly once per turn.\n<!-- AX_END -->"));
+    }
+
+    #[test]
+    fn forcing_blocks_replaces_edited_blocks_and_nothing_else() {
+        // P03-R05-F09: `ax policy sync --fix --force-ide`.
+        let dir = tempdir().unwrap();
+        seed_ide_agent_workflow(dir.path()).unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        let seeded = std::fs::read_to_string(&agents).unwrap();
+        let edited = seeded.replace("## ax\n", "## ax\n\nOur team adds a line here.\n");
+        std::fs::write(&agents, format!("{BEFORE}{edited}")).unwrap();
+        let continue_mcp = continue_mcp_path(dir.path());
+        let custom_mcp = "{\"name\": \"ax\", \"command\": \"/opt/tools/ax\"}\n";
+        std::fs::write(&continue_mcp, custom_mcp).unwrap();
+
+        // P03-R05-F12: `--fix` reports the kept block in the sync result.
+        let fixed = sync_ide_bootstrap(dir.path(), true).unwrap();
+        assert!(
+            fixed.kept.iter().any(|p| p.starts_with("AGENTS.md (")),
+            "{:?}",
+            fixed.kept
+        );
+
+        let forced = sync_ide_bootstrap_forcing_blocks(dir.path()).unwrap();
+        assert!(forced.kept.is_empty(), "{:?}", forced.kept);
+        let replaced = std::fs::read_to_string(&agents).unwrap();
+        assert!(replaced.starts_with(BEFORE), "{replaced}");
+        assert!(!replaced.contains("Our team adds a line here."));
+        assert_eq!(
+            std::fs::read_to_string(&continue_mcp).unwrap(),
+            custom_mcp,
+            "--force-ide forces only the ax blocks"
+        );
+    }
+
+    #[test]
+    fn appending_a_block_keeps_the_trailing_whitespace() {
+        // P03-R05-F14: the append used to trim the user's file end.
+        let dir = tempdir().unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        let team = "# Our own agent notes\n\nTabs\tand spaces  ";
+        std::fs::write(&agents, team).unwrap();
+        seed_ide_agent_workflow(dir.path()).unwrap();
+        let written = std::fs::read_to_string(&agents).unwrap();
+        assert!(
+            written.starts_with(&format!("{team}\n\n{AX_SECTION_START}")),
+            "{written}"
+        );
+    }
+
+    #[test]
+    fn a_fenced_example_and_duplicate_blocks_are_left_alone_and_reported() {
+        let dir = tempdir().unwrap();
+        seed_ide_agent_workflow(dir.path()).unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        let seeded = std::fs::read_to_string(&agents).unwrap();
+        let example = format!("```md\n{AX_SECTION_START}\nexample\n{AX_SECTION_END}\n```\n\n");
+        let copy = format!("{AX_SECTION_START}\nour copy\n{AX_SECTION_END}\n");
+        let content = format!("{example}{seeded}\n{copy}");
+        std::fs::write(&agents, &content).unwrap();
+
+        let result = seed_ide_agent_workflow(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&agents).unwrap(), content);
+        assert!(
+            result
+                .kept
+                .iter()
+                .any(|p| p.starts_with("AGENTS.md (1 more ax block")),
+            "{:?}",
+            result.kept
+        );
+        assert!(!result.updated.iter().any(|p| p == "AGENTS.md"));
     }
 
     #[test]
