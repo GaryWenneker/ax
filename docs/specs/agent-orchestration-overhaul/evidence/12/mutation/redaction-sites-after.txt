@@ -1,0 +1,21 @@
+crates/ax-orchestrator/src/events.rs:629 CAUGHT by no_secret_reaches_the_orchestrator_store,
+crates/ax-orchestrator/src/exec.rs:953 CAUGHT by the_context_given_to_the_runtime_is_redacted,
+crates/ax-orchestrator/src/runs.rs:461 CAUGHT by no_secret_reaches_the_orchestrator_store,
+crates/ax-orchestrator/src/runs.rs:483 CAUGHT by a_requeue_reason_is_redacted_in_its_audit_row,
+crates/ax-orchestrator/src/runs.rs:749 CAUGHT by a_note_in_a_run_history_is_redacted,
+crates/ax-orchestrator/src/runs.rs:2061 CAUGHT by a_stored_snapshot_is_redacted_in_the_run_and_its_manifest,
+crates/ax-orchestrator/src/runs.rs:2275 CAUGHT by a_failure_message_is_redacted_in_the_run_error,
+crates/ax-orchestrator/src/runs.rs:2528 CAUGHT by no_secret_reaches_the_orchestrator_store,
+crates/ax-orchestrator/src/runs.rs:3786 CAUGHT by context_reaches_the_run_and_the_snapshot_with_secrets_masked,
+crates/ax-orchestrator/src/workflow.rs:1865 CAUGHT by no_secret_reaches_the_orchestrator_store,
+crates/ax-orchestrator/src/workflow.rs:1866 CAUGHT by declared_inputs_are_checked_at_start_with_the_input_named,
+crates/ax-orchestrator/src/workflow.rs:1960 CAUGHT by a_structured_output_is_validated_and_only_the_object_is_stored,
+crates/ax-orchestrator/src/workflow.rs:1965 SURVIVED
+crates/ax-orchestrator/src/workflow.rs:2060 CAUGHT by a_reject_reason_is_redacted_on_the_approval_node,
+crates/ax-orchestrator/src/workflow.rs:2130 SURVIVED
+crates/ax-orchestrator/src/workflow.rs:2431 SURVIVED
+crates/ax-orchestrator/src/workflow.rs:2914 CAUGHT by an_advance_failure_quoting_a_secret_is_audited_once_redacted,
+crates/ax-orchestrator/src/workflow.rs:3065 CAUGHT by a_reject_reason_is_redacted_on_an_agent_node_waiting_for_run_approval,
+crates/ax-orchestrator/src/workflow.rs:3096 CAUGHT by a_secret_shaped_actor_is_redacted_on_the_nodes_a_cancel_ends,
+crates/ax-orchestrator/src/workflow.rs:3229 CAUGHT by a_secret_shaped_actor_is_redacted_on_the_node_it_retries,
+DONE
