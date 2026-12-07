@@ -122,3 +122,4 @@
 {"ts":"2026-12-07T13:33:13Z","event":"recheck.pass","phase":"P06-C03","sha":"8957af00","tests":{"passed":3274,"failed":0},"clippy":"clean","evidence":"evidence/P06-C03-recheck-8957af0"}
 {"ts":"2026-12-07T13:33:13Z","event":"phase.verified","phase":"P06"}
 {"ts":"2026-12-07T13:34:55Z","event":"phase.start","phase":"P07","plan":"plans/P07-plan.md"}
+{"ts":"2026-12-07T13:51:19Z","event":"round.integrated","round":"P07-R01","commits":["4a266512"]}
