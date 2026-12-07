@@ -43,6 +43,31 @@ use serde::Serialize;
 
 use super::resolve_project_root;
 
+/// The `unsupported` answer to a deferred `ax learned-memory` operation
+/// (`ax_capability::DEFERRED_OPERATIONS`), for the command line `args`
+/// (`args[0]` is the program). `None` for any other command line.
+///
+/// The deferred words are no clap subcommand (P12 decision 3), so clap
+/// would call them a usage error (exit 2); `main` asks this first when
+/// parsing fails and exits 3 with the deferral message instead (P12-R06
+/// F2). The words directly after `learned-memory`, up to the first flag,
+/// are matched: two words (`models list`) before one (`query`).
+pub fn deferred_message(args: &[String]) -> Option<String> {
+    if args.get(1).map(String::as_str) != Some("learned-memory") {
+        return None;
+    }
+    let words: Vec<&str> = args[2..]
+        .iter()
+        .map(String::as_str)
+        .take_while(|word| !word.starts_with('-'))
+        .take(2)
+        .collect();
+    (1..=words.len()).rev().find_map(|n| {
+        let phrase = format!("learned-memory {}", words[..n].join(" "));
+        ax_mcp::capabilities::deferred_by_cli(&phrase).map(|op| op.message())
+    })
+}
+
 #[derive(Subcommand)]
 pub enum LearnedMemoryCommand {
     /// On or off, the limits in force and the store's counts (works while off)
@@ -1374,5 +1399,40 @@ mod tests {
             }),
             "queued job_1 (attempt 2)"
         );
+    }
+
+    fn line(text: &str) -> Vec<String> {
+        text.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// P12-R06 F2: every deferred phrase answers its deferral message; a
+    /// real subcommand, a partial phrase or another command does not.
+    #[test]
+    fn deferred_phrases_answer_their_message() {
+        for (text, action) in [
+            ("ax learned-memory query", "query"),
+            ("ax learned-memory query some words --json", "query"),
+            ("ax learned-memory models list", "models_list"),
+            ("ax learned-memory models activate x", "models_activate"),
+            ("ax learned-memory models rollback", "models_rollback"),
+            ("ax learned-memory benchmark", "benchmark"),
+            ("ax learned-memory enable", "enable"),
+            ("ax learned-memory disable", "disable"),
+            ("ax learned-memory doctor", "doctor"),
+        ] {
+            let message = deferred_message(&line(text)).unwrap_or_else(|| panic!("{text}"));
+            assert!(message.contains(&format!("`{action}`")), "{text}: {message}");
+            assert!(message.contains("deferred to"), "{message}");
+        }
+        for text in [
+            "ax learned-memory status",
+            "ax learned-memory models",
+            "ax learned-memory --json query",
+            "ax memory query",
+            "ax query learned-memory query",
+            "ax",
+        ] {
+            assert_eq!(deferred_message(&line(text)), None, "{text}");
+        }
     }
 }

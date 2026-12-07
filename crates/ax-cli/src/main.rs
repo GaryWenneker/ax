@@ -2622,7 +2622,18 @@ async fn async_main() {
 
     let mut cmd = Cli::command();
     ui::configure_clap(&mut cmd);
-    let matches = cmd.get_matches();
+    let matches = match cmd.try_get_matches_from_mut(std::env::args_os()) {
+        Ok(matches) => matches,
+        Err(e) => {
+            // A deferred `ax learned-memory` operation is no command: it
+            // answers `unsupported` (exit 3) with why, not a usage error.
+            if let Some(message) = commands::learned_memory::deferred_message(&args) {
+                eprintln!("{}", ui::err_line(&message));
+                std::process::exit(ax_mcp::tools::ErrorCode::Unsupported.cli_exit_code());
+            }
+            e.exit()
+        }
+    };
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     if should_refresh_ide_files(&cli.command) {
         commands::upgrade::refresh_cwd_ide_files();

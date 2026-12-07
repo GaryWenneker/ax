@@ -519,6 +519,17 @@ pub(crate) fn strip_for_text_only_client(engine: &mut McpEngine, reply: &mut Val
     }
 }
 
+/// [`strip_for_text_only_client`] for a reply to `client`, whatever client
+/// the engine has (the remote REST adapter, P12-R06 F3).
+pub(crate) fn strip_for_named_client(client: &str, reply: &mut Value) {
+    let choice = std::env::var("AX_MCP_STRUCTURED").ok();
+    if structured_mode(client, render_full(), choice.as_deref()) == StructuredMode::TextOnly {
+        if let Some(reply) = reply.as_object_mut() {
+            reply.remove("structuredContent");
+        }
+    }
+}
+
 async fn call_tool_and_wrap_as(
     engine: &mut McpEngine,
     name: &str,

@@ -7,9 +7,13 @@
 //! to a caller with the admin grant. Every remotely served tool is named
 //! once, under the grant its tier needs; a tool whose actions need
 //! different grants (`ActionSpec::remote`) gets its actions listed; every
-//! other tool is named as not served remotely. Cargo features are named,
-//! not resolved, so the note reads the same in every build: a host serves a
-//! feature-gated tool only when it was built with that feature.
+//! other tool is named as not served remotely.
+//!
+//! This is the one generator of the note (P12-R06 F1). [`remote_note_for`]
+//! takes the host build's feature predicate: a feature-gated tool whose
+//! feature the host was not built with is named as not built, not as
+//! served. [`remote_note`] names the features instead of resolving them, so
+//! it reads the same in every build.
 
 use ax_capability::{ActionSpec, Capability, RemoteTier, CAPABILITIES};
 
@@ -91,20 +95,44 @@ fn tier_grant(tier: RemoteTier) -> Option<ax_capability::RemoteGrant> {
     }
 }
 
+/// Whether a host whose build has `feature_enabled` serves `cap` remotely.
+fn built(cap: &Capability, feature_enabled: &dyn Fn(&str) -> bool) -> bool {
+    cap.served_remotely() && cap.feature.is_none_or(feature_enabled)
+}
+
 /// The remotely served tools by tier group, in registry order. Empty groups
-/// are left out.
+/// are left out. Every feature counts as built.
 pub fn tier_groups() -> Vec<TierGroup> {
+    tier_groups_for(&|_| true)
+}
+
+/// [`tier_groups`] for a host whose build has `feature_enabled`.
+pub fn tier_groups_for(feature_enabled: &dyn Fn(&str) -> bool) -> Vec<TierGroup> {
     tiers()
         .iter()
         .map(|(in_tier, needs)| TierGroup {
             needs: *needs,
             tools: CAPABILITIES
                 .iter()
-                .filter(|c| in_tier(c.remote))
+                .filter(|c| in_tier(c.remote) && built(c, feature_enabled))
                 .map(|c| c.id)
                 .collect(),
         })
         .filter(|g| !g.tools.is_empty())
+        .collect()
+}
+
+/// The remotely served tools that a host whose build lacks their feature
+/// does not serve, with the feature, in registry order.
+pub fn not_built(feature_enabled: &dyn Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    CAPABILITIES
+        .iter()
+        .filter(|c| c.served_remotely())
+        .filter_map(|c| {
+            c.feature
+                .filter(|f| !feature_enabled(*f))
+                .map(|f| (c.id, f))
+        })
         .collect()
 }
 
@@ -119,8 +147,8 @@ pub fn not_remote() -> Vec<&'static str> {
 
 /// Remotely served tools whose actions need different grants than the
 /// tier's default (deferred actions left out).
-fn per_action(cap: &Capability) -> Option<String> {
-    if !cap.served_remotely() || cap.actions.is_empty() {
+fn per_action(cap: &Capability, feature_enabled: &dyn Fn(&str) -> bool) -> Option<String> {
+    if !built(cap, feature_enabled) || cap.actions.is_empty() {
         return None;
     }
     let actions: Vec<&ActionSpec> = cap
@@ -146,12 +174,19 @@ fn ticked(ids: &[&str]) -> String {
         .join(", ")
 }
 
-/// The note: what this host serves to whom, what it does not serve, how to
-/// discover it, and how the chat continues. One paragraph; R02 appends it
-/// to `remote_instructions` after the project line.
+/// The note with every feature named rather than resolved: it reads the
+/// same in every build (`ax instructions`, the docs).
 pub fn remote_note() -> String {
+    remote_note_for(&|_| true)
+}
+
+/// The note a host whose build has `feature_enabled` serves: what it serves
+/// to whom, what it does not serve, how to discover it, and how the chat
+/// continues. One paragraph; `remote_instructions` in
+/// `ax-mcp/src/remote/server.rs` appends it after the project line.
+pub fn remote_note_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     let mut parts: Vec<String> = Vec::new();
-    let groups: Vec<String> = tier_groups()
+    let groups: Vec<String> = tier_groups_for(feature_enabled)
         .iter()
         .map(|g| format!("needs {}: {}", g.needs, ticked(&g.tools)))
         .collect();
@@ -159,7 +194,10 @@ pub fn remote_note() -> String {
         "Served by this host, by the grant a call needs (from the capability registry): {}.",
         groups.join("; ")
     ));
-    let actions: Vec<String> = CAPABILITIES.iter().filter_map(per_action).collect();
+    let actions: Vec<String> = CAPABILITIES
+        .iter()
+        .filter_map(|c| per_action(c, feature_enabled))
+        .collect();
     if !actions.is_empty() {
         parts.push(format!(
             "Per action, the grant each needs: {}.",
@@ -168,13 +206,23 @@ pub fn remote_note() -> String {
     }
     let gated: Vec<String> = CAPABILITIES
         .iter()
-        .filter(|c| c.served_remotely())
+        .filter(|c| built(c, feature_enabled))
         .filter_map(|c| c.feature.map(|f| format!("`{}` (`{f}`)", c.id)))
         .collect();
     if !gated.is_empty() {
         parts.push(format!(
             "Served only by a host built with the feature named: {}.",
             gated.join(", ")
+        ));
+    }
+    let unbuilt: Vec<String> = not_built(feature_enabled)
+        .iter()
+        .map(|(id, f)| format!("`{id}` (`{f}`)"))
+        .collect();
+    if !unbuilt.is_empty() {
+        parts.push(format!(
+            "Not built into this host (it was built without the feature named): {}.",
+            unbuilt.join(", ")
         ));
     }
     parts.push(format!(
@@ -314,6 +362,32 @@ mod tests {
         }
         assert!(!note.contains('\n'), "one paragraph");
         assert_eq!(note, remote_note());
+    }
+
+    /// A host built without a feature names its tools as not built, not
+    /// as served (P12-R06 F1: the build-aware note of the remote host).
+    #[test]
+    fn an_unbuilt_feature_is_named_as_not_built() {
+        let none = |_: &str| false;
+        let note = remote_note_for(&none);
+        let served = sentence(&note, "Served by this host");
+        assert!(!served.contains("`ax_intelligence`"), "{served}");
+        let unbuilt = sentence(&note, "Not built into this host");
+        assert!(
+            unbuilt.contains("`ax_intelligence` (`intelligence`)"),
+            "{unbuilt}"
+        );
+        assert!(!note.contains("Served only by a host built"), "{note}");
+        let served_ids: BTreeSet<&str> = ids(served).into_iter().collect();
+        let expected: BTreeSet<&str> = CAPABILITIES
+            .iter()
+            .filter(|c| c.served_remotely() && c.feature.is_none())
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(served_ids, expected);
+        // Every feature built: the same text as the build-independent note.
+        assert_eq!(remote_note_for(&|_| true), remote_note());
+        assert!(!remote_note().contains("Not built into this host"));
     }
 
     #[test]

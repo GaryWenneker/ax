@@ -38,6 +38,11 @@ use ax_remote_client::capability::{
 };
 use serde_json::{json, Map, Value};
 
+/// The deferred operation named by CLI words after `ax`: the CLI answers it
+/// `unsupported` (exit 3) before clap would call it a usage error
+/// (P12-R06 F2).
+pub use ax_remote_client::capability::deferred_by_cli;
+
 /// The version of the shape of a discovery answer.
 pub const DISCOVERY_VERSION: u32 = 1;
 

@@ -325,11 +325,28 @@ async fn status(app: &Router, method: &str, path: &str) -> (StatusCode, Vec<u8>)
     (status, body)
 }
 
+/// A tool the generic tool route serves in every build: remotely served,
+/// no feature, no dedicated route, read-only (so `GET` reaches the token
+/// check too).
+const SERVED_TOOL: &str = "ax_status";
+
 /// A request path for a route template.
 fn concrete(route: &str) -> String {
     route
         .replace("{project}", "alpha")
         .replace("{action}", "status")
+        .replace("{tool}", SERVED_TOOL)
+}
+
+#[test]
+fn the_tool_a_route_template_is_filled_with_is_served_generically() {
+    let cap = registry::get(SERVED_TOOL).expect("registered");
+    assert!(cap.served_remotely() && cap.feature.is_none() && cap.rest.is_none());
+    assert_eq!(
+        cap.rest_route().as_deref(),
+        Some(concrete(registry::GENERIC_TOOL_ROUTE).replace("/alpha/", "/{project}/").as_str())
+    );
+    assert!(ax_mcp::remote::tools_rest::generic_capability(SERVED_TOOL).is_ok());
 }
 
 const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE"];
@@ -436,6 +453,16 @@ async fn every_route_the_rest_texts_name_is_served_with_its_methods() {
         }
     }
 
+    // The generic tool route, the discovery route and the OpenAPI document
+    // of P12 are named in every build.
+    for route in [
+        registry::GENERIC_TOOL_ROUTE,
+        registry::CAPABILITIES_ROUTE,
+        registry::OPENAPI_ROUTE,
+    ] {
+        assert!(routes.contains_key(route), "{route} is not named: {routes:?}");
+    }
+
     // Each registry REST route is named exactly when its feature is built,
     // and served exactly then.
     for cap in registry::CAPABILITIES {
@@ -484,23 +511,35 @@ mod intelligence {
     async fn the_openapi_path_the_text_names_is_served_and_describes_the_route() {
         let app = app();
         let text = reference::rest::discovery_text_for(&built);
-        let docs: Vec<&str> = backticked(&text)
-            .filter_map(|s| s.strip_prefix("GET "))
-            .filter(|p| p.ends_with(".json"))
+        // The registry document (P12) and the intelligence route's own.
+        let docs: BTreeSet<&str> = backticked(&text)
+            .map(|s| s.strip_prefix("GET ").unwrap_or(s))
+            .filter(|p| p.starts_with('/') && p.ends_with(".json"))
             .collect();
-        assert_eq!(docs, ["/v1/openapi/intelligence.json"], "{text}");
-        let (code, body) = status(&app, "GET", docs[0]).await;
+        let intelligence_doc = "/v1/openapi/intelligence.json";
+        assert_eq!(
+            docs,
+            BTreeSet::from([registry::OPENAPI_ROUTE, intelligence_doc]),
+            "{text}"
+        );
+        for doc in &docs {
+            let (code, _) = status(&app, "GET", doc).await;
+            assert_eq!(code, StatusCode::OK, "{doc}: no token is needed");
+        }
+        let (code, body) = status(&app, "GET", intelligence_doc).await;
         assert_eq!(code, StatusCode::OK, "no token is needed for the document");
         let served: Value = serde_json::from_slice(&body).expect("JSON");
         assert_eq!(served, openapi());
         let paths = served["paths"].as_object().expect("paths");
-        assert!(paths.contains_key(docs[0]));
+        assert!(paths.contains_key(intelligence_doc));
         // The intelligence document describes its own route; the document
         // generated from the registry (P12) describes every REST mapping.
         let (code, body) = status(&app, "GET", registry::OPENAPI_ROUTE).await;
         assert_eq!(code, StatusCode::OK, "no token is needed for the document");
         let generated: Value = serde_json::from_slice(&body).expect("JSON");
+        assert_eq!(&generated, ax_mcp::remote::tools_rest::openapi());
         let generated = generated["paths"].as_object().expect("paths");
+        assert!(generated.contains_key(intelligence_doc));
         for cap in registry::CAPABILITIES {
             let Some(mapping) = cap.rest else {
                 continue;

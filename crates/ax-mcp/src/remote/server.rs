@@ -2746,12 +2746,16 @@ pub(super) async fn post_request(
     let durable_branch = durable_branch(request.params.as_ref());
     let method = request.method.clone();
     let params = request.params.take().unwrap_or(Value::Null);
+    // A REST call names its client on every request; it must not become the
+    // client of the engine its MCP traffic shares (P12-R06 F3).
+    let pinned = pinned_client(&mut engine.engine, &params);
     let (outcome, mut engine) = if let Some((lock, slot)) = mutation {
         // An index run must finish even when this request times out or the
         // client goes away: a run dropped halfway leaves a mix of old and new
         // rows and its file lock held. The task keeps the session and its request slot
         // until it is done.
         let running = state.admin_running.clone().read_owned().await;
+        let task_pinned = pinned.clone();
         let mut task = tokio::spawn(async move {
             let _held = (permit, principal_permit, slot, running);
             let _exclusive = lock.write_owned().await;
@@ -2761,6 +2765,7 @@ pub(super) async fn post_request(
                 handle_request(&mut engine.engine, &method, params),
             )
             .await;
+            restore_client(&mut engine.engine, task_pinned);
             (outcome, engine)
         });
         match tokio::time::timeout(timeout, &mut task).await {
@@ -2825,7 +2830,9 @@ pub(super) async fn post_request(
             uploader,
             handle_request(&mut engine.engine, &method, params),
         );
-        match tokio::time::timeout(timeout, call).await {
+        let finished = tokio::time::timeout(timeout, call).await;
+        restore_client(&mut engine.engine, pinned.clone());
+        match finished {
             Ok(outcome) => (outcome, engine),
             Err(_) => return error(StatusCode::GATEWAY_TIMEOUT, "Ax tool timed out"),
         }
@@ -2872,9 +2879,35 @@ pub(super) async fn post_request(
     }
     register_handles(&state, &owner, &mut value, durable_branch);
     if request.method == "tools/call" {
-        crate::server::strip_for_text_only_client(&mut engine.engine, &mut value);
+        match pinned {
+            // The engine's client was restored; the reply is for the REST client.
+            Some(_) => crate::server::strip_for_named_client(
+                super::tools_rest::REST_CLIENT_NAME,
+                &mut value,
+            ),
+            None => crate::server::strip_for_text_only_client(&mut engine.engine, &mut value),
+        }
     }
     rpc(request.id, Ok(value))
+}
+
+/// The engine's client name before a REST call (`REST_CLIENT_NAME` in its
+/// `_meta`), so [`restore_client`] can put it back; `None` for any other
+/// request. A modern request sets the engine's client name
+/// (`handle_request`), and the engine of a principal and project is shared
+/// by its MCP and REST traffic: without this, an MCP client that sends no
+/// `clientInfo` after a REST call would get the REST client's reply shape
+/// (P12-R02 limitation, P12-R06 F3).
+fn pinned_client(engine: &mut McpEngine, params: &Value) -> Option<String> {
+    (crate::protocol::client_name(params) == Some(super::tools_rest::REST_CLIENT_NAME))
+        .then(|| engine.policy_sessions().client_name().to_owned())
+}
+
+/// Puts back the client name [`pinned_client`] saved.
+fn restore_client(engine: &mut McpEngine, pinned: Option<String>) {
+    if let Some(name) = pinned {
+        engine.policy_sessions().set_client_name(&name);
+    }
 }
 
 /// `Err` with `response`, boxed: a `Response` is large.
@@ -2926,77 +2959,18 @@ fn parse_request(body: &[u8]) -> Result<JsonRpcRequest, Box<Response>> {
     Ok(request)
 }
 
-/// The server instructions a remote client gets, from `initialize` or `server/discover`.
+/// The server instructions a remote client gets, from `initialize` or
+/// `server/discover`: the base instructions, the project sentence, and the
+/// remote note. The note has one generator,
+/// `ax_policy::instructions::remote_note::remote_note_for`, resolved for the
+/// features this host was built with (P12-R06 F1); only the sentence that
+/// names this project is written here.
 fn remote_instructions(base: &str, project: &str) -> String {
-    format!("{base}\n{}", remote_note(project))
-}
-
-/// `a`, `a and b`, `a, b and c`.
-fn spoken_list(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
-/// The remote note of the server instructions, derived from the registry
-/// tiers of this build: who may call what, and what no remote host serves.
-/// P12-R05 generates this note in ax-policy (`instructions/remote_note.rs`)
-/// from the same registry; until this call site moves there, the facts are
-/// derived here so they cannot drift from the gates above.
-fn remote_note(project: &str) -> String {
-    let built: Vec<&capability::Capability> = super::tools_rest::served_capabilities().collect();
-    let named = |pred: &dyn Fn(&capability::Capability) -> bool| -> Vec<String> {
-        built
-            .iter()
-            .filter(|cap| pred(**cap))
-            .map(|cap| format!("`{}`", cap.id))
-            .collect()
-    };
-    let writes = named(&|cap: &capability::Capability| cap.remote == RemoteTier::Write);
-    let action_writes = named(&|cap: &capability::Capability| {
-        matches!(cap.remote, RemoteTier::Context | RemoteTier::ContextGated)
-            && matches!(cap.action_writes, capability::ActionWrites::PerAction(_))
-    });
-    let admins = named(&|cap: &capability::Capability| cap.remote.is_admin());
-    let lower = named(&|cap: &capability::Capability| {
-        cap.remote.is_admin()
-            && cap
-                .actions
-                .iter()
-                .any(|action| action.remote != capability::RemoteGrant::Admin)
-    });
-    let own_gate =
-        named(&|cap: &capability::Capability| matches!(cap.remote, RemoteTier::RemoteOnly(_)));
-    let local: Vec<String> = capability::CAPABILITIES
-        .iter()
-        .filter(|cap| !cap.served_remotely())
-        .map(|cap| format!("`{}`", cap.id))
-        .collect();
-    let mut write_text = spoken_list(&writes);
-    if !action_writes.is_empty() {
-        write_text.push_str(&format!(
-            ", and the write actions of {}",
-            spoken_list(&action_writes)
-        ));
-    }
-    let lower_text = if lower.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " (some actions of {} need a lower grant)",
-            spoken_list(&lower)
-        )
-    };
     let discovery = capability::CAPABILITIES_ROUTE.replace("{project}", project);
-    format!(
-        "Remote project: {project}. Context tools work with any project grant. Writes ({write_text}) need ax:write and an explicit project write grant. Admin tools ({}) need ax:admin and an explicit admin grant on this project{lower_text}. The remote-only management tools ({}) check their own grant. Local-only tools ({} in this build, among them {}) are unavailable remotely. `ax_capabilities` (REST `GET {discovery}`) reports each tool's state for this connection. Use the session returned by preflight; a new preflight without it starts a new chat.",
-        spoken_list(&admins),
-        spoken_list(&own_gate),
-        local.len(),
-        spoken_list(&local[..local.len().min(3)]),
-    )
+    let note = ax_policy::instructions::remote_note::remote_note_for(
+        &super::tools_rest::feature_built,
+    );
+    format!("{base}\nRemote project: {project} (discovery: `GET {discovery}`). {note}")
 }
 
 /// Refuses a modern request whose transport headers are missing or disagree
@@ -3252,6 +3226,18 @@ fn validated_call_args(
     }
     let mut args = crate::request_context::public_args(args);
     let object = args.as_object_mut().expect("object checked");
+    // An alias names the chat as `session` does (checked above: one id at
+    // most). The chat handling reads `session` only, so without this a
+    // chat continued under an alias (an MCP chat moved to REST) would start
+    // a new one (P12-R06).
+    if !object.contains_key(CHAT_ID_KEYS[0]) {
+        if let Some(value) = CHAT_ID_KEYS[1..]
+            .iter()
+            .find_map(|key| object.get(*key).cloned())
+        {
+            object.insert(CHAT_ID_KEYS[0].to_owned(), value);
+        }
+    }
     // Local windows cannot influence a remote conversation's identity.
     object.remove("window_id");
     // Provider routing keys this project by the host's configured id
