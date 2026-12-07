@@ -1,0 +1,5 @@
+{"round":"P06-R04","phase":"P06","step":"surfaces","base":"c328dbec","agent_commits":["9f31368b"],"integrated":["924d3998"],
+ "surfaces":"service.rs (gate before every action except status; status creates nothing); CLI ax learned-memory status|consolidate|show|conflicts [resolve] --json; MCP ax_learned_memory (Unlisted; reads any project grant, consolidate/resolve Admin); ErrorCode::from_knowledge_code; docs/LEARNED_MEMORY.md + site reference (source only)",
+ "decided":{"registry id":"ax_learned_memory (registry requires ax_ prefix)","not_found":"Invalid (no NotFound in taxonomy)","resolve":"full refresh_all (single-record refresh not available; cost recorded)"},
+ "for_R05":["local caller principal is None, so a private record is invisible even to its local author: map the local CLI/stdio caller to the local author identity used for memories","REST reference: note that ax_learned_memory read actions are open to readers"],
+ "unverified":"no compiler run (owner rule)","builds_run":[]}
