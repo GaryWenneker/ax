@@ -1,0 +1,4 @@
+{"round":"P06-R01","phase":"P06","step":"core","base":"15026b16","agent_commits":["b28ca40d"],"integrated":["0a1dd370"],
+ "crate":"crates/ax-knowledge (model, canonical, sources contract, schema, store, project, config, transfer); no new external crates; hand-written Cargo.lock entry",
+ "decided":{"ax home":"<home>/.ax/learned-memory/<key>/knowledge/knowledge.db (as ~/.ax/intelligence.db)","project key":"offline identity until P12 provides replication id mapping","workspace dependency entry":"kept for R04","store invariants":"lineage rebuilt by store; training_eligible forced false unless active+verified+not instruction-like+<=Internal+project-readable; statement dropped on invalidation/quarantine (CHECK); events append-only (triggers)"},
+ "unverified":"no compiler run (owner rule)","builds_run":[]}
