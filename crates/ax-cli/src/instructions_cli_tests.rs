@@ -227,6 +227,13 @@ fn every_command_the_instructions_name_is_in_the_clap_tree() {
             "ax learned-memory dataset show <dataset_version>",
             "ax learned-memory dataset validate <dataset_version>",
             "ax learned-memory dataset build --dry-run",
+            // P08-R04: and its training and evaluation commands.
+            "ax learned-memory hardware",
+            "ax learned-memory train --dry-run",
+            "ax learned-memory train status",
+            "ax learned-memory train cancel <job_id>",
+            "ax learned-memory evaluate --dataset <dataset_version>",
+            "ax learned-memory feasibility",
         ] {
             assert!(
                 checked.contains(expected),

@@ -29,6 +29,9 @@
 //!   the feasibility record (P08.H; `not_measured` under OD-26).
 //! - [`runner`]: runs a job (spawn, protocol, limits, cancellation,
 //!   recovery, packaging).
+//! - [`service`]: the one service behind `ax learned-memory hardware |
+//!   train | evaluate | feasibility` and the matching `ax_learned_memory`
+//!   actions (gates, authorisation, defaults, background start).
 //! - [`error`]: the error type, with the knowledge layer's codes.
 //!
 //! The runner (spawn, limits, cancellation; P08-R02), the evaluation
@@ -87,6 +90,7 @@ pub mod models;
 pub mod package;
 pub mod protocol;
 pub mod runner;
+pub mod service;
 
 pub use config::{
     current_training_gate, load_training_config, resolve_training_config, training_gate,
@@ -119,4 +123,8 @@ pub use runner::{
     cancel_job, recover, run_job, CancelOutcome, CancelToken, DatasetSource, DatasetVerdict,
     JobOutcome, P07Datasets, RecoveryReport, RunHooks, RunObserver, RunOptions, RunRequest,
     RunUpdate,
+};
+pub use service::{
+    EvaluateResult, FeasibilityResult, HardwareResult, TrainInput, TrainPlan, TrainStarted,
+    TrainStatusResult,
 };

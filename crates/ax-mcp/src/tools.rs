@@ -6184,8 +6184,10 @@ pub fn intelligence_writes(args: &Value) -> bool {
 }
 
 /// `ax_learned_memory` actions that only read. `dataset_list`,
-/// `dataset_show` and `dataset_validate` (P07) read with any project grant;
-/// `dataset_build` is not here, so it is admin.
+/// `dataset_show` and `dataset_validate` (P07), and `hardware`,
+/// `train_status` and `feasibility` (P08) read with any project grant;
+/// `dataset_build`, `train`, `train_cancel` and `evaluate` are not here, so
+/// they are admin.
 pub const LEARNED_MEMORY_READ_ACTIONS: &[&str] = &[
     "status",
     "show",
@@ -6193,12 +6195,15 @@ pub const LEARNED_MEMORY_READ_ACTIONS: &[&str] = &[
     "dataset_list",
     "dataset_show",
     "dataset_validate",
+    "hardware",
+    "train_status",
+    "feasibility",
 ];
 
 /// Whether an `ax_learned_memory` call needs the remote admin grant: every
 /// call without an explicit read action (fail closed), so `consolidate`,
-/// `resolve`, `dataset_build` and any unknown action are admin. Locally a
-/// missing action is `status`.
+/// `resolve`, `dataset_build`, `train`, `train_cancel`, `evaluate` and any
+/// unknown action are admin. Locally a missing action is `status`.
 pub fn learned_memory_admin(args: &Value) -> bool {
     !args
         .get("action")
@@ -6253,9 +6258,21 @@ fn learned_memory_status_text(report: &ax_knowledge::StatusReport) -> String {
 /// with the knowledge error code, which [`error_code_for`] maps to the
 /// taxonomy. A remote caller's principal decides owner-only records, and a
 /// remote answer carries no local path.
+///
+/// Training and evaluation (P08, `ax_training::service`): `hardware` works
+/// while learned memory is off; `train_status`, `feasibility`, `evaluate`
+/// and `train_cancel` need learned memory; `train` needs the training gate
+/// (an external trainer configured on the machine). `train` starts the job
+/// in a background task and returns `{job_id, state}` once it is queued;
+/// the runner's project run lock refuses a second job (`busy`). It never
+/// takes the hardware override: `allowUnsupportedHardware` is refused, and
+/// the service runs with the default options. The trainer's own text is
+/// never returned.
 async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     use ax_knowledge::service::{self, ServiceCaller};
-    use ax_knowledge::{ConflictState, KnowledgeError, RunOptions};
+    use ax_knowledge::{ConflictState, KnowledgeError, Locations, RunOptions};
+    use ax_training::service as training;
+    use ax_training::{Hyperparameters, TrainingError};
 
     let remote = crate::offline_tool::is_remote_call();
     // A remote caller reads as its remote principal. The stdio server has
@@ -6269,6 +6286,15 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
     let root = ax.project_root();
     let pool = ax.db_pool();
     let failed = |error: KnowledgeError| error.to_string();
+    // `TrainingError` reads `<code>: <message>` with the same codes.
+    let trained = |error: TrainingError| error.to_string();
+    let optional = |key: &str| -> Result<Option<String>, String> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(format!("{key} must be text")),
+        }
+    };
     let flag = |key: &str| -> Result<bool, String> {
         match params.get(key) {
             None | Some(Value::Null) => Ok(false),
@@ -6470,15 +6496,171 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
                 serde_json::to_value(built).map_err(|e| e.to_string())?,
             )
         }
+        "hardware" => {
+            let report = training::hardware(root).await.map_err(trained)?;
+            let support: Vec<String> = report
+                .support
+                .iter()
+                .map(|method| {
+                    if method.state.is_supported() {
+                        format!("{} supported", method.method)
+                    } else {
+                        format!("{} unsupported: {}", method.method, method.state.reason())
+                    }
+                })
+                .collect();
+            let text = format!(
+                "Training is {}{}. {} {}, {} cores; {}.",
+                if report.training_enabled { "on" } else { "off" },
+                report
+                    .training_off_reason
+                    .as_deref()
+                    .map(|reason| format!(" ({reason})"))
+                    .unwrap_or_default(),
+                report.hardware.os,
+                report.hardware.arch,
+                report.hardware.cpu_cores,
+                support.join("; ")
+            );
+            (
+                text,
+                serde_json::to_value(report).map_err(|e| e.to_string())?,
+            )
+        }
+        "train_status" => {
+            let job = optional("job")?;
+            let status = training::train_status(root, pool, job.as_deref(), &caller)
+                .await
+                .map_err(trained)?;
+            let text = match (job.as_deref(), status.jobs.as_slice()) {
+                (Some(_), [one]) => format!(
+                    "{}: {}, attempt {}{}.",
+                    one.job_id,
+                    one.state,
+                    one.attempt,
+                    one.failure_reason
+                        .map(|reason| format!(", failed: {reason}"))
+                        .unwrap_or_default()
+                ),
+                (_, jobs) => format!(
+                    "{} training jobs; training is {}.",
+                    jobs.len(),
+                    if status.training_enabled { "on" } else { "off" }
+                ),
+            };
+            (
+                text,
+                serde_json::to_value(status).map_err(|e| e.to_string())?,
+            )
+        }
+        "train" => {
+            // The hardware override is a local CLI flag only (P08-R02).
+            for key in ["allowUnsupportedHardware", "allow_unsupported_hardware"] {
+                if params.get(key).is_some() {
+                    return Err(format!(
+                        "invalid: {key} is not accepted here; it is an operator override of the local CLI only"
+                    ));
+                }
+            }
+            let hyperparameters = match params.get("hyperparameters") {
+                None | Some(Value::Null) => Hyperparameters::empty(),
+                Some(value) => Hyperparameters::from_value(value.clone()).map_err(trained)?,
+            };
+            let seed = match params.get("seed") {
+                None | Some(Value::Null) => 0,
+                Some(value) => value
+                    .as_u64()
+                    .ok_or_else(|| "seed must be a whole number".to_string())?,
+            };
+            let input = training::TrainInput {
+                dataset_version: optional("version")?,
+                base_model_id: optional("model")?,
+                hyperparameters,
+                seed,
+            };
+            let started =
+                training::start_train_in(&Locations::current(), root, pool, &input, &caller)
+                    .await
+                    .map_err(trained)?;
+            let text = format!(
+                "Job {} is {} (attempt {}) on {}; follow it with train_status.",
+                started.job_id, started.state, started.attempt, started.dataset_version
+            );
+            (
+                text,
+                serde_json::to_value(started).map_err(|e| e.to_string())?,
+            )
+        }
+        "train_cancel" => {
+            let job = required("job")?;
+            let cancelled = training::train_cancel(root, pool, &job, &caller)
+                .await
+                .map_err(trained)?;
+            let text = format!(
+                "{}: {}{}.",
+                cancelled.record.job_id,
+                cancelled.record.state,
+                if cancelled.runner_alive {
+                    "; the trainer gets its grace period, then is stopped"
+                } else {
+                    ""
+                }
+            );
+            (
+                text,
+                serde_json::to_value(cancelled).map_err(|e| e.to_string())?,
+            )
+        }
+        "evaluate" => {
+            let version = optional("version")?;
+            let evaluated = training::evaluate(root, pool, version.as_deref(), &caller)
+                .await
+                .map_err(trained)?;
+            let text = format!(
+                "Evaluation {} of {}: {} {} items; feasibility {} ({}).",
+                evaluated.report.eval_id,
+                evaluated.report.dataset_version,
+                evaluated.report.item_count,
+                evaluated.report.set_partition,
+                evaluated.feasibility.state,
+                evaluated.feasibility.reason
+            );
+            (
+                text,
+                serde_json::to_value(evaluated).map_err(|e| e.to_string())?,
+            )
+        }
+        "feasibility" => {
+            let result = training::feasibility(root, pool, &caller)
+                .await
+                .map_err(trained)?;
+            let text = match &result.record {
+                Some(record) => format!(
+                    "Feasibility {} ({}; decided by {}); {} evaluations.",
+                    record.state,
+                    record.reason,
+                    record.decided_by,
+                    result.evaluations.len()
+                ),
+                None => "No feasibility record yet; evaluate records one.".to_string(),
+            };
+            (
+                text,
+                serde_json::to_value(result).map_err(|e| e.to_string())?,
+            )
+        }
         other => {
             return Err(format!(
-                "unknown action {other}: use status, consolidate, show, conflicts, resolve, dataset_list, dataset_show, dataset_validate or dataset_build"
+                "unknown action {other}: use status, consolidate, show, conflicts, resolve, dataset_list, dataset_show, dataset_validate, dataset_build, hardware, train, train_status, train_cancel, evaluate or feasibility"
             ))
         }
     };
     if remote {
         if let Some(object) = value.as_object_mut() {
             object.remove("store_path");
+            // P08: evaluation and feasibility file locations.
+            object.remove("report_path");
+            object.remove("feasibility_path");
             if let Some(outcome) = object.get_mut("outcome").and_then(Value::as_object_mut) {
                 outcome.remove("dataset_dir");
             }

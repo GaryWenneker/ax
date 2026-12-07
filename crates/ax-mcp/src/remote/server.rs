@@ -821,9 +821,10 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     if name == "ax_memory_manage" {
         return write || !memory_manage_writes(args);
     }
-    // Learned memory (P06, P07): status, show, conflicts, dataset_list,
-    // dataset_show and dataset_validate read with any project grant; every
-    // other call (dataset_build and a missing action included) is admin only
+    // Learned memory (P06, P07, P08): status, show, conflicts, dataset_list,
+    // dataset_show, dataset_validate, hardware, train_status and feasibility
+    // read with any project grant; every other call (dataset_build, train,
+    // train_cancel, evaluate and a missing action included) is admin only
     // and reaches the tool through `admin_tool_permitted`.
     if name == "ax_learned_memory" {
         return !crate::tools::learned_memory_admin(args);
@@ -1907,9 +1908,13 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
 /// a dry run): it then runs alone on the project. A dataset dry run writes
 /// nothing (its reflections store is opened read-only or is a temporary
 /// one) and holds only the project's own build lock, so it does not.
+/// Training (P08): `train` (it creates and starts a job; the job itself runs
+/// on in the background under the runner's own run lock), `train_cancel`
+/// (it changes a job) and `evaluate` (it writes the evaluation report and
+/// the feasibility record) run alone on the project as well.
 fn learned_memory_mutates(args: &Value) -> bool {
     match args.get("action").and_then(Value::as_str) {
-        Some("consolidate" | "resolve") => true,
+        Some("consolidate" | "resolve" | "train" | "train_cancel" | "evaluate") => true,
         Some("dataset_build") => args.get("dryRun").and_then(Value::as_bool) != Some(true),
         _ => false,
     }
@@ -1966,8 +1971,8 @@ fn client_tool_permitted(
         "ax_offline" => "memory:write",
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
         "ax_memory_manage" => "memory:read",
-        // The admin grant decides consolidate, resolve and dataset_build
-        // afterwards; a client token never holds it.
+        // The admin grant decides consolidate, resolve, dataset_build, train,
+        // train_cancel and evaluate afterwards; a client token never holds it.
         "ax_learned_memory" if crate::tools::learned_memory_admin(args) => "memory:write",
         "ax_learned_memory" => "memory:read",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
@@ -4105,9 +4110,9 @@ mod registry_tier_tests {
         // Present only in a build with the `intelligence` feature. Admin for
         // every action; a write action also runs alone on the project.
         "ax_intelligence",
-        // P06, P07: admin for consolidate, resolve and dataset_build; status,
-        // show, conflicts and the dataset reads read with any project grant
-        // (`tool_permitted`).
+        // P06, P07, P08: admin for consolidate, resolve, dataset_build, train,
+        // train_cancel and evaluate; status, show, conflicts, the dataset reads,
+        // hardware, train_status and feasibility read with any project grant (`tool_permitted`).
         "ax_learned_memory",
     ];
     const OLD_ADMIN_MUTATING_TOOLS: &[&str] = &[
@@ -4334,10 +4339,11 @@ mod registry_tier_tests {
         }
     }
 
-    /// P06, P07: learned-memory reads (the dataset reads included) need only
-    /// a project grant (and `memory:read` on a client token); consolidate,
-    /// resolve and dataset_build need the admin grant, and a call without a
-    /// read action is treated as admin (fail closed).
+    /// P06, P07, P08: learned-memory reads (the dataset reads, hardware,
+    /// train_status and feasibility included) need only a project grant (and
+    /// `memory:read` on a client token); consolidate, resolve, dataset_build,
+    /// train, train_cancel and evaluate need the admin grant, and a call
+    /// without a read action is treated as admin (fail closed).
     #[test]
     fn learned_memory_reads_with_any_grant_and_changes_need_admin() {
         let name = "ax_learned_memory";
@@ -4350,6 +4356,9 @@ mod registry_tier_tests {
             "dataset_list",
             "dataset_show",
             "dataset_validate",
+            "hardware",
+            "train_status",
+            "feasibility",
         ] {
             let args = json!({ "action": action });
             for write in [false, true] {
@@ -4369,6 +4378,11 @@ mod registry_tier_tests {
             json!({"action": "resolve", "conflictId": "c", "resolution": "r"}),
             json!({"action": "dataset_build"}),
             json!({"action": "dataset_build", "dryRun": true, "seed": 3}),
+            json!({"action": "train"}),
+            json!({"action": "train", "version": "ds_1", "seed": 2}),
+            json!({"action": "train_cancel", "job": "job_1"}),
+            json!({"action": "evaluate"}),
+            json!({"action": "evaluate", "version": "ds_1"}),
             json!({"action": "something_new"}),
         ] {
             for write in [false, true] {
@@ -4397,6 +4411,14 @@ mod registry_tier_tests {
             &json!({"action": "dataset_build", "dryRun": true})
         ));
         assert!(!admin_call_mutates(name, &json!({})));
+        // P08: starting or cancelling a job and writing an evaluation run
+        // alone on the project.
+        for action in ["train", "train_cancel", "evaluate"] {
+            assert!(
+                admin_call_mutates(name, &json!({ "action": action })),
+                "{action}"
+            );
+        }
     }
 
     /// P02-I-F003: the client scope of `ax_intelligence` is explicit, and a

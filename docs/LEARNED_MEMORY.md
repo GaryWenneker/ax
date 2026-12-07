@@ -39,8 +39,9 @@ Project (`ax.json`), to switch it off for one project:
 A project file cannot switch it on when the machine has it off. A config file
 that cannot be read or parsed counts as off, with a warning in `status`.
 
-While learned memory is off, only `status` works. Every other action fails
-with the error code `prohibited` (CLI exit 8), and nothing is created.
+While learned memory is off, only `status` and `hardware` work. Every other
+action fails with the error code `prohibited` (CLI exit 8), and nothing is
+created.
 
 ### Limits
 
@@ -421,6 +422,125 @@ is not always empty: a temporal item names the superseded record of a
 supersession pair, and when that record is owner-only or above Internal the
 validator rejects the item, which is counted there (only the total, never
 which records).
+
+## Training (optional, off by default)
+
+Training is plumbing only in this release (owner decision OD-26): **no model
+has been trained, downloaded or activated**. ax can run an external trainer
+on a reflection dataset and package what it produces as a draft adapter, and
+nothing more. The machine this was built on has no capable hardware, so the
+learned side of the feasibility gate is not measured, and the phases that
+would register, serve and activate adapters (P09 to P11) are deferred.
+
+Training needs all of these, in the machine config `~/.ax/config.json` (a
+project's `ax.json` may only switch training off or lower a limit):
+
+- learned memory on (see [Turning it on](#turning-it-on));
+- `learnedMemory.training.enabled: true`;
+- `learnedMemory.training.trainer.command`: the argv of an external trainer
+  program, run without a shell;
+- at least one entry in `learnedMemory.training.baseModels`: an id, an exact
+  revision hash, a known licence, a local path that exists, the parameter
+  count and the format. Nothing is downloaded.
+
+```json
+{
+  "memoryProviders": { "enabled": true, "providers": { "learned": true } },
+  "learnedMemory": {
+    "training": {
+      "enabled": true,
+      "trainer": { "command": ["/opt/trainer/bin/train"] },
+      "baseModels": [
+        { "id": "local/base", "revision": "<40 or 64 hex digits>", "licence": "apache-2.0",
+          "path": "/models/base", "parameters": 1500000000, "format": "safetensors" }
+      ]
+    }
+  }
+}
+```
+
+The limits (`maxMemoryMb`, `maxWallSeconds`, `maxOutputBytes`,
+`maxParallelJobs` clamped to 1, `cancelGraceSeconds`) are enforced from
+outside the trainer. External training (`allowExternalTraining`) is always
+refused.
+
+How a job runs:
+
+- ax writes one JSON request on the trainer's stdin and reads one JSON event
+  per line from its stdout (protocol version 1). The request names the train
+  and validation item files of one dataset only; the test and held-out items
+  are never passed. The trainer runs in its own process group, at low
+  priority, in a clean environment without proxy or credential variables.
+- The job id is a hash of the project, dataset, base model revision, method,
+  hyperparameters and seed, so an identical job is refused as a duplicate.
+  One job runs per project at a time (a run lock); a second start fails with
+  `busy`.
+- States: `queued`, `running`, `cancelling`, then `succeeded`, `failed` or
+  `cancelled`. A failed or cancelled job can run again as a new attempt that
+  resumes from its last checkpoint. A job whose runner died is closed as
+  `failed (interrupted)` by the next run or cancel.
+- A finished job leaves a draft adapter with an `adapter.json` manifest
+  (base model revision, dataset manifest hash, checksum, metrics). Its state
+  is always `draft`; nothing reads it for inference and there is no
+  activation path.
+- The trainer's own error text and log stay on the machine
+  (`jobs/<job_id>/trainer.log`); no command or answer returns them.
+
+| CLI | MCP (`ax_learned_memory`) | Remote grant |
+|---|---|---|
+| `ax learned-memory hardware [--json]` | `action: "hardware"` | any project grant |
+| `ax learned-memory train [--dataset V] [--model ID] [--seed N] [--param NAME=VALUE]... [--dry-run] [--allow-unsupported-hardware] [--json]` | `action: "train"`, `version`, `model`, `seed`, `hyperparameters` | admin |
+| `ax learned-memory train status [JOB] [--json]` | `action: "train_status"`, `job` | any project grant |
+| `ax learned-memory train cancel JOB [--json]` | `action: "train_cancel"`, `job` | admin |
+
+- `hardware` works while learned memory is off. It reports the operating
+  system, CPU cores, memory, Apple Silicon unified memory and NVIDIA GPUs
+  (when `nvidia-smi` is on the path), whether each method is supported
+  against `maxMemoryMb` and why not, the limits, the configured base model
+  ids, and why training is off.
+- `train` defaults to the newest built dataset and, when exactly one is
+  configured, the one base model. On the CLI it runs the job to its end and
+  prints progress on stderr; Ctrl-C cancels it gracefully. A job that does
+  not succeed exits 5 (`unavailable`). `--dry-run` runs every check (gate,
+  model, hardware, the full dataset validation, the inputs) and prints the
+  request the trainer would get, without a job, a lock or a process.
+- Over MCP, `train` starts the job in the background and answers
+  `{job_id, state: "queued"}` at once; follow it with `train_status`. When
+  the server process ends first, the job is recovered as interrupted.
+- On unsupported hardware a run is refused (`prohibited`,
+  `unsupported_hardware`). `--allow-unsupported-hardware` is an operator
+  override of the local CLI only; the MCP action refuses it.
+- `train_cancel` needs learned memory but not the training gate, so a job
+  can always be stopped. A running trainer gets a `cancel` line and the
+  grace period, then its process group is stopped.
+
+## Evaluation and feasibility
+
+The feasibility gate asks whether a learned model is worth it compared with
+the strongest retrieval baseline. Under OD-26 only the baseline can be
+measured, so the gate is recorded as **`not_measured` (no capable
+hardware)**, decided by OD-26, and it cannot become `positive` without a
+measured learned-side result.
+
+| CLI | MCP (`ax_learned_memory`) | Remote grant |
+|---|---|---|
+| `ax learned-memory evaluate [--dataset V] [--json]` | `action: "evaluate"`, `version` | admin |
+| `ax learned-memory feasibility [--json]` | `action: "feasibility"` | any project grant |
+
+- `evaluate` takes a dataset's held-out items (its test items when it has
+  none), asks the existing memory recall each question, and scores whether a
+  source memory of the cited evidence comes back: Recall@1/3/5/10, MRR,
+  evidence coverage, abstention precision and recall, latency P50/P95, with
+  bootstrap 95% intervals. The learned system is listed as not measured.
+  It needs learned memory, not the training gate, and only runs when the
+  dataset validates for the caller (built, not revoked, every cited record
+  unchanged and readable by the caller). It writes
+  `evaluations/<eval_id>.json` and `evaluations/feasibility.json` under the
+  project's learned-memory folder. Reports hold ids, counts and metrics,
+  never question or answer text.
+- `feasibility` shows the recorded gate with the baseline summary, and the
+  ids of the stored evaluations.
+- Remote answers carry no local paths.
 
 ## Limitations
 

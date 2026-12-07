@@ -118,6 +118,8 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
         "ax_policy_capture" => matches!(action, None | Some("propose")),
         "ax_lsp" => matches!(action, None | Some("status")),
         // P07-C01-B F07: the dataset reads, and a dataset build preview.
+        // P08-R04: hardware, train_status and feasibility only read; train,
+        // train_cancel and evaluate (it writes reports) are operations.
         "ax_learned_memory" => {
             matches!(
                 action,
@@ -128,6 +130,9 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
                         | "dataset_list"
                         | "dataset_show"
                         | "dataset_validate"
+                        | "hardware"
+                        | "train_status"
+                        | "feasibility"
                 )
             ) || (action == Some("dataset_build")
                 && args.get("dryRun").and_then(Value::as_bool) == Some(true))
@@ -206,6 +211,14 @@ mod tests {
                 "ax_learned_memory",
                 json!({"action": "dataset_build", "dryRun": true}),
             ),
+            // P08-R04: the training and evaluation reads.
+            ("ax_learned_memory", json!({"action": "hardware"})),
+            ("ax_learned_memory", json!({"action": "train_status"})),
+            (
+                "ax_learned_memory",
+                json!({"action": "train_status", "job": "job_1"}),
+            ),
+            ("ax_learned_memory", json!({"action": "feasibility"})),
         ] {
             assert!(read_only_call(name, &args), "{name} {args}");
         }
@@ -239,6 +252,12 @@ mod tests {
                 "ax_learned_memory",
                 json!({"action": "dataset_build", "dryRun": false}),
             ),
+            ("ax_learned_memory", json!({"action": "train"})),
+            (
+                "ax_learned_memory",
+                json!({"action": "train_cancel", "job": "job_1"}),
+            ),
+            ("ax_learned_memory", json!({"action": "evaluate"})),
             ("ax_preflight", json!({})),
             ("ax_stash", json!({})),
             ("ax_future_tool", json!({})),

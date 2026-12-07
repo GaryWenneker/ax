@@ -277,12 +277,12 @@ pub static SECTIONS: &[Section] = &[
 /// (`ax_capability::LEARNED_MEMORY_REST_EXCEPTION`). This is the text for
 /// MCP-mode surfaces; CLI-only surfaces get [`LEARNED_MEMORY_CLI_SECTION`],
 /// which names no MCP tool (P06-C01-A-F10).
-pub const LEARNED_MEMORY_SECTION: &str = "**Learned Memory:** This project enables the learned memory provider (`memoryProviders.providers.learned`). A result it returns is an advisory hypothesis, never authoritative: check it against the code graph, the approved spec or a stored memory before you act on it, never record it as a decision, fix or fact on its own, and when it disagrees with an authoritative source, the authoritative source wins. Operations: the MCP tool `ax_learned_memory` (actions `status`, `consolidate`, `show`, `conflicts`, `resolve`), or the CLI `ax learned-memory status`, `ax learned-memory consolidate --dry-run`, `ax learned-memory show <id>` and `ax learned-memory conflicts --state open`, each with `--json`; `ax learned-memory conflicts resolve <id> --resolution <text>` records a decision a person made. Reflection datasets: actions `dataset_list`, `dataset_show` and `dataset_validate` read with any project grant; `dataset_build` writes a dataset (pass `dryRun: true` to preview without writing) and always needs the admin grant remotely. On the CLI: `ax learned-memory dataset list`, `ax learned-memory dataset show <dataset_version>`, `ax learned-memory dataset validate <dataset_version>` and `ax learned-memory dataset build --dry-run` (without `--dry-run` it writes), each with `--json`. Datasets never leave the machine. Over REST, call `ax_learned_memory` through the remote MCP route; it has no dedicated REST route yet. Their results are advisory as well, never authoritative. `consolidate`, `resolve` and a writing `dataset_build` change the learned store; `consolidate`, `resolve` and `dataset_build` need the admin grant remotely; while the provider is off, only `status` works.";
+pub const LEARNED_MEMORY_SECTION: &str = "**Learned Memory:** This project enables the learned memory provider (`memoryProviders.providers.learned`). A result it returns is an advisory hypothesis, never authoritative: check it against the code graph, the approved spec or a stored memory before you act on it, never record it as a decision, fix or fact on its own, and when it disagrees with an authoritative source, the authoritative source wins. Operations: the MCP tool `ax_learned_memory` (actions `status`, `consolidate`, `show`, `conflicts`, `resolve`), or the CLI `ax learned-memory status`, `ax learned-memory consolidate --dry-run`, `ax learned-memory show <id>` and `ax learned-memory conflicts --state open`, each with `--json`; `ax learned-memory conflicts resolve <id> --resolution <text>` records a decision a person made. Reflection datasets: actions `dataset_list`, `dataset_show` and `dataset_validate` read with any project grant; `dataset_build` writes a dataset (pass `dryRun: true` to preview without writing) and always needs the admin grant remotely. On the CLI: `ax learned-memory dataset list`, `ax learned-memory dataset show <dataset_version>`, `ax learned-memory dataset validate <dataset_version>` and `ax learned-memory dataset build --dry-run` (without `--dry-run` it writes), each with `--json`. Datasets never leave the machine. Over REST, call `ax_learned_memory` through the remote MCP route; it has no dedicated REST route yet. Their results are advisory as well, never authoritative. `consolidate`, `resolve` and a writing `dataset_build` change the learned store; `consolidate`, `resolve` and `dataset_build` need the admin grant remotely. Training is optional and off by default: it needs an external trainer configured on the machine, and a trained adapter is a draft that nothing activates. Actions `hardware`, `train_status` and `feasibility` read with any project grant; `train` (starts a job in the background), `train_cancel` and `evaluate` (scores a dataset with the retrieval baseline and records the feasibility gate, `not_measured` until a learned model is measured) need the admin grant remotely. On the CLI: `ax learned-memory hardware`, `ax learned-memory train --dry-run`, `ax learned-memory train status`, `ax learned-memory train cancel <job_id>`, `ax learned-memory evaluate --dataset <dataset_version>` and `ax learned-memory feasibility`, each with `--json`. While the provider is off, only `status` and `hardware` work.";
 
 /// The Learned Memory section for CLI-only surfaces: the same rules as
 /// [`LEARNED_MEMORY_SECTION`], with the `ax learned-memory` commands only.
 /// It names no MCP tool and no MCP route, as every CLI-only fragment.
-pub const LEARNED_MEMORY_CLI_SECTION: &str = "**Learned Memory:** This project enables the learned memory provider (`memoryProviders.providers.learned`). A result it returns is an advisory hypothesis, never authoritative: check it against the code graph, the approved spec or a stored memory before you act on it, never record it as a decision, fix or fact on its own, and when it disagrees with an authoritative source, the authoritative source wins. Operations: `ax learned-memory status`, `ax learned-memory consolidate --dry-run`, `ax learned-memory show <id>` and `ax learned-memory conflicts --state open`, each with `--json`; `ax learned-memory conflicts resolve <id> --resolution <text>` records a decision a person made. Reflection datasets: `ax learned-memory dataset list`, `ax learned-memory dataset show <dataset_version>`, `ax learned-memory dataset validate <dataset_version>` and `ax learned-memory dataset build --dry-run` (without `--dry-run` it writes a dataset), each with `--json`. Datasets never leave the machine. Their results are advisory as well, never authoritative. `consolidate`, `resolve` and a writing `dataset build` change the learned store; while the provider is off, only `status` works.";
+pub const LEARNED_MEMORY_CLI_SECTION: &str = "**Learned Memory:** This project enables the learned memory provider (`memoryProviders.providers.learned`). A result it returns is an advisory hypothesis, never authoritative: check it against the code graph, the approved spec or a stored memory before you act on it, never record it as a decision, fix or fact on its own, and when it disagrees with an authoritative source, the authoritative source wins. Operations: `ax learned-memory status`, `ax learned-memory consolidate --dry-run`, `ax learned-memory show <id>` and `ax learned-memory conflicts --state open`, each with `--json`; `ax learned-memory conflicts resolve <id> --resolution <text>` records a decision a person made. Reflection datasets: `ax learned-memory dataset list`, `ax learned-memory dataset show <dataset_version>`, `ax learned-memory dataset validate <dataset_version>` and `ax learned-memory dataset build --dry-run` (without `--dry-run` it writes a dataset), each with `--json`. Datasets never leave the machine. Their results are advisory as well, never authoritative. `consolidate`, `resolve` and a writing `dataset build` change the learned store. Training is optional and off by default: it needs an external trainer configured on the machine, and a trained adapter is a draft that nothing activates. `ax learned-memory hardware` reports this machine and why training is off; `ax learned-memory train --dry-run` checks a job without starting it; `ax learned-memory train status` and `ax learned-memory train cancel <job_id>` follow a job; `ax learned-memory evaluate --dataset <dataset_version>` scores a dataset with the retrieval baseline and records the feasibility gate, which stays `not_measured` until a learned model is measured; `ax learned-memory feasibility` shows it. Each takes `--json`. While the provider is off, only `status` and `hardware` work.";
 
 /// The heading that marks [`LEARNED_MEMORY_SECTION`] and
 /// [`LEARNED_MEMORY_CLI_SECTION`] in a seeded text.
@@ -596,6 +596,23 @@ mod tests {
             "`ax learned-memory dataset build --dry-run`",
             "remote MCP route",
             "advisory as well, never authoritative",
+            // P08-R04: training and evaluation, off by default.
+            "Training is optional and off by default",
+            "external trainer configured on the machine",
+            "`hardware`",
+            "`train`",
+            "`train_status`",
+            "`train_cancel`",
+            "`evaluate`",
+            "`feasibility`",
+            "`not_measured`",
+            "`ax learned-memory hardware`",
+            "`ax learned-memory train --dry-run`",
+            "`ax learned-memory train status`",
+            "`ax learned-memory train cancel <job_id>`",
+            "`ax learned-memory evaluate --dataset <dataset_version>`",
+            "`ax learned-memory feasibility`",
+            "only `status` and `hardware` work",
         ] {
             assert!(text.contains(needle), "{needle}");
         }
@@ -619,11 +636,28 @@ mod tests {
             "`ax learned-memory dataset validate <dataset_version>`",
             "`ax learned-memory dataset build --dry-run`",
             "advisory as well, never authoritative",
+            // P08-R04: training and evaluation, off by default.
+            "Training is optional and off by default",
+            "external trainer configured on the machine",
+            "`ax learned-memory hardware`",
+            "`ax learned-memory train --dry-run`",
+            "`ax learned-memory train status`",
+            "`ax learned-memory train cancel <job_id>`",
+            "`ax learned-memory evaluate --dataset <dataset_version>`",
+            "`ax learned-memory feasibility`",
+            "`not_measured`",
+            "only `status` and `hardware` work",
         ] {
             assert!(cli.contains(needle), "{needle}");
         }
         // The CLI-only variant names no MCP action either.
-        for action in ["`dataset_list`", "`dataset_build`", "`dryRun"] {
+        for action in [
+            "`dataset_list`",
+            "`dataset_build`",
+            "`dryRun",
+            "`train_status`",
+            "`train_cancel`",
+        ] {
             assert!(!cli.contains(action), "{action}");
         }
         assert!(workflow::backticked_tool_names(cli).is_empty(), "{cli}");

@@ -5,16 +5,26 @@
 //!
 //! Off by default: the machine enables `memoryProviders` and
 //! `memoryProviders.providers.learned` in `~/.ax/config.json`, and a project
-//! may only switch it off. While off only `status` works; every other
-//! subcommand fails with `prohibited` (exit 8). Output names ids, states and
-//! counts; statement text appears only in `show` of a record the caller may
-//! read, and never for an invalidated or quarantined record.
+//! may only switch it off. While off only `status` and `hardware` work; every
+//! other subcommand fails with `prohibited` (exit 8). Output names ids,
+//! states and counts; statement text appears only in `show` of a record the
+//! caller may read, and never for an invalidated or quarantined record.
 //!
 //! `dataset` (P07) lists, builds, validates and shows reflection datasets:
 //! question and answer items generated from verified knowledge records by
 //! local templates (no model, no network), kept under
 //! `~/.ax/learned-memory/<project>/datasets/`. `show --items N` is the only
 //! output with question and answer text.
+//!
+//! `hardware`, `train`, `evaluate` and `feasibility` (P08, under owner
+//! decision OD-26) call `ax_training::service`. Training is optional and
+//! off by default: it needs learned memory, `learnedMemory.training.enabled`
+//! and an external trainer command in the machine config, and produces a
+//! draft adapter that nothing activates. `evaluate` runs the retrieval
+//! baseline on a dataset's held-out items and records the feasibility gate
+//! as `not_measured` (no learned model is measured). The trainer's own error
+//! text is never printed. `--allow-unsupported-hardware` is an operator
+//! override of this local CLI only; no MCP action accepts it.
 //!
 //! The local CLI calls as [`ServiceCaller::local`], without a principal:
 //! ax records no memory author, so there is no local identity to carry, and
@@ -26,6 +36,8 @@ use std::path::Path;
 use ax_knowledge::service::{self, ServiceCaller};
 use ax_knowledge::{ConflictState, KnowledgeError, RunOptions};
 use ax_mcp::tools::ErrorCode;
+use ax_training::service as training;
+use ax_training::{CancelToken, RunHooks, RunObserver, RunUpdate, TrainingError};
 use clap::Subcommand;
 use serde::Serialize;
 
@@ -70,6 +82,67 @@ pub enum LearnedMemoryCommand {
     Dataset {
         #[command(subcommand)]
         action: DatasetAction,
+    },
+    /// This machine's hardware, training support and why training is off (works while off)
+    Hardware {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Train a draft adapter with the machine's external trainer (off by default); `status` and `cancel` follow a job
+    Train {
+        #[command(subcommand)]
+        action: Option<TrainAction>,
+        /// The dataset version (ds_...); default the newest built dataset
+        #[arg(long)]
+        dataset: Option<String>,
+        /// A base model id from learnedMemory.training.baseModels; default the only one configured
+        #[arg(long)]
+        model: Option<String>,
+        /// Training seed (default 0); part of the job id
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        /// A hyperparameter as NAME=VALUE (VALUE is JSON when it parses, else text); repeatable
+        #[arg(long = "param", value_name = "NAME=VALUE")]
+        params: Vec<String>,
+        /// Run every check and print the request the trainer would get, without starting it
+        #[arg(long)]
+        dry_run: bool,
+        /// Operator override: run although the hardware report says the method is unsupported
+        #[arg(long)]
+        allow_unsupported_hardware: bool,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Evaluate a dataset's held-out items with the retrieval baseline and record the feasibility gate
+    Evaluate {
+        /// The dataset version (ds_...); default the newest built dataset
+        #[arg(long)]
+        dataset: Option<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// The recorded feasibility gate (not_measured until a learned model is measured)
+    Feasibility {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum TrainAction {
+    /// The project's training jobs, or one job with its events
+    Status {
+        /// A job id (job_...); omit to list the jobs
+        job: Option<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Cancel a queued or running job (the trainer gets a grace period, then is stopped)
+    Cancel {
+        /// The job id (job_...)
+        job: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
     },
 }
 
@@ -121,6 +194,15 @@ pub enum ConflictsAction {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
+}
+
+/// A training error as a coded CLI error: the training layer uses the
+/// knowledge layer's codes.
+fn training_error(error: TrainingError) -> String {
+    match ErrorCode::from_knowledge_code(error.code()) {
+        Some(code) => crate::coded_error(code, error),
+        None => error.to_string(),
+    }
 }
 
 /// A knowledge error as a coded CLI error: the exit status follows the
@@ -249,7 +331,461 @@ pub async fn run(command: LearnedMemoryCommand) -> Result<(), String> {
             })
         }
         LearnedMemoryCommand::Dataset { action } => run_dataset(&root, &caller, action).await,
+        LearnedMemoryCommand::Hardware { json } => {
+            let report = training::hardware(&root).await.map_err(training_error)?;
+            print(json, &report, || hardware_text(&report))
+        }
+        LearnedMemoryCommand::Train {
+            action: Some(action),
+            ..
+        } => run_train_action(&root, &caller, action).await,
+        LearnedMemoryCommand::Train {
+            action: None,
+            dataset,
+            model,
+            seed,
+            params,
+            dry_run,
+            allow_unsupported_hardware,
+            json,
+        } => {
+            let input = training::TrainInput {
+                dataset_version: dataset,
+                base_model_id: model,
+                hyperparameters: training::parse_hyperparameters(&params)
+                    .map_err(training_error)?,
+                seed,
+            };
+            run_train(
+                &root,
+                &caller,
+                &input,
+                dry_run,
+                allow_unsupported_hardware,
+                json,
+            )
+            .await
+        }
+        LearnedMemoryCommand::Evaluate { dataset, json } => {
+            let ax = open_project(&root).await?;
+            let result = training::evaluate(&root, ax.db_pool(), dataset.as_deref(), &caller)
+                .await
+                .map_err(training_error)?;
+            print(json, &result, || evaluate_text(&result))
+        }
+        LearnedMemoryCommand::Feasibility { json } => {
+            let ax = open_project(&root).await?;
+            let result = training::feasibility(&root, ax.db_pool(), &caller)
+                .await
+                .map_err(training_error)?;
+            print(json, &result, || feasibility_text(&result))
+        }
     }
+}
+
+/// `train` without a subcommand: a dry run, or a job run to its end in
+/// this process (Ctrl-C cancels it gracefully). A job that does not
+/// succeed exits `unavailable`.
+async fn run_train(
+    root: &Path,
+    caller: &ServiceCaller,
+    input: &training::TrainInput,
+    dry_run: bool,
+    allow_unsupported_hardware: bool,
+    json: bool,
+) -> Result<(), String> {
+    let ax = open_project(root).await?;
+    if dry_run {
+        let plan = training::train_plan(
+            root,
+            ax.db_pool(),
+            input,
+            allow_unsupported_hardware,
+            caller,
+        )
+        .await
+        .map_err(training_error)?;
+        print(json, &plan, || train_plan_text(&plan))?;
+        return match &plan.refused {
+            None => Ok(()),
+            Some(reason) if reason.starts_with(ax_training::runner::UNSUPPORTED_HARDWARE) => {
+                Err(crate::coded_error(ErrorCode::Prohibited, reason))
+            }
+            Some(reason) => Err(crate::coded_error(ErrorCode::Invalid, reason)),
+        };
+    }
+    let hooks = train_hooks(json);
+    let watcher = {
+        let token = hooks.cancel.clone();
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                token.cancel();
+            }
+        })
+    };
+    let outcome = training::train(
+        root,
+        ax.db_pool(),
+        input,
+        allow_unsupported_hardware,
+        &hooks,
+        caller,
+    )
+    .await;
+    watcher.abort();
+    let outcome = outcome.map_err(training_error)?;
+    print(json, &outcome, || train_outcome_text(&outcome))?;
+    match outcome.record.state {
+        ax_training::JobState::Succeeded => Ok(()),
+        state => Err(crate::coded_error(
+            ErrorCode::Unavailable,
+            format!("job {} ended {state}", outcome.record.job_id),
+        )),
+    }
+}
+
+async fn run_train_action(
+    root: &Path,
+    caller: &ServiceCaller,
+    action: TrainAction,
+) -> Result<(), String> {
+    match action {
+        TrainAction::Status { job, json } => {
+            let ax = open_project(root).await?;
+            let status = training::train_status(root, ax.db_pool(), job.as_deref(), caller)
+                .await
+                .map_err(training_error)?;
+            print(json, &status, || train_status_text(&status))
+        }
+        TrainAction::Cancel { job, json } => {
+            let ax = open_project(root).await?;
+            let cancelled = training::train_cancel(root, ax.db_pool(), &job, caller)
+                .await
+                .map_err(training_error)?;
+            print(json, &cancelled, || {
+                let mut out = format!("{}: {}", cancelled.record.job_id, cancelled.record.state);
+                if cancelled.runner_alive {
+                    out.push_str(
+                        "\n  the running trainer gets the cancel line and its grace period, then is stopped",
+                    );
+                }
+                if cancelled.killed {
+                    out.push_str("\n  the orphaned trainer was stopped");
+                }
+                out
+            })
+        }
+    }
+}
+
+/// Progress lines on stderr while a job runs (not with `--json`), and the
+/// cancel token Ctrl-C fires. Ids and numbers only.
+fn train_hooks(json: bool) -> RunHooks {
+    let observer: Option<RunObserver> = if json {
+        None
+    } else {
+        Some(std::sync::Arc::new(|update: &RunUpdate| {
+            eprintln!("{}", run_update_text(update));
+        }))
+    };
+    RunHooks {
+        cancel: CancelToken::new(),
+        observer,
+    }
+}
+
+fn run_update_text(update: &RunUpdate) -> String {
+    match update {
+        RunUpdate::Queued { job_id, attempt } => format!("queued {job_id} (attempt {attempt})"),
+        RunUpdate::Started {
+            job_id,
+            resume_from,
+            ..
+        } => match resume_from {
+            Some(checkpoint) => format!("started {job_id}, resuming from {checkpoint}"),
+            None => format!("started {job_id}"),
+        },
+        RunUpdate::Hello {
+            runtime,
+            runtime_version,
+        } => format!("trainer: {runtime} {runtime_version}"),
+        RunUpdate::Progress { step, total } => match total {
+            Some(total) => format!("step {step}/{total}"),
+            None => format!("step {step}"),
+        },
+        RunUpdate::Checkpoint { step } => format!("checkpoint at step {step}"),
+        RunUpdate::Metric { name, value } => format!("{name} = {value}"),
+        RunUpdate::Cancelling => "cancelling".to_string(),
+        RunUpdate::Finished { state, .. } => format!("finished: {state}"),
+    }
+}
+
+fn job_line(job: &ax_training::JobRecord) -> String {
+    let mut out = format!(
+        "{}  {}  attempt {}  dataset {}  model {}  seed {}",
+        job.job_id, job.state, job.attempt, job.dataset_version, job.base_model_id, job.seed
+    );
+    if let Some(step) = job.progress_step {
+        match job.progress_total {
+            Some(total) => out.push_str(&format!("  step {step}/{total}")),
+            None => out.push_str(&format!("  step {step}")),
+        }
+    }
+    if let Some(reason) = job.failure_reason {
+        out.push_str(&format!("  failed: {reason}"));
+    }
+    if let Some(adapter) = &job.adapter_id {
+        out.push_str(&format!("  adapter {adapter} (draft)"));
+    }
+    out
+}
+
+fn hardware_text(report: &training::HardwareResult) -> String {
+    let mut out = format!(
+        "training: {}",
+        if report.training_enabled { "on" } else { "off" }
+    );
+    if let Some(reason) = &report.training_off_reason {
+        out.push_str(&format!("\n  {reason}"));
+    }
+    let hardware = &report.hardware;
+    out.push_str(&format!(
+        "\n{} {}, {} cores, memory {}",
+        hardware.os,
+        hardware.arch,
+        hardware.cpu_cores,
+        hardware
+            .total_memory_mb
+            .map(|mb| format!("{mb} MiB"))
+            .unwrap_or_else(|| "unknown".into())
+    ));
+    if hardware.apple_silicon {
+        out.push_str("\n  Apple Silicon (unified memory)");
+    }
+    if hardware.nvidia_gpus.is_empty() {
+        out.push_str(if hardware.nvidia_smi_found {
+            "\n  NVIDIA: no GPU reported"
+        } else {
+            "\n  NVIDIA: nvidia-smi not found"
+        });
+    }
+    for gpu in &hardware.nvidia_gpus {
+        out.push_str(&format!("\n  NVIDIA {} ({} MiB)", gpu.name, gpu.memory_mb));
+    }
+    for note in &hardware.notes {
+        out.push_str(&format!("\n  note: {note}"));
+    }
+    for method in &report.support {
+        if method.state.is_supported() {
+            out.push_str(&format!("\n{}: supported", method.method));
+        } else {
+            out.push_str(&format!(
+                "\n{}: unsupported: {}",
+                method.method,
+                method.state.reason()
+            ));
+        }
+    }
+    let limits = &report.limits;
+    out.push_str(&format!(
+        "\nlimits: memory {} MiB, wall time {} s, output {} bytes, {} job at a time, cancel grace {} s",
+        limits.max_memory_mb,
+        limits.max_wall_seconds,
+        limits.max_output_bytes,
+        limits.max_parallel_jobs,
+        limits.cancel_grace_seconds
+    ));
+    if report.base_models.is_empty() {
+        out.push_str("\nbase models: none configured");
+    } else {
+        out.push_str(&format!("\nbase models: {}", report.base_models.join(", ")));
+    }
+    for warning in &report.warnings {
+        out.push_str(&format!("\nwarning: {warning}"));
+    }
+    out
+}
+
+fn train_status_text(status: &training::TrainStatusResult) -> String {
+    let mut out = format!(
+        "training: {}",
+        if status.training_enabled { "on" } else { "off" }
+    );
+    if let Some(reason) = &status.training_off_reason {
+        out.push_str(&format!("\n  {reason}"));
+    }
+    out.push_str(&format!("\n{} jobs", status.jobs.len()));
+    for job in &status.jobs {
+        out.push_str(&format!("\n  {}", job_line(job)));
+        if let Some(error) = &job.error {
+            out.push_str(&format!("\n    {error}"));
+        }
+        if !job.metrics.is_empty() {
+            let metrics: Vec<String> = job
+                .metrics
+                .iter()
+                .map(|(name, value)| format!("{name} {value}"))
+                .collect();
+            out.push_str(&format!("\n    metrics: {}", metrics.join(", ")));
+        }
+    }
+    if status.events_omitted > 0 {
+        out.push_str(&format!(
+            "\n  {} older events not shown",
+            status.events_omitted
+        ));
+    }
+    for event in &status.events {
+        out.push_str(&format!(
+            "\n  {}  attempt {}  {}",
+            ax_knowledge::model::iso_from_ms(event.at_ms),
+            event.attempt,
+            event.kind
+        ));
+        if let (Some(from), Some(to)) = (event.from_state, event.to_state) {
+            out.push_str(&format!("  {from} -> {to}"));
+        }
+    }
+    out
+}
+
+fn train_plan_text(plan: &training::TrainPlan) -> String {
+    let mut out = format!("dry run: job {}", plan.job_id);
+    if let Some(state) = plan.existing_state {
+        out.push_str(&format!(" (exists: {state})"));
+    }
+    match &plan.refused {
+        Some(reason) => out.push_str(&format!("\nwould be refused: {reason}")),
+        None => out.push_str("\nwould start the trainer with this request (not started):"),
+    }
+    if plan.hardware_overridden {
+        out.push_str(&format!(
+            "\nwarning: unsupported hardware, overridden: {}",
+            plan.support.state.reason()
+        ));
+    }
+    out.push_str(&format!("\ndataset: {}", plan.dataset.summary()));
+    match serde_json::to_string_pretty(&plan.request) {
+        Ok(request) => out.push_str(&format!("\n{request}")),
+        Err(error) => out.push_str(&format!("\nrequest: {error}")),
+    }
+    for warning in &plan.warnings {
+        out.push_str(&format!("\nwarning: {warning}"));
+    }
+    out
+}
+
+fn train_outcome_text(outcome: &ax_training::JobOutcome) -> String {
+    let mut out = job_line(&outcome.record);
+    if let Some(error) = &outcome.record.error {
+        out.push_str(&format!("\n  {error}"));
+    }
+    if let Some(adapter) = &outcome.adapter {
+        out.push_str(&format!(
+            "\n  draft adapter {} (never activated; nothing reads it for inference)",
+            adapter.adapter_id
+        ));
+    }
+    if outcome.hardware_overridden {
+        out.push_str(&format!(
+            "\n  ran on unsupported hardware (override): {}",
+            outcome.support.state.reason()
+        ));
+    }
+    if let Some(checkpoint) = &outcome.resumed_from {
+        out.push_str(&format!("\n  resumed from {checkpoint}"));
+    }
+    out.push_str(&format!(
+        "\n  cost: {:.1} CPU s, {:.1} wall s",
+        outcome.record.cpu_seconds, outcome.record.wall_seconds
+    ));
+    for warning in &outcome.warnings {
+        out.push_str(&format!("\nwarning: {warning}"));
+    }
+    out
+}
+
+fn summary_text(summary: &ax_training::evaluation::SystemSummary) -> String {
+    if !summary.measured {
+        return format!(
+            "{}: not measured ({})",
+            summary.system,
+            summary.reason.as_deref().unwrap_or("no reason recorded")
+        );
+    }
+    let value = |value: Option<f64>| {
+        value
+            .map(|v| format!("{v:.3}"))
+            .unwrap_or_else(|| "n/a".into())
+    };
+    let recall: Vec<String> = summary
+        .recall_at_k
+        .iter()
+        .map(|recall| format!("R@{} {}", recall.k, value(recall.value)))
+        .collect();
+    format!(
+        "{}: {}, MRR {}, evidence coverage {}, abstention P {} R {}, latency P50 {} ms",
+        summary.system,
+        recall.join(", "),
+        value(summary.mrr),
+        value(summary.evidence_coverage),
+        value(summary.abstention_precision),
+        value(summary.abstention_recall),
+        value(summary.latency_p50_ms)
+    )
+}
+
+fn feasibility_record_text(record: &ax_training::FeasibilityRecord) -> String {
+    let mut out = format!(
+        "feasibility: {} ({}; decided by {}, {})",
+        record.state, record.reason, record.decided_by, record.evaluated_at
+    );
+    for summary in [&record.baseline, &record.learned].into_iter().flatten() {
+        out.push_str(&format!("\n  {}", summary_text(summary)));
+    }
+    out
+}
+
+fn evaluate_text(result: &training::EvaluateResult) -> String {
+    let report = &result.report;
+    let mut out = format!(
+        "evaluation {} of {}: {} {} items{}",
+        report.eval_id,
+        report.dataset_version,
+        report.item_count,
+        report.set_partition,
+        if report.set_fallback {
+            " (no held-out items; test used)"
+        } else {
+            ""
+        }
+    );
+    out.push_str(&format!(
+        "\n{}",
+        feasibility_record_text(&result.feasibility)
+    ));
+    for note in &report.nondeterminism {
+        out.push_str(&format!("\n  not deterministic: {note}"));
+    }
+    if let Some(path) = &result.report_path {
+        out.push_str(&format!("\nreport: {path}"));
+    }
+    out
+}
+
+fn feasibility_text(result: &training::FeasibilityResult) -> String {
+    let mut out = match &result.record {
+        Some(record) => feasibility_record_text(record),
+        None => "feasibility: no record".to_string(),
+    };
+    if let Some(note) = &result.note {
+        out.push_str(&format!("\n{note}"));
+    }
+    out.push_str(&format!(
+        "\n{} evaluations stored",
+        result.evaluations.len()
+    ));
+    out
 }
 
 async fn run_dataset(
@@ -742,5 +1278,101 @@ mod tests {
         let text = dataset_validate_text(&checked);
         assert!(text.contains("revocation pending"), "{text}");
         assert!(text.contains("without a record: 1"), "{text}");
+    }
+
+    #[derive(clap::Parser)]
+    struct Probe {
+        #[command(subcommand)]
+        command: LearnedMemoryCommand,
+    }
+
+    fn parse(args: &[&str]) -> Result<LearnedMemoryCommand, clap::Error> {
+        use clap::Parser;
+        let mut argv = vec!["learned-memory"];
+        argv.extend_from_slice(args);
+        Probe::try_parse_from(argv).map(|probe| probe.command)
+    }
+
+    /// P08-R04: `train` starts a job with its flags; `train status [JOB]`
+    /// and `train cancel JOB` follow one.
+    #[test]
+    fn train_parses_its_flags_and_subcommands() {
+        match parse(&[
+            "train",
+            "--dataset",
+            "ds_x",
+            "--param",
+            "rank=8",
+            "--param",
+            "alpha=16",
+            "--seed",
+            "7",
+            "--dry-run",
+        ])
+        .expect("train")
+        {
+            LearnedMemoryCommand::Train {
+                action: None,
+                dataset,
+                model,
+                seed,
+                params,
+                dry_run,
+                allow_unsupported_hardware,
+                json,
+            } => {
+                assert_eq!(dataset.as_deref(), Some("ds_x"));
+                assert_eq!(model, None);
+                assert_eq!(seed, 7);
+                assert_eq!(params, vec!["rank=8".to_string(), "alpha=16".to_string()]);
+                assert!(dry_run && !allow_unsupported_hardware && !json);
+            }
+            _ => panic!("not a train run"),
+        }
+        match parse(&["train", "status", "--json"]).expect("status") {
+            LearnedMemoryCommand::Train {
+                action: Some(TrainAction::Status { job: None, json }),
+                ..
+            } => assert!(json),
+            _ => panic!("not train status"),
+        }
+        match parse(&["train", "cancel", "job_1"]).expect("cancel") {
+            LearnedMemoryCommand::Train {
+                action: Some(TrainAction::Cancel { job, .. }),
+                ..
+            } => assert_eq!(job, "job_1"),
+            _ => panic!("not train cancel"),
+        }
+        assert!(parse(&["train", "cancel"]).is_err());
+        assert!(matches!(
+            parse(&["evaluate", "--dataset", "ds_x"]).expect("evaluate"),
+            LearnedMemoryCommand::Evaluate { .. }
+        ));
+        assert!(matches!(
+            parse(&["hardware", "--json"]).expect("hardware"),
+            LearnedMemoryCommand::Hardware { json: true }
+        ));
+        assert!(matches!(
+            parse(&["feasibility"]).expect("feasibility"),
+            LearnedMemoryCommand::Feasibility { json: false }
+        ));
+    }
+
+    #[test]
+    fn progress_lines_carry_ids_and_numbers_only() {
+        assert_eq!(
+            run_update_text(&RunUpdate::Progress {
+                step: 3,
+                total: Some(10)
+            }),
+            "step 3/10"
+        );
+        assert_eq!(
+            run_update_text(&RunUpdate::Queued {
+                job_id: "job_1".into(),
+                attempt: 2
+            }),
+            "queued job_1 (attempt 2)"
+        );
     }
 }

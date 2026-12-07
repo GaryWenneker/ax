@@ -23,6 +23,8 @@ ax-skill-catalog = { workspace = true }
 ax-memory = { workspace = true }
 ## Learned memory (`ax_learned_memory`): the service of `ax learned-memory`.
 ax-knowledge = { workspace = true }
+## Training and evaluation actions of `ax_learned_memory` (P08).
+ax-training = { workspace = true }
 ax-offline = { workspace = true }
 ax-extraction = { workspace = true }
 ax-context = { workspace = true }

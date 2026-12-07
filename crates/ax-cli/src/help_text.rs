@@ -503,8 +503,8 @@ was derived from it. Nothing leaves the machine.
 
 Off by default. Enable it on the machine in ~/.ax/config.json:
   \"memoryProviders\": {\"enabled\": true, \"providers\": {\"learned\": true}}
-A project's ax.json may only switch it off. While off, only `status` works; the
-other subcommands fail with `prohibited` (exit 8).
+A project's ax.json may only switch it off. While off, only `status` and
+`hardware` work; the other subcommands fail with `prohibited` (exit 8).
 
 Reflection datasets: `dataset` lists, builds, validates and shows question and
 answer datasets generated from the knowledge records with local templates (no
@@ -514,6 +514,18 @@ writes a new dataset (and revokes datasets whose evidence changed); preview it
 with `--dry-run`, which writes no dataset. Over MCP the same operations are the
 `ax_learned_memory` actions dataset_list, dataset_show, dataset_validate and
 dataset_build (admin remotely; dryRun: true previews).
+
+Training is optional and off by default. It needs learned memory, plus
+\"learnedMemory\": {\"training\": {\"enabled\": true, \"trainer\": {\"command\": [...]}}}
+and a base model listed in the machine config; ax runs that external trainer
+without a shell and never downloads a model. `hardware` reports this machine and
+why training is off. `train` runs one job to a draft adapter that nothing
+activates (`--dry-run` checks everything and prints the trainer request without
+starting it); `train status` and `train cancel` follow a job.
+`--allow-unsupported-hardware` is a local operator override only. `evaluate`
+scores a dataset's held-out items with the retrieval baseline and records the
+feasibility gate, which stays not_measured until a learned model is measured;
+`feasibility` shows it.
 
 Examples:
   ax learned-memory status --json
@@ -527,6 +539,13 @@ Examples:
   ax learned-memory dataset build --seed 7
   ax learned-memory dataset validate <dataset_version>
   ax learned-memory dataset show <dataset_version> --items 20
+  ax learned-memory hardware
+  ax learned-memory train --dry-run --param rank=8
+  ax learned-memory train --dataset <dataset_version> --seed 1
+  ax learned-memory train status <job_id> --json
+  ax learned-memory train cancel <job_id>
+  ax learned-memory evaluate --dataset <dataset_version>
+  ax learned-memory feasibility --json
 
 Docs: docs/LEARNED_MEMORY.md";
 

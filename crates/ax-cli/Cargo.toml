@@ -53,6 +53,8 @@ ax-share = { workspace = true }
 ax-memory = { workspace = true }
 ## `ax learned-memory`.
 ax-knowledge = { workspace = true }
+## `ax learned-memory hardware | train | evaluate | feasibility` (P08).
+ax-training = { workspace = true }
 ax-offline = { workspace = true }
 ax-git = { workspace = true }
 ax-tia = { workspace = true }
