@@ -68,6 +68,7 @@ macro_rules! string_enum {
     };
 }
 
+pub mod generate;
 pub mod model;
 pub mod schema;
 pub mod store;
