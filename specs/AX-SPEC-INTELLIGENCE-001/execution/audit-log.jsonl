@@ -142,3 +142,4 @@
 {"ts":"2026-12-07T16:24:19Z","event":"phase.start","phase":"P08","plan":"plans/P08-plan.md","scope":"OD-26 plumbing"}
 {"ts":"2026-12-07T16:41:20Z","event":"round.integrated","round":"P08-R01","commits":["cb268efe"]}
 {"ts":"2026-12-07T16:52:39Z","event":"round.integrated","round":"P08-R03","commits":["30510ea2"]}
+{"ts":"2026-12-07T17:00:34Z","event":"round.integrated","round":"P08-R02","commits":["dc9a9121"]}
