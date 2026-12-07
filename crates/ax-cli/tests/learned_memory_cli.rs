@@ -184,7 +184,7 @@ async fn enabled_in_the_machine_config_consolidates_and_shows_a_memory() {
     assert!(
         lineage
             .iter()
-            .any(|entry| entry["source"]["kind"] == Value::from("memory")),
+            .any(|entry| entry["source"]["kind"] == "memory"),
         "{shown}"
     );
 

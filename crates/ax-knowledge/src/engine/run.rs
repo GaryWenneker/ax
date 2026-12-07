@@ -566,7 +566,7 @@ impl<'s> Engine<'s> {
                         // conservatively, and recompute exactly when this
                         // source replaces an older revision of itself.
                         support = Support::from_record(existing).merge(&support);
-                        if existing.source_ids.iter().any(|held| *held == own) {
+                        if existing.source_ids.contains(&own) {
                             self.refresh.insert(id.clone());
                         }
                     }

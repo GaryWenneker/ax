@@ -711,19 +711,19 @@ impl KnowledgeStore {
     /// A record by id. No access check: engine use only.
     pub async fn record_unchecked(&self, knowledge_id: &str) -> Result<Option<KnowledgeRecord>> {
         let mut conn = self.pool.acquire().await?;
-        load_record(&mut *conn, knowledge_id).await
+        load_record(&mut conn, knowledge_id).await
     }
 
     /// Records matching `filter`, in id order. No access check.
     pub async fn records_unchecked(&self, filter: &RecordFilter) -> Result<Vec<KnowledgeRecord>> {
         let mut conn = self.pool.acquire().await?;
-        load_records(&mut *conn, filter).await
+        load_records(&mut conn, filter).await
     }
 
     /// The lineage of one record. No access check.
     pub async fn lineage_unchecked(&self, knowledge_id: &str) -> Result<Vec<LineageEntry>> {
         let mut conn = self.pool.acquire().await?;
-        load_lineage(&mut *conn, knowledge_id).await
+        load_lineage(&mut conn, knowledge_id).await
     }
 
     /// Every lineage row whose source is of `kind`, in source id order: what
@@ -826,12 +826,7 @@ impl KnowledgeStore {
                 "caller may not read memory".into(),
             ));
         }
-        if !caller
-            .scope
-            .project_ids
-            .iter()
-            .any(|id| *id == self.project.key)
-        {
+        if !caller.scope.project_ids.contains(&self.project.key) {
             return Err(KnowledgeError::Unauthorised(
                 "project is outside the caller's scope".into(),
             ));
@@ -1116,7 +1111,7 @@ impl Batch {
         &mut self,
         knowledge_id: &str,
     ) -> Result<Option<KnowledgeRecord>> {
-        load_record(&mut *self.tx, knowledge_id).await
+        load_record(&mut self.tx, knowledge_id).await
     }
 
     /// Insert or update a record and merge `lineage` into its lineage, in
@@ -1162,9 +1157,9 @@ impl Batch {
                 ));
             }
         }
-        let existing = load_record(&mut *self.tx, &record.knowledge_id).await?;
+        let existing = load_record(&mut self.tx, &record.knowledge_id).await?;
         let mut merged: BTreeMap<SourceRef, LineageEntry> = BTreeMap::new();
-        for entry in load_lineage(&mut *self.tx, &record.knowledge_id).await? {
+        for entry in load_lineage(&mut self.tx, &record.knowledge_id).await? {
             merged.insert(entry.source.clone(), entry);
         }
         for entry in lineage {
@@ -1232,7 +1227,7 @@ impl Batch {
             }
         }
         let at = crate::model::now_ms();
-        save_record(&mut *self.tx, &next, at).await?;
+        save_record(&mut self.tx, &next, at).await?;
         for entry in merged.values() {
             sqlx::query(
                 "INSERT INTO lineage (knowledge_id, source_kind, source_id, source_revision, observed_at_ms)
@@ -1495,7 +1490,7 @@ impl Batch {
             .bind(side)
             .fetch_one(&mut *self.tx)
             .await?;
-            if let Some(mut record) = load_record(&mut *self.tx, side).await? {
+            if let Some(mut record) = load_record(&mut self.tx, side).await? {
                 if open == 0 && record.status == KnowledgeStatus::Conflicted {
                     record.status = KnowledgeStatus::Active;
                     self.rewrite(record, at_ms).await?;
@@ -1820,7 +1815,7 @@ impl Batch {
     }
 
     async fn require(&mut self, knowledge_id: &str) -> Result<KnowledgeRecord> {
-        load_record(&mut *self.tx, knowledge_id)
+        load_record(&mut self.tx, knowledge_id)
             .await?
             .ok_or_else(|| KnowledgeError::NotFound(format!("no knowledge record {knowledge_id}")))
     }
@@ -1842,7 +1837,7 @@ impl Batch {
     /// Re-save a changed record: lineage re-read, invariants applied, hash
     /// recomputed.
     async fn rewrite(&mut self, mut record: KnowledgeRecord, at_ms: i64) -> Result<()> {
-        let lineage = load_lineage(&mut *self.tx, &record.knowledge_id).await?;
+        let lineage = load_lineage(&mut self.tx, &record.knowledge_id).await?;
         let mut pairs: Vec<(String, String)> = lineage
             .iter()
             .map(|entry| (entry.source.qualified(), entry.source_revision.clone()))
@@ -1851,7 +1846,7 @@ impl Batch {
         record.source_ids = pairs.iter().map(|(id, _)| id.clone()).collect();
         record.source_revisions = pairs.into_iter().map(|(_, revision)| revision).collect();
         let record = finalise(record);
-        save_record(&mut *self.tx, &record, at_ms).await
+        save_record(&mut self.tx, &record, at_ms).await
     }
 }
 

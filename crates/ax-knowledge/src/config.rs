@@ -131,7 +131,7 @@ const RANGES: [(&str, u64, u64); 4] = [
     ("batchSize", 1, 10_000),
 ];
 
-fn slot(limits: &mut StoreLimits, key: &str) -> Option<&mut u64> {
+fn slot<'a>(limits: &'a mut StoreLimits, key: &str) -> Option<&'a mut u64> {
     match key {
         "maxRecords" => Some(&mut limits.max_records),
         "maxDatabaseBytes" => Some(&mut limits.max_database_bytes),
