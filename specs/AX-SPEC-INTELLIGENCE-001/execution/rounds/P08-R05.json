@@ -1,0 +1,7 @@
+{"round":"P08-R05","phase":"P08","step":"tests","base":"459323eb","agent_commits":["add885ae"],"integrated":["eaba8813"],
+ "content":"stub trainer bin target ax-training-stub-trainer (tests/support/stub_trainer.rs, protocol v1, inert without AX_TRAINER_STUB); p08_scenarios.rs scenarios 1-13; ax-cli learned_memory_training_cli.rs (scenario 14, /bin/sh protocol-v1 trainer); ax-mcp learned_memory_training_tool.rs (scenario 15)",
+ "decided":{"stub":"separate [[bin]] (test=false, bench=false, doc=false) instead of re-executing libtest, which writes to stdout","env":"proxy/credential variables set before main via init_array/mod_init_func, as in ax-cli tests/common"},
+ "findings":[],"ignored_tests":[],
+ "limitations":["timing-sensitive tests (grace periods, 1 s wall limit, 25 ms polls) may need tuning","process scenarios unix-only; memory limit and orphan kill Linux-only","mid-run revocation and baseline tests assume non-empty affected/held-out splits","CLI dry-run accepts exit 0 or exit 8 unsupported_hardware","MCP scenario runs no real job"],
+ "for_audit":["stub bin target ships in ax-training package (not in ax-cli release)","init_array static compile risk"],
+ "unverified":"no compiler run (owner rule)","builds_run":[]}
