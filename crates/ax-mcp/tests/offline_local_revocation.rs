@@ -125,7 +125,13 @@ async fn a_local_sync_checks_the_uploader_of_a_remote_event() {
     let project = ax_memory::offline::project_identity(ax.db_pool())
         .await
         .unwrap();
-    let spool = Spool::open(&root, ax_offline::config::load(&root).config.limits()).unwrap();
+    // The spool exists before the first upload, as after `ax offline init`.
+    let (spool, _) = Spool::init(
+        &root,
+        Some(&project),
+        ax_offline::config::load(&root).config.limits(),
+    )
+    .unwrap();
     let dependency = decision(&project, 0, "The dependency, captured locally later.");
 
     // Three uploads wait for the dependency: an active client, a client

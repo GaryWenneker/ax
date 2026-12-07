@@ -923,11 +923,24 @@ pub async fn run_test(path: Option<String>, json: bool, self_check: bool) -> Res
 
     if root.join(".cursor").is_dir() {
         let ide = ax_policy::sync_ide_bootstrap(&root, false).map_err(|e| e.to_string())?;
-        let cursor_ok = ide
+        // The IDE checks cover only the surfaces the project selects (or,
+        // without recorded integrations, the ones that exist): a `.cursor`
+        // folder alone does not ask for `.cursor/rules/ax.mdc`.
+        let cursor: Vec<_> = ide
             .checks
             .iter()
-            .any(|c| c.label.contains("ax.mdc") && c.ok);
-        check("bootstrap_cursor", cursor_ok, ".cursor/rules/ax.mdc OK");
+            .filter(|c| c.label.contains("ax.mdc"))
+            .collect();
+        if cursor.is_empty() {
+            check(
+                "bootstrap_cursor",
+                true,
+                "skipped — .cursor/rules/ax.mdc not selected",
+            );
+        } else {
+            let cursor_ok = cursor.iter().any(|c| c.ok || c.optional);
+            check("bootstrap_cursor", cursor_ok, ".cursor/rules/ax.mdc OK");
+        }
     } else {
         check("bootstrap_cursor", true, "skipped — no .cursor folder");
     }

@@ -1431,7 +1431,7 @@ fn prepare_ide_history(plan: &Plan, project_root: &Path) -> std::io::Result<()> 
     ];
     let items: Vec<(String, bool)> = rels
         .iter()
-        .map(|rel| ((*rel).to_string(), present(*rel)))
+        .map(|rel| ((*rel).to_string(), present(rel)))
         .collect();
     // Only ax-owned evidence marks an existing install: the database, an ax-dedicated file, or
     // the ax marker block inside a shared file. A hand-written AGENTS.md (or any other shared
@@ -3596,7 +3596,7 @@ mod tests {
     fn cline_rules_recorded_through_antigravity_are_kept_and_noticed_once() {
         let dir = tempdir().unwrap();
         let root = dir.path();
-        std::fs::create_dir(root.join(".ax")).unwrap();
+        std::fs::create_dir_all(root.join(".ax")).unwrap();
         select(root, &["antigravity", "cline"], Mode::Mcp);
         seed_ide_agent_workflow(root).unwrap();
         let written = read(root, ".clinerules");
@@ -3763,6 +3763,9 @@ mod tests {
     fn an_ax_folder_linked_outside_is_reported_and_not_written() {
         let dir = tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
+        // `tempdir()` made `.ax` for the config lock while recording the
+        // integrations; the link takes its place.
+        std::fs::remove_dir_all(dir.path().join(".ax")).unwrap();
         std::os::unix::fs::symlink(elsewhere.path(), dir.path().join(".ax")).unwrap();
         let result = seed_ide_agent_workflow(dir.path()).unwrap();
         assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);

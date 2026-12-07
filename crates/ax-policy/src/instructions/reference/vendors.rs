@@ -95,7 +95,7 @@ impl VendorSurface {
 
     /// Whether `id` (lower case, canonical) is one of its integrations.
     fn names(&self, id: &str) -> bool {
-        self.integrations.iter().any(|own| *own == id)
+        self.integrations.contains(&id)
     }
 }
 
@@ -350,7 +350,7 @@ pub fn integration_names() -> Vec<&'static str> {
 pub fn is_integration(name: &str) -> bool {
     let name = name.trim().to_ascii_lowercase();
     let name = canonical(&name);
-    integration_names().iter().any(|known| *known == name)
+    integration_names().contains(&name)
 }
 
 /// The surfaces `integration` gets in `mode`, the baseline included, in

@@ -1426,7 +1426,7 @@ mod tests {
 
     #[test]
     fn the_kept_notice_groups_entries_by_reason() {
-        let kept = vec![
+        let kept = [
             "AGENTS.md (edited inside the ax block; kept until a forced refresh)".to_string(),
             "GEMINI.md (written by a newer ax (instructions v9); kept)".to_string(),
             ".claude/CLAUDE.md (/p/.claude/CLAUDE.md leads to /x, outside the project; not written)"
