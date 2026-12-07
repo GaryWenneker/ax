@@ -1,0 +1,5 @@
+{"round":"P12-R05","phase":"P12","step":"G","base":"a5ae6219","agent_commits":["2a5873d5"],"integrated":["a350a753","30216bbd"],
+ "content":"reference/rest.rs generic route, capabilities, openapi.json, Idempotency-Key, chat-id names, generic status table, deferred 501; Learned Memory sections generated from LEARNED_MEMORY_ACTIONS and DEFERRED_OPERATIONS with P08-C04 gating; remote_note.rs from registry tiers; bootstrap capabilities line; CLI and MCP reference updates; INSTRUCTIONS_VERSION 2 (managed.rs, outside owner list); docs REST.md, INSTRUCTIONS.md, LEARNED_MEMORY.md",
+ "integration":"orchestrator removed LEARNED_MEMORY_REST_EXCEPTION (no users left)",
+ "open":["two remote-note generators: ax-mcp server.rs remote_note (build-aware, used) and ax-policy remote_note.rs (registry, unused by server); consolidate or test agreement in R06","CLI deferred words are documented as exit 3 but the CLI still gives a clap error (R03 open)","learned_memory_section/_cli_section now return Option<String>"],
+ "unverified":"no compiler run","builds_run":[]}
