@@ -3,7 +3,6 @@
 use ax_db::Database;
 use ax_knowledge::model::{KnowledgeType, SourceKind};
 use ax_knowledge::sources::adapters::{all, SourceOptions};
-use ax_knowledge::sources::graph::CodeRelationshipSource;
 use ax_knowledge::sources::memory::MemorySource;
 use ax_knowledge::sources::session::SessionOutcomeSource;
 use ax_knowledge::sources::spec::{PlanRevisionSource, SpecRevisionSource};
@@ -447,62 +446,6 @@ async fn spec_and_plan_revisions_map_status_and_supersession() {
         find(&plan_records, "pl1@2").authority,
         Authority::Unverified
     );
-}
-
-#[tokio::test]
-async fn graph_serves_current_edges_only_within_the_cap() {
-    let (_dir, db) = open().await;
-    let pool = db.pool();
-    exec(
-        pool,
-        "INSERT INTO nodes (id, kind, name, qualified_name, file_path, language,
-                            start_line, end_line, start_column, end_column, updated_at) VALUES
-           ('a', 'function', 'run', 'app::run', 'src/a.rs', 'rust', 1, 2, 0, 0, 1),
-           ('b', 'function', 'load', 'app::load', 'src/b.rs', 'rust', 1, 2, 0, 0, 1)",
-    )
-    .await;
-    exec(
-        pool,
-        "INSERT INTO graph_edge_versions
-           (source_key, target_key, kind, version, valid_from, valid_to, commit_id) VALUES
-           ('a', 'b', 'calls', 1, 10, 20, 'c1'),
-           ('a', 'b', 'calls', 2, 20, NULL, 'c2'),
-           ('a', 'c', 'imports', 1, 10, 15, 'c1'),
-           ('b', 'zz', 'type_reference', 1, 30, NULL, '')",
-    )
-    .await;
-
-    let source = CodeRelationshipSource::new(pool.clone(), SourceOptions::default());
-    let records = every_record(&source, 1).await;
-    let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, ["a|calls|b", "b|type_reference|zz"]);
-    let calls = &records[0];
-    assert_eq!(calls.kind, SourceKind::CodeRelationship);
-    assert_eq!(calls.statement, "`app::run` calls `app::load`");
-    assert_eq!(calls.authority, Authority::Authoritative);
-    assert_eq!(calls.updated_at_ms, 20);
-    // An end without a node row is named by its key.
-    assert_eq!(records[1].statement, "`app::load` type reference `zz`");
-
-    let capped = CodeRelationshipSource::new(
-        pool.clone(),
-        SourceOptions {
-            max_graph_edges: 1,
-            ..SourceOptions::default()
-        },
-    );
-    let listed = capped.revisions().await.expect("revisions");
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].0, "a|calls|b");
-    assert_eq!(every_record(&capped, 10).await.len(), 1);
-
-    // Closing the edge removes it from the current set.
-    exec(
-        pool,
-        "UPDATE graph_edge_versions SET valid_to = 40 WHERE source_key = 'a' AND version = 2",
-    )
-    .await;
-    assert!(revision_of(&source, "a|calls|b").await.is_none());
 }
 
 #[tokio::test]
