@@ -130,3 +130,4 @@
 {"ts":"2026-12-07T14:50:46Z","event":"audit.fail","round":"P07-R06","counts":{"P1":1,"P2":1,"P3":4,"P4":9,"P5":6},"report":"execution/audits/P07-R06-audit.md"}
 {"ts":"2026-12-07T15:11:52Z","event":"round.integrated","round":"P07-C01-B","commits":["e96bde33"]}
 {"ts":"2026-12-07T15:11:52Z","event":"round.integrated","round":"P07-C01-A","commits":["753cebb3"]}
+{"ts":"2026-12-07T15:27:41Z","event":"audit.pass","round":"P07-C01-reaudit","counts":{"P3":1,"P4":1,"P5":7},"report":"execution/audits/P07-C01-reaudit.md","next":"P07-C02 for C01-F01 (P3), C01-F02 (P4), F04/F05 (P5) before the boundary"}
