@@ -1911,21 +1911,34 @@ async fn a_shutdown_stops_and_records_a_supervised_job() {
         .await;
         let job_id = queued_job_id(&seen).expect("a queued job");
         assert!(ax_training::active_supervised() >= 1);
-        // Synchronous on purpose, as right before `std::process::exit`:
-        // the runner is not polled until the shutdown returned. Only this
+        // Synchronous, as right before `std::process::exit`, but on a
+        // blocking thread: in the daemon the runner task keeps being
+        // polled by other workers, while here it shares this task and
+        // could otherwise be frozen inside a store transaction. Only this
         // test's job: other tests run in this process too.
         let wanted = job_id.clone();
-        let closed = shutdown_supervised_matching(Duration::from_secs(1), move |id| id == wanted);
+        let closed = tokio::task::spawn_blocking(move || {
+            shutdown_supervised_matching(Duration::from_secs(1), move |id| id == wanted)
+        })
+        .await
+        .expect("shutdown thread");
         (started, job_id, closed)
     };
     let (_after_shutdown, (started, job_id, closed)) = tokio::join!(run, driver);
     assert!(started, "the trainer reported a checkpoint: {seen:?}");
     assert_eq!(closed, std::slice::from_ref(&job_id));
 
+    // Either the shutdown recorded the job as interrupted, or the runner,
+    // which saw the cancel and the kill first, closed it as cancelled.
     let record = store.require(&job_id).await.expect("record");
-    assert_eq!(record.state, JobState::Failed, "{record:?}");
-    assert_eq!(record.failure_reason, Some(FailureReason::Interrupted));
-    assert_eq!(record.error.as_deref(), Some(SHUTDOWN_TEXT));
+    match record.state {
+        JobState::Failed => {
+            assert_eq!(record.failure_reason, Some(FailureReason::Interrupted));
+            assert_eq!(record.error.as_deref(), Some(SHUTDOWN_TEXT));
+        }
+        JobState::Cancelled => {}
+        other => panic!("the job is still {other:?}: {record:?}"),
+    }
     let pid = trainer_pid(&store, &job_id).await.expect("a pid");
     assert!(
         !ax_training::runner::process::is_alive(pid),

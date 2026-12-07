@@ -351,13 +351,22 @@ async fn a_dry_run_plans_from_train_and_validation_items_and_a_job_runs_to_a_dra
     assert_eq!(dataset["dataset_version"], json!(version), "{plan}");
     let train = PathBuf::from(dataset["train_items"].as_str().expect("train items"));
     assert!(
-        train.ends_with(Path::new(&version).join("train").join("items.jsonl")),
+        train.ends_with(
+            Path::new(&job_id)
+                .join("inputs")
+                .join("train")
+                .join("items.jsonl")
+        ),
         "{plan}"
     );
     if let Some(validation) = dataset["validation_items"].as_str() {
         assert!(
-            Path::new(validation)
-                .ends_with(Path::new(&version).join("validation").join("items.jsonl")),
+            Path::new(validation).ends_with(
+                Path::new(&job_id)
+                    .join("inputs")
+                    .join("validation")
+                    .join("items.jsonl")
+            ),
             "{plan}"
         );
     }
