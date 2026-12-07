@@ -106,7 +106,10 @@ fn mcp_prohibited_by_config_is_never_tried_and_the_write_goes_over_the_cli() {
     let config = machine_config(dir.path(), r#"{"mcp": false}"#);
     let r = resolve("ax_remember", true, &config, &everything()).unwrap();
     assert_eq!(r.exclusion(Transport::Mcp), Some(Exclusion::Forbidden));
-    assert_eq!(r.transports, vec![Transport::Cli, Transport::Spool]);
+    assert_eq!(
+        r.transports,
+        vec![Transport::Cli, Transport::Rest, Transport::Spool]
+    );
     assert_eq!(r.cli_executable, Some(PathBuf::from("/opt/ax/bin/ax")));
 
     let mut w = writer(dir.path());
@@ -205,8 +208,12 @@ fn without_the_cli_and_without_a_host_a_write_is_spooled() {
         r.exclusion(Transport::Cli),
         Some(Exclusion::Unavailable(_))
     ));
-    // ax_remember has no REST mapping; a capability that has one is
-    // unavailable over REST without a host (ADR-003).
+    // Without a host REST is unavailable (ADR-003), for ax_remember (the
+    // generic tool route) as for a tool with a dedicated route.
+    assert_eq!(
+        r.exclusion(Transport::Rest),
+        Some(Exclusion::Unavailable("no remote host configured"))
+    );
     let rest_capable = resolve("ax_intelligence", true, &config, &probe).unwrap();
     assert_eq!(
         rest_capable.exclusion(Transport::Rest),
@@ -387,7 +394,12 @@ fn an_uncertain_write_is_reconciled_before_any_retry() {
     let r = resolve("ax_remember", true, &config, &everything()).unwrap();
     assert_eq!(
         r.transports,
-        vec![Transport::Mcp, Transport::Cli, Transport::Spool]
+        vec![
+            Transport::Mcp,
+            Transport::Cli,
+            Transport::Rest,
+            Transport::Spool
+        ]
     );
     let mut w = writer(dir.path());
     let event = decision(&mut w);
@@ -433,7 +445,10 @@ fn an_uncertain_write_is_reconciled_before_any_retry() {
 
     // A read that times out has nothing to reconcile and falls through.
     let read = resolve("ax_explore", false, &config, &everything()).unwrap();
-    assert_eq!(read.transports, vec![Transport::Mcp, Transport::Cli]);
+    assert_eq!(
+        read.transports,
+        vec![Transport::Mcp, Transport::Cli, Transport::Rest]
+    );
     assert_eq!(
         Failure::from_error_code(ErrorCode::TimeoutUncertain, "t").disposition_for(false),
         ax_offline::Disposition::FallBack
@@ -448,8 +463,8 @@ fn an_uncertain_write_is_reconciled_before_any_retry() {
 fn a_refusal_from_mcp_never_falls_through_to_cli_rest_or_the_spool() {
     let dir = tempfile::tempdir().unwrap();
     let config = TransportConfig::default();
-    // ax_intelligence resolves MCP, CLI and REST; ax_remember MCP, CLI and
-    // the spool. Together every other transport is behind MCP.
+    // ax_intelligence resolves MCP, CLI and REST; ax_remember MCP, CLI, REST
+    // and the spool. Together every other transport is behind MCP.
     for capability in ["ax_intelligence", "ax_remember"] {
         let r = resolve(capability, true, &config, &everything()).unwrap();
         assert_eq!(r.first(), Some(Transport::Mcp));

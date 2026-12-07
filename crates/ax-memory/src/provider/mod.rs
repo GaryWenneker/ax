@@ -24,8 +24,10 @@
 //!   `~/.ax/config.json` and `<project root>/ax.json` (ADR-007). The layer is
 //!   opt-in, the machine decides and a project may only restrict.
 //!
-//! Nothing calls this layer yet; `ax_recall` and preflight keep their own
-//! retrieval.
+//! Routing `ax_recall` and preflight retrieval through this layer
+//! ([`route()`], [`route_recall`], [`route_prompt_memories`], P12.E): opt-in
+//! and off by default, `hybrid → lexical` only, falling back to today's
+//! retrieval on any failure. `learned` is never routed.
 
 mod breaker;
 mod config;
@@ -33,6 +35,7 @@ mod executor;
 mod hybrid;
 mod learned;
 mod lexical;
+mod route;
 mod semantic;
 mod structural;
 
@@ -50,6 +53,10 @@ pub use executor::{
 pub use hybrid::HybridProvider;
 pub use learned::LearnedProvider;
 pub use lexical::LexicalProvider;
+pub use route::{
+    route, route_prompt_memories, route_recall, RouteAttempt, RouteMeta, Routed, Router,
+    ROUTED_KINDS,
+};
 pub use semantic::SemanticProvider;
 pub use structural::StructuralProvider;
 

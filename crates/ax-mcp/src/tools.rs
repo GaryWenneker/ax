@@ -1627,10 +1627,22 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let offline = offline_sync_report(ax).await;
     stages.lap("offline_sync");
     // Durable memories ride along with the policy inject. Failures here must
-    // never break preflight — memories are additive context.
-    let mut memories = ax_memory::recall_for_prompt_near(ax.db_pool(), &prompt, &files, 3)
-        .await
-        .unwrap_or_default();
+    // never break preflight — memories are additive context. With
+    // `memoryProviders.enabled` the ranking runs through the memory
+    // providers (P12.E); off, this is `recall_for_prompt_near` alone.
+    let router = memory_router(ax, &params);
+    let (mut memories, memory_providers) = match ax_memory::provider::route_prompt_memories(
+        router.as_ref(),
+        ax.db_pool(),
+        &prompt,
+        &files,
+        3,
+    )
+    .await
+    {
+        Ok(routed) => (routed.value, routed.providers),
+        Err(_) => (Vec::new(), None),
+    };
     stages.lap("memories");
     // The policy rows are read at most once per preflight: link expansion
     // and the provenance list below both use them.
@@ -1991,6 +2003,10 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     stages.lap("context_budget");
     if let Some(offline) = offline {
         out["offline"] = offline;
+    }
+    // Additive, and only while provider routing is on (P12.E).
+    if let Some(providers) = memory_providers {
+        out["providers"] = json!(providers);
     }
     if transports_line.is_some() {
         out["transports"] = json!({
@@ -3026,6 +3042,21 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
     }))
 }
 
+/// Private args key: the project id the remote host configured for the
+/// project it serves (owner decision OD-30 answer 3). Server-owned:
+/// `request_context::public_args` strips every `__ax` key a caller sends.
+/// Without it the project is known by its canonical local root.
+pub(crate) const HOST_PROJECT_ID_ARG: &str = "__axHostProjectId";
+
+/// Memory provider routing for this project, or `None` while
+/// `memoryProviders.enabled` is off (the default).
+fn memory_router(ax: &Ax, params: &Value) -> Option<ax_memory::provider::Router> {
+    ax_memory::provider::Router::load(
+        ax.project_root(),
+        params.get(HOST_PROJECT_ID_ARG).and_then(Value::as_str),
+    )
+}
+
 async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let depth =
         ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
@@ -3055,9 +3086,12 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
     {
         return Err("query, cue, or id required".into());
     }
-    let mut matches = ax_memory::search(ax.db_pool(), &request)
+    // Off (the default), this is `ax_memory::search` alone (P12.E).
+    let router = memory_router(ax, &params);
+    let routed = ax_memory::provider::route_recall(router.as_ref(), ax.db_pool(), &request)
         .await
         .map_err(|e| e.to_string())?;
+    let mut matches = routed.value;
     let filter = memory_filter_from_params(&params);
     ax_memory::apply_memory_filter(ax.db_pool(), &mut matches, &filter)
         .await
@@ -3095,11 +3129,176 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
     } else {
         crate::smart_output::memory_results(&matches)
     };
-    Ok(json!({
+    let mut out = json!({
         "matches": matches,
         "cues": cues,
         "inject": text,
-    }))
+    });
+    // Additive, and only while provider routing is on.
+    if let Some(providers) = routed.providers {
+        out["providers"] = json!(providers);
+    }
+    Ok(out)
+}
+
+/// P12.E: provider routing in `ax_recall` and preflight. Off is today's
+/// answer byte for byte; on adds the `providers` field and nothing else.
+#[cfg(test)]
+mod provider_routing_tests {
+    use super::*;
+
+    const PROMPT: &str = "how do we retry a lock?";
+
+    async fn project() -> (tempfile::TempDir, Ax) {
+        let dir = tempfile::tempdir().unwrap();
+        let ax = Ax::init(dir.path()).await.unwrap();
+        for (title, body) in [
+            (
+                "Retry locked database writes",
+                "Wrap every write in retry_locked so a busy lock does not fail the turn.",
+            ),
+            (
+                "Lock order for the vault",
+                "Take the vault lock before the index lock to avoid a retry storm.",
+            ),
+            ("Theme colours", "The theme uses tokens for every colour."),
+        ] {
+            ax_memory::remember(
+                ax.db_pool(),
+                ax_memory::RememberInput {
+                    title: title.into(),
+                    body: body.into(),
+                    kind: Some("decision".into()),
+                    source: Some("test".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        (dir, ax)
+    }
+
+    /// The `ax_recall` answer exactly as it was built before P12.E, for
+    /// free-text requests (no id, no cue).
+    async fn todays_recall(ax: &Ax, params: &Value) -> Value {
+        let depth =
+            ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))
+                .unwrap();
+        let request = ax_memory::SearchRequest {
+            query: params["query"].as_str().unwrap().to_string(),
+            cue: None,
+            id: None,
+            depth,
+            files: string_array(params.get("files")),
+            limit: params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(5)
+                .min(25) as usize,
+        };
+        let mut matches = ax_memory::search(ax.db_pool(), &request).await.unwrap();
+        ax_memory::apply_memory_filter(
+            ax.db_pool(),
+            &mut matches,
+            &memory_filter_from_params(params),
+        )
+        .await
+        .unwrap();
+        let text = if matches.is_empty() {
+            format!("No memories match '{}'.", request.query)
+        } else {
+            crate::smart_output::memory_results(&matches)
+        };
+        json!({ "matches": matches, "cues": Vec::<String>::new(), "inject": text })
+    }
+
+    #[tokio::test]
+    async fn recall_with_routing_off_is_byte_identical() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut ax) = project().await;
+        for params in [
+            json!({ "query": "retry lock" }),
+            json!({ "query": "retry lock", "limit": 1 }),
+            json!({ "query": "nothing matches zebra" }),
+            json!({ "query": "colours", "depth": "archive" }),
+        ] {
+            let out = recall(&mut ax, params.clone()).await.unwrap();
+            assert!(out.get("providers").is_none(), "{out}");
+            let today = todays_recall(&ax, &params).await;
+            assert_eq!(
+                serde_json::to_string(&out).unwrap(),
+                serde_json::to_string(&today).unwrap(),
+                "{params}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn preflight_memories_with_routing_off_are_byte_identical() {
+        let _env = crate::test_env::shared().await;
+        let (_dir, mut ax) = project().await;
+        let out = preflight(&mut ax, json!({ "prompt": PROMPT }))
+            .await
+            .unwrap();
+        assert!(out.get("providers").is_none());
+        let today = ax_memory::recall_for_prompt_near(ax.db_pool(), PROMPT, &[], 3)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_string(&out["memories"]).unwrap(),
+            serde_json::to_string(&today).unwrap()
+        );
+        assert_eq!(out["matchedMemories"], json!(today.len()));
+    }
+
+    #[tokio::test]
+    async fn routing_on_adds_only_the_providers_field() {
+        let _env = crate::test_env::exclusive().await;
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".ax")).unwrap();
+        std::fs::write(
+            home.path().join(".ax").join("config.json"),
+            r#"{"memoryProviders":{"schemaVersion":1,"enabled":true,"timeoutMs":60000}}"#,
+        )
+        .unwrap();
+        let _home = crate::test_env::EnvVar::set("AX_HOME_DIR", home.path());
+        let (_dir, mut ax) = project().await;
+
+        let params = json!({ "query": "retry lock" });
+        let out = recall(&mut ax, params.clone()).await.unwrap();
+        let providers = &out["providers"];
+        assert_eq!(providers["answered"], json!(["hybrid"]), "{out}");
+        assert_eq!(providers["fallback"], json!(false));
+        assert!(providers["latencyMs"].is_u64());
+        let today = todays_recall(&ax, &params).await;
+        let keys =
+            |value: &Value| -> Vec<String> { value.as_object().unwrap().keys().cloned().collect() };
+        let mut expected = keys(&today);
+        expected.push("providers".into());
+        expected.sort();
+        let mut shown = keys(&out);
+        shown.sort();
+        assert_eq!(shown, expected);
+        let ids = |value: &Value| -> Vec<Value> {
+            value["matches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["id"].clone())
+                .collect()
+        };
+        assert_eq!(ids(&out), ids(&today));
+
+        // Lookups by cue are not routed: no metadata.
+        let out = recall(&mut ax, json!({ "cue": "retry" })).await.unwrap();
+        assert!(out.get("providers").is_none(), "{out}");
+
+        let out = preflight(&mut ax, json!({ "prompt": PROMPT }))
+            .await
+            .unwrap();
+        assert_eq!(out["providers"]["answered"], json!(["hybrid"]), "{out}");
+    }
 }
 
 const HISTORY_OUTCOME_CHARS: usize = 600;

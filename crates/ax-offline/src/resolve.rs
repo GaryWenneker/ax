@@ -12,7 +12,11 @@
 //!    - MCP: every registered capability;
 //!    - CLI: the capability has a CLI mapping (`ax tool <id>` or a native
 //!      subcommand, [`ax_capability::CliMapping`]);
-//!    - REST: the capability has a REST mapping (decision 3);
+//!    - REST: the capability has a REST route
+//!      ([`ax_capability::rest_route`]): its dedicated mapping, or the
+//!      generic `/v1/projects/{project}/tools/{tool}` route that every
+//!      remotely served tool has (P12 decision 8). A tool that is not served
+//!      remotely cites its stated exception, if it has one;
 //!    - offline: the call writes and the capability is one the spool has
 //!      event types for ([`SPOOL_CAPABILITIES`]). Reads are never spooled;
 //! 3. available according to the caller's [`Probe`]: an MCP connection, a
@@ -21,12 +25,14 @@
 //!    REST is unavailable, ADR-003), a writable spool.
 //!
 //! This module does no I/O: every fact about the environment comes from the
-//! probe.
+//! probe. It only reports the order: it never switches transports for the
+//! caller (owner decision OD-30, answer 4). Agents read the resolved order
+//! from discovery and switch themselves.
 
 use std::fmt;
 use std::path::PathBuf;
 
-use ax_capability::{ActionWrites, Capability, ErrorCode, CAPABILITIES};
+use ax_capability::{rest_route, ActionWrites, Capability, ErrorCode, CAPABILITIES};
 
 use crate::config::TransportConfig;
 use crate::model::EventType;
@@ -200,6 +206,16 @@ impl Resolution {
         self.transports.first().copied()
     }
 
+    /// The REST route of this capability when REST is in `transports`
+    /// ([`ax_capability::rest_route`]), with `{project}` still to fill in.
+    pub fn rest_route(&self) -> Option<String> {
+        if self.transports.contains(&Transport::Rest) {
+            rest_route(self.capability)
+        } else {
+            None
+        }
+    }
+
     /// Why `transport` was left out; `None` when it is in `transports`.
     pub fn exclusion(&self, transport: Transport) -> Option<Exclusion> {
         self.excluded
@@ -261,6 +277,10 @@ impl fmt::Display for ResolveError {
 
 impl std::error::Error for ResolveError {}
 
+/// Why REST cannot carry a tool that has no REST route: it is not served
+/// remotely, so neither a dedicated nor the generic route exists.
+pub const NO_REST_ROUTE: &str = "no rest route: the tool is not served remotely";
+
 /// Why `transport` cannot carry `capability`; `None` when it can.
 fn unsupported(
     capability: &Capability,
@@ -276,14 +296,16 @@ fn unsupported(
                 Some("no cli mapping")
             }
         }
-        // A tool with a stated REST exception cites it, so the caller learns
-        // how REST reaches it instead (for example through the remote MCP
-        // route).
-        Transport::Rest => match (&capability.rest, capability.rest_exception) {
-            (Some(_), _) => None,
-            (None, Some(exception)) => Some(exception),
-            (None, None) => Some("no rest mapping"),
-        },
+        // Every remotely served tool has a REST route: its dedicated one or
+        // the generic tool route (P12 decision 8). A tool without one cites
+        // its stated exception when it has one.
+        Transport::Rest => {
+            if rest_route(capability).is_some() {
+                None
+            } else {
+                Some(capability.rest_exception.unwrap_or(NO_REST_ROUTE))
+            }
+        }
         Transport::Spool => {
             if !writes || matches!(capability.action_writes, ActionWrites::Never) {
                 Some("reads are not spooled")
@@ -453,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn a_write_with_a_spool_event_resolves_without_rest() {
+    fn a_write_with_a_spool_event_resolves_every_transport() {
         let r = resolve(
             "ax_remember",
             true,
@@ -461,8 +483,12 @@ mod tests {
             &everything(),
         )
         .unwrap();
-        assert_eq!(r.transports, vec![Mcp, Cli, Spool]);
-        assert!(matches!(r.exclusion(Rest), Some(Exclusion::Unsupported(_))));
+        // The generic REST route serves every remotely served tool.
+        assert_eq!(r.transports, vec![Mcp, Cli, Rest, Spool]);
+        assert_eq!(
+            r.rest_route().as_deref(),
+            Some("/v1/projects/{project}/tools/ax_remember")
+        );
         assert_eq!(r.cli_executable, Some(PathBuf::from("/opt/ax/bin/ax")));
         assert_eq!(r.first(), Some(Mcp));
         assert_eq!(r.error_code(), None);
@@ -477,7 +503,7 @@ mod tests {
             &everything(),
         )
         .unwrap();
-        assert_eq!(r.transports, vec![Mcp, Cli]);
+        assert_eq!(r.transports, vec![Mcp, Cli, Rest]);
         assert_eq!(
             r.exclusion(Spool),
             Some(Exclusion::Unsupported("reads are not spooled"))
@@ -595,7 +621,7 @@ mod tests {
             probed: RefCell::new(Vec::new()),
         };
         let r = resolve("ax_remember", true, &loaded.config, &probe).unwrap();
-        assert_eq!(r.transports, vec![Cli, Spool]);
+        assert_eq!(r.transports, vec![Cli, Rest, Spool]);
         assert_eq!(r.exclusion(Mcp), Some(Exclusion::Forbidden));
         assert!(!probe.probed.borrow().contains(&Mcp));
     }
@@ -623,7 +649,7 @@ mod tests {
             &everything(),
         )
         .unwrap();
-        assert_eq!(r.transports, vec![Mcp]);
+        assert_eq!(r.transports, vec![Mcp, Rest]);
         assert_eq!(
             r.exclusion(Cli),
             Some(Exclusion::Unsupported("no cli mapping"))
@@ -662,10 +688,10 @@ mod tests {
             rest: true,
             ..Permissions::NONE
         };
-        let r = resolve("ax_remember", true, &config(only_rest), &everything()).unwrap();
+        let r = resolve("ax_lsp", true, &config(only_rest), &everything()).unwrap();
         assert_eq!(
             r.exclusion(Rest),
-            Some(Exclusion::Unsupported("no rest mapping"))
+            Some(Exclusion::Unsupported(NO_REST_ROUTE))
         );
         assert_eq!(r.error_code(), Some(ErrorCode::Prohibited));
         let only_spool = Permissions {
@@ -678,6 +704,8 @@ mod tests {
 
     #[test]
     fn a_stated_rest_exception_is_cited_instead_of_no_mapping() {
+        // OD-30 answer 1: the learned-memory actions are served over the
+        // generic REST route, so REST carries the tool.
         let r = resolve(
             "ax_learned_memory",
             false,
@@ -685,23 +713,25 @@ mod tests {
             &everything(),
         )
         .unwrap();
+        assert_eq!(r.exclusion(Rest), None);
+        assert_eq!(r.transports, vec![Mcp, Cli, Rest]);
         assert_eq!(
-            r.exclusion(Rest),
-            Some(Exclusion::Unsupported(
-                ax_capability::LEARNED_MEMORY_REST_EXCEPTION
-            ))
+            r.rest_route().as_deref(),
+            Some("/v1/projects/{project}/tools/ax_learned_memory")
         );
         assert_eq!(r.first(), Some(Mcp));
-        // Every unmapped tool cites its exception when it has one.
-        for cap in CAPABILITIES.iter().filter(|cap| cap.rest.is_none()) {
+        // Every tool without a REST route cites its exception when it has
+        // one, and says it is not served remotely otherwise.
+        for cap in CAPABILITIES.iter().filter(|cap| rest_route(cap).is_none()) {
             let r = resolve(cap.id, false, &TransportConfig::default(), &everything()).unwrap();
-            let expected = cap.rest_exception.unwrap_or("no rest mapping");
+            let expected = cap.rest_exception.unwrap_or(NO_REST_ROUTE);
             assert_eq!(
                 r.exclusion(Rest),
                 Some(Exclusion::Unsupported(expected)),
                 "{}",
                 cap.id
             );
+            assert_eq!(r.rest_route(), None, "{}", cap.id);
         }
     }
 
@@ -710,9 +740,17 @@ mod tests {
         for cap in CAPABILITIES {
             let r = resolve(cap.id, false, &TransportConfig::default(), &everything()).unwrap();
             assert_eq!(r.first(), Some(Mcp), "{}", cap.id);
+            // REST resolves exactly for the tools served remotely or with a
+            // dedicated route.
             assert_eq!(
                 r.transports.contains(&Rest),
-                cap.rest.is_some(),
+                rest_route(cap).is_some(),
+                "{}",
+                cap.id
+            );
+            assert_eq!(
+                r.transports.contains(&Rest),
+                cap.served_remotely() || cap.rest.is_some(),
                 "{}",
                 cap.id
             );
