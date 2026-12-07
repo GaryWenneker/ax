@@ -397,3 +397,11 @@ Below the bar; not fixed, accepted or dropped; to be discussed with the owner.
 - P4. clippy on `ax-cli` (slim features) reports 3 errors that predate phase 11 (`enum AgentFile` size difference and `for line in &words.target` in `commands/orch.rs`, items after a test module in `server_http.rs`); the phase gate does not lint `ax-cli`.
 - P5. ax-memory has deferred transactions whose first write fires the `memories_fts` triggers, the same hazard as D1 (`crates/ax-memory/src/store.rs`, `brain.rs`, `anchors.rs`, `turns.rs` (2), `backup.rs`, `sync_capture.rs`). Not reproduced; a failure there is reported as an error, not lost silently.
 - P6. With D1, an `ax sync` pass beside a writer that holds the lock almost all the time now waits (86–160 s in the stress test) instead of failing.
+
+## Release build (after the owner's yes, 2026-12-07)
+
+On 71411f8e, after clearing `target-dev`: `slim/build.sh native`, then `CARGO_TARGET_DIR=target-slim cargo build --locked --release -p ax-admin`. Both exited 0.
+- `slim/dist/ax-linux-x86_64` (46.6 MB, sha256 `a79ba369b592d6086d474c5fcff4575b3ed04ef27a47cf1570e55f69a19bb260`): `ax version` prints `ax 2026.3.0 (headless)`.
+- `target-slim/release/ax-admin` (15.1 MB, sha256 `c518ba843959566b06990e480a4b963fbbeb35a5b4805cc1e567d6e0cda184b7`): `ax-admin 2026.3.0`.
+- One build warning, from before phase 11: `for_loops_over_fallibles` in `crates/ax-cli/src/commands/orch.rs` (pink gate P4 family).
+- Linux x86_64 only. Nothing was published or deployed. `target-slim` and `slim/dist` were removed afterwards.
