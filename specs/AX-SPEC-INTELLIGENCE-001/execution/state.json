@@ -480,7 +480,7 @@
     },
     "P06": {
       "title": "Knowledge consolidation engine",
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "steps": {
         "A": "NOT_STARTED",
         "B": "NOT_STARTED",
@@ -490,7 +490,8 @@
         "F": "NOT_STARTED",
         "G": "NOT_STARTED",
         "H": "NOT_STARTED"
-      }
+      },
+      "plan": "plans/P06-plan.md"
     },
     "P07": {
       "title": "Reflection dataset generation",
