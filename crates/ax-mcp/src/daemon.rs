@@ -275,7 +275,13 @@ impl DaemonLifecycle {
         let timeout = self.idle_timeout_ms;
         let handle = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(timeout)).await;
+            // A training job this daemon supervises keeps it alive: its
+            // limits are enforced only while the daemon runs (P08-R06-F01).
+            while training_active() && !me.is_stopping() {
+                tokio::time::sleep(TRAINING_RECHECK).await;
+            }
             if me.idle_timer_fired().await {
+                stop_supervised_training();
                 std::process::exit(0);
             }
         });
@@ -318,9 +324,15 @@ impl DaemonLifecycle {
                     if me.is_stopping() || me.client_count() == 0 {
                         continue;
                     }
+                    if training_active() {
+                        // A supervised training job is activity (P08-R06-F01).
+                        me.touch_activity().await;
+                        continue;
+                    }
                     let last = *me.last_activity.lock().await;
                     if last.elapsed() > Duration::from_millis(me.max_idle_ms) {
                         me.shutdown("inactivity backstop").await;
+                        stop_supervised_training();
                         std::process::exit(0);
                     }
                 }
@@ -346,6 +358,7 @@ impl DaemonLifecycle {
                     .unwrap_or(false);
                 if !me.is_stopping() && replaced {
                     me.shutdown("binary replaced").await;
+                    stop_supervised_training();
                     std::process::exit(0);
                 }
             }
@@ -368,6 +381,30 @@ impl DaemonLifecycle {
         if let Some(pid_path) = &self.pid_path {
             release_daemon_lock_if_owned(pid_path, me);
         }
+    }
+}
+
+/// How often the idle timer looks again while a training job runs.
+const TRAINING_RECHECK: Duration = Duration::from_secs(30);
+
+/// Whether this process supervises a training job (P08-R06-F01).
+fn training_active() -> bool {
+    ax_training::active_supervised() > 0
+}
+
+/// Stop and record the training jobs this process supervises before it
+/// exits: `std::process::exit` runs no destructors, so the runner's own
+/// clean-up would never run and the trainer would outlive its limits
+/// (P08-R06-F01). Blocks for at most the shutdown grace period plus the
+/// store write; a no-op when nothing is supervised.
+pub(crate) fn stop_supervised_training() {
+    let closed = ax_training::shutdown_supervised(ax_training::runner::SHUTDOWN_GRACE);
+    if !closed.is_empty() {
+        tracing::info!(
+            "ax: stopped {} training job(s) before exit: {}",
+            closed.len(),
+            closed.join(", ")
+        );
     }
 }
 
@@ -701,6 +738,7 @@ async fn start_daemon_core(
         let reason = stop_signal().await;
         lc_signal.shutdown(reason).await;
         remove_daemon_info_if_owned(&root_signal, std::process::id());
+        stop_supervised_training();
         std::process::exit(0);
     });
 

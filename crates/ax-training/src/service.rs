@@ -38,6 +38,14 @@
 //!   reports the dataset `ok`: built, not revoked, every evidence record
 //!   unchanged and readable by the caller through the knowledge store's
 //!   checked reads. Its report holds ids, counts and metrics only.
+//! - `train_status`, `train_cancel` and `feasibility` show only jobs and
+//!   evaluations whose dataset version is in the caller's `dataset_list`
+//!   (P08-R06/SV-F02, F16): a job or evaluation of a dataset the caller
+//!   may not see is not found, or left out of a listing, and the
+//!   feasibility record is shown only when its dataset is visible.
+//! - The trainer's pid is returned to the local user only: a caller with
+//!   a principal (a remote caller) gets job records without `pid` and no
+//!   pid events.
 //!
 //! **Hardware override.** [`RunOptions::allow_unsupported_hardware`] is a
 //! test and operator override. Only [`train_in`] takes it, for the local
@@ -52,6 +60,7 @@
 //! own error text is never returned (`JobOutcome::trainer_error` is not
 //! serialised).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -70,12 +79,12 @@ use sqlx::SqlitePool;
 use crate::config::{training_gate, TrainingConfig, TrainingGate, TrainingLimits};
 use crate::error::{Result, TrainingError};
 use crate::evaluation::{
-    evaluate_with_baseline, list_reports, read_feasibility, record_feasibility, write_report,
-    BaselineConfig, EvaluationReport, EvaluationSet, FeasibilityRecord, EVALUATIONS_DIR,
-    FEASIBILITY_FILE,
+    evaluate_with_baseline, list_reports, read_feasibility, read_report, record_feasibility,
+    write_report, BaselineConfig, EvaluationReport, EvaluationSet, FeasibilityRecord,
+    EVALUATIONS_DIR, FEASIBILITY_FILE,
 };
 use crate::hardware::{self, HardwareReport, MethodSupport};
-use crate::jobs::model::{is_job_id, JobEvent, JobRecord, JobSpec, JobState};
+use crate::jobs::model::{is_job_id, JobEvent, JobEventKind, JobRecord, JobSpec, JobState};
 use crate::jobs::store::{JobFilter, JobStore, CHECKPOINTS_DIR, DB_FILE, JOBS_DIR, OUTPUT_DIR};
 use crate::models;
 use crate::protocol::{
@@ -241,6 +250,34 @@ async fn project_in(
     Ok(Some((key, listed)))
 }
 
+/// The dataset versions the caller may see (its `dataset_list`).
+fn visible_versions(listed: &DatasetListResult) -> BTreeSet<String> {
+    listed
+        .datasets
+        .iter()
+        .map(|entry| entry.dataset_version.clone())
+        .collect()
+}
+
+/// The local user of this checkout (no principal). Only the local user
+/// gets trainer pids.
+fn is_local(caller: &ServiceCaller) -> bool {
+    caller.principal.is_none()
+}
+
+/// Remove the trainer pid from job records and events.
+fn hide_pids(jobs: &mut [JobRecord], events: &mut Vec<JobEvent>) {
+    for job in jobs.iter_mut() {
+        job.pid = None;
+    }
+    events.retain(|event| event.kind != JobEventKind::Pid);
+    for event in events.iter_mut() {
+        if let Some(detail) = event.detail.as_object_mut() {
+            detail.remove("pid");
+        }
+    }
+}
+
 fn no_datasets() -> TrainingError {
     TrainingError::NotFound(
         "this project has no datasets yet; run `ax learned-memory dataset build` first".into(),
@@ -331,7 +368,7 @@ pub fn parse_hyperparameters(pairs: &[String]) -> Result<Hyperparameters> {
 }
 
 async fn discover_hardware() -> Result<HardwareReport> {
-    tokio::task::spawn_blocking(hardware::discover)
+    tokio::task::spawn_blocking(hardware::discover_cached)
         .await
         .map_err(|_| TrainingError::Io("hardware discovery failed".into()))
 }
@@ -412,12 +449,13 @@ pub async fn train_status_in(
         events_omitted: 0,
     };
     let no_job = |id: &str| TrainingError::NotFound(format!("no job {id}"));
-    let Some((key, _)) = project_in(locations, root, pool, caller).await? else {
+    let Some((key, listed)) = project_in(locations, root, pool, caller).await? else {
         return match job_id {
             Some(id) => Err(no_job(id)),
             None => Ok(result),
         };
     };
+    let visible = visible_versions(&listed);
     result.project_key = Some(key.key.clone());
     let dir = project_dir(locations, &key)?.join(JOBS_DIR);
     let Some(store) = JobStore::open_read_only_at(&dir, &key).await? else {
@@ -426,19 +464,30 @@ pub async fn train_status_in(
             None => Ok(result),
         };
     };
-    let read = read_status(&store, job_id, &mut result).await;
+    let read = read_status(&store, job_id, &visible, &mut result).await;
     store.close().await;
-    read.map(|()| result)
+    read?;
+    if !is_local(caller) {
+        hide_pids(&mut result.jobs, &mut result.events);
+    }
+    Ok(result)
 }
 
 async fn read_status(
     store: &JobStore,
     job_id: Option<&str>,
+    visible: &BTreeSet<String>,
     result: &mut TrainStatusResult,
 ) -> Result<()> {
     match job_id {
         Some(id) => {
-            result.jobs.push(store.require(id).await?);
+            let job = store.require(id).await?;
+            if !visible.contains(&job.dataset_version) {
+                // A job of a dataset the caller may not see does not exist
+                // for it (T1).
+                return Err(TrainingError::NotFound(format!("no job {id}")));
+            }
+            result.jobs.push(job);
             let mut events = store.events(id).await?;
             if events.len() > MAX_STATUS_EVENTS {
                 let omitted = events.len() - MAX_STATUS_EVENTS;
@@ -454,6 +503,9 @@ async fn read_status(
                     limit: MAX_STATUS_JOBS,
                 })
                 .await?;
+            result
+                .jobs
+                .retain(|job| visible.contains(&job.dataset_version));
         }
     }
     Ok(())
@@ -609,13 +661,16 @@ pub async fn train_plan_in(
     };
     let job_dir = resolved.jobs_dir.join(&job_id);
     let limits = resolved.gate.config.limits;
+    // The trainer gets the staged copies, never the dataset directory.
+    let staged =
+        crate::runner::dataset::staged_inputs(&inputs, &job_dir.join(crate::runner::INPUTS_DIR));
     let train_request = TrainRequest {
         protocol_version: PROTOCOL_VERSION,
         job_id: job_id.clone(),
         attempt,
         method: request.method,
         base_model: model,
-        dataset: inputs,
+        dataset: staged,
         hyperparameters: request.hyperparameters.clone(),
         seed: request.seed.to_string(),
         output_dir: job_dir.join(OUTPUT_DIR),
@@ -803,17 +858,26 @@ pub async fn train_cancel_in(
         ));
     }
     let no_job = || TrainingError::NotFound(format!("no job {job_id}"));
-    let (key, _) = project_in(locations, root, pool, caller)
+    let (key, listed) = project_in(locations, root, pool, caller)
         .await?
         .ok_or_else(no_job)?;
+    let visible = visible_versions(&listed);
     let dir = project_dir(locations, &key)?.join(JOBS_DIR);
     if !dir.join(DB_FILE).is_file() {
         return Err(no_job());
     }
     let store = JobStore::open_at(&dir, &key).await?;
-    let outcome = cancel_job(&store, job_id).await;
+    let outcome = match store.get(job_id).await {
+        Ok(Some(job)) if visible.contains(&job.dataset_version) => cancel_job(&store, job_id).await,
+        Ok(_) => Err(no_job()),
+        Err(error) => Err(error),
+    };
     store.close().await;
-    outcome
+    let mut outcome = outcome?;
+    if !is_local(caller) {
+        outcome.record.pid = None;
+    }
+    Ok(outcome)
 }
 
 // ---- evaluate ----
@@ -934,20 +998,40 @@ pub async fn feasibility_in(
         note: None,
         feasibility_path: None,
     };
-    let Some((key, _)) = project_in(locations, root, pool, caller).await? else {
+    let Some((key, listed)) = project_in(locations, root, pool, caller).await? else {
         result.note = Some("the project has no identity yet; nothing was evaluated".into());
         return Ok(result);
     };
+    let visible = visible_versions(&listed);
     result.project_key = Some(key.key.clone());
     let dir = project_dir(locations, &key)?.join(EVALUATIONS_DIR);
     result.feasibility_path = Some(path_text(&dir.join(FEASIBILITY_FILE)));
-    result.evaluations = list_reports(&dir)?;
-    result.record = read_feasibility(&dir)?;
-    if result.record.is_none() {
-        result.note = Some(
-            "no feasibility record yet; `ax learned-memory evaluate` records one (not_measured under OD-26)"
-                .into(),
-        );
+    // Only evaluations of datasets the caller may see (T1); an unreadable
+    // report is left out.
+    result.evaluations = list_reports(&dir)?
+        .into_iter()
+        .filter(|eval_id| {
+            read_report(&dir, eval_id).is_ok_and(|report| visible.contains(&report.dataset_version))
+        })
+        .collect();
+    let record = read_feasibility(&dir)?;
+    let hidden = record.as_ref().is_some_and(|record| {
+        [&record.baseline, &record.learned]
+            .into_iter()
+            .flatten()
+            .any(|summary| !visible.contains(&summary.dataset_version))
+    });
+    if hidden {
+        result.note =
+            Some("the feasibility record covers a dataset this caller may not see".into());
+    } else {
+        result.record = record;
+        if result.record.is_none() {
+            result.note = Some(
+                "no feasibility record yet; `ax learned-memory evaluate` records one (not_measured under OD-26)"
+                    .into(),
+            );
+        }
     }
     Ok(result)
 }
@@ -1216,6 +1300,66 @@ mod tests {
             .await
             .expect("feasibility");
         assert!(none.record.is_none() && none.note.is_some());
+    }
+
+    #[test]
+    fn pids_are_hidden_from_remote_callers() {
+        assert!(is_local(&ServiceCaller::local()));
+        assert!(!is_local(&ServiceCaller::principal("remote-user")));
+        let spec = crate::jobs::model::tests::spec();
+        let mut jobs = vec![JobRecord {
+            job_id: spec.job_id(),
+            project_key: spec.project_key.clone(),
+            dataset_version: spec.dataset_version.clone(),
+            dataset_manifest_hash: spec.dataset_manifest_hash.clone(),
+            base_model_id: spec.base_model_id.clone(),
+            base_model_revision: spec.base_model_revision.clone(),
+            method: spec.method,
+            hyperparameters: spec.hyperparameters.clone(),
+            seed: spec.seed,
+            state: JobState::Running,
+            attempt: 1,
+            pid: Some(4242),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            started_at_ms: Some(1),
+            finished_at_ms: None,
+            last_checkpoint: None,
+            last_checkpoint_step: None,
+            progress_step: None,
+            progress_total: None,
+            metrics: Default::default(),
+            failure_reason: None,
+            error: None,
+            adapter_id: None,
+            cpu_seconds: 0.0,
+            wall_seconds: 0.0,
+        }];
+        let event = |kind: JobEventKind, detail: Value| JobEvent {
+            seq: 1,
+            job_id: jobs_id(),
+            attempt: 1,
+            kind,
+            from_state: None,
+            to_state: None,
+            detail,
+            at_ms: 1,
+        };
+        let mut events = vec![
+            event(JobEventKind::Pid, json!({"pid": 4242})),
+            event(JobEventKind::Recovered, json!({"pid": 4242})),
+            event(JobEventKind::Metric, json!({"name": "loss"})),
+        ];
+        hide_pids(&mut jobs, &mut events);
+        assert_eq!(jobs[0].pid, None);
+        assert_eq!(events.len(), 2);
+        assert!(!serde_json::to_string(&events)
+            .expect("json")
+            .contains("4242"));
+    }
+
+    fn jobs_id() -> String {
+        format!("job_{}", "0".repeat(32))
     }
 
     #[test]

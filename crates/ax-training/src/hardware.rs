@@ -21,6 +21,11 @@
 //!   of at least `maxMemoryMb`.
 //!
 //! A CPU-only machine is never reported as supported.
+//!
+//! **Cache** ([`discover_cached`], P08-R06-F11). The surfaces and the
+//! runner use a report cached in this process for [`CACHE_TTL`] (60 s).
+//! Concurrent callers wait for one discovery instead of each starting
+//! their own probes.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -36,6 +41,27 @@ use crate::protocol::TrainingMethod;
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// The most probe output read (bytes).
 const PROBE_OUTPUT_LIMIT: u64 = 64 * 1024;
+/// How long [`discover_cached`] reuses a report.
+pub const CACHE_TTL: Duration = Duration::from_secs(60);
+
+static CACHE: std::sync::Mutex<Option<(Instant, HardwareReport)>> = std::sync::Mutex::new(None);
+
+/// [`discover`], cached in this process for [`CACHE_TTL`]. Blocking (it may
+/// run the probes): call it on a blocking thread. The lock is held during a
+/// discovery, so concurrent callers share one.
+pub fn discover_cached() -> HardwareReport {
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((at, report)) = cache.as_ref() {
+        if at.elapsed() < CACHE_TTL {
+            return report.clone();
+        }
+    }
+    let report = discover();
+    *cache = Some((Instant::now(), report.clone()));
+    report
+}
 
 /// One NVIDIA GPU.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -515,5 +541,13 @@ mod tests {
         let report = discover();
         assert!(report.cpu_cores >= 1);
         assert_eq!(report.os, std::env::consts::OS);
+    }
+
+    #[test]
+    fn the_cached_report_is_reused() {
+        let first = discover_cached();
+        let second = discover_cached();
+        assert_eq!(first, second);
+        assert_eq!(first.os, std::env::consts::OS);
     }
 }

@@ -18,6 +18,14 @@
 //!   a job's whole life, so two processes never run jobs of one project at
 //!   once. The lock is separate from the consolidation and dataset build
 //!   locks.
+//! - **One running job per machine** (`maxParallelJobs = 1`, P08-R06-F02).
+//!   The runner also holds [`MachineLock`] (`<learned-memory>/.training/
+//!   ax.lock`, the same file lock) for the job's life, so a second
+//!   project's job is refused `busy` while one runs anywhere on the
+//!   machine. The machine directory is the store's grandparent when the
+//!   store sits at `<learned-memory>/<project>/jobs` (always, outside
+//!   tests); for a store elsewhere the lock lives in the store's own
+//!   directory.
 //! - **Duplicates.** [`JobStore::create`] refuses a job id that is queued,
 //!   running, cancelling or succeeded. A failed or cancelled job with the
 //!   same id is queued again as a new attempt; its last checkpoint is kept
@@ -61,6 +69,15 @@ pub const OUTPUT_DIR: &str = "output";
 pub const MAX_ERROR_BYTES: usize = 4096;
 /// The error text recovery records.
 pub const INTERRUPTED_TEXT: &str = "the trainer process is gone (interrupted)";
+/// The directory of the machine-wide training lock, under the
+/// learned-memory root. A project key never starts with a dot, so no
+/// project directory has this name.
+pub const MACHINE_LOCK_DIR: &str = ".training";
+/// The name of the learned-memory root directory.
+pub const LEARNED_MEMORY_DIR_NAME: &str = ax_knowledge::store::LEARNED_MEMORY_DIR;
+/// The `busy` text when another project's job holds the machine lock.
+pub const MACHINE_BUSY_TEXT: &str =
+    "another training job is running on this machine (maxParallelJobs is 1); try again when it ends";
 
 /// `<home>/.ax/learned-memory/<project dir>/jobs`.
 pub fn default_jobs_dir(project: &ProjectKey) -> Result<PathBuf> {
@@ -163,6 +180,27 @@ impl RunLock {
     pub fn release(mut self) -> Result<()> {
         self.lock.release()?;
         Ok(())
+    }
+}
+
+/// The machine-wide training lock. Held for a job's whole life, with the
+/// project's [`RunLock`]; released on drop.
+pub struct MachineLock {
+    lock: FileLock,
+}
+
+impl std::fmt::Debug for MachineLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MachineLock")
+            .field("held", &self.lock.is_held())
+            .finish()
+    }
+}
+
+impl MachineLock {
+    /// Whether the lock is still held.
+    pub fn is_held(&self) -> bool {
+        self.lock.is_held()
     }
 }
 
@@ -364,6 +402,37 @@ impl JobStore {
         let mut lock = FileLock::new(&self.dir);
         lock.acquire_wait_async(Duration::ZERO).await?;
         Ok(RunLock { lock })
+    }
+
+    /// The directory of the machine-wide training lock: `<learned-memory>/
+    /// .training` when the store sits at `<learned-memory>/<project>/jobs`,
+    /// else `<store dir>/.training` (a store outside the standard layout).
+    pub fn machine_lock_dir(&self) -> PathBuf {
+        let standard = (self.dir.file_name().and_then(|name| name.to_str()) == Some(JOBS_DIR))
+            .then(|| self.dir.parent().and_then(Path::parent))
+            .flatten()
+            .filter(|root| {
+                root.file_name().and_then(|name| name.to_str()) == Some(LEARNED_MEMORY_DIR_NAME)
+            });
+        match standard {
+            Some(root) => root.join(MACHINE_LOCK_DIR),
+            None => self.dir.join(MACHINE_LOCK_DIR),
+        }
+    }
+
+    /// Take the machine-wide training lock without waiting. `busy`
+    /// ([`MACHINE_BUSY_TEXT`]) when any runner on this machine holds it.
+    pub async fn lock_machine(&self) -> Result<MachineLock> {
+        let dir = self.machine_lock_dir();
+        make_private_dir(&dir)?;
+        let mut lock = FileLock::new(&dir);
+        match lock.acquire_wait_async(Duration::ZERO).await {
+            Ok(()) => Ok(MachineLock { lock }),
+            Err(ax_utils::errors::AxError::LockUnavailable(_)) => {
+                Err(TrainingError::Busy(MACHINE_BUSY_TEXT.to_string()))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     // ---- writes ----
@@ -738,6 +807,17 @@ impl JobStore {
     pub async fn active_jobs(&self) -> Result<Vec<JobRecord>> {
         let rows = sqlx::query(
             "SELECT * FROM jobs WHERE state IN ('running', 'cancelling') ORDER BY job_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(job_from_row).collect()
+    }
+
+    /// Every `failed`, `cancelled` or `succeeded` job, oldest first.
+    pub async fn terminal_jobs(&self) -> Result<Vec<JobRecord>> {
+        let rows = sqlx::query(
+            "SELECT * FROM jobs WHERE state IN ('failed', 'cancelled', 'succeeded')
+              ORDER BY created_at_ms, job_id",
         )
         .fetch_all(&self.pool)
         .await?;

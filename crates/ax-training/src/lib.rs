@@ -28,7 +28,9 @@
 //! - [`evaluation`]: the evaluation contract, the retrieval baseline and
 //!   the feasibility record (P08.H; `not_measured` under OD-26).
 //! - [`runner`]: runs a job (spawn, protocol, limits, cancellation,
-//!   recovery, packaging).
+//!   recovery, packaging), and the registry of the jobs this process
+//!   supervises ([`runner::supervisor`]), which a process stops and records
+//!   before it exits ([`shutdown_supervised`]).
 //! - [`service`]: the one service behind `ax learned-memory hardware |
 //!   train | evaluate | feasibility` and the matching `ax_learned_memory`
 //!   actions (gates, authorisation, defaults, background start).
@@ -103,8 +105,8 @@ pub use evaluation::{
     EvaluationSet, FeasibilityRecord, FeasibilityState, SystemResult, SystemStatus,
 };
 pub use hardware::{
-    discover, support, support_all, GpuInfo, HardwareReport, MethodSupport, SupportState,
-    UnsupportedReason,
+    discover, discover_cached, support, support_all, GpuInfo, HardwareReport, MethodSupport,
+    SupportState, UnsupportedReason,
 };
 pub use jobs::model::{
     is_job_id, transition, FailureReason, JobEvent, JobEventKind, JobRecord, JobSpec, JobState,
@@ -120,9 +122,9 @@ pub use protocol::{
     TrainRequest, TrainingMethod, MAX_EVENT_LINE_BYTES, PROTOCOL_VERSION,
 };
 pub use runner::{
-    cancel_job, recover, run_job, CancelOutcome, CancelToken, DatasetSource, DatasetVerdict,
-    JobOutcome, P07Datasets, RecoveryReport, RunHooks, RunObserver, RunOptions, RunRequest,
-    RunUpdate,
+    active_supervised, cancel_job, recover, run_job, shutdown_supervised, CancelOutcome,
+    CancelToken, DatasetSource, DatasetVerdict, JobOutcome, P07Datasets, RecoveryReport, RunHooks,
+    RunObserver, RunOptions, RunRequest, RunUpdate,
 };
 pub use service::{
     EvaluateResult, FeasibilityResult, HardwareResult, TrainInput, TrainPlan, TrainStarted,

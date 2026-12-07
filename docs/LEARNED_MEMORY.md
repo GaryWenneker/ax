@@ -461,24 +461,56 @@ project's `ax.json` may only switch training off or lower a limit):
 
 The limits (`maxMemoryMb`, `maxWallSeconds`, `maxOutputBytes`,
 `maxParallelJobs` clamped to 1, `cancelGraceSeconds`) are enforced from
-outside the trainer. External training (`allowExternalTraining`) is always
-refused.
+outside the trainer, by polling (see [Trust boundary](#trust-boundary)).
+External training (`allowExternalTraining`) is always refused.
 
 How a job runs:
 
 - ax writes one JSON request on the trainer's stdin and reads one JSON event
   per line from its stdout (protocol version 1). The request names the train
   and validation item files of one dataset only; the test and held-out items
-  are never passed. The trainer runs in its own process group, at low
+  are never passed. Those two files are staged into the job's own `inputs/`
+  folder (a hard link, or a copy on another file system) and the trainer is
+  pointed at the staged copies, never at the dataset folder; the staged
+  copies are deleted when the job ends and do not count towards
+  `maxOutputBytes`. The trainer runs in its own process group, at low
   priority, in a clean environment without proxy or credential variables.
+- stdin stays open while the job runs. **End of file on stdin means
+  cancel**: a trainer must treat it like the `cancel` line and stop. This is
+  what a trainer sees when ax dies without stopping it.
+- The protocol is closed. An `error` event's `code` is stored only when it
+  is one of `out_of_memory`, `invalid_request`, `unsupported_method`,
+  `unsupported_hardware`, `model_unavailable`, `dataset_unreadable`,
+  `resume_failed`, `io_error`, `diverged`, `cancelled` or `internal_error`;
+  any other code is stored as `trainer_error`, and the message never is.
+  A metric name is 1 to 64 bytes of `a-z`, `0-9`, `_` and `.`, and a run
+  may report at most 64 distinct names; anything else fails the job
+  closed (`protocol_error`). The artifact format must be `safetensors`,
+  `gguf` or `mlx`; any other format fails the job with `packaging_failed`.
 - The job id is a hash of the project, dataset, base model revision, method,
   hyperparameters and seed, so an identical job is refused as a duplicate.
-  One job runs per project at a time (a run lock); a second start fails with
-  `busy`.
+  **One job runs per machine at a time**: a run lock per project, and a
+  machine lock under `~/.ax/learned-memory/.training/` shared by every
+  project. A second start, in this project or another, fails with `busy`.
 - States: `queued`, `running`, `cancelling`, then `succeeded`, `failed` or
   `cancelled`. A failed or cancelled job can run again as a new attempt that
   resumes from its last checkpoint. A job whose runner died is closed as
-  `failed (interrupted)` by the next run or cancel.
+  `failed (interrupted)` by the next run or cancel. That recovery stops the
+  job's leftover processes: the recorded process group when its leader
+  still carries the job's marker (`AX_TRAINER_JOB`), and on Linux every
+  process that carries it, so helpers of a dead leader are found too. A pid
+  whose environment cannot be read is never signalled.
+- ax stops and records the jobs it supervises before it exits: the MCP
+  daemon (idle timeout, inactivity backstop, binary replaced, stop signal)
+  and the embedded stdio server (client closed stdin, parent gone) send
+  the trainers' process groups SIGTERM, wait up to 5 seconds, kill what is
+  left and record the job as `failed (interrupted)`. A daemon does not time
+  out on idle while a job it supervises runs.
+- When a dataset is revoked, the files its jobs keep are deleted: on every
+  path that ends a job, at the start of the next job, and in recovery. A
+  failed or cancelled job loses its checkpoints, partial output and trainer
+  log; a succeeded job keeps `adapter.json` (its lineage) and loses its
+  artifact, and `artifact-revoked.json` marks why.
 - A finished job leaves a draft adapter with an `adapter.json` manifest
   (base model revision, dataset manifest hash, checksum, metrics). Its state
   is always `draft`; nothing reads it for inference and there is no
@@ -506,7 +538,11 @@ How a job runs:
   request the trainer would get, without a job, a lock or a process.
 - Over MCP, `train` starts the job in the background and answers
   `{job_id, state: "queued"}` at once; follow it with `train_status`. When
-  the server process ends first, the job is recovered as interrupted.
+  the server process ends first, it stops the trainer and records the job as
+  interrupted.
+- `train_status` and `train_cancel` see only jobs of datasets the caller's
+  `dataset_list` shows; any other job is not found. The trainer's pid is
+  shown to the local user only, never in a remote answer.
 - On unsupported hardware a run is refused (`prohibited`,
   `unsupported_hardware`). `--allow-unsupported-hardware` is an operator
   override of the local CLI only; the MCP action refuses it.
@@ -539,8 +575,49 @@ measured learned-side result.
   project's learned-memory folder. Reports hold ids, counts and metrics,
   never question or answer text.
 - `feasibility` shows the recorded gate with the baseline summary, and the
-  ids of the stored evaluations.
+  ids of the stored evaluations, both only for datasets the caller's
+  `dataset_list` shows.
 - Remote answers carry no local paths.
+- Only the memory-recall baseline is measured. **The graph-retrieval and
+  hybrid baselines are outstanding**; until they are measured, "the
+  strongest retrieval baseline" means the memory-recall baseline.
+
+### Differences from research MeMo
+
+ax's learned memory follows the MeMo research design in its shape (reflect
+memories into question and answer items, train a small adapter, compare it
+with retrieval), and differs from it on purpose:
+
+- **LoRA by default.** The default method is a LoRA adapter on a frozen base
+  model (spec amendment A2), not a full fine-tune or a separate memory model.
+- **An external trainer.** ax ships no training code and no model runtime.
+  It runs a trainer program the machine owner configures, through a closed
+  line protocol, and only packages what it produces.
+- **No model measured.** Under OD-26 no model was trained, downloaded or
+  activated, so there are no learned-side results, and the feasibility gate
+  stays `not_measured`.
+- **Baseline-only evaluation.** Only the memory-recall baseline is measured;
+  the graph-retrieval and hybrid baselines that research comparisons use
+  are outstanding.
+
+### Trust boundary
+
+- **The trainer is trusted local code.** It is configured in the machine
+  config by the machine owner, never by a project, and it runs as the same
+  user as ax, with that user's file access. ax does not sandbox it.
+- **Network isolation is not enforced.** The trainer's environment is
+  scrubbed of proxy and credential variables, and nothing in the request
+  names a network endpoint, but a trainer that opens a connection itself is
+  not stopped.
+- **Limits are best effort.** ax polls every 2 seconds: wall time, the
+  output folder's size, and memory of the trainer's process group (the sum
+  of each process's PSS, or RSS where PSS cannot be read). Memory is
+  measured on Linux only, and a process that leaves the group is not
+  counted. A limit can be exceeded between two polls.
+- **What crosses the boundary is checked.** Only the closed protocol is
+  read (fixed event types, error codes, metric names and artifact formats);
+  checkpoint and artifact paths must stay inside the job's folders; the
+  trainer's own text is never stored or returned.
 
 ## Limitations
 

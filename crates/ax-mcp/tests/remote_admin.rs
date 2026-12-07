@@ -346,6 +346,37 @@ async fn learned_memory_reads_need_a_grant_and_consolidate_needs_admin() {
     );
 }
 
+/// P08-R06/SV-F14: the training reads a read grant reaches remotely
+/// (`hardware`, `train_status`, `feasibility`) answer without a local path
+/// (the projects' directory, the isolated ax home) and without a trainer
+/// pid, whether they succeed or are refused while learned memory is off.
+#[tokio::test]
+async fn remote_training_answers_carry_no_local_paths() {
+    let (dir, app) = fixture().await;
+    let base = common::isolate_process();
+    let local_paths = [dir.path().display().to_string(), base.display().to_string()];
+    for action in ["hardware", "train_status", "feasibility"] {
+        let session = open(&app, "alpha", CONTEXT_KEY).await;
+        let (status, body) = call(
+            &app,
+            "alpha",
+            CONTEXT_KEY,
+            &session,
+            "ax_learned_memory",
+            json!({"action": action}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{action}: {body}");
+        let answer = body.to_string();
+        for path in &local_paths {
+            assert!(!answer.contains(path.as_str()), "{action}: {answer}");
+        }
+        for field in ["store_path", "report_path", "feasibility_path", "\"pid\""] {
+            assert!(!answer.contains(field), "{action}: {answer}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn e2_admin_key_lists_and_calls_admin_tools_on_its_own_project_only() {
     let (_dir, app) = fixture().await;

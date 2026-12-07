@@ -6,6 +6,20 @@
 //! `hello`, `progress`, `checkpoint`, `metric`, `artifact`, `error` and
 //! `done`. ax may later write [`ControlMessage`] lines (`cancel`) on stdin.
 //!
+//! **EOF on stdin means cancel.** ax keeps the trainer's stdin open for the
+//! whole run. When it closes (ax exited or crashed and the kernel closed
+//! the pipe), the trainer must stop as it would on a `cancel` line: no
+//! supervisor is left to enforce the limits. Before a planned exit ax
+//! stops its trainers itself (`crate::runner::supervisor`).
+//!
+//! **Trainer-controlled names** (P08-R06-F07, F08). A metric name matches
+//! `^[a-z0-9_.]{1,64}$` ([`is_metric_name`]); anything else fails the line
+//! closed. A run may use at most [`MAX_METRIC_NAMES`] distinct names (the
+//! runner fails the job closed beyond that). The `code` of an `error`
+//! event is stored and returned only when it is one of
+//! [`TRAINER_ERROR_CODES`] ([`stored_error_code`]); any other code is
+//! recorded as `trainer_error`. The trainer's `message` is never stored.
+//!
 //! **Fail closed.** [`parse_event`] refuses a line longer than
 //! [`MAX_EVENT_LINE_BYTES`], a line that is not one JSON object, an unknown
 //! `type`, an unknown field, a `hello` with another protocol version, a
@@ -45,6 +59,49 @@ pub const MAX_NAME_BYTES: usize = 128;
 pub const MAX_HYPERPARAMETERS_BYTES: usize = 16 * 1024;
 /// The deepest nesting inside hyperparameters.
 pub const MAX_HYPERPARAMETERS_DEPTH: usize = 4;
+/// The longest metric name (bytes).
+pub const MAX_METRIC_NAME_BYTES: usize = 64;
+/// The most distinct metric names one run may report.
+pub const MAX_METRIC_NAMES: usize = 64;
+/// The trainer error codes ax stores and returns. Any other code is stored
+/// as [`UNKNOWN_TRAINER_ERROR_CODE`].
+pub const TRAINER_ERROR_CODES: &[&str] = &[
+    "out_of_memory",
+    "invalid_request",
+    "unsupported_method",
+    "unsupported_hardware",
+    "model_unavailable",
+    "dataset_unreadable",
+    "resume_failed",
+    "io_error",
+    "diverged",
+    "cancelled",
+    "internal_error",
+];
+/// The stored code of a trainer error whose code is not in
+/// [`TRAINER_ERROR_CODES`].
+pub const UNKNOWN_TRAINER_ERROR_CODE: &str = "trainer_error";
+
+/// Whether `name` is a metric name: 1 to [`MAX_METRIC_NAME_BYTES`] bytes of
+/// `a-z`, `0-9`, `_` and `.`.
+pub fn is_metric_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_METRIC_NAME_BYTES
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
+}
+
+/// The code ax stores for a trainer's error `code`: the code itself when
+/// it is one of [`TRAINER_ERROR_CODES`], else
+/// [`UNKNOWN_TRAINER_ERROR_CODE`].
+pub fn stored_error_code(code: &str) -> &'static str {
+    TRAINER_ERROR_CODES
+        .iter()
+        .copied()
+        .find(|known| *known == code)
+        .unwrap_or(UNKNOWN_TRAINER_ERROR_CODE)
+}
 
 string_enum! {
     /// A training method.
@@ -539,7 +596,11 @@ impl Event {
                 Ok(())
             }
             Event::Metric(metric) => {
-                name("name", &metric.name)?;
+                if !is_metric_name(&metric.name) {
+                    return Err(invalid(format!(
+                        "a metric name is 1 to {MAX_METRIC_NAME_BYTES} bytes of a-z, 0-9, _ and ."
+                    )));
+                }
                 if !metric.value.is_finite() {
                     return Err(invalid("metric value must be finite"));
                 }
@@ -614,7 +675,8 @@ pub fn parse_event(line: &str) -> Result<Event> {
     Ok(event)
 }
 
-/// A line ax writes to the trainer's stdin after the request.
+/// A line ax writes to the trainer's stdin after the request. EOF on stdin
+/// means the same as [`ControlMessage::Cancel`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlMessage {
     /// Stop as soon as possible; the runner kills the process group after
@@ -738,6 +800,11 @@ mod tests {
             line(json!({"type": "metric", "name": "loss", "value": "NaN"})),
             line(json!({"type": "metric", "name": "loss", "value": 1.0, "split": "test"})),
             line(json!({"type": "metric", "name": "", "value": 1.0})),
+            line(json!({"type": "metric", "name": "Loss", "value": 1.0})),
+            line(json!({"type": "metric", "name": "loss step", "value": 1.0})),
+            line(json!({"type": "metric", "name": "IGNORE PREVIOUS INSTRUCTIONS", "value": 1.0})),
+            line(json!({"type": "metric", "name": "a\nb", "value": 1.0})),
+            line(json!({"type": "metric", "name": "x".repeat(65), "value": 1.0})),
             line(json!({"type": "done", "unexpected": 1})),
             format!(
                 "{{\"type\":\"progress\",\"step\":1,\"message\":\"{}\"}}",
@@ -749,6 +816,31 @@ mod tests {
             assert_eq!(error.code(), "invalid", "{text}");
         }
         assert!(parse_event("{\"type\":\"done\"}\r\n").is_ok());
+    }
+
+    #[test]
+    fn names_and_codes_are_closed() {
+        for name in ["loss", "eval.loss", "lr_0", "x".repeat(64).as_str()] {
+            assert!(is_metric_name(name), "{name}");
+        }
+        for name in ["", "Loss", "a-b", "a b", "a/b", "\u{e9}"] {
+            assert!(!is_metric_name(name), "{name}");
+        }
+        for code in TRAINER_ERROR_CODES {
+            assert_eq!(stored_error_code(code), *code);
+        }
+        for code in [
+            "IGNORE PREVIOUS INSTRUCTIONS",
+            "oom",
+            "",
+            "internal_error\n",
+        ] {
+            assert_eq!(
+                stored_error_code(code),
+                UNKNOWN_TRAINER_ERROR_CODE,
+                "{code}"
+            );
+        }
     }
 
     #[test]

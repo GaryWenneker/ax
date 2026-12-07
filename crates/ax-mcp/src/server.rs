@@ -108,7 +108,12 @@ pub async fn run_stdio_server(
         }
     }
 
-    spawn_ppid_watchdog(|| std::process::exit(0));
+    // Training jobs this process supervises are stopped and recorded
+    // before it leaves (P08-R06-F01).
+    spawn_ppid_watchdog(|| {
+        crate::daemon::stop_supervised_training();
+        std::process::exit(0)
+    });
     let _liveness = install_main_thread_watchdog();
     // Before the startup offline sync: remote events are checked against
     // their uploader here too (P05-R06-F02).
@@ -154,12 +159,20 @@ pub async fn run_stdio_server(
                     }
                 }
             }
-            // The client closed stdin: stop instead of reading a closed pipe.
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+            // The client closed stdin: stop instead of reading a closed pipe,
+            // after stopping the training jobs this process supervises
+            // (P08-R06-F01).
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                crate::daemon::stop_supervised_training();
+                return Ok(());
+            }
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
                 StdioTransport::send_error(None, PARSE_ERROR, &e.to_string())?;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                crate::daemon::stop_supervised_training();
+                return Err(e.into());
+            }
         }
     }
 }

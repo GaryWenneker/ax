@@ -26,6 +26,10 @@
 //! - **Verified reads.** [`read_adapter_manifest`] refuses unknown fields,
 //!   another schema version, a recomputed id that differs, and an artifact
 //!   whose checksum or size differs (tampering).
+//! - **Formats** ([`ADAPTER_FORMATS`], P08-R06/SV-F03). The artifact format
+//!   the trainer reports must be one of `safetensors`, `gguf` or `mlx`;
+//!   any other format is refused, and the runner fails the job as
+//!   `packaging_failed`.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -49,6 +53,13 @@ pub const ADAPTER_ID_HEX_LEN: usize = 32;
 pub const MAX_ARTIFACT_FILES: usize = 100_000;
 /// Prefix of a checksum.
 pub const CHECKSUM_PREFIX: &str = "blake3:";
+/// The adapter artifact formats ax packages. Anything else is refused.
+pub const ADAPTER_FORMATS: &[&str] = &["safetensors", "gguf", "mlx"];
+
+/// Whether `format` is one of [`ADAPTER_FORMATS`] (exact match).
+pub fn is_allowed_adapter_format(format: &str) -> bool {
+    ADAPTER_FORMATS.contains(&format)
+}
 
 string_enum! {
     /// The lifecycle state of a packaged adapter. P08 packages drafts only;
@@ -325,6 +336,12 @@ fn single_name(path: &Path) -> Result<String> {
     Ok(name.to_string())
 }
 
+/// Whether `name` is a single artifact name in its directory: one normal
+/// component, not the manifest's name, not starting with a dot.
+pub fn is_single_artifact_name(name: &str) -> bool {
+    check_artifact_name(name).is_ok()
+}
+
 fn check_artifact_name(name: &str) -> Result<()> {
     let path = Path::new(name);
     let single = path.components().count() == 1
@@ -357,6 +374,12 @@ impl AdapterManifest {
         }
         if input.runtime_name.is_empty() || input.runtime_version.is_empty() {
             return Err(invalid("the runtime name and version are required"));
+        }
+        if !is_allowed_adapter_format(&input.artifact_format) {
+            return Err(invalid(format!(
+                "the artifact format is not one of {}",
+                ADAPTER_FORMATS.join(", ")
+            )));
         }
         let name = single_name(&input.artifact_path)?;
         let checksum = checksum_path(&input.artifact_path)?;
@@ -728,8 +751,18 @@ mod tests {
         let mut bad = good.clone();
         bad.artifact_path = dir.path().join(ADAPTER_MANIFEST_FILE);
         assert!(AdapterManifest::draft(&bad).is_err());
-        let mut bad = good;
+        let mut bad = good.clone();
         bad.base_model.licence = "unknown".into();
         assert!(AdapterManifest::draft(&bad).is_err());
+        for format in ["pickle", "pt", "", "SAFETENSORS"] {
+            let mut bad = good.clone();
+            bad.artifact_format = format.into();
+            assert!(AdapterManifest::draft(&bad).is_err(), "{format}");
+        }
+        for format in ADAPTER_FORMATS {
+            let mut ok = good.clone();
+            ok.artifact_format = (*format).into();
+            assert!(AdapterManifest::draft(&ok).is_ok(), "{format}");
+        }
     }
 }

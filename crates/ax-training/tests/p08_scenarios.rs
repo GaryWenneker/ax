@@ -41,6 +41,17 @@
 //! | 12 | recovery | `recovery_closes_jobs_whose_runner_is_gone` |
 //! | 13 | evaluation and feasibility | `the_retrieval_baseline_is_measured_and_feasibility_stays_not_measured` |
 //!
+//! Corrective round P08-C01 (the P08-R06 audit) adds:
+//!
+//! | Finding | Test |
+//! |---|---|
+//! | F01 a job never outlives its supervisor | `a_shutdown_stops_and_records_a_supervised_job` |
+//! | F02 one job per machine | `one_training_job_runs_per_machine_across_projects` |
+//! | F03 revoked datasets lose their job files | `a_revoked_dataset_loses_the_files_of_its_finished_jobs` |
+//! | SV-F03 artifact format allow-list | `an_artifact_format_off_the_allow_list_fails_packaging` |
+//! | F07/F08 closed error codes and metric names | `error_codes_and_metric_names_are_closed_sets` |
+//! | F18 marker scan in recovery | `recovery_kills_marked_processes_whose_leader_is_gone` |
+//!
 //! Scenarios that run the trainer are unix-only: they rely on process
 //! groups and signals (`#[cfg(unix)]`).
 
@@ -836,18 +847,29 @@ async fn the_trainer_gets_only_train_and_validation_items() {
         ]
     );
     let version_dir = world.version_dir();
+    // Staged copies in the job directory, never the dataset directory
+    // (P08-R06/SV-F06); deleted when the job ends.
+    let staged = store
+        .job_dir(&outcome.record.job_id)
+        .expect("job dir")
+        .join("inputs");
     assert_eq!(
         dataset["train_items"],
-        json!(version_dir.join("train").join("items.jsonl"))
+        json!(staged.join("train").join("items.jsonl"))
     );
     match &dataset["validation_items"] {
         Value::Null => {}
         validation => assert_eq!(
             validation,
-            &json!(version_dir.join("validation").join("items.jsonl"))
+            &json!(staged.join("validation").join("items.jsonl"))
         ),
     }
+    assert!(!staged.exists(), "the staged inputs were deleted");
     let text = request.to_string();
+    assert!(
+        !text.contains(&version_dir.display().to_string()),
+        "the dataset directory reached the trainer"
+    );
     for partition in ["held_out", "test"] {
         let dir = version_dir.join(partition).display().to_string();
         assert!(!text.contains(&dir), "{partition} reached the trainer");
@@ -1357,7 +1379,7 @@ async fn the_trainers_error_text_is_never_stored() {
     .expect("the job runs");
     assert_failed(&outcome, FailureReason::TrainerError);
     let error = outcome.record.error.clone().expect("an error text");
-    assert!(error.contains("stub_failure"), "{error}");
+    assert_eq!(error, "the trainer reported error internal_error");
     assert!(!error.contains(secret), "{error}");
     // Kept in memory for the caller, never serialised or stored.
     assert_eq!(
@@ -1860,6 +1882,362 @@ async fn recovery_closes_jobs_whose_runner_is_gone() {
     assert_eq!(requeued.job_id, running.job_id);
     assert_eq!(requeued.state, JobState::Queued);
     assert_eq!(requeued.attempt, 2);
+    store.close().await;
+}
+
+// ---- P08-C01: corrective round for the P08-R06 audit ----
+
+/// F01: a process that exits stops and records the jobs it supervises.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_stops_and_records_a_supervised_job() {
+    use ax_training::runner::supervisor::{shutdown_supervised_matching, SHUTDOWN_TEXT};
+
+    let world = World::new().await;
+    let store = world.store().await;
+    let gate = world.gate();
+    let datasets = world.datasets();
+    let request = world.request(30);
+    // A trainer that ignores cancel: only the group kill stops it.
+    let run_options = options("ignore_cancel");
+    let (hooks, mut receiver) = recorder();
+    let mut seen = Vec::new();
+
+    let run = run_job(&store, &gate, &datasets, &request, &run_options, &hooks);
+    let driver = async {
+        let started = wait_for(&mut receiver, &mut seen, |update| {
+            matches!(update, RunUpdate::Checkpoint { .. })
+        })
+        .await;
+        let job_id = queued_job_id(&seen).expect("a queued job");
+        assert!(ax_training::active_supervised() >= 1);
+        // Synchronous on purpose, as right before `std::process::exit`:
+        // the runner is not polled until the shutdown returned. Only this
+        // test's job: other tests run in this process too.
+        let wanted = job_id.clone();
+        let closed = shutdown_supervised_matching(Duration::from_secs(1), move |id| id == wanted);
+        (started, job_id, closed)
+    };
+    let (_after_shutdown, (started, job_id, closed)) = tokio::join!(run, driver);
+    assert!(started, "the trainer reported a checkpoint: {seen:?}");
+    assert_eq!(closed, [job_id.clone()]);
+
+    let record = store.require(&job_id).await.expect("record");
+    assert_eq!(record.state, JobState::Failed, "{record:?}");
+    assert_eq!(record.failure_reason, Some(FailureReason::Interrupted));
+    assert_eq!(record.error.as_deref(), Some(SHUTDOWN_TEXT));
+    let pid = trainer_pid(&store, &job_id).await.expect("a pid");
+    assert!(
+        !ax_training::runner::process::is_alive(pid),
+        "the trainer's group was killed"
+    );
+    let job_dir = store.job_dir(&job_id).expect("job dir");
+    for partial in ["output", "tmp", "inputs"] {
+        assert!(!job_dir.join(partial).exists(), "{partial} was deleted");
+    }
+    assert!(job_dir.join("checkpoints").join("step-1").is_file());
+    // Nothing of this job is left to shut down.
+    let again_id = job_id.clone();
+    assert!(shutdown_supervised_matching(Duration::ZERO, move |id| id == again_id).is_empty());
+    store.close().await;
+}
+
+/// F02: the run lock is per project; a second lock under the
+/// learned-memory root allows one job per machine.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_training_job_runs_per_machine_across_projects() {
+    let world = World::new().await;
+    let store = world.store().await;
+    let gate = world.gate();
+    let datasets = world.datasets();
+    let other_key =
+        ProjectKey::new("proj-p08-other-project", KeySource::Replication, None).expect("key");
+    let other = JobStore::open_at(
+        &world
+            .home
+            .path()
+            .join(".ax")
+            .join("learned-memory")
+            .join(other_key.directory_name())
+            .join("jobs"),
+        &other_key,
+    )
+    .await
+    .expect("the other project's store");
+    assert_ne!(store.dir(), other.dir());
+    assert_eq!(store.machine_lock_dir(), other.machine_lock_dir());
+
+    // The other project runs a job: this project's job is busy.
+    let held = other.lock_machine().await.expect("the machine lock");
+    let error = run_job(
+        &store,
+        &gate,
+        &datasets,
+        &world.request(31),
+        &options("ok"),
+        &RunHooks::default(),
+    )
+    .await
+    .expect_err("busy while another project trains");
+    assert_eq!(error.code(), "busy", "{error}");
+    assert!(error.message().contains("on this machine"), "{error}");
+    assert!(
+        store
+            .list(&JobFilter::default())
+            .await
+            .expect("jobs")
+            .is_empty(),
+        "no job was created"
+    );
+    drop(held);
+
+    // This project runs a job: the other project cannot take the lock.
+    let (hooks, mut receiver) = recorder();
+    let token = hooks.cancel.clone();
+    let request = world.request(32);
+    let slow = options("slow");
+    let mut seen = Vec::new();
+    let run = run_job(&store, &gate, &datasets, &request, &slow, &hooks);
+    let driver = async {
+        let started = wait_for(&mut receiver, &mut seen, |update| {
+            matches!(update, RunUpdate::Checkpoint { .. })
+        })
+        .await;
+        let refused = other.lock_machine().await.map(|_| ());
+        token.cancel();
+        (started, refused)
+    };
+    let (outcome, (started, refused)) = tokio::join!(run, driver);
+    assert!(started, "{seen:?}");
+    assert_eq!(refused.expect_err("busy").code(), "busy");
+    assert_eq!(
+        outcome.expect("the job runs").record.state,
+        JobState::Cancelled
+    );
+
+    // Free again once the job ended.
+    drop(other.lock_machine().await.expect("free after the job"));
+    other.close().await;
+    store.close().await;
+}
+
+/// F03: when a dataset is revoked, its finished jobs lose their files:
+/// in recovery, and at the start of the next job.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revoked_dataset_loses_the_files_of_its_finished_jobs() {
+    use ax_training::runner::recover::ARTIFACT_REVOKED_FILE;
+
+    let world = World::new().await;
+    let store = world.store().await;
+    let gate = world.gate();
+    let datasets = world.datasets();
+
+    // A succeeded job (artifact and manifest) ...
+    let succeeded = run_job(
+        &store,
+        &gate,
+        &datasets,
+        &world.request(33),
+        &options("ok"),
+        &RunHooks::default(),
+    )
+    .await
+    .expect("the job runs");
+    assert_eq!(succeeded.record.state, JobState::Succeeded);
+    let succeeded_dir = store.job_dir(&succeeded.record.job_id).expect("job dir");
+    assert!(succeeded_dir.join("output").join("adapter.bin").is_file());
+
+    // ... and a cancelled one that kept its checkpoint for a resume.
+    let (hooks, mut receiver) = recorder();
+    let token = hooks.cancel.clone();
+    let request = world.request(34);
+    let slow = options("slow");
+    let mut seen = Vec::new();
+    let run = run_job(&store, &gate, &datasets, &request, &slow, &hooks);
+    let driver = async {
+        let started = wait_for(&mut receiver, &mut seen, |update| {
+            matches!(update, RunUpdate::Checkpoint { .. })
+        })
+        .await;
+        token.cancel();
+        started
+    };
+    let (cancelled, started) = tokio::join!(run, driver);
+    assert!(started, "{seen:?}");
+    let cancelled = cancelled.expect("the job runs");
+    assert_eq!(cancelled.record.state, JobState::Cancelled);
+    let cancelled_dir = store.job_dir(&cancelled.record.job_id).expect("job dir");
+    assert!(cancelled_dir.join("checkpoints").join("step-1").is_file());
+
+    world.revoke(&["m-store", "m-manifest"]).await;
+
+    // Recovery sweeps both.
+    let report = recover(&store).await.expect("recover");
+    let mut swept = report.revoked_files_deleted.clone();
+    swept.sort();
+    let mut expected = vec![
+        succeeded.record.job_id.clone(),
+        cancelled.record.job_id.clone(),
+    ];
+    expected.sort();
+    assert_eq!(swept, expected, "{report:?}");
+    assert!(!cancelled_dir.join("checkpoints").exists());
+    assert!(!cancelled_dir.join("output").exists());
+    assert!(!cancelled_dir.join("trainer.log").exists());
+    let output = succeeded_dir.join("output");
+    assert!(!output.join("adapter.bin").exists(), "the artifact is gone");
+    assert!(output.join("adapter.json").is_file(), "the lineage stays");
+    assert!(output.join(ARTIFACT_REVOKED_FILE).is_file());
+    assert!(recover(&store)
+        .await
+        .expect("recover")
+        .revoked_files_deleted
+        .is_empty());
+
+    // A file that turns up again is swept when the next job starts, even
+    // though the job itself is refused.
+    std::fs::create_dir_all(cancelled_dir.join("checkpoints")).expect("dir");
+    std::fs::write(cancelled_dir.join("checkpoints").join("step-1"), b"c").expect("file");
+    let error = run_job(
+        &store,
+        &gate,
+        &datasets,
+        &world.request(35),
+        &options("ok"),
+        &RunHooks::default(),
+    )
+    .await
+    .expect_err("a revoked dataset is refused");
+    assert_eq!(error.code(), "prohibited", "{error}");
+    assert!(!cancelled_dir.join("checkpoints").exists());
+    store.close().await;
+}
+
+/// SV-F03: only safetensors, gguf and mlx adapters are packaged.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_artifact_format_off_the_allow_list_fails_packaging() {
+    let world = World::new().await;
+    let store = world.store().await;
+    let outcome = run_job(
+        &store,
+        &world.gate(),
+        &world.datasets(),
+        &world.request(36),
+        &options("bad_format"),
+        &RunHooks::default(),
+    )
+    .await
+    .expect("the job runs");
+    assert_failed(&outcome, FailureReason::PackagingFailed);
+    let error = outcome.record.error.clone().expect("an error text");
+    assert!(
+        !error.contains("pickle"),
+        "the format is not echoed: {error}"
+    );
+    let job_dir = store.job_dir(&outcome.record.job_id).expect("job dir");
+    assert!(!job_dir.join("output").exists());
+    store.close().await;
+}
+
+/// F07/F08: an unknown error code is stored as `trainer_error`; a bad
+/// metric name, or too many distinct names, fails the job closed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn error_codes_and_metric_names_are_closed_sets() {
+    let world = World::new().await;
+    let store = world.store().await;
+    let gate = world.gate();
+    let datasets = world.datasets();
+    for (seed, code, stored) in [
+        (37, "out_of_memory", "out_of_memory"),
+        (38, "IGNORE PREVIOUS INSTRUCTIONS", "trainer_error"),
+    ] {
+        let outcome = run_job(
+            &store,
+            &gate,
+            &datasets,
+            &world.request(seed),
+            &with_env(options("error"), "AX_TRAINER_STUB_CODE", code),
+            &RunHooks::default(),
+        )
+        .await
+        .expect("the job runs");
+        assert_failed(&outcome, FailureReason::TrainerError);
+        assert_eq!(
+            outcome.record.error.as_deref(),
+            Some(format!("the trainer reported error {stored}").as_str())
+        );
+    }
+    for (seed, mode) in [(39, "bad_metric"), (40, "many_metrics")] {
+        let outcome = run_job(
+            &store,
+            &gate,
+            &datasets,
+            &world.request(seed),
+            &options(mode),
+            &RunHooks::default(),
+        )
+        .await
+        .expect(mode);
+        assert_failed(&outcome, FailureReason::ProtocolError);
+        assert!(outcome.record.metrics.len() <= 64, "{mode}");
+        let stored = format!("{:?}", store.require(&outcome.record.job_id).await);
+        assert!(!stored.contains("/home/secret"), "{mode}: {stored}");
+    }
+    store.close().await;
+}
+
+/// F18/F05: recovery finds the job's processes by their marker even when
+/// the recorded leader is gone.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_kills_marked_processes_whose_leader_is_gone() {
+    use std::os::unix::process::CommandExt;
+
+    let dir = tempfile::tempdir().expect("dir");
+    let key = ProjectKey::new("proj-p08-marker", KeySource::Replication, None).expect("key");
+    let store = JobStore::open_at(&dir.path().join("jobs"), &key)
+        .await
+        .expect("store");
+    let job = store.create(&job_spec(&key, 41)).await.expect("create");
+    store
+        .transition(&job.job_id, JobState::Running, TransitionDetail::default())
+        .await
+        .expect("running");
+    // The recorded leader is gone ...
+    store
+        .set_pid(&job.job_id, Some(dead_pid()))
+        .await
+        .expect("pid");
+    // ... but a process of the job lives on in a group of its own.
+    let mut child = std::process::Command::new(stub_path())
+        .env_clear()
+        .env(STUB_ENV, "sleep_forever")
+        .env("AX_TRAINER_JOB", &job.job_id)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn the helper");
+    let pid = child.id();
+    let marker = format!("AX_TRAINER_JOB={}", job.job_id);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !std::fs::read(format!("/proc/{pid}/environ"))
+        .map(|environ| String::from_utf8_lossy(&environ).contains(&marker))
+        .unwrap_or(false)
+    {
+        assert!(Instant::now() < deadline, "the helper did not start");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let report = recover(&store).await.expect("recover");
+    assert_eq!(report.killed, [job.job_id.clone()], "{report:?}");
+    assert_eq!(report.recovered, [job.job_id.clone()], "{report:?}");
+    let status = child.wait().expect("wait");
+    assert_eq!(status.code(), None, "ended by a signal: {status:?}");
     store.close().await;
 }
 

@@ -11,6 +11,9 @@
 //! - [`DatasetVerdict`] keeps ids-free reasons only; no item text.
 //! - [`check_inputs`] asserts that the trainer gets exactly the train and
 //!   validation item files of this dataset, never `held_out` or `test`.
+//! - [`stage_inputs`] links (or copies) those two files into the job's
+//!   `inputs/` directory; the request names the staged files, never the
+//!   dataset directory.
 //! - [`check_project`] asserts that the dataset belongs to the job store's
 //!   project.
 
@@ -226,6 +229,54 @@ pub fn check_inputs(datasets_dir: &Path, inputs: &DatasetInputs) -> Result<()> {
     Ok(())
 }
 
+/// The inputs as staged under `staging_dir`:
+/// `<staging_dir>/train/items.jsonl` and, when the dataset has one,
+/// `<staging_dir>/validation/items.jsonl`. Pure.
+pub fn staged_inputs(inputs: &DatasetInputs, staging_dir: &Path) -> DatasetInputs {
+    let file = |partition: Partition| staging_dir.join(partition.as_str()).join(ITEMS_FILE);
+    DatasetInputs {
+        dataset_version: inputs.dataset_version.clone(),
+        manifest_hash: inputs.manifest_hash.clone(),
+        train_items: file(Partition::Train),
+        validation_items: inputs
+            .validation_items
+            .as_ref()
+            .map(|_| file(Partition::Validation)),
+    }
+}
+
+/// Stage the train and validation item files of `inputs` (already checked
+/// with [`check_inputs`]) into `staging_dir` (the job's `inputs/`), as a
+/// hard link or, where that fails (another filesystem), a copy, so the
+/// trainer is never pointed at the dataset directory (P08-R06/SV-F06).
+/// Returns the staged inputs and their size in bytes (left out of the
+/// output quota). The runner deletes the directory when the job ends.
+pub fn stage_inputs(inputs: &DatasetInputs, staging_dir: &Path) -> Result<(DatasetInputs, u64)> {
+    let staged = staged_inputs(inputs, staging_dir);
+    let pairs = std::iter::once((&inputs.train_items, &staged.train_items)).chain(
+        inputs
+            .validation_items
+            .iter()
+            .zip(staged.validation_items.iter()),
+    );
+    let mut bytes: u64 = 0;
+    for (from, to) in pairs {
+        let parent = to
+            .parent()
+            .ok_or_else(|| TrainingError::Invalid("a staged file needs a directory".into()))?;
+        crate::jobs::store::make_private_dir(parent)?;
+        match std::fs::remove_file(to) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        if std::fs::hard_link(from, to).is_err() {
+            std::fs::copy(from, to)?;
+        }
+        bytes = bytes.saturating_add(std::fs::metadata(to)?.len());
+    }
+    Ok((staged, bytes))
+}
+
 /// The dataset's manifest names `project_key`.
 pub fn check_project(datasets_dir: &Path, dataset_version: &str, project_key: &str) -> Result<()> {
     let manifest = read_manifest(datasets_dir, dataset_version)?;
@@ -348,5 +399,45 @@ mod tests {
             ..good
         };
         assert!(check_inputs(datasets, &other).is_err());
+    }
+
+    #[test]
+    fn inputs_are_staged_into_the_job_directory() {
+        let dir = tempfile::tempdir().expect("dir");
+        let dataset = dir.path().join("datasets").join(VERSION);
+        for partition in ["train", "validation"] {
+            std::fs::create_dir_all(dataset.join(partition)).expect("dirs");
+            std::fs::write(
+                dataset.join(partition).join(ITEMS_FILE),
+                format!("{partition}\n"),
+            )
+            .expect("items");
+        }
+        let inputs = DatasetInputs {
+            dataset_version: VERSION.into(),
+            manifest_hash: "blake3:00".into(),
+            train_items: dataset.join("train").join(ITEMS_FILE),
+            validation_items: Some(dataset.join("validation").join(ITEMS_FILE)),
+        };
+        let staging = dir.path().join("job").join("inputs");
+        let (staged, bytes) = stage_inputs(&inputs, &staging).expect("staged");
+        assert_eq!(staged.train_items, staging.join("train").join(ITEMS_FILE));
+        assert_eq!(
+            staged.validation_items,
+            Some(staging.join("validation").join(ITEMS_FILE))
+        );
+        assert_eq!(bytes, ("train\n".len() + "validation\n".len()) as u64);
+        assert_eq!(
+            std::fs::read_to_string(&staged.train_items).expect("read"),
+            "train\n"
+        );
+        assert!(!staged.train_items.starts_with(dir.path().join("datasets")));
+        // Staging again (a new attempt) replaces the files.
+        stage_inputs(&inputs, &staging).expect("staged again");
+        let without = DatasetInputs {
+            validation_items: None,
+            ..inputs
+        };
+        assert_eq!(staged_inputs(&without, &staging).validation_items, None);
     }
 }

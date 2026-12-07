@@ -7,14 +7,25 @@
 //! | Limit | Measured | Failure |
 //! |---|---|---|
 //! | `maxWallSeconds` | time since the trainer started | `wall_time` |
-//! | `maxMemoryMb` | resident memory of every process in the trainer's process group | `memory_limit` |
+//! | `maxMemoryMb` | proportional set size (PSS) of every process in the trainer's process group, resident memory where PSS cannot be read | `memory_limit` |
 //! | `maxOutputBytes` | apparent size of the job directory (output, checkpoints, temporary files, trainer log) | `output_quota` |
 //!
-//! **Where memory is enforced.** Resident memory is read from `/proc` on
-//! Linux only ([`group_usage`]). On other operating systems the memory
-//! limit is **advisory**: it is passed to the trainer in the request and
-//! gates hardware support, but not measured. CPU seconds for the local
-//! cost come from the same `/proc` samples (Linux only; elsewhere 0).
+//! **Where memory is enforced.** Memory is read from `/proc` on Linux only
+//! ([`group_usage`]): the PSS of each process from
+//! `/proc/<pid>/smaps_rollup` (shared and copy-on-write pages count once
+//! in total, so forked data-loader workers are not counted once each,
+//! P08-R06-F04), falling back to its resident set size when that file
+//! cannot be read. On other operating systems the memory limit is
+//! **advisory**: it is passed to the trainer in the request and gates
+//! hardware support, but not measured. CPU seconds for the local cost come
+//! from the same `/proc` samples (Linux), a last sample when supervision
+//! ends, and the CPU time of the reaped trainer
+//! ([`children_cpu_seconds`], unix).
+//!
+//! **Best effort.** Limits are polled (every 2 s by default), over the
+//! trainer's process group: a breach between two polls, or a helper that
+//! leaves the group with `setsid`, is not seen until the next poll or at
+//! all (recovery still kills marked helpers on Linux).
 //!
 //! [`check_limits`] is the pure decision, tested with injected
 //! measurements.
@@ -34,7 +45,8 @@ pub struct Measurements {
     pub elapsed: Duration,
     /// Size of the job directory, when it could be read.
     pub output_bytes: Option<u64>,
-    /// Resident memory of the process group, where the OS exposes it.
+    /// Memory of the process group (PSS, else RSS), where the OS exposes
+    /// it.
     pub rss_bytes: Option<u64>,
 }
 
@@ -175,13 +187,58 @@ pub fn parse_proc_stat(text: &str) -> Option<ProcStat> {
     })
 }
 
-/// Resident memory and CPU time of one process group.
+/// Memory and CPU time of one process group.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GroupUsage {
     pub processes: u32,
+    /// Resident set size, summed.
     pub rss_bytes: u64,
+    /// The measure the memory limit uses: the PSS of every process where
+    /// it can be read, its RSS otherwise. [`sum_group`] sets it to the RSS.
+    pub memory_bytes: u64,
     /// utime + stime + cutime + cstime of every process in the group.
     pub cpu_ticks: u64,
+}
+
+/// The `Pss:` line of `/proc/<pid>/smaps_rollup`, in bytes. Pure.
+pub fn parse_pss_bytes(smaps_rollup: &str) -> Option<u64> {
+    smaps_rollup.lines().find_map(|line| {
+        let rest = line.strip_prefix("Pss:")?;
+        let mut parts = rest.split_whitespace();
+        let value: u64 = parts.next()?.parse().ok()?;
+        match parts.next() {
+            Some("kB") | None => Some(value.saturating_mul(1024)),
+            Some(_) => None,
+        }
+    })
+}
+
+/// The PSS of `pid` in bytes. Linux only.
+#[cfg(target_os = "linux")]
+pub fn pss_bytes(pid: u32) -> Option<u64> {
+    parse_pss_bytes(&std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?)
+}
+
+/// The user and system CPU seconds of every child of this process that
+/// was waited for (`getrusage(RUSAGE_CHILDREN)`). `None` where it cannot
+/// be read. The runner takes the difference over a run; it also counts
+/// other children ax reaped meanwhile, so it is an upper bound.
+#[cfg(unix)]
+pub fn children_cpu_seconds() -> Option<f64> {
+    // SAFETY: getrusage writes one rusage struct we own.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid pointer to a zeroed rusage.
+    if unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut usage) } != 0 {
+        return None;
+    }
+    let seconds = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1_000_000.0;
+    Some(seconds(usage.ru_utime) + seconds(usage.ru_stime))
+}
+
+/// Not available on this operating system.
+#[cfg(not(unix))]
+pub fn children_cpu_seconds() -> Option<f64> {
+    None
 }
 
 /// Sum `stats` of the processes in group `pgid`. Pure.
@@ -192,6 +249,7 @@ pub fn sum_group(stats: &[ProcStat], pgid: u32, page_size: u64) -> GroupUsage {
         usage.rss_bytes = usage
             .rss_bytes
             .saturating_add(stat.rss_pages.saturating_mul(page_size));
+        usage.memory_bytes = usage.rss_bytes;
         usage.cpu_ticks = usage.cpu_ticks.saturating_add(
             stat.utime
                 .saturating_add(stat.stime)
@@ -222,7 +280,13 @@ pub fn group_usage(pgid: u32) -> Option<GroupUsage> {
             }
         }
     }
-    Some(sum_group(&stats, pgid, page_size()))
+    let page = page_size();
+    let mut usage = sum_group(&stats, pgid, page);
+    usage.memory_bytes = stats
+        .iter()
+        .map(|stat| pss_bytes(stat.pid).unwrap_or_else(|| stat.rss_pages.saturating_mul(page)))
+        .fold(0u64, u64::saturating_add);
+    Some(usage)
 }
 
 /// Not measured on this operating system (the memory limit is advisory).
@@ -358,7 +422,16 @@ mod tests {
         let usage = sum_group(&[stat, stat, other], 4242, 4096);
         assert_eq!(usage.processes, 2);
         assert_eq!(usage.rss_bytes, 2 * 2560 * 4096);
+        assert_eq!(usage.memory_bytes, usage.rss_bytes);
         assert_eq!(usage.cpu_ticks, 2 * 310);
+    }
+
+    #[test]
+    fn pss_lines_parse() {
+        let rollup = "55d0c0000000-7ffd00000000 ---p 00000000 00:00 0   [rollup]\nRss:              204800 kB\nPss:              51200 kB\nPss_Anon:          1024 kB\n";
+        assert_eq!(parse_pss_bytes(rollup), Some(51200 * 1024));
+        assert_eq!(parse_pss_bytes("Rss: 1 kB\n"), None);
+        assert_eq!(parse_pss_bytes("Pss: x kB\n"), None);
     }
 
     #[test]
@@ -380,5 +453,12 @@ mod tests {
         let usage = group_usage(own.pgrp).expect("usage");
         assert!(usage.processes >= 1);
         assert!(usage.rss_bytes > 0);
+        assert!(usage.memory_bytes > 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn children_cpu_time_is_readable() {
+        assert!(children_cpu_seconds().is_some_and(|seconds| seconds >= 0.0));
     }
 }

@@ -34,8 +34,10 @@ use crate::hardware::HardwareReport;
 pub const FEASIBILITY_SCHEMA_VERSION: u32 = 1;
 /// File name of the record inside the evaluations directory.
 pub const FEASIBILITY_FILE: &str = "feasibility.json";
-/// The reason of the P08 record.
-pub const NOT_MEASURED_REASON: &str = "no capable hardware (OD-26)";
+/// The reason of the P08 record. It also says that only the memory-recall
+/// baseline is measured: the graph-retrieval and hybrid baselines P08.H
+/// names are outstanding (P08-R06/SV-F04). The state stays `not_measured`.
+pub const NOT_MEASURED_REASON: &str = "no capable hardware (OD-26); only the memory-recall baseline is measured, the graph-retrieval and hybrid baselines are outstanding";
 /// Who decided the P08 record.
 pub const NOT_MEASURED_DECIDED_BY: &str = "OD-26";
 /// The longest reason and `decided_by` (bytes).

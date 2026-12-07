@@ -8,14 +8,21 @@
 //!    support the method (`unsupported_hardware` otherwise, unless
 //!    [`RunOptions::allow_unsupported_hardware`], a test and operator
 //!    override that is off by default).
-//! 2. **Lock and recovery.** The project's run lock is taken for the whole
-//!    run (`busy` when another runner holds it), and jobs left active by a
-//!    dead runner are recovered first ([`recover`]).
+//! 2. **Locks and recovery.** The project's run lock and the machine-wide
+//!    training lock (`maxParallelJobs = 1` per machine) are taken for the
+//!    whole run (`busy` when another runner holds either), and jobs left
+//!    active by a dead runner are recovered first ([`recover`]), which also
+//!    deletes the files of finished jobs whose dataset is now revoked. The
+//!    run is registered with [`supervisor`] for its whole life, so a
+//!    process that exits stops and records it first.
 //! 3. **Dataset.** Full P07 `dataset_validate` ([`dataset::DatasetSource`]):
-//!    a revoked dataset is refused (`dataset_revoked`), an invalid one too
+//!    a revoked dataset is refused (`dataset_revoked`, and the files of
+//!    earlier attempts on it are deleted), an invalid one too
 //!    (`dataset_invalid`). The trainer gets the train and validation item
-//!    paths only ([`dataset::check_inputs`]); the runner never reads item
-//!    text.
+//!    files only ([`dataset::check_inputs`]), staged into the job's
+//!    `inputs/` directory (hard link, else copy: [`dataset::stage_inputs`])
+//!    so it is never pointed at the dataset directory; the runner never
+//!    reads item text.
 //! 4. **Job.** Created as `queued` (or a failed or cancelled job with the
 //!    same id queued again as a new attempt; a `queued` job left by a
 //!    runner that died before starting it is adopted), then `running`.
@@ -28,29 +35,36 @@
 //!    and ordered by [`events::Sequencer`]: the first event is `hello` with
 //!    this protocol version, `done` needs an `artifact`. Progress,
 //!    checkpoints (contained in the checkpoint directory) and metrics go
-//!    to the store.
-//! 6. **Limits** ([`limits`]): wall time, job directory size and (Linux)
-//!    resident memory of the process group are polled every
-//!    [`RunOptions::poll_interval`]; a breach kills the group and fails the
-//!    job (`wall_time`, `output_quota`, `memory_limit`). CPU and wall
-//!    seconds are added to the job's local cost.
+//!    to the store. Metric names are closed (`[a-z0-9_.]`, at most 64
+//!    distinct), and a trainer error code is stored only when it is in the
+//!    protocol's closed set (else `trainer_error`).
+//! 6. **Limits** ([`limits`]): wall time, job directory size (without the
+//!    staged inputs) and (Linux) the PSS of the process group are polled
+//!    every [`RunOptions::poll_interval`]; a breach kills the group and
+//!    fails the job (`wall_time`, `output_quota`, `memory_limit`). CPU and
+//!    wall seconds are added to the job's local cost on every ending,
+//!    with a last sample when supervision ends.
 //! 7. **Cancel** ([`cancel`]): the token, or `cancelling` in the store
 //!    (set by [`cancel_job`] from another process), sends the cancel line,
 //!    waits `cancelGraceSeconds`, kills the group; the job ends
 //!    `cancelled`. A cancel wins over a later limit breach or `done`.
 //! 8. **Done.** The dataset is validated again (revoked: `dataset_revoked`,
 //!    and every partial artifact, checkpoint and log of the job is
-//!    deleted), its manifest hash must be unchanged, the artifact must be
+//!    deleted), its manifest hash must be unchanged, the artifact format
+//!    must be one of [`crate::package::ADAPTER_FORMATS`] and the artifact
 //!    contained in the output directory, and the draft adapter is packaged
 //!    ([`crate::package::package_adapter`]). The job ends `succeeded` with
 //!    the adapter id.
 //!
-//! On any failure or cancel the output and temporary directories are
-//! deleted; checkpoints stay for a resume (except on `dataset_revoked`).
-//! On success the temporary directory and the checkpoints are deleted; the
-//! adapter and its `adapter.json` stay in `jobs/<id>/output/`.
+//! On any failure or cancel the output, temporary and staged-input
+//! directories are deleted; checkpoints stay for a resume, except when the
+//! dataset is revoked: then the checkpoints and the trainer log go too,
+//! whatever the ending (the dataset is checked again on every ending). On
+//! success the temporary and staged-input directories and the checkpoints
+//! are deleted; the adapter and its `adapter.json` stay in
+//! `jobs/<id>/output/`.
 //!
-//! Layout of a job: `jobs/<id>/{checkpoints,output,tmp}/` and
+//! Layout of a job: `jobs/<id>/{checkpoints,inputs,output,tmp}/` and
 //! `jobs/<id>/trainer.log` (the trainer's stderr, capped, local only).
 //!
 //! **No network.** The runner opens no connection and downloads nothing;
@@ -71,6 +85,7 @@ pub mod limits;
 pub mod process;
 pub mod recover;
 pub mod spawn;
+pub mod supervisor;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -101,6 +116,7 @@ pub use cancel::{cancel_job, CancelOutcome, CancelToken};
 pub use dataset::{DatasetSource, DatasetVerdict, P07Datasets};
 pub use limits::{check_limits, LimitBreach, Measurements};
 pub use recover::{recover, RecoveryReport};
+pub use supervisor::{active_supervised, shutdown_supervised, Supervision, SHUTDOWN_GRACE};
 
 use events::{resolve_contained, Sequencer, Step};
 use spawn::LineRead;
@@ -124,6 +140,8 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const TMP_DIR: &str = "tmp";
 /// The trainer's stderr, capped, inside the job directory.
 pub const TRAINER_LOG: &str = "trainer.log";
+/// The staged train and validation item files of a job.
+pub const INPUTS_DIR: &str = "inputs";
 
 /// What to train.
 #[derive(Debug, Clone, PartialEq)]
@@ -268,6 +286,7 @@ struct JobDirs {
     checkpoints: PathBuf,
     output: PathBuf,
     tmp: PathBuf,
+    inputs: PathBuf,
     log: PathBuf,
 }
 
@@ -285,14 +304,16 @@ fn remove_if_exists(path: &Path) -> std::io::Result<()> {
 }
 
 impl JobDirs {
-    /// Create the directories (0700); empty the output and temporary
-    /// directories of an earlier attempt; keep the checkpoints.
+    /// Create the directories (0700); empty the output, temporary and
+    /// staged-input directories of an earlier attempt; keep the
+    /// checkpoints.
     fn prepare(store: &JobStore, job_id: &str) -> Result<Self> {
         let job = store.job_dir(job_id)?;
         let dirs = Self {
             checkpoints: store.checkpoint_dir(job_id)?,
             output: store.output_dir(job_id)?,
             tmp: job.join(TMP_DIR),
+            inputs: job.join(INPUTS_DIR),
             log: job.join(TRAINER_LOG),
             job,
         };
@@ -300,24 +321,31 @@ impl JobDirs {
         make_private_dir(&dirs.checkpoints)?;
         remove_if_exists(&dirs.output)?;
         remove_if_exists(&dirs.tmp)?;
+        remove_if_exists(&dirs.inputs)?;
         make_private_dir(&dirs.output)?;
         make_private_dir(&dirs.tmp)?;
         Ok(dirs)
     }
 
-    /// Delete what the final state does not keep. Best effort; returns
-    /// warnings.
-    fn clean_up(&self, state: JobState, reason: Option<FailureReason>) -> Vec<String> {
-        let mut remove: Vec<(&Path, &str)> = vec![(&self.tmp, "temporary directory")];
+    /// Delete what the final state does not keep. `revoked`: the job's
+    /// dataset is revoked, so the checkpoints and the trainer log go too.
+    /// Best effort; returns warnings.
+    fn clean_up(&self, state: JobState, revoked: bool) -> Vec<String> {
+        let mut remove: Vec<(&Path, &str)> = vec![
+            (&self.tmp, "temporary directory"),
+            (&self.inputs, "staged inputs"),
+        ];
         match state {
             JobState::Succeeded => remove.push((&self.checkpoints, "checkpoints")),
             _ => {
                 remove.push((&self.output, "partial output"));
-                if reason == Some(FailureReason::DatasetRevoked) {
+                if revoked {
                     remove.push((&self.checkpoints, "checkpoints"));
-                    remove.push((&self.log, "trainer log"));
                 }
             }
+        }
+        if revoked {
+            remove.push((&self.log, "trainer log"));
         }
         remove
             .into_iter()
@@ -397,7 +425,7 @@ async fn check_hardware(
 ) -> Result<(HardwareReport, MethodSupport, bool)> {
     let report = match &options.hardware {
         Some(report) => report.clone(),
-        None => tokio::task::spawn_blocking(hardware::discover)
+        None => tokio::task::spawn_blocking(hardware::discover_cached)
             .await
             .map_err(|_| TrainingError::Io("hardware discovery failed".into()))?,
     };
@@ -465,6 +493,8 @@ pub async fn run_job(
         check_hardware(&gate.config, request.method, options).await?;
 
     let lock = store.lock_run().await?;
+    let machine_lock = store.lock_machine().await?;
+    let supervision = supervisor::Supervision::register(&hooks.cancel);
     let recovery = recover::recover_locked(store).await?;
     let mut warnings = Vec::new();
     if !recovery.still_alive.is_empty() {
@@ -479,12 +509,20 @@ pub async fn run_job(
             recovery.recovered.len()
         ));
     }
+    if !recovery.revoked_files_deleted.is_empty() {
+        warnings.push(format!(
+            "deleted the files of {} finished job(s) whose dataset is revoked",
+            recovery.revoked_files_deleted.len()
+        ));
+    }
 
     let datasets_dir = datasets.datasets_dir();
-    datasets
-        .validate(&request.dataset_version)
-        .await?
-        .require_trainable(&request.dataset_version)?;
+    let verdict = datasets.validate(&request.dataset_version).await?;
+    if verdict.revoked {
+        // Earlier attempts on this dataset keep nothing derived from it.
+        recover::sweep_dataset(store, &request.dataset_version).await?;
+    }
+    verdict.require_trainable(&request.dataset_version)?;
     dataset::check_project(
         &datasets_dir,
         &request.dataset_version,
@@ -507,6 +545,7 @@ pub async fn run_job(
     // Check the extra variables before the job exists.
     spawn::trainer_env(Vec::new(), Path::new("/"), &job_id, &options.extra_env)?;
     let record = create_or_adopt(store, &spec).await?;
+    supervision.set_job(store, &record.job_id);
     hooks.observe(RunUpdate::Queued {
         job_id: record.job_id.clone(),
         attempt: record.attempt,
@@ -530,8 +569,12 @@ pub async fn run_job(
         support,
         hardware_overridden,
         recovered: recovery.recovered,
+        supervision: &supervision,
     };
     let result = run.drive(record).await;
+    drop(run);
+    drop(supervision);
+    drop(machine_lock);
     drop(lock);
     let mut outcome = result?;
     warnings.append(&mut outcome.warnings);
@@ -557,6 +600,9 @@ struct Supervised {
     trainer_error: Option<ErrorEvent>,
     cpu_seconds: f64,
     wall_seconds: f64,
+    /// The job store failed during supervision (the run ends with it,
+    /// after the cost is recorded).
+    store_error: Option<TrainingError>,
 }
 
 /// The state of the supervision loop. The decisions on it are pure.
@@ -669,6 +715,7 @@ struct Run<'a> {
     support: MethodSupport,
     hardware_overridden: bool,
     recovered: Vec<String>,
+    supervision: &'a supervisor::Supervision,
 }
 
 impl Run<'_> {
@@ -686,10 +733,28 @@ impl Run<'_> {
         }
     }
 
-    /// Close the job, clean up, report.
+    /// Whether the job's dataset is revoked now (P07 validation, or the
+    /// revocation left on disk).
+    async fn dataset_revoked_now(&self) -> bool {
+        let version = &self.request.dataset_version;
+        matches!(self.datasets.validate(version).await, Ok(verdict) if verdict.revoked)
+            || recover::dataset_revoked_on_disk(&self.datasets_dir, version)
+    }
+
+    /// Close the job, clean up, report. On every ending other than
+    /// success the dataset is checked again: when it is revoked, the
+    /// checkpoints and the trainer log are deleted too (P08-R06-F03).
     async fn close(&self, close: Final, mut outcome: JobOutcome) -> Result<JobOutcome> {
         let record = finish(self.store, &self.job_id, &close).await?;
-        let mut warnings = self.dirs.clean_up(record.state, record.failure_reason);
+        let revoked_reason = record.failure_reason == Some(FailureReason::DatasetRevoked);
+        let revoked = revoked_reason
+            || (record.state != JobState::Succeeded && self.dataset_revoked_now().await);
+        let mut warnings = self.dirs.clean_up(record.state, revoked);
+        if revoked && !revoked_reason {
+            warnings.push(
+                "the job's dataset is revoked: its checkpoints and trainer log were deleted".into(),
+            );
+        }
         if record.state == JobState::Succeeded {
             if let Final::Succeeded(manifest) = close {
                 outcome.adapter = Some(manifest);
@@ -716,14 +781,19 @@ impl Run<'_> {
         }
     }
 
-    fn train_request(&self, record: &JobRecord, resume_from: Option<String>) -> TrainRequest {
+    fn train_request(
+        &self,
+        record: &JobRecord,
+        resume_from: Option<String>,
+        dataset: &DatasetInputs,
+    ) -> TrainRequest {
         TrainRequest {
             protocol_version: PROTOCOL_VERSION,
             job_id: self.job_id.clone(),
             attempt: record.attempt,
             method: self.request.method,
             base_model: self.model.clone(),
-            dataset: self.inputs.clone(),
+            dataset: dataset.clone(),
             hyperparameters: self.request.hyperparameters.clone(),
             seed: self.request.seed.to_string(),
             output_dir: self.dirs.output.clone(),
@@ -747,7 +817,22 @@ impl Run<'_> {
                 .close(Final::Cancelled(cancel::CANCELLED_TEXT.into()), outcome)
                 .await;
         }
-        let line = match self.train_request(&record, resume_from.clone()).to_line() {
+        let (staged, staged_bytes) = match dataset::stage_inputs(&self.inputs, &self.dirs.inputs) {
+            Ok(staged) => staged,
+            Err(error) => {
+                let text = format!(
+                    "the dataset items could not be staged for the trainer: {}",
+                    error.code()
+                );
+                return self
+                    .close(Final::Failed(FailureReason::DatasetInvalid, text), outcome)
+                    .await;
+            }
+        };
+        let line = match self
+            .train_request(&record, resume_from.clone(), &staged)
+            .to_line()
+        {
             Ok(line) => line,
             Err(error) => {
                 let text = format!("the trainer request is invalid: {}", error.message());
@@ -788,6 +873,7 @@ impl Run<'_> {
             resume_from,
         });
 
+        let children_before = limits::children_cpu_seconds();
         let mut child = match spawn::build_command(&self.trainer, &working_dir, &env)
             .and_then(|mut command| command.spawn().map_err(TrainingError::from))
         {
@@ -801,6 +887,8 @@ impl Run<'_> {
         };
         let pid = child.id();
         let mut guard = process::GroupGuard::new(if cfg!(unix) { pid } else { None });
+        self.supervision
+            .set_pgid(if cfg!(unix) { pid } else { None });
         if pid.is_some() {
             self.store.set_pid(&self.job_id, pid).await?;
         }
@@ -824,7 +912,9 @@ impl Run<'_> {
             .await;
         }
 
-        let supervised = self.supervise(&mut child, &mut stdin, pid).await;
+        let mut supervised = self
+            .supervise(&mut child, &mut stdin, pid, staged_bytes)
+            .await;
         // Whatever happened, the tree is gone before we go on.
         guard.kill();
         let _ = child.start_kill();
@@ -841,14 +931,28 @@ impl Run<'_> {
                 abort.abort();
             }
         }
-        let supervised = supervised?;
-        self.store
+        // The reaped trainer's own CPU time (its last seconds are not in
+        // any group sample once it was waited for).
+        if let (Some(before), Some(after)) = (children_before, limits::children_cpu_seconds()) {
+            let reaped = after - before;
+            if reaped.is_finite() && reaped > supervised.cpu_seconds {
+                supervised.cpu_seconds = reaped;
+            }
+        }
+        // The cost is recorded on every ending, also when the store failed
+        // during supervision.
+        let recorded = self
+            .store
             .record_cost(
                 &self.job_id,
                 supervised.cpu_seconds,
                 supervised.wall_seconds,
             )
-            .await?;
+            .await;
+        if let Some(error) = supervised.store_error.take() {
+            return Err(error);
+        }
+        recorded?;
         outcome.trainer_error = supervised.trainer_error.clone();
 
         let close = match supervised.ending.clone() {
@@ -960,7 +1064,10 @@ impl Run<'_> {
             }
             Step::Artifact(_) | Step::Done(_) => {}
             Step::Error(error) => {
-                let text = format!("the trainer reported error {}", error.code);
+                // Only a code of the protocol's closed set is stored; the
+                // message never is (P08-R06-F07).
+                let code = crate::protocol::stored_error_code(&error.code);
+                let text = format!("the trainer reported error {code}");
                 *trainer_error = Some(error);
                 return Ok(Some((FailureReason::TrainerError, text)));
             }
@@ -970,24 +1077,38 @@ impl Run<'_> {
 
     /// Watch the trainer until it ends, fails, breaks a limit or is
     /// cancelled. The caller kills and reaps it afterwards.
+    /// A store failure is carried in [`Supervised::store_error`], so the
+    /// caller still records the cost before it returns the error.
     async fn supervise(
         &self,
         child: &mut Child,
         stdin: &mut Option<ChildStdin>,
         pid: Option<u32>,
-    ) -> Result<Supervised> {
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| TrainingError::Io("the trainer has no stdout".into()))?;
-        let (tx, mut rx) = mpsc::channel::<LineRead>(64);
-        let reader = tokio::spawn(spawn::read_lines(stdout, tx));
+        staged_bytes: u64,
+    ) -> Supervised {
         let mut watch = Watch::new(self.request.method);
-        let watched = self.watch(child, stdin, pid, &mut rx, &mut watch).await;
-        reader.abort();
-        watched?;
+        let store_error = match child.stdout.take() {
+            None => Some(TrainingError::Io("the trainer has no stdout".into())),
+            Some(stdout) => {
+                let (tx, mut rx) = mpsc::channel::<LineRead>(64);
+                let reader = tokio::spawn(spawn::read_lines(stdout, tx));
+                let watched = self
+                    .watch(child, stdin, pid, &mut rx, &mut watch, staged_bytes)
+                    .await;
+                reader.abort();
+                watched.err()
+            }
+        };
+        // A last sample of the group before it is killed (P08-R06/SV-F08).
+        if let Some(pid) = pid {
+            if let Ok(Some(usage)) =
+                tokio::task::spawn_blocking(move || limits::group_usage(pid)).await
+            {
+                watch.cpu_ticks = watch.cpu_ticks.max(usage.cpu_ticks);
+            }
+        }
         let ticks_per_second = limits::clock_ticks_per_second() as f64;
-        Ok(Supervised {
+        Supervised {
             ending: watch.ending(),
             hello: watch.sequencer.hello().cloned(),
             artifact: watch.sequencer.artifact().cloned(),
@@ -995,7 +1116,8 @@ impl Run<'_> {
             trainer_error: watch.trainer_error,
             cpu_seconds: watch.cpu_ticks as f64 / ticks_per_second,
             wall_seconds: watch.started.elapsed().as_secs_f64(),
-        })
+            store_error,
+        }
     }
 
     /// The supervision loop; its state lives in `watch`.
@@ -1006,6 +1128,7 @@ impl Run<'_> {
         pid: Option<u32>,
         rx: &mut mpsc::Receiver<LineRead>,
         watch: &mut Watch,
+        staged_bytes: u64,
     ) -> Result<()> {
         let mut ticker = tokio::time::interval(self.options.poll_interval());
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -1051,8 +1174,9 @@ impl Run<'_> {
                     })
                     .await
                     .ok();
+                    // The staged inputs are the dataset's, not output.
                     let (output_bytes, usage) = match sample {
-                        Some((bytes, usage)) => (Some(bytes), usage),
+                        Some((bytes, usage)) => (Some(bytes.saturating_sub(staged_bytes)), usage),
                         None => (None, None),
                     };
                     if let Some(usage) = usage {
@@ -1061,7 +1185,7 @@ impl Run<'_> {
                     let measurements = Measurements {
                         elapsed: watch.started.elapsed(),
                         output_bytes,
-                        rss_bytes: usage.map(|usage| usage.rss_bytes),
+                        rss_bytes: usage.map(|usage| usage.memory_bytes),
                     };
                     if let Some(breach) = check_limits(&self.limits, &measurements) {
                         watch.failure = Some((breach.reason(), breach.message()));
@@ -1127,6 +1251,16 @@ impl Run<'_> {
                     "the dataset manifest changed during training".into(),
                 )))
             }
+        }
+        if !crate::package::is_allowed_adapter_format(&artifact.format) {
+            // The trainer's format text is not echoed.
+            return Ok(Err((
+                FailureReason::PackagingFailed,
+                format!(
+                    "the trainer reported an artifact format that is not one of {}",
+                    crate::package::ADAPTER_FORMATS.join(", ")
+                ),
+            )));
         }
         let artifact_path = match resolve_contained(&self.dirs.output, &artifact.path) {
             Ok(path) => path,
@@ -1288,11 +1422,12 @@ mod tests {
             checkpoints: job.join("checkpoints"),
             output: job.join("output"),
             tmp: job.join(TMP_DIR),
+            inputs: job.join(INPUTS_DIR),
             log: job.join(TRAINER_LOG),
             job: job.clone(),
         };
         let fill = |dirs: &JobDirs| {
-            for path in [&dirs.checkpoints, &dirs.output, &dirs.tmp] {
+            for path in [&dirs.checkpoints, &dirs.output, &dirs.tmp, &dirs.inputs] {
                 std::fs::create_dir_all(path).expect("dir");
                 std::fs::write(path.join("f"), b"x").expect("file");
             }
@@ -1300,22 +1435,26 @@ mod tests {
         };
 
         fill(&dirs);
-        assert!(dirs
-            .clean_up(JobState::Failed, Some(FailureReason::WallTime))
-            .is_empty());
+        assert!(dirs.clean_up(JobState::Failed, false).is_empty());
         assert!(dirs.checkpoints.exists() && dirs.log.exists());
-        assert!(!dirs.output.exists() && !dirs.tmp.exists());
+        assert!(!dirs.output.exists() && !dirs.tmp.exists() && !dirs.inputs.exists());
 
         fill(&dirs);
-        dirs.clean_up(JobState::Failed, Some(FailureReason::DatasetRevoked));
+        dirs.clean_up(JobState::Failed, true);
         assert!(!dirs.checkpoints.exists() && !dirs.output.exists() && !dirs.log.exists());
 
         fill(&dirs);
-        dirs.clean_up(JobState::Succeeded, None);
+        dirs.clean_up(JobState::Succeeded, false);
         assert!(dirs.output.exists() && !dirs.checkpoints.exists() && !dirs.tmp.exists());
+        assert!(!dirs.inputs.exists());
 
         fill(&dirs);
-        dirs.clean_up(JobState::Cancelled, None);
+        dirs.clean_up(JobState::Cancelled, false);
         assert!(dirs.checkpoints.exists() && !dirs.output.exists());
+
+        // A cancelled job of a revoked dataset keeps nothing derived.
+        fill(&dirs);
+        dirs.clean_up(JobState::Cancelled, true);
+        assert!(!dirs.checkpoints.exists() && !dirs.log.exists() && !dirs.output.exists());
     }
 }

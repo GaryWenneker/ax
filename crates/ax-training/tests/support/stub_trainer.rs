@@ -7,7 +7,9 @@
 //!
 //! It speaks trainer protocol version 1 (`ax_training::protocol`): it reads
 //! one request line on stdin, then writes newline-delimited JSON events on
-//! stdout. A reader thread watches stdin for the `cancel` control line.
+//! stdout. A reader thread watches stdin for the `cancel` control line;
+//! end of file on stdin (the runner went away) counts as a cancel too, as
+//! the protocol requires (P08-R06-F01).
 //!
 //! Modes (`AX_TRAINER_STUB`):
 //!
@@ -21,7 +23,10 @@
 //! | `no_artifact` | hello, progress, then done without an artifact |
 //! | `big_output` | hello, then a file of `AX_TRAINER_STUB_BYTES` bytes in the output directory, then progress |
 //! | `sleep_forever` | hello, then nothing (for the wall-time limit) |
-//! | `error` | hello, then an `error` event whose message is `AX_TRAINER_STUB_MESSAGE` |
+//! | `error` | hello, then an `error` event whose message is `AX_TRAINER_STUB_MESSAGE` and whose code is `AX_TRAINER_STUB_CODE` (default `internal_error`) |
+//! | `bad_format` | as `ok`, but the artifact's format is not on the allow-list |
+//! | `bad_metric` | hello, then a metric whose name is not a metric name |
+//! | `many_metrics` | hello, then more distinct metric names than the cap |
 //! | `crash_after_checkpoint` | without `resume_from`: a checkpoint, then exit 3; with it: checks that the checkpoint exists, then as `ok` |
 //! | `print_env` | as `ok`; the artifact also lists every environment variable name |
 //!
@@ -42,6 +47,9 @@ use serde_json::{json, Value};
 
 const MODE_ENV: &str = "AX_TRAINER_STUB";
 const MESSAGE_ENV: &str = "AX_TRAINER_STUB_MESSAGE";
+const CODE_ENV: &str = "AX_TRAINER_STUB_CODE";
+/// More distinct metric names than the runner accepts (64).
+const TOO_MANY_METRICS: usize = 65;
 const GO_FILE_ENV: &str = "AX_TRAINER_STUB_GO_FILE";
 const BYTES_ENV: &str = "AX_TRAINER_STUB_BYTES";
 /// The longest any stub runs.
@@ -76,7 +84,7 @@ fn write_file(path: &Path, bytes: &[u8]) {
     if let Err(error) = std::fs::write(path, bytes) {
         emit(json!({
             "type": "error",
-            "code": "stub_io",
+            "code": "io_error",
             "message": format!("the stub could not write a file: {}", error.kind())
         }));
         std::process::exit(5);
@@ -111,6 +119,11 @@ fn wait(cancelled: Option<&AtomicBool>, mut tick: impl FnMut() -> bool) -> bool 
 
 /// The `ok` path: checkpoints, a metric, the artifact and done.
 fn succeed(request: &Value, raw_request: &str, cancelled: &AtomicBool) {
+    succeed_as(request, raw_request, cancelled, "safetensors");
+}
+
+/// [`succeed`], with the artifact reported in `format`.
+fn succeed_as(request: &Value, raw_request: &str, cancelled: &AtomicBool, format: &str) {
     let output = path_field(request, "output_dir");
     let checkpoints = path_field(request, "checkpoint_dir");
     progress(1, 4);
@@ -143,7 +156,7 @@ fn succeed(request: &Value, raw_request: &str, cancelled: &AtomicBool) {
         "tmpdir": std::env::var("TMPDIR").ok(),
     });
     write_file(&output.join(ARTIFACT), document.to_string().as_bytes());
-    emit(json!({"type": "artifact", "path": ARTIFACT, "format": "safetensors"}));
+    emit(json!({"type": "artifact", "path": ARTIFACT, "format": format}));
     progress(4, 4);
     emit(json!({"type": "done", "steps": 4, "nondeterminism": ["the stub is deterministic"]}));
 }
@@ -175,6 +188,9 @@ fn main() {
                     Err(_) => break,
                 }
             }
+            // End of file or a read error: the runner is gone. Stop as if
+            // it had sent cancel.
+            cancelled.store(true, Ordering::SeqCst);
         });
     }
 
@@ -184,6 +200,22 @@ fn main() {
         "ok" | "print_env" => {
             hello();
             succeed(&request, &raw_request, &cancelled);
+        }
+        "bad_format" => {
+            hello();
+            succeed_as(&request, &raw_request, &cancelled, "pickle");
+        }
+        "bad_metric" => {
+            hello();
+            emit(json!({"type": "metric", "name": "Loss of /home/secret", "value": 1.0}));
+            wait(None, || false);
+        }
+        "many_metrics" => {
+            hello();
+            for n in 0..TOO_MANY_METRICS {
+                emit(json!({"type": "metric", "name": format!("metric_{n}"), "value": 1.0}));
+            }
+            wait(None, || false);
         }
         "slow" | "ignore_cancel" => {
             hello();
@@ -240,7 +272,8 @@ fn main() {
             progress(1, 2);
             let message =
                 std::env::var(MESSAGE_ENV).unwrap_or_else(|_| "the stub failed".to_string());
-            emit(json!({"type": "error", "code": "stub_failure", "message": message}));
+            let code = std::env::var(CODE_ENV).unwrap_or_else(|_| "internal_error".to_string());
+            emit(json!({"type": "error", "code": code, "message": message}));
             std::process::exit(1);
         }
         "crash_after_checkpoint" => match request["resume_from"].as_str() {
@@ -256,7 +289,7 @@ fn main() {
                 if !checkpoints.join(resume).is_file() {
                     emit(json!({
                         "type": "error",
-                        "code": "resume_missing",
+                        "code": "resume_failed",
                         "message": "the checkpoint to resume from is missing"
                     }));
                     std::process::exit(1);

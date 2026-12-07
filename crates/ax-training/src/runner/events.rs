@@ -7,13 +7,16 @@
 //!   parser), and its `methods` include the requested method;
 //! - there is exactly one `hello` and at most one `artifact`;
 //! - `done` needs an earlier `artifact`;
-//! - nothing may follow `done` or `error`.
+//! - nothing may follow `done` or `error`;
+//! - at most [`crate::protocol::MAX_METRIC_NAMES`] distinct metric names
+//!   (P08-R06-F08).
 //!
 //! Every violation is a protocol error, and the runner fails the job
 //! closed (`protocol_error`). [`resolve_contained`] checks that a
 //! checkpoint or artifact path the trainer reported is relative, exists,
 //! is not a symbolic link and resolves inside its directory.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::protocol::{
@@ -43,6 +46,7 @@ pub struct Sequencer {
     done: Option<Done>,
     error: Option<ErrorEvent>,
     events: u64,
+    metric_names: BTreeSet<String>,
 }
 
 impl Sequencer {
@@ -55,6 +59,7 @@ impl Sequencer {
             done: None,
             error: None,
             events: 0,
+            metric_names: BTreeSet::new(),
         }
     }
 
@@ -93,7 +98,18 @@ impl Sequencer {
             }
             Event::Progress(progress) => Ok(Step::Progress(progress)),
             Event::Checkpoint(checkpoint) => Ok(Step::Checkpoint(checkpoint)),
-            Event::Metric(metric) => Ok(Step::Metric(metric)),
+            Event::Metric(metric) => {
+                if !self.metric_names.contains(&metric.name) {
+                    if self.metric_names.len() >= crate::protocol::MAX_METRIC_NAMES {
+                        return Err(format!(
+                            "the trainer reported more than {} distinct metric names",
+                            crate::protocol::MAX_METRIC_NAMES
+                        ));
+                    }
+                    self.metric_names.insert(metric.name.clone());
+                }
+                Ok(Step::Metric(metric))
+            }
             Event::Artifact(artifact) => {
                 if self.artifact.is_some() {
                     return Err("the trainer sent a second artifact".into());
@@ -253,6 +269,27 @@ mod tests {
             .expect("error");
         assert!(matches!(step, Step::Error(_)));
         assert!(seq.accept(progress()).is_err());
+    }
+
+    #[test]
+    fn distinct_metric_names_are_capped() {
+        let metric = |name: String| {
+            Event::Metric(Metric {
+                name,
+                value: 1.0,
+                step: None,
+                split: None,
+            })
+        };
+        let mut seq = Sequencer::new(TrainingMethod::Lora);
+        seq.accept(hello(vec![TrainingMethod::Lora]))
+            .expect("hello");
+        for n in 0..crate::protocol::MAX_METRIC_NAMES {
+            seq.accept(metric(format!("m{n}"))).expect("within the cap");
+        }
+        // A known name may be reported again; a new one is refused.
+        seq.accept(metric("m0".into())).expect("a known name");
+        assert!(seq.accept(metric("one_more".into())).is_err());
     }
 
     #[test]

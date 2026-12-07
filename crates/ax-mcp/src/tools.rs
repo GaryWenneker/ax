@@ -6664,10 +6664,35 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
             if let Some(outcome) = object.get_mut("outcome").and_then(Value::as_object_mut) {
                 outcome.remove("dataset_dir");
             }
+            // P08-R06/SV-F16: the trainer's pid is for the local user only.
+            // The service already leaves it out for a caller with a
+            // principal; this also covers a remote call without one.
+            strip_trainer_pids(object);
         }
     }
     value["text"] = json!(text);
     Ok(value)
+}
+
+/// Remove trainer pids from a training answer: `pid` of each job record
+/// (`jobs[]`, `record`), `pid` events and the `pid` of any event detail.
+fn strip_trainer_pids(object: &mut serde_json::Map<String, Value>) {
+    if let Some(jobs) = object.get_mut("jobs").and_then(Value::as_array_mut) {
+        for job in jobs.iter_mut().filter_map(Value::as_object_mut) {
+            job.remove("pid");
+        }
+    }
+    if let Some(record) = object.get_mut("record").and_then(Value::as_object_mut) {
+        record.remove("pid");
+    }
+    if let Some(events) = object.get_mut("events").and_then(Value::as_array_mut) {
+        events.retain(|event| event.get("kind").and_then(Value::as_str) != Some("pid"));
+        for event in events.iter_mut() {
+            if let Some(detail) = event.get_mut("detail").and_then(Value::as_object_mut) {
+                detail.remove("pid");
+            }
+        }
+    }
 }
 
 /// `ax_intelligence`: one tool, one `action`. The same JSON as `ax intelligence`.
@@ -6685,6 +6710,23 @@ async fn intelligence_tool(ax: &mut Ax, params: Value) -> Result<Value, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_training_answers_carry_no_trainer_pid() {
+        let mut value = serde_json::json!({
+            "jobs": [{"job_id": "job_a", "pid": 4242}],
+            "record": {"job_id": "job_a", "pid": 4242},
+            "events": [
+                {"kind": "pid", "detail": {"pid": 4242}},
+                {"kind": "recovered", "detail": {"pid": 4242, "reason": "gone"}},
+                {"kind": "metric", "detail": {"name": "loss"}}
+            ]
+        });
+        strip_trainer_pids(value.as_object_mut().expect("object"));
+        assert!(!value.to_string().contains("4242"), "{value}");
+        assert_eq!(value["events"].as_array().map(Vec::len), Some(2));
+        assert_eq!(value["jobs"][0]["job_id"], "job_a");
+    }
 
     #[test]
     fn explore_options_are_capped_and_never_wrap() {
