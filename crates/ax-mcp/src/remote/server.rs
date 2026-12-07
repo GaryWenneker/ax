@@ -3581,6 +3581,16 @@ async fn serve_with_launch(
         .map_err(|e| e.to_string());
     // Running agent runs get their grace period; the service leases are released.
     orchestration.stop().await;
+    // Training jobs a remote admin started in this process are stopped and
+    // recorded as interrupted before it ends, on a clean stop and when
+    // serving failed alike (P08-C01-N02). Blocking (signals, a bounded
+    // wait, the store write), so off the async workers.
+    if tokio::task::spawn_blocking(crate::daemon::stop_supervised_training)
+        .await
+        .is_err()
+    {
+        tracing::warn!("remote MCP could not stop its training jobs before stopping");
+    }
     // An index run that outlived its request finishes before the process ends.
     if admin_running.try_write().is_err() {
         eprintln!("ax: waiting for a running index operation to finish before stopping (up to {} seconds)", ADMIN_TOOL_TIMEOUT.as_secs());

@@ -290,14 +290,18 @@ pub fn kill_pid(_pid: u32) -> bool {
     false
 }
 
-/// Kill every process that carries `job_id`'s marker, with its process
-/// group (a marked member keeps the group id from being reused). Returns
-/// the pids found. Linux only; empty elsewhere.
+/// Kill every process that carries `job_id`'s marker. A marked process's
+/// whole group is killed only when the group's leader (the process whose
+/// pid is the group id) carries the marker too: a marked helper that
+/// joined another group must not take that unrelated group down
+/// (P08-C01-N08). Returns the pids found. Linux only; empty elsewhere.
 pub fn kill_marked(job_id: &str) -> Vec<u32> {
     let marked = marked_processes(job_id);
     for pid in &marked {
         if let Some(group) = process_group(*pid) {
-            kill_group(group);
+            if marked.contains(&group) {
+                kill_group(group);
+            }
         }
         kill_pid(*pid);
     }

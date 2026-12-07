@@ -130,7 +130,8 @@ pub fn supervised_jobs() -> Vec<String> {
 
 /// Cancel, stop and record every run this process supervises; see the
 /// module documentation. Synchronous: call it right before
-/// `std::process::exit`. Returns the job ids it closed (or found closed).
+/// `std::process::exit`. Returns the job ids it recorded as closed (or
+/// found closed); a job it could not record is logged and left out.
 pub fn shutdown_supervised(grace: Duration) -> Vec<String> {
     shutdown_supervised_matching(grace, |_| true)
 }
@@ -179,29 +180,39 @@ pub fn shutdown_supervised_matching(grace: Duration, wanted: impl Fn(&str) -> bo
     if jobs.is_empty() {
         return Vec::new();
     }
-    let ids: Vec<String> = jobs.iter().map(|job| job.job_id.clone()).collect();
     // A thread of its own with its own runtime: this may run inside an
     // async task, where blocking on the caller's runtime would panic.
+    // Only the jobs that were recorded (or found already closed) are
+    // reported as closed; a failure is logged (P08-C01-N04).
     let recorder = std::thread::spawn(move || {
-        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        let runtime = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-        else {
-            return;
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                ax_utils::logger::log_warn(&format!(
+                    "training: could not record {} interrupted job(s): no runtime: {error}",
+                    jobs.len()
+                ));
+                return Vec::new();
+            }
         };
         runtime.block_on(async {
+            let mut closed = Vec::new();
             for job in &jobs {
-                if let Err(error) = record_interrupted(job).await {
-                    ax_utils::logger::log_debug(&format!(
+                match record_interrupted(job).await {
+                    Ok(()) => closed.push(job.job_id.clone()),
+                    Err(error) => ax_utils::logger::log_warn(&format!(
                         "training: could not record job {} as interrupted: {error}",
                         job.job_id
-                    ));
+                    )),
                 }
             }
-        });
+            closed
+        })
     });
-    let _ = recorder.join();
-    ids
+    recorder.join().unwrap_or_default()
 }
 
 async fn record_interrupted(job: &JobRef) -> Result<()> {
@@ -218,9 +229,15 @@ async fn record_interrupted(job: &JobRef) -> Result<()> {
     result
 }
 
-/// Close `job_id` as interrupted unless it already finished.
+/// How often [`close_interrupted`] tries a busy store.
+const CLOSE_ATTEMPTS: u32 = 5;
+/// The pause after the first busy attempt; it grows with each attempt.
+const CLOSE_RETRY_PAUSE: Duration = Duration::from_millis(50);
+
+/// Close `job_id` as interrupted unless it already finished. Fails when
+/// the store stays busy through every attempt.
 pub(crate) async fn close_interrupted(store: &JobStore, job_id: &str) -> Result<()> {
-    for _ in 0..3 {
+    for attempt in 0..CLOSE_ATTEMPTS {
         let current = store.require(job_id).await?;
         let (to, detail) = match current.state {
             JobState::Running => (
@@ -242,11 +259,18 @@ pub(crate) async fn close_interrupted(store: &JobStore, job_id: &str) -> Result<
         };
         match store.transition(job_id, to, detail).await {
             Ok(_) => return Ok(()),
-            Err(TrainingError::Busy(_)) => continue,
+            // The runner may still hold a write transaction on another
+            // worker: give it a moment before the next attempt
+            // (P08-C01-N04).
+            Err(TrainingError::Busy(_)) => {
+                tokio::time::sleep(CLOSE_RETRY_PAUSE * (attempt + 1)).await;
+            }
             Err(error) => return Err(error),
         }
     }
-    Ok(())
+    Err(TrainingError::Busy(format!(
+        "job {job_id} could not be recorded as interrupted: the store stayed busy"
+    )))
 }
 
 #[cfg(test)]

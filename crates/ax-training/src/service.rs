@@ -497,15 +497,16 @@ async fn read_status(
             result.events = events;
         }
         None => {
+            // Visibility before the limit (P08-C01-N05).
             result.jobs = store
-                .list(&JobFilter {
-                    state: None,
-                    limit: MAX_STATUS_JOBS,
-                })
+                .list_for_datasets(
+                    &JobFilter {
+                        state: None,
+                        limit: MAX_STATUS_JOBS,
+                    },
+                    visible,
+                )
                 .await?;
-            result
-                .jobs
-                .retain(|job| visible.contains(&job.dataset_version));
         }
     }
     Ok(())

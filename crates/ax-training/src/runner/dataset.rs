@@ -11,7 +11,7 @@
 //! - [`DatasetVerdict`] keeps ids-free reasons only; no item text.
 //! - [`check_inputs`] asserts that the trainer gets exactly the train and
 //!   validation item files of this dataset, never `held_out` or `test`.
-//! - [`stage_inputs`] links (or copies) those two files into the job's
+//! - [`stage_inputs`] copies those two files (read-only) into the job's
 //!   `inputs/` directory; the request names the staged files, never the
 //!   dataset directory.
 //! - [`check_project`] asserts that the dataset belongs to the job store's
@@ -127,6 +127,13 @@ pub trait DatasetSource: Send + Sync {
 
     /// Validate `dataset_version` (full P07 semantics for [`P07Datasets`]).
     fn validate<'a>(&'a self, dataset_version: &'a str) -> BoxFuture<'a, Result<DatasetVerdict>>;
+
+    /// Whether `dataset_version` is revoked now: a state check, not a
+    /// full validation, for the check on every job ending
+    /// (P08-C01-N07). By default it asks [`DatasetSource::validate`].
+    fn is_revoked<'a>(&'a self, dataset_version: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move { Ok(self.validate(dataset_version).await?.revoked) })
+    }
 }
 
 /// The P07 datasets of one project.
@@ -187,6 +194,22 @@ impl P07Datasets {
         .await?;
         Ok(DatasetVerdict::from_validation(&result))
     }
+
+    /// The dataset's state row only: no items, reflection or evidence
+    /// check (P08-C01-N07).
+    async fn revoked_p07(&self, dataset_version: &str) -> Result<bool> {
+        let list = ax_knowledge::service::dataset_list_in(
+            &self.locations,
+            &self.root,
+            &self.pool,
+            &self.caller,
+        )
+        .await?;
+        Ok(list.datasets.iter().any(|entry| {
+            entry.dataset_version == dataset_version
+                && entry.state == ax_knowledge::DatasetState::Revoked
+        }))
+    }
 }
 
 impl DatasetSource for P07Datasets {
@@ -196,6 +219,10 @@ impl DatasetSource for P07Datasets {
 
     fn validate<'a>(&'a self, dataset_version: &'a str) -> BoxFuture<'a, Result<DatasetVerdict>> {
         Box::pin(self.validate_p07(dataset_version))
+    }
+
+    fn is_revoked<'a>(&'a self, dataset_version: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(self.revoked_p07(dataset_version))
     }
 }
 
@@ -246,9 +273,10 @@ pub fn staged_inputs(inputs: &DatasetInputs, staging_dir: &Path) -> DatasetInput
 }
 
 /// Stage the train and validation item files of `inputs` (already checked
-/// with [`check_inputs`]) into `staging_dir` (the job's `inputs/`), as a
-/// hard link or, where that fails (another filesystem), a copy, so the
-/// trainer is never pointed at the dataset directory (P08-R06/SV-F06).
+/// with [`check_inputs`]) into `staging_dir` (the job's `inputs/`) as
+/// read-only copies, so the trainer is never pointed at the dataset
+/// directory and cannot change a dataset file (P08-R06/SV-F06,
+/// P08-C01-N06). Blocking: async callers run it on a blocking thread.
 /// Returns the staged inputs and their size in bytes (left out of the
 /// output quota). The runner deletes the directory when the job ends.
 pub fn stage_inputs(inputs: &DatasetInputs, staging_dir: &Path) -> Result<(DatasetInputs, u64)> {
@@ -269,12 +297,29 @@ pub fn stage_inputs(inputs: &DatasetInputs, staging_dir: &Path) -> Result<(Datas
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        if std::fs::hard_link(from, to).is_err() {
-            std::fs::copy(from, to)?;
-        }
+        // Always a copy, never a hard link: a link shares the dataset's
+        // inode, so a trainer that wrote to its input would change the
+        // dataset itself (P08-C01-N06).
+        std::fs::copy(from, to)?;
+        make_read_only(to)?;
         bytes = bytes.saturating_add(std::fs::metadata(to)?.len());
     }
     Ok((staged, bytes))
+}
+
+/// Make a staged copy read-only for its owner (0400). Only ever applied to
+/// the job's own copy, never to a dataset file. Unix only: elsewhere a
+/// read-only file could not be deleted with its directory.
+#[cfg(unix)]
+fn make_read_only(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn make_read_only(_path: &Path) -> Result<()> {
+    Ok(())
 }
 
 /// The dataset's manifest names `project_key`.
@@ -432,6 +477,18 @@ mod tests {
             "train\n"
         );
         assert!(!staged.train_items.starts_with(dir.path().join("datasets")));
+        // A copy, never a hard link: the staged file is read-only, the
+        // dataset file keeps its own inode and stays writable (P08-C01-N06).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let source = std::fs::metadata(&inputs.train_items).expect("source");
+            let copy = std::fs::metadata(&staged.train_items).expect("copy");
+            assert_ne!(source.ino(), copy.ino(), "the staged file is a copy");
+            assert_eq!(source.nlink(), 1, "the dataset file is not linked");
+            assert_eq!(copy.permissions().mode() & 0o777, 0o400);
+            assert!(!source.permissions().readonly());
+        }
         // Staging again (a new attempt) replaces the files.
         stage_inputs(&inputs, &staging).expect("staged again");
         let without = DatasetInputs {

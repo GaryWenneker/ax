@@ -470,7 +470,8 @@ How a job runs:
   per line from its stdout (protocol version 1). The request names the train
   and validation item files of one dataset only; the test and held-out items
   are never passed. Those two files are staged into the job's own `inputs/`
-  folder (a hard link, or a copy on another file system) and the trainer is
+  folder as read-only copies (never hard links, so a trainer cannot change
+  the dataset itself) and the trainer is
   pointed at the staged copies, never at the dataset folder; the staged
   copies are deleted when the job ends and do not count towards
   `maxOutputBytes`. The trainer runs in its own process group, at low
@@ -538,7 +539,8 @@ How a job runs:
   request the trainer would get, without a job, a lock or a process.
 - Over MCP, `train` starts the job in the background and answers
   `{job_id, state: "queued"}` at once; follow it with `train_status`. When
-  the server process ends first, it stops the trainer and records the job as
+  the server process ends first (the MCP daemon, the stdio server, or
+  `ax serve --remote`), it stops the trainer and records the job as
   interrupted.
 - `train_status` and `train_cancel` see only jobs of datasets the caller's
   `dataset_list` shows; any other job is not found. The trainer's pid is

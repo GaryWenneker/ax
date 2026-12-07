@@ -20,7 +20,7 @@
 //!    earlier attempts on it are deleted), an invalid one too
 //!    (`dataset_invalid`). The trainer gets the train and validation item
 //!    files only ([`dataset::check_inputs`]), staged into the job's
-//!    `inputs/` directory (hard link, else copy: [`dataset::stage_inputs`])
+//!    `inputs/` directory (read-only copies: [`dataset::stage_inputs`])
 //!    so it is never pointed at the dataset directory; the runner never
 //!    reads item text.
 //! 4. **Job.** Created as `queued` (or a failed or cancelled job with the
@@ -733,12 +733,14 @@ impl Run<'_> {
         }
     }
 
-    /// Whether the job's dataset is revoked now (P07 validation, or the
-    /// revocation left on disk).
+    /// Whether the job's dataset is revoked now: the revocation left on
+    /// disk, or the dataset's state row. Not a full P07 validation, which
+    /// would read every item and evidence record on each ending
+    /// (P08-C01-N07).
     async fn dataset_revoked_now(&self) -> bool {
         let version = &self.request.dataset_version;
-        matches!(self.datasets.validate(version).await, Ok(verdict) if verdict.revoked)
-            || recover::dataset_revoked_on_disk(&self.datasets_dir, version)
+        recover::dataset_revoked_on_disk(&self.datasets_dir, version)
+            || matches!(self.datasets.is_revoked(version).await, Ok(true))
     }
 
     /// Close the job, clean up, report. On every ending other than
@@ -817,7 +819,16 @@ impl Run<'_> {
                 .close(Final::Cancelled(cancel::CANCELLED_TEXT.into()), outcome)
                 .await;
         }
-        let (staged, staged_bytes) = match dataset::stage_inputs(&self.inputs, &self.dirs.inputs) {
+        // The copies are blocking file I/O: off the async worker
+        // (P08-C01-N07).
+        let staging = {
+            let inputs = self.inputs.clone();
+            let staging_dir = self.dirs.inputs.clone();
+            tokio::task::spawn_blocking(move || dataset::stage_inputs(&inputs, &staging_dir))
+                .await
+                .unwrap_or_else(|error| Err(TrainingError::Io(format!("staging stopped: {error}"))))
+        };
+        let (staged, staged_bytes) = match staging {
             Ok(staged) => staged,
             Err(error) => {
                 let text = format!(
@@ -921,6 +932,11 @@ impl Run<'_> {
         let _ = child.wait().await;
         guard.kill();
         guard.disarm();
+        // The leader is reaped: its pid (the group id) may be reused by an
+        // unrelated process, so a shutdown during packaging must not
+        // signal it (P08-C01-N03). Leftovers that carry the job's marker
+        // are still found on Linux.
+        self.supervision.set_pgid(None);
         drop(stdin);
         if let Some(task) = stderr_task {
             let abort = task.abort_handle();

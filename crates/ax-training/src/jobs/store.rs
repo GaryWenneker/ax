@@ -39,7 +39,7 @@
 //! Error texts carry no local path: the lock error is the generic `busy`
 //! text.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -802,6 +802,31 @@ impl JobStore {
         rows.iter().map(job_from_row).collect()
     }
 
+    /// Jobs matching `filter` whose dataset is one of `dataset_versions`,
+    /// newest first. The dataset filter runs before the limit, so a page
+    /// is not cut short by jobs the caller may not see (P08-C01-N05).
+    pub async fn list_for_datasets(
+        &self,
+        filter: &JobFilter,
+        dataset_versions: &BTreeSet<String>,
+    ) -> Result<Vec<JobRecord>> {
+        if dataset_versions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = if filter.limit == 0 { 100 } else { filter.limit };
+        let rows = sqlx::query(
+            "SELECT * FROM jobs WHERE (?1 IS NULL OR state = ?1)
+                AND dataset_version IN (SELECT value FROM json_each(?2))
+              ORDER BY created_at_ms DESC, job_id LIMIT ?3",
+        )
+        .bind(filter.state.map(JobState::as_str))
+        .bind(serde_json::to_string(dataset_versions)?)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(job_from_row).collect()
+    }
+
     /// Every `running` or `cancelling` job (at most one in a healthy
     /// store).
     pub async fn active_jobs(&self) -> Result<Vec<JobRecord>> {
@@ -1393,5 +1418,37 @@ mod tests {
             .expect("dir")
             .ends_with(CHECKPOINTS_DIR));
         assert_eq!(store.get("job_missing").await.ok().flatten(), None);
+    }
+
+    /// P08-C01-N05: the dataset filter runs before the limit.
+    #[tokio::test]
+    async fn listing_filters_datasets_before_the_limit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir).await;
+        let visible = store.create(&spec()).await.expect("visible");
+        let hidden_version = format!("ds_{}", "d".repeat(32));
+        for seed in 1..=3 {
+            let mut hidden = spec();
+            hidden.dataset_version = hidden_version.clone();
+            hidden.seed = seed;
+            store.create(&hidden).await.expect("hidden");
+        }
+        let filter = JobFilter {
+            state: None,
+            limit: 2,
+        };
+        let versions: BTreeSet<String> = [visible.dataset_version.clone()].into();
+        let listed = store
+            .list_for_datasets(&filter, &versions)
+            .await
+            .expect("list");
+        let ids: Vec<&str> = listed.iter().map(|job| job.job_id.as_str()).collect();
+        assert_eq!(ids, [visible.job_id.as_str()]);
+        assert!(store
+            .list_for_datasets(&filter, &BTreeSet::new())
+            .await
+            .expect("empty")
+            .is_empty());
+        store.close().await;
     }
 }

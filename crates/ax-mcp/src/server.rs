@@ -126,6 +126,12 @@ pub async fn run_stdio_server(
         }
         None => McpEngine::new(),
     };
+    // Every way out of the loop below, also a failed write to stdout
+    // returned with `?`, stops and records the training jobs this process
+    // supervises first: `main` then calls `std::process::exit`, which runs
+    // no destructor of the runner (P08-R06-F01, P08-C01-N01). Declared
+    // after the engine, so it runs before the engine is dropped.
+    let _stop_training = StopTrainingOnExit;
     loop {
         match StdioTransport::read_request() {
             Ok(req) => {
@@ -159,21 +165,29 @@ pub async fn run_stdio_server(
                     }
                 }
             }
-            // The client closed stdin: stop instead of reading a closed pipe,
-            // after stopping the training jobs this process supervises
-            // (P08-R06-F01).
+            // The client closed stdin: stop instead of reading a closed pipe
+            // (`_stop_training` stops the supervised training jobs).
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                crate::daemon::stop_supervised_training();
                 return Ok(());
             }
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
                 StdioTransport::send_error(None, PARSE_ERROR, &e.to_string())?;
             }
             Err(e) => {
-                crate::daemon::stop_supervised_training();
                 return Err(e.into());
             }
         }
+    }
+}
+
+/// Stops and records the training jobs this process supervises when
+/// dropped: on every return from the stdio loop and on unwinding
+/// (P08-C01-N01). A no-op when nothing is supervised.
+struct StopTrainingOnExit;
+
+impl Drop for StopTrainingOnExit {
+    fn drop(&mut self) {
+        crate::daemon::stop_supervised_training();
     }
 }
 
