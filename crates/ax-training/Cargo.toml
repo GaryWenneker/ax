@@ -24,3 +24,14 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+
+## Test support only: the stub trainer the P08 scenario tests run
+## (`tests/p08_scenarios.rs` finds it through `CARGO_BIN_EXE_ax-training-stub-trainer`).
+## Inert unless AX_TRAINER_STUB names a mode; ax-training is a library and the
+## release builds build ax-cli only, so it is never shipped.
+[[bin]]
+name = "ax-training-stub-trainer"
+path = "tests/support/stub_trainer.rs"
+test = false
+bench = false
+doc = false
