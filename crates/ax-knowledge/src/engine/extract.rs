@@ -17,9 +17,14 @@
 //!   creation time, its update time when it has none). Supports merge to
 //!   the most restrictive value of each.
 //! - **Secrets.** A statement that holds a secret makes a quarantined record
-//!   without text ([`super::secrets`]).
+//!   without text ([`super::secrets`]). Its id is
+//!   [`crate::canonical::quarantined_knowledge_id`] over project, type and
+//!   the source's qualified id, never over the statement, so no stored id is
+//!   a hash of the secret and one quarantined record holds one source. When
+//!   the source is later edited without the secret it states a statement id
+//!   instead, and the quarantined record loses it (`source_missing`).
 
-use crate::canonical::{knowledge_id, normalise_statement};
+use crate::canonical::{knowledge_id, normalise_statement, quarantined_knowledge_id};
 use crate::model::{
     is_private_tag, AccessScope, Classification, InvalidationReason, KnowledgeRecord,
     KnowledgeStatus, KnowledgeType, QualityFlag, QuarantineReason, VerificationStatus,
@@ -76,8 +81,16 @@ pub fn extract(project_key: &str, source: &SourceRecord) -> Extraction {
     // The raw text keeps line structure (PEM blocks); the normalised text
     // is what would be stored.
     let quarantine = secrets::scan(&source.statement).or_else(|| secrets::scan(&statement));
+    let knowledge_id = match quarantine {
+        Some(_) => quarantined_knowledge_id(
+            project_key,
+            source.knowledge_type,
+            &[source.source_ref().qualified()],
+        ),
+        None => knowledge_id(project_key, source.knowledge_type, &statement),
+    };
     Extraction::Record(Candidate {
-        knowledge_id: knowledge_id(project_key, source.knowledge_type, &statement),
+        knowledge_id,
         knowledge_type: source.knowledge_type,
         statement,
         quarantine,
@@ -263,6 +276,29 @@ mod tests {
         assert_eq!(a.knowledge_id, b.knowledge_id);
         assert_eq!(a.statement, "Use runtime SQLx queries");
         assert_eq!(a.quarantine, None);
+    }
+
+    #[test]
+    fn a_secret_is_identified_by_its_source_not_its_text() {
+        let key = format!("ghp_{}", "A1b2".repeat(9));
+        let statement = format!("The staging deploy key is {key} for now");
+        let a = candidate_of(extract("p", &source("a", &statement)));
+        assert!(a.quarantine.is_some());
+        assert_eq!(
+            a.knowledge_id,
+            quarantined_knowledge_id("p", KnowledgeType::Convention, &["memory:a"])
+        );
+        assert_ne!(
+            a.knowledge_id,
+            knowledge_id("p", KnowledgeType::Convention, &statement)
+        );
+        // The same secret in another source is another record.
+        let b = candidate_of(extract("p", &source("b", &statement)));
+        assert_ne!(a.knowledge_id, b.knowledge_id);
+        // The source without the secret states a statement id.
+        let clean = candidate_of(extract("p", &source("a", "Use runtime sqlx queries")));
+        assert_eq!(clean.quarantine, None);
+        assert_ne!(clean.knowledge_id, a.knowledge_id);
     }
 
     #[test]

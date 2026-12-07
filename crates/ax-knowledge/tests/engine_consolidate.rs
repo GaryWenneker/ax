@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ax_knowledge::canonical::{knowledge_id, revision_hash};
+use ax_knowledge::canonical::{knowledge_id, quarantined_knowledge_id, revision_hash};
 use ax_knowledge::sources::{BoxFuture, StaticSource};
 use ax_knowledge::{
     consolidate, may_transfer, Authority, Classification, ConflictState, Cursor, KeySource,
@@ -370,7 +370,17 @@ async fn a_secret_is_quarantined_without_its_text() {
     let rows = StaticSource::new(SourceKind::Memory, vec![memory("m1", &statement, 1_000)]);
     let report = run(&store, &rows).await;
     assert_eq!(report.quarantined, 1);
-    let stored = record(&store, &id_of(&statement)).await;
+    // Identified by its source, never by the secret statement.
+    assert!(store
+        .record_unchecked(&id_of(&statement))
+        .await
+        .expect("read")
+        .is_none());
+    let stored = record(
+        &store,
+        &quarantined_knowledge_id(KEY, KnowledgeType::Decision, &["memory:m1"]),
+    )
+    .await;
     assert_eq!(stored.status, KnowledgeStatus::Quarantined);
     assert_eq!(stored.statement, None);
     assert!(stored.status_reason.is_some());

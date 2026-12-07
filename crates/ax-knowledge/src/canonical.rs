@@ -6,6 +6,11 @@
 //!   statement, case-folded. Used for [`knowledge_id`] and similarity only.
 //! - [`knowledge_id`]: `knw_` + the first 32 hex digits (128 bits) of
 //!   blake3 over the project key, the knowledge type and the identity form.
+//! - [`quarantined_knowledge_id`]: the id of a record whose statement holds
+//!   a secret. Same `knw_` form, but its own hash domain over the project
+//!   key, the knowledge type and the sorted source ids: never the text, so
+//!   the id is no hash of the secret and two sources with the same secret
+//!   are not linked through it.
 //! - [`revision_hash`] and [`content_hash`]: `blake3:` + 64 hex digits.
 //!
 //! Every hash input is length-prefixed, so no two different field lists hash
@@ -53,6 +58,34 @@ pub fn knowledge_id(project_key: &str, knowledge_type: KnowledgeType, statement:
     absorb(&mut hasher, project_key.as_bytes());
     absorb(&mut hasher, knowledge_type.as_str().as_bytes());
     absorb(&mut hasher, identity_form(statement).as_bytes());
+    let hex = hasher.finalize().to_hex();
+    format!("{KNOWLEDGE_ID_PREFIX}{}", &hex.as_str()[..ID_HEX_LEN])
+}
+
+/// The id of a quarantined record (a statement that holds a secret) of
+/// `knowledge_type` in `project_key`, derived from its qualified source ids
+/// (`memory:<id>`, sorted and deduplicated here) and never from the
+/// statement. The hash domain differs from [`knowledge_id`], so no
+/// statement id can equal it. The engine quarantines per source, so one
+/// source's id is the usual input; a later edit that removes the secret
+/// yields a statement id instead, and the quarantined record loses that
+/// source (`source_missing`).
+pub fn quarantined_knowledge_id<S: AsRef<str>>(
+    project_key: &str,
+    knowledge_type: KnowledgeType,
+    source_ids: &[S],
+) -> String {
+    let mut ids: Vec<&str> = source_ids.iter().map(<S as AsRef<str>>::as_ref).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut hasher = blake3::Hasher::new();
+    absorb(&mut hasher, b"ax-knowledge/quarantined-id/v1");
+    absorb(&mut hasher, project_key.as_bytes());
+    absorb(&mut hasher, knowledge_type.as_str().as_bytes());
+    absorb(&mut hasher, &(ids.len() as u64).to_le_bytes());
+    for id in ids {
+        absorb(&mut hasher, id.as_bytes());
+    }
     let hex = hasher.finalize().to_hex();
     format!("{KNOWLEDGE_ID_PREFIX}{}", &hex.as_str()[..ID_HEX_LEN])
 }
@@ -215,6 +248,38 @@ mod tests {
         assert_ne!(
             knowledge_id("ab", KnowledgeType::Lesson, "c"),
             knowledge_id("a", KnowledgeType::Lesson, "bc")
+        );
+    }
+
+    #[test]
+    fn quarantined_id_comes_from_sources_not_text() {
+        let one = quarantined_knowledge_id("p", KnowledgeType::Decision, &["memory:b", "memory:a"]);
+        assert_eq!(
+            one,
+            quarantined_knowledge_id(
+                "p",
+                KnowledgeType::Decision,
+                &["memory:a", "memory:b", "memory:a"]
+            )
+        );
+        assert!(one.starts_with(KNOWLEDGE_ID_PREFIX));
+        assert_eq!(one.len(), KNOWLEDGE_ID_PREFIX.len() + ID_HEX_LEN);
+        assert_ne!(
+            one,
+            quarantined_knowledge_id("q", KnowledgeType::Decision, &["memory:a", "memory:b"])
+        );
+        assert_ne!(
+            one,
+            quarantined_knowledge_id("p", KnowledgeType::Lesson, &["memory:a", "memory:b"])
+        );
+        assert_ne!(
+            one,
+            quarantined_knowledge_id("p", KnowledgeType::Decision, &["memory:a"])
+        );
+        // Its own domain: a statement equal to a source id is another id.
+        assert_ne!(
+            quarantined_knowledge_id("p", KnowledgeType::Decision, &["memory:a"]),
+            knowledge_id("p", KnowledgeType::Decision, "memory:a")
         );
     }
 
