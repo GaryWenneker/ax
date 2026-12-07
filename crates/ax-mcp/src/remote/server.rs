@@ -3251,10 +3251,15 @@ fn validated_call_args(
         ));
     }
     let mut args = crate::request_context::public_args(args);
+    let object = args.as_object_mut().expect("object checked");
     // Local windows cannot influence a remote conversation's identity.
-    args.as_object_mut()
-        .expect("object checked")
-        .remove("window_id");
+    object.remove("window_id");
+    // Provider routing keys this project by the host's configured id
+    // (P12-R04, OD-30 q3). `public_args` stripped any value a caller sent.
+    object.insert(
+        crate::tools::HOST_PROJECT_ID_ARG.to_owned(),
+        Value::String(project.id.clone()),
+    );
     Ok(args)
 }
 
