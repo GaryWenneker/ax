@@ -368,13 +368,6 @@ const CAPABILITIES_REST: RestMapping = RestMapping {
     methods: &["GET"],
 };
 
-/// Retired (P12, owner decision OD-30 answer 1): `ax_learned_memory` is
-/// served over REST by [`GENERIC_TOOL_ROUTE`], and no registry entry cites
-/// this text any more. Kept, unchanged, only because a test of `ax-offline`
-/// (`resolve.rs`) still names it until P12-R04 moves the resolver to
-/// [`rest_route`]; remove it then.
-pub const LEARNED_MEMORY_REST_EXCEPTION: &str = "no dedicated REST route yet: over REST, call the tool through the remote MCP route (`POST /projects/{project}/mcp`, `tools/call`) with the same actions and grants; a dedicated route is deferred to P12 (complete MCP, CLI and REST integration)";
-
 /// Every tool, one entry each. Order: the admin tools keep the order of the
 /// old `ADMIN_TOOLS` list relative to each other, because the remote
 /// `tools/list` appends them in that order.
