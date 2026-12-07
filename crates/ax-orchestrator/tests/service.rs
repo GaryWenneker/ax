@@ -2,6 +2,11 @@
 //! and stops with the module, holds one lease per project, keeps the scheduler
 //! free of long runs, bounds concurrency, recovers without re-running work
 //! whose outcome is unknown, stops process trees, and never leads on a Replica.
+//!
+//! Unix only: the runs are `sh` commands, process trees are checked with
+//! `ps`, and the crash tests start real process groups. On Windows these
+//! service paths are not covered by this file (SPEC-12 V5).
+#![cfg(unix)]
 
 use ax_orchestrator::exec::{ContextProvider, Enforced, ShellRuntime};
 use ax_orchestrator::runs::{self, NewRun, RunState};
