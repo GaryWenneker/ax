@@ -82,3 +82,17 @@ One build of the P07 boundary set at `c6dd7e48`: fmt, clippy with and without in
 ## OD-25 (2026-12-07): P07-C03 rerun of the ax-knowledge library tests
 
 The P07 recheck at `17b96ead` failed two `reflection::validate` unit tests whose expected reasons predated the C01-A leak-first check order. The owner allowed one rerun of `cargo test -p ax-knowledge --lib` at `e00a137f`, after the test-only fix, reusing the build output. All build output is deleted afterwards.
+
+## OD-26 (2026-12-07): P08 plumbing now, feasibility gate deferred
+
+The execution container has 4 CPUs, 15 GB RAM, no GPU and no ML stack, so real training and evaluation (P08.C, D, H) cannot run here.
+
+P08 builds its model-free parts:
+- the training runtime contract outside the Rust core (P08.A);
+- hardware discovery with explicit unsupported states (P08.B);
+- the job lifecycle, cancellation and checkpoints (P08.E);
+- resource and cost limits, with external training denied by default (P08.F);
+- adapter packaging metadata with no automatic activation (P08.G);
+- a stub trainer for tests only.
+
+The prototype feasibility gate is recorded as **not measured (no capable hardware)**. Under the spec this defers P09–P11 and the Learned Memory parts of P12–P14. Work continues with the parts of P12, P13 and P14 that do not depend on Learned Memory, and with the P15 baseline. No model is downloaded, trained or activated.
