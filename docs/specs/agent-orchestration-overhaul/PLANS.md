@@ -17,7 +17,7 @@ Spec: [SPEC.md](SPEC.md) (`agent-orchestration-overhaul`, draft). Audit: [AUDIT.
 | 09 | [PLAN-09](PLAN-09.md) (`aoo-plan-09`) | Scheduling and event automation | 03, 05, 07 | done after 19 server and 17 admin review rounds (the last of each had no findings); see [EVIDENCE-09](EVIDENCE-09.md). All 7 rows ticked; a draft revision note in SPEC-09 (D1-D9) waits for the owner. |
 | 10 | [PLAN-10](PLAN-10.md) (`aoo-plan-10`) | Visual workflow designer | 03, 05, 07 | done; see [EVIDENCE-10](EVIDENCE-10.md) |
 | 11 | [PLAN-11](PLAN-11.md) (`aoo-plan-11`) | Monitoring, budgets and performance | all earlier | done (checkpoint 2026-12-06, after the fix batch, parts 1 and 2): see [EVIDENCE-11](EVIDENCE-11.md); 18 of 21 rows ticked (16 withdrawn); open: 10 (all targets measured; RSS on another host command, R26; final run AOO-12-06), 11 (previous binary partly verified, AOO-12-02), 13 (moved to AOO-12-03); pink gate P1–P6 paused; draft revision note R1–R26 waits for the owner; release build waits for the owner's yes |
-| 12 | [PLAN-12](PLAN-12.md) (`aoo-plan-12`) | Final integration and production readiness | all | not started |
+| 12 | [PLAN-12](PLAN-12.md) (`aoo-plan-12`) | Final integration and production readiness | all | in progress: [SPEC-12](SPEC-12.md) approved 2026-12-07 |
 
 The owner runs the phases in order. Phase 05 must land before any document says unattended runs are safe.
 

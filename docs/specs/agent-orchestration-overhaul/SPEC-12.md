@@ -2,7 +2,7 @@
 
 Master spec: [SPEC.md](SPEC.md) · Plan: [PLAN-12.md](PLAN-12.md) · Previous: [SPEC-11.md](SPEC-11.md)
 
-Status: **draft, waiting for the owner's approval** (2026-12-07). No work on phase 12 starts before the owner approves this spec. Written after phase 11 closed and its release build was recorded (`9b14a5a9`). Phase 12 follows the owner's cadence of 2026-12-06 (memories `pink-gate`, `aoo-cadence`):
+Status: **approved by the owner on 2026-12-07**, with the recommended answer to every question Q12-1 … Q12-11. Steps the recommendations tie to a separate yes (the CI job and dispatch, installing the coverage and mutation tools, building the previous binary, the release build) are still asked each time. Written after phase 11 closed and its release build was recorded (`9b14a5a9`). Phase 12 follows the owner's cadence of 2026-12-06 (memories `pink-gate`, `aoo-cadence`):
 - no in-phase review loop to wait on;
 - real defects found during the phase are fixed in one batch after it;
 - below-bar findings go to the pink gate (paused) in the evidence;
