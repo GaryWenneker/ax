@@ -1,0 +1,4 @@
+{"round":"P08-C02","phase":"P08","step":"corrective","base":"d7bdd337","agent_commits":["6dfcd0ee"],"integrated":["b53db045"],
+ "fixes":{"N01":"StopTrainingOnExit drop guard in the stdio server","N02":"ax serve --remote stops supervised jobs on shutdown","N03":"pgid cleared after reap","N04":"busy backoff; failure reported, not success","N05":"visibility filter before LIMIT (list_for_datasets)","N06":"inputs staged as read-only copies","N07":"staging in spawn_blocking; revocation check reads state only","N08":"group kill only when the leader is marked"},
+ "deferred":{"N09":"macOS spawn window, documented"},
+ "unverified":"no compiler run before OD-28","builds_run":[]}

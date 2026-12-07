@@ -96,3 +96,19 @@ P08 builds its model-free parts:
 - a stub trainer for tests only.
 
 The prototype feasibility gate is recorded as **not measured (no capable hardware)**. Under the spec this defers P09–P11 and the Learned Memory parts of P12–P14. Work continues with the parts of P12, P13 and P14 that do not depend on Learned Memory, and with the P15 baseline. No model is downloaded, trained or activated.
+
+## OD-27 (2026-12-07): the training job store stays separate until P11.A
+
+P08-R06 F13 found that `ax-training` adds a third job system beside ax-orchestrator and ax-intelligence. The owner decided to keep the separate store (`jobs.db`) for P08 and to merge or reuse an existing job system when P11.A (production training) is built.
+
+## OD-28 (2026-12-07): P08 boundary build with a check loop
+
+One build of the P08 boundary set at the head after P08-C02:
+- fmt;
+- clippy with and without intelligence (`--keep-going`, all targets) on ax-training, ax-knowledge, ax-policy, ax-capability, ax-mcp and ax-cli;
+- the tests of those crates;
+- the slim checks and the default check.
+
+It runs with `AX_SKIP_WEB_BUILD=1` and `CARGO_INCREMENTAL=0` in an isolated HOME, and skips the root-only tests. Compile, lint and test failures in P08 code may be fixed with repeated check, clippy and targeted test runs on ax-training and its dependents, followed by one full recheck. All build output is deleted afterwards.
+
+The owner did not answer whether the seeded instructions should mention training only when it is enabled (P08-SV-F05). The code stays unchanged, and the question stays open.
