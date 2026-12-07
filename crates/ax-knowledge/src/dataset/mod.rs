@@ -9,8 +9,9 @@
 //! - [`leakage`]: the leakage check over a finished split (decision 6).
 //! - [`build`]: the dataset build under the project's build lock
 //!   (decisions 6 to 8).
-//! - [`regenerate`]: incremental regeneration and revocation from the
-//!   knowledge event feed (decision 8).
+//! - [`regenerate`]: incremental regeneration from the knowledge event
+//!   feed, reconciliation of every stored reflection against the current
+//!   view, and revocation (decision 8).
 //! - [`report`]: the quality report of a build (decision 9).
 //!
 //! Datasets are never in git, never replicated and never transferred
@@ -33,16 +34,18 @@ pub use leakage::{
 };
 pub use manifest::{
     build_manifest, compute_dataset_version, dataset_exists, delete_items, is_dataset_version,
-    list_dataset_versions, read_items, read_manifest, remove_temp_dirs, verify_manifest,
-    write_dataset, DatasetConfiguration, DatasetManifest, ManifestEvidence, ManifestHeader,
-    ManifestItem, DATASET_VERSION_PREFIX, ITEMS_FILE, MANIFEST_FILE, MANIFEST_SCHEMA_VERSION,
+    list_dataset_versions, read_items, read_manifest, remove_orphan_dirs, remove_temp_dirs,
+    verify_manifest, write_dataset, DatasetConfiguration, DatasetManifest, ManifestEvidence,
+    ManifestHeader, ManifestItem, DATASET_VERSION_PREFIX, ITEMS_FILE, MANIFEST_FILE,
+    MANIFEST_SCHEMA_VERSION,
 };
 pub use partition::{
     assign_partition, group_id, group_ids, partition_reflections, PartitionOptions,
     GROUP_ID_PREFIX, HELD_OUT_DOMAIN, SPLIT_DOMAIN,
 };
 pub use regenerate::{
-    apply_regeneration, delete_revoked_items, plan_regeneration, regenerate, RegenerationPlan,
+    apply_regeneration, delete_revoked_items, plan_regeneration, plan_with_view,
+    purge_expired_reflections, regenerate, snapshot_view, EventFeed, RegenerationPlan,
     RegenerationReport,
 };
 pub use report::{quality_report, QualityReport, Ratio, ReportInputs, StepReport};

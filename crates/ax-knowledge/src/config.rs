@@ -259,8 +259,8 @@ pub fn load_limits(machine: Option<&Path>, root: &Path) -> LoadedLimits {
 // | `trainPercent` | 80 | Share of leakage groups in the train partition. |
 // | `validationPercent` | 10 | Share in the validation partition. |
 // | `testPercent` | 10 | Share in the test partition. The three must sum to 100, or all three keep their defaults with a warning. |
-// | `heldOutPercent` | 10 | Share of groups set aside first for the independent held-out evaluation set (0 to 50), which has its own seed; the rest is split by the three shares above. |
-// | `maxReflectionsPerBuild` | 50 000 | Reflections one build may generate; a build that would generate more is refused with `quota`. The project may only lower it. |
+// | `heldOutPercent` | 10 | Share of groups set aside first for the independent held-out evaluation set (1 to 50), which has its own seed; the rest is split by the three shares above. 0 is out of range (ignored with a warning): every dataset has a held-out partition. A build given 0 through the API builds none and warns. |
+// | `maxReflectionsPerBuild` | 50 000 | Accepted reflections one build keeps. A build with more is not refused: it keeps the lowest ids, reports the cut as `capped` next to the cap in its quality report, and returns a warning. The project may only lower it. |
 //
 // The split shares do not widen access, so either file may set them (the
 // project's value wins). The values are starting points to validate
@@ -311,7 +311,7 @@ const DATASET_RANGES: [(&str, u64, u64, bool); 5] = [
     ("trainPercent", 0, 100, false),
     ("validationPercent", 0, 100, false),
     ("testPercent", 0, 100, false),
-    ("heldOutPercent", 0, 50, false),
+    ("heldOutPercent", 1, 50, false),
     ("maxReflectionsPerBuild", 1, 10_000_000, true),
 ];
 
@@ -460,6 +460,12 @@ mod tests {
         assert_eq!(loaded.limits.test_percent, 15);
         assert_eq!(loaded.limits.held_out_percent, 20);
         assert_eq!(loaded.warnings.len(), 2, "{:?}", loaded.warnings);
+
+        // P07-R06-F18: a dataset always has a held-out partition.
+        let no_held_out = json!({ "learnedMemory": { "dataset": { "heldOutPercent": 0 } } });
+        let loaded = resolve_dataset_limits(Some(&no_held_out), None);
+        assert_eq!(loaded.limits.held_out_percent, DEFAULT_HELD_OUT_PERCENT);
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
 
         let bad_sum = json!({ "learnedMemory": { "dataset": { "trainPercent": 50 } } });
         let loaded = resolve_dataset_limits(Some(&bad_sum), None);

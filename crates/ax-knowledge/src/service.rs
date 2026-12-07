@@ -12,9 +12,9 @@
 //! | [`resolve_conflict`] | required | opened only when it exists | the resolution, then a refresh run |
 //! | [`dataset_list`] | required | reflections store opened read-only when it exists | nothing |
 //! | [`dataset_show`] | required | reflections and knowledge stores opened read-only | nothing |
-//! | [`dataset_validate`] | required | reflections and knowledge stores opened read-only | nothing |
+//! | [`dataset_validate`] | required | reflections and knowledge stores opened read-only | only dataset directories no recorded dataset owns, when no build holds the lock (P07-R06-F04) |
 //! | [`dataset_build`] | required | the existing knowledge store; the reflections store created when missing | reflections, dataset state, build log, `datasets/<version>/` |
-//! | [`dataset_build`], dry run | required | the knowledge store opened unchanged; the reflections store read-only, else a temporary one, deleted afterwards | nothing |
+//! | [`dataset_build`], dry run | required | the knowledge store opened unchanged; the reflections store read-only, else a temporary one, deleted afterwards | nothing: no reflections directory, no lock file (P07-R06-F17) |
 //!
 //! **Datasets (P07).** Reflection datasets are built from the knowledge
 //! store by `crate::dataset::build` under the project's build lock. The
@@ -85,7 +85,7 @@
 //! Results are plain serde structs; the surfaces print them as JSON or as a
 //! short text.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use ax_memory::provider::CallerScope;
@@ -94,8 +94,9 @@ use sqlx::SqlitePool;
 
 use crate::config::{self, Gate, LoadedDatasetLimits, LoadedLimits, StoreLimits};
 use crate::dataset::{
-    build_dataset, is_dataset_version, read_items, read_manifest, BuildOptions, BuildOutcome,
-    DatasetConfiguration, DatasetManifest, DEFAULT_SEED, ITEMS_FILE,
+    build_dataset, is_dataset_version, read_items, read_manifest, remove_orphan_dirs,
+    remove_temp_dirs, BuildOptions, BuildOutcome, DatasetConfiguration, DatasetManifest,
+    DEFAULT_SEED, ITEMS_FILE,
 };
 use crate::engine::secrets;
 use crate::engine::{consolidate as run_consolidation, RunOptions, RunReport};
@@ -1030,8 +1031,10 @@ pub struct InvalidReflection {
     pub status: Option<ReflectionStatus>,
 }
 
-/// What `dataset_validate` found. Ids and reasons only; it changes
-/// nothing (the next build revokes what regeneration finds).
+/// What `dataset_validate` found. Ids and reasons only. It changes no
+/// row: the next build's reconciliation revokes a built dataset whose
+/// evidence or reflections no longer hold (`revocation_pending`). Its one
+/// write is the orphan-directory sweep (`orphan_dirs_removed`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatasetValidateResult {
     pub dataset_version: String,
@@ -1058,6 +1061,16 @@ pub struct DatasetValidateResult {
     pub evidence_checked: u64,
     pub stale_evidence: Vec<StaleEvidence>,
     pub invalid_reflections: Vec<InvalidReflection>,
+    /// The dataset is `built` but its evidence or reflections no longer
+    /// hold: the next build revokes it and deletes its items (P07-R06-F01).
+    #[serde(default)]
+    pub revocation_pending: bool,
+    /// Dataset directories that no recorded dataset owns (left by a build
+    /// that crashed between writing and committing), removed under the
+    /// build lock; `None` when the sweep did not run (no build has used the
+    /// store, or a build holds the lock).
+    #[serde(default)]
+    pub orphan_dirs_removed: Option<u64>,
 }
 
 /// What `dataset_build` did.
@@ -1221,7 +1234,10 @@ pub async fn dataset_show(
 /// One dataset: its state, its manifest without the item list, and the
 /// summary (quality report) of the build that made it. With `items` > 0,
 /// up to that many items (at most [`MAX_SHOWN_ITEMS`]) with their question
-/// and answer, each only when the caller's principal is within the item's
+/// and answer, read from the dataset's own items file (never from the
+/// reflections store, whose row a later build may change; a build never
+/// overwrites the row of a built dataset's item with a rejection,
+/// P07-R06-F19), each only when the caller's principal is within the item's
 /// access scope, its reflection is still valid, and every evidence record is
 /// unchanged and readable by the caller through the knowledge store's
 /// checked reads (T1). `not_found` when the dataset does not exist or its
@@ -1398,9 +1414,12 @@ pub async fn dataset_validate(
 /// manifest, the items the store recorded, that every reflection is still
 /// valid, and that every evidence record still exists with the content
 /// hash it had (and, for answer items, is still active), through the
-/// knowledge store's checked reads. Reports revoked and stale parts;
-/// changes nothing. `not_found` when the dataset does not exist or its
-/// scope excludes the caller.
+/// knowledge store's checked reads: a reconciliation of this dataset
+/// against the current knowledge. Reports revoked and stale parts, and
+/// whether the next build will revoke it; changes no row. When no build
+/// holds the project's build lock, it takes the lock and removes dataset
+/// directories that no recorded dataset owns (P07-R06-F04). `not_found`
+/// when the dataset does not exist or its scope excludes the caller.
 pub async fn dataset_validate_in(
     locations: &Locations,
     root: &Path,
@@ -1417,8 +1436,40 @@ pub async fn dataset_validate_in(
     let limits = locations.limits(root).limits;
     let validated =
         validate_dataset(locations, &key, &store, limits, dataset_version, caller).await;
+    let validated = match validated {
+        Ok(mut result) => {
+            result.orphan_dirs_removed = sweep_orphan_dirs(&store).await;
+            Ok(result)
+        }
+        Err(error) => Err(error),
+    };
     store.close().await;
     validated
+}
+
+/// Remove temporary and orphan dataset directories under the build lock
+/// (P07-R06-F04), the same sweep a build runs first. Only when the lock is
+/// free: a running build's directory has no row until it commits. The lock
+/// is taken the way a dry run takes it (`begin_build(true, _)`): only when
+/// the lock file exists, so a store no real build has used is left as it
+/// is. `None` when the sweep did not run or failed (it is best effort).
+async fn sweep_orphan_dirs(store: &ReflectionStore) -> Option<u64> {
+    let handle = store.begin_build(true, 0).await.ok()?;
+    if !handle.holds_lock() {
+        return None;
+    }
+    let recorded: BTreeSet<String> = store
+        .datasets(None)
+        .await
+        .ok()?
+        .into_iter()
+        .map(|row| row.dataset_version)
+        .collect();
+    let datasets_dir = store.datasets_dir();
+    remove_temp_dirs(&datasets_dir).ok()?;
+    let removed = remove_orphan_dirs(&datasets_dir, &recorded).ok();
+    drop(handle);
+    removed
 }
 
 async fn validate_dataset(
@@ -1449,6 +1500,8 @@ async fn validate_dataset(
         evidence_checked: 0,
         stale_evidence: Vec::new(),
         invalid_reflections: Vec::new(),
+        revocation_pending: false,
+        orphan_dirs_removed: None,
     };
     let manifest = match read_manifest(&datasets_dir, dataset_version) {
         Ok(manifest) => manifest,
@@ -1507,6 +1560,8 @@ async fn validate_dataset(
     }
     checked?;
 
+    result.revocation_pending = state.state == DatasetState::Built
+        && (!result.stale_evidence.is_empty() || !result.invalid_reflections.is_empty());
     result.ok = state.state == DatasetState::Built
         && result.manifest_ok
         && result.item_count_matches
@@ -1580,7 +1635,9 @@ pub async fn dataset_build(
 /// A dry run writes nothing: the knowledge store is opened without any
 /// write (its one read batch is rolled back), an existing reflections store
 /// read-only, and without one a temporary store under the learned-memory
-/// root is used and deleted afterwards.
+/// root is used and deleted afterwards. It creates no reflections directory
+/// and no lock file: it takes the build lock only when the lock file
+/// already exists (P07-R06-F17).
 ///
 /// `_caller` is not consulted: the surface decides who may build (the
 /// admin tier remotely).

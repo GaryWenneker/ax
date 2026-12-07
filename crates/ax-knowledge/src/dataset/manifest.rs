@@ -582,6 +582,37 @@ pub fn remove_temp_dirs(datasets_dir: &Path) -> Result<u64> {
     Ok(removed)
 }
 
+/// Remove every finished dataset directory in `datasets_dir` whose version
+/// is not in `recorded` (P07-R06-F04). [`write_dataset`] renames the
+/// directory into place before the build's transaction commits, so a crash
+/// or a failed commit between the two leaves a complete directory that no
+/// `dataset_state` row lists: it would never be listed, revoked or swept,
+/// and its items could outlive the deletion of their evidence. Only
+/// directories named like a dataset version are touched (temporary
+/// directories are [`remove_temp_dirs`]'s). Call only while holding the
+/// project's build lock, with `recorded` read under it: a running build's
+/// directory has no row until it commits. Returns how many were removed.
+pub fn remove_orphan_dirs(datasets_dir: &Path, recorded: &BTreeSet<String>) -> Result<u64> {
+    let entries = match std::fs::read_dir(datasets_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_dataset_version(&name) && !recorded.contains(&name) && entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        sync_dir(datasets_dir);
+    }
+    Ok(removed)
+}
+
 /// Create `path` (which must not exist) with `bytes`, 0600 on Unix, and
 /// flush it to disk.
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -891,6 +922,31 @@ mod tests {
                 .code(),
             "not_found"
         );
+    }
+
+    #[test]
+    fn orphan_dataset_dirs_are_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let datasets = dir.path().join("datasets");
+        let recorded_set = BTreeSet::new();
+        assert_eq!(
+            remove_orphan_dirs(&datasets, &recorded_set).expect("none"),
+            0
+        );
+        let manifest = build_manifest(&header(1, 7), &items()).expect("manifest");
+        write_dataset(&datasets, &manifest, &items()).expect("write");
+        let other = build_manifest(&header(1, 8), &items()).expect("manifest");
+        write_dataset(&datasets, &other, &items()).expect("write");
+        std::fs::create_dir_all(datasets.join("keep")).expect("keep");
+        let mut recorded_set = BTreeSet::new();
+        recorded_set.insert(manifest.dataset_version.clone());
+        assert_eq!(
+            remove_orphan_dirs(&datasets, &recorded_set).expect("sweep"),
+            1
+        );
+        let mut expected = vec![manifest.dataset_version.clone(), "keep".to_string()];
+        expected.sort();
+        assert_eq!(entries(&datasets), expected);
     }
 
     #[test]

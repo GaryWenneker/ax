@@ -24,7 +24,7 @@
 //! apply the project grant and owner-only filtering before returning text
 //! (T1).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -501,6 +501,99 @@ impl ReflectionStore {
         datasets_containing(&mut conn, reflection_ids).await
     }
 
+    /// The ids of the reflections in `status`. Ids only: one query, no row
+    /// or evidence reads (P07-R06-F12).
+    pub async fn ids_with_status(&self, status: ReflectionStatus) -> Result<BTreeSet<String>> {
+        let mut conn = self.pool.acquire().await?;
+        ids_with_status(&mut conn, status).await
+    }
+
+    /// The ids of the reflections a `built` dataset lists. One query.
+    pub async fn ids_in_built_datasets(&self) -> Result<BTreeSet<String>> {
+        let mut conn = self.pool.acquire().await?;
+        ids_in_built_datasets(&mut conn).await
+    }
+
+    /// Every reflection that is not invalidated, **without** its question
+    /// and answer, with its evidence: what reconciliation judges
+    /// (`crate::dataset::regenerate`). Two queries in all, so the cost is
+    /// linear in the rows and their evidence (P07-R06-F01). Rows come in id
+    /// order; a `valid` row here has no text and fails
+    /// [`Reflection::check`], so it must never be stored back.
+    pub async fn reconciliation_rows(&self) -> Result<Vec<Reflection>> {
+        let mut conn = self.pool.acquire().await?;
+        let evidence_rows = sqlx::query(
+            "SELECT e.reflection_id, e.knowledge_id, e.content_hash
+               FROM reflection_evidence e
+               JOIN reflections r ON r.reflection_id = e.reflection_id
+              WHERE r.status != 'invalidated'
+              ORDER BY e.reflection_id, e.knowledge_id",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut evidence: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for row in &evidence_rows {
+            evidence
+                .entry(row.try_get("reflection_id")?)
+                .or_default()
+                .push((row.try_get("knowledge_id")?, row.try_get("content_hash")?));
+        }
+        let rows = sqlx::query(
+            "SELECT reflection_id, schema_version, project_id, category, answer_kind,
+                    NULL AS question, NULL AS answer, source_revisions, verification_status,
+                    dataset_version, generator_revision, seed, group_id, classification,
+                    access_project, access_owner, status, status_reason, created_at_ms,
+                    content_hash
+               FROM reflections WHERE status != 'invalidated' ORDER BY reflection_id",
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id: String = row.try_get("reflection_id")?;
+            let cited = evidence.remove(&id).unwrap_or_default();
+            out.push(reflection_from_row(row, cited)?);
+        }
+        Ok(out)
+    }
+
+    /// Every item of every `built` dataset as `(dataset_version,
+    /// reflection_id, stored status)`, the status `None` when the row is
+    /// gone. One query, in dataset and id order.
+    pub async fn built_dataset_items(
+        &self,
+    ) -> Result<Vec<(String, String, Option<ReflectionStatus>)>> {
+        let rows = sqlx::query(
+            "SELECT i.dataset_version, i.reflection_id, r.status
+               FROM dataset_items i
+               JOIN dataset_state s ON s.dataset_version = i.dataset_version
+               LEFT JOIN reflections r ON r.reflection_id = i.reflection_id
+              WHERE s.state = 'built'
+              ORDER BY i.dataset_version, i.reflection_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(
+                |row| -> Result<(String, String, Option<ReflectionStatus>)> {
+                    let status: Option<String> = row.try_get("status")?;
+                    let status = match status {
+                        None => None,
+                        Some(text) => Some(
+                            ReflectionStatus::parse(&text)
+                                .ok_or_else(|| corrupt("status", &text))?,
+                        ),
+                    };
+                    Ok((
+                        row.try_get("dataset_version")?,
+                        row.try_get("reflection_id")?,
+                        status,
+                    ))
+                },
+            )
+            .collect()
+    }
+
     // ---- single-operation writes (each its own batch) ----
 
     /// [`ReflectionBatch::upsert`] in its own transaction.
@@ -562,9 +655,25 @@ impl ReflectionStore {
     /// Take the project's build lock and start a build. `busy` when another
     /// build holds the lock. Builds a crashed process left `running` are
     /// closed as `failed` first (builds are idempotent and never resumed).
-    /// A dry run takes the lock but writes no row.
+    /// A dry run writes no row. It takes the lock only when the lock file
+    /// already exists (a store a real build has used): a dry run never
+    /// creates a file (P07-R06-F17). Without the file no real build has run
+    /// or is running past its first step, and a dry run writes nothing, so
+    /// it needs no exclusion; its handle then reports
+    /// [`BuildHandle::holds_lock`] false.
     pub async fn begin_build(&self, dry_run: bool, seed: u64) -> Result<BuildHandle> {
         let mut lock = FileLock::new(&self.dir);
+        if dry_run && !lock.path().is_file() {
+            let now = now_ms();
+            return Ok(BuildHandle {
+                build_id: new_build_id("dry", now),
+                dry_run: true,
+                seed,
+                started_at_ms: now,
+                interrupted_builds: Vec::new(),
+                lock,
+            });
+        }
         lock.acquire_wait_async(Duration::ZERO)
             .await
             .map_err(|error| {
@@ -902,6 +1011,70 @@ impl ReflectionBatch {
     pub async fn datasets_containing(&mut self, reflection_ids: &[String]) -> Result<Vec<String>> {
         datasets_containing(&mut self.tx, reflection_ids).await
     }
+
+    /// [`ReflectionStore::ids_with_status`] inside this transaction.
+    pub async fn ids_with_status(&mut self, status: ReflectionStatus) -> Result<BTreeSet<String>> {
+        ids_with_status(&mut self.tx, status).await
+    }
+
+    /// [`ReflectionStore::ids_in_built_datasets`] inside this transaction.
+    pub async fn ids_in_built_datasets(&mut self) -> Result<BTreeSet<String>> {
+        ids_in_built_datasets(&mut self.tx).await
+    }
+
+    /// Retention of reflection rows (§6.3, P07-R06-F12): delete every
+    /// `invalidated` or `rejected` reflection last changed before
+    /// `cutoff_ms`, with its evidence, unless a `built` dataset lists it.
+    /// Valid rows are never deleted here. Returns how many rows went.
+    pub async fn purge_expired(&mut self, cutoff_ms: i64) -> Result<u64> {
+        sqlx::query(
+            "DELETE FROM reflection_evidence WHERE reflection_id IN (
+                 SELECT reflection_id FROM reflections
+                  WHERE status IN ('invalidated', 'rejected') AND updated_at_ms < ?1
+                    AND reflection_id NOT IN (
+                        SELECT i.reflection_id FROM dataset_items i
+                          JOIN dataset_state s ON s.dataset_version = i.dataset_version
+                         WHERE s.state = 'built'))",
+        )
+        .bind(cutoff_ms)
+        .execute(&mut *self.tx)
+        .await?;
+        let done = sqlx::query(
+            "DELETE FROM reflections
+              WHERE status IN ('invalidated', 'rejected') AND updated_at_ms < ?1
+                AND reflection_id NOT IN (
+                    SELECT i.reflection_id FROM dataset_items i
+                      JOIN dataset_state s ON s.dataset_version = i.dataset_version
+                     WHERE s.state = 'built')",
+        )
+        .bind(cutoff_ms)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(done.rows_affected())
+    }
+}
+
+async fn ids_with_status(
+    conn: &mut SqliteConnection,
+    status: ReflectionStatus,
+) -> Result<BTreeSet<String>> {
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT reflection_id FROM reflections WHERE status = ?")
+            .bind(status.as_str())
+            .fetch_all(&mut *conn)
+            .await?;
+    Ok(ids.into_iter().collect())
+}
+
+async fn ids_in_built_datasets(conn: &mut SqliteConnection) -> Result<BTreeSet<String>> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT i.reflection_id FROM dataset_items i
+           JOIN dataset_state s ON s.dataset_version = i.dataset_version
+          WHERE s.state = 'built'",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(ids.into_iter().collect())
 }
 
 fn corrupt(what: &str, value: &str) -> KnowledgeError {

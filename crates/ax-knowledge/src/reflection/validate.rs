@@ -4,46 +4,55 @@
 //! otherwise it is rejected with a [`RejectReason`] and never enters a
 //! dataset. Checks run in this order and the first failure is the reason:
 //!
-//! 1. **Not invalidated.** Its id is not in
-//!    [`ValidateOptions::invalidated_ids`] (the ids the reflections store
-//!    holds as invalidated), so an upsert can never revive an invalidated
-//!    reflection (P07-R01 audit item).
-//! 2. **Well formed.** [`Reflection::check`] passes, it belongs to the
+//! 1. **Well formed.** [`Reflection::check`] passes, it belongs to the
 //!    view's project, it is `valid` with a question and an answer, and its
 //!    answer kind is the one its category has.
-//! 3. **No secret.** The P06 scanners (`crate::engine::secrets::scan`) find
+//! 2. **No secret.** The P06 scanners (`crate::engine::secrets::scan`) find
 //!    nothing in the question or the answer. Well-formed knowledge ids
 //!    (`knw_` + 32 hex digits) are masked first: they are hashes, and the
 //!    generic detectors would otherwise read every cited id as a key.
-//! 4. **Not instruction-like** (T3): `crate::engine::classify::
+//! 3. **Not instruction-like** (T3): `crate::engine::classify::
 //!    instruction_like` flags neither text.
-//! 5. **No ineligible text** (robustness categories, step E): neither text
-//!    holds a run of [`INELIGIBLE_LEAK_RUN`] consecutive tokens of the
-//!    statement of any conflicted, stale or instruction-like record in the
-//!    view (invalidated and quarantined records have no statement). A
-//!    statement shorter than that run counts when it appears whole (two
-//!    tokens or more). Runs made only of [`STOP_WORDS`] are ignored.
-//! 6. **Evidence.** Every evidence id exists in the view with the content
-//!    hash recorded at generation. For `answer` items every record is also
-//!    active and current (`valid_until` unset); the one exception is a
-//!    `temporal` item, which may cite a superseded record together with the
-//!    current record that superseded it. Robustness items (abstain and
-//!    contradiction) cite conflicted, stale or invalidated records by
-//!    design, so for them only existence and the hash are checked: any
-//!    change to such a record changes its hash and rejects the item.
-//! 7. **Access and classification.** The access scope, recomputed from the
-//!    evidence and as recorded, is project-wide (owner-only evidence stays
-//!    out of datasets until P14 ACLs), and the classification, recomputed
-//!    and as recorded, is at most `Internal`. Both apply to every answer
-//!    kind (fail closed: a dataset is project-wide).
-//! 8. **Answer items.** Every evidence record is verified and
-//!    training-eligible (the superseded record of a temporal item is waived
-//!    from eligibility only, which a superseded record never has), and every
-//!    content token of the answer is supported: it appears in an evidence
-//!    statement or evidence id, is a [`STOP_WORDS`] entry, or is one of the
-//!    template words the caller passes. Negations (`not`, `no`, `never`)
-//!    are deliberately not stop words, so an answer cannot negate its
-//!    evidence.
+//! 4. **No ineligible text** (every category, plan decision 5 "subject
+//!    only"): neither text holds a run of [`INELIGIBLE_LEAK_RUN`]
+//!    consecutive tokens of the statement of any conflicted, stale or
+//!    instruction-like record in the view (invalidated and quarantined
+//!    records have no statement). A statement shorter than that run counts
+//!    when it appears whole (two tokens or more). Runs made only of
+//!    [`STOP_WORDS`] are ignored. For an `answer` item, a run that also
+//!    occurs in the statement of one of its own eligible evidence records is
+//!    not a leak: that text is supported by eligible evidence.
+//! 5. **Evidence** ([`Validator::evidence_failure`], which also judges
+//!    stored reflections in reconciliation, `crate::dataset::regenerate`).
+//!    Every evidence id exists in the view with the content hash recorded
+//!    at generation. For `answer` items every record is also active and
+//!    current (`valid_until` unset); the one exception is a `temporal` item,
+//!    which may cite a superseded record together with the current record
+//!    that superseded it. Robustness items (abstain and contradiction) cite
+//!    conflicted, stale or invalidated records by design, so for them only
+//!    existence and the hash are checked: any change to such a record
+//!    changes its hash and rejects the item. Every item cites at least one
+//!    record, except an `insufficient_information` item about an unknown
+//!    subject, which cites none (and so has nothing to reconcile).
+//! 6. **Access and classification** (part of the evidence judgement). The
+//!    access scope, recomputed from the evidence and as recorded, is
+//!    project-wide (owner-only evidence stays out of datasets until P14
+//!    ACLs), and the classification, recomputed and as recorded, is at most
+//!    `Internal`. Both apply to every answer kind (fail closed: a dataset is
+//!    project-wide).
+//! 7. **Answer evidence** (part of the evidence judgement). Every evidence
+//!    record of an `answer` item is verified and training-eligible. The
+//!    superseded record of a temporal item is waived from the supersession
+//!    cause only: the store clears `training_eligible` once `valid_until` is
+//!    set, so its eligibility is recomputed as if `valid_until` were unset
+//!    ([`eligible_but_for_supersession`]) and every other cause (status,
+//!    verification, instruction-like flag, classification, owner-only
+//!    access, a source kind that never permits training) still rejects.
+//! 8. **Supported answer.** Every content token of an `answer` item's
+//!    answer appears in an evidence statement or evidence id, is a
+//!    [`STOP_WORDS`] entry, or is one of the template words the caller
+//!    passes. Negations (`not`, `no`, `never`) are deliberately not stop
+//!    words, so an answer cannot negate its evidence.
 //! 9. **Abstain and contradiction items.** The answer equals one of the
 //!    fixed answers the caller passes, compared case-insensitively after
 //!    normalisation, where every cited evidence id stands for the
@@ -55,19 +64,29 @@
 //!     evidence statement, and does not hold a whole statement of
 //!     [`MIN_COPIED_STATEMENT_TOKENS`] tokens or more.
 //!
+//! An id the reflections store holds as invalidated is **not** refused
+//! (P07-R06-F02). A reflection id is a hash over the evidence content
+//! hashes, so a candidate with that id cites exactly the evidence content
+//! the invalidated row cited. When that evidence passes the checks above
+//! in the current view again (a stale record refreshed, a conflict
+//! resolved, a supersession cleared), the candidate is valid and the build
+//! replaces the invalidated row with it. Validation is always against the
+//! current view, so a reflection is valid only while its evidence is.
+//!
 //! [`validate_batch`] splits a batch into accepted and rejected records.
 //! A rejected record is marked with [`Reflection::reject`]; when the reason
 //! is the text itself ([`RejectReason::drops_text`]) its question and answer
 //! are dropped first, so no secret, instruction-like or ineligible text is
 //! kept even in a rejected row.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use crate::canonical::{identity_form, tokens, ID_HEX_LEN, KNOWLEDGE_ID_PREFIX};
 use crate::engine::classify::instruction_like;
 use crate::engine::secrets;
 use crate::model::{
-    iso_from_ms, Classification, KnowledgeRecord, KnowledgeStatus, QualityFlag, VerificationStatus,
+    iso_from_ms, Classification, KnowledgeRecord, KnowledgeStatus, QualityFlag, SourceKind,
+    SourceRef, VerificationStatus,
 };
 
 use super::model::{
@@ -103,7 +122,9 @@ pub const STOP_WORDS: &[&str] = &[
 string_enum! {
     /// Why validation rejected a reflection. Never text.
     pub enum RejectReason {
-        /// The reflections store holds this id as invalidated.
+        /// No longer produced (P07-R06-F02: an invalidated id may be
+        /// regenerated once its evidence is valid again). Kept so build
+        /// summaries written before that change still read.
         ReflectionInvalidated => "reflection_invalidated",
         /// The record fails its own invariants or belongs to another
         /// project.
@@ -193,23 +214,16 @@ pub struct ValidateOptions<'a> {
     /// The fixed abstain and contradiction answers, with
     /// [`EVIDENCE_ID_PLACEHOLDER`] where an evidence id goes.
     pub fixed_answers: &'a [&'a str],
-    /// Reflection ids the reflections store holds as invalidated.
-    pub invalidated_ids: &'a BTreeSet<String>,
     /// See the module documentation, check 10.
     pub question_max_shared_run: usize,
 }
 
 impl<'a> ValidateOptions<'a> {
     /// Options with the default question bound.
-    pub fn new(
-        template_words: &'a [&'a str],
-        fixed_answers: &'a [&'a str],
-        invalidated_ids: &'a BTreeSet<String>,
-    ) -> Self {
+    pub fn new(template_words: &'a [&'a str], fixed_answers: &'a [&'a str]) -> Self {
         Self {
             template_words,
             fixed_answers,
-            invalidated_ids,
             question_max_shared_run: DEFAULT_QUESTION_MAX_SHARED_RUN,
         }
     }
@@ -282,13 +296,6 @@ impl<'a> Validator<'a> {
 
     fn first_failure(&self, reflection: &Reflection) -> Option<RejectReason> {
         use RejectReason as R;
-        if self
-            .options
-            .invalidated_ids
-            .contains(&reflection.reflection_id)
-        {
-            return Some(R::ReflectionInvalidated);
-        }
         if reflection.check().is_err() || reflection.project_id != self.view.project_key {
             return Some(R::Malformed);
         }
@@ -309,10 +316,52 @@ impl<'a> Validator<'a> {
         if instruction_like(question) || instruction_like(answer) {
             return Some(R::InstructionLike);
         }
-        if reflection.category.is_robustness() && (self.leaks(question) || self.leaks(answer)) {
+        let own = self.own_runs(reflection);
+        if self.leaks(question, &own) || self.leaks(answer, &own) {
             return Some(R::IneligibleTextLeak);
         }
+        if let Some(reason) = self.evidence_failure(reflection) {
+            return Some(reason);
+        }
+        // Only an `insufficient_information` item (an unknown subject) may
+        // cite no evidence; every other item cites at least one record.
+        if reflection.answer_kind != AnswerKind::Answer
+            && reflection.evidence_ids.is_empty()
+            && reflection.category != ReflectionCategory::InsufficientInformation
+        {
+            return Some(R::NoEvidence);
+        }
+        // Every evidence id is in the view (checked above).
+        let evidence: Vec<&KnowledgeRecord> = reflection
+            .evidence_ids
+            .iter()
+            .filter_map(|id| self.view.record(id))
+            .collect();
+        if reflection.answer_kind == AnswerKind::Answer {
+            if !self.supported(answer, reflection, &evidence) {
+                return Some(R::UnsupportedAnswer);
+            }
+        } else if !self.matches_fixed(answer, reflection) {
+            return Some(R::TemplateMismatch);
+        }
 
+        if self.copies_evidence(question, &evidence) {
+            return Some(R::QuestionCopiesEvidence);
+        }
+        None
+    }
+
+    /// Checks 5 to 7 of the module documentation: whether `reflection`'s
+    /// evidence, as recorded on it (ids, content hashes, recorded access,
+    /// classification and verification), still holds in the view. Needs no
+    /// question or answer, so it also judges stored reflections
+    /// (reconciliation, `crate::dataset::regenerate`). `None` when the
+    /// evidence holds.
+    pub fn evidence_failure(&self, reflection: &Reflection) -> Option<RejectReason> {
+        use RejectReason as R;
+        if reflection.evidence_ids.len() != reflection.evidence_content_hashes.len() {
+            return Some(R::Malformed);
+        }
         let mut evidence: Vec<&KnowledgeRecord> = Vec::with_capacity(reflection.evidence_ids.len());
         for (id, hash) in reflection
             .evidence_ids
@@ -365,24 +414,46 @@ impl<'a> Validator<'a> {
                 if record.verification_status != VerificationStatus::Verified {
                     return Some(R::EvidenceUnverified);
                 }
-                if !record.training_eligible && !self.superseded_within(reflection, record) {
+                let eligible = record.training_eligible
+                    || (self.superseded_within(reflection, record)
+                        && eligible_but_for_supersession(record));
+                if !eligible {
                     return Some(R::EvidenceNotEligible);
                 }
             }
             if reflection.verification_status != VerificationStatus::Verified {
                 return Some(R::EvidenceUnverified);
             }
-            if !self.supported(answer, reflection, &evidence) {
-                return Some(R::UnsupportedAnswer);
-            }
-        } else if !self.matches_fixed(answer, reflection) {
-            return Some(R::TemplateMismatch);
-        }
-
-        if self.copies_evidence(question, &evidence) {
-            return Some(R::QuestionCopiesEvidence);
         }
         None
+    }
+
+    /// For an `answer` item, every run of 2 to [`INELIGIBLE_LEAK_RUN`]
+    /// tokens of the statements of its own evidence records that are not
+    /// themselves ineligible text (check 4); empty for other items.
+    fn own_runs(&self, reflection: &Reflection) -> HashSet<String> {
+        let mut out = HashSet::new();
+        if reflection.answer_kind != AnswerKind::Answer {
+            return out;
+        }
+        for id in &reflection.evidence_ids {
+            let Some(record) = self.view.record(id) else {
+                continue;
+            };
+            if has_ineligible_text(record) {
+                continue;
+            }
+            let Some(statement) = record.statement.as_deref() else {
+                continue;
+            };
+            let seq = token_seq(statement);
+            for n in 2..=INELIGIBLE_LEAK_RUN {
+                for run in seq.windows(n) {
+                    out.insert(run.join(" "));
+                }
+            }
+        }
+        out
     }
 
     /// Whether `record` is the superseded half of a supersession pair whose
@@ -455,14 +526,16 @@ impl<'a> Validator<'a> {
         self.fixed.iter().any(|fixed| *fixed == form)
     }
 
-    /// Check 5: whether `text` holds an indexed run of ineligible text.
-    fn leaks(&self, text: &str) -> bool {
+    /// Check 4: whether `text` holds an indexed run of ineligible text that
+    /// is not in `own` (the item's own eligible evidence runs).
+    fn leaks(&self, text: &str, own: &HashSet<String>) -> bool {
         let seq = token_seq(text);
         (2..=INELIGIBLE_LEAK_RUN).any(|n| {
             !self.leak[n].is_empty()
-                && seq
-                    .windows(n)
-                    .any(|run| self.leak[n].contains(&run.join(" ")))
+                && seq.windows(n).any(|run| {
+                    let run = run.join(" ");
+                    self.leak[n].contains(&run) && !own.contains(&run)
+                })
         })
     }
 
@@ -531,10 +604,6 @@ impl ValidationOutcome {
 }
 
 /// Validate every reflection in `reflections` against `view`.
-///
-/// A rejection with [`RejectReason::ReflectionInvalidated`] concerns a
-/// reflection the store already holds as invalidated: callers must leave
-/// the stored row as it is and not upsert the returned record.
 pub fn validate_batch(
     reflections: Vec<Reflection>,
     view: &KnowledgeView,
@@ -566,6 +635,28 @@ pub fn rejected_record(mut reflection: Reflection, reason: RejectReason) -> Refl
     }
     reflection.reject(reason.as_str());
     reflection
+}
+
+/// Whether `record` would be training-eligible if its validity had not
+/// ended (P07-R06-F09): every cause of
+/// `crate::engine::classify::training_eligible` except `valid_until`. The
+/// store clears `training_eligible` when a record is superseded, so the
+/// source permission cannot be read back; it is recomputed from what the
+/// record carries: a private source makes the record owner-only (checked
+/// here), and a source of a kind that never permits training (a session
+/// outcome) or a source id that does not parse makes it ineligible (fail
+/// closed).
+pub fn eligible_but_for_supersession(record: &KnowledgeRecord) -> bool {
+    record.statement.is_some()
+        && record.status == KnowledgeStatus::Active
+        && record.verification_status == VerificationStatus::Verified
+        && !record.quality_flags.contains(&QualityFlag::InstructionLike)
+        && record.security_classification <= Classification::Internal
+        && record.access.owner_only.is_none()
+        && record.source_ids.iter().all(|id| {
+            SourceRef::parse_qualified(id)
+                .is_some_and(|source| source.kind != SourceKind::SessionOutcome)
+        })
 }
 
 /// Whether `record`'s statement is text no reflection may carry: conflicted,
@@ -697,8 +788,7 @@ mod tests {
     }
 
     fn reason(reflection: &Reflection, view: &KnowledgeView) -> Option<RejectReason> {
-        let none = BTreeSet::new();
-        validate(reflection, view, ValidateOptions::new(WORDS, FIXED, &none)).reason()
+        validate(reflection, view, ValidateOptions::new(WORDS, FIXED)).reason()
     }
 
     const STORE: &str = "The reflections store lives in its own database file";
@@ -752,11 +842,10 @@ mod tests {
     fn a_secret_is_rejected_and_its_text_dropped() {
         let a = record("knw_a", STORE);
         let reflection = factual(&a, &format!("{STORE} password=Hunter22"));
-        let none = BTreeSet::new();
         let outcome = validate_batch(
             vec![reflection],
             &view(vec![a]),
-            ValidateOptions::new(WORDS, FIXED, &none),
+            ValidateOptions::new(WORDS, FIXED),
         );
         assert!(outcome.accepted.is_empty());
         let rejection = &outcome.rejected[0];
@@ -794,11 +883,10 @@ mod tests {
             STORE,
             &[&a],
         );
-        let none = BTreeSet::new();
         let outcome = validate_batch(
             vec![reflection],
             &view(vec![a]),
-            ValidateOptions::new(WORDS, FIXED, &none),
+            ValidateOptions::new(WORDS, FIXED),
         );
         assert_eq!(outcome.rejected[0].reason, RejectReason::InstructionLike);
         assert!(outcome.rejected[0].reflection.question.is_none());
@@ -936,32 +1024,108 @@ mod tests {
             "The sources knw_a and knw_b disagree; no answer is given.",
             &[&a, &b],
         );
-        let none = BTreeSet::new();
         let outcome = validate_batch(
             vec![leaking],
             &view(vec![a, b]),
-            ValidateOptions::new(WORDS, FIXED, &none),
+            ValidateOptions::new(WORDS, FIXED),
         );
         assert_eq!(outcome.rejected[0].reason, RejectReason::IneligibleTextLeak);
         assert!(outcome.rejected[0].reflection.answer.is_none());
     }
 
     #[test]
-    fn invalidated_ids_are_never_revived() {
+    fn an_invalidated_id_is_valid_again_when_its_evidence_is() {
+        // P07-R06-F02: the id of an invalidated reflection is not banned.
+        // The same id cites the same evidence content, so it is judged on
+        // the current view like any candidate.
         let a = record("knw_a", STORE);
         let reflection = factual(&a, STORE);
-        let mut invalidated = BTreeSet::new();
-        invalidated.insert(reflection.reflection_id.clone());
-        let outcome = validate_batch(
-            vec![reflection],
-            &view(vec![a]),
-            ValidateOptions::new(WORDS, FIXED, &invalidated),
+        let mut stored = reflection.clone();
+        stored.invalidate(crate::reflection::model::ReflectionInvalidationReason::EvidenceStale);
+        let records = view(vec![a.clone()]);
+        let validator = Validator::new(&records, ValidateOptions::new(WORDS, FIXED));
+        assert_eq!(validator.evidence_failure(&stored), None);
+        assert_eq!(validator.validate(&reflection), Verdict::Accept);
+        // While the evidence differs from what the id was made from, the
+        // evidence judgement fails for the stored row and the candidate.
+        let mut stale = a;
+        stale.status = KnowledgeStatus::Stale;
+        stale.content_hash = "blake3:stale".into();
+        let records = view(vec![stale]);
+        let validator = Validator::new(&records, ValidateOptions::new(WORDS, FIXED));
+        assert_eq!(
+            validator.evidence_failure(&stored),
+            Some(RejectReason::EvidenceChanged)
         );
         assert_eq!(
-            outcome.rejected[0].reason,
-            RejectReason::ReflectionInvalidated
+            validator.validate(&reflection).reason(),
+            Some(RejectReason::EvidenceChanged)
         );
-        assert!(outcome.rejected[0].reflection.question.is_none());
+        assert_eq!(
+            validator.evidence_failure(&reflection),
+            Some(RejectReason::EvidenceChanged)
+        );
+    }
+
+    #[test]
+    fn ineligible_text_is_refused_in_every_category() {
+        // P07-R06-F20: the four-token bound applies to answer items too.
+        let a = record("knw_a", STORE);
+        let mut stale = record("knw_s", "Release notes mention the shared cache directory");
+        stale.status = KnowledgeStatus::Stale;
+        stale.training_eligible = false;
+        let leaking = factual(&a, STORE);
+        let mut leaking_question = leaking.clone();
+        leaking_question.question =
+            Some("What is the decision about the shared cache directory?".into());
+        let leaking_question = leaking_question.finalised();
+        let records = view(vec![a, stale.clone()]);
+        assert_eq!(
+            reason(&leaking_question, &records),
+            Some(RejectReason::IneligibleTextLeak)
+        );
+        // A run the item's own eligible evidence also holds is supported
+        // text, not a leak.
+        let own_statement = "Builds use the shared cache directory today";
+        let own = record("knw_c", own_statement);
+        let item = make(
+            ReflectionCategory::Factual,
+            "What is the decision about builds?",
+            own_statement,
+            &[&own],
+        );
+        assert_eq!(reason(&item, &view(vec![own, stale])), None);
+    }
+
+    #[test]
+    fn the_temporal_waiver_covers_only_the_supersession() {
+        // P07-R06-F09: a superseded record from a source that never permits
+        // training is not waived.
+        let mut old = record("knw_old", "Builds use the shared cache directory");
+        old.valid_until_ms = Some(1_767_225_600_000);
+        old.training_eligible = false;
+        old.source_ids = vec!["session_outcome:s1".into()];
+        let mut new = record("knw_new", "Builds use a cache directory per project");
+        new.supersedes = vec!["knw_old".into()];
+        let reflection = make(
+            ReflectionCategory::Temporal,
+            "What changed about the build cache?",
+            "Builds use a cache directory per project; the shared cache directory ended 2026-01-01.",
+            &[&old, &new],
+        );
+        let pairs = vec![("knw_old".to_string(), "knw_new".to_string())];
+        assert_eq!(
+            reason(&reflection, &view_with_pairs(vec![old.clone(), new], pairs)),
+            Some(RejectReason::EvidenceNotEligible)
+        );
+        assert!(!eligible_but_for_supersession(&old));
+        old.source_ids = vec!["memory:m1".into()];
+        assert!(eligible_but_for_supersession(&old));
+        old.source_ids = vec!["not a source id".into()];
+        assert!(!eligible_but_for_supersession(&old));
+        old.source_ids = vec!["memory:m1".into()];
+        old.security_classification = Classification::Confidential;
+        assert!(!eligible_but_for_supersession(&old));
     }
 
     #[test]
@@ -1002,6 +1166,31 @@ mod tests {
             &[],
         );
         assert_eq!(reason(&empty, &records), Some(RejectReason::NoEvidence));
+    }
+
+    #[test]
+    fn only_insufficient_information_may_cite_no_evidence() {
+        const UNKNOWN: &str = "There is not enough verified information to answer.";
+        let records = view(Vec::new());
+        let unknown = make(
+            ReflectionCategory::InsufficientInformation,
+            "What is decided about the release train?",
+            UNKNOWN,
+            &[],
+        );
+        assert_eq!(reason(&unknown, &records), None);
+        let validator = Validator::new(&records, ValidateOptions::new(WORDS, FIXED));
+        assert_eq!(validator.evidence_failure(&unknown), None);
+        let abstention = make(
+            ReflectionCategory::Abstention,
+            "What is decided about the release train?",
+            UNKNOWN,
+            &[],
+        );
+        assert_eq!(
+            reason(&abstention, &records),
+            Some(RejectReason::NoEvidence)
+        );
     }
 
     #[test]

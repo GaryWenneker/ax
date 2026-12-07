@@ -4,21 +4,35 @@
 //! (`ReflectionStore::begin_build` / `finish_build`), so a project has at
 //! most one build at a time:
 //!
-//! 1. **Regenerate** (`super::regenerate`): consume the knowledge events
-//!    since the cursor, invalidate the reflections whose evidence changed,
-//!    revoke the datasets holding them and delete their items.
-//! 2. **View**: every knowledge record, conflict, near-duplicate link and
-//!    supersession pair, the knowledge schema version and the last event
-//!    seq, as a [`KnowledgeView`] ([`load_view`]).
+//! 1. **Snapshot**: one read transaction of the knowledge store
+//!    (`super::regenerate::snapshot_view`): the events after the cursor and
+//!    every record, conflict, near-duplicate link and supersession pair,
+//!    the schema version and the newest event seq, as a [`KnowledgeView`].
+//!    The plan, the view and the seq the manifest records all describe the
+//!    same state (P07-R06-F03), and the read takes no write lock and no
+//!    quota check (F14).
+//! 2. **Regenerate** (`super::regenerate`): the feed invalidates the
+//!    reflections whose evidence changed, reconciliation invalidates every
+//!    stored reflection whose evidence no longer holds in the view (F01),
+//!    and the datasets holding any of them are revoked and their items
+//!    deleted. Then, under the lock: the items of revoked datasets that are
+//!    still on disk, temporary directories and dataset directories that no
+//!    recorded dataset owns (F04) are removed, and invalidated and rejected
+//!    rows older than the knowledge store's `invalidatedRetentionDays` that
+//!    no built dataset lists are deleted (F12).
 //! 3. **Generate**: the local template generator
 //!    (`reflection::generate::default_generator`) twice, once under the
 //!    build seed and once under the held-out seed, so held-out questions
 //!    have their own seed (plan decision 6). No model, no network.
-//! 4. **Validate** both sets in batch (`reflection::validate`), with the
-//!    store's invalidated ids (an invalidated reflection is never revived),
-//!    the template words and the fixed answers ([`fixed_answer_forms`]).
+//! 4. **Validate** both sets in batch (`reflection::validate`) against the
+//!    view, with the template words and the fixed answers
+//!    ([`fixed_answer_forms`]). An id the store holds as invalidated is
+//!    judged like any other (F02): when its evidence holds again it is
+//!    valid and replaces the invalidated row.
 //! 5. **Cap** the distinct accepted ids at `maxReflectionsPerBuild`,
-//!    keeping the lowest ids, and report what was cut.
+//!    keeping the lowest ids. The cap is a documented cut, not a refusal
+//!    (F10): the report records `capped` and the cap, and the outcome
+//!    carries a warning.
 //! 6. **Partition** (`super::partition`) every accepted variant under both
 //!    seeds. A group drawn into `held_out` keeps the held-out seed's
 //!    variants; any other group keeps the build seed's variants. All
@@ -26,22 +40,26 @@
 //!    of every variant joined the grouping, so the kept items form a
 //!    refinement of the drawn groups: no group and no question crosses a
 //!    partition. The kept items' `group_id`s are recomputed on the final
-//!    split, so the leakage check recomputes them exactly.
+//!    split, so the leakage check recomputes them exactly. With
+//!    `heldOutPercent` 0 (only reachable through the API; the config
+//!    refuses it) there is no held-out partition and the outcome carries a
+//!    warning (F18).
 //! 7. **Leakage check** (`super::leakage`); the build fails and writes
 //!    nothing when it is not clean.
 //! 8. **Manifest and write**: `build_manifest`, then, in one
 //!    reflections-store transaction, the items (upserted valid), the
-//!    rejections (upserted rejected, except `reflection_invalidated`, which
-//!    leaves the stored row as it is, and except ids accepted under the
-//!    other seed), `record_dataset`, and the atomic `write_dataset`, which
-//!    runs before the commit. A dataset whose version is already recorded
-//!    is `unchanged`: nothing is written.
+//!    rejections (upserted rejected, except over a row that is invalidated
+//!    or that a `built` dataset lists (F19), and except ids accepted under
+//!    the other seed), `record_dataset`, and the atomic `write_dataset`,
+//!    which runs before the commit (a crash between the two leaves an
+//!    orphan directory, which the next build's sweep removes). A dataset
+//!    whose version is already recorded is `unchanged`: nothing is written.
 //! 9. **Report** ([`super::report`]), stored in the build summary.
 //!
 //! A dry run computes all of it and writes nothing: no rows, no files, no
-//! cursor (regeneration is planned only, and the ids it would invalidate
-//! are treated as invalidated). The transfer rule (`crate::transfer`) is
-//! asked for every record and must deny; `may_transfer` is recorded false.
+//! cursor, no sweep (regeneration is planned only). The transfer rule
+//! (`crate::transfer`) is asked for every record and must deny;
+//! `may_transfer` is recorded false.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -52,12 +70,13 @@ use crate::canonical::normalise_statement;
 use crate::config::DatasetLimits;
 use crate::dataset::leakage::{check as check_leakage, LeakageReport};
 use crate::dataset::manifest::{
-    build_manifest, dataset_exists, read_manifest, remove_temp_dirs, write_dataset,
-    DatasetConfiguration, DatasetManifest, ManifestHeader,
+    build_manifest, dataset_exists, read_manifest, remove_orphan_dirs, remove_temp_dirs,
+    write_dataset, DatasetConfiguration, DatasetManifest, ManifestHeader,
 };
 use crate::dataset::partition::{group_ids, partition_reflections, PartitionOptions};
 use crate::dataset::regenerate::{
-    apply_regeneration, delete_revoked_items, plan_regeneration, RegenerationReport,
+    apply_regeneration, delete_revoked_items, plan_with_view, purge_expired_reflections,
+    snapshot_view, RegenerationReport,
 };
 use crate::dataset::report::{quality_report, QualityReport, ReportInputs, StepReport};
 use crate::error::{KnowledgeError, Result};
@@ -68,22 +87,18 @@ use crate::reflection::model::{
     content_hash, AnswerKind, DatasetState, Partition, Reflection, ReflectionCategory,
     ReflectionStatus,
 };
-use crate::reflection::store::{ReflectionFilter, ReflectionStore};
+use crate::reflection::store::ReflectionStore;
 use crate::reflection::validate::{
     validate_batch, RejectReason, ValidateOptions, EVIDENCE_ID_PLACEHOLDER,
 };
 use crate::reflection::{require_permitted, seeded_u64, Generator, KnowledgeView};
-use crate::store::{KnowledgeStore, RecordFilter, UpsertOutcome};
+use crate::store::{KnowledgeStore, UpsertOutcome};
 use crate::transfer::{may_transfer, Decision, TransferPurpose};
 
 /// The build seed when the caller names none.
 pub const DEFAULT_SEED: u64 = 0;
 /// Hash domain of the default held-out seed.
 pub const HELD_OUT_SEED_DOMAIN: &str = "dataset/held_out_seed";
-/// Knowledge records read per page into the view.
-const VIEW_PAGE: u32 = 1000;
-/// Invalidated reflection ids read per page.
-const INVALIDATED_PAGE: u32 = 1000;
 
 /// The held-out seed derived from `seed` when none is given: a fixed hash
 /// domain, so it is reproducible and differs from the build seed. Recorded
@@ -197,6 +212,11 @@ pub struct BuildOutcome {
     pub may_transfer: bool,
     /// Why the transfer rule denies (it always does).
     pub transfer_denied: String,
+    /// What the build did not do as configured: the cap cut accepted
+    /// reflections (F10), or there is no held-out partition (F18). Text
+    /// written here, never source text.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 /// A failed build: the error, and the summary recorded for it (counts and
@@ -238,76 +258,25 @@ pub fn fixed_answer_forms() -> Vec<String> {
     out.into_iter().collect()
 }
 
-/// The knowledge view a build generates from: every record (paged, in id
-/// order), every conflict, every near-duplicate link, the supersession
-/// pairs (read in a batch that is rolled back), the store's schema version,
-/// and `knowledge_event_seq` as the last event seq it reflects. Unchecked
-/// reads: the view never leaves the build.
+/// The knowledge view of `store` at one point in time: every record,
+/// conflict, near-duplicate link and supersession pair and the schema
+/// version, read in one read transaction
+/// (`KnowledgeStore::read_snapshot_unchecked`, one query per table), with
+/// `knowledge_event_seq` as the last event seq it reflects. Unchecked
+/// reads: the view never leaves the build. A build itself takes the view
+/// and the event feed from one snapshot (`super::regenerate::snapshot_view`).
 pub async fn load_view(store: &KnowledgeStore, knowledge_event_seq: i64) -> Result<KnowledgeView> {
-    let mut records = Vec::new();
-    let mut after: Option<String> = None;
-    loop {
-        let page = store
-            .records_unchecked(&RecordFilter {
-                after: after.clone(),
-                limit: VIEW_PAGE,
-                ..RecordFilter::default()
-            })
-            .await?;
-        let full = page.len() >= VIEW_PAGE as usize;
-        after = page.last().map(|record| record.knowledge_id.clone());
-        records.extend(page);
-        if !full || after.is_none() {
-            break;
-        }
-    }
-    let conflicts = store.conflicts_unchecked(None).await?;
-    let mut near_duplicates = Vec::new();
-    for record in &records {
-        near_duplicates.extend(
-            store
-                .near_duplicates_unchecked(&record.knowledge_id)
-                .await?,
-        );
-    }
-    let mut batch = store.batch(None).await?;
-    let pairs = batch.supersession_pairs().await;
-    batch.rollback().await?;
-    let pairs = pairs?;
-    let schema_version = store.manifest().await?.schema_version;
+    // `i64::MAX`: no event is after it, so no event is read.
+    let snapshot = store.read_snapshot_unchecked(i64::MAX).await?;
     Ok(KnowledgeView::new(
         store.project().key.clone(),
-        schema_version,
+        snapshot.schema_version,
         knowledge_event_seq,
-        records,
-        conflicts,
-        near_duplicates,
-        pairs,
+        snapshot.records,
+        snapshot.conflicts,
+        snapshot.near_duplicates,
+        snapshot.supersession_pairs,
     ))
-}
-
-/// Every reflection id the store holds as invalidated.
-async fn stored_invalidated_ids(reflections: &ReflectionStore) -> Result<BTreeSet<String>> {
-    let mut out = BTreeSet::new();
-    let mut after: Option<String> = None;
-    loop {
-        let page = reflections
-            .list(&ReflectionFilter {
-                status: Some(ReflectionStatus::Invalidated),
-                category: None,
-                after: after.clone(),
-                limit: INVALIDATED_PAGE,
-            })
-            .await?;
-        let full = page.len() >= INVALIDATED_PAGE as usize;
-        after = page
-            .last()
-            .map(|reflection| reflection.reflection_id.clone());
-        out.extend(page.into_iter().map(|reflection| reflection.reflection_id));
-        if !full || after.is_none() {
-            return Ok(out);
-        }
-    }
 }
 
 /// Ask the transfer rule about every record of the view for external
@@ -520,7 +489,19 @@ async fn seal_and_write(
             written.rows.add(batch.upsert(reflection).await?);
         }
     }
+    // A rejection never replaces an invalidated row (it keeps no text and
+    // its evidence may come back, F02) nor a row a `built` dataset lists
+    // (F19: the dataset's own items file holds its text; the row stays the
+    // valid record of what the dataset holds). Ids only, one query each
+    // (F12).
+    let invalidated = batch.ids_with_status(ReflectionStatus::Invalidated).await?;
+    let in_built = batch.ids_in_built_datasets().await?;
     for reflection in rejected {
+        if invalidated.contains(&reflection.reflection_id)
+            || in_built.contains(&reflection.reflection_id)
+        {
+            continue;
+        }
         batch.upsert(reflection).await?;
         written.rows.rejected += 1;
     }
@@ -616,34 +597,48 @@ async fn run_build(
     let held_out_seed = options.held_out_seed();
     let mut steps = Vec::new();
 
-    // 1. Regenerate.
+    // 1. One snapshot: the view and the event feed. The transfer rule.
     let clock = Instant::now();
-    let plan = plan_regeneration(knowledge, reflections).await?;
+    let (view, feed) = snapshot_view(knowledge, reflections).await?;
+    let transfer = transfer_denied(&view)?;
+    let view_step = StepReport::since(
+        "load_view",
+        clock,
+        view.record_count() as u64,
+        view.record_count() as u64,
+    );
+
+    // 2. Regenerate: feed, reconciliation, revocation; then the sweeps and
+    // retention.
+    let clock = Instant::now();
+    let plan = plan_with_view(reflections, &feed, &view).await?;
     let regeneration = if dry_run {
         plan.dry_run_report()
     } else {
-        let report = apply_regeneration(reflections, &plan, options.created_at_ms).await?;
+        let mut report = apply_regeneration(reflections, &plan, options.created_at_ms).await?;
         delete_revoked_items(reflections).await?;
-        remove_temp_dirs(&reflections.datasets_dir())?;
+        let datasets_dir = reflections.datasets_dir();
+        remove_temp_dirs(&datasets_dir)?;
+        let recorded: BTreeSet<String> = reflections
+            .datasets(None)
+            .await?
+            .into_iter()
+            .map(|row| row.dataset_version)
+            .collect();
+        report.orphan_dirs_removed = remove_orphan_dirs(&datasets_dir, &recorded)?;
+        let cutoff = options
+            .created_at_ms
+            .saturating_sub(knowledge.limits().retention_ms());
+        report.reflections_purged = purge_expired_reflections(reflections, cutoff).await?;
         report
     };
     steps.push(StepReport::since(
         "regenerate",
         clock,
-        plan.events_read,
+        plan.events_read + plan.reflections_reconciled,
         regeneration.reflections_invalidated,
     ));
-
-    // 2. View, and the transfer rule.
-    let clock = Instant::now();
-    let view = load_view(knowledge, plan.to_seq).await?;
-    let transfer = transfer_denied(&view)?;
-    steps.push(StepReport::since(
-        "load_view",
-        clock,
-        view.record_count() as u64,
-        view.record_count() as u64,
-    ));
+    steps.push(view_step);
 
     // 3. Generate under both seeds.
     let clock = Instant::now();
@@ -662,13 +657,14 @@ async fn run_build(
 
     // 4. Validate.
     let clock = Instant::now();
-    let mut invalidated = stored_invalidated_ids(reflections).await?;
-    invalidated.extend(plan.invalidated_ids());
     let fixed = fixed_answer_forms();
     let fixed_refs: Vec<&str> = fixed.iter().map(String::as_str).collect();
-    let validate_options = ValidateOptions::new(TEMPLATE_WORDS, &fixed_refs, &invalidated);
+    let validate_options = ValidateOptions::new(TEMPLATE_WORDS, &fixed_refs);
     let main_outcome = validate_batch(main, &view, validate_options);
     let held_outcome = validate_batch(held, &view, validate_options);
+    // P07-R06-F11: the rejections per reason and category, for the report.
+    let tally =
+        crate::dataset::report::RejectionTally::new(&main_outcome.rejected, &held_outcome.rejected);
     let mut reject_counts: BTreeMap<RejectReason, u64> = main_outcome.reject_counts();
     for (reason, count) in held_outcome.reject_counts() {
         *reject_counts.entry(reason).or_insert(0) += count;
@@ -679,9 +675,9 @@ async fn run_build(
         .chain(held_outcome.accepted.iter())
         .map(|reflection| reflection.reflection_id.clone())
         .collect();
-    // Rejections to store: one per id (the build seed's first), never over
-    // an invalidated row (P07-R03: such a rejection leaves the stored row as
-    // it is), never for an id accepted under either seed.
+    // Rejections to store: one per id (the build seed's first), never for
+    // an id accepted under either seed; `seal_and_write` also skips ids
+    // whose stored row is invalidated or listed by a built dataset.
     let mut rejected: BTreeMap<String, Reflection> = BTreeMap::new();
     for rejection in main_outcome
         .rejected
@@ -690,10 +686,8 @@ async fn run_build(
     {
         // `malformed` records fail the store's own invariants and cannot
         // be stored at all.
-        if matches!(
-            rejection.reason,
-            RejectReason::ReflectionInvalidated | RejectReason::Malformed
-        ) || accepted_ids.contains(&rejection.reflection.reflection_id)
+        if rejection.reason == RejectReason::Malformed
+            || accepted_ids.contains(&rejection.reflection.reflection_id)
         {
             continue;
         }
@@ -767,7 +761,21 @@ async fn run_build(
         split: &selection.split,
         leakage: &written.leakage,
     });
+    report.add_rejections(tally);
     report.steps = steps;
+
+    let mut warnings = Vec::new();
+    if selection.capped > 0 {
+        warnings.push(format!(
+            "maxReflectionsPerBuild ({}) cut {} accepted reflections (the highest ids); the dataset is smaller than the knowledge allows",
+            options.limits.max_reflections_per_build, selection.capped
+        ));
+    }
+    if options.limits.held_out_percent == 0 {
+        warnings.push(
+            "heldOutPercent is 0: this dataset has no held-out evaluation partition".to_string(),
+        );
+    }
 
     Ok(BuildOutcome {
         build_id: build_id.to_string(),
@@ -790,6 +798,7 @@ async fn run_build(
         report,
         may_transfer: false,
         transfer_denied: transfer,
+        warnings,
     })
 }
 
@@ -804,10 +813,11 @@ pub(crate) mod tests {
         SourceKind, SourceRef, VerificationStatus, KNOWLEDGE_SCHEMA_VERSION,
     };
     use crate::project::{KeySource, ProjectKey};
+    use crate::reflection::generate::templates::robustness_evidence_count;
     use crate::reflection::store::REFLECTIONS_DIR;
 
     pub(crate) const KEY: &str = "proj-dataset";
-    const T: i64 = 1_765_000_000_000;
+    pub(crate) const T: i64 = 1_765_000_000_000;
 
     /// Verified, eligible decision statements, one source each.
     pub(crate) const STATEMENTS: &[&str] = &[
@@ -905,9 +915,27 @@ pub(crate) mod tests {
         let forms = fixed_answer_forms();
         assert!(!forms.is_empty());
         for form in &forms {
-            assert!(form.contains(EVIDENCE_ID_PLACEHOLDER), "{form}");
             for name in ["{first}", "{second}", "{old_id}"] {
                 assert!(!form.contains(name), "{form}");
+            }
+        }
+        // Every category that cites evidence names it in its answer; a
+        // category whose items cite none (unknown subjects) has no `{id}`.
+        let values = [
+            ("id", EVIDENCE_ID_PLACEHOLDER),
+            ("first", EVIDENCE_ID_PLACEHOLDER),
+            ("second", EVIDENCE_ID_PLACEHOLDER),
+            ("old_id", EVIDENCE_ID_PLACEHOLDER),
+        ];
+        for category in ReflectionCategory::ALL {
+            if category.answer_kind() == AnswerKind::Answer
+                || robustness_evidence_count(*category) == Some(0)
+            {
+                continue;
+            }
+            for template in variants(&answer_key(*category)) {
+                let form = render(template, &values);
+                assert!(form.contains(EVIDENCE_ID_PLACEHOLDER), "{form}");
             }
         }
         // Every abstain and contradiction variant is there, once.
@@ -982,7 +1010,12 @@ pub(crate) mod tests {
                     .expect("stored");
                 assert_eq!(stored.status, ReflectionStatus::Valid);
                 assert_eq!(stored.content_hash, item.content_hash);
-                assert!(!item.evidence_ids.is_empty());
+                assert!(
+                    !item.evidence_ids.is_empty()
+                        || item.category == ReflectionCategory::InsufficientInformation,
+                    "{}",
+                    item.reflection_id
+                );
                 let expected_seed = if *partition == Partition::HeldOut {
                     default_held_out_seed(7)
                 } else {
@@ -1091,6 +1124,199 @@ pub(crate) mod tests {
             outcome.report
         );
         assert!(outcome.report.items <= 3);
+        // P07-R06-F10: the cut is reported, not silent.
+        assert_eq!(outcome.report.max_reflections_per_build, 3);
+        assert!(
+            outcome
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("maxReflectionsPerBuild")),
+            "{:?}",
+            outcome.warnings
+        );
+    }
+
+    /// P07-R06-F04: a finished dataset directory that no `dataset_state`
+    /// row lists (a crash between `write_dataset` and the commit) is
+    /// removed by the next build, under its lock; a recorded one is kept.
+    #[tokio::test]
+    async fn an_orphan_dataset_directory_is_swept_by_the_next_build() {
+        let fx = fixture(STATEMENTS).await;
+        let first = build_dataset(&fx.knowledge, &fx.reflections, options(7))
+            .await
+            .expect("first build");
+        let version = first.dataset_version.clone().expect("version");
+        let datasets_dir = fx.reflections.datasets_dir();
+        let orphan = format!("ds_{}", "0".repeat(32));
+        assert!(crate::dataset::manifest::is_dataset_version(&orphan));
+        std::fs::create_dir_all(datasets_dir.join(&orphan)).expect("orphan dir");
+        std::fs::write(datasets_dir.join(&orphan).join("items.jsonl"), b"{}\n")
+            .expect("orphan file");
+
+        let mut later = options(7);
+        later.created_at_ms += 60_000;
+        let second = build_dataset(&fx.knowledge, &fx.reflections, later)
+            .await
+            .expect("second build");
+        assert_eq!(second.regeneration.orphan_dirs_removed, 1);
+        assert!(!datasets_dir.join(&orphan).exists());
+        assert_eq!(
+            list_dataset_versions(&datasets_dir).expect("list"),
+            vec![version]
+        );
+
+        // A dry run sweeps nothing.
+        std::fs::create_dir_all(datasets_dir.join(&orphan)).expect("orphan dir");
+        let mut dry = options(7);
+        dry.dry_run = true;
+        let predicted = build_dataset(&fx.knowledge, &fx.reflections, dry)
+            .await
+            .expect("dry run");
+        assert_eq!(predicted.regeneration.orphan_dirs_removed, 0);
+        assert!(datasets_dir.join(&orphan).exists());
+    }
+
+    /// P07-R06-F12: invalidated and rejected rows older than the knowledge
+    /// store's retention are deleted by a build, except rows a `built`
+    /// dataset lists.
+    #[tokio::test]
+    async fn old_invalidated_rows_are_purged_but_built_items_stay() {
+        let fx = fixture(STATEMENTS).await;
+        let first = build_dataset(&fx.knowledge, &fx.reflections, options(7))
+            .await
+            .expect("first build");
+        let first_version = first.dataset_version.clone().expect("version");
+        let datasets_dir = fx.reflections.datasets_dir();
+        let manifest = read_manifest(&datasets_dir, &first_version).expect("manifest");
+        let cited = manifest
+            .items
+            .iter()
+            .find_map(|item| item.evidence.first())
+            .expect("an item with evidence")
+            .knowledge_id
+            .clone();
+        let citing = fx
+            .reflections
+            .reflections_citing(std::slice::from_ref(&cited))
+            .await
+            .expect("citing");
+        assert!(!citing.is_empty());
+        fx.knowledge
+            .mark_invalidated(
+                &cited,
+                crate::model::InvalidationReason::SourceDeleted,
+                T + 1,
+            )
+            .await
+            .expect("invalidate");
+
+        let mut second_options = options(7);
+        second_options.created_at_ms += 60_000;
+        let second = build_dataset(&fx.knowledge, &fx.reflections, second_options)
+            .await
+            .expect("second build");
+        assert_eq!(second.regeneration.datasets_revoked, vec![first_version]);
+        assert_eq!(
+            second.regeneration.reflections_purged, 0,
+            "nothing is old yet"
+        );
+        for id in &citing {
+            let row = fx.reflections.get(id).await.expect("get").expect("row");
+            assert_eq!(row.status, ReflectionStatus::Invalidated, "{id}");
+        }
+        let second_version = second.dataset_version.clone().expect("second version");
+        let second_manifest = read_manifest(&datasets_dir, &second_version).expect("manifest");
+
+        let retention = fx.knowledge.limits().retention_ms();
+        let mut late = options(7);
+        late.created_at_ms = T + 60_000 + retention + 86_400_000;
+        let third = build_dataset(&fx.knowledge, &fx.reflections, late)
+            .await
+            .expect("third build");
+        assert!(
+            third.regeneration.reflections_purged >= citing.len() as u64,
+            "{:?}",
+            third.regeneration
+        );
+        assert!(fx
+            .reflections
+            .ids_with_status(ReflectionStatus::Invalidated)
+            .await
+            .expect("ids")
+            .is_empty());
+        // The built dataset's rows stay, whatever their age.
+        let state = fx
+            .reflections
+            .dataset_state(&second_version)
+            .await
+            .expect("state")
+            .expect("row");
+        assert_eq!(state.state, DatasetState::Built);
+        for item in &second_manifest.items {
+            let row = fx
+                .reflections
+                .get(&item.reflection_id)
+                .await
+                .expect("get")
+                .expect("a built item stays");
+            assert_eq!(row.status, ReflectionStatus::Valid);
+        }
+    }
+
+    /// P07-R06-F19: a rejection never overwrites the row of an item a
+    /// `built` dataset lists.
+    #[tokio::test]
+    async fn a_rejection_never_overwrites_an_item_of_a_built_dataset() {
+        let fx = fixture(STATEMENTS).await;
+        let built = build_dataset(&fx.knowledge, &fx.reflections, options(7))
+            .await
+            .expect("build");
+        let version = built.dataset_version.clone().expect("version");
+        let datasets_dir = fx.reflections.datasets_dir();
+        let manifest = read_manifest(&datasets_dir, &version).expect("manifest");
+        let items = read_items(&datasets_dir, &manifest).expect("items");
+        let item = items.values().flatten().next().expect("an item").clone();
+        let mut rejection = item.clone();
+        rejection.reject("unsupported_answer");
+
+        let view = load_view(&fx.knowledge, built.knowledge_event_seq)
+            .await
+            .expect("view");
+        let header = ManifestHeader {
+            project_key: KEY.into(),
+            created_at_ms: T + 1,
+            seed: 7,
+            held_out_seed: default_held_out_seed(7),
+            configuration: DatasetConfiguration::from(&DatasetLimits::default()),
+            knowledge_schema_version: view.knowledge_schema_version,
+            knowledge_event_seq: built.knowledge_event_seq,
+            nondeterminism: Vec::new(),
+        };
+        let empty = BTreeMap::new();
+        let written = match seal_and_write(
+            &fx.reflections,
+            &view,
+            &empty,
+            std::slice::from_ref(&rejection),
+            &header,
+            false,
+            T + 1,
+        )
+        .await
+        {
+            Ok(written) => written,
+            Err(failure) => panic!("{:?}", failure.summary),
+        };
+        assert_eq!(written.rows.rejected, 0);
+        let stored = fx
+            .reflections
+            .get(&item.reflection_id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(stored.status, ReflectionStatus::Valid);
+        assert_eq!(stored.question, item.question);
+        assert_eq!(stored.answer, item.answer);
     }
 
     #[tokio::test]

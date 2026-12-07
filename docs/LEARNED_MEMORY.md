@@ -266,12 +266,16 @@ nothing trains on them.
   reasoning, troubleshooting and temporal; and robustness items:
   contradiction (sources disagree, no side is picked), abstention,
   insufficient information, stale information and misleading source
-  (instruction-like source text is treated as data).
+  (instruction-like source text is treated as data). An insufficient
+  information item about an unknown subject cites no record.
 - **Evidence.** Every item cites the knowledge ids and content hashes it was
   made from. Only verified, eligible records are used, and every item is
   validated before it is kept: evidence present and current, answer
   supported by the evidence or a fixed abstention or contradiction answer,
-  no instruction-like text. Rejections are counted by reason in the report.
+  no instruction-like text, and in no category any run of four or more
+  words from the text of an ineligible record (runs of stop words only are
+  ignored; an answer may repeat its own eligible evidence). Rejections are
+  counted by reason in the report.
 - **Seeds.** `--seed` (default 0) fixes template choice and the split. The
   held-out set has its own seed, derived from the build seed, so its items
   are generated independently of the main split. The same records, limits
@@ -282,11 +286,15 @@ nothing trains on them.
 Items are grouped so that items connected through a cited record, a
 shared source, a near-duplicate or supersession link, or the same question
 always land in the same partition. Groups are drawn for the held-out set
-first (`heldOutPercent`, default 10), then split into train, validation and
+first (`heldOutPercent`, 1 to 50, default 10; 0 is ignored with a warning,
+so every dataset has a held-out set), then split into train, validation and
 test (`trainPercent`, `validationPercent`, `testPercent`, default 80/10/10).
 These limits live under `learnedMemory.dataset` in `~/.ax/config.json` and
-the project `ax.json`; `maxReflectionsPerBuild` (default 50 000, the project
-may only lower it) caps one build, keeping the lowest reflection ids.
+the project `ax.json`. `maxReflectionsPerBuild` (default 50 000, the project
+may only lower it) caps the accepted reflections one build keeps: a build
+with more is not refused, it keeps the lowest reflection ids, reports the
+number cut (`capped`) next to the cap in the quality report, and returns a
+warning.
 
 Before anything is written, a leakage check confirms that no group, evidence
 id or question crosses partitions. A build that fails it writes nothing and
@@ -307,21 +315,44 @@ ends with `invalid`; the failed build and its report are recorded.
   `unchanged` without writing.
 - A dataset is written once, atomically (a temporary folder renamed into
   place), and never overwritten. Reads recompute the hash and refuse a
-  manifest that does not match.
+  manifest that does not match. The folder is renamed into place just
+  before the build's database commit; a crash between the two leaves a
+  folder no dataset record lists, which the next build (and `validate`, when
+  no build is running) removes under the build lock.
 - Same storage rules as the knowledge store: `0700` folders, not in git, not
   replicated. One build at a time per project (`busy` otherwise).
-- `build --dry-run` writes nothing: it reports the version that would be
-  built, the counts and the quality report.
+- `build --dry-run` writes nothing: no rows, no folders, no lock file and
+  no reflections folder when none exists yet. It reports the version that
+  would be built, the counts and the quality report.
 
 ### Revocation and regeneration
 
-Each build first reads the knowledge events since the last build. A record
-that was updated, conflicted, superseded, marked stale, invalidated,
-quarantined or purged invalidates every reflection citing it (the reason is
-recorded, never text), and every dataset containing such a reflection is
-**revoked**: its items files are deleted, its manifest (ids and hashes, no
-text) is kept, and the next build generates fresh items from the current
-records. An invalidated reflection is not revived.
+Each build reads the knowledge store once, as one consistent snapshot:
+the records, links and the events since the last build. The dataset's
+recorded knowledge event position is that snapshot's.
+
+- **Events.** A record that was updated, conflicted, superseded, marked
+  stale, invalidated, quarantined or purged invalidates every reflection
+  citing it (the reason is recorded, never text). Events that were purged
+  before a build read them are reported as a gap.
+- **Reconciliation.** Every build also checks every stored reflection
+  against the snapshot, whatever the events say: a reflection whose cited
+  record is gone, has changed, or may no longer back its kind of answer is
+  invalidated and its text dropped. So a purged event never leaves a dataset
+  standing on deleted knowledge.
+- **Revocation.** Every built dataset holding an invalidated reflection is
+  **revoked**: its items files are deleted, its manifest (ids and hashes, no
+  text) is kept, and the build generates fresh items from the current
+  records.
+- **Revival.** A reflection id is a hash of the exact evidence content it
+  cites. When that evidence is valid again with the same content (a stale
+  record refreshed, a conflict resolved), the same item is valid again and
+  enters the next dataset; the revoked dataset stays revoked.
+- **Retention.** Invalidated and rejected reflections are deleted once older
+  than the knowledge store's `invalidatedRetentionDays`, except those a
+  built dataset lists. A rejection never replaces the stored row of an item
+  in a built dataset; `show` reads item text from the dataset's own items
+  files.
 
 ### Quality report
 
@@ -342,8 +373,10 @@ Shares are integer per mille.
 
 - `validate` re-checks the manifest hash, the items against the manifest,
   the recorded items, the reflections' status and every cited record's
-  current content hash. The CLI exits 9 (`invalid`) when it does not
-  validate.
+  current content hash, and reports `revocation_pending` when the next build
+  will revoke the dataset. It changes no record; when no build is running it
+  removes dataset folders that no dataset record lists. The CLI exits 9
+  (`invalid`) when it does not validate.
 - `show` prints the manifest summary and the quality report. Only
   `--items N` (at most 200) adds question and answer text, and only for
   items whose every cited record the caller may read with the same content

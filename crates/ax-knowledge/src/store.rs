@@ -258,6 +258,26 @@ pub struct StoreSummary {
     pub last_run: Option<RunInfo>,
 }
 
+/// What [`KnowledgeStore::read_snapshot_unchecked`] returns: one point in
+/// time of the whole store. Contains statement text; never leaves the
+/// engine.
+#[derive(Debug, Clone, Default)]
+pub struct KnowledgeSnapshot {
+    pub schema_version: u32,
+    /// Every record, in id order.
+    pub records: Vec<KnowledgeRecord>,
+    pub conflicts: Vec<Conflict>,
+    pub near_duplicates: Vec<NearDuplicate>,
+    /// `(old, new)`, as [`Batch::supersession_pairs`].
+    pub supersession_pairs: Vec<(String, String)>,
+    /// The events after the seq asked for, oldest first.
+    pub events: Vec<KnowledgeEvent>,
+    /// The highest event seq in the store; 0 when there is none.
+    pub last_event_seq: i64,
+    /// The lowest event seq still retained, if any.
+    pub oldest_event_seq: Option<i64>,
+}
+
 /// One project's knowledge store.
 #[derive(Debug, Clone)]
 pub struct KnowledgeStore {
@@ -816,6 +836,94 @@ impl KnowledgeStore {
             .fetch_all(&self.pool)
             .await?;
         rows.iter().map(event_from_row).collect()
+    }
+
+    /// Everything a dataset build reads, from one point in time (P07
+    /// decision 8): every record with its lineage, every conflict, every
+    /// near-duplicate link, the supersession pairs, the schema version, the
+    /// events after `after_seq`, and the highest and lowest retained event
+    /// seq. Read in one deferred (read-only) transaction, so every part comes
+    /// from the same snapshot; it takes no write lock, runs no quota check and
+    /// is rolled back. Each table is read with one query (no per-record
+    /// reads). No access check: engine use only.
+    pub async fn read_snapshot_unchecked(&self, after_seq: i64) -> Result<KnowledgeSnapshot> {
+        let tx = ax_db::with_busy_retry(|| self.pool.begin_with("BEGIN DEFERRED")).await?;
+        let mut batch = Batch {
+            tx,
+            project: self.project.key.clone(),
+            limits: self.limits,
+            run_id: None,
+        };
+        let schema_version: Option<String> =
+            sqlx::query_scalar("SELECT value FROM manifest WHERE key = 'schema_version'")
+                .fetch_optional(&mut *batch.tx)
+                .await?;
+        let schema_version: u32 = schema_version
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| {
+                KnowledgeError::Storage("manifest has no valid schema_version".into())
+            })?;
+        let mut lineage: BTreeMap<String, Vec<LineageEntry>> = BTreeMap::new();
+        let rows = sqlx::query(
+            "SELECT knowledge_id, source_kind, source_id, source_revision, observed_at_ms
+             FROM lineage ORDER BY knowledge_id, source_kind, source_id",
+        )
+        .fetch_all(&mut *batch.tx)
+        .await?;
+        for row in &rows {
+            let entry = lineage_from_row(row)?;
+            lineage
+                .entry(entry.knowledge_id.clone())
+                .or_default()
+                .push(entry);
+        }
+        let rows = sqlx::query("SELECT * FROM records ORDER BY knowledge_id")
+            .fetch_all(&mut *batch.tx)
+            .await?;
+        let mut records = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id: String = row.try_get("knowledge_id")?;
+            let entries = lineage.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+            records.push(record_from_row(row, entries)?);
+        }
+        let rows = sqlx::query("SELECT * FROM conflicts ORDER BY conflict_id")
+            .fetch_all(&mut *batch.tx)
+            .await?;
+        let conflicts = rows
+            .iter()
+            .map(conflict_from_row)
+            .collect::<Result<Vec<_>>>()?;
+        let rows = sqlx::query("SELECT * FROM near_duplicates ORDER BY knowledge_a, knowledge_b")
+            .fetch_all(&mut *batch.tx)
+            .await?;
+        let near_duplicates = rows
+            .iter()
+            .map(near_duplicate_from_row)
+            .collect::<Result<Vec<_>>>()?;
+        let supersession_pairs = batch.supersession_pairs().await?;
+        let rows = sqlx::query("SELECT * FROM events WHERE seq > ? ORDER BY seq")
+            .bind(after_seq)
+            .fetch_all(&mut *batch.tx)
+            .await?;
+        let events = rows
+            .iter()
+            .map(event_from_row)
+            .collect::<Result<Vec<_>>>()?;
+        let (last, oldest): (Option<i64>, Option<i64>) =
+            sqlx::query_as("SELECT MAX(seq), MIN(seq) FROM events")
+                .fetch_one(&mut *batch.tx)
+                .await?;
+        batch.rollback().await?;
+        Ok(KnowledgeSnapshot {
+            schema_version,
+            records,
+            conflicts,
+            near_duplicates,
+            supersession_pairs,
+            events,
+            last_event_seq: last.unwrap_or(0),
+            oldest_event_seq: oldest,
+        })
     }
 
     // ---- checked reads (surfaces) ----

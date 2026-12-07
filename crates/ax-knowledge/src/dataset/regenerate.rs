@@ -1,29 +1,56 @@
-//! Incremental regeneration and revocation (spec §5.2, §5.3, P07
-//! decision 8, step H).
+//! Incremental regeneration, reconciliation and revocation (spec §5.2,
+//! §5.3, P07 decision 8, step H).
 //!
-//! Every dataset build first consumes the knowledge store's append-only
-//! event feed (`KnowledgeStore::events_since`) from the reflections store's
-//! cursor:
+//! Every dataset build starts here, on one snapshot of the knowledge store
+//! (`KnowledgeStore::read_snapshot_unchecked`): the events after the
+//! reflections store's cursor and the [`KnowledgeView`] come from the same
+//! read transaction, so the plan, the view and the seq the manifest records
+//! describe the same state (P07-R06-F03).
 //!
-//! 1. Each event is mapped to an invalidation reason
-//!    ([`ReflectionInvalidationReason::for_event`]); a created record or a
-//!    new near-duplicate link changes no evidence and is skipped.
-//! 2. The reflections that cite an affected knowledge id and are not yet
-//!    invalidated ([`ReflectionStore::reflections_citing`]) are
-//!    invalidated: their question and answer are dropped, only the id, the
-//!    lineage, the reason and the time remain. A reflection citing several
-//!    affected records takes the reason of the latest event. Nothing else is
-//!    touched: only the affected reflections change.
-//! 3. Every `built` dataset that lists one of them is marked `revoked`
-//!    (`reflection_invalidated`) and its items files are deleted; the
-//!    manifest stays as the hash-only record (the §5.3 deletion contract).
-//! 4. The cursor advances to the last event read.
+//! 1. **Feed (fast path).** Each event after the cursor is mapped to an
+//!    invalidation reason ([`ReflectionInvalidationReason::for_event`]); a
+//!    created record or a new near-duplicate link changes no evidence and is
+//!    skipped. The reflections that cite an affected knowledge id and are
+//!    not yet invalidated ([`ReflectionStore::reflections_citing`]) are
+//!    invalidated. A reflection citing several affected records takes the
+//!    reason of the latest event.
+//! 2. **Reconciliation (always).** The feed alone is not enough: the
+//!    knowledge store's retention purge deletes the events of purged
+//!    records, whatever the cursor is (P07-R06-F01). So every build also
+//!    judges every stored reflection that is not invalidated against the
+//!    current view ([`ReflectionStore::reconciliation_rows`], then
+//!    `Validator::evidence_failure`, the same evidence checks validation
+//!    runs): a `valid` row whose evidence no longer holds (an evidence id is
+//!    missing, its content hash differs, or it is no longer eligible for the
+//!    row's answer kind) is invalidated, and so is a `rejected` row whose
+//!    evidence is missing or changed (its text came from evidence that is
+//!    gone). The cost is linear: two queries for the rows and their
+//!    evidence, and one lookup per evidence id in the view.
+//! 3. **Gap detection.** The feed has a gap when an event after the cursor
+//!    was deleted (fewer events after the cursor than the seq range holds)
+//!    or the cursor is past the newest event. The plan records it
+//!    ([`RegenerationPlan::gap_detected`]); reconciliation already covers
+//!    what the gap lost.
+//! 4. **Datasets.** Every `built` dataset that lists a reflection
+//!    invalidated in step 1 or 2, or a reflection whose stored row is
+//!    invalidated or gone, is marked `revoked` (`reflection_invalidated`)
+//!    and its items files are deleted; the manifest stays as the hash-only
+//!    record (the §5.3 deletion contract).
+//! 5. The cursor moves to the snapshot's newest event seq.
 //!
-//! Steps 2 to 4 happen in one reflections-store transaction. The items
-//! files are deleted before that transaction commits: if the commit fails,
-//! the files are gone but the dataset is still `built` and the cursor has
-//! not moved, so the next build revokes it again (fail towards deletion).
-//! Running it twice changes nothing the second time.
+//! Invalidation drops a reflection's question and answer; only the id, the
+//! lineage, the reason and the time remain. It does not ban the id: when
+//! the same evidence content holds again, the build regenerates the
+//! reflection and replaces the invalidated row (P07-R06-F02; see
+//! `crate::reflection::validate`). Reconciliation never touches an
+//! invalidated row, so the two never fight: a row is invalidated while its
+//! evidence fails and is valid again once a fresh candidate passes.
+//!
+//! Steps 1, 2, 4 and 5 are applied in one reflections-store transaction.
+//! The items files are deleted before that transaction commits: if the
+//! commit fails, the files are gone but the dataset is still `built` and
+//! the cursor has not moved, so the next build revokes it again (fail
+//! towards deletion). Running it twice changes nothing the second time.
 //!
 //! Callers hold the project's build lock (`ReflectionStore::begin_build`);
 //! `crate::dataset::build` does. The planning step only reads, so a dry
@@ -35,28 +62,82 @@ use serde::{Deserialize, Serialize};
 
 use crate::dataset::manifest::{delete_items, is_dataset_version};
 use crate::error::{KnowledgeError, Result};
-use crate::reflection::model::{DatasetState, ReflectionInvalidationReason, RevocationReason};
+use crate::model::{KnowledgeEvent, KnowledgeStatus};
+use crate::reflection::model::{
+    DatasetState, Reflection, ReflectionInvalidationReason, ReflectionStatus, RevocationReason,
+};
 use crate::reflection::store::ReflectionStore;
-use crate::store::KnowledgeStore;
+use crate::reflection::validate::{RejectReason, ValidateOptions, Validator};
+use crate::reflection::KnowledgeView;
+use crate::store::{KnowledgeSnapshot, KnowledgeStore};
 
-/// Knowledge events read per page.
+/// Knowledge events read per page by callers that page the feed
+/// themselves. The build reads the feed from one snapshot.
 pub const EVENTS_PAGE: u32 = 1000;
+
+/// The part of a knowledge snapshot regeneration reads: the events after
+/// the cursor and the seq range the store still holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EventFeed {
+    /// The reflections store's cursor the events were read after.
+    pub from_seq: i64,
+    /// The events after `from_seq`, oldest first.
+    pub events: Vec<KnowledgeEvent>,
+    /// The newest event seq in the snapshot (0 when there is none).
+    pub last_event_seq: i64,
+    /// The oldest event seq the store still holds.
+    pub oldest_event_seq: Option<i64>,
+}
+
+impl EventFeed {
+    /// The feed part of `snapshot`, read after `from_seq`. Takes the events
+    /// out of the snapshot.
+    pub fn take(snapshot: &mut KnowledgeSnapshot, from_seq: i64) -> Self {
+        Self {
+            from_seq,
+            events: std::mem::take(&mut snapshot.events),
+            last_event_seq: snapshot.last_event_seq,
+            oldest_event_seq: snapshot.oldest_event_seq,
+        }
+    }
+
+    /// Whether events after the cursor were deleted before they were read,
+    /// or the cursor is past the newest event (module documentation, step
+    /// 3). Seqs are `AUTOINCREMENT`, so without deletions the events after
+    /// the cursor are exactly `from_seq + 1 ..= last_event_seq`.
+    pub fn gap_detected(&self) -> bool {
+        if self.last_event_seq < self.from_seq {
+            return true;
+        }
+        let expected = self.last_event_seq - self.from_seq;
+        i64::try_from(self.events.len()).unwrap_or(i64::MAX) != expected
+    }
+}
 
 /// What regeneration will do. Ids and reasons only, never text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegenerationPlan {
     /// The cursor the plan started from.
     pub from_seq: i64,
-    /// The last event seq read (`from_seq` when there was none).
+    /// The newest event seq of the snapshot: the cursor after the plan is
+    /// applied.
     pub to_seq: i64,
     /// Events read.
     pub events_read: u64,
     /// Knowledge ids whose events invalidate what cites them, sorted.
     pub knowledge_ids: Vec<String>,
-    /// Reflection id → reason, for every reflection to invalidate.
+    /// Reflection id → reason, for every reflection to invalidate (feed and
+    /// reconciliation).
     pub invalidations: BTreeMap<String, ReflectionInvalidationReason>,
-    /// The `built` datasets holding any of them, sorted.
+    /// The `built` datasets to revoke, sorted.
     pub datasets: Vec<String>,
+    /// The feed had a gap (module documentation, step 3).
+    pub gap_detected: bool,
+    /// Stored reflections that are not invalidated, judged against the
+    /// view.
+    pub reflections_reconciled: u64,
+    /// Of `invalidations`, how many only reconciliation found.
+    pub invalidated_by_reconciliation: u64,
 }
 
 impl RegenerationPlan {
@@ -73,18 +154,27 @@ impl RegenerationPlan {
         out
     }
 
-    /// The report of this plan as a dry run: nothing applied.
-    pub fn dry_run_report(&self) -> RegenerationReport {
+    fn report(&self, dry_run: bool) -> RegenerationReport {
         RegenerationReport {
-            dry_run: true,
+            dry_run,
             from_seq: self.from_seq,
             to_seq: self.to_seq,
             events_read: self.events_read,
             knowledge_ids_affected: self.knowledge_ids.len() as u64,
+            gap_detected: self.gap_detected,
+            reflections_reconciled: self.reflections_reconciled,
+            invalidated_by_reconciliation: self.invalidated_by_reconciliation,
+            ..RegenerationReport::default()
+        }
+    }
+
+    /// The report of this plan as a dry run: nothing applied.
+    pub fn dry_run_report(&self) -> RegenerationReport {
+        RegenerationReport {
             reflections_invalidated: self.invalidations.len() as u64,
             by_reason: self.reasons(),
             datasets_revoked: self.datasets.clone(),
-            item_dirs_deleted: 0,
+            ..self.report(true)
         }
     }
 }
@@ -105,46 +195,104 @@ pub struct RegenerationReport {
     pub datasets_revoked: Vec<String>,
     /// Partition directories of items deleted.
     pub item_dirs_deleted: u64,
+    /// The knowledge event feed had a gap since the last build (events
+    /// purged before they were read); reconciliation covered it.
+    #[serde(default)]
+    pub gap_detected: bool,
+    /// Stored reflections judged against the current view.
+    #[serde(default)]
+    pub reflections_reconciled: u64,
+    /// Reflections invalidated by reconciliation that the feed did not
+    /// name.
+    #[serde(default)]
+    pub invalidated_by_reconciliation: u64,
+    /// Invalidated and rejected reflection rows deleted by retention
+    /// (filled in by the build).
+    #[serde(default)]
+    pub reflections_purged: u64,
+    /// Dataset directories without a recorded dataset that were removed
+    /// (filled in by the build).
+    #[serde(default)]
+    pub orphan_dirs_removed: u64,
 }
 
-/// Read the knowledge events after the reflections store's cursor and work
-/// out which reflections and datasets they affect. Reads only.
-pub async fn plan_regeneration(
-    knowledge: &KnowledgeStore,
+/// The reason reconciliation records for `row`, whose evidence no longer
+/// holds in `view`: the first evidence record that is missing, then the
+/// first whose content changed, named by its current state.
+fn reconcile_reason(row: &Reflection, view: &KnowledgeView) -> ReflectionInvalidationReason {
+    use ReflectionInvalidationReason as R;
+    let pairs = || {
+        row.evidence_ids
+            .iter()
+            .zip(row.evidence_content_hashes.iter())
+    };
+    if pairs().any(|(id, _)| view.record(id).is_none()) {
+        return R::EvidenceMissing;
+    }
+    let by_state = |id: &String| -> Option<R> {
+        let record = view.record(id)?;
+        Some(match record.status {
+            KnowledgeStatus::Conflicted => R::EvidenceConflicted,
+            KnowledgeStatus::Stale => R::EvidenceStale,
+            KnowledgeStatus::Invalidated => R::EvidenceInvalidated,
+            KnowledgeStatus::Quarantined => R::EvidenceQuarantined,
+            KnowledgeStatus::Active if record.valid_until_ms.is_some() => R::EvidenceSuperseded,
+            KnowledgeStatus::Active => R::EvidenceUpdated,
+        })
+    };
+    let changed = pairs().find(|(id, hash)| {
+        view.record(id)
+            .is_some_and(|record| &record.content_hash != *hash)
+    });
+    if let Some((id, _)) = changed {
+        return by_state(id).unwrap_or(R::EvidenceUpdated);
+    }
+    let not_current = pairs().find(|(id, _)| {
+        view.record(id).is_some_and(|record| {
+            record.status != KnowledgeStatus::Active || record.valid_until_ms.is_some()
+        })
+    });
+    match not_current {
+        Some((id, _)) => by_state(id).unwrap_or(R::EvidenceUpdated),
+        None => R::EvidenceUpdated,
+    }
+}
+
+/// Whether reconciliation invalidates a stored row with this evidence
+/// failure: any failure for a `valid` row; only missing or changed evidence
+/// for a `rejected` row (its text may come from evidence that is gone; any
+/// other evidence failure is already why it was rejected).
+fn reconcile_applies(status: ReflectionStatus, failure: RejectReason) -> bool {
+    match status {
+        ReflectionStatus::Valid => true,
+        ReflectionStatus::Rejected => matches!(
+            failure,
+            RejectReason::EvidenceMissing | RejectReason::EvidenceChanged
+        ),
+        ReflectionStatus::Invalidated => false,
+    }
+}
+
+/// Work out which reflections and datasets `feed` and the current `view`
+/// affect (module documentation, steps 1 to 4). Reads only.
+pub async fn plan_with_view(
     reflections: &ReflectionStore,
+    feed: &EventFeed,
+    view: &KnowledgeView,
 ) -> Result<RegenerationPlan> {
-    if knowledge.project().key != reflections.project().key {
+    if view.project_key != reflections.project().key {
         return Err(KnowledgeError::Invalid(
-            "the knowledge and reflections stores belong to different projects".into(),
+            "the knowledge view and the reflections store belong to different projects".into(),
         ));
     }
-    let from_seq = reflections.events_cursor().await?;
-    let mut to_seq = from_seq;
-    let mut events_read: u64 = 0;
-    // Knowledge id → (seq, reason) of its latest invalidating event.
+    // 1. Feed: knowledge id → (seq, reason) of its latest invalidating
+    // event.
     let mut latest: BTreeMap<String, (i64, ReflectionInvalidationReason)> = BTreeMap::new();
-    loop {
-        let page = knowledge.events_since(to_seq, EVENTS_PAGE).await?;
-        let Some(last_seq) = page.last().map(|event| event.seq) else {
-            break;
-        };
-        if last_seq <= to_seq {
-            return Err(KnowledgeError::Storage(
-                "the knowledge event feed did not advance".into(),
-            ));
-        }
-        events_read += page.len() as u64;
-        for event in &page {
-            if let Some(reason) = ReflectionInvalidationReason::for_event(event.kind) {
-                latest.insert(event.knowledge_id.clone(), (event.seq, reason));
-            }
-        }
-        to_seq = last_seq;
-        if page.len() < EVENTS_PAGE as usize {
-            break;
+    for event in &feed.events {
+        if let Some(reason) = ReflectionInvalidationReason::for_event(event.kind) {
+            latest.insert(event.knowledge_id.clone(), (event.seq, reason));
         }
     }
-
     // Latest event first, so a reflection citing several affected records
     // takes the reason of the most recent change.
     let mut ordered: Vec<(&String, &(i64, ReflectionInvalidationReason))> = latest.iter().collect();
@@ -158,38 +306,97 @@ pub async fn plan_regeneration(
             invalidations.entry(reflection_id).or_insert(*reason);
         }
     }
-    let ids: Vec<String> = invalidations.keys().cloned().collect();
-    let datasets = if ids.is_empty() {
-        Vec::new()
-    } else {
-        reflections.datasets_containing(&ids).await?
-    };
+
+    // 2. Reconciliation against the view.
+    let rows = reflections.reconciliation_rows().await?;
+    let validator = Validator::new(view, ValidateOptions::new(&[], &[]));
+    let mut invalidated_by_reconciliation: u64 = 0;
+    for row in &rows {
+        // An item citing no evidence (`insufficient_information` about an
+        // unknown subject) has nothing to reconcile: no knowledge change
+        // can invalidate it.
+        if row.evidence_ids.is_empty() || invalidations.contains_key(&row.reflection_id) {
+            continue;
+        }
+        let Some(failure) = validator.evidence_failure(row) else {
+            continue;
+        };
+        if reconcile_applies(row.status, failure) {
+            invalidations.insert(row.reflection_id.clone(), reconcile_reason(row, view));
+            invalidated_by_reconciliation += 1;
+        }
+    }
+
+    // 3. Datasets.
+    let mut datasets: BTreeSet<String> = BTreeSet::new();
+    for (version, reflection_id, status) in reflections.built_dataset_items().await? {
+        let gone = !matches!(
+            status,
+            Some(ReflectionStatus::Valid) | Some(ReflectionStatus::Rejected)
+        );
+        if gone || invalidations.contains_key(&reflection_id) {
+            datasets.insert(version);
+        }
+    }
+
     Ok(RegenerationPlan {
-        from_seq,
-        to_seq,
-        events_read,
+        from_seq: feed.from_seq,
+        to_seq: feed.last_event_seq,
+        events_read: feed.events.len() as u64,
         knowledge_ids: latest.into_keys().collect(),
         invalidations,
-        datasets,
+        datasets: datasets.into_iter().collect(),
+        gap_detected: feed.gap_detected(),
+        reflections_reconciled: rows.len() as u64,
+        invalidated_by_reconciliation,
     })
 }
 
+/// The view and the event feed of one snapshot of `knowledge`, read after
+/// the reflections store's cursor.
+pub async fn snapshot_view(
+    knowledge: &KnowledgeStore,
+    reflections: &ReflectionStore,
+) -> Result<(KnowledgeView, EventFeed)> {
+    if knowledge.project().key != reflections.project().key {
+        return Err(KnowledgeError::Invalid(
+            "the knowledge and reflections stores belong to different projects".into(),
+        ));
+    }
+    let from_seq = reflections.events_cursor().await?;
+    let mut snapshot = knowledge.read_snapshot_unchecked(from_seq).await?;
+    let feed = EventFeed::take(&mut snapshot, from_seq);
+    let view = KnowledgeView::new(
+        knowledge.project().key.clone(),
+        snapshot.schema_version,
+        snapshot.last_event_seq,
+        snapshot.records,
+        snapshot.conflicts,
+        snapshot.near_duplicates,
+        snapshot.supersession_pairs,
+    );
+    Ok((view, feed))
+}
+
+/// Read one snapshot of `knowledge` and plan regeneration from it. Reads
+/// only.
+pub async fn plan_regeneration(
+    knowledge: &KnowledgeStore,
+    reflections: &ReflectionStore,
+) -> Result<RegenerationPlan> {
+    let (view, feed) = snapshot_view(knowledge, reflections).await?;
+    plan_with_view(reflections, &feed, &view).await
+}
+
 /// Apply `plan` in one reflections-store transaction: invalidate, revoke,
-/// delete items files, advance the cursor (module documentation). `at_ms`
-/// is recorded as the invalidation and revocation time.
+/// delete items files, move the cursor (module documentation). `at_ms` is
+/// recorded as the invalidation and revocation time.
 pub async fn apply_regeneration(
     reflections: &ReflectionStore,
     plan: &RegenerationPlan,
     at_ms: i64,
 ) -> Result<RegenerationReport> {
-    let mut report = RegenerationReport {
-        dry_run: false,
-        from_seq: plan.from_seq,
-        to_seq: plan.to_seq,
-        events_read: plan.events_read,
-        knowledge_ids_affected: plan.knowledge_ids.len() as u64,
-        ..RegenerationReport::default()
-    };
+    let mut report = plan.report(false);
     let mut by_reason: BTreeMap<ReflectionInvalidationReason, Vec<String>> = BTreeMap::new();
     for (reflection_id, reason) in &plan.invalidations {
         by_reason
@@ -208,13 +415,7 @@ pub async fn apply_regeneration(
         }
         report.reflections_invalidated += changed;
     }
-    let ids: Vec<String> = plan.invalidations.keys().cloned().collect();
-    let datasets = if ids.is_empty() {
-        Vec::new()
-    } else {
-        batch.datasets_containing(&ids).await?
-    };
-    for version in &datasets {
+    for version in &plan.datasets {
         if batch
             .revoke_dataset(version, RevocationReason::ReflectionInvalidated, at_ms)
             .await?
@@ -223,7 +424,9 @@ pub async fn apply_regeneration(
         }
     }
     let cursor = batch.events_cursor().await?;
-    if plan.to_seq > cursor {
+    if plan.to_seq != cursor {
+        // Forward normally; back only when the knowledge store's newest
+        // event is older than the cursor (a gap), so later events are read.
         batch.set_events_cursor(plan.to_seq).await?;
     }
     // Delete before the commit: a failed commit leaves the dataset `built`
@@ -237,8 +440,8 @@ pub async fn apply_regeneration(
     Ok(report)
 }
 
-/// Plan and, unless `dry_run`, apply regeneration. Returns the plan (the
-/// ids a dry run must still treat as invalidated) and the report.
+/// Plan and, unless `dry_run`, apply regeneration. Returns the plan and the
+/// report.
 pub async fn regenerate(
     knowledge: &KnowledgeStore,
     reflections: &ReflectionStore,
@@ -266,6 +469,20 @@ pub async fn delete_revoked_items(reflections: &ReflectionStore) -> Result<u64> 
     Ok(removed)
 }
 
+/// Retention of reflection rows (P07-R06-F12): delete the invalidated and
+/// rejected rows last changed before `cutoff_ms` that no `built` dataset
+/// lists, in its own transaction. Returns how many went. Call under the
+/// build lock.
+pub async fn purge_expired_reflections(
+    reflections: &ReflectionStore,
+    cutoff_ms: i64,
+) -> Result<u64> {
+    let mut batch = reflections.batch().await?;
+    let purged = batch.purge_expired(cutoff_ms).await?;
+    batch.commit().await?;
+    Ok(purged)
+}
+
 /// [`delete_items`], where a dataset without a manifest on disk counts as
 /// nothing to delete.
 fn delete_items_if_present(datasets_dir: &std::path::Path, version: &str) -> Result<u64> {
@@ -282,11 +499,11 @@ fn delete_items_if_present(datasets_dir: &std::path::Path, version: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dataset::build::tests::{fixture, options, STATEMENTS};
+    use crate::config::StoreLimits;
+    use crate::dataset::build::tests::{fixture, options, record, STATEMENTS, T};
     use crate::dataset::build::{build_dataset, BuildStatus};
     use crate::dataset::manifest::{read_items, read_manifest};
-    use crate::model::InvalidationReason;
-    use crate::reflection::model::ReflectionStatus;
+    use crate::model::{InvalidationReason, LineageEntry, SourceKind, SourceRef};
     use crate::reflection::store::ReflectionFilter;
 
     #[tokio::test]
@@ -299,7 +516,13 @@ mod tests {
         let version = built.dataset_version.clone().expect("version");
         let datasets_dir = fx.reflections.datasets_dir();
         let manifest = read_manifest(&datasets_dir, &version).expect("manifest");
-        let cited = manifest.items[0].evidence[0].knowledge_id.clone();
+        let cited_evidence = manifest
+            .items
+            .iter()
+            .find_map(|item| item.evidence.first())
+            .expect("an item with evidence")
+            .clone();
+        let cited = cited_evidence.knowledge_id.clone();
         let valid_before = fx
             .reflections
             .list(&ReflectionFilter {
@@ -403,6 +626,310 @@ mod tests {
         assert_eq!(
             delete_revoked_items(&fx.reflections).await.expect("sweep"),
             0
+        );
+    }
+
+    fn event(seq: i64) -> KnowledgeEvent {
+        KnowledgeEvent {
+            seq,
+            knowledge_id: "knw_a".into(),
+            kind: crate::model::KnowledgeEventKind::Updated,
+            detail: None,
+            run_id: None,
+            at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn a_gap_in_the_feed_is_detected() {
+        let feed = |from_seq: i64, seqs: &[i64], last: i64| EventFeed {
+            from_seq,
+            events: seqs.iter().copied().map(event).collect(),
+            last_event_seq: last,
+            oldest_event_seq: seqs.first().copied(),
+        };
+        assert!(!feed(0, &[], 0).gap_detected());
+        assert!(!feed(3, &[4, 5, 6], 6).gap_detected());
+        assert!(!feed(6, &[], 6).gap_detected());
+        // Event 5 was purged before it was read.
+        assert!(feed(3, &[4, 6], 6).gap_detected());
+        // Every event after the cursor was purged.
+        assert!(feed(3, &[], 6).gap_detected());
+        // The cursor is past the newest event.
+        assert!(feed(9, &[], 6).gap_detected());
+    }
+
+    /// P07-R06-F01: delete a record, let retention purge the record and its
+    /// events (so the feed never names it), then build: the old dataset is
+    /// still revoked, its items deleted, and the reflections citing the
+    /// record keep no text.
+    #[tokio::test]
+    async fn purged_events_still_revoke_the_old_dataset() {
+        let fx = fixture(STATEMENTS).await;
+        let built = build_dataset(&fx.knowledge, &fx.reflections, options(7))
+            .await
+            .expect("build");
+        let version = built.dataset_version.clone().expect("version");
+        let datasets_dir = fx.reflections.datasets_dir();
+        let manifest = read_manifest(&datasets_dir, &version).expect("manifest");
+        let cited_evidence = manifest
+            .items
+            .iter()
+            .find_map(|item| item.evidence.first())
+            .expect("an item with evidence")
+            .clone();
+        let cited = cited_evidence.knowledge_id.clone();
+        let citing = fx
+            .reflections
+            .reflections_citing(std::slice::from_ref(&cited))
+            .await
+            .expect("citing");
+        assert!(!citing.is_empty());
+
+        fx.knowledge
+            .mark_invalidated(&cited, InvalidationReason::SourceDeleted, 1)
+            .await
+            .expect("invalidate knowledge");
+        // Retention 0: the first purge deletes the record and its old
+        // events, the second the `purged` event too.
+        let purging = KnowledgeStore::open_at(
+            fx.knowledge.dir(),
+            fx.knowledge.project(),
+            StoreLimits {
+                invalidated_retention_days: 0,
+                ..StoreLimits::default()
+            },
+        )
+        .await
+        .expect("purging handle");
+        assert_eq!(purging.purge_expired(2).await.expect("purge"), 1);
+        purging
+            .purge_expired(crate::model::now_ms() + 86_400_000)
+            .await
+            .expect("purge events");
+        let left: Vec<_> = fx
+            .knowledge
+            .events_since(0, 0)
+            .await
+            .expect("events")
+            .into_iter()
+            .filter(|event| event.knowledge_id == cited)
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        let mut later = options(7);
+        later.created_at_ms += 60_000;
+        let second = build_dataset(&fx.knowledge, &fx.reflections, later)
+            .await
+            .expect("second build");
+        assert!(
+            second.regeneration.gap_detected,
+            "{:?}",
+            second.regeneration
+        );
+        assert_eq!(second.regeneration.datasets_revoked, vec![version.clone()]);
+        assert!(second.regeneration.item_dirs_deleted > 0);
+        assert!(second.regeneration.invalidated_by_reconciliation >= citing.len() as u64);
+        let state = fx
+            .reflections
+            .dataset_state(&version)
+            .await
+            .expect("state")
+            .expect("row");
+        assert_eq!(state.state, DatasetState::Revoked);
+        let kept = read_manifest(&datasets_dir, &version).expect("manifest stays");
+        assert_eq!(
+            read_items(&datasets_dir, &kept)
+                .expect_err("items deleted")
+                .code(),
+            "not_found"
+        );
+        for id in &citing {
+            let row = fx.reflections.get(id).await.expect("get").expect("row");
+            assert_eq!(row.status, ReflectionStatus::Invalidated, "{id}");
+            assert!(row.question.is_none() && row.answer.is_none());
+            assert_eq!(
+                row.status_reason.as_deref(),
+                Some("evidence_missing"),
+                "{id}"
+            );
+        }
+        // The new dataset cites nothing of the purged record.
+        if let Some(new_version) = second.dataset_version.as_deref() {
+            let manifest = read_manifest(&datasets_dir, new_version).expect("manifest");
+            assert!(manifest
+                .items
+                .iter()
+                .all(|item| item.evidence.iter().all(|e| e.knowledge_id != cited)));
+        }
+    }
+
+    /// P07-R06-F02: a record goes stale, then is refreshed to the same
+    /// content. The invalidated reflections come back valid and enter the
+    /// next dataset.
+    #[tokio::test]
+    async fn a_refreshed_record_brings_its_reflections_back() {
+        let fx = fixture(STATEMENTS).await;
+        let first = build_dataset(&fx.knowledge, &fx.reflections, options(7))
+            .await
+            .expect("first build");
+        let first_version = first.dataset_version.clone().expect("version");
+        let datasets_dir = fx.reflections.datasets_dir();
+        let first_manifest = read_manifest(&datasets_dir, &first_version).expect("manifest");
+        let cited_evidence = first_manifest
+            .items
+            .iter()
+            .find_map(|item| item.evidence.first())
+            .expect("an item with evidence")
+            .clone();
+        let cited = cited_evidence.knowledge_id.clone();
+        let (n, statement) = STATEMENTS
+            .iter()
+            .enumerate()
+            .find(|(_, statement)| record(statement).knowledge_id == cited)
+            .expect("a fixture statement");
+        let in_first: BTreeSet<String> = first_manifest
+            .items
+            .iter()
+            .filter(|item| item.evidence.iter().any(|e| e.knowledge_id == cited))
+            .map(|item| item.reflection_id.clone())
+            .collect();
+        assert!(!in_first.is_empty());
+
+        let mut batch = fx.knowledge.batch(None).await.expect("batch");
+        assert!(batch.set_stale(&cited, true, T + 1).await.expect("stale"));
+        batch.commit().await.expect("commit");
+        let mut stale_build = options(7);
+        stale_build.created_at_ms += 60_000;
+        let second = build_dataset(&fx.knowledge, &fx.reflections, stale_build)
+            .await
+            .expect("second build");
+        assert_eq!(second.regeneration.datasets_revoked, vec![first_version]);
+        for id in &in_first {
+            let row = fx.reflections.get(id).await.expect("get").expect("row");
+            assert_eq!(row.status, ReflectionStatus::Invalidated, "{id}");
+        }
+
+        // Refresh: the record is active again with exactly its old content.
+        let lineage = LineageEntry {
+            knowledge_id: cited.clone(),
+            source: SourceRef::new(SourceKind::Memory, format!("m{n}")),
+            source_revision: format!("blake3:rev{n}"),
+            observed_at_ms: T,
+        };
+        fx.knowledge
+            .upsert(&record(statement), &[lineage])
+            .await
+            .expect("refresh");
+        let current = fx
+            .knowledge
+            .record_unchecked(&cited)
+            .await
+            .expect("read")
+            .expect("record");
+        assert_eq!(
+            current.content_hash, cited_evidence.content_hash,
+            "the refreshed record has its old content"
+        );
+
+        let mut refreshed = options(7);
+        refreshed.created_at_ms += 120_000;
+        let third = build_dataset(&fx.knowledge, &fx.reflections, refreshed)
+            .await
+            .expect("third build");
+        let third_version = third.dataset_version.clone().expect("version");
+        let third_manifest = read_manifest(&datasets_dir, &third_version).expect("manifest");
+        let in_third: BTreeSet<String> = third_manifest
+            .items
+            .iter()
+            .map(|item| item.reflection_id.clone())
+            .collect();
+        for id in &in_first {
+            let row = fx.reflections.get(id).await.expect("get").expect("row");
+            assert_eq!(row.status, ReflectionStatus::Valid, "{id}");
+            assert!(row.question.is_some() && row.answer.is_some(), "{id}");
+            assert!(in_third.contains(id), "{id} is back in the next dataset");
+        }
+        let first_ids: BTreeSet<String> = first_manifest
+            .items
+            .iter()
+            .map(|item| item.reflection_id.clone())
+            .collect();
+        assert_eq!(in_third, first_ids);
+    }
+
+    /// P07-R06-F03 and F14: the build's read is one snapshot that needs no
+    /// write lock. A write held open is not seen, and the read neither
+    /// waits for it nor takes the knowledge quota check.
+    #[tokio::test]
+    async fn the_snapshot_is_one_point_in_time_without_a_write_lock() {
+        let fx = fixture(STATEMENTS).await;
+        let before = fx
+            .knowledge
+            .read_snapshot_unchecked(0)
+            .await
+            .expect("snapshot");
+        assert_eq!(before.records.len(), STATEMENTS.len());
+        assert_eq!(
+            before.events.len() as i64,
+            before.last_event_seq,
+            "every event since 0"
+        );
+        let (view, feed) = snapshot_view(&fx.knowledge, &fx.reflections)
+            .await
+            .expect("view");
+        assert_eq!(view.knowledge_event_seq, feed.last_event_seq);
+        assert_eq!(feed.events.len() as i64, feed.last_event_seq);
+
+        // A consolidation holds an open write with a new record.
+        let extra = record("A record written while the build reads its snapshot");
+        let mut batch = fx.knowledge.batch(None).await.expect("batch");
+        batch
+            .upsert(
+                &extra,
+                &[LineageEntry {
+                    knowledge_id: extra.knowledge_id.clone(),
+                    source: SourceRef::new(SourceKind::Memory, "m-extra"),
+                    source_revision: "blake3:extra".into(),
+                    observed_at_ms: T,
+                }],
+            )
+            .await
+            .expect("upsert");
+        let during = fx
+            .knowledge
+            .read_snapshot_unchecked(before.last_event_seq)
+            .await
+            .expect("snapshot during the write");
+        assert_eq!(during.last_event_seq, before.last_event_seq);
+        assert!(during.events.is_empty());
+        assert!(during
+            .records
+            .iter()
+            .all(|r| r.knowledge_id != extra.knowledge_id));
+        batch.commit().await.expect("commit");
+
+        let after = fx
+            .knowledge
+            .read_snapshot_unchecked(before.last_event_seq)
+            .await
+            .expect("snapshot after the write");
+        assert_eq!(after.events.len(), 1);
+        assert_eq!(after.last_event_seq, before.last_event_seq + 1);
+        assert!(after
+            .records
+            .iter()
+            .any(|r| r.knowledge_id == extra.knowledge_id));
+
+        // A build records the snapshot's seq, and the next build reads the
+        // events after it, so nothing between is skipped.
+        let built = build_dataset(&fx.knowledge, &fx.reflections, options(7))
+            .await
+            .expect("build");
+        assert_eq!(built.knowledge_event_seq, after.last_event_seq);
+        assert_eq!(
+            fx.reflections.events_cursor().await.expect("cursor"),
+            after.last_event_seq
         );
     }
 }
