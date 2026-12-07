@@ -1,0 +1,5 @@
+{"round":"P12-R01","phase":"P12","step":"A","base":"99140371","agent_commits":["f4fd4fcd"],"integrated":["2fc95adf"],
+ "content":"ActionSpec and action tables; per-tool errors; native mappings completed; PARITY_OPERATIONS (15 ops x 3 transports); DEFERRED_OPERATIONS; rest_route and route constants; ax_capabilities registry entry; REST_PARITY_REQUIRED removed; learned-memory REST exception retired (OD-30 q1)",
+ "decided":{"ParityBinding::Command":"added for ax turn begin/finish, which has no capability","skipped_native":"ax_cost, ax_tool_economics (no same-purpose CLI)","partial_fits":"ax_rules->policy match (needs prompt); ax_agents->policy agents (list only); ax_policy_index audit/history/restore are other subcommands"},
+ "api":"execution/rounds/P12-R01-api.md","for_next_rounds":"tests listed in P12-R01-api.md fail until R02-R05",
+ "unverified":"no compiler run","builds_run":[]}

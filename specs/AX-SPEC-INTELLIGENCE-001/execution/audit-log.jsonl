@@ -152,3 +152,4 @@
 {"ts":"2026-12-07T18:48:00Z","event":"phase.verified","phase":"P08","recheck":"a6b37767","tests_passed":2210,"feasibility":"not_measured"}
 {"ts":"2026-12-07T19:30:00Z","event":"round.integrated","round":"P08-C04","commits":["ae0a471f"]}
 {"ts":"2026-12-07T21:00:00Z","event":"check.passed","round":"P08-C04","fix":"ide_seed.rs:3120"}
+{"ts":"2026-12-07T21:40:00Z","event":"round.integrated","round":"P12-R01","commits":["2fc95adf"]}
