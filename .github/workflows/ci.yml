@@ -154,7 +154,7 @@ jobs:
         if: matrix.orchestration == 'without'
         run: |
           cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication"
-          bash docs/specs/agent-orchestration-overhaul/evidence/12/feature-smoke.sh target/debug/ax
+          bash docs/specs/agent-orchestration-overhaul/evidence/12/feature-smoke.sh target-dev/debug/ax
 
   admin-ui:
     name: ax-admin-interface
@@ -238,21 +238,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-orchestration
+      # The default shell (PowerShell on Windows) finds the Perl that builds
+      # OpenSSL from source; Git Bash's Perl cannot.
       - name: Orchestration, MCP, policy and usage crates
-        shell: bash
         run: cargo test --locked --no-fail-fast -p ax-orchestrator -p ax-mcp -p ax-policy -p ax-usage
       - name: Headless ax with orchestration builds
-        shell: bash
         run: cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration"
       - name: Headless ax unit tests and CLI/MCP parity
-        shell: bash
         run: |
           cargo test --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration" --bin ax
           cargo test --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration" --test orchestration_parity
       - name: Headless ax reports itself
         shell: bash
         run: |
-          bin=target/debug/ax
-          [ -x "$bin" ] || bin=target/debug/ax.exe
+          # .cargo/config.toml builds into target-dev.
+          bin=target-dev/debug/ax
+          [ -x "$bin" ] || bin=target-dev/debug/ax.exe
           "$bin" version | tee version.txt
           grep -q "(headless)$" version.txt
