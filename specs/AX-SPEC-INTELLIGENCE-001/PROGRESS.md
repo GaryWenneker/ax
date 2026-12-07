@@ -18,7 +18,7 @@ Only VERIFIED means accepted.
 | P05 | Selective seeding and vendor integration | VERIFIED | A–H verified; R06 FAIL fixed in C01 (re-audit PASS); C02 residuals; boundary fixes in C03 (recheck PASS); P4/P5 residuals carried to P06+ |
 | P06 | Knowledge consolidation engine | VERIFIED | A–H verified; R06 FAIL fixed in C01 (re-audit PASS); P4s in C02; boundary compile error and lints fixed in C03 (recheck PASS); residuals carried to P07+ |
 | P07 | Reflection dataset generation | VERIFIED | A–H verified; R06 FAIL fixed in C01 (re-audit PASS); C02 residuals; boundary lints and golden values in C03 (recheck PASS); residuals carried to P08+ |
-| P08 | Optional training runtime and MeMo research prototype | IN_PROGRESS | OD-26 plumbing; R01–R05 integrated; R06 FAIL (1 P2, 2 P3) → C01 running |
+| P08 | Optional training runtime and MeMo research prototype | IN_PROGRESS | OD-26 plumbing; R01–R05 integrated; R06 FAIL (1 P2, 2 P3) fixed in C01; re-audit running |
 | P09 | Versioned memory model registry | NOT_STARTED | Needs a positive P08 feasibility decision |
 | P10 | Hybrid intelligence router and evidence verification | NOT_STARTED | |
 | P11 | Continuous learning scheduler | NOT_STARTED | |
