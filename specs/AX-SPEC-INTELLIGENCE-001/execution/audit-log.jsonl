@@ -149,3 +149,4 @@
 {"ts":"2026-12-07T19:45:00Z","event":"round.integrated","round":"P08-C01","commits":["dd91a001"]}
 {"ts":"2026-12-07T20:15:00Z","event":"audit.completed","round":"P08-C01","verdict":"PASS","new":{"P3":1,"P4":2,"P5":6}}
 {"ts":"2026-12-07T20:50:00Z","event":"round.integrated","round":"P08-C02","commits":["b53db045"]}
+{"ts":"2026-12-07T18:48:00Z","event":"phase.verified","phase":"P08","recheck":"a6b37767","tests_passed":2210,"feasibility":"not_measured"}

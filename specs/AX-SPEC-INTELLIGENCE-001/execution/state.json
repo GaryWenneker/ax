@@ -606,20 +606,72 @@
     },
     "P08": {
       "title": "Optional training runtime and MeMo research prototype",
-      "status": "IN_PROGRESS",
+      "status": "VERIFIED",
       "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
+        "A": "VERIFIED",
+        "B": "VERIFIED",
+        "C": "VERIFIED (descriptors; model evaluation deferred, OD-26)",
+        "D": "VERIFIED (stub trainer; real LoRA deferred, OD-26)",
+        "E": "VERIFIED",
+        "F": "VERIFIED",
+        "G": "VERIFIED",
+        "H": "VERIFIED (contract and retrieval baseline; learned side deferred, OD-26)"
       },
       "plan": "plans/P08-plan.md",
       "owner_decisions": [
-        "OD-26"
+        "OD-26",
+        "OD-27",
+        "OD-28"
+      ],
+      "feasibility_gate": "not_measured (no capable hardware, OD-26); P09-P11 deferred",
+      "rounds": [
+        "P08-R01",
+        "P08-R02",
+        "P08-R03",
+        "P08-R04",
+        "P08-R05",
+        "P08-C01",
+        "P08-C02",
+        "P08-C03"
+      ],
+      "audits": [
+        {
+          "id": "P08-R06",
+          "result": "FAIL (1 P2, 2 P3, 9 P4, 6 P5)"
+        },
+        {
+          "id": "P08-R06-spec-validation",
+          "result": "PASS (3 P3, 6 P4, 4 P5; 1 suspected P3)"
+        },
+        {
+          "id": "P08-C01-reaudit",
+          "result": "PASS (1 P3, 2 P4, 6 P5; fixed in C02; L5: same-model auditor)"
+        }
+      ],
+      "boundary": {
+        "sha": "b53db045",
+        "result": "no compile errors; 8 clippy lints; 2 test-only failures; fixed in C03",
+        "evidence": "evidence/P08-boundary-a6b3776"
+      },
+      "recheck": {
+        "sha": "a6b37767",
+        "result": "PASS: clippy clean with and without intelligence, 2,210 tests, slim and default checks",
+        "evidence": "evidence/P08-boundary-a6b3776"
+      },
+      "orchestrator_decisions": [
+        "train_cancel gated on learned memory only (R04)",
+        "MCP never takes the unsupported-hardware override (R04)"
+      ],
+      "carried": [
+        "F10 storage retention and quota (P14)",
+        "F12/SV-F10 base model content hash (P09)",
+        "F13 job subsystem consolidation (P11.A, OD-27)",
+        "F17 trainer identity in job id (P11.E)",
+        "F19 stub bin target in the ax-training package",
+        "F08 progress writes not coalesced; F09 no remote hyperparameter allow-list",
+        "N09 macOS spawn-to-pgid window",
+        "SV-F05 seeded sections mention training unconditionally (owner question open)",
+        "graph and hybrid baselines outstanding (SV-F04)"
       ]
     },
     "P09": {

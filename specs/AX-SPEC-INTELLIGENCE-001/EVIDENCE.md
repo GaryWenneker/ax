@@ -490,3 +490,40 @@ Carried forward:
 - an old unknown-subject abstention is not revoked when the subject later gains evidence;
 - propagating deletion into models (P14);
 - the REST surface (P12).
+
+## P08: optional training runtime (plumbing under OD-26)
+
+Plan: `plans/P08-plan.md`.
+
+Rounds:
+- R01–R05: types and store, runner, evaluation, surfaces, scenario tests with a stub trainer.
+- R06 audit: FAIL, with one P2 (an MCP-started trainer outlived its supervision when the daemon exited).
+- R06 spec validation: PASS.
+- C01: fixes. Its re-audit PASSed.
+- C02: residuals.
+- C03: boundary lints and two test-only fixes.
+
+Boundary and recheck: `evidence/P08-boundary-a6b3776`. Clippy is clean with and without intelligence. 2,210 tests pass. The slim and default checks pass.
+
+| P08 criterion | Result | Evidence |
+|---|---|---|
+| One optional local end-to-end pipeline | PASS with the stub trainer (a real model is deferred, OD-26) | `a_full_job_ends_in_a_verified_draft_adapter`, `a_dry_run_plans_from_train_and_validation_items_and_a_job_runs_to_a_draft` |
+| Safe cancellation and resource enforcement | PASS | cancel within grace and kill after grace, wall/output/memory limits, `a_shutdown_stops_and_records_a_supervised_job`, `one_training_job_runs_per_machine_across_projects`, `recovery_kills_marked_processes_whose_leader_is_gone` |
+| No mandatory core runtime dependency | PASS | `ax-training` has no ML crate; the trainer is an external program that must be configured |
+| Reproducible comparative evaluation | PARTIAL: only the retrieval baseline is measured; the learned side and the graph and hybrid baselines are deferred | `the_retrieval_baseline_is_measured_and_feasibility_stays_not_measured` |
+| Feasibility decision recorded independently | PASS: `not_measured` (no capable hardware, OD-26) | `evaluations/feasibility.json` cannot be positive without a learned-side measurement |
+| No production model activation | PASS | adapter state `draft` only, no activation path |
+
+**P08: VERIFIED** under OD-26 (same-model audits under OD-03). The feasibility gate is not measured, so P09–P11 and the Learned Memory parts of P12–P14 are deferred.
+
+Owner decisions: OD-26, OD-27 (the job store is merged in P11.A) and OD-28 (the boundary build).
+
+Carried forward:
+- storage retention and quota (P14);
+- a content hash for base models (P09);
+- including the trainer in the job id (P11.E);
+- the stub bin target;
+- coalescing progress writes, and an allow-list for remote hyperparameters;
+- the macOS window between spawn and recording the process group;
+- the seeded sections mention training unconditionally (the owner question is open);
+- the graph and hybrid baselines.

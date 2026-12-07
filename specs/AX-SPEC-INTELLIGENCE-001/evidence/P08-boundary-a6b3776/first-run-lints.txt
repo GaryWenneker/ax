@@ -1,0 +1,9 @@
+/tmp/claude-0/s/412758025796/scratchpad/p08b/clippy1.log:error: large size difference between variants
+/tmp/claude-0/s/412758025796/scratchpad/p08b/clippy2.log:error: unnecessary use of `clone` to create a slice from a reference
+/tmp/claude-0/s/412758025796/scratchpad/p08b/clippy2.log:error: unnecessary use of `clone` to create a slice from a reference
+/tmp/claude-0/s/412758025796/scratchpad/p08b/clippy2.log:error: unnecessary use of `clone` to create a slice from a reference
+/tmp/claude-0/s/412758025796/scratchpad/p08b/clippy2.log:error: unnecessary use of `clone` to create a slice from a reference
+/tmp/claude-0/s/412758025796/scratchpad/p08b/clippy2.log:error: unnecessary use of `clone` to create a slice from a reference
+/tmp/claude-0/s/412758025796/scratchpad/p08b/clippy2.log:error: unnecessary use of `clone` to create a slice from a reference
+/tmp/claude-0/s/412758025796/scratchpad/p08b/clippy2.log:error: unnecessary use of `clone` to create a slice from a reference
+/tmp/claude-0/s/412758025796/scratchpad/p08b/clippy2.log-error: could not compile `ax-training` (test "p08_scenarios") due to 7 previous errors

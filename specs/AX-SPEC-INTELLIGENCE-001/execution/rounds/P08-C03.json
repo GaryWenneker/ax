@@ -1,0 +1,3 @@
+{"round":"P08-C03","phase":"P08","step":"boundary fixes (OD-28)","base":"b53db045","integrated":["8c51ceab","a6b37767"],
+ "fixes":{"large_enum_variant":"runner::Final::Succeeded boxes AdapterManifest","cloned_ref_to_slice_refs":"slice::from_ref in 7 p08_scenarios asserts","cli_dry_run_test":"expects staged inputs under <job>/inputs","shutdown_test":"shutdown on spawn_blocking; Failed(interrupted) or Cancelled accepted"},
+ "builds_run":["clippy plain x3 (loop)","clippy intelligence","boundary tests and checks at b53db045","targeted reruns p08_scenarios and learned_memory_training_cli","full recheck at a6b37767"]}
