@@ -1,0 +1,5 @@
+{"round":"P06-R02","phase":"P06","steps":["A","B"],"base":"ba308486","agent_commits":["18d3b5d5"],"integrated":["3674864b"],
+ "adapters":"memory (eligible kinds, authority from status+trust+instruction_like, private tags, supersedes, stale anchors, tuple paging), spec/plan revisions (approved/superseded authoritative, draft unverified, change_requested rejected), code relationships (current graph_edge_versions, capped), session outcomes (agent_turns, AgentClaim, redacted)",
+ "decided":{"change_requested":"Rejected (accepted)","instruction_like":"stored flag OR fresh text check (fail closed, accepted)","usage.db sessions":"skipped (not reachable from project pool)","re-export":"R04 adds pub use"},
+ "limitations":["graph_edge_versions written only in tests today: code-relationship source empty until edge history is captured (record for audit)","spec_registry approvals write no approval_events: engine reconciliation must re-read changed ids (sent to R03)"],
+ "unverified":"no compiler run (owner rule)","builds_run":[]}
