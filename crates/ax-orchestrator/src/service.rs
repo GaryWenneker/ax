@@ -66,6 +66,11 @@ pub struct ServiceOptions {
     /// Execution timing, as for a local worker. Its `enabled` and
     /// `default_timeout` are set from the module for every run.
     pub exec: ExecOptions,
+    /// Fault injection for tests only: called at the start of every pass of
+    /// the supervisor loop, so a test can make the supervisor task itself
+    /// panic. Hosts leave it `None`.
+    #[doc(hidden)]
+    pub supervisor_fault: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl ServiceOptions {
@@ -90,6 +95,7 @@ impl ServiceOptions {
             context: None,
             runtime: None,
             exec,
+            supervisor_fault: None,
         }
     }
 }
@@ -381,7 +387,7 @@ impl Supervisor {
         });
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let mut tasks = JoinSet::new();
-        tasks.spawn(supervise(shared.clone(), stopped.clone()));
+        tasks.spawn(supervise_restarting(shared.clone(), stopped.clone()));
         tasks.spawn(component(
             shared.clone(),
             stopped.clone(),
@@ -466,15 +472,95 @@ impl HealthHandle {
     }
 }
 
-/// Follows the module and the lease: starts and stops the service.
-async fn supervise(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Receiver<bool>) {
-    let mut lease = Held::default();
-    let mut was_enabled: Option<bool> = None;
+/// What the supervisor loop knows that must outlive a panic of the loop: the
+/// lease it holds and whether the module was on at its last pass.
+#[derive(Default)]
+struct Memory {
+    lease: Held,
+    was_enabled: Option<bool>,
+}
+
+/// Ends a spawned task when dropped, so a supervisor that is dropped without a
+/// stop leaves no loop running on behind it.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Runs the supervisor loop and starts it again after a panic of the loop
+/// itself (AOO-03-14). The lease and the module state are kept across the
+/// restart, so the lease stays with this process and is renewed again; while
+/// the loop is down this process does not lead.
+async fn supervise_restarting(shared: Arc<Shared>, stopped: tokio::sync::watch::Receiver<bool>) {
+    let memory = Arc::new(tokio::sync::Mutex::new(Memory::default()));
+    let mut panics: u32 = 0;
     loop {
+        let guard = memory.clone().lock_owned().await;
+        let started = tokio::time::Instant::now();
+        let mut task = AbortOnDrop(tokio::spawn(supervise(
+            shared.clone(),
+            stopped.clone(),
+            guard,
+        )));
+        match (&mut task.0).await {
+            Ok(()) => return,
+            Err(error) if error.is_panic() => {
+                shared.leading.store(false, Ordering::SeqCst);
+                shared.record(
+                    "supervisor",
+                    Err(format!("the supervisor loop panicked: {error}")),
+                    true,
+                );
+                tracing_line(
+                    &shared.options,
+                    "the supervisor loop panicked; it is started again",
+                );
+                // A loop that ran a while before it panicked starts again at
+                // once; one that panics again and again waits longer each time.
+                if started.elapsed() > shared.options.max_backoff {
+                    panics = 0;
+                }
+                panics = panics.saturating_add(1);
+                let wait = backoff(shared.options.tick, panics - 1, shared.options.max_backoff);
+                // A stop asked for meanwhile does not wait: the loop starts
+                // again at once and goes to the drain.
+                let mut stop = stopped.clone();
+                if !shared.stopping.load(Ordering::SeqCst) {
+                    tokio::select! {
+                        _ = stop.changed() => {}
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                }
+            }
+            // Cancelled: the runtime is shutting down.
+            Err(_) => return,
+        }
+    }
+}
+
+/// Follows the module and the lease: starts and stops the service.
+async fn supervise(
+    shared: Arc<Shared>,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+    mut memory: tokio::sync::OwnedMutexGuard<Memory>,
+) {
+    let Memory { lease, was_enabled } = &mut *memory;
+    loop {
+        // A loop started again after a stop was asked for goes straight to
+        // the drain below.
+        if shared.stopping.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Some(fault) = &shared.options.supervisor_fault {
+            fault();
+        }
         let module = shared.registry.module();
         let wanted = module.enabled && module.machine.auto_start;
         // Switched off: what waits is cancelled and what runs is asked to stop.
-        if was_enabled == Some(true) && !module.enabled && lease.fencing.is_some() {
+        if *was_enabled == Some(true) && !module.enabled && lease.fencing.is_some() {
             if let Ok(pool) = shared.pool() {
                 let reason = module.reason.clone().unwrap_or_else(|| "turned off".into());
                 match runs::stop_for_disable(pool, &reason).await {
@@ -490,7 +576,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Receive
                 }
             }
         }
-        was_enabled = Some(module.enabled);
+        *was_enabled = Some(module.enabled);
         let next = if !wanted {
             shared.leading.store(false, Ordering::SeqCst);
             lease.release(&shared).await;
@@ -505,7 +591,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Receive
                 },
             }
         } else {
-            let state = lead(&shared, &mut lease).await;
+            let state = lead(&shared, lease).await;
             shared.leading.store(
                 matches!(state, ServiceState::Running { .. }),
                 Ordering::SeqCst,

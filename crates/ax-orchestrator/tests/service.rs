@@ -581,6 +581,82 @@ async fn l12_a_database_held_by_another_writer_slows_the_service_but_does_not_st
     supervisor.stop().await;
 }
 
+/// AOO-03-14 (SPEC-12 V2): a panic of the supervisor task itself, not of a
+/// component step, restarts the service loop. Without that the lease is no
+/// longer renewed while this process's components and workers go on, so a
+/// second process takes the lease and two processes lead at once.
+#[tokio::test]
+async fn l14_a_panic_of_the_supervisor_task_restarts_the_service_loop() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let f = Fixture::new(on(2)).await;
+    let armed = Arc::new(AtomicU32::new(0));
+    let mut options = f.options("first", "echo ran");
+    let fault = armed.clone();
+    options.supervisor_fault = Some(Arc::new(move || {
+        // Each arm makes exactly one pass of the loop panic.
+        if fault
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            panic!("injected supervisor panic");
+        }
+    }));
+    let lease = options.lease;
+    let a = Supervisor::start(f.registry(), options);
+    until("a leads", || async { running(&a.health()) }).await;
+    let owner = a.health().owner;
+    let b = Supervisor::start(f.registry(), f.options("second", "echo ran"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(matches!(b.health().service, ServiceState::Standby { .. }));
+
+    // Two panics in a row: the loop comes back after each.
+    armed.store(2, Ordering::SeqCst);
+    until("the injected panics happened", || async {
+        armed.load(Ordering::SeqCst) == 0
+    })
+    .await;
+    let panicked_at = runs::now_ms();
+    // Longer than the lease: without a restart it would have run out.
+    tokio::time::sleep(lease * 2).await;
+    let holder = service::lease_holder(&f.pool).await.unwrap().unwrap();
+    assert_eq!(
+        holder.owner, owner,
+        "the lease stays with the first process"
+    );
+    assert!(holder.live, "the lease is still renewed after the panic");
+    assert!(
+        holder.heartbeat_at > panicked_at,
+        "renewed after the panic: {} <= {panicked_at}",
+        holder.heartbeat_at
+    );
+    assert!(
+        matches!(b.health().service, ServiceState::Standby { .. }),
+        "the second process never leads: {:?}",
+        b.health().service
+    );
+    let supervisor = a
+        .health()
+        .components
+        .get("supervisor")
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        supervisor.restarts >= 2,
+        "the restarts are counted in the health report: {supervisor:?}"
+    );
+    assert!(running(&a.health()), "{:?}", a.health().service);
+    // Runs are still claimed and finished by the restarted loop.
+    let ids = f.queue(1).await;
+    until("completed after the restart", || async {
+        f.state(&ids[0]).await == RunState::Completed
+    })
+    .await;
+    // A stop still drains and releases the lease; the other process takes over.
+    a.stop().await;
+    until("b leads", || async { running(&b.health()) }).await;
+    b.stop().await;
+}
+
 #[test]
 fn l13_the_backoff_doubles_and_is_bounded() {
     let every = Duration::from_millis(100);

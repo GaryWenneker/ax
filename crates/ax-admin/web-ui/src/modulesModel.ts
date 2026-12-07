@@ -23,6 +23,16 @@ export function orchestrationOn(raw: unknown): boolean | null {
   return typeof enabled === 'boolean' ? enabled : null;
 }
 
+/**
+ * Whether the connected server was built without Agent orchestration
+ * (SPEC-12 V8): it lists no `ax_orchestration` and its settings say the
+ * module is not built in. A credential that only does not see the tool, or a
+ * server that does not say, is not taken for one.
+ */
+export function orchestrationNotBuiltIn(toolNames: readonly string[], facts: { builtIn?: boolean } | null): boolean {
+  return !toolNames.includes('ax_orchestration') && facts?.builtIn === false;
+}
+
 /** Tell the shell to read the module states again. */
 export function announceModulesChanged(): void {
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(MODULES_CHANGED));

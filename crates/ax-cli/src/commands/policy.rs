@@ -1335,7 +1335,9 @@ async fn set_enabled(path: Option<String>, id: &str, enabled: bool) -> Result<()
     // No rule or skill of that name: an agent, when the id may name one.
     if kind.is_none() || kind == Some(ax_policy::PolicyItemKind::Agent) {
         // The orchestration gate (SPEC-05 X13): a run enables or disables no
-        // agent, whichever command it uses.
+        // agent, whichever command it uses. A build without the module has
+        // no runs (SPEC-12 V8).
+        #[cfg(feature = "orchestration")]
         if ax_policy::get_agent(ax.db_pool(), &root, bare_id)
             .await?
             .is_some()

@@ -202,6 +202,7 @@ pub struct RemoteState {
     client_db: Arc<tokio::sync::OnceCell<sqlx::SqlitePool>>,
     /// The orchestration services this process hosts, read from memory by
     /// `/health` (SPEC-11 U5).
+    #[cfg(feature = "orchestration")]
     orchestration: Arc<Vec<ax_orchestrator::service::HealthHandle>>,
 }
 
@@ -227,11 +228,13 @@ impl RemoteState {
             #[cfg(feature = "replication")]
             replication: None,
             client_db: Arc::new(tokio::sync::OnceCell::new()),
+            #[cfg(feature = "orchestration")]
             orchestration: Arc::default(),
         }
     }
 
     /// The orchestration services `/health` reports on.
+    #[cfg(feature = "orchestration")]
     pub fn with_orchestration(
         mut self,
         services: Vec<ax_orchestrator::service::HealthHandle>,
@@ -341,11 +344,29 @@ fn control(state: &RemoteState, headers: &HeaderMap) -> bool {
     };
     expected.len() == candidate.len() && bool::from(expected.as_bytes().ct_eq(candidate.as_bytes()))
 }
+/// Runs a tool call as the credential's caller, so the agent checks inside
+/// policy tools judge it (review 08-6). A build without the `orchestration`
+/// feature has no such checks and runs the call as it is.
+#[cfg(feature = "orchestration")]
+macro_rules! as_caller {
+    ($caller:expr, $call:expr) => {
+        crate::orchestration_host::as_caller($caller, $call)
+    };
+}
+#[cfg(not(feature = "orchestration"))]
+macro_rules! as_caller {
+    ($caller:expr, $call:expr) => {
+        $call
+    };
+}
+
 /// Unauthenticated: `ready` says this server answers (ax-admin's discovery
 /// and probes read it so); `orchestration` is the readiness of the services
 /// it hosts from the health model (SPEC-11 U5), from their own reports in
 /// memory: counts by state only, no project, path, owner or error text, and
 /// no database read.
+/// Built without the `orchestration` feature (SPEC-12 V8) it hosts none.
+#[cfg(feature = "orchestration")]
 async fn health(State(state): State<RemoteState>) -> Response {
     let reports: Vec<_> = state
         .orchestration
@@ -354,6 +375,11 @@ async fn health(State(state): State<RemoteState>) -> Response {
         .collect();
     let orchestration = ax_orchestrator::health::services_summary(&reports);
     no_store(Json(json!({"ready": true, "orchestration": orchestration})).into_response())
+}
+
+#[cfg(not(feature = "orchestration"))]
+async fn health(State(_state): State<RemoteState>) -> Response {
+    no_store(Json(json!({"ready": true})).into_response())
 }
 
 async fn host_status(State(state): State<RemoteState>, headers: HeaderMap) -> Response {
@@ -1225,6 +1251,8 @@ async fn server_call(
 }
 
 /// Who may use `ax_orchestration`: a credential with the project admin grant.
+/// A build without the `orchestration` feature has no such tool (SPEC-12 V8).
+#[cfg(feature = "orchestration")]
 fn orchestration_allowed(
     client: Option<&ax_global_db::access::ClientPrincipal>,
     admin: bool,
@@ -1233,6 +1261,7 @@ fn orchestration_allowed(
 }
 
 /// Runs `ax_orchestration`. The server records; a scheduler on the machine executes.
+#[cfg(feature = "orchestration")]
 async fn orchestration_call(
     id: Option<Value>,
     project: &Project,
@@ -1721,6 +1750,7 @@ fn client_tool_permitted(
         // Decided by `plugins_allowed`.
         "ax_plugins" => return true,
         // Decided by `orchestration_allowed`.
+        #[cfg(feature = "orchestration")]
         "ax_orchestration" => return true,
         // Decided by `vault_folders_allowed`.
         "ax_vault_folders" => return true,
@@ -2084,6 +2114,7 @@ async fn post(
             }
             return vault_folders_call(&state, request.id, &principal, &project, args).await;
         }
+        #[cfg(feature = "orchestration")]
         if name == "ax_orchestration" {
             if !orchestration_allowed(client.as_ref(), admin) {
                 return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
@@ -2307,6 +2338,7 @@ async fn post(
     let durable_branch = durable_branch(request.params.as_ref());
     // The agent checks inside policy tools judge this credential (review 08-6):
     // the project admin grant is an operator's, any other key a client's.
+    #[cfg(feature = "orchestration")]
     let caller = {
         let actor = principal
             .subject
@@ -2329,11 +2361,8 @@ async fn post(
         let mut task = tokio::spawn(async move {
             let _held = (permit, principal_permit, slot, running);
             let _exclusive = lock.write_owned().await;
-            let outcome = crate::orchestration_host::as_caller(
-                caller,
-                handle_request(&mut engine.engine, &method, params),
-            )
-            .await;
+            let outcome =
+                as_caller!(caller, handle_request(&mut engine.engine, &method, params)).await;
             (outcome, engine)
         });
         match tokio::time::timeout(timeout, &mut task).await {
@@ -2397,10 +2426,7 @@ async fn post(
             timeout,
             crate::server::recording(
                 unrecorded,
-                crate::orchestration_host::as_caller(
-                    caller,
-                    handle_request(&mut engine.engine, &method, params),
-                ),
+                as_caller!(caller, handle_request(&mut engine.engine, &method, params)),
             ),
         )
         .await
@@ -2733,6 +2759,7 @@ fn rewrite_tool_list(
         if sign_ins_store(state, client, admin).is_some() {
             tools.push(super::sign_ins::definition());
         }
+        #[cfg(feature = "orchestration")]
         if orchestration_allowed(client, admin) {
             tools.push(super::orchestration::definition());
         }
@@ -3080,8 +3107,12 @@ async fn serve_with_launch(
         .collect();
     // Agent orchestration: one supervisor per project. It follows the module
     // setting itself and does nothing while the module is off.
-    let roots: Vec<_> = config.projects.iter().map(|p| p.root.clone()).collect();
-    let orchestration = crate::orchestration_host::Services::start(&roots, "remote-mcp").await;
+    #[cfg(feature = "orchestration")]
+    let orchestration = {
+        let roots: Vec<_> = config.projects.iter().map(|p| p.root.clone()).collect();
+        crate::orchestration_host::Services::start(&roots, "remote-mcp").await
+    };
+    #[cfg(feature = "orchestration")]
     let orchestration_stopper = orchestration.stopper();
     // Remote engines start no connect-time catch-up, so an empty memory vault
     // is seeded here, once per registered project.
@@ -3095,9 +3126,10 @@ async fn serve_with_launch(
     // Lets ax-admin on this computer find the server; removed again on stop.
     let announcement = super::runtime_file::RuntimeFile::announce(&snapshot, addr, launch.as_ref());
     let (shutdown, mut receiver) = tokio::sync::watch::channel(false);
-    let mut state = RemoteState::new(config, verifier)
-        .with_client_db(catalogue.clone())
-        .with_orchestration(orchestration.health_handles());
+    let state = RemoteState::new(config, verifier).with_client_db(catalogue.clone());
+    #[cfg(feature = "orchestration")]
+    let state = state.with_orchestration(orchestration.health_handles());
+    let mut state = state;
     // A full build of ax can run the replication service: offer the tool, and
     // bring back the services saved for these projects, as `ax web` does.
     #[cfg(feature = "replication")]
@@ -3131,16 +3163,19 @@ async fn serve_with_launch(
             tokio::select! {_=tokio::signal::ctrl_c()=>{},_=terminate()=>{},_=receiver.changed()=>{}}
             // The orchestration service stops taking work at once, while open
             // connections are still being closed.
+            #[cfg(feature = "orchestration")]
             orchestration_stopper.signal();
             // A `vendors` or `workers` action may be running version commands in
             // their own process groups, which the signal did not reach. They are
             // killed, and no new one starts, so the request ends instead of waiting
             // out each command's time limit.
+            #[cfg(feature = "orchestration")]
             ax_orchestrator::vendor::stop_version_checks();
         })
         .await
         .map_err(|e| e.to_string());
     // Running agent runs get their grace period; the service leases are released.
+    #[cfg(feature = "orchestration")]
     orchestration.stop().await;
     // An index run that outlived its request finishes before the process ends.
     if admin_running.try_write().is_err() {

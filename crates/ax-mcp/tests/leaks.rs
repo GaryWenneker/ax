@@ -7,6 +7,7 @@
 //! redacted, so the export checks guard against run data, and the value of
 //! a variable the agent is given, reaching an export. The store itself is scanned by
 //! `ax-orchestrator/tests/leaks.rs`.
+#![cfg(feature = "orchestration")]
 
 use ax_mcp::orchestration_host::policy_definitions;
 use ax_orchestrator::exec::{self, Enforced, ExecOptions, ShellRuntime};

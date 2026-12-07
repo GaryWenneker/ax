@@ -2,6 +2,7 @@
 //! orchestration interfaces and the policy interface write the same store,
 //! hold agents to the same narrowing rules, and refuse to delete an agent
 //! that something still runs.
+#![cfg(feature = "orchestration")]
 
 use ax_mcp::orchestration_host::{agent_usages, check_policy_agent, policy_definitions};
 use ax_orchestrator::schedule::{self, Schedule};

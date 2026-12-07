@@ -5,6 +5,7 @@
 //! `workflowRetry` and `workflowReject` act on a node; `workflowTemplates`
 //! and `workflowTemplateInstall` install a template; `workflowStart` takes
 //! `input`; `workflowDelete` is refused while a schedule starts the workflow.
+#![cfg(feature = "orchestration")]
 
 use ax_mcp::remote::orchestration::{definition, tool};
 use serde_json::{json, Value};

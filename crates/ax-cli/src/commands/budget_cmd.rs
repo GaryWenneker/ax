@@ -26,7 +26,7 @@ pub async fn run_plan(json: bool, project: Option<&Path>) -> Result<(), String> 
     let root = project
         .map(Path::to_path_buf)
         .unwrap_or_else(|| crate::commands::resolve_project_root(None));
-    let orchestration = Box::pin(ax_mcp::orchestration_host::budget_section(&root)).await;
+    let orchestration = ax_mcp::orchestration_budget(&root).await;
     if json {
         println!(
             "{}",

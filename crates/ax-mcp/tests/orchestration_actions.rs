@@ -3,6 +3,7 @@
 //! `workflowDelete`, `afterSeq` on `run`, the overview's window, blocked
 //! runs, workflow approvals and readiness, unknown cost per agent, the real
 //! isolation of the workers and the audit read.
+#![cfg(feature = "orchestration")]
 
 use ax_mcp::remote::orchestration::{definition, tool};
 use serde_json::{json, Value};

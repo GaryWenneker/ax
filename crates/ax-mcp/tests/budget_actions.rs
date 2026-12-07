@@ -3,6 +3,7 @@
 //! text and error instead of failing, and the cost per agent; `limitsSet`
 //! takes `perRunDefaultUsd`; `agents` says unknown cost in words; the agent
 //! preview lists the post-hoc cost cap (U2, U4; scenarios 4, 6-8).
+#![cfg(feature = "orchestration")]
 
 use ax_mcp::remote::orchestration::tool;
 use serde_json::{json, Value};

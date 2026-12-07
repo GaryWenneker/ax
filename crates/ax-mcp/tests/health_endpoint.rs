@@ -1,6 +1,7 @@
 //! SPEC-11 U5: HTTP `/health` reports the readiness of the orchestration
 //! services the server hosts, from their own reports in memory, instead of
 //! a constant. It stays unauthenticated and says nothing about a project.
+#![cfg(feature = "orchestration")]
 use ax_mcp::remote::{
     auth::TokenVerifier,
     config::{OAuthConfig, Project, RemoteConfig},

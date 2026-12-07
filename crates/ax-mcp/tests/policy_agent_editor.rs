@@ -2,6 +2,7 @@
 //! `ax_policy_manage`, which reads the version and refuses a taken id
 //! (`create`) and a stale save (`basedOn`); unknown keys stay in the file,
 //! and an unknown key inside a known section is refused with its name.
+#![cfg(feature = "orchestration")]
 
 use ax_mcp::ToolHandler;
 use serde_json::{json, Value};

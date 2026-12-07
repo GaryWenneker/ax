@@ -27,6 +27,7 @@ pub struct ToolHandler;
 /// variables (`AX_RUN_TOKEN`, `AX_RUN_ID`) is asked, so the owner's own
 /// server pays nothing; the run is then confirmed by the gate (its token,
 /// its process group, or an active run's id).
+#[cfg(feature = "orchestration")]
 async fn run_write_window(
     pool: &sqlx::SqlitePool,
 ) -> Option<(String, ax_orchestrator::sources::WriteWindow)> {
@@ -81,6 +82,7 @@ impl ToolHandler {
     /// writes to specs, plans, approvals and memory is attributed to that
     /// run, so the events it causes cannot trigger its own agent again
     /// (SPEC-09 C5).
+    #[cfg(feature = "orchestration")]
     pub async fn call_tool(ax: &mut Ax, name: &str, params: Value) -> Result<Value, String> {
         let window = run_write_window(ax.db_pool()).await;
         // Boxed: the tool futures are large, and holding one inline next to
@@ -92,6 +94,13 @@ impl ToolHandler {
             }
         }
         result
+    }
+
+    /// Run one tool. Built without the `orchestration` feature there are no
+    /// agent runs, so no write is attributed to one.
+    #[cfg(not(feature = "orchestration"))]
+    pub async fn call_tool(ax: &mut Ax, name: &str, params: Value) -> Result<Value, String> {
+        Box::pin(Self::dispatch_tool(ax, name, params)).await
     }
 
     async fn dispatch_tool(ax: &mut Ax, name: &str, params: Value) -> Result<Value, String> {
@@ -127,11 +136,14 @@ impl ToolHandler {
             "ax_status" => status(ax).await,
             "ax_budget" => budget_tool(ax, params).await,
             "ax_logs" => logs_tool(ax, params).await,
+            #[cfg(feature = "orchestration")]
             "ax_settings" => {
                 // An MCP server an agent run started is part of that run.
                 let identity = ax_orchestrator::gate::detect_local(Some(ax.db_pool())).await;
                 crate::settings_tool::settings_tool_as(ax.project_root(), &params, &identity)
             }
+            #[cfg(not(feature = "orchestration"))]
+            "ax_settings" => crate::settings_tool::settings_tool_local(ax.project_root(), &params),
             "ax_index" => index_tool(ax, params).await,
             "ax_sync" => sync_tool(ax).await,
             "ax_lsp" => lsp_tool(ax, params).await,
@@ -617,7 +629,7 @@ async fn budget_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         "month": ax_usage::budget_month_json(&snapshot),
         // The orchestration limits per scope (SPEC-11 U3); with the module
         // off no orchestrator database is opened.
-        "orchestration": Box::pin(crate::orchestration_host::budget_section(root)).await,
+        "orchestration": crate::orchestration_budget(root).await,
     }))
 }
 
@@ -3225,6 +3237,122 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
     Ok(json!({ "text": text, "agents": rows, "unmanaged": unmanaged, "problems": problems }))
 }
 
+/// What `ax_policy_manage` refuses in a frontmatter before it maps it: a scope
+/// other than project and a root id. `agentValidate {item}` refuses the same
+/// (review 08-2).
+pub fn save_shape_problem(frontmatter: &serde_json::Value) -> Option<String> {
+    if frontmatter
+        .get("scope")
+        .is_some_and(|s| !s.is_null() && s.as_str() != Some("project"))
+    {
+        return Some("only project scope can be saved here".into());
+    }
+    if frontmatter.get("rootId").is_some_and(|v| !v.is_null())
+        || frontmatter.get("root_id").is_some_and(|v| !v.is_null())
+    {
+        return Some("rootId is not accepted; only project scope can be saved".into());
+    }
+    None
+}
+
+/// The orchestration checks around a change of a policy agent: the run gate
+/// (SPEC-05 X13), the orchestration rules of a save (SPEC-04 R3), the audit
+/// of its grants (X15) and what still runs it (R11).
+#[cfg(feature = "orchestration")]
+mod agent_checks {
+    pub use crate::orchestration_host::{
+        agent_usages, audit_policy_grants, check_policy_agent, grants_of, project_agent_stored,
+    };
+
+    pub async fn gate(
+        pool: &sqlx::SqlitePool,
+        action: &str,
+        enabled: Option<bool>,
+    ) -> Result<(), String> {
+        use ax_orchestrator::gate::{self, Operation};
+        let operation = match (action, enabled) {
+            ("set_enabled", Some(true)) => Operation::EnableAgent,
+            ("set_enabled", _) => Operation::DisableAgent,
+            _ => Operation::ChangeAgent,
+        };
+        let identity = gate::detect_local(Some(pool)).await;
+        gate::check(Some(pool), &identity, operation)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn changed(id: &str, current: i64, based_on: i64) -> String {
+        ax_orchestrator::Error::Changed {
+            kind: "agent".into(),
+            id: id.to_string(),
+            current,
+            based_on,
+        }
+        .to_string()
+    }
+}
+
+/// Built without the `orchestration` feature (SPEC-12 V8) there is no agent
+/// run to gate, no orchestration store to check, audit or ask for usages: a
+/// policy agent is checked by the policy engine alone.
+#[cfg(not(feature = "orchestration"))]
+mod agent_checks {
+    use std::path::Path;
+
+    pub async fn gate(
+        _pool: &sqlx::SqlitePool,
+        _action: &str,
+        _enabled: Option<bool>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub async fn check_policy_agent(
+        _pool: &sqlx::SqlitePool,
+        _root: &Path,
+        _frontmatter: &ax_policy::AgentFrontmatter,
+        _body: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// No grants are kept without the module.
+    pub struct NoGrants;
+
+    pub async fn grants_of(_pool: &sqlx::SqlitePool, _root: &Path, _id: &str) -> NoGrants {
+        NoGrants
+    }
+
+    pub async fn audit_policy_grants(
+        _pool: &sqlx::SqlitePool,
+        _root: &Path,
+        _id: &str,
+        _before: &NoGrants,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub async fn project_agent_stored(
+        _pool: &sqlx::SqlitePool,
+        _root: &Path,
+        _id: &str,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    pub async fn agent_usages(
+        _pool: &sqlx::SqlitePool,
+        _root: &Path,
+        _id: &str,
+    ) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    pub fn changed(id: &str, current: i64, based_on: i64) -> String {
+        format!("conflict: agent {id} is at version {current}; the save was based on version {based_on}. Reload it and compare")
+    }
+}
+
 /// `ax_policy_manage` with `kind: "agent"`: the same actions as for a rule or
 /// a skill, and `import` for a file found in the IDE folder.
 async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value, String> {
@@ -3233,16 +3361,12 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
     // The orchestration gate holds here too (SPEC-05 X13): an MCP server an
     // agent run started is part of that run, and a run changes no agent.
     if action != "get" {
-        use ax_orchestrator::gate::{self, Operation};
-        let operation = match (action, params.get("enabled").and_then(Value::as_bool)) {
-            ("set_enabled", Some(true)) => Operation::EnableAgent,
-            ("set_enabled", _) => Operation::DisableAgent,
-            _ => Operation::ChangeAgent,
-        };
-        let identity = gate::detect_local(Some(&pool)).await;
-        gate::check(Some(&pool), &identity, operation)
-            .await
-            .map_err(|error| error.to_string())?;
+        agent_checks::gate(
+            &pool,
+            action,
+            params.get("enabled").and_then(Value::as_bool),
+        )
+        .await?;
     }
     let id_param = || -> Result<String, String> {
         let id = params
@@ -3295,14 +3419,14 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
                 .get("body")
                 .and_then(Value::as_str)
                 .ok_or("item.body is required")?;
-            if let Some(problem) = crate::orchestration_host::save_shape_problem(fm) {
+            if let Some(problem) = save_shape_problem(fm) {
                 return Err(problem);
             }
             let frontmatter = ax_policy::AgentFrontmatter::from_json(fm)?;
             let id = frontmatter.name.clone();
             // The same rules as the orchestration interfaces (SPEC-04 R3).
-            crate::orchestration_host::check_policy_agent(&pool, &root, &frontmatter, body).await?;
-            let grants_before = crate::orchestration_host::grants_of(&pool, &root, &id).await;
+            agent_checks::check_policy_agent(&pool, &root, &frontmatter, body).await?;
+            let grants_before = agent_checks::grants_of(&pool, &root, &id).await;
             // `basedOn`: the version the caller read; a save on an older one
             // is a conflict (SPEC-04 R6), checked under the writer's lock.
             // `create: true`: the id must be free (`exists`, SPEC-08 U10).
@@ -3322,7 +3446,7 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             if create && based_on.is_some() {
                 return Err("create and basedOn cannot be used together: create makes a new id, basedOn changes a stored one".into());
             }
-            if create && crate::orchestration_host::project_agent_stored(&pool, &root, &id).await? {
+            if create && agent_checks::project_agent_stored(&pool, &root, &id).await? {
                 return Err(format!(
                     "exists: agent {id} is stored already; choose another id"
                 ));
@@ -3340,20 +3464,15 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
                     ax_policy::save_agent_based_on(&pool, &root, frontmatter, body, based_on)
                         .await
                         .map_err(|error| match ax_policy::parse_version_conflict(&error) {
-                            Some((current, based_on)) => ax_orchestrator::Error::Changed {
-                                kind: "agent".into(),
-                                id: id.clone(),
-                                current,
-                                based_on,
+                            Some((current, based_on)) => {
+                                agent_checks::changed(&id, current, based_on)
                             }
-                            .to_string(),
                             None => error,
                         })?
                 }
                 (false, None) => ax_policy::save_agent(&pool, &root, frontmatter, body).await?,
             };
-            crate::orchestration_host::audit_policy_grants(&pool, &root, &id, &grants_before)
-                .await?;
+            agent_checks::audit_policy_grants(&pool, &root, &id, &grants_before).await?;
             let verb = if saved.created { "created" } else { "updated" };
             let mut out = answer(format!("agent {id} {verb}"), &id, Some(&saved));
             out["version"] = json!(saved.version);
@@ -3374,7 +3493,7 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
         "delete" => {
             let id = id_param()?;
             // Nothing may lose the agent it runs (SPEC-04 R11).
-            let usages = crate::orchestration_host::agent_usages(&pool, &root, &id).await?;
+            let usages = agent_checks::agent_usages(&pool, &root, &id).await?;
             if !usages.is_empty() {
                 return Err(format!(
                     "agent {id} is still used by {}; change or remove those first",
@@ -3411,19 +3530,12 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             if ax_policy::is_valid_agent_name(&id) && !ax_policy::reached_through_link(&root, &id) {
                 if let Ok(text) = std::fs::read_to_string(&file) {
                     let (frontmatter, body) = ax_policy::parse_agent(&text)?;
-                    crate::orchestration_host::check_policy_agent(
-                        &pool,
-                        &root,
-                        &frontmatter,
-                        &body,
-                    )
-                    .await?;
+                    agent_checks::check_policy_agent(&pool, &root, &frontmatter, &body).await?;
                 }
             }
-            let grants_before = crate::orchestration_host::grants_of(&pool, &root, &id).await;
+            let grants_before = agent_checks::grants_of(&pool, &root, &id).await;
             let saved = ax_policy::import_agent(&pool, &root, &id).await?;
-            crate::orchestration_host::audit_policy_grants(&pool, &root, &id, &grants_before)
-                .await?;
+            agent_checks::audit_policy_grants(&pool, &root, &id, &grants_before).await?;
             Ok(answer(format!("agent {id} imported"), &id, Some(&saved)))
         }
         other => Err(format!(
@@ -3504,7 +3616,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .ok_or("item.body is required")?
                 .to_string();
-            if let Some(problem) = crate::orchestration_host::save_shape_problem(fm) {
+            if let Some(problem) = save_shape_problem(fm) {
                 return Err(problem);
             }
             // The id and any external source file are checked like every caller's.

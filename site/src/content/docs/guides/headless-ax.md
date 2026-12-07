@@ -186,10 +186,10 @@ slim/build.sh linux/amd64
 `slim/build.sh native` runs this cargo command, which you can also run directly; on Windows it is the way to build:
 
 ```bash
-cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication" --profile release-slim
+cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration" --profile release-slim
 ```
 
-`--no-default-features` turns off the `web`, `desktop` and `self-update` features of `ax-cli`; `minimal-grammars` links only the core grammars, and `mimalloc` replaces the platform allocator (musl's malloc is slow under parallel indexing). The `release-slim` profile optimizes for size with fat LTO, one codegen unit, `panic = "abort"` and stripped symbols.
+`--no-default-features` turns off the `web`, `desktop` and `self-update` features of `ax-cli`; `minimal-grammars` links only the core grammars, `mimalloc` replaces the platform allocator (musl's malloc is slow under parallel indexing), `replication` adds `ax server`, and `orchestration` adds agent orchestration (leave it out for a binary without it). The `release-slim` profile optimizes for size with fat LTO, one codegen unit, `panic = "abort"` and stripped symbols.
 
 ## Container image
 

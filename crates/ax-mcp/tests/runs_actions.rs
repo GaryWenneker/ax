@@ -1,6 +1,7 @@
 //! SPEC-11 slice 11-D (U6, U7; scenarios 10 and 11), server side: `runs`
 //! filtered by the server with a cursor, `run` with its detail fields and a
 //! log limit, and `runReplay` with its gate and audit.
+#![cfg(feature = "orchestration")]
 
 use ax_mcp::remote::orchestration::{definition, remote_tool, tool};
 use ax_orchestrator::gate::Identity;

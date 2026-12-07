@@ -39,6 +39,7 @@ pub mod memory_manage;
 pub mod neural;
 pub mod node;
 pub mod offload;
+#[cfg(feature = "orchestration")]
 pub mod orch;
 pub mod path;
 pub mod plugins_cmd;

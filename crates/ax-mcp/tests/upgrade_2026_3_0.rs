@@ -20,6 +20,7 @@
 //! there, for the check with the previous binary (EVIDENCE-11, 11-E).
 //!
 //! This binary holds one test: it sets `AX_HOME_DIR` for the process.
+#![cfg(feature = "orchestration")]
 
 use ax_mcp::orchestration_host::policy_definitions;
 use ax_orchestrator::settings::{ConfigFiles, ModuleSource};

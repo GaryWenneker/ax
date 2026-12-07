@@ -1,5 +1,6 @@
 //! SPEC-05 slice 05-F: an agent run's context comes from the preflight engine
 //! (scenarios 22 and 25, the engine side).
+#![cfg(feature = "orchestration")]
 
 use ax_core::Ax;
 use ax_mcp::orchestration_host::AxContext;

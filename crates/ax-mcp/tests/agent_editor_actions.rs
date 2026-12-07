@@ -1,6 +1,6 @@
 //! SPEC-08 U3, U4, U9: the reads behind the structured agent editor:
 //! `agentPreview`, `agentValidate` and `contextOptions` on `ax_orchestration`.
-
+#![cfg(feature = "orchestration")]
 #![allow(dead_code)]
 
 use ax_mcp::remote::orchestration::tool;

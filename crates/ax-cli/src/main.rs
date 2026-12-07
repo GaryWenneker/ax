@@ -670,26 +670,34 @@ enum Commands {
         action: Option<BudgetAction>,
     },
     /// Agent definitions, sync and runs; Pi agent economics and optimization advice
+    #[cfg_attr(
+        not(feature = "orchestration"),
+        command(about = "Pi agent economics and optimization advice")
+    )]
     Agent {
         #[command(subcommand)]
         action: AgentAction,
     },
     /// Schedules: when an agent or a workflow runs
+    #[cfg(feature = "orchestration")]
     Schedule {
         #[command(subcommand)]
         action: commands::orch::ScheduleCommand,
     },
     /// Events that can start schedules: record one, or list them
+    #[cfg(feature = "orchestration")]
     Event {
         #[command(subcommand)]
         action: commands::orch::EventCommand,
     },
     /// Workflows: several agents in a validated graph
+    #[cfg(feature = "orchestration")]
     Workflow {
         #[command(subcommand)]
         action: commands::orch::WorkflowCommand,
     },
     /// The orchestration audit trail, newest first: who changed, started or stopped what
+    #[cfg(feature = "orchestration")]
     Audit {
         #[arg(
             long,
@@ -701,17 +709,20 @@ enum Commands {
         json: bool,
     },
     /// Runs of agents: list, inspect, logs, cancel, retry, kill switch
+    #[cfg(feature = "orchestration")]
     #[command(name = "run")]
     AgentRuns {
         #[command(subcommand)]
         action: commands::orch::RunCommand,
     },
     /// Vendors and what ax can do with each
+    #[cfg(feature = "orchestration")]
     Vendor {
         #[command(subcommand)]
         action: commands::orch::VendorCommand,
     },
     /// Workers that execute runs
+    #[cfg(feature = "orchestration")]
     Worker {
         #[command(subcommand)]
         action: commands::orch::WorkerCommand,
@@ -1133,6 +1144,7 @@ enum BudgetAction {
 
 #[derive(Subcommand)]
 enum AgentAction {
+    #[cfg(feature = "orchestration")]
     #[command(flatten)]
     Registry(commands::orch::AgentCommand),
     /// Session, turn, model, and tool token economics
@@ -2532,6 +2544,7 @@ async fn async_main() {
     let busy_notice = spawn_busy_notice(&cli.command);
     // A command an agent run calls that writes specs, plans, approvals or
     // memory: what it writes is the run's (SPEC-09 C5).
+    #[cfg(feature = "orchestration")]
     let attribution = match cmd_name.as_deref() {
         Some(name) if commands::orch::writes_attributable(name) => {
             commands::orch::run_write_window().await
@@ -3299,14 +3312,22 @@ async fn async_main() {
             verify,
             json,
         }) => commands::bootstrap::run(path, dry_run, verify, json),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Schedule { action }) => commands::orch::run_schedule(action).await,
+        #[cfg(feature = "orchestration")]
         Some(Commands::AgentRuns { action }) => commands::orch::run_run(action).await,
+        #[cfg(feature = "orchestration")]
         Some(Commands::Event { action }) => commands::orch::run_event(action).await,
+        #[cfg(feature = "orchestration")]
         Some(Commands::Workflow { action }) => commands::orch::run_workflow(action).await,
+        #[cfg(feature = "orchestration")]
         Some(Commands::Audit { limit, json }) => commands::orch::run_audit(limit, json).await,
+        #[cfg(feature = "orchestration")]
         Some(Commands::Vendor { action }) => commands::orch::run_vendor(action).await,
+        #[cfg(feature = "orchestration")]
         Some(Commands::Worker { action }) => commands::orch::run_worker(action).await,
         Some(Commands::Agent { action }) => match action {
+            #[cfg(feature = "orchestration")]
             AgentAction::Registry(command) => commands::orch::run_agent(command).await,
             AgentAction::Economics {
                 path,
@@ -3515,6 +3536,7 @@ async fn async_main() {
     if let Some(notice) = busy_notice {
         notice.abort();
     }
+    #[cfg(feature = "orchestration")]
     if let Some((pool, run, window)) = attribution {
         if let Err(error) = window.attribute(&pool, &run).await {
             tracing::warn!("the writes of run {run} were not attributed: {error}");
@@ -3770,12 +3792,19 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Costs { .. }) => Some("costs".into()),
         Some(Commands::Budget { .. }) => Some("budget".into()),
         Some(Commands::Agent { .. }) => Some("agent".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Schedule { .. }) => Some("schedule".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::AgentRuns { .. }) => Some("run".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Event { .. }) => Some("event".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Workflow { .. }) => Some("workflow".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Audit { .. }) => Some("audit".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Vendor { .. }) => Some("vendor".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Worker { .. }) => Some("worker".into()),
         Some(Commands::Bootstrap { .. }) => Some("bootstrap".into()),
         Some(Commands::DocsCatalog { .. }) => Some("docs-catalog".into()),

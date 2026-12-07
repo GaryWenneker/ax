@@ -117,12 +117,18 @@ jobs:
   headless-build:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
-    name: headless-check-${{ matrix.os }}
+    name: headless-check-${{ matrix.os }}${{ matrix.orchestration == 'without' && '-no-orchestration' || '' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
+        orchestration: [with]
+        # SPEC-12 V8: the headless feature set without `orchestration` links no
+        # orchestration crate and has no orchestration commands or MCP tool.
+        include:
+          - os: ubuntu-latest
+            orchestration: without
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -130,9 +136,19 @@ jobs:
         with:
           shared-key: ci-headless
       - name: The headless feature set compiles on this system
-        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication"
+        if: matrix.orchestration == 'with'
+        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration"
       - name: It also compiles without replication
-        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc"
+        if: matrix.orchestration == 'with'
+        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc orchestration"
+      - name: Without orchestration no orchestration crate is in the dependency tree
+        if: matrix.orchestration == 'without'
+        run: bash docs/specs/agent-orchestration-overhaul/evidence/12/feature-check.sh
+      - name: Without orchestration it builds, and the binary has no orchestration command or tool
+        if: matrix.orchestration == 'without'
+        run: |
+          cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication"
+          bash docs/specs/agent-orchestration-overhaul/evidence/12/feature-smoke.sh target-dev/debug/ax
 
   admin-ui:
     name: ax-admin-interface

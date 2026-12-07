@@ -2,6 +2,7 @@
 //! `limits` returns scoped limits (scope, target, period) in 11-A's report
 //! shape; the limits of before 11-B are migrated once; with the module off
 //! the budget section reads no orchestrator database (master N1).
+#![cfg(feature = "orchestration")]
 
 use ax_mcp::remote::orchestration::tool;
 use serde_json::{json, Value};

@@ -1,6 +1,7 @@
 //! SPEC-07 U4, `cli-mcp-parity`: the CLI has the operations phase 07 adds to
 //! the admin's `ax_orchestration`: `--create` and `--based-on` on the
 //! schedule and workflow saves, `ax workflow delete` and `ax audit`.
+#![cfg(feature = "orchestration")]
 
 mod common;
 

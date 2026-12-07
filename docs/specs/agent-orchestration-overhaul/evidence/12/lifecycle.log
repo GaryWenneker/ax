@@ -1,0 +1,311 @@
+lifecycle: ax 2026.3.0 (headless), stand-in claude 0.0.0 (stand-in)
+# recorded: 2026-12-07T10:07:40Z
+# os: Linux x86_64
+$ ax init . (output not logged)
+# ax init exit 0
+step 1 fresh-install: PASS - ax init exit 0, project store created
+# ax init (upgrade project) exit 0
+# 2026.3.0 fixture loaded: 18 orch_ tables
+# rows before (agents,revisions,runs,events,logs,old audit): 1,2,2,1,1,1
+$ ax run list
+agent orchestration is off on this machine. Only reading and stopping what is stored work while it is off.
+
+thread 'sqlx-sqlite-worker-4' (20772) panicked at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sqlx-sqlite-0.9.1/src/row.rs:43:51:
+index out of bounds: the len is 37 but the index is 37
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+   1: core::panicking::panic_fmt
+   2: core::panicking::panic_bounds_check
+   3: <usize as core::slice::index::SliceIndex<[sqlx_sqlite::column::SqliteColumn]>>::index
+   4: <alloc::vec::Vec<sqlx_sqlite::column::SqliteColumn> as core::ops::index::Index<usize>>::index
+   5: <sqlx_sqlite::row::SqliteRow>::current
+   6: <sqlx_sqlite::connection::execute::ExecuteIter as core::iter::traits::iterator::Iterator>::next
+   7: <sqlx_sqlite::connection::worker::ConnectionWorker>::establish::{closure#0}::{closure#0}
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+(exit 0)
+$ ax agent run reviewer --prompt while off --no-wait
+[err] orchestration is off: agent orchestration is off on this machine. Turn it on under Settings > Optional modules, or with `ax settings set orchestration.enabled=true`
+(exit 1)
+$ ax settings set orchestration.enabled=true
+Changed: orchestration.enabled
+Agent orchestration is on for this project.
+(exit 0)
+# rows after (agents,revisions,runs,events,logs,old audit): 1,2,2,1,1,1; schema step 17
+$ ax run budget
+Orchestration limits (UTC periods):
+  project: runs per UTC day: 0 of 10 used, 10 remaining (hard)
+  project: cost per UTC day: $0.00 of $5.00 used, $5.00 remaining (hard)
+  project: cost per calendar month (UTC): $0.00 of $40.00 used, $40.00 remaining (hard)
+  installation: cost per calendar month (UTC): $0.00 of $50.00 used, $50.00 remaining (hard)
+  per-run cost cap (post-hoc): each agent's own cap, checked after the run against the cost the runtime reported; a run is not stopped when it passes it (estimate)
+Cost per agent, every attempt:
+  reviewer: $1.50 + 1 unknown
+(exit 0)
+step 2 upgrade: FAIL - off: run refused (exit 1), run list exit 0 showed 0 of 2 stored runs (sqlx worker panic: yes), orch_ tables unchanged: no, schema steps recorded while off: 1; on: rows 1,2,2,1,1,1 -> 1,2,2,1,1,1, schema step 17
+$ ax agent migrate --dry-run --json
+{
+  "dryRun": true,
+  "items": [
+    {
+      "agent": "reviewer",
+      "kind": "agent",
+      "outcome": "imported",
+      "version": 2
+    }
+  ],
+  "adopted": []
+}
+(exit 0)
+$ ax agent migrate --json
+{
+  "dryRun": false,
+  "items": [
+    {
+      "agent": "reviewer",
+      "kind": "agent",
+      "outcome": "imported",
+      "version": 2
+    }
+  ],
+  "adopted": [],
+  "backup": "<work>/upg/.ax/backups/agent-migrate-1796638063550.json"
+}
+(exit 0)
+$ ax agent migrate --dry-run --json
+{
+  "dryRun": true,
+  "items": [
+    {
+      "agent": "reviewer",
+      "kind": "agent",
+      "outcome": "merged",
+      "version": 2
+    }
+  ],
+  "adopted": []
+}
+(exit 0)
+$ ax agent list
+reviewer                     project v2    enabled   mock       Reviewer
+(exit 0)
+step 3 migration: PASS - dry run names reviewer (imported), migration exit 0, .agents/agents/reviewer.md present, second dry run imports nothing
+$ ax mcp remote serve --config remote.json --port 0 (background, log <work>/remote-1.log)
+$ ax settings get
+
+[agent]
+ui.verbose_mcp = false
+context.budgetTokens = null
+ui.timezone = ""
+
+[reviews]
+reviews.commentLanguage = "en"
+
+[ship]
+ship.target_branch = "main"
+quality_gate.tests.runner = "cargo test"
+quality_gate.index_mode = "incremental"
+
+[provider]
+remote.provider = "azure_devops"
+remote.azure_devops.org = "your-org"
+remote.azure_devops.project = "your-project"
+remote.azure_devops.repo_id = "your-repo-uuid"
+remote.azure_devops.token_env = "AZDO_PAT"
+
+[ship]
+ship.web_port = 7070
+ship.git_roots = ""
+
+[policy]
+policy.sync = false
+policy.requireReview = false
+policy.storage = "files"
+policy.agentsDir = ".agents"
+
+[modules]
+orchestration.enabled = false  (whole machine)
+orchestration.autoStart = true  (whole machine)
+orchestration.maxConcurrency = 1  (whole machine)
+orchestration.defaultRuntime = ""  (whole machine)
+orchestration.defaultTimeoutSecs = 900  (whole machine)
+orchestration.defaultMaxTurns = null  (whole machine)
+orchestration.defaultMaxCostUsd = null  (whole machine)
+orchestration.monthlyLimitUsd = null  (whole machine)
+orchestration.project.enabled = true
+orchestration.project.maxConcurrency = null
+
+Agent orchestration is off: agent orchestration is off on this machine.
+(exit 0)
+$ ax event emit custom.lifecycle --payload {"while":"off"}
+[err] orchestration is off: agent orchestration is off on this machine. Turn it on under Settings > Optional modules, or with `ax settings set orchestration.enabled=true`
+(exit 1)
+step 4 default-off: PASS - server up; 'orchestration.enabled = false  (whole machine)'; event emit refused (exit 1); no orch_ table, no lease
+$ ax settings set orchestration.enabled=true
+Changed: orchestration.enabled
+Agent orchestration is on for this project.
+(exit 0)
+$ ax settings get
+
+[agent]
+ui.verbose_mcp = false
+context.budgetTokens = null
+ui.timezone = ""
+
+[reviews]
+reviews.commentLanguage = "en"
+
+[ship]
+ship.target_branch = "main"
+quality_gate.tests.runner = "cargo test"
+quality_gate.index_mode = "incremental"
+
+[provider]
+remote.provider = "azure_devops"
+remote.azure_devops.org = "your-org"
+remote.azure_devops.project = "your-project"
+remote.azure_devops.repo_id = "your-repo-uuid"
+remote.azure_devops.token_env = "AZDO_PAT"
+
+[ship]
+ship.web_port = 7070
+ship.git_roots = ""
+
+[policy]
+policy.sync = false
+policy.requireReview = false
+policy.storage = "files"
+policy.agentsDir = ".agents"
+
+[modules]
+orchestration.enabled = true  (whole machine)
+orchestration.autoStart = true  (whole machine)
+orchestration.maxConcurrency = 1  (whole machine)
+orchestration.defaultRuntime = ""  (whole machine)
+orchestration.defaultTimeoutSecs = 900  (whole machine)
+orchestration.defaultMaxTurns = null  (whole machine)
+orchestration.defaultMaxCostUsd = null  (whole machine)
+orchestration.monthlyLimitUsd = null  (whole machine)
+orchestration.project.enabled = true
+orchestration.project.maxConcurrency = null
+
+Agent orchestration is on for this project.
+(exit 0)
+step 5 activation: PASS - ax settings set orchestration.enabled=true exit 0; 'orchestration.enabled = true  (whole machine)'; 'orchestration.autoStart = true  (whole machine)' (the default)
+# lease: remote-mcp-20927-c4663121|remote-mcp|1|1 after 2s
+$ ax agent create <work>/agent.yaml
+Created life v1 (project, disabled).
+(exit 0)
+$ ax agent enable life
+life is enabled.
+(exit 0)
+$ ax schedule create <work>/once.yaml --create
+life-once                paused   agent life                     next 2026-12-07 10:07 +00:00 UTC
+  Once, at 2026-12-07 10:07 +00:00 UTC
+It is paused. Start it with `ax schedule resume life-once`.
+(exit 0)
+$ ax schedule resume life-once
+life-once                active   agent life                     next 2026-12-07 10:07 +00:00 UTC
+  Once, at 2026-12-07 10:07 +00:00 UTC
+(exit 0)
+# schedule run: 226fa9e6|completed|schedule
+step 6 auto-start: PASS - lease taken 2s after activation, no ax schedule serve; once schedule fired, run completed (226fa9e6|completed|schedule)
+$ ax settings set orchestration.enabled=false
+Changed: orchestration.enabled
+Agent orchestration is off: agent orchestration is off on this machine.
+(exit 0)
+# lease: remote-mcp-20927-c4663121|remote-mcp|1|0
+$ ax worker status
+orchestration off on linux x86_64; runtimes: claude
+service: not running (last held by remote-mcp-20927-c4663121)
+(exit 0)
+step 7 deactivation: PASS - lease released while the server keeps running
+$ ax settings set orchestration.enabled=true
+Changed: orchestration.enabled
+Agent orchestration is on for this project.
+(exit 0)
+# lease before SIGTERM: remote-mcp-20927-c4663121|remote-mcp|2|1
+# server exit 0 after 0s
+ax orchestration [<work>/fresh] remote-mcp: agent orchestration is off on this machine: 0 waiting runs cancelled, 0 running runs asked to stop
+ax orchestration [<work>/fresh] remote-mcp: service: Stopped { reason: "agent orchestration is off on this machine" }
+ax orchestration [<work>/fresh] remote-mcp: service: Running { since: 1796638080021, fencing: 2 }
+ax orchestration [<work>/fresh] remote-mcp: service: Stopping
+ax orchestration [<work>/fresh] remote-mcp: service: Stopped { reason: "stopped" }
+step 8 shutdown: PASS - SIGTERM: exit 0 after 0s, lease released
+$ ax agent create <work>/slow.yaml
+Created slow v1 (project, disabled).
+(exit 0)
+$ ax agent enable slow
+slow is enabled.
+(exit 0)
+$ ax mcp remote serve --config remote.json --port 0 (background, log <work>/remote-2.log)
+$ ax agent run slow --prompt slow please --no-wait --json
+{
+  "id": "be0c1f62c6d648eba8e023076e000e59",
+  "agentId": "slow",
+  "agentVersion": 2,
+  "vendor": "claude",
+  "model": null,
+  "state": "queued",
+  "prompt": "slow please",
+  "triggerKind": "manual",
+  "triggerRef": "cli",
+  "scheduleId": null,
+  "workflowRunId": null,
+  "nodeId": null,
+  "correlationId": "be0c1f62c6d648eba8e023076e000e59",
+  "acceptUnenforced": false,
+  "eventDepth": 0,
+  "replayOf": null,
+  "replayMode": null,
+  "attempt": 1,
+  "leaseOwner": null,
+  "leaseExpiresAt": null,
+  "fencing": 0,
+  "snapshotHash": null,
+  "workdir": null,
+  "exitCode": null,
+  "error": null,
+  "output": null,
+  "costUsd": null,
+  "costKind": "unknown",
+  "turns": null,
+  "vendorSession": null,
+  "createdAt": 1796638081299,
+  "startedAt": null,
+  "endedAt": null
+}
+(exit 0)
+# slow run: be0c1f62c6d648eba8e023076e000e59
+# state before the crash: running
+# after the crash the agent's process still runs (until recovery)
+$ ax mcp remote serve --config remote.json --port 0 (background, log <work>/remote-3.log)
+# timed out after 60s waiting for: grep -q local_url '<work>/remote-3.log'
+$ ax mcp remote serve --config remote.json --port 0 (background, log <work>/remote-3.log)
+# restarted: 0 after 63s
+# after recovery: run unknown_outcome, lease remote-mcp-22507-9c7e724d|remote-mcp|4|1, 66s after the restart began
+$ ax run show be0c1f62c6d648eba8e023076e000e59
+run be0c1f62c6d648eba8e023076e000e59 of slow is unknown_outcome
+  agent revision: v2
+  runtime: claude; model: the runtime's default
+  trigger: manual (cli)
+  cost: unknown
+  snapshot: 581650e6bdcd4edddfc0645bb0099315715146467138d06bc7baccdff7ce846a (manifest fa121ac9977a4129b828c496267216b8)
+  1796638081300 pending              trigger: manual
+  1796638081301 queued               queued
+  1796638081552 preparing            claimed by remote-mcp-21560-fbecbf6b
+  1796638082435 running              started
+  1796638147943 unknown_outcome      the worker's lease expired
+(exit 0)
+step 9 recovery: PASS - new server leads again; run unknown_outcome, process tree stopped, not run again (66s)
+== lifecycle summary (ax 2026.3.0 (headless), Linux x86_64) ==
+#  step            result detail
+1  fresh-install   PASS  ax init exit 0, project store created
+2  upgrade         FAIL  off: run refused (exit 1), run list exit 0 showed 0 of 2 stored runs (sqlx worker panic: yes), orch_ tables unchanged: no, schema steps recorded while off: 1; on: rows 1,2,2,1,1,1 -> 1,2,2,1,1,1, schema step 17
+3  migration       PASS  dry run names reviewer (imported), migration exit 0, .agents/agents/reviewer.md present, second dry run imports nothing
+4  default-off     PASS  server up; 'orchestration.enabled = false  (whole machine)'; event emit refused (exit 1); no orch_ table, no lease
+5  activation      PASS  ax settings set orchestration.enabled=true exit 0; 'orchestration.enabled = true  (whole machine)'; 'orchestration.autoStart = true  (whole machine)' (the default)
+6  auto-start      PASS  lease taken 2s after activation, no ax schedule serve; once schedule fired, run completed (226fa9e6|completed|schedule)
+7  deactivation    PASS  lease released while the server keeps running
+8  shutdown        PASS  SIGTERM: exit 0 after 0s, lease released
+9  recovery        PASS  new server leads again; run unknown_outcome, process tree stopped, not run again (66s)
+8 of 9 steps passed

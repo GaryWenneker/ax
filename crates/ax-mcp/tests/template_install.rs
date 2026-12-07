@@ -1,6 +1,7 @@
 //! SPEC-06 slice 06-E, scenario 8: a template installs as a policy agent,
 //! disabled and with no permissions; its vendor is the machine's
 //! `orchestration.defaultRuntime` when one is set, else none.
+#![cfg(feature = "orchestration")]
 
 use ax_mcp::orchestration_host::policy_definitions;
 use ax_orchestrator::settings::status_from;

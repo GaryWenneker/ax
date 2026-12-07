@@ -740,13 +740,17 @@ pub async fn run(path: &Path, options: RunOptions) -> Result<(), String> {
         .collect();
     // Agent orchestration runs on this node when the module is on: the
     // service never leads on a Replica (it checks the role itself).
-    let roots: Vec<_> = state
-        .config
-        .projects
-        .iter()
-        .map(|p| p.path.clone())
-        .collect();
-    let orchestration = ax_mcp::orchestration_host::Services::start(&roots, "server").await;
+    #[cfg(feature = "orchestration")]
+    let orchestration = {
+        let roots: Vec<_> = state
+            .config
+            .projects
+            .iter()
+            .map(|p| p.path.clone())
+            .collect();
+        ax_mcp::orchestration_host::Services::start(&roots, "server").await
+    };
+    #[cfg(feature = "orchestration")]
     let orchestration_stopper = orchestration.stopper();
     let result = axum::serve(
         listener,
@@ -759,11 +763,13 @@ pub async fn run(path: &Path, options: RunOptions) -> Result<(), String> {
         } else {
             tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate() => {} }
         }
+        #[cfg(feature = "orchestration")]
         orchestration_stopper.signal();
     })
     .await
     .map_err(|e| e.to_string());
     let _ = shutdown.send(true);
+    #[cfg(feature = "orchestration")]
     orchestration.stop().await;
     if let Some(task) = control_task {
         let _ = task.await;

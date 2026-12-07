@@ -6,6 +6,7 @@
 //! The variable is set only on a child process (this test binary re-run as
 //! `probe_remember_as_a_run`), so no test in this process sees it and no
 //! environment lock is needed.
+#![cfg(feature = "orchestration")]
 
 use ax_mcp::ToolHandler;
 use serde_json::json;

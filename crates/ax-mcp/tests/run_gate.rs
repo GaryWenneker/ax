@@ -1,6 +1,7 @@
 //! SPEC-05 X13, review round 1 finding 1: the policy interface holds the
 //! orchestration gate too. A process inside a run, with `AX_RUN_ID` and
 //! `AX_RUN_TOKEN` unset, cannot enable an agent through `ax_policy_manage`.
+#![cfg(feature = "orchestration")]
 
 use ax_mcp::orchestration_host::policy_definitions;
 use ax_mcp::ToolHandler;
