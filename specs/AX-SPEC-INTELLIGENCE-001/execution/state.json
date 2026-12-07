@@ -539,7 +539,7 @@
     },
     "P07": {
       "title": "Reflection dataset generation",
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "steps": {
         "A": "NOT_STARTED",
         "B": "NOT_STARTED",
@@ -549,7 +549,8 @@
         "F": "NOT_STARTED",
         "G": "NOT_STARTED",
         "H": "NOT_STARTED"
-      }
+      },
+      "plan": "plans/P07-plan.md"
     },
     "P08": {
       "title": "Optional training runtime and MeMo research prototype",
