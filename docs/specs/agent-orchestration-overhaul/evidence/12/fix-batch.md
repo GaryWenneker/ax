@@ -330,3 +330,45 @@ The focus lap story had not run past D1 in phase 12 (`browser-pass.md`, runs 3 t
 | `admin.spec.ts` (full file, after `npx vite build` and `cargo build -p ax-admin`) | 29 of 29 passed in 4 full runs with the final spec. One more run stopped at the known A6/E9 flake (`browser-pass.md` F1). |
 
 `crates/ax-admin/web-ui/test-results` was removed; evidence 07 to 11 had no changes to restore.
+
+## Part 3: defects found by the 12-H mutation triage and the 11-P5 follow-up
+
+### RD-7. The redactor let three kinds of secret through (real defect: secret leak)
+
+Found by triaging the surviving mutants of `crates/ax-utils/src/redact.rs` (103 tested, 27 missed).
+
+- (a) `Authorization: Basic <base64>` inside a quoted curl header (`-H "Authorization: Basic …"`) was kept: the marker began with a quote and was not recognised.
+- (b) A credential query parameter other than `password`, `token` or `api_key` was kept (`?page=1&client_secret=…`).
+- (c) `Authorization:Bearer <token>` with no space after the colon masked the scheme word and kept the token.
+- Fix: leading quotes are stripped before the marker check, `Bearer`/`Basic` glued to the colon stays a marker, and query strings are redacted per parameter (each secret-key value becomes `[redacted]`; other parameters, `#` fragments and quotes stay). A closing quote, bracket, comma or semicolon after a marked value is kept.
+- Tests: 4 new unit tests in `redact.rs`; `crates/ax-utils/tests/redact_mutants.rs` (17 tests from the triage). Of the 27 missed mutants, 26 are now killed; 1 is equivalent (`redact.rs:296:16`) and 1 timed out because the mutant hangs (`291:29`).
+- Docs: `guides/memory.md` and `guides/mcp-quality.md` list the quoted header and the query parameters.
+
+### RD-8. ax-memory writes beside another writer failed at once (real defect: unmet spec requirement)
+
+- A deferred transaction that reads before it writes fails with `database is locked` at once when another connection holds the write lock; the busy timeout does not apply. Affected: `brain.rs` `capture_graph_episodes`, `turns.rs` `prune_turns` and `link_turn_conversations` (an UPDATE of `memories` fires the FTS trigger, which reads first on a cold connection).
+- Fix: these use `BEGIN IMMEDIATE`; `store.rs` `delete_with_dependents` too, as hardening.
+- Tests: `crates/ax-memory/tests/write_wait.rs` (7 tests). Before the fix 3 were red in 3 of 3 runs; after it all pass.
+- Left open (pink gate): the public `capture_graph_episodes_on` takes the caller's connection; a caller that wraps it in a deferred `BEGIN` keeps the hazard.
+
+### 12-H tests with no defect
+
+- `crates/ax-orchestrator/tests/gate.rs`: 4 tests for the gate mutants (9 missed of 59, all killed).
+- `crates/ax-orchestrator/tests/budget_mutants.rs`: 15 tests for the ledger and limit mutants (41 missed of 112 plus a re-run of 34, all killed). A reservation exactly at a money limit fits; the spec is silent and code and test agree. `PeriodLimits::limits_money` has no caller (dead code).
+
+### Other changes in this batch
+
+- `record-e2e.sh` step 11: the replay passes `--accept-unenforced`, which the command needs for a run whose limits were not enforced.
+- The revision notes of SPEC-09, SPEC-10 and SPEC-11 record the owner's approval of 2026-12-07.
+
+### Part 3 gates (`gates.sh`, then `cargo test -p ax-utils -p ax-memory`)
+
+| Gate | Result |
+|---|---|
+| fmt, clippy (3 runs) | clean |
+| Rust tests (ax-orchestrator, ax-mcp, ax-policy, ax-usage) | 2334 passed, 1 failed: `ax-policy agents::tests::a_policy_file_that_cannot_be_removed_is_named`, which fails only as root |
+| npm test, tsc, vite | 658 passed; clean; built |
+| `ax version` | `ax 2026.3.0 (headless)` |
+| e2e orchestration-views / orchestration / modules / admin / workflow-designer | 84 / 30 / 3 / 29 / 62 passed |
+| feature-check, feature-smoke | 0, 0 |
+| ax-utils, ax-memory | all passed except `folder_sync s7_unreadable_files_and_folders_keep_their_memories`, which fails as root (`chmod 0` does not stop root): environment |

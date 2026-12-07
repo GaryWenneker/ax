@@ -413,7 +413,9 @@ record 10 timeout "$timeout_id" "$(jget "$work/timeout.json" 'd["state"]')" time
 # ---- 11 replay ------------------------------------------------------------------
 replay_id=""; replay_state=""
 if [[ -n "$manual_id" ]]; then
-  axj "$work/replay.json" run replay "$manual_id" --json >/dev/null
+  # The replay of a real runtime run needs the same acceptance as its start
+  # (RD-5): the runtime enforces no tool or path limits of its own.
+  axj "$work/replay.json" run replay "$manual_id" --accept-unenforced --json >/dev/null
   replay_id=$(jget "$work/replay.json" 'd["id"]')
   replay_state=$(jget "$work/replay.json" 'd["state"]')
   note "replay error: $(jget "$work/replay.json" 'd["error"]')"

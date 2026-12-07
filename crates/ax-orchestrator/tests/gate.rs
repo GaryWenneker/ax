@@ -373,6 +373,178 @@ async fn a_borrowed_run_id_names_no_run() {
     }
 }
 
+/// Mark a queued run as running, as a worker does once it has started it,
+/// without starting a process (so no process group is recorded for it).
+async fn activate(f: &Fixture, run_id: &str) {
+    sqlx::query("UPDATE orch_runs SET state = 'running' WHERE id = ?1")
+        .bind(run_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+}
+
+/// A run whose id cannot be told is refused anything above `read` and
+/// `run-self` like any run, with the run's refusal. Only `run-self` gets the
+/// explanation that its id is unknown.
+#[tokio::test]
+async fn a_run_with_an_unknown_id_is_refused_operator_work_as_a_run() {
+    let unknown = Identity::Run { run: None };
+    for (operation, message) in [
+        (
+            Operation::KillSwitchOff,
+            "a run cannot turn the kill switch off; ask an operator",
+        ),
+        (
+            Operation::ChangeAgent,
+            "a run cannot change an agent; ask an operator",
+        ),
+    ] {
+        let refused = gate::check(None, &unknown, operation).await.unwrap_err();
+        assert!(matches!(refused, Error::Refused(_)), "{refused:?}");
+        assert_eq!(refused.to_string(), message);
+    }
+}
+
+/// A process that carries the `AX_RUN_ID` of an active run, without a token
+/// and outside that run's process group, is that run: nothing else names a
+/// run, and the run is active. It may not lift the kill switch or do other
+/// operator work, and an event it emits names the run as its cause.
+#[tokio::test]
+async fn a_process_carrying_the_id_of_an_active_run_is_that_run_and_may_not_lift_its_gates() {
+    let f = fixture().await;
+    let queued = queue(&f).await;
+    activate(&f, &queued.id).await;
+    let out = f.dir.path().join("carried.json");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "probe_identity_inside_a_run",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env_remove(gate::TOKEN_VAR)
+        .env("AX_RUN_ID", &queued.id)
+        .env(PROBE_OUT, &out)
+        .env(PROBE_DB, f.dir.path().join("ax.db"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(report["isRun"], json!(true), "{report}");
+    assert_eq!(report["run"], json!(queued.id), "{report}");
+    assert_eq!(
+        report["lift"],
+        json!("a run cannot turn the kill switch off; ask an operator"),
+        "{report}"
+    );
+    assert_eq!(report["eventCause"], json!(queued.id), "{report}");
+    assert_eq!(report["eventDepth"], json!(1), "{report}");
+    for key in ["approve", "enable", "pause"] {
+        assert!(
+            report[key]
+                .as_str()
+                .is_some_and(|text| text.starts_with("a run cannot")),
+            "{key}: {report}"
+        );
+    }
+}
+
+/// Start the identity probe from `script`, run by `sh` as the leader of a
+/// process group of its own whose environment carries `run_id` as
+/// `AX_RUN_ID`. The probe itself runs with both run variables unset.
+#[cfg(target_os = "linux")]
+fn lead_group(f: &Fixture, run_id: &str, out: &Path, script: &str) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    std::process::Command::new("sh")
+        .args(["-c", script])
+        .env_remove(gate::TOKEN_VAR)
+        .env("AX_RUN_ID", run_id)
+        .env(PROBE_OUT, out)
+        .env(PROBE_DB, f.dir.path().join("ax.db"))
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// The probe, started by a shell with both run variables unset.
+#[cfg(target_os = "linux")]
+fn probe_command() -> String {
+    format!(
+        "env -u AX_RUN_ID -u AX_RUN_TOKEN '{}' probe_identity_inside_a_run --exact --nocapture \
+         --test-threads=1 >/dev/null 2>&1",
+        std::env::current_exe().unwrap().display()
+    )
+}
+
+/// A process with both run variables unset, in a process group whose leader
+/// was started with the id of an active run, is that run even when no group
+/// is recorded for the run (as before a worker records it): the leader's
+/// environment names it and the store says the run is active.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_process_led_by_an_active_runs_runtime_is_that_run_with_its_variables_unset() {
+    let f = fixture().await;
+    let queued = queue(&f).await;
+    activate(&f, &queued.id).await;
+    let out = f.dir.path().join("led.json");
+    // `; status=$?` keeps the shell from replacing itself with the probe, so
+    // the leader keeps its environment.
+    let script = format!("{}; status=$?; exit $status", probe_command());
+    let status = lead_group(&f, &queued.id, &out, &script).wait().unwrap();
+    assert!(status.success());
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(report["isRun"], json!(true), "{report}");
+    assert_eq!(report["run"], json!(queued.id), "{report}");
+    assert_eq!(report["eventCause"], json!(queued.id), "{report}");
+}
+
+/// When the leader of the group has exited, a live member of the group that
+/// was started with the run's id names the run. A process of that group with
+/// both run variables unset is that run, never the owner.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_process_whose_group_leader_is_gone_is_the_run_its_group_members_name() {
+    let f = fixture().await;
+    let queued = queue(&f).await;
+    activate(&f, &queued.id).await;
+    let out = f.dir.path().join("orphaned.json");
+    let go = f.dir.path().join("go");
+    let done = f.dir.path().join("done");
+    // A member that keeps the run id, and the probe, which starts only once
+    // the leader is gone.
+    let script = format!(
+        "sleep 30 & (while [ ! -e '{go}' ]; do sleep 0.05; done; {probe}; echo done > '{done}') & exit 0",
+        go = go.display(),
+        done = done.display(),
+        probe = probe_command()
+    );
+    let mut leader = lead_group(&f, &queued.id, &out, &script);
+    let group = leader.id();
+    assert!(leader.wait().unwrap().success());
+    assert!(!Path::new(&format!("/proc/{group}")).exists());
+    std::fs::write(&go, "go").unwrap();
+    wait_for(&done).await;
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", "--", &format!("-{group}")])
+        .status();
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(report["isRun"], json!(true), "{report}");
+    assert_eq!(report["run"], json!(queued.id), "{report}");
+    assert_eq!(
+        report["lift"],
+        json!("a run cannot turn the kill switch off; ask an operator"),
+        "{report}"
+    );
+}
+
 /// Outside a run, without the variables, the owner is the owner.
 #[tokio::test]
 async fn outside_a_run_the_owner_is_the_owner() {

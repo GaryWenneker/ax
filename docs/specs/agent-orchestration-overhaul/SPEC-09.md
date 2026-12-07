@@ -131,7 +131,9 @@ None.
 - **Q9-5 (C6).** A per-schedule `maxRunsPerHour`. Recommended: yes, default 12 for event triggers and unset for time triggers. Alternative: no per-schedule limit; the project budget alone bounds a storm.
 - **Q9-6 (C7).** Blocking reasons. Recommended: the schedule's `lastFire` plus a per-event outcome table; no run rows for refusals. Alternative: store refused fires as runs in a new `blocked` state (changes SPEC-05 X5).
 
-## Draft revision note for the owner (2026-12-05, not approved)
+## Revision note for the owner (2026-12-05)
+
+Approved by the owner on 2026-12-07 as written ("akkoord op alles", in answer to the phase-12 question on the revision notes, SPEC-12 Q12-2).
 
 This section is a **draft**. It does not change the approved text above; it lists where the build differs from it, or goes beyond it, so the owner can accept or reject each point. Evidence for each is in [EVIDENCE-09](EVIDENCE-09.md).
 

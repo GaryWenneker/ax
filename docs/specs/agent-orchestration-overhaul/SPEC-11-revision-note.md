@@ -1,6 +1,6 @@
-# SPEC-11 revision note (draft)
+# SPEC-11 revision note
 
-**Draft, not approved.** The approved SPEC-11 and the master [SPEC.md](SPEC.md) stay the agreement until the owner approves this note.
+**Approved by the owner on 2026-12-07 as written ("akkoord op alles", in answer to the phase-12 question on the revision notes, SPEC-12 Q12-2).** R1 (N14) was approved on the condition that the phase-12 contention measurement holds; it did ([evidence/12/measurements.md](evidence/12/measurements.md): claim p95 4.28 ms, heartbeat p95 8.83 ms, no lost lease). SPEC-11 together with this note is the agreement.
 
 Spec: [SPEC-11.md](SPEC-11.md) · Evidence: [EVIDENCE-11.md](EVIDENCE-11.md)
 

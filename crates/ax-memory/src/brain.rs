@@ -1235,7 +1235,13 @@ pub async fn capture_graph_episodes(pool: &SqlitePool) -> Result<usize, AxError>
     ensure_vec_table(pool).await?;
     // sqlx's Transaction rolls back when it is dropped, so a cancelled capture
     // never returns its pooled connection with the transaction still open.
-    let mut tx = pool.begin().await.map_err(|e| db_err_pub(pool, e))?;
+    // The capture reads `nodes` before it writes; a deferred transaction could
+    // not upgrade to the write lock while another connection writes and would
+    // fail with "database is locked" at once. BEGIN IMMEDIATE waits instead.
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|e| db_err_pub(pool, e))?;
     let written = capture_graph_episodes_on(&mut tx).await?;
     tx.commit().await.map_err(|e| db_err_pub(pool, e))?;
     Ok(written)

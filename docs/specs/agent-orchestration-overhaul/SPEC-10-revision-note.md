@@ -1,6 +1,6 @@
-# SPEC-10 revision note (draft)
+# SPEC-10 revision note
 
-**Draft — not approved. The approved SPEC-10 stays the agreement until the owner approves this note.**
+**Approved by the owner on 2026-12-07 as written ("akkoord op alles", in answer to the phase-12 question on the revision notes, SPEC-12 Q12-2). SPEC-10 together with this note is the agreement.**
 
 Spec: [SPEC-10.md](SPEC-10.md) · Evidence: [EVIDENCE-10.md](EVIDENCE-10.md)
 
