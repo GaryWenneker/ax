@@ -477,7 +477,7 @@ pub enum RunCommand {
             long,
             alias = "max-cost-per-30-days",
             help = "Project limit: most money per calendar month in UTC (USD); \
-                    --max-cost-per-30-days is its name from before 11-B"
+                    --max-cost-per-30-days, its older name, still works"
         )]
         max_cost_per_month: Option<f64>,
         #[arg(
@@ -932,8 +932,9 @@ fn parse_agent_text(text: String, file: &str) -> Result<AgentDefinition, String>
 /// (JSON or YAML), or a policy agent file (`---` frontmatter, then the body),
 /// the `item` the remote actions take (SPEC-08 U4, U9).
 enum AgentFile {
-    Definition(AgentDefinition),
-    Policy(ax_policy::AgentFrontmatter, String),
+    Definition(Box<AgentDefinition>),
+    // Boxed: both are large, and a file holds one of them.
+    Policy(Box<ax_policy::AgentFrontmatter>, String),
 }
 
 impl AgentFile {
@@ -942,15 +943,15 @@ impl AgentFile {
         if text.trim_start().starts_with("---") {
             let (frontmatter, body) =
                 ax_policy::parse_agent(&text).map_err(|error| format!("{file}: {error}"))?;
-            return Ok(AgentFile::Policy(frontmatter, body));
+            return Ok(AgentFile::Policy(Box::new(frontmatter), body));
         }
-        parse_agent_text(text, file).map(AgentFile::Definition)
+        parse_agent_text(text, file).map(|definition| AgentFile::Definition(Box::new(definition)))
     }
 
     /// The definition a save of this file would store.
     fn definition(&self) -> Result<AgentDefinition, String> {
         match self {
-            AgentFile::Definition(definition) => Ok(definition.clone()),
+            AgentFile::Definition(definition) => Ok(AgentDefinition::clone(definition)),
             AgentFile::Policy(frontmatter, body) => {
                 ax_mcp::orchestration_host::definition_of(frontmatter, body).map_err(err)
             }
@@ -1187,6 +1188,631 @@ async fn guard(session: &Session, operations: &[Operation]) -> Result<Identity, 
     Ok(identity)
 }
 
+/// One row of the CLI's call-site table (SPEC-12 V9): a command, one of its
+/// cases, the module access and the identity gate operations of that case,
+/// and the one service function it calls.
+// The gates themselves are exhaustive matches; a test holds them to this
+// table, which a build without tests does not read.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+pub struct CliCallSite {
+    /// The command after `ax`, as `agent create`.
+    pub command: &'static str,
+    /// A command line of this case after `ax`; a test parses it and checks
+    /// its gate against this row.
+    pub example: &'static [&'static str],
+    /// The access the module gate asks; `None`: the command reads no store
+    /// and passes no module gate.
+    pub access: Option<Access>,
+    /// The operations the identity gate checks; none: no identity gate.
+    pub operations: &'static [Operation],
+    /// The one service function the command calls, as `module::function`;
+    /// `a | b` where the command takes one of several paths. Pure parsing,
+    /// checks and formatting are not counted (`evidence/12/call-sites.md`).
+    pub service: &'static str,
+}
+
+/// Every orchestration command of the CLI with its gate and service
+/// function (SPEC-12 V9), the twin of MCP's `CALL_SITES`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const CLI_CALL_SITES: &[CliCallSite] = &[
+    CliCallSite {
+        command: "agent list",
+        example: &["agent", "list"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "Registry::list",
+    },
+    CliCallSite {
+        command: "agent create",
+        example: &["agent", "create", "a.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::create",
+    },
+    CliCallSite {
+        command: "agent show",
+        example: &["agent", "show", "a"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "Registry::resolve | Registry::get",
+    },
+    CliCallSite {
+        command: "agent update",
+        example: &["agent", "update", "a", "a.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::update",
+    },
+    CliCallSite {
+        command: "agent delete",
+        example: &["agent", "delete", "a"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::delete",
+    },
+    CliCallSite {
+        command: "agent clone",
+        example: &["agent", "clone", "a", "b"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::clone_agent",
+    },
+    CliCallSite {
+        command: "agent validate",
+        example: &["agent", "validate", "a.yaml"],
+        access: None,
+        operations: &[Operation::Read],
+        service: "validate_definition | orchestration_host::check_policy_item | Registry::check_definition",
+    },
+    CliCallSite {
+        command: "agent import",
+        example: &["agent", "import", "a.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "sync::import_file | Registry::create_with_source",
+    },
+    CliCallSite {
+        command: "agent export",
+        example: &["agent", "export", "a"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "Registry::resolve | Registry::get",
+    },
+    CliCallSite {
+        command: "agent history",
+        example: &["agent", "history", "a"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "Registry::history",
+    },
+    CliCallSite {
+        command: "agent restore",
+        example: &["agent", "restore", "a", "1"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::restore_based_on",
+    },
+    CliCallSite {
+        command: "agent enable",
+        example: &["agent", "enable", "a"],
+        access: Some(Access::Author),
+        operations: &[Operation::EnableAgent],
+        service: "Registry::set_enabled",
+    },
+    CliCallSite {
+        command: "agent disable",
+        example: &["agent", "disable", "a"],
+        access: Some(Access::Shutdown),
+        operations: &[Operation::DisableAgent],
+        service: "Registry::set_enabled",
+    },
+    CliCallSite {
+        command: "agent archive",
+        example: &["agent", "archive", "a"],
+        access: Some(Access::Shutdown),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::archive",
+    },
+    CliCallSite {
+        command: "agent unarchive",
+        example: &["agent", "unarchive", "a"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::unarchive",
+    },
+    CliCallSite {
+        command: "agent override",
+        example: &["agent", "override", "a", "p.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::set_project_override",
+    },
+    CliCallSite {
+        command: "agent migrate",
+        example: &["agent", "migrate", "--dry-run"],
+        access: Some(Access::Read),
+        operations: &[Operation::ChangeAgent],
+        service: "agent_migration::migrate",
+    },
+    CliCallSite {
+        command: "agent migrate",
+        example: &["agent", "migrate"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "agent_migration::migrate",
+    },
+    CliCallSite {
+        command: "agent migrate",
+        example: &["agent", "migrate", "--rollback"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "agent_migration::rollback",
+    },
+    CliCallSite {
+        command: "agent sync",
+        example: &["agent", "sync"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "orchestration_host::sync_claude_agents | sync::sync",
+    },
+    CliCallSite {
+        command: "agent preview",
+        example: &["agent", "preview", "a"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "agent_editor::preview",
+    },
+    CliCallSite {
+        command: "agent context-options",
+        example: &["agent", "context-options"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "agent_editor::context_options",
+    },
+    CliCallSite {
+        command: "agent templates",
+        example: &["agent", "templates"],
+        access: None,
+        operations: &[Operation::Read],
+        service: "templates::templates",
+    },
+    CliCallSite {
+        command: "agent install",
+        example: &["agent", "install", "website-maintainer"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "templates::install_with_schedule",
+    },
+    CliCallSite {
+        command: "agent run",
+        example: &["agent", "run", "a"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "exec::start",
+    },
+    CliCallSite {
+        command: "agent run",
+        example: &["agent", "run", "a", "--accept-unenforced"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun, Operation::AcceptUnenforced],
+        service: "exec::start",
+    },
+    CliCallSite {
+        command: "schedule list",
+        example: &["schedule", "list"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "schedule::list",
+    },
+    CliCallSite {
+        command: "schedule create",
+        example: &["schedule", "create", "s.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeSchedule],
+        service: "schedule::save_as",
+    },
+    CliCallSite {
+        command: "schedule show",
+        example: &["schedule", "show", "s"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "schedule::get",
+    },
+    CliCallSite {
+        command: "schedule duplicate",
+        example: &["schedule", "duplicate", "s", "t"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeSchedule],
+        service: "schedule::duplicate",
+    },
+    CliCallSite {
+        command: "schedule update",
+        example: &["schedule", "update", "s.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeSchedule],
+        service: "schedule::save_as",
+    },
+    CliCallSite {
+        command: "schedule delete",
+        example: &["schedule", "delete", "s"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeSchedule],
+        service: "schedule::delete",
+    },
+    CliCallSite {
+        command: "schedule pause",
+        example: &["schedule", "pause", "s"],
+        access: Some(Access::Shutdown),
+        operations: &[Operation::ChangeSchedule],
+        service: "schedule::set_enabled",
+    },
+    CliCallSite {
+        command: "schedule resume",
+        example: &["schedule", "resume", "s"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeSchedule],
+        service: "schedule::set_enabled",
+    },
+    CliCallSite {
+        command: "schedule trigger",
+        example: &["schedule", "trigger", "s"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "schedule::trigger_fired",
+    },
+    CliCallSite {
+        command: "schedule next",
+        example: &["schedule", "next", "s"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "schedule::get",
+    },
+    CliCallSite {
+        command: "schedule upcoming",
+        example: &["schedule", "upcoming"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "schedule::list",
+    },
+    CliCallSite {
+        command: "schedule preview",
+        example: &["schedule", "preview", "s.yaml"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "schedule::check_preview",
+    },
+    CliCallSite {
+        command: "schedule history",
+        example: &["schedule", "history", "s"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "schedule::history",
+    },
+    CliCallSite {
+        command: "schedule serve",
+        example: &["schedule", "serve", "--once"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "service::run_once | service::Supervisor::start",
+    },
+    CliCallSite {
+        command: "run list",
+        example: &["run", "list"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::list_runs_page",
+    },
+    CliCallSite {
+        command: "run show",
+        example: &["run", "show", "r"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::run_detail",
+    },
+    CliCallSite {
+        command: "run logs",
+        example: &["run", "logs", "r"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::log_tail",
+    },
+    CliCallSite {
+        command: "run cancel",
+        example: &["run", "cancel", "r"],
+        access: Some(Access::Shutdown),
+        operations: &[Operation::Cancel],
+        service: "runs::cancel",
+    },
+    CliCallSite {
+        command: "run retry",
+        example: &["run", "retry", "r"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "runs::retry_run",
+    },
+    CliCallSite {
+        command: "run approve",
+        example: &["run", "approve", "r"],
+        access: Some(Access::Execute),
+        operations: &[Operation::Approve],
+        service: "runs::approve_run",
+    },
+    CliCallSite {
+        command: "run snapshot",
+        example: &["run", "snapshot", "r"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::sealed_body",
+    },
+    CliCallSite {
+        command: "run replay",
+        example: &["run", "replay", "r"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "exec::start",
+    },
+    CliCallSite {
+        command: "run diff",
+        example: &["run", "diff", "r", "q"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::run_pair",
+    },
+    CliCallSite {
+        command: "run prune",
+        example: &["run", "prune"],
+        access: Some(Access::Author),
+        operations: &[Operation::Read],
+        service: "runs::prune_with",
+    },
+    CliCallSite {
+        command: "run prune",
+        example: &["run", "prune", "--days", "30"],
+        access: Some(Access::Author),
+        operations: &[Operation::Prune],
+        service: "runs::prune_with",
+    },
+    CliCallSite {
+        command: "run kill-switch",
+        example: &["run", "kill-switch", "on"],
+        access: Some(Access::Shutdown),
+        operations: &[Operation::KillSwitchOn],
+        service: "runs::set_kill_switch",
+    },
+    CliCallSite {
+        command: "run kill-switch",
+        example: &["run", "kill-switch", "off"],
+        access: Some(Access::Author),
+        operations: &[Operation::KillSwitchOff],
+        service: "runs::set_kill_switch",
+    },
+    CliCallSite {
+        command: "run kill-switch",
+        example: &["run", "kill-switch", "status"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::kill_switch",
+    },
+    CliCallSite {
+        command: "run budget",
+        example: &["run", "budget"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::limits_report",
+    },
+    CliCallSite {
+        command: "run budget",
+        example: &["run", "budget", "--max-runs-per-day", "3"],
+        access: Some(Access::Author),
+        operations: &[Operation::SetBudget],
+        service: "runs::limits_report",
+    },
+    CliCallSite {
+        command: "event emit",
+        example: &["event", "emit", "custom.deploy"],
+        access: Some(Access::Execute),
+        operations: &[Operation::EmitEvent],
+        service: "events::emit_external",
+    },
+    CliCallSite {
+        command: "event list",
+        example: &["event", "list"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "events::query",
+    },
+    CliCallSite {
+        command: "event show",
+        example: &["event", "show", "e"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "events::detail",
+    },
+    CliCallSite {
+        command: "event types",
+        example: &["event", "types"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "events::types",
+    },
+    CliCallSite {
+        command: "workflow list",
+        example: &["workflow", "list"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "workflow::list",
+    },
+    CliCallSite {
+        command: "workflow show",
+        example: &["workflow", "show", "w"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "workflow::show",
+    },
+    CliCallSite {
+        command: "workflow create",
+        example: &["workflow", "create", "w.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeWorkflow],
+        service: "workflow::save_value",
+    },
+    CliCallSite {
+        command: "workflow history",
+        example: &["workflow", "history", "w"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "workflow::revisions",
+    },
+    CliCallSite {
+        command: "workflow restore",
+        example: &["workflow", "restore", "w", "1"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeWorkflow],
+        service: "workflow::restore",
+    },
+    CliCallSite {
+        command: "workflow delete",
+        example: &["workflow", "delete", "w"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeWorkflow],
+        service: "workflow::delete",
+    },
+    CliCallSite {
+        command: "workflow validate",
+        example: &["workflow", "validate", "w.yaml"],
+        access: None,
+        operations: &[Operation::Read],
+        service: "workflow::check",
+    },
+    CliCallSite {
+        command: "workflow run",
+        example: &["workflow", "run", "w"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "workflow::start_with",
+    },
+    CliCallSite {
+        command: "workflow status",
+        example: &["workflow", "status", "r"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "workflow::status",
+    },
+    CliCallSite {
+        command: "workflow approve",
+        example: &["workflow", "approve", "r", "n"],
+        access: Some(Access::Execute),
+        operations: &[Operation::Approve],
+        service: "workflow::approve_node",
+    },
+    CliCallSite {
+        command: "workflow reject",
+        example: &["workflow", "reject", "r", "n"],
+        access: Some(Access::Execute),
+        operations: &[Operation::Approve],
+        service: "workflow::reject_node",
+    },
+    CliCallSite {
+        command: "workflow retry",
+        example: &["workflow", "retry", "r", "n"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "workflow::retry_node",
+    },
+    CliCallSite {
+        command: "workflow cancel",
+        example: &["workflow", "cancel", "r"],
+        access: Some(Access::Shutdown),
+        operations: &[Operation::Cancel],
+        service: "workflow::cancel",
+    },
+    CliCallSite {
+        command: "workflow runs",
+        example: &["workflow", "runs"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "workflow::history",
+    },
+    CliCallSite {
+        command: "workflow templates",
+        example: &["workflow", "templates"],
+        access: None,
+        operations: &[Operation::Read],
+        service: "workflow::templates",
+    },
+    CliCallSite {
+        command: "workflow template install",
+        example: &["workflow", "template", "install", "t"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeWorkflow],
+        service: "workflow::install_template",
+    },
+    CliCallSite {
+        command: "vendor list",
+        example: &["vendor", "list"],
+        access: None,
+        operations: &[],
+        service: "vendor::matrix",
+    },
+    CliCallSite {
+        command: "vendor detect",
+        example: &["vendor", "detect"],
+        access: None,
+        operations: &[],
+        service: "vendor::detect_all",
+    },
+    CliCallSite {
+        command: "vendor readiness",
+        example: &["vendor", "readiness"],
+        access: None,
+        operations: &[],
+        service: "agent_editor::vendor_readiness",
+    },
+    CliCallSite {
+        command: "vendor capabilities",
+        example: &["vendor", "capabilities"],
+        access: None,
+        operations: &[],
+        service: "vendor::matrix | vendor::matrix_entry",
+    },
+    CliCallSite {
+        command: "vendor validate",
+        example: &["vendor", "validate", "claude", "a.md"],
+        access: None,
+        operations: &[],
+        service: "VendorAdapter::validate",
+    },
+    CliCallSite {
+        command: "worker list",
+        example: &["worker", "list"],
+        access: None,
+        operations: &[],
+        service: "service::lease_holder",
+    },
+    CliCallSite {
+        command: "worker status",
+        example: &["worker", "status"],
+        access: None,
+        operations: &[],
+        service: "service::lease_holder",
+    },
+    CliCallSite {
+        command: "worker health",
+        example: &["worker", "health"],
+        access: None,
+        operations: &[],
+        service: "health::read",
+    },
+    CliCallSite {
+        command: "audit",
+        example: &["audit"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::audit_trail",
+    },
+];
+
 fn agent_operations(command: &AgentCommand) -> Vec<Operation> {
     use AgentCommand as C;
     match command {
@@ -1209,7 +1835,20 @@ fn agent_operations(command: &AgentCommand) -> Vec<Operation> {
             }
             operations
         }
-        _ => vec![Operation::ChangeAgent],
+        // Every command maps explicitly: a new one does not compile until
+        // it is given its operation (SPEC-12 V9).
+        C::Create { .. }
+        | C::Update { .. }
+        | C::Delete { .. }
+        | C::Clone { .. }
+        | C::Import { .. }
+        | C::Restore { .. }
+        | C::Archive { .. }
+        | C::Unarchive { .. }
+        | C::Override { .. }
+        | C::Migrate { .. }
+        | C::Sync { .. }
+        | C::Install { .. } => vec![Operation::ChangeAgent],
     }
 }
 
@@ -1223,7 +1862,12 @@ fn schedule_operations(command: &ScheduleCommand) -> Vec<Operation> {
         | C::Upcoming { .. }
         | C::Preview { .. } => vec![Operation::Read],
         C::Trigger { .. } | C::Serve { .. } => vec![Operation::StartRun],
-        _ => vec![Operation::ChangeSchedule],
+        C::Create { .. }
+        | C::Update { .. }
+        | C::Duplicate { .. }
+        | C::Delete { .. }
+        | C::Pause { .. }
+        | C::Resume { .. } => vec![Operation::ChangeSchedule],
     }
 }
 
@@ -1308,7 +1952,18 @@ fn agent_access(command: &AgentCommand) -> Option<Access> {
         // Disabling an agent stops it from running.
         C::Disable { .. } | C::Archive { .. } => Access::Shutdown,
         C::Run { .. } => Access::Execute,
-        _ => Access::Author,
+        C::Create { .. }
+        | C::Update { .. }
+        | C::Delete { .. }
+        | C::Clone { .. }
+        | C::Import { .. }
+        | C::Restore { .. }
+        | C::Enable { .. }
+        | C::Unarchive { .. }
+        | C::Override { .. }
+        | C::Migrate { .. }
+        | C::Sync { .. }
+        | C::Install { .. } => Access::Author,
     })
 }
 
@@ -1323,7 +1978,11 @@ fn schedule_access(command: &ScheduleCommand) -> Access {
         | C::Preview { .. } => Access::Read,
         C::Pause { .. } => Access::Shutdown,
         C::Trigger { .. } | C::Serve { .. } => Access::Execute,
-        _ => Access::Author,
+        C::Create { .. }
+        | C::Update { .. }
+        | C::Duplicate { .. }
+        | C::Delete { .. }
+        | C::Resume { .. } => Access::Author,
     }
 }
 
@@ -1348,8 +2007,9 @@ fn run_access(command: &RunCommand) -> Access {
             ..
         } => Access::Read,
         C::Retry { .. } | C::Approve { .. } | C::Replay { .. } => Access::Execute,
-        // Turning the kill switch off, changing limits and pruning data.
-        _ => Access::Author,
+        // Turning the kill switch off (or a state it refuses), changing
+        // limits and pruning data.
+        C::KillSwitch { .. } | C::Budget { .. } | C::Prune { .. } => Access::Author,
     }
 }
 
@@ -1395,28 +2055,35 @@ fn local_options(root: &Path, module: &ModuleStatus) -> ExecOptions {
     }
 }
 
-async fn run_to_end(session: &Session, run: runs::Run) -> Result<runs::Run, String> {
-    let pool = project(session)?;
-    let module = session.registry.require(Access::Execute).map_err(err)?;
-    // Refuse before the claim, so a run without a runtime is not left preparing.
-    let runtime = exec::runtime_for(run.vendor.as_deref().unwrap_or("")).map_err(|error| {
-        format!("{error}. Name a vendor in the agent, pass --vendor, or set a default runtime under Settings > Optional modules.")
-    })?;
-    let options = local_options(&session.root, &module);
-    let lease = options.lease.as_millis() as i64;
-    let max = Some(i64::from(module.max_concurrency));
-    // The limit is counted inside the claim, so another process cannot take the same slot.
-    let claimed = match runs::claim_within(pool, &run.id, &options.worker, lease, max).await {
-        Ok(claimed) => claimed,
-        Err(ax_orchestrator::Error::AtCapacity(why)) => {
-            println!("{why}: this run stays queued for the orchestration service.");
-            return Ok(run);
-        }
-        Err(error) => return Err(err(error)),
+/// Starts a run (SPEC-12 V9: one service call), and with `wait` executes a
+/// queued one here to its end; at capacity it stays queued for the service.
+async fn start_here(
+    session: &Session,
+    start: exec::Start,
+    who: &str,
+    wait: bool,
+) -> Result<runs::Run, String> {
+    let here = if wait {
+        let module = session.registry.require(Access::Execute).map_err(err)?;
+        Some(exec::Here {
+            options: local_options(&session.root, &module),
+            max_concurrency: Some(i64::from(module.max_concurrency)),
+            no_runtime_hint: "Name a vendor in the agent, pass --vendor, or set a default \
+                              runtime under Settings > Optional modules.",
+        })
+    } else {
+        None
     };
-    exec::execute(&session.registry, claimed, runtime.as_ref(), &options)
+    match Box::pin(exec::start(&session.registry, start, who, here))
         .await
-        .map_err(err)
+        .map_err(err)?
+    {
+        exec::Started::Run(run) => Ok(run),
+        exec::Started::Queued { run, why } => {
+            println!("{why}: this run stays queued for the orchestration service.");
+            Ok(run)
+        }
+    }
 }
 
 pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
@@ -1525,12 +2192,8 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             json,
         } => {
             let definition = parse_agent(&file)?;
-            let based_on = match based_on {
-                Some(version) => version,
-                None => registry.get(&id).await.map_err(err)?.version,
-            };
             let saved = registry
-                .save(&id, definition, based_on, &who)
+                .update(&id, definition, based_on, &who)
                 .await
                 .map_err(err)?;
             if json {
@@ -1888,21 +2551,24 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             global,
             with_schedule,
         } => {
-            let installed =
-                templates::install(registry, &template, id.as_deref(), scope(global), &who)
-                    .await
-                    .map_err(err)?;
+            let (installed, schedule) = templates::install_with_schedule(
+                registry,
+                &template,
+                id.as_deref(),
+                scope(global),
+                &who,
+                with_schedule,
+            )
+            .await
+            .map_err(err)?;
             let vendor = match &installed.definition.vendor {
                 Some(vendor) => format!("vendor {vendor} (the machine's default runtime)"),
                 None => "no vendor".to_string(),
             };
             let agent = installed.definition.id;
             println!("Installed {agent}: disabled, {vendor}, no permissions, no budget. Edit it with `ax agent update`.");
-            if with_schedule {
-                let reference = templates::website_maintainer_schedule(&agent);
-                let saved = schedule::save(registry, reference, &who)
-                    .await
-                    .map_err(err)?;
+            if let Some(schedule) = schedule {
+                let saved = schedule.map_err(err)?;
                 println!("Stored schedule {} (paused).", saved.schedule.id);
             }
             Ok(())
@@ -1915,31 +2581,17 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             no_wait,
             json,
         } => {
-            let pool = project(&session)?;
-            let run = runs::create_run(
-                registry,
-                NewRun {
-                    agent_id: id,
-                    prompt,
-                    trigger_kind: "manual".into(),
-                    trigger_ref: Some(who.clone()),
-                    vendor,
-                    accept_unenforced,
-                    ..NewRun::default()
-                },
-            )
-            .await
-            .map_err(err)?;
-            if accept_unenforced {
-                runs::audit_acceptance(pool, &who, &run.id)
-                    .await
-                    .map_err(err)?;
-            }
-            let run = if no_wait || run.state != runs::RunState::Queued {
-                run
-            } else {
-                run_to_end(&session, run).await?
-            };
+            project(&session)?;
+            let start = exec::Start::Manual(Box::new(NewRun {
+                agent_id: id,
+                prompt,
+                trigger_kind: "manual".into(),
+                trigger_ref: Some(who.clone()),
+                vendor,
+                accept_unenforced,
+                ..NewRun::default()
+            }));
+            let run = start_here(&session, start, &who, !no_wait).await?;
             if json {
                 return print_json(&run);
             }
@@ -2058,7 +2710,7 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             }
             show(&record);
             let words = describe::schedule(&record.schedule);
-            for line in &words.target {
+            if let Some(line) = &words.target {
                 println!("  {line}");
             }
             println!("  {}", words.overlap);
@@ -2239,13 +2891,12 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
             Ok(())
         }
         ScheduleCommand::History { id, limit, json } => {
-            let record = schedule::get(pool, &id).await.map_err(err)?;
-            let limit = list_limit(limit);
-            let found = runs::list_runs(pool, None, Some(&id), limit)
-                .await
-                .map_err(err)?;
             // The workflow runs it started, read by its id (review round 8 F1).
-            let started = workflow::schedule_history(pool, &id, limit)
+            let schedule::History {
+                record,
+                runs: found,
+                workflow_runs: started,
+            } = schedule::history(pool, &id, list_limit(limit))
                 .await
                 .map_err(err)?;
             if json {
@@ -2488,16 +3139,12 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             }
             let mut after = after_seq;
             loop {
-                // A page as MCP `run` gives it with afterSeq and limit.
-                let page = match limit {
-                    Some(limit) => runs::logs_page(pool, &id, after, list_limit(limit))
+                // A page as MCP `run` gives it with afterSeq and limit; when
+                // following, whether the run has finished.
+                let runs::LogTail { page, finished } =
+                    runs::log_tail(pool, &id, after, limit.map(list_limit), follow)
                         .await
-                        .map_err(err)?,
-                    None => runs::LogPage {
-                        lines: runs::logs(pool, &id, after).await.map_err(err)?,
-                        more: false,
-                    },
-                };
+                        .map_err(err)?;
                 for line in &page.lines {
                     after = line.seq;
                     println!("{}", line.text);
@@ -2509,13 +3156,7 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
                 if page.more {
                     continue;
                 }
-                if !follow
-                    || runs::get_run(pool, &id)
-                        .await
-                        .map_err(err)?
-                        .state
-                        .is_finished()
-                {
+                if !follow || finished == Some(true) {
                     return Ok(());
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -2582,19 +3223,15 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
                 ax_utils::paths::home_dir().as_deref(),
                 Some(&session.root),
             );
-            if session.registry.module().enabled {
-                // The limits of before 11-B move into the budget settings once.
-                runs::migrate_period_limits(pool, &files)
-                    .await
-                    .map_err(err)?;
-            }
+            // The limits of before 11-B move into the budget settings once.
+            let module = session.registry.module();
             let legacy = runs::ProjectLimitsPatch {
                 max_runs_per_day,
                 max_cost_per_day_usd: max_cost_per_day,
                 max_cost_per_month_usd: max_cost_per_month,
                 per_run_default_usd: per_run_default,
             };
-            match scope {
+            let change = match scope {
                 Some(scope) => {
                     if legacy.max_runs_per_day.is_some()
                         || legacy.max_cost_per_day_usd.is_some()
@@ -2626,7 +3263,7 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
                             body["perRunDefaultUsd"] = cost.into();
                         }
                     }
-                    ax_mcp::remote::orchestration::set_limits(pool, &files, body, &who).await?;
+                    runs::LimitsChange::Body(body)
                 }
                 None => {
                     if target.is_some()
@@ -2639,22 +3276,27 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
                                     go with --scope"
                             .into());
                     }
-                    if clear {
-                        runs::clear_limits(pool, &files, runs::LimitScope::Project, &who)
-                            .await
-                            .map_err(err)?;
-                    }
-                    if !legacy.is_empty() {
-                        runs::set_project_limits(pool, &files, &legacy, &who)
-                            .await
-                            .map_err(err)?;
+                    if clear || !legacy.is_empty() {
+                        runs::LimitsChange::Project {
+                            clear,
+                            patch: legacy,
+                        }
+                    } else {
+                        runs::LimitsChange::None
                     }
                 }
-            }
-            // Read again: the change is in the settings files.
-            let report = runs::budget_report(pool, &session.registry.module().machine)
-                .await
-                .map_err(err)?;
+            };
+            // The change, then the report read again from the settings files.
+            let report = Box::pin(runs::limits_report(
+                &session.registry,
+                pool,
+                &files,
+                module.enabled,
+                change,
+                &who,
+            ))
+            .await
+            .map_err(err)?;
             if json {
                 return print_json(&report);
             }
@@ -2668,14 +3310,12 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             no_wait,
             json,
         } => {
-            let replay = runs::replay(&session.registry, &id, &mode, vendor, &who)
-                .await
-                .map_err(err)?;
-            let replay = if no_wait || replay.state != runs::RunState::Queued {
-                replay
-            } else {
-                run_to_end(&session, replay).await?
+            let start = exec::Start::Replay {
+                id: id.clone(),
+                mode,
+                vendor,
             };
+            let replay = start_here(&session, start, &who, !no_wait).await?;
             if json {
                 return print_json(&replay);
             }
@@ -2694,8 +3334,7 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             Ok(())
         }
         RunCommand::Diff { first, second } => {
-            let a = runs::get_run(pool, &first).await.map_err(err)?;
-            let b = runs::get_run(pool, &second).await.map_err(err)?;
+            let (a, b) = runs::run_pair(pool, &first, &second).await.map_err(err)?;
             println!(
                 "{first}: {} ({})   {second}: {} ({})",
                 a.state.as_str(),
@@ -2725,41 +3364,27 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             auto_days,
             auto_run_days,
         } => {
-            if let Some(auto) = auto_days {
-                let setting = (auto > 0).then_some(auto);
-                runs::set_retention_days(pool, setting, &who)
-                    .await
-                    .map_err(err)?;
-            }
-            if let Some(auto) = auto_run_days {
-                let setting = (auto > 0).then_some(auto);
-                runs::set_run_retention_days(pool, setting, &who)
-                    .await
-                    .map_err(err)?;
-            }
-            let retention = runs::retention(pool).await.map_err(err)?;
+            let request = runs::PruneRequest {
+                auto_days,
+                auto_run_days,
+                days,
+                run_days,
+            };
+            let runs::PruneReport {
+                retention,
+                pruned,
+                pruned_runs,
+            } = runs::prune_with(pool, request, &who).await.map_err(err)?;
             let mut report = serde_json::json!({
                 "automaticAfterDays": retention.log_days,
                 "automaticRunsAfterDays": retention.run_days,
                 "retention": retention,
                 "audit": "never pruned automatically",
             });
-            if let Some(days) = days {
-                if days < 1 {
-                    return Err("--days is at least 1".into());
-                }
-                let pruned = runs::prune(pool, runs::now_ms() - days * runs::DAY_MS)
-                    .await
-                    .map_err(err)?;
+            if let Some(pruned) = pruned {
                 report["pruned"] = serde_json::to_value(pruned).map_err(err)?;
             }
-            if let Some(days) = run_days {
-                if days < 1 {
-                    return Err("--run-days is at least 1".into());
-                }
-                let pruned = runs::prune_runs(pool, runs::now_ms() - days * runs::DAY_MS)
-                    .await
-                    .map_err(err)?;
+            if let Some(pruned) = pruned_runs {
                 report["prunedRuns"] = serde_json::to_value(pruned).map_err(err)?;
             }
             print_json(&report)
@@ -3465,5 +4090,203 @@ pub async fn run_event(command: EventCommand) -> Result<(), String> {
             println!("{:<16} {}", "custom.*", types.custom);
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod call_sites {
+    use super::*;
+    use clap::{CommandFactory, Parser};
+
+    /// The orchestration commands as `ax` mounts them.
+    #[derive(Parser)]
+    #[command(name = "ax")]
+    struct Cli {
+        #[command(subcommand)]
+        command: Top,
+    }
+
+    #[derive(clap::Subcommand)]
+    enum Top {
+        #[command(subcommand)]
+        Agent(AgentCommand),
+        #[command(subcommand)]
+        Schedule(ScheduleCommand),
+        #[command(subcommand)]
+        Run(RunCommand),
+        #[command(subcommand)]
+        Event(EventCommand),
+        #[command(subcommand)]
+        Workflow(WorkflowCommand),
+        #[command(subcommand)]
+        Vendor(VendorCommand),
+        #[command(subcommand)]
+        Worker(WorkerCommand),
+        Audit {
+            #[arg(long, default_value_t = 50)]
+            limit: i64,
+            #[arg(long)]
+            json: bool,
+        },
+    }
+
+    /// The gate each command asks, as its `run_*` function asks it.
+    fn gate(top: &Top) -> (Option<Access>, Vec<Operation>) {
+        match top {
+            Top::Agent(command) => (agent_access(command), agent_operations(command)),
+            Top::Schedule(command) => {
+                (Some(schedule_access(command)), schedule_operations(command))
+            }
+            Top::Run(command) => (Some(run_access(command)), run_operations(command)),
+            Top::Event(command) => (Some(event_access(command)), event_operations(command)),
+            Top::Workflow(command) => (workflow_access(command), workflow_operations(command)),
+            // These open no orchestration store and pass no gate.
+            Top::Vendor(_) | Top::Worker(_) => (None, Vec::new()),
+            Top::Audit { .. } => (Some(Access::Read), vec![Operation::Read]),
+        }
+    }
+
+    /// The leaf commands under `command`, as `agent create`.
+    fn leaves(command: &clap::Command, prefix: &str, found: &mut Vec<String>) {
+        let mut any = false;
+        for sub in command.get_subcommands() {
+            if sub.get_name() == "help" {
+                continue;
+            }
+            any = true;
+            let path = if prefix.is_empty() {
+                sub.get_name().to_string()
+            } else {
+                format!("{prefix} {}", sub.get_name())
+            };
+            leaves(sub, &path, found);
+        }
+        if !any && !prefix.is_empty() {
+            found.push(prefix.to_string());
+        }
+    }
+
+    /// The leaf command a parsed line names.
+    fn named(matches: &clap::ArgMatches) -> String {
+        let mut path = Vec::new();
+        let mut at = matches;
+        while let Some((name, sub)) = at.subcommand() {
+            path.push(name.to_string());
+            at = sub;
+        }
+        path.join(" ")
+    }
+
+    /// SPEC-12 V9: every command the CLI accepts has a row in the
+    /// call-site table, and every row names a command.
+    #[test]
+    fn every_command_has_a_call_site() {
+        let mut commands = Vec::new();
+        leaves(&Cli::command(), "", &mut commands);
+        let missing: Vec<&String> = commands
+            .iter()
+            .filter(|command| !CLI_CALL_SITES.iter().any(|site| site.command == *command))
+            .collect();
+        let unknown: Vec<&str> = CLI_CALL_SITES
+            .iter()
+            .map(|site| site.command)
+            .filter(|command| !commands.iter().any(|known| known == command))
+            .collect();
+        let unnamed: Vec<&str> = CLI_CALL_SITES
+            .iter()
+            .filter(|site| site.service.trim().is_empty())
+            .map(|site| site.command)
+            .collect();
+        assert!(
+            unnamed.is_empty(),
+            "rows without a service function: {unnamed:?}"
+        );
+        assert!(
+            missing.is_empty() && unknown.is_empty(),
+            "commands without a call-site row: {missing:?}; rows of no command: {unknown:?}"
+        );
+    }
+
+    /// SPEC-12 V9: each row's example parses to its command, and the gate
+    /// the command asks is the row's.
+    #[test]
+    fn each_row_is_the_gate_its_command_asks() {
+        for site in CLI_CALL_SITES {
+            let line: Vec<&str> = std::iter::once("ax")
+                .chain(site.example.iter().copied())
+                .collect();
+            let matches = Cli::command()
+                .try_get_matches_from(&line)
+                .unwrap_or_else(|error| panic!("{line:?}: {error}"));
+            assert_eq!(named(&matches), site.command, "{line:?}");
+            let parsed = Cli::try_parse_from(&line).expect("parsed above");
+            let (access, operations) = gate(&parsed.command);
+            assert_eq!(access, site.access, "{line:?}: access");
+            assert_eq!(operations, site.operations, "{line:?}: operations");
+        }
+    }
+
+    /// SPEC-12 V9: the CLI runs no SQL of its own.
+    #[test]
+    fn the_cli_holds_no_sql() {
+        let source = include_str!("orch.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+        const MARKS: &[&str] = &[
+            "sqlx::query",
+            "query_as(",
+            "query_scalar(",
+            ".execute(",
+            ".fetch_one(",
+            ".fetch_all(",
+            ".fetch_optional(",
+            "\"SELECT ",
+            "\"INSERT ",
+            "\"UPDATE ",
+            "\"DELETE ",
+            "\"WITH ",
+            "\"PRAGMA ",
+        ];
+        let found: Vec<&str> = code
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .filter(|line| MARKS.iter().any(|mark| line.contains(mark)))
+            .collect();
+        assert!(found.is_empty(), "SQL in the CLI: {found:?}");
+    }
+
+    /// 11-P3: user help names no slice of the plan (such as `11-B`).
+    #[test]
+    fn orchestration_help_names_no_slice() {
+        let mut found = Vec::new();
+        fn walk(command: &mut clap::Command, path: &str, found: &mut Vec<String>) {
+            let help = command.render_long_help().to_string();
+            let bytes = help.as_bytes();
+            for (at, window) in bytes.windows(4).enumerate() {
+                let slice = window[0].is_ascii_digit()
+                    && window[1].is_ascii_digit()
+                    && window[2] == b'-'
+                    && window[3].is_ascii_uppercase()
+                    && bytes
+                        .get(at + 4)
+                        .is_none_or(|next| !next.is_ascii_alphanumeric())
+                    && (at == 0 || !bytes[at - 1].is_ascii_alphanumeric());
+                if slice {
+                    found.push(format!("{path}: {}", String::from_utf8_lossy(window)));
+                }
+            }
+            let names: Vec<String> = command
+                .get_subcommands()
+                .map(|sub| sub.get_name().to_string())
+                .collect();
+            for name in names {
+                if let Some(sub) = command.find_subcommand_mut(&name) {
+                    walk(sub, &format!("{path} {name}"), found);
+                }
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        walk(&mut command, "ax", &mut found);
+        assert!(found.is_empty(), "help that names a slice: {found:?}");
     }
 }

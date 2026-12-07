@@ -86,6 +86,9 @@ pub enum Error {
         id: String,
         schedules: Vec<String>,
     },
+    /// A request that is not well-formed; the text says what is wrong.
+    #[error("{0}")]
+    Request(String),
     /// A delete of something a run still uses (SPEC-07 U4).
     #[error("{kind} {id} has the active run {run}; cancel it before deleting")]
     Active {

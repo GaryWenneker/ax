@@ -190,6 +190,27 @@ pub fn website_maintainer_schedule(agent: &str) -> Schedule {
     }
 }
 
+/// `ax agent install`: a template installed, and with `with_schedule` the
+/// template's schedule for it stored paused. The agent stays installed
+/// when its schedule cannot be stored: that result is the schedule's own.
+pub async fn install_with_schedule(
+    registry: &Registry,
+    template: &str,
+    new_id: Option<&str>,
+    scope: Scope,
+    actor: &str,
+    with_schedule: bool,
+) -> Result<(AgentRecord, Option<Result<crate::schedule::ScheduleRecord>>)> {
+    let installed = install(registry, template, new_id, scope, actor).await?;
+    let schedule = if with_schedule {
+        let reference = website_maintainer_schedule(&installed.definition.id);
+        Some(crate::schedule::save(registry, reference, actor).await)
+    } else {
+        None
+    };
+    Ok((installed, schedule))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

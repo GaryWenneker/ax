@@ -469,3 +469,50 @@ pub async fn read(
     health.ready = health.blockers.is_empty();
     Ok(health)
 }
+
+/// What MCP `overview` shows, read in one call (SPEC-12 V9): the agents,
+/// the schedules, the newest `window` runs and which of them were blocked,
+/// the workflow approvals that wait, the service lease, the health model,
+/// the run counts over every run and the kill switch.
+pub struct Overview {
+    pub agents: Vec<crate::AgentRecord>,
+    pub schedules: Vec<crate::schedule::ScheduleRecord>,
+    pub recent: Vec<crate::runs::Run>,
+    pub blocked: Vec<String>,
+    pub workflow_approvals: i64,
+    pub service: Option<service::LeaseHolder>,
+    pub health: OrchestrationHealth,
+    pub counts: RunCounts,
+    pub kill_switch: bool,
+}
+
+pub async fn overview(
+    registry: &crate::Registry,
+    pool: &SqlitePool,
+    root: &Path,
+    module: &ModuleStatus,
+    window: i64,
+) -> Result<Overview> {
+    let agents = registry.list(false).await?;
+    let schedules = crate::schedule::list(pool).await?;
+    let recent = crate::runs::list_runs(pool, None, None, window).await?;
+    let blocked = crate::runs::blocked_among_latest(pool, window).await?;
+    let workflow_approvals = crate::workflow::waiting_approvals(pool).await?;
+    let service = service::lease_holder(pool).await?;
+    // The one health model (SPEC-11 U5); the run counts are SQL counts over
+    // every run, not over the window.
+    let health = Box::pin(read(root, module, Some(pool))).await?;
+    let counts = run_counts(pool).await?;
+    let kill_switch = crate::runs::kill_switch(pool).await?;
+    Ok(Overview {
+        agents,
+        schedules,
+        recent,
+        blocked,
+        workflow_approvals,
+        service,
+        health,
+        counts,
+        kill_switch,
+    })
+}

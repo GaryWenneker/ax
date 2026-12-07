@@ -4108,3 +4108,305 @@ pub async fn prune(pool: &SqlitePool, before_ms: i64) -> Result<Pruned> {
         ..Pruned::default()
     })
 }
+
+// The calls of the interfaces (SPEC-12 V9): each MCP action and CLI command
+// calls one service function. These compose what one call needs.
+
+/// An agent with what its interfaces show beside it: the schedules that
+/// start it, its latest runs and its cost over every attempt.
+#[derive(Default)]
+pub struct AgentActivity {
+    pub agents: Vec<crate::AgentRecord>,
+    pub schedules: Vec<crate::schedule::ScheduleRecord>,
+    /// The newest runs of every agent, at most `recent`.
+    pub runs: Vec<Run>,
+    pub costs: Vec<AgentCost>,
+}
+
+/// The agents (archived ones included), and, when the project stores
+/// orchestration data (`stored`), their schedules, the newest `recent` runs
+/// and the cost per agent. Reading creates no table when nothing is stored.
+pub async fn agent_activity(
+    registry: &Registry,
+    pool: &SqlitePool,
+    stored: bool,
+    recent: i64,
+) -> Result<AgentActivity> {
+    let agents = registry.list(true).await?;
+    if !stored {
+        return Ok(AgentActivity {
+            agents,
+            ..AgentActivity::default()
+        });
+    }
+    Ok(AgentActivity {
+        agents,
+        schedules: crate::schedule::list(pool).await?,
+        runs: list_runs(pool, None, None, recent).await?,
+        costs: agent_costs(pool).await?,
+    })
+}
+
+/// One agent: its record, the agent resolved for `vendor` (or why it cannot
+/// be resolved) and, when the project stores orchestration data, its newest
+/// `limit` runs.
+pub struct AgentDetail {
+    pub record: crate::AgentRecord,
+    pub resolved: Result<crate::ResolvedAgent>,
+    pub runs: Vec<Run>,
+}
+
+pub async fn agent_detail(
+    registry: &Registry,
+    pool: &SqlitePool,
+    id: &str,
+    vendor: Option<&str>,
+    limit: i64,
+    stored: bool,
+) -> Result<AgentDetail> {
+    let record = registry.get(id).await?;
+    let resolved = registry.resolve(id, vendor).await;
+    let runs = if stored {
+        list_runs(pool, Some(id), None, limit).await?
+    } else {
+        Vec::new()
+    };
+    Ok(AgentDetail {
+        record,
+        resolved,
+        runs,
+    })
+}
+
+/// A manual run (`ax agent run`, MCP `runStart`): created, and, when it
+/// was started although the runtime does not enforce a restriction, that
+/// acceptance audited.
+pub async fn start_manual(registry: &Registry, new: NewRun, actor: &str) -> Result<Run> {
+    let accepted = new.accept_unenforced;
+    let run = create_run(registry, new).await?;
+    if accepted {
+        audit_acceptance(project(registry)?, actor, &run.id).await?;
+    }
+    Ok(run)
+}
+
+/// Log lines after `after_seq`: every one, or at most `limit` with whether
+/// more follow; with `state`, whether the run has finished, read after the
+/// lines.
+pub struct LogTail {
+    pub page: LogPage,
+    pub finished: Option<bool>,
+}
+
+pub async fn log_tail(
+    pool: &SqlitePool,
+    id: &str,
+    after_seq: i64,
+    limit: Option<i64>,
+    state: bool,
+) -> Result<LogTail> {
+    let page = match limit {
+        Some(limit) => logs_page(pool, id, after_seq, limit).await?,
+        None => LogPage {
+            lines: logs(pool, id, after_seq).await?,
+            more: false,
+        },
+    };
+    let finished = if state && !page.more {
+        Some(get_run(pool, id).await?.state.is_finished())
+    } else {
+        None
+    };
+    Ok(LogTail { page, finished })
+}
+
+/// A run's detail with its log lines after `after_seq` (MCP `run`).
+pub async fn run_with_logs(
+    pool: &SqlitePool,
+    id: &str,
+    after_seq: i64,
+    limit: Option<i64>,
+) -> Result<(RunDetail, LogPage)> {
+    let detail = run_detail(pool, id).await?;
+    let tail = log_tail(pool, id, after_seq, limit, false).await?;
+    Ok((detail, tail.page))
+}
+
+/// A run's sealed context and its manifest (id, hash), when it has one.
+pub struct Snapshot {
+    pub body: serde_json::Value,
+    pub manifest: Option<(String, String, serde_json::Value)>,
+}
+
+/// The sealed context of a run (SPEC-05 X20). A run without one is
+/// [`Error::NotFound`].
+pub async fn snapshot(pool: &SqlitePool, id: &str) -> Result<Snapshot> {
+    let body = sealed_body(pool, id).await?;
+    let manifest = manifest(pool, id).await?;
+    Ok(Snapshot { body, manifest })
+}
+
+/// Two runs, for a comparison (`ax run diff`).
+pub async fn run_pair(pool: &SqlitePool, first: &str, second: &str) -> Result<(Run, Run)> {
+    Ok((get_run(pool, first).await?, get_run(pool, second).await?))
+}
+
+/// What `ax run prune` asks: the automatic retention to set (0 turns it
+/// off), and what to prune now (days since a run ended).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PruneRequest {
+    pub auto_days: Option<i64>,
+    pub auto_run_days: Option<i64>,
+    pub days: Option<i64>,
+    pub run_days: Option<i64>,
+}
+
+/// The retention after a [`PruneRequest`], and what was pruned now.
+pub struct PruneReport {
+    pub retention: Retention,
+    pub pruned: Option<Pruned>,
+    pub pruned_runs: Option<Pruned>,
+}
+
+/// Sets the automatic retention, then prunes now. The retention is set
+/// before a prune is checked, as each step is its own change.
+pub async fn prune_with(
+    pool: &SqlitePool,
+    request: PruneRequest,
+    actor: &str,
+) -> Result<PruneReport> {
+    if let Some(auto) = request.auto_days {
+        set_retention_days(pool, (auto > 0).then_some(auto), actor).await?;
+    }
+    if let Some(auto) = request.auto_run_days {
+        set_run_retention_days(pool, (auto > 0).then_some(auto), actor).await?;
+    }
+    let retention = retention(pool).await?;
+    let pruned = match request.days {
+        Some(days) if days < 1 => return Err(Error::Request("--days is at least 1".into())),
+        Some(days) => Some(prune(pool, now_ms() - days * DAY_MS).await?),
+        None => None,
+    };
+    let pruned_runs = match request.run_days {
+        Some(days) if days < 1 => return Err(Error::Request("--run-days is at least 1".into())),
+        Some(days) => Some(prune_runs(pool, now_ms() - days * DAY_MS).await?),
+        None => None,
+    };
+    Ok(PruneReport {
+        retention,
+        pruned,
+        pruned_runs,
+    })
+}
+
+/// A change to the orchestration limits, before the report is read again.
+pub enum LimitsChange {
+    /// Nothing: the report only.
+    None,
+    /// MCP `limitsSet`'s body; see [`set_limits`].
+    Body(serde_json::Value),
+    /// `ax run budget` without `--scope`: the project's limits cleared
+    /// (`clear`), then the day and month limits set from the patch.
+    Project {
+        clear: bool,
+        patch: ProjectLimitsPatch,
+    },
+}
+
+/// The limits report after a change (MCP `limits` and `limitsSet`, `ax run
+/// budget`). With `migrate`, the limits of the earlier period settings move
+/// into the budget settings first (SPEC-11 Q11-5).
+pub async fn limits_report(
+    registry: &Registry,
+    pool: &SqlitePool,
+    files: &crate::settings::ConfigFiles,
+    migrate: bool,
+    change: LimitsChange,
+    actor: &str,
+) -> Result<BudgetReport> {
+    if migrate {
+        Box::pin(migrate_period_limits(pool, files)).await?;
+    }
+    match change {
+        LimitsChange::None => {}
+        LimitsChange::Body(body) => Box::pin(set_limits(pool, files, body, actor)).await?,
+        LimitsChange::Project { clear, patch } => {
+            if clear {
+                clear_limits(pool, files, LimitScope::Project, actor).await?;
+            }
+            if !patch.is_empty() {
+                set_project_limits(pool, files, &patch, actor).await?;
+            }
+        }
+    }
+    // Read again, the machine's settings too: the change is in the
+    // settings files.
+    Box::pin(budget_report(pool, &registry.module().machine)).await
+}
+
+/// MCP `limitsSet`'s body: a scoped limit (`scope`, `target`, `period`,
+/// `maxRuns`, `maxCostUsd`, `perRunDefaultUsd`; with `remove: true` it is
+/// removed), a scope cleared (`clear: true`, `scope`), or, with no `scope`,
+/// the project's limits in the earlier terms (`maxRunsPerDay`,
+/// `maxCostPerDayUsd`, `maxCostPerMonthUsd` or `maxCostPer30DaysUsd`,
+/// `perRunDefaultUsd`), which replace the project's limits (SPEC-11 U3).
+/// The earlier period limits are migrated first.
+pub async fn set_limits(
+    pool: &SqlitePool,
+    files: &crate::settings::ConfigFiles,
+    mut body: serde_json::Value,
+    actor: &str,
+) -> Result<()> {
+    use serde_json::Value;
+    let request = |error: serde_json::Error| Error::Request(error.to_string());
+    migrate_period_limits(pool, files).await?;
+    let Some(object) = body.as_object_mut() else {
+        return Err(Error::Request("body must be an object".into()));
+    };
+    let flag = |object: &mut serde_json::Map<String, Value>, key: &str| match object.remove(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(on)) => Ok(on),
+        Some(_) => Err(Error::Request(format!("{key} must be true or false"))),
+    };
+    let remove = flag(object, "remove")?;
+    let clear = flag(object, "clear")?;
+    let Some(scope) = object.get("scope").cloned() else {
+        if remove || clear {
+            return Err(Error::Request("remove and clear name a scope".into()));
+        }
+        let patch: ProjectLimitsPatch = serde_json::from_value(body).map_err(request)?;
+        clear_limits(pool, files, LimitScope::Project, actor).await?;
+        if !patch.is_empty() {
+            set_project_limits(pool, files, &patch, actor).await?;
+        }
+        return Ok(());
+    };
+    let scope = scope.as_str().and_then(LimitScope::parse).ok_or_else(|| {
+        Error::Request(format!(
+            "unknown scope {scope}: use project, agent, schedule, workflow, vendor or installation"
+        ))
+    })?;
+    if clear {
+        clear_limits(pool, files, scope, actor).await?;
+        return Ok(());
+    }
+    if remove {
+        let target = object.get("target").and_then(Value::as_str);
+        let period = object
+            .get("period")
+            .and_then(Value::as_str)
+            .and_then(LimitPeriod::parse)
+            .ok_or_else(|| Error::Request("remove names the period: day, week or month".into()))?;
+        if !remove_limit(pool, files, scope, target, period, actor).await? {
+            return Err(Error::Request(format!(
+                "no {} limit per {} is set{}",
+                scope.as_str(),
+                period.as_str(),
+                target.map(|t| format!(" for {t}")).unwrap_or_default()
+            )));
+        }
+        return Ok(());
+    }
+    let limit: OrchestrationLimit = serde_json::from_value(body).map_err(request)?;
+    set_limit(pool, files, &limit, actor).await
+}

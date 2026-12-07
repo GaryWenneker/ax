@@ -271,35 +271,362 @@ fn schedule_text(described: &describe::Described<'_>) -> String {
     }
 }
 
-/// What an action does, for the module gate.
-fn access(action: &str, args: &Value) -> Access {
-    match action {
-        "runCancel" | "schedulePause" | "agentDisable" | "workflowCancel" => Access::Shutdown,
-        "killSwitch" if args.get("state").and_then(Value::as_str) == Some("on") => Access::Shutdown,
-        "runStart" | "runApprove" | "runRetry" | "runReplay" | "scheduleTrigger"
-        | "workflowStart" | "workflowApprove" | "workflowReject" | "workflowRetry"
-        | "eventEmit" => Access::Execute,
-        "agentMigrate" if args.get("state").and_then(Value::as_str) == Some("dryRun") => {
-            Access::Read
-        }
-        "agentSave"
-        | "agentClone"
-        | "agentRestore"
-        | "agentEnable"
-        | "agentMigrate"
-        | "scheduleSave"
-        | "scheduleDuplicate"
-        | "scheduleResume"
-        | "scheduleDelete"
-        | "limitsSet"
-        | "templateInstall"
-        | "workflowSave"
-        | "workflowDelete"
-        | "workflowRestore"
-        | "workflowTemplateInstall"
-        | "killSwitch" => Access::Author,
-        _ => Access::Read,
-    }
+/// One row of the call-site table (SPEC-12 V9): an action, its module
+/// access and gate operation, and the one service function it calls.
+#[derive(Debug, Clone, Copy)]
+pub struct CallSite {
+    pub action: &'static str,
+    /// The module access and the gate operation. Where the `state` argument
+    /// decides them, the entry for that state; else the entry with no state.
+    pub gates: &'static [(Option<&'static str>, Access, Operation)],
+    /// The one service function the action calls, as `module::function` of
+    /// `ax-orchestrator` or of this crate's host modules; `a | b` where the
+    /// action takes one of two paths. Pure parsing, checks and formatting
+    /// are not counted (`evidence/12/call-sites.md`).
+    pub service: &'static str,
+}
+
+/// Every action with its access, gate operation and service function. An
+/// action without a row is refused, never gated as a read (SPEC-12 V9).
+pub const CALL_SITES: &[CallSite] = &[
+    CallSite {
+        action: "module",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "ModuleSource::status",
+    },
+    CallSite {
+        action: "overview",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "health::overview",
+    },
+    CallSite {
+        action: "health",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "health::read",
+    },
+    CallSite {
+        action: "agents",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "runs::agent_activity",
+    },
+    CallSite {
+        action: "agent",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "runs::agent_detail",
+    },
+    CallSite {
+        action: "agentHistory",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "Registry::history",
+    },
+    CallSite {
+        action: "agentPreview",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "agent_editor::preview",
+    },
+    CallSite {
+        action: "agentValidate",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "agent_editor::check_save | orchestration_host::check_policy_item",
+    },
+    CallSite {
+        action: "contextOptions",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "agent_editor::context_options",
+    },
+    CallSite {
+        action: "agentSave",
+        gates: &[(None, Access::Author, Operation::ChangeAgent)],
+        service: "Registry::save_expected",
+    },
+    CallSite {
+        action: "agentClone",
+        gates: &[(None, Access::Author, Operation::ChangeAgent)],
+        service: "Registry::clone_agent",
+    },
+    CallSite {
+        action: "agentRestore",
+        gates: &[(None, Access::Author, Operation::ChangeAgent)],
+        service: "Registry::restore_based_on",
+    },
+    CallSite {
+        action: "agentEnable",
+        gates: &[(None, Access::Author, Operation::EnableAgent)],
+        service: "Registry::set_enabled_audited",
+    },
+    CallSite {
+        action: "agentDisable",
+        gates: &[(None, Access::Shutdown, Operation::DisableAgent)],
+        service: "Registry::set_enabled_audited",
+    },
+    CallSite {
+        action: "templates",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "templates::templates",
+    },
+    CallSite {
+        action: "templateInstall",
+        gates: &[(None, Access::Author, Operation::ChangeAgent)],
+        service: "templates::install",
+    },
+    CallSite {
+        action: "schedules",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "schedule::list",
+    },
+    CallSite {
+        action: "scheduleShow",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "schedule::get",
+    },
+    CallSite {
+        action: "scheduleUpcoming",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "schedule::list",
+    },
+    CallSite {
+        action: "scheduleNext",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "schedule::get",
+    },
+    CallSite {
+        action: "scheduleHistory",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "schedule::history",
+    },
+    CallSite {
+        action: "schedulePreview",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "schedule::check_preview",
+    },
+    CallSite {
+        action: "scheduleSave",
+        gates: &[(None, Access::Author, Operation::ChangeSchedule)],
+        service: "schedule::save_as",
+    },
+    CallSite {
+        action: "scheduleDuplicate",
+        gates: &[(None, Access::Author, Operation::ChangeSchedule)],
+        service: "schedule::duplicate",
+    },
+    CallSite {
+        action: "schedulePause",
+        gates: &[(None, Access::Shutdown, Operation::ChangeSchedule)],
+        service: "schedule::set_enabled",
+    },
+    CallSite {
+        action: "scheduleResume",
+        gates: &[(None, Access::Author, Operation::ChangeSchedule)],
+        service: "schedule::set_enabled",
+    },
+    CallSite {
+        action: "scheduleDelete",
+        gates: &[(None, Access::Author, Operation::ChangeSchedule)],
+        service: "schedule::delete",
+    },
+    CallSite {
+        action: "scheduleTrigger",
+        gates: &[(None, Access::Execute, Operation::StartRun)],
+        service: "schedule::trigger_fired",
+    },
+    CallSite {
+        action: "runs",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "runs::list_runs_page",
+    },
+    CallSite {
+        action: "run",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "runs::run_with_logs",
+    },
+    CallSite {
+        action: "runSnapshot",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "runs::snapshot",
+    },
+    CallSite {
+        action: "runStart",
+        gates: &[(None, Access::Execute, Operation::StartRun)],
+        service: "exec::start",
+    },
+    CallSite {
+        action: "runReplay",
+        gates: &[(None, Access::Execute, Operation::StartRun)],
+        service: "exec::start",
+    },
+    CallSite {
+        action: "runRetry",
+        gates: &[(None, Access::Execute, Operation::StartRun)],
+        service: "runs::retry_run",
+    },
+    CallSite {
+        action: "runApprove",
+        gates: &[(None, Access::Execute, Operation::Approve)],
+        service: "runs::approve_run",
+    },
+    CallSite {
+        action: "runCancel",
+        gates: &[(None, Access::Shutdown, Operation::Cancel)],
+        service: "runs::cancel",
+    },
+    CallSite {
+        action: "audit",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "runs::audit_trail",
+    },
+    CallSite {
+        action: "limits",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "runs::limits_report",
+    },
+    CallSite {
+        action: "limitsSet",
+        gates: &[(None, Access::Author, Operation::SetBudget)],
+        service: "runs::limits_report",
+    },
+    CallSite {
+        action: "workflows",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "workflow::list",
+    },
+    CallSite {
+        action: "workflowShow",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "workflow::show",
+    },
+    CallSite {
+        action: "workflowHistory",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "workflow::revisions",
+    },
+    CallSite {
+        action: "workflowValidate",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "workflow::check",
+    },
+    CallSite {
+        action: "workflowTemplates",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "workflow::templates",
+    },
+    CallSite {
+        action: "workflowRuns",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "workflow::history",
+    },
+    CallSite {
+        action: "workflowRun",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "workflow::status_with_definition",
+    },
+    CallSite {
+        action: "workflowSave",
+        gates: &[(None, Access::Author, Operation::ChangeWorkflow)],
+        service: "workflow::save_value",
+    },
+    CallSite {
+        action: "workflowRestore",
+        gates: &[(None, Access::Author, Operation::ChangeWorkflow)],
+        service: "workflow::restore",
+    },
+    CallSite {
+        action: "workflowTemplateInstall",
+        gates: &[(None, Access::Author, Operation::ChangeWorkflow)],
+        service: "workflow::install_template",
+    },
+    CallSite {
+        action: "workflowDelete",
+        gates: &[(None, Access::Author, Operation::ChangeWorkflow)],
+        service: "workflow::delete",
+    },
+    CallSite {
+        action: "workflowStart",
+        gates: &[(None, Access::Execute, Operation::StartRun)],
+        service: "workflow::start_with",
+    },
+    CallSite {
+        action: "workflowRetry",
+        gates: &[(None, Access::Execute, Operation::StartRun)],
+        service: "workflow::retry_node",
+    },
+    CallSite {
+        action: "workflowApprove",
+        gates: &[(None, Access::Execute, Operation::Approve)],
+        service: "workflow::approve_node",
+    },
+    CallSite {
+        action: "workflowReject",
+        gates: &[(None, Access::Execute, Operation::Approve)],
+        service: "workflow::reject_node",
+    },
+    CallSite {
+        action: "workflowCancel",
+        gates: &[(None, Access::Shutdown, Operation::Cancel)],
+        service: "workflow::cancel",
+    },
+    CallSite {
+        action: "events",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "events::query",
+    },
+    CallSite {
+        action: "event",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "events::detail",
+    },
+    CallSite {
+        action: "eventTypes",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "events::types",
+    },
+    // Remote callers are the owner, a project admin or a client key: only
+    // the first two may emit, as only they may do operator actions.
+    CallSite {
+        action: "eventEmit",
+        gates: &[(None, Access::Execute, Operation::EmitEvent)],
+        service: "events::emit_external",
+    },
+    CallSite {
+        action: "vendors",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "agent_editor::vendor_readiness",
+    },
+    CallSite {
+        action: "workers",
+        gates: &[(None, Access::Read, Operation::Read)],
+        service: "service::workers",
+    },
+    // A dry run only reads; the gate operation stays a change of agents.
+    CallSite {
+        action: "agentMigrate",
+        gates: &[
+            (Some("dryRun"), Access::Read, Operation::ChangeAgent),
+            (None, Access::Author, Operation::ChangeAgent),
+        ],
+        service: "agent_migration::apply",
+    },
+    // On is a stop, never refused; off (and any other state, which the
+    // action refuses) lifts it.
+    CallSite {
+        action: "killSwitch",
+        gates: &[
+            (Some("on"), Access::Shutdown, Operation::KillSwitchOn),
+            (None, Access::Author, Operation::KillSwitchOff),
+        ],
+        service: "runs::set_kill_switch",
+    },
+];
+
+/// The module access and the gate operation of one action (SPEC-05 X13,
+/// SPEC-12 V9), from [`CALL_SITES`]; `None` for an action without a row.
+fn gate_of(action: &str, args: &Value) -> Option<(Access, Operation)> {
+    let site = CALL_SITES.iter().find(|site| site.action == action)?;
+    let state = args.get("state").and_then(Value::as_str);
+    site.gates
+        .iter()
+        .find(|(when, _, _)| when.is_some() && *when == state)
+        .or_else(|| site.gates.iter().find(|(when, _, _)| when.is_none()))
+        .map(|(_, access, operation)| (*access, *operation))
 }
 
 fn module_text(status: &ModuleStatus) -> String {
@@ -307,114 +634,6 @@ fn module_text(status: &ModuleStatus) -> String {
         None => "Agent orchestration is on".to_string(),
         Some(reason) => format!("{reason}; turn it on under Settings > Optional modules"),
     }
-}
-
-/// The gate operation of one action (SPEC-05 X13).
-fn operation(action: &str, args: &Value) -> Operation {
-    match action {
-        "agentSave" | "agentClone" | "agentRestore" | "agentMigrate" | "templateInstall" => {
-            Operation::ChangeAgent
-        }
-        "agentEnable" => Operation::EnableAgent,
-        "agentDisable" => Operation::DisableAgent,
-        "scheduleSave" | "scheduleDuplicate" | "schedulePause" | "scheduleResume"
-        | "scheduleDelete" => Operation::ChangeSchedule,
-        "scheduleTrigger" | "runStart" | "runRetry" | "runReplay" | "workflowStart"
-        | "workflowRetry" => Operation::StartRun,
-        "runCancel" | "workflowCancel" => Operation::Cancel,
-        "runApprove" | "workflowApprove" | "workflowReject" => Operation::Approve,
-        // Remote callers are the owner, a project admin or a client key: only
-        // the first two may emit, as only they may do operator actions.
-        "eventEmit" => Operation::EmitEvent,
-        "killSwitch" if args.get("state").and_then(Value::as_str) == Some("on") => {
-            Operation::KillSwitchOn
-        }
-        "killSwitch" => Operation::KillSwitchOff,
-        "limitsSet" => Operation::SetBudget,
-        "workflowSave" | "workflowDelete" | "workflowRestore" | "workflowTemplateInstall" => {
-            Operation::ChangeWorkflow
-        }
-        _ => Operation::Read,
-    }
-}
-
-/// `limitsSet`: a scoped limit (`scope`, `target`, `period`, `maxRuns`,
-/// `maxCostUsd`, `perRunDefaultUsd`; with `remove: true` it is removed), a
-/// scope cleared (`clear: true`, `scope`), or, with no `scope`, the
-/// project's limits in the terms of before 11-B (`maxRunsPerDay`,
-/// `maxCostPerDayUsd`, `maxCostPerMonthUsd` or `maxCostPer30DaysUsd`,
-/// `perRunDefaultUsd`), which replace the project's limits as 11-A's did
-/// (SPEC-11 U3). The limits of before 11-B are migrated first.
-pub async fn set_limits(
-    pool: &sqlx::SqlitePool,
-    files: &ConfigFiles,
-    mut body: Value,
-    actor: &str,
-) -> Result<(), String> {
-    use ax_orchestrator::runs::{LimitPeriod, LimitScope};
-    runs::migrate_period_limits(pool, files)
-        .await
-        .map_err(err)?;
-    let Some(object) = body.as_object_mut() else {
-        return Err("body must be an object".into());
-    };
-    let flag = |object: &mut serde_json::Map<String, Value>, key: &str| match object.remove(key) {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(on)) => Ok(on),
-        Some(_) => Err(format!("{key} must be true or false")),
-    };
-    let remove = flag(object, "remove")?;
-    let clear = flag(object, "clear")?;
-    let Some(scope) = object.get("scope").cloned() else {
-        if remove || clear {
-            return Err("remove and clear name a scope".into());
-        }
-        let patch: runs::ProjectLimitsPatch = serde_json::from_value(body).map_err(err)?;
-        runs::clear_limits(pool, files, LimitScope::Project, actor)
-            .await
-            .map_err(err)?;
-        if !patch.is_empty() {
-            runs::set_project_limits(pool, files, &patch, actor)
-                .await
-                .map_err(err)?;
-        }
-        return Ok(());
-    };
-    let scope = scope.as_str().and_then(LimitScope::parse).ok_or_else(|| {
-        format!(
-            "unknown scope {scope}: use project, agent, schedule, workflow, vendor or installation"
-        )
-    })?;
-    if clear {
-        runs::clear_limits(pool, files, scope, actor)
-            .await
-            .map_err(err)?;
-        return Ok(());
-    }
-    if remove {
-        let target = object.get("target").and_then(Value::as_str);
-        let period = object
-            .get("period")
-            .and_then(Value::as_str)
-            .and_then(LimitPeriod::parse)
-            .ok_or("remove names the period: day, week or month")?;
-        if !runs::remove_limit(pool, files, scope, target, period, actor)
-            .await
-            .map_err(err)?
-        {
-            return Err(format!(
-                "no {} limit per {} is set{}",
-                scope.as_str(),
-                period.as_str(),
-                target.map(|t| format!(" for {t}")).unwrap_or_default()
-            ));
-        }
-        return Ok(());
-    }
-    let limit: runs::OrchestrationLimit = serde_json::from_value(body).map_err(err)?;
-    runs::set_limit(pool, files, &limit, actor)
-        .await
-        .map_err(err)
 }
 
 /// Runs one `ax_orchestration` action for the project at `root`, as the
@@ -536,6 +755,9 @@ async fn tool_as(
     if !ACTIONS.contains(&action) {
         return Err(format!("unknown action {action}"));
     }
+    // An action without a call-site row is refused, not gated as a read.
+    let (access, operation) =
+        gate_of(action, args).ok_or_else(|| format!("unknown action {action}"))?;
     // An argument the action does not read is refused, not ignored: a
     // caller must not believe a create or a version check was applied.
     for (argument, takers) in ARGUMENT_TAKERS.iter().copied() {
@@ -551,11 +773,11 @@ async fn tool_as(
     if action == "module" {
         return Ok(json!({ "text": module_text(&module), "module": value(&module)? }));
     }
-    module.require(access(action, args)).map_err(err)?;
+    module.require(access).map_err(err)?;
     let (registry, pool, warning) = open(root).await?;
     // Grants and other changes are checked against this caller (SPEC-05 X15).
     let registry = registry.with_identity(identity.clone());
-    ax_orchestrator::gate::check(Some(&pool), identity, operation(action, args))
+    ax_orchestrator::gate::check(Some(&pool), identity, operation)
         .await
         .map_err(err)?;
     let accept_unenforced = match args.get("acceptUnenforced") {
@@ -649,19 +871,24 @@ async fn tool_as(
     };
     let (summary, data) = match action {
         "overview" => {
-            let agents = registry.list(false).await.map_err(err)?;
-            let schedules = schedule::list(&pool).await.map_err(err)?;
             const WINDOW: i64 = 200;
-            let recent = runs::list_runs(&pool, None, None, WINDOW).await.map_err(err)?;
-            let blocked = runs::blocked_among_latest(&pool, WINDOW).await.map_err(err)?;
-            let workflow_approvals = workflow::waiting_approvals(&pool).await.map_err(err)?;
-            let service = ax_orchestrator::service::lease_holder(&pool).await.map_err(err)?;
             // The one health model (SPEC-11 U5); the run counts are SQL
             // counts over every run, not over the window below.
-            let health = Box::pin(ax_orchestrator::health::read(root, &module, Some(&pool)))
-                .await
-                .map_err(err)?;
-            let counts = ax_orchestrator::health::run_counts(&pool).await.map_err(err)?;
+            let ax_orchestrator::health::Overview {
+                agents,
+                schedules,
+                recent,
+                blocked,
+                workflow_approvals,
+                service,
+                health,
+                counts,
+                kill_switch,
+            } = Box::pin(ax_orchestrator::health::overview(
+                &registry, &pool, root, &module, WINDOW,
+            ))
+            .await
+            .map_err(err)?;
             let (runtimes, runtimes_checked_at) = match &health.runtimes {
                 Some(found) => (value(&found.found)?, Some(found.checked_at)),
                 None => (Value::Null, None),
@@ -687,7 +914,7 @@ async fn tool_as(
                     "counted": recent.len(), "limit": WINDOW, "latest": true,
                     "fields": ["recentFailures", "successRate", "knownCostUsd", "runsWithUnknownCost"],
                 },
-                "killSwitch": runs::kill_switch(&pool).await.map_err(err)?,
+                "killSwitch": kill_switch,
                 "agents": agents.len(),
                 "enabledAgents": agents.iter().filter(|agent| agent.enabled).count(),
                 "schedules": schedules.len(),
@@ -729,22 +956,20 @@ async fn tool_as(
             (summary, value(&health)?)
         }
         "agents" => {
-            let agents = registry.list(true).await.map_err(err)?;
             // Without orchestration tables there are no schedules or runs,
             // and reading must not create the tables.
             // The cost per agent is the budget ledger over every attempt, as
             // `limits.agents`, `ax run budget` and the admin's Budgets page
             // give it (SPEC-11 U4); the newest 500 runs give the last run
             // and the success rate only.
-            let (schedules, recent, costs) = if stored {
-                (
-                    schedule::list(&pool).await.map_err(err)?,
-                    runs::list_runs(&pool, None, None, 500).await.map_err(err)?,
-                    runs::agent_costs(&pool).await.map_err(err)?,
-                )
-            } else {
-                (Vec::new(), Vec::new(), Vec::new())
-            };
+            let runs::AgentActivity {
+                agents,
+                schedules,
+                runs: recent,
+                costs,
+            } = runs::agent_activity(&registry, &pool, stored, 500)
+                .await
+                .map_err(err)?;
             let rows: Vec<Value> = agents
                 .iter()
                 .map(|agent| {
@@ -778,21 +1003,23 @@ async fn tool_as(
         }
         "agent" => {
             let id = text(args, "id")?;
-            let record = registry.get(id).await.map_err(err)?;
-            let resolved = registry
-                .resolve(id, args.get("vendor").and_then(Value::as_str))
-                .await
-                .map(|agent| value(&agent))
-                .map_err(err);
+            let detail = runs::agent_detail(
+                &registry,
+                &pool,
+                id,
+                args.get("vendor").and_then(Value::as_str),
+                limit,
+                stored,
+            )
+            .await
+            .map_err(err)?;
+            let record = detail.record;
+            let resolved = detail.resolved.map(|agent| value(&agent)).map_err(err);
             let data = json!({
                 "agent": value(&record)?,
                 "resolved": resolved.clone().ok().transpose()?,
                 "resolveError": resolved.err(),
-                "runs": value(&if stored {
-                    runs::list_runs(&pool, Some(id), None, limit).await.map_err(err)?
-                } else {
-                    Vec::new()
-                })?,
+                "runs": value(&detail.runs)?,
             });
             (format!("{id} v{}", record.version), data)
         }
@@ -806,27 +1033,10 @@ async fn tool_as(
         "agentSave" => {
             let definition = ax_orchestrator::parse_definition(&body()?.to_string()).map_err(err)?;
             let id = definition.id.clone();
-            let saved = match (expect(args)?, registry.get(&id).await) {
-                (Expect::New, _) | (Expect::Any, Err(_)) => {
-                    registry
-                        .create(ax_orchestrator::Scope::Project, definition, actor)
-                        .await
-                }
-                (Expect::Any, Ok(current)) => {
-                    registry.save(&id, definition, current.version, actor).await
-                }
-                (Expect::Version(based_on), Ok(_)) => {
-                    registry.save(&id, definition, based_on, actor).await
-                }
-                (Expect::Version(_), Err(_)) => {
-                    return Err(ax_orchestrator::Error::MissingReference {
-                        kind: "agent".into(),
-                        id,
-                    }
-                    .to_string())
-                }
-            }
-            .map_err(|error| agent_save_error(&id, error))?;
+            let saved = registry
+                .save_expected(definition, expect(args)?, actor)
+                .await
+                .map_err(|error| agent_save_error(&id, error))?;
             (
                 format!("{} is at v{}", saved.definition.id, saved.version),
                 value(&saved)?,
@@ -893,23 +1103,9 @@ async fn tool_as(
                 // agent, and a store that cannot be read is not a new agent.
                 None => match ax_orchestrator::parse_definition(&body()?.to_string()) {
                     Err(error) => Err(error),
-                    // The body is judged, not a stored file of its id that
-                    // cannot be read (review 08-5): that is no record here.
-                    Ok(definition) => match crate::agent_editor::stored_state(&registry, &definition.id).await {
-                        Ok((Some(record), _)) if remote && record.scope == ax_orchestrator::Scope::Global => {
-                            Err(ax_orchestrator::Error::Invalid(format!(
-                                "{}: global agents are changed on the machine (ax agent …)",
-                                definition.id
-                            )))
-                        }
-                        Ok((Some(record), _)) => registry.check_definition(record.scope, &definition).await,
-                        Ok((None, _)) => {
-                            registry
-                                .check_definition(ax_orchestrator::Scope::Project, &definition)
-                                .await
-                        }
-                        Err(error) => Err(ax_orchestrator::Error::Storage(error)),
-                    },
+                    Ok(definition) => {
+                        crate::agent_editor::check_save(&registry, &definition, remote).await
+                    }
                 },
             };
             match checked {
@@ -964,37 +1160,14 @@ async fn tool_as(
                 .get("state")
                 .and_then(Value::as_str)
                 .unwrap_or("dryRun");
-            let report = match state {
-                "dryRun" | "run" => {
-                    let report =
-                        crate::agent_migration::migrate(&registry, &pool, root, state == "dryRun")
-                            .await?;
-                    value(&report)?
-                }
-                "rollback" => {
-                    let report = crate::agent_migration::rollback(&pool, root, None).await?;
-                    value(&report)?
-                }
-                other => {
-                    return Err(format!(
-                        "unknown state {other}: use dryRun, run or rollback"
-                    ))
-                }
-            };
-            if state != "dryRun" {
-                runs::audit(&pool, actor, action, state, "")
-                    .await
-                    .map_err(err)?;
-            }
+            let report =
+                crate::agent_migration::apply(&registry, &pool, root, state, actor, action).await?;
             (format!("agent migration: {state}"), report)
         }
         "agentEnable" | "agentDisable" => {
             let id = text(args, "id")?;
             registry
-                .set_enabled(id, action == "agentEnable")
-                .await
-                .map_err(err)?;
-            runs::audit(&pool, actor, action, id, "")
+                .set_enabled_audited(id, action == "agentEnable", actor, action)
                 .await
                 .map_err(err)?;
             (format!("{id}: {action}"), json!({ "id": id }))
@@ -1094,15 +1267,13 @@ async fn tool_as(
         }
         "scheduleHistory" => {
             let id = text(args, "id")?;
-            let record = schedule::get(&pool, id).await.map_err(err)?;
-            let found = runs::list_runs(&pool, None, Some(id), limit)
-                .await
-                .map_err(err)?;
             // The workflow runs it started, read by its id in the store
             // (review round 8 F1); `ax schedule history` says the same.
-            let started = workflow::schedule_history(&pool, id, limit)
-                .await
-                .map_err(err)?;
+            let schedule::History {
+                record,
+                runs: found,
+                workflow_runs: started,
+            } = schedule::history(&pool, id, limit).await.map_err(err)?;
             let text = if record.schedule.workflow.is_some() || !started.is_empty() {
                 format!(
                     "{} runs and {} workflow runs of schedule {id}",
@@ -1265,17 +1436,14 @@ async fn tool_as(
                     .filter(|seq| *seq >= 0)
                     .ok_or("afterSeq is a log sequence number: a whole number of 0 or more")?,
             };
-            let detail = runs::run_detail(&pool, id).await.map_err(err)?;
             // The whole log after afterSeq, unless a limit is given (SPEC-11 U6).
-            let page = match args.get("limit") {
-                None | Some(Value::Null) => runs::LogPage {
-                    lines: runs::logs(&pool, id, after_seq).await.map_err(err)?,
-                    more: false,
-                },
-                Some(_) => runs::logs_page(&pool, id, after_seq, limit)
-                    .await
-                    .map_err(err)?,
+            let lines = match args.get("limit") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(limit),
             };
+            let (detail, page) = runs::run_with_logs(&pool, id, after_seq, lines)
+                .await
+                .map_err(err)?;
             let mut data = value(&detail)?;
             data["logs"] = value(&page.lines)?;
             data["logsMore"] = json!(page.more);
@@ -1286,13 +1454,15 @@ async fn tool_as(
             // The sealed context manifest (SPEC-05 X20), as `ax run snapshot`
             // prints it; a run from before manifests has its snapshot.
             let id = text(args, "id")?;
-            let body = runs::sealed_body(&pool, id)
-                .await
-                .map_err(|error| match error {
-                    ax_orchestrator::Error::NotFound { .. } => format!("run {id} has no snapshot"),
-                    other => other.to_string(),
-                })?;
-            let manifest = runs::manifest(&pool, id).await.map_err(err)?;
+            let runs::Snapshot { body, manifest } =
+                runs::snapshot(&pool, id)
+                    .await
+                    .map_err(|error| match error {
+                        ax_orchestrator::Error::NotFound { .. } => {
+                            format!("run {id} has no snapshot")
+                        }
+                        other => other.to_string(),
+                    })?;
             (
                 format!("context snapshot of run {id} (context reproducible)"),
                 json!({
@@ -1309,9 +1479,22 @@ async fn tool_as(
             let id = text(args, "id")?;
             let mode = optional_text(args, "mode")?.unwrap_or_else(|| "original".into());
             let vendor = optional_text(args, "vendor")?;
-            let replay = Box::pin(runs::replay(&registry, id, &mode, vendor, actor))
-                .await
-                .map_err(err)?;
+            let replay = match Box::pin(ax_orchestrator::exec::start(
+                &registry,
+                ax_orchestrator::exec::Start::Replay {
+                    id: id.to_string(),
+                    mode,
+                    vendor,
+                },
+                actor,
+                None,
+            ))
+            .await
+            .map_err(err)?
+            {
+                ax_orchestrator::exec::Started::Run(run)
+                | ax_orchestrator::exec::Started::Queued { run, .. } => run,
+            };
             (
                 format!(
                     "replay {} of {id} is {} (context reproducible; the output may differ)",
@@ -1322,9 +1505,9 @@ async fn tool_as(
             )
         }
         "runStart" => {
-            let run = runs::create_run(
+            let started = Box::pin(ax_orchestrator::exec::start(
                 &registry,
-                NewRun {
+                ax_orchestrator::exec::Start::Manual(Box::new(NewRun {
                     agent_id: text(args, "id")?.to_string(),
                     prompt: args
                         .get("prompt")
@@ -1340,15 +1523,14 @@ async fn tool_as(
                         .map(str::to_string),
                     accept_unenforced,
                     ..NewRun::default()
-                },
-            )
+                })),
+                actor,
+                None,
+            ))
             .await
             .map_err(err)?;
-            if accept_unenforced {
-                runs::audit_acceptance(&pool, actor, &run.id)
-                    .await
-                    .map_err(err)?;
-            }
+            let (ax_orchestrator::exec::Started::Run(run)
+            | ax_orchestrator::exec::Started::Queued { run, .. }) = started;
             (
                 format!("run {} is {}", run.id, run.state.as_str()),
                 value(&run)?,
@@ -1434,10 +1616,16 @@ async fn tool_as(
         }
         "limitsSet" => {
             let files = ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root));
-            Box::pin(set_limits(&pool, &files, body()?, actor)).await?;
-            let report = Box::pin(runs::budget_report(&pool, &registry.module().machine))
-                .await
-                .map_err(err)?;
+            let report = Box::pin(runs::limits_report(
+                &registry,
+                &pool,
+                &files,
+                false,
+                runs::LimitsChange::Body(body()?),
+                actor,
+            ))
+            .await
+            .map_err(err)?;
             (report.text(), value(&report)?)
         }
         "templates" => {
@@ -1477,19 +1665,22 @@ async fn tool_as(
         }
         "limits" => {
             // The limits of before 11-B move into the budget settings once,
-            // while the module is on (SPEC-11 Q11-5).
-            if registry.module().enabled {
-                let files = ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root));
-                Box::pin(runs::migrate_period_limits(&pool, &files))
-                    .await
-                    .map_err(err)?;
-            }
-            // Limits that cannot be parsed are shown with their text and
-            // error, not as a failed read (SPEC-11 U2).
+            // while the module is on (SPEC-11 Q11-5). Limits that cannot be
+            // parsed are shown with their text and error, not as a failed
+            // read (SPEC-11 U2).
             // Boxed: this match's future stays small (a test thread's stack).
-            let report = Box::pin(runs::budget_report(&pool, &registry.module().machine))
-                .await
-                .map_err(err)?;
+            let module = registry.module();
+            let files = ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root));
+            let report = Box::pin(runs::limits_report(
+                &registry,
+                &pool,
+                &files,
+                module.enabled,
+                runs::LimitsChange::None,
+                actor,
+            ))
+            .await
+            .map_err(err)?;
             (report.text(), value(&report)?)
         }
         "workflows" => {
@@ -1542,10 +1733,12 @@ async fn tool_as(
         }
         "workflowRun" => {
             let id = text(args, "id")?;
-            let run = workflow::status(&pool, id).await.map_err(err)?;
-            // The definition it started with, for the designer's run view.
+            // With the definition it started with, for the designer's run view.
+            let (run, definition) = workflow::status_with_definition(&pool, id)
+                .await
+                .map_err(err)?;
             let mut answer = value(&run)?;
-            answer["workflow"] = workflow::run_definition(&pool, id).await.map_err(err)?;
+            answer["workflow"] = definition;
             (format!("workflow run {} is {}", run.id, run.state), answer)
         }
         "workflowStart" => {
@@ -1781,18 +1974,14 @@ async fn tool_as(
                 .await
                 .map_err(|error| error.to_string())?
                 .map_err(err)?;
-            let active = runs::list_runs(&pool, None, None, 200).await.map_err(err)?;
-            let holders: std::collections::BTreeSet<String> = active
-                .iter()
-                .filter(|run| run.state.is_active())
-                .filter_map(|run| run.lease_owner.clone())
-                .collect();
             // The worker is the orchestration service that holds this project's
             // lease, as it reported itself; none when no service runs.
-            let service = ax_orchestrator::service::lease_holder(&pool)
+            let ax_orchestrator::service::Workers {
+                service,
+                claims: holders,
+            } = ax_orchestrator::service::workers(&pool, 200)
                 .await
-                .map_err(err)?
-                .filter(|holder| holder.live);
+                .map_err(err)?;
             let isolation = ax_orchestrator::exec::isolation(
                 root,
                 ax_orchestrator::exec::ExecOptions::local(root, module.enabled).worktrees,
@@ -1892,7 +2081,7 @@ mod contract {
     /// and the gate operation of its agent or run equivalent.
     #[test]
     fn each_workflow_action_has_its_access_and_gate() {
-        use super::{access, operation};
+        use super::gate_of;
         use ax_orchestrator::gate::Operation;
         use ax_orchestrator::Access;
         let args = json!({});
@@ -1912,9 +2101,143 @@ mod contract {
             ("workflowApprove", Access::Execute, Operation::Approve),
         ] {
             assert!(ACTIONS.contains(&action), "{action}");
-            assert_eq!(access(action, &args), module, "{action}");
-            assert_eq!(operation(action, &args), gate, "{action}");
+            assert_eq!(gate_of(action, &args), Some((module, gate)), "{action}");
         }
+    }
+
+    /// SPEC-12 V9: an action without a row has no gate, so the dispatcher
+    /// refuses it; the state decides the gate of the kill switch and of a
+    /// migration's dry run, as before.
+    #[test]
+    fn the_gate_comes_from_the_table_only() {
+        use super::gate_of;
+        use ax_orchestrator::gate::Operation;
+        use ax_orchestrator::Access;
+        assert_eq!(gate_of("agentErase", &json!({})), None);
+        assert_eq!(gate_of("", &json!({})), None);
+        for (action, state, want) in [
+            (
+                "killSwitch",
+                Some("on"),
+                (Access::Shutdown, Operation::KillSwitchOn),
+            ),
+            (
+                "killSwitch",
+                Some("off"),
+                (Access::Author, Operation::KillSwitchOff),
+            ),
+            (
+                "killSwitch",
+                None,
+                (Access::Author, Operation::KillSwitchOff),
+            ),
+            (
+                "agentMigrate",
+                Some("dryRun"),
+                (Access::Read, Operation::ChangeAgent),
+            ),
+            (
+                "agentMigrate",
+                Some("run"),
+                (Access::Author, Operation::ChangeAgent),
+            ),
+            (
+                "agentMigrate",
+                None,
+                (Access::Author, Operation::ChangeAgent),
+            ),
+            (
+                "agentDisable",
+                Some("on"),
+                (Access::Shutdown, Operation::DisableAgent),
+            ),
+            ("runs", Some("failed"), (Access::Read, Operation::Read)),
+        ] {
+            let args = match state {
+                Some(state) => json!({ "state": state }),
+                None => json!({}),
+            };
+            assert_eq!(gate_of(action, &args), Some(want), "{action} {state:?}");
+        }
+    }
+
+    /// SPEC-12 V9: the interface runs no SQL of its own; every read and
+    /// write goes through a service function.
+    #[test]
+    fn the_interface_holds_no_sql() {
+        let source = include_str!("orchestration.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+        let found = sql_in(code);
+        assert!(found.is_empty(), "SQL in the MCP interface: {found:?}");
+    }
+
+    /// The lines of `code` that run SQL: a sqlx query, or a statement word
+    /// at the start of a string.
+    pub(crate) fn sql_in(code: &str) -> Vec<String> {
+        const MARKS: &[&str] = &[
+            "sqlx::query",
+            "query_as(",
+            "query_scalar(",
+            ".execute(",
+            ".fetch_one(",
+            ".fetch_all(",
+            ".fetch_optional(",
+            "\"SELECT ",
+            "\"INSERT ",
+            "\"UPDATE ",
+            "\"DELETE ",
+            "\"WITH ",
+            "\"PRAGMA ",
+        ];
+        code.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .filter(|line| MARKS.iter().any(|mark| line.contains(mark)))
+            .map(|line| line.trim().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_sql_check_finds_sql() {
+        let found = sql_in(
+            "let n = sqlx::query_scalar(\"SELECT COUNT(*) FROM orch_runs\")\n    .fetch_one(&pool);\n// SELECT in a comment\nlet help = \"select an agent\";",
+        );
+        assert_eq!(found.len(), 2, "{found:?}");
+    }
+
+    /// SPEC-12 V9: every action the dispatcher accepts has exactly one row in
+    /// the call-site table, and every row names an action.
+    #[test]
+    fn every_action_has_one_call_site() {
+        use super::CALL_SITES;
+        let missing: Vec<&str> = ACTIONS
+            .iter()
+            .copied()
+            .filter(|action| {
+                CALL_SITES
+                    .iter()
+                    .filter(|site| site.action == *action)
+                    .count()
+                    != 1
+            })
+            .collect();
+        let unknown: Vec<&str> = CALL_SITES
+            .iter()
+            .map(|site| site.action)
+            .filter(|action| !ACTIONS.contains(action))
+            .collect();
+        let unnamed: Vec<&str> = CALL_SITES
+            .iter()
+            .filter(|site| site.service.trim().is_empty() || site.gates.is_empty())
+            .map(|site| site.action)
+            .collect();
+        assert!(
+            unnamed.is_empty(),
+            "rows without a gate or a service function: {unnamed:?}"
+        );
+        assert!(
+            missing.is_empty() && unknown.is_empty(),
+            "actions without exactly one call-site row: {missing:?}; rows of no action: {unknown:?}"
+        );
     }
 
     #[test]

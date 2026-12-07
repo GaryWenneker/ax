@@ -1422,3 +1422,77 @@ pub async fn work_once(
             .map(Some),
     }
 }
+
+/// A run an interface starts (SPEC-12 V9): a manual run, or a replay.
+pub enum Start {
+    /// `ax agent run`, MCP `runStart`: see [`runs::start_manual`].
+    Manual(Box<runs::NewRun>),
+    /// `ax run replay`, MCP `runReplay`: see [`runs::replay`].
+    Replay {
+        id: String,
+        mode: String,
+        vendor: Option<String>,
+    },
+}
+
+/// Where a started run goes when it is queued: executed here to its end
+/// (`ax agent run` and `ax run replay` without `--no-wait`).
+pub struct Here {
+    pub options: ExecOptions,
+    /// The machine's concurrency limit, counted inside the claim.
+    pub max_concurrency: Option<i64>,
+    /// Said after a missing runtime: how to name one.
+    pub no_runtime_hint: &'static str,
+}
+
+/// How a started run ended.
+pub enum Started {
+    /// Stored (and, with [`Here`], executed here to its end when it was queued).
+    Run(Run),
+    /// Every worker slot was taken: it stays queued for the service.
+    Queued { run: Run, why: String },
+}
+
+/// Stores the run, and with `here` executes a queued one in this process.
+pub async fn start(
+    registry: &Registry,
+    start: Start,
+    actor: &str,
+    here: Option<Here>,
+) -> Result<Started> {
+    let run = match start {
+        Start::Manual(new) => runs::start_manual(registry, *new, actor).await?,
+        Start::Replay { id, mode, vendor } => {
+            Box::pin(runs::replay(registry, &id, &mode, vendor, actor)).await?
+        }
+    };
+    let Some(here) = here else {
+        return Ok(Started::Run(run));
+    };
+    if run.state != RunState::Queued {
+        return Ok(Started::Run(run));
+    }
+    let pool = registry
+        .project()
+        .ok_or_else(|| Error::Invalid("no project store is open".into()))?;
+    // Refuse before the claim, so a run without a runtime is not left preparing.
+    let runtime = runtime_for(run.vendor.as_deref().unwrap_or(""))
+        .map_err(|error| Error::Request(format!("{error}. {}", here.no_runtime_hint)))?;
+    let lease = here.options.lease.as_millis() as i64;
+    // The limit is counted inside the claim, so another process cannot take the same slot.
+    match runs::claim_within(
+        pool,
+        &run.id,
+        &here.options.worker,
+        lease,
+        here.max_concurrency,
+    )
+    .await
+    {
+        Ok(claimed) => Box::pin(execute(registry, claimed, runtime.as_ref(), &here.options))
+            .await
+            .map(Started::Run),
+        Err(Error::AtCapacity(why)) => Ok(Started::Queued { run, why }),
+        Err(error) => Err(error),
+    }
+}

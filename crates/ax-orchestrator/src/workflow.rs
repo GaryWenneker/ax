@@ -3279,6 +3279,14 @@ pub async fn retry_node(
     advance(registry, id).await
 }
 
+/// A workflow run with the definition it was started with (MCP
+/// `workflowRun`, for the designer's run view).
+pub async fn status_with_definition(pool: &SqlitePool, id: &str) -> Result<(WorkflowRun, Value)> {
+    let run = status(pool, id).await?;
+    let definition = run_definition(pool, id).await?;
+    Ok((run, definition))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

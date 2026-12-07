@@ -1124,6 +1124,63 @@ impl Registry {
             .await
     }
 
+    /// A save as MCP `agentSave` asks it (SPEC-07 U4): `New` creates in the
+    /// project (a taken id is refused); `Any` creates when the agent cannot
+    /// be read, else saves on the stored version; `Version` saves on that
+    /// version, and an agent that cannot be read is a missing reference.
+    pub async fn save_expected(
+        &self,
+        definition: AgentDefinition,
+        expect: crate::Expect,
+        actor: &str,
+    ) -> Result<AgentRecord> {
+        use crate::Expect;
+        let id = definition.id.clone();
+        match (expect, self.get(&id).await) {
+            (Expect::New, _) | (Expect::Any, Err(_)) => {
+                self.create(Scope::Project, definition, actor).await
+            }
+            (Expect::Any, Ok(current)) => self.save(&id, definition, current.version, actor).await,
+            (Expect::Version(based_on), Ok(_)) => self.save(&id, definition, based_on, actor).await,
+            (Expect::Version(_), Err(_)) => Err(Error::MissingReference {
+                kind: "agent".into(),
+                id,
+            }),
+        }
+    }
+
+    /// A save as `ax agent update` asks it: on `based_on`, or, without one,
+    /// on the stored version.
+    pub async fn update(
+        &self,
+        id: &str,
+        definition: AgentDefinition,
+        based_on: Option<i64>,
+        actor: &str,
+    ) -> Result<AgentRecord> {
+        let based_on = match based_on {
+            Some(version) => version,
+            None => self.get(id).await?.version,
+        };
+        self.save(id, definition, based_on, actor).await
+    }
+
+    /// [`Registry::set_enabled`], with the change in the project's audit
+    /// trail as `action` (MCP `agentEnable` and `agentDisable`).
+    pub async fn set_enabled_audited(
+        &self,
+        id: &str,
+        enabled: bool,
+        actor: &str,
+        action: &str,
+    ) -> Result<()> {
+        self.set_enabled(id, enabled).await?;
+        let pool = self
+            .project()
+            .ok_or_else(|| Error::Invalid("no project store is open".into()))?;
+        crate::runs::audit(pool, actor, action, id, "").await
+    }
+
     /// The current revision of one agent.
     pub async fn get(&self, id: &str) -> Result<AgentRecord> {
         let mut view = self.view().await?;

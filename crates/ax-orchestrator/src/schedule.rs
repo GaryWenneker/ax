@@ -1929,3 +1929,24 @@ async fn tick_one(
     .await?;
     Ok(())
 }
+
+/// A schedule with the agent runs and the workflow runs it started, each
+/// newest first and read by the schedule's id (MCP `scheduleHistory`, `ax
+/// schedule history`).
+pub struct History {
+    pub record: ScheduleRecord,
+    pub runs: Vec<Run>,
+    pub workflow_runs: Vec<crate::workflow::WorkflowRun>,
+}
+
+pub async fn history(pool: &SqlitePool, id: &str, limit: i64) -> Result<History> {
+    let record = get(pool, id).await?;
+    let runs = runs::list_runs(pool, None, Some(id), limit).await?;
+    // The workflow runs it started, read by its id (review round 8 F1).
+    let workflow_runs = crate::workflow::schedule_history(pool, id, limit).await?;
+    Ok(History {
+        record,
+        runs,
+        workflow_runs,
+    })
+}

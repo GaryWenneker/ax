@@ -1185,3 +1185,24 @@ async fn pass(
     }
     Ok(report)
 }
+
+/// The orchestration service as MCP `workers` shows it: the live lease
+/// holder of this project, and the workers that hold a claim on an active
+/// run among the newest `recent` runs.
+pub struct Workers {
+    pub service: Option<LeaseHolder>,
+    pub claims: std::collections::BTreeSet<String>,
+}
+
+pub async fn workers(pool: &SqlitePool, recent: i64) -> Result<Workers> {
+    let active = runs::list_runs(pool, None, None, recent).await?;
+    let claims = active
+        .iter()
+        .filter(|run| run.state.is_active())
+        .filter_map(|run| run.lease_owner.clone())
+        .collect();
+    // The worker is the orchestration service that holds this project's
+    // lease, as it reported itself; none when no service runs.
+    let service = lease_holder(pool).await?.filter(|holder| holder.live);
+    Ok(Workers { service, claims })
+}

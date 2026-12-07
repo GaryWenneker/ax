@@ -169,6 +169,29 @@ pub async fn stored_state(
     }
 }
 
+/// The checks of the `agentSave` a definition would make, nothing stored
+/// (MCP `agentValidate`, review 08-1): a remote credential cannot save a
+/// global agent, and a store that cannot be read is not a new agent. The
+/// body is judged, not a stored file of its id that cannot be read (review
+/// 08-5): that is no record here.
+pub async fn check_save(
+    registry: &Registry,
+    definition: &AgentDefinition,
+    remote: bool,
+) -> ax_orchestrator::Result<()> {
+    match stored_state(registry, &definition.id).await {
+        Ok((Some(record), _)) if remote && record.scope == Scope::Global => {
+            Err(ax_orchestrator::Error::Invalid(format!(
+                "{}: global agents are changed on the machine (ax agent …)",
+                definition.id
+            )))
+        }
+        Ok((Some(record), _)) => registry.check_definition(record.scope, definition).await,
+        Ok((None, _)) => registry.check_definition(Scope::Project, definition).await,
+        Err(error) => Err(ax_orchestrator::Error::Storage(error)),
+    }
+}
+
 async fn stored_record(
     registry: &Registry,
     id: &str,
