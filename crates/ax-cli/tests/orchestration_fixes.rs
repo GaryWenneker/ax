@@ -380,6 +380,12 @@ fn rd2_an_unreadable_role_executes_no_run() {
 /// Claude Code on a Primary (it could not before: a replay forced push and
 /// deploy off and then required them enforced), and the same replay on a
 /// Replica is refused before anything runs.
+///
+/// Unix only: the stand-in `claude` is a `sh` script without an extension,
+/// which Windows does not start. The replay with the acceptance runs on
+/// every platform in `ax-orchestrator/tests/grants.rs`
+/// (`a_replay_never_uses_a_git_grant`).
+#[cfg(unix)]
 #[test]
 fn rd5_a_replay_runs_with_accept_unenforced_and_rd2_never_on_a_replica() {
     let m = Machine::new();

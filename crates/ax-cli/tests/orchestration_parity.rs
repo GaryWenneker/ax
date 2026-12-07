@@ -1920,6 +1920,8 @@ fn run_budget_reports_kind_used_and_remaining_and_fails_closed_as_in_mcp() {
 /// same shape, and `ax budget` lists the orchestration scopes with their use.
 #[test]
 fn scoped_limits_are_set_alike_by_the_cli_and_mcp_and_ax_budget_lists_them() {
+    // In-process MCP calls read the home of this process: keep it the temporary one.
+    common::isolated_home();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     ok(root, &["init", &root.display().to_string()]);
@@ -2059,6 +2061,8 @@ fn with_the_module_off_ax_budget_opens_no_orchestrator_database() {
 /// counts; with the module off only the module is read.
 #[test]
 fn worker_health_is_the_health_model_of_mcp_health() {
+    // In-process MCP calls read the home of this process: keep it the temporary one.
+    common::isolated_home();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     ok(root, &["init", &root.display().to_string()]);
@@ -2163,6 +2167,8 @@ fn run_prune_reports_and_changes_the_default_retention() {
 /// and refuse the same run.
 #[test]
 fn run_list_show_logs_and_replay_match_the_mcp_runs_page() {
+    // In-process MCP calls read the home of this process: keep it the temporary one.
+    common::isolated_home();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     ok(root, &["init", &root.display().to_string()]);

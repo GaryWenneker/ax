@@ -49,6 +49,10 @@ jobs:
     if: needs.changes.outputs.backend == 'true'
     name: test-${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    env:
+      # Without debug info: the workspace test build otherwise fills the
+      # ubuntu-latest runner's disk ("No space left on device").
+      CARGO_PROFILE_DEV_DEBUG: "0"
     strategy:
       fail-fast: false
       matrix:

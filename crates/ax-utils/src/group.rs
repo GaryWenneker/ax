@@ -203,7 +203,14 @@ mod windows_tests {
         drop(job);
         let started = std::time::Instant::now();
         let status = leader.wait().unwrap();
-        assert!(!status.success());
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        // The leader would ping for about 2 minutes; it ends within seconds
+        // only because the job killed it. Its exit code says nothing: a
+        // process ended by a kill-on-close job exits with 0 on the
+        // windows-latest runner.
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "the leader ran on for {elapsed:?} ({status:?})"
+        );
     }
 }
