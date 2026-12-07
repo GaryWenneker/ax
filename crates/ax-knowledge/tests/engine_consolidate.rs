@@ -861,6 +861,124 @@ async fn a_conflict_whose_side_is_invalidated_is_resolved_by_the_engine() {
     assert_eq!(report.conflicts_opened, 1, "{report:?}");
 }
 
+const FORMAT_HOOK: &str = "The formatter runs in the pre-commit hook of the repository";
+
+/// Two verified memories in conflict, then a third memory with `authority`
+/// that supersedes the "never" side.
+async fn superseding_one_side_of_a_conflict(
+    authority: Authority,
+) -> (
+    tempfile::TempDir,
+    KnowledgeStore,
+    StaticSource,
+    ax_knowledge::RunReport,
+) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open_store(&dir, 200).await;
+    let mut rows = StaticSource::new(
+        SourceKind::Memory,
+        vec![
+            memory("m1", FORMAT_ALWAYS, 1_000),
+            memory("m2", FORMAT_NEVER, 2_000),
+        ],
+    );
+    run(&store, &rows).await;
+    let open = store
+        .conflicts_unchecked(Some(ConflictState::Open))
+        .await
+        .expect("conflicts");
+    assert_eq!(open.len(), 1);
+    let mut newer = memory("m3", FORMAT_HOOK, 3_000);
+    newer.authority = authority;
+    newer.supersedes = vec!["m2".into()];
+    rows.upsert(rehash(newer));
+    let report = run(&store, &rows).await;
+    (dir, store, rows, report)
+}
+
+#[tokio::test]
+async fn an_unverified_superseding_record_ends_nothing_and_closes_no_conflict() {
+    let (_dir, store, rows, report) =
+        superseding_one_side_of_a_conflict(Authority::Unverified).await;
+    assert_eq!(
+        record(&store, &id_of(FORMAT_HOOK))
+            .await
+            .verification_status,
+        VerificationStatus::Unverified
+    );
+    assert_eq!(report.superseded, 0, "{report:?}");
+    assert_eq!(report.conflicts_auto_resolved, 0, "{report:?}");
+    let open = store
+        .conflicts_unchecked(Some(ConflictState::Open))
+        .await
+        .expect("conflicts");
+    assert_eq!(open.len(), 1);
+    let old = record(&store, &id_of(FORMAT_NEVER)).await;
+    assert_eq!(old.valid_until_ms, None);
+    assert!(!old.is_superseded());
+    for statement in [FORMAT_ALWAYS, FORMAT_NEVER] {
+        let side = record(&store, &id_of(statement)).await;
+        assert_eq!(side.status, KnowledgeStatus::Conflicted);
+        assert!(!side.training_eligible);
+    }
+    assert!(record(&store, &id_of(FORMAT_HOOK))
+        .await
+        .supersedes
+        .is_empty());
+
+    // A second run changes nothing either.
+    let again = run(&store, &rows).await;
+    assert_eq!(again.superseded, 0, "{again:?}");
+    assert_eq!(again.conflicts_auto_resolved, 0, "{again:?}");
+}
+
+#[tokio::test]
+async fn a_verified_superseding_record_closes_the_conflict() {
+    let (_dir, store, _rows, report) =
+        superseding_one_side_of_a_conflict(Authority::Authoritative).await;
+    assert_eq!(report.superseded, 1, "{report:?}");
+    assert_eq!(report.conflicts_auto_resolved, 1, "{report:?}");
+    let conflicts = store.conflicts_unchecked(None).await.expect("conflicts");
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].state, ConflictState::Resolved);
+    assert_eq!(conflicts[0].resolution.as_deref(), Some("side superseded"));
+    assert!(record(&store, &id_of(FORMAT_NEVER)).await.is_superseded());
+    let kept = record(&store, &id_of(FORMAT_ALWAYS)).await;
+    assert_eq!(kept.status, KnowledgeStatus::Active);
+    assert!(kept.training_eligible);
+}
+
+#[tokio::test]
+async fn a_record_that_supersedes_its_own_conflict_partner_settles_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open_store(&dir, 200).await;
+    let mut rows = StaticSource::new(
+        SourceKind::Memory,
+        vec![
+            memory("m1", FORMAT_ALWAYS, 1_000),
+            memory("m2", FORMAT_NEVER, 2_000),
+        ],
+    );
+    run(&store, &rows).await;
+    assert_eq!(
+        record(&store, &id_of(FORMAT_NEVER)).await.status,
+        KnowledgeStatus::Conflicted
+    );
+
+    // The "never" memory is confirmed again as superseding the "always" one.
+    let mut never = memory("m2", FORMAT_NEVER, 3_000);
+    never.supersedes = vec!["m1".into()];
+    rows.upsert(rehash(never));
+    let report = run(&store, &rows).await;
+    assert_eq!(report.superseded, 1, "{report:?}");
+    assert_eq!(report.conflicts_auto_resolved, 1, "{report:?}");
+    assert!(record(&store, &id_of(FORMAT_ALWAYS)).await.is_superseded());
+    let kept = record(&store, &id_of(FORMAT_NEVER)).await;
+    assert_eq!(kept.status, KnowledgeStatus::Active);
+    assert!(kept.is_current());
+    assert!(kept.training_eligible);
+}
+
 #[tokio::test]
 async fn a_run_purges_invalidated_records_past_retention() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -876,20 +994,34 @@ async fn a_run_purges_invalidated_records_past_retention() {
     let mut rows = StaticSource::new(SourceKind::Memory, vec![memory("m1", SQLX, 1_000)]);
     run(&store, &rows).await;
     rows.remove("m1");
-    run(&store, &rows).await;
+    let invalidating = run(&store, &rows).await;
     // With no retention the invalidated record goes at the latest on the
     // next run, and an invalidated record never blocks the record quota.
     rows.upsert(memory("m2", LINEAGE, 2_000));
     let report = run(&store, &rows).await;
     assert_eq!(report.created, 1, "{report:?}");
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    run(&store, &rows).await;
+    let last = run(&store, &rows).await;
     assert!(store
         .record_unchecked(&id_of(SQLX))
         .await
         .expect("read")
         .is_none());
+    // Exactly one of the runs purged it (which one depends on the clock).
+    assert_eq!(
+        invalidating.purged + report.purged + last.purged,
+        1,
+        "{invalidating:?} {report:?} {last:?}"
+    );
+    // The retention trim keeps every event of a live record, and of the
+    // purged record at most its `purged` marker. Whether that marker is
+    // still there depends on the clock here; store_tests.rs checks that it
+    // is written and later trimmed with explicit times.
     let events = store.events_since(0, 0).await.expect("events");
+    assert!(events
+        .iter()
+        .any(|event| event.knowledge_id == id_of(LINEAGE)
+            && event.kind == ax_knowledge::KnowledgeEventKind::Created));
     assert!(events
         .iter()
         .filter(|event| event.knowledge_id == id_of(SQLX))

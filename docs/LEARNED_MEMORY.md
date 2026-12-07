@@ -58,7 +58,9 @@ invalidated records are purged. A quarantined record is kept while its source
 exists; when the source goes, the record is invalidated and later purged.
 Purging is not subject to the size limit, so a full store can recover. The
 event log is append-only; only the purge may delete events, and only those
-older than the retention window whose record no longer exists.
+older than the retention window whose record no longer exists. The purge also
+keeps only the newest 100 finished run rows (each holds a run summary;
+`status` shows the last one); a running run is never removed.
 
 ## Where it is stored
 
@@ -85,11 +87,19 @@ One SQLite file per project:
   migrate it, never write its manifest and never wait for a run. A store
   written by an older ax is refused by `show` and `conflicts` with `invalid`
   and reported by `status`; `consolidate` upgrades it.
+- **After an upgrade of ax** that changes the store schema, `show`,
+  `conflicts` and `consolidate --dry-run` refuse the store with `invalid`
+  until one `consolidate` has run (remotely that needs the admin grant).
+  That first run re-reads every source in full once, because the new schema
+  tracks which source revisions it has seen; it takes about as long as
+  `consolidate --refresh-all`. Later runs are incremental again.
 - `consolidate --dry-run` creates nothing: no store folder, database,
   manifest or lock, and no project identity in `ax.db`. It works on the
   existing store without writing to it, or, when there is none, on a
-  temporary store that is deleted afterwards. A dry run on a store written by
-  an older ax is refused; run `consolidate` once to upgrade it.
+  temporary store in a private (`0700`) folder under
+  `~/.ax/learned-memory/.tmp/`, which is deleted afterwards together with any
+  folder the dry run had to create. A dry run on a store written by an older
+  ax is refused; run `consolidate` once to upgrade it.
 
 ## Sources and what counts as verified
 
@@ -131,7 +141,13 @@ sources is downgraded.
 
 **Supersession.** A memory link of kind `supersedes`, or a newer approved
 spec or plan revision, ends the old record's validity (`valid_until`) and
-links the new record to it. A superseded record stays `active` (the old fact
+links the new record to it, but only when the new record is verified and
+active. An unverified record (an unconfirmed memory, an untrusted origin,
+instruction-like text) or one that is stale, quarantined, invalidated or in
+a conflict with a third record never ends another record's validity and
+never closes a conflict; a verified record whose only open conflict is with
+the record it supersedes does, because the link settles that dispute. A
+superseded record stays `active` (the old fact
 is still true about the past) but is no longer current and never
 training-eligible. The result does not depend on the order in which the
 sources are consolidated. When the superseding source goes, the old record's
@@ -207,7 +223,14 @@ records stay hidden from everyone but their author.
 `ax_learned_memory` is not in the default MCP `tools/list`; it is callable by
 name, listed with `AX_MCP_TOOLS=learned_memory`, and offered to remote
 credentials with the admin grant. Remotely, a call without an action counts
-as an admin call.
+as an admin call. A remote credential without the admin grant may call the
+read actions by name but does not see the tool in its `tools/list`: the
+non-admin remote lists are pinned by the remote-admin tests, so listing it
+for readers is left to P12 together with the dedicated REST route.
+
+Over REST the tool has no route of its own yet; call it through the remote
+MCP route. The transport resolver (`ax_offline`, preflight) reports this
+exception as the reason REST cannot carry the call directly.
 
 Runs happen only when asked; nothing schedules them yet.
 
@@ -239,4 +262,6 @@ error data carries the taxonomy code.
   `consolidate --refresh-all`. When another run holds the project, the
   resolution is kept and `--refresh-all` can be run later.
 - **The code graph is capped.** Only the first 20 000 current edges in edge
-  id order are read; edges beyond the cap never become knowledge.
+  id order are read; edges beyond the cap never become knowledge. A run reads
+  the capped set a few times in full (extraction, reconciliation) and pages
+  through it in memory, never once per page.

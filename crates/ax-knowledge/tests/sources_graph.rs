@@ -227,3 +227,85 @@ async fn the_cap_keeps_the_first_edges_in_id_order() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].id, "a|calls|b");
 }
+
+#[tokio::test]
+async fn paging_over_many_pages_serves_every_edge_once_in_cursor_order() {
+    let (_dir, db) = open().await;
+    let pool = db.pool();
+    // Ten symbols with spread update times; every symbol calls every other.
+    let nodes: Vec<String> = (0..10).map(|n| format!("n{n}")).collect();
+    for (n, id) in nodes.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO nodes (id, kind, name, qualified_name, file_path, language,
+                                start_line, end_line, start_column, end_column, updated_at)
+             VALUES (?1, 'function', ?1, '', 'src/lib.rs', 'rust', 1, 2, 0, 0, ?2)",
+        )
+        .bind(id)
+        .bind(i64::try_from(n % 4).expect("small"))
+        .execute(pool)
+        .await
+        .expect("insert node");
+    }
+    for source in &nodes {
+        for target in nodes.iter().filter(|target| *target != source) {
+            sqlx::query(
+                "INSERT INTO edges (source, target, kind, line, col) VALUES (?1, ?2, 'calls', 1, 0)",
+            )
+            .bind(source)
+            .bind(target)
+            .execute(pool)
+            .await
+            .expect("insert edge");
+        }
+    }
+    let expected = nodes.len() * (nodes.len() - 1);
+
+    let source = CodeRelationshipSource::new(pool.clone(), SourceOptions::default());
+    // 90 edges in pages of 7: thirteen pages.
+    let records = every_record(&source, 7).await;
+    assert_eq!(records.len(), expected);
+    let mut ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), expected, "an edge was served twice");
+    // Strictly increasing in the (updated_at, id) cursor order.
+    assert!(records
+        .windows(2)
+        .all(|pair| Cursor::after(&pair[0]) < Cursor::after(&pair[1])));
+    // The pages and the revisions list the same set in the same order.
+    let listed = revisions(&source).await;
+    let listed_ids: Vec<&str> = listed.iter().map(|(id, _)| id.as_str()).collect();
+    let paged_ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(listed_ids, paged_ids);
+
+    // A page after a cursor continues the snapshot the first page took: an
+    // edge added meanwhile is served from the next page from the start.
+    let first = source.page(None, 7).await.expect("page");
+    let next = first.next.expect("more pages");
+    exec(
+        pool,
+        "INSERT INTO edges (source, target, kind, line, col) VALUES ('n0', 'n0', 'calls', 1, 0)",
+    )
+    .await;
+    let rest = every_record_after(&source, next, 7).await;
+    assert_eq!(first.records.len() + rest.len(), expected);
+    assert_eq!(every_record(&source, 7).await.len(), expected + 1);
+}
+
+async fn every_record_after(
+    source: &dyn Source,
+    cursor: Cursor,
+    limit: usize,
+) -> Vec<SourceRecord> {
+    let mut out = Vec::new();
+    let mut cursor = cursor;
+    loop {
+        let page = source.page(Some(&cursor), limit).await.expect("page");
+        out.extend(page.records);
+        match page.next {
+            Some(next) => cursor = next,
+            None => break,
+        }
+    }
+    out
+}

@@ -315,6 +315,51 @@ async fn invalidation_and_quarantine_drop_the_statement() {
 }
 
 #[tokio::test]
+async fn the_purge_keeps_only_the_newest_finished_runs() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open(&dir).await;
+    let finished = KEPT_RUNS + 5;
+    for n in 0..finished {
+        sqlx::query(
+            "INSERT INTO runs (run_id, state, dry_run, summary_json, holder_pid,
+                               started_at_ms, finished_at_ms)
+             VALUES (?1, 'finished', 0, '{}', 1, ?2, ?2)",
+        )
+        .bind(format!("run-{n:04}"))
+        .bind(1_000 + n)
+        .execute(store.pool())
+        .await
+        .expect("insert run");
+    }
+    sqlx::query(
+        "INSERT INTO runs (run_id, state, dry_run, holder_pid, started_at_ms)
+         VALUES ('run-open', 'running', 0, 1, 1)",
+    )
+    .execute(store.pool())
+    .await
+    .expect("insert running run");
+
+    store.purge_expired(now_ms()).await.expect("purge");
+    let kept: Vec<String> =
+        sqlx::query_scalar("SELECT run_id FROM runs WHERE state = 'finished' ORDER BY run_id")
+            .fetch_all(store.pool())
+            .await
+            .expect("runs");
+    assert_eq!(kept.len() as i64, KEPT_RUNS);
+    // The oldest five went; the newest stayed.
+    assert_eq!(kept.first().map(String::as_str), Some("run-0005"));
+    assert_eq!(
+        kept.last().cloned(),
+        Some(format!("run-{:04}", finished - 1))
+    );
+    let running: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE state = 'running'")
+        .fetch_one(store.pool())
+        .await
+        .expect("count");
+    assert_eq!(running, 1, "a running row is never trimmed");
+}
+
+#[tokio::test]
 async fn invalidated_records_do_not_count_toward_the_record_quota() {
     let dir = tempfile::tempdir().expect("tempdir");
     let limits = StoreLimits {

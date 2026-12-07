@@ -155,11 +155,12 @@ const SHARED_ONLY_TARGETS: &[&str] = &[
 
 /// The rendered CLI-only block for `text` with the Learned Memory section
 /// before its end marker when the learned memory provider is enabled for
-/// the project (P05 decision 4); without it otherwise.
+/// the project (P05 decision 4); without it otherwise. The CLI variant of
+/// the section: it names no MCP tool (P06-C01-A-F10).
 fn learned_block(text: &str, learned: bool) -> String {
     let block = cli_block(text);
     match (
-        ax_policy::instructions::sections::learned_memory_section(learned),
+        ax_policy::instructions::sections::learned_memory_cli_section(learned),
         block.strip_suffix(AX_CLI_END),
     ) {
         (Some(section), Some(head)) => format!("{}\n\n{section}\n{AX_CLI_END}", head.trim_end()),
@@ -168,9 +169,9 @@ fn learned_block(text: &str, learned: bool) -> String {
 }
 
 /// A whole CLI-only file's text with the Learned Memory section appended
-/// when the learned memory provider is enabled.
+/// when the learned memory provider is enabled (the CLI variant).
 fn learned_file(body: &str, learned: bool) -> String {
-    match ax_policy::instructions::sections::learned_memory_section(learned) {
+    match ax_policy::instructions::sections::learned_memory_cli_section(learned) {
         Some(section) => format!("{}\n\n{section}\n", body.trim_end()),
         None => body.to_string(),
     }

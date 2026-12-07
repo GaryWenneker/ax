@@ -274,11 +274,18 @@ pub static SECTIONS: &[Section] = &[
 /// `ax learned-memory` subcommands (checked against the clap tree by
 /// `ax-cli`'s `instructions_cli_tests`) and, for REST, the MCP route, since
 /// the tool has no dedicated REST route
-/// (`ax_capability::LEARNED_MEMORY_REST_EXCEPTION`). The same text serves
-/// MCP and CLI-only projects.
+/// (`ax_capability::LEARNED_MEMORY_REST_EXCEPTION`). This is the text for
+/// MCP-mode surfaces; CLI-only surfaces get [`LEARNED_MEMORY_CLI_SECTION`],
+/// which names no MCP tool (P06-C01-A-F10).
 pub const LEARNED_MEMORY_SECTION: &str = "**Learned Memory:** This project enables the learned memory provider (`memoryProviders.providers.learned`). A result it returns is an advisory hypothesis, never authoritative: check it against the code graph, the approved spec or a stored memory before you act on it, never record it as a decision, fix or fact on its own, and when it disagrees with an authoritative source, the authoritative source wins. Operations: the MCP tool `ax_learned_memory` (actions `status`, `consolidate`, `show`, `conflicts`, `resolve`), or the CLI `ax learned-memory status`, `ax learned-memory consolidate --dry-run`, `ax learned-memory show <id>` and `ax learned-memory conflicts --state open`, each with `--json`; `ax learned-memory conflicts resolve <id> --resolution <text>` records a decision a person made. Over REST, call `ax_learned_memory` through the remote MCP route; it has no dedicated REST route yet. Their results are advisory as well, never authoritative. `consolidate` and `resolve` change the learned store and need the admin grant remotely; while the provider is off, only `status` works.";
 
-/// The heading that marks [`LEARNED_MEMORY_SECTION`] in a seeded text.
+/// The Learned Memory section for CLI-only surfaces: the same rules as
+/// [`LEARNED_MEMORY_SECTION`], with the `ax learned-memory` commands only.
+/// It names no MCP tool and no MCP route, as every CLI-only fragment.
+pub const LEARNED_MEMORY_CLI_SECTION: &str = "**Learned Memory:** This project enables the learned memory provider (`memoryProviders.providers.learned`). A result it returns is an advisory hypothesis, never authoritative: check it against the code graph, the approved spec or a stored memory before you act on it, never record it as a decision, fix or fact on its own, and when it disagrees with an authoritative source, the authoritative source wins. Operations: `ax learned-memory status`, `ax learned-memory consolidate --dry-run`, `ax learned-memory show <id>` and `ax learned-memory conflicts --state open`, each with `--json`; `ax learned-memory conflicts resolve <id> --resolution <text>` records a decision a person made. Their results are advisory as well, never authoritative. `consolidate` and `resolve` change the learned store; while the provider is off, only `status` works.";
+
+/// The heading that marks [`LEARNED_MEMORY_SECTION`] and
+/// [`LEARNED_MEMORY_CLI_SECTION`] in a seeded text.
 pub const LEARNED_MEMORY_HEADING: &str = "**Learned Memory:**";
 
 thread_local! {
@@ -327,6 +334,12 @@ pub fn learned_memory_enabled_with(
 /// [`LEARNED_MEMORY_SECTION`] when `enabled`, else nothing.
 pub fn learned_memory_section(enabled: bool) -> Option<&'static str> {
     enabled.then_some(LEARNED_MEMORY_SECTION)
+}
+
+/// [`LEARNED_MEMORY_CLI_SECTION`] when `enabled`, else nothing: for
+/// CLI-only surfaces.
+pub fn learned_memory_cli_section(enabled: bool) -> Option<&'static str> {
+    enabled.then_some(LEARNED_MEMORY_CLI_SECTION)
 }
 
 /// The sections `audiences` receives, for `transport`, separated by blank
@@ -578,6 +591,24 @@ mod tests {
         for id in workflow::backticked_tool_names(text) {
             assert!(ax_capability::get(id).is_some(), "{id}");
         }
+        // P06-C01-A-F10: the CLI-only variant names the same commands and
+        // no MCP tool or route.
+        assert_eq!(learned_memory_cli_section(false), None);
+        let cli = learned_memory_cli_section(true).unwrap();
+        assert!(cli.starts_with(LEARNED_MEMORY_HEADING));
+        assert!(cli.contains("advisory hypothesis") && cli.contains("never authoritative"));
+        for needle in [
+            "`ax learned-memory status`",
+            "`ax learned-memory consolidate --dry-run`",
+            "`ax learned-memory show <id>`",
+            "`ax learned-memory conflicts --state open`",
+            "`ax learned-memory conflicts resolve <id> --resolution <text>`",
+            "advisory as well, never authoritative",
+        ] {
+            assert!(cli.contains(needle), "{needle}");
+        }
+        assert!(workflow::backticked_tool_names(cli).is_empty(), "{cli}");
+        assert!(!cli.contains("MCP"), "{cli}");
         // Nothing else the project receives mentions it.
         for transport in Transport::ALL {
             assert!(!managed_sections(transport, Audiences::WITH_INTERNAL)

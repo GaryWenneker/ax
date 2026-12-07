@@ -276,13 +276,14 @@ fn unsupported(
                 Some("no cli mapping")
             }
         }
-        Transport::Rest => {
-            if capability.rest.is_some() {
-                None
-            } else {
-                Some("no rest mapping")
-            }
-        }
+        // A tool with a stated REST exception cites it, so the caller learns
+        // how REST reaches it instead (for example through the remote MCP
+        // route).
+        Transport::Rest => match (&capability.rest, capability.rest_exception) {
+            (Some(_), _) => None,
+            (None, Some(exception)) => Some(exception),
+            (None, None) => Some("no rest mapping"),
+        },
         Transport::Spool => {
             if !writes || matches!(capability.action_writes, ActionWrites::Never) {
                 Some("reads are not spooled")
@@ -673,6 +674,35 @@ mod tests {
         };
         let r = resolve("ax_explore", false, &config(only_spool), &everything()).unwrap();
         assert_eq!(r.error_code(), Some(ErrorCode::Prohibited));
+    }
+
+    #[test]
+    fn a_stated_rest_exception_is_cited_instead_of_no_mapping() {
+        let r = resolve(
+            "ax_learned_memory",
+            false,
+            &TransportConfig::default(),
+            &everything(),
+        )
+        .unwrap();
+        assert_eq!(
+            r.exclusion(Rest),
+            Some(Exclusion::Unsupported(
+                ax_capability::LEARNED_MEMORY_REST_EXCEPTION
+            ))
+        );
+        assert_eq!(r.first(), Some(Mcp));
+        // Every unmapped tool cites its exception when it has one.
+        for cap in CAPABILITIES.iter().filter(|cap| cap.rest.is_none()) {
+            let r = resolve(cap.id, false, &TransportConfig::default(), &everything()).unwrap();
+            let expected = cap.rest_exception.unwrap_or("no rest mapping");
+            assert_eq!(
+                r.exclusion(Rest),
+                Some(Exclusion::Unsupported(expected)),
+                "{}",
+                cap.id
+            );
+        }
     }
 
     #[test]

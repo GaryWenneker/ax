@@ -43,9 +43,20 @@
 //! cap simply never becomes knowledge. Each page holds at most
 //! `min(limit, batch_size)` edges.
 //!
+//! **Reading cost** (audit finding P06-C01-A-F02): the capped set is read
+//! with one query (a DISTINCT over the served edges, the cap, a sort) into a
+//! snapshot the source instance keeps. [`Source::revisions`] and a page from
+//! the start (no cursor) take a new snapshot; a page after a cursor is served
+//! from the current snapshot (taking one first when there is none) with a
+//! binary search on the `(updated_at, id)` keyset. A run therefore reads the
+//! graph a fixed number of times (extraction, reconciliation, re-page),
+//! never once per page. The snapshot holds at most the cap of records.
+//!
 //! **Order:** `updated_at` is the later `nodes.updated_at` of the two ends,
 //! so the edges of a re-indexed file move after an earlier cursor; paging is
 //! strictly after the `(updated_at, id)` cursor.
+
+use std::sync::{Arc, Mutex, PoisonError};
 
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
@@ -101,36 +112,19 @@ macro_rules! current_edges {
     };
 }
 
-/// Every query, with and without the edge history.
-macro_rules! edge_queries {
+/// The whole capped set, in `(updated_at, id)` order: one read per snapshot.
+macro_rules! every_edge {
     ($history:literal, $valid_from:literal) => {
-        Queries {
-            page_from_start: concat!(
-                current_edges!($history, $valid_from),
-                " ORDER BY updated_at, id LIMIT ?2"
-            ),
-            page_after: concat!(
-                current_edges!($history, $valid_from),
-                " WHERE updated_at > ?2 OR (updated_at = ?2 AND id > ?3)",
-                " ORDER BY updated_at, id LIMIT ?4"
-            ),
-            every_row: concat!(
-                current_edges!($history, $valid_from),
-                " ORDER BY updated_at, id"
-            ),
-        }
+        concat!(
+            current_edges!($history, $valid_from),
+            " ORDER BY updated_at, id"
+        )
     };
 }
 
-struct Queries {
-    page_from_start: &'static str,
-    page_after: &'static str,
-    every_row: &'static str,
-}
+static WITHOUT_HISTORY: &str = every_edge!("", "NULL");
 
-static WITHOUT_HISTORY: Queries = edge_queries!("", "NULL");
-
-static WITH_HISTORY: Queries = edge_queries!(
+static WITH_HISTORY: &str = every_edge!(
     "LEFT JOIN (SELECT source_key, target_key, kind, MIN(valid_from) AS valid_from
                   FROM graph_edge_versions
                  WHERE valid_to IS NULL
@@ -139,28 +133,64 @@ static WITH_HISTORY: Queries = edge_queries!(
     "h.valid_from"
 );
 
+/// The capped set as last read, in `(updated_at, id)` order. A clone of the
+/// source starts without one.
+#[derive(Default)]
+struct Snapshot(Mutex<Option<Arc<Vec<SourceRecord>>>>);
+
+impl Snapshot {
+    fn get(&self) -> Option<Arc<Vec<SourceRecord>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, records: Arc<Vec<SourceRecord>>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(records);
+    }
+}
+
+impl Clone for Snapshot {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let held = self.get().map(|records| records.len());
+        f.debug_struct("Snapshot").field("records", &held).finish()
+    }
+}
+
 /// Read-only adapter over the current code-graph edges.
 #[derive(Debug, Clone)]
 pub struct CodeRelationshipSource {
     pool: SqlitePool,
     options: SourceOptions,
+    snapshot: Snapshot,
 }
 
 impl CodeRelationshipSource {
     /// An adapter over the project `ax.db` pool.
     pub fn new(pool: SqlitePool, options: SourceOptions) -> Self {
-        Self { pool, options }
+        Self {
+            pool,
+            options,
+            snapshot: Snapshot::default(),
+        }
     }
 
-    /// The queries to run, or `None` while the graph tables do not exist.
-    async fn queries(&self) -> Result<Option<&'static Queries>> {
+    /// The query to run, or `None` while the graph tables do not exist.
+    async fn query(&self) -> Result<Option<&'static str>> {
         if !(table_exists(&self.pool, "edges").await? && table_exists(&self.pool, "nodes").await?) {
             return Ok(None);
         }
         if table_exists(&self.pool, "graph_edge_versions").await? {
-            Ok(Some(&WITH_HISTORY))
+            Ok(Some(WITH_HISTORY))
         } else {
-            Ok(Some(&WITHOUT_HISTORY))
+            Ok(Some(WITHOUT_HISTORY))
         }
     }
 
@@ -168,46 +198,54 @@ impl CodeRelationshipSource {
         sql_limit(self.options.max_graph_edges)
     }
 
+    /// Read the capped set once and keep it as the current snapshot.
+    async fn refresh(&self) -> Result<Arc<Vec<SourceRecord>>> {
+        let records = match self.query().await? {
+            None => Vec::new(),
+            Some(sql) => sqlx::query(sql)
+                .bind(self.cap())
+                .fetch_all(&self.pool)
+                .await?
+                .iter()
+                .map(edge_record)
+                .collect::<Result<Vec<_>>>()?,
+        };
+        let records = Arc::new(records);
+        self.snapshot.set(Arc::clone(&records));
+        Ok(records)
+    }
+
+    /// A page from the start takes a new snapshot; a page after a cursor
+    /// continues the current one.
     async fn read_page(&self, cursor: Option<&Cursor>, limit: usize) -> Result<Page> {
-        let Some(queries) = self.queries().await? else {
-            return Ok(Page::default());
+        let records = match (cursor, self.snapshot.get()) {
+            (Some(_), Some(records)) => records,
+            _ => self.refresh().await?,
         };
         let rows = self.options.page_rows(limit);
-        let fetch = sql_limit(rows.saturating_add(1));
-        let found = match cursor {
-            None => {
-                sqlx::query(queries.page_from_start)
-                    .bind(self.cap())
-                    .bind(fetch)
-                    .fetch_all(&self.pool)
-                    .await?
-            }
-            Some(cursor) => {
-                sqlx::query(queries.page_after)
-                    .bind(self.cap())
-                    .bind(cursor.updated_at_ms)
-                    .bind(&cursor.id)
-                    .bind(fetch)
-                    .fetch_all(&self.pool)
-                    .await?
-            }
+        let start = match cursor {
+            None => 0,
+            Some(cursor) => records.partition_point(|record| {
+                (record.updated_at_ms, record.id.as_str())
+                    <= (cursor.updated_at_ms, cursor.id.as_str())
+            }),
         };
-        let records = found.iter().map(edge_record).collect::<Result<Vec<_>>>()?;
-        Ok(page_of(records, rows))
+        let page: Vec<SourceRecord> = records
+            .iter()
+            .skip(start)
+            .take(rows.saturating_add(1))
+            .cloned()
+            .collect();
+        Ok(page_of(page, rows))
     }
 
     async fn read_revisions(&self) -> Result<Vec<(String, String)>> {
-        let Some(queries) = self.queries().await? else {
-            return Ok(Vec::new());
-        };
-        let found = sqlx::query(queries.every_row)
-            .bind(self.cap())
-            .fetch_all(&self.pool)
-            .await?;
-        found
+        Ok(self
+            .refresh()
+            .await?
             .iter()
-            .map(|row| edge_record(row).map(|record| (record.id, record.revision)))
-            .collect()
+            .map(|record| (record.id.clone(), record.revision.clone()))
+            .collect())
     }
 }
 
@@ -285,21 +323,15 @@ mod tests {
 
     #[test]
     fn served_kinds_match_the_query_filter() {
-        for queries in [&WITH_HISTORY, &WITHOUT_HISTORY] {
-            for sql in [
-                queries.page_from_start,
-                queries.page_after,
-                queries.every_row,
-            ] {
-                for kind in RELATIONSHIP_EDGE_KINDS {
-                    assert!(sql.contains(&format!("'{kind}'")), "{kind} missing");
-                }
-                for left_out in ["'contains'", "'references'", "'covers'", "'documents'"] {
-                    assert!(!sql.contains(left_out), "{left_out} served");
-                }
+        for sql in [WITH_HISTORY, WITHOUT_HISTORY] {
+            for kind in RELATIONSHIP_EDGE_KINDS {
+                assert!(sql.contains(&format!("'{kind}'")), "{kind} missing");
+            }
+            for left_out in ["'contains'", "'references'", "'covers'", "'documents'"] {
+                assert!(!sql.contains(left_out), "{left_out} served");
             }
         }
-        assert!(WITH_HISTORY.every_row.contains("graph_edge_versions"));
-        assert!(!WITHOUT_HISTORY.every_row.contains("graph_edge_versions"));
+        assert!(WITH_HISTORY.contains("graph_edge_versions"));
+        assert!(!WITHOUT_HISTORY.contains("graph_edge_versions"));
     }
 }

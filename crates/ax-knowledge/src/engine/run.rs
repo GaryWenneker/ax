@@ -29,15 +29,19 @@
 //!    rebuild from an empty store ends.
 //! 4. **Settles** supersession and conflicts from the stored state, so the
 //!    result does not depend on the order the sources were read in:
-//!    - every record whose source is listed in another live record's
-//!      source `supersession_links` gets `valid_until` and is listed in the
-//!      newer record's `supersedes`;
+//!    - every record whose source is listed in the `supersession_links` of
+//!      a source of a verified, active record gets `valid_until` and is
+//!      listed in the newer record's `supersedes` (a verified record whose
+//!      only open conflict is with the old one counts as well: the link
+//!      settles it). An unverified or disputed record never supersedes
+//!      (T3, audit finding P06-C01-A-F01);
 //!    - a superseded record whose superseding source went (deleted,
-//!      disabled, now stating something else) gets its validity back, and a
+//!      disabled, now stating something else) or whose superseding record
+//!      no longer qualifies gets its validity back, and a
 //!      `supersedes` entry without a link is dropped; such records are
 //!      refreshed;
-//!    - an open conflict with a side that is invalidated or superseded is
-//!      resolved by the engine (`side invalidated` / `side superseded`) and
+//!    - an open conflict with a side that is invalidated, or superseded by
+//!      such a verified record in this settle, is resolved by the engine (`side invalidated` / `side superseded`) and
 //!      the other side is refreshed, so it is not left `conflicted` by a
 //!      record that no longer counts.
 //! 5. **Refreshes** the records whose support could not be computed exactly
@@ -880,7 +884,12 @@ impl<'s> Engine<'s> {
                         resolution = Some(RESOLUTION_SIDE_INVALIDATED);
                     }
                     Some(record) => {
-                        if record.is_superseded() && resolution.is_none() {
+                        // Only a supersession this settle applied counts:
+                        // its superseding record is verified and active.
+                        if resolution.is_none()
+                            && record.is_superseded()
+                            && superseded.contains(&record.knowledge_id)
+                        {
                             resolution = Some(RESOLUTION_SIDE_SUPERSEDED);
                         }
                         sides.push(record.knowledge_id);

@@ -86,6 +86,8 @@ pub const RESOLUTION_SIDE_INVALIDATED: &str = "side invalidated";
 /// The resolution the engine records when it closes a conflict because a
 /// side was superseded.
 pub const RESOLUTION_SIDE_SUPERSEDED: &str = "side superseded";
+/// How many finished run rows the retention purge keeps (newest first).
+pub const KEPT_RUNS: i64 = 100;
 
 /// Whether `resolution` is one the engine recorded (not a person).
 pub fn is_automatic_resolution(resolution: Option<&str>) -> bool {
@@ -632,7 +634,10 @@ impl KnowledgeStore {
     ///   conflicts, and append a `purged` event for each;
     /// - delete the events older than the window whose record no longer
     ///   exists, through the events table's retention gate (opened for that
-    ///   one statement and closed again before the commit).
+    ///   one statement and closed again before the commit);
+    /// - delete the finished run rows beyond the newest [`KEPT_RUNS`] (each
+    ///   holds a summary; `status` reads only the last one). A running row
+    ///   is never deleted.
     ///
     /// Quarantined records are kept while their source exists (when it goes
     /// they are invalidated, then purged). Not subject to the size limit, so
@@ -686,6 +691,17 @@ impl KnowledgeStore {
                 .execute(&mut *batch.tx)
                 .await?;
         }
+        sqlx::query(
+            "DELETE FROM runs
+             WHERE state != 'running'
+               AND run_id NOT IN (SELECT run_id FROM runs
+                                   WHERE state != 'running'
+                                   ORDER BY started_at_ms DESC, run_id DESC
+                                   LIMIT ?1)",
+        )
+        .bind(KEPT_RUNS)
+        .execute(&mut *batch.tx)
+        .await?;
         batch.commit().await?;
         Ok(ids.len() as u64)
     }
@@ -1652,9 +1668,13 @@ impl Batch {
         Ok(())
     }
 
-    /// Every `(old, new)` pair of records, neither invalidated, where a
-    /// source of `new` lists a source of `old` in its supersession links.
-    /// In `(old, new)` order.
+    /// Every `(old, new)` pair of records where a source of `new` lists a
+    /// source of `old` in its supersession links, `old` is not invalidated,
+    /// and `new` is verified and active (not stale, invalidated, quarantined
+    /// or conflicted). The one exception is a `new` whose only open
+    /// conflicts are with `old` itself: the link is the decision that settles
+    /// that dispute. An unverified or otherwise disputed record never ends
+    /// another record's validity (T3). In `(old, new)` order.
     pub async fn supersession_pairs(&mut self) -> Result<Vec<(String, String)>> {
         let rows = sqlx::query(
             "SELECT DISTINCT old_l.knowledge_id AS old_id, new_l.knowledge_id AS new_id
@@ -1665,7 +1685,17 @@ impl Batch {
                  ON old_l.source_kind = s.source_kind AND old_l.source_id = s.to_id
                JOIN records new_r ON new_r.knowledge_id = new_l.knowledge_id
                JOIN records old_r ON old_r.knowledge_id = old_l.knowledge_id
-              WHERE new_r.status != 'invalidated' AND old_r.status != 'invalidated'
+              WHERE new_r.verification_status = 'verified'
+                AND (new_r.status = 'active'
+                     OR (new_r.status = 'conflicted'
+                         AND NOT EXISTS (
+                             SELECT 1 FROM conflicts c
+                              WHERE c.state = 'open'
+                                AND (c.knowledge_a = new_r.knowledge_id
+                                     OR c.knowledge_b = new_r.knowledge_id)
+                                AND c.knowledge_a != old_r.knowledge_id
+                                AND c.knowledge_b != old_r.knowledge_id)))
+                AND old_r.status != 'invalidated'
                 AND old_l.knowledge_id != new_l.knowledge_id
               ORDER BY old_id, new_id",
         )

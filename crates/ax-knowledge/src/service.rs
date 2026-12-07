@@ -22,8 +22,10 @@
 //! lock file, and no project identity in `ax.db`: the key is read without
 //! creating it. With an existing current store the dry run works on it,
 //! opened without any write, and its single batch is rolled back. Without
-//! one it works on a temporary store in the system temporary directory,
-//! deleted afterwards, keyed by [`DRY_RUN_PROJECT_KEY`] when the project
+//! one it works on a temporary store in a private (`0700`) directory under
+//! the learned-memory root (`<root>/.tmp/dry-run-…`, a name no project
+//! directory can take), deleted afterwards together with any parent the
+//! dry run had to create, keyed by [`DRY_RUN_PROJECT_KEY`] when the project
 //! has no identity yet; the report then reads as a first run.
 //!
 //! **Gate.** The engine does not read the config gate; every action but
@@ -501,27 +503,85 @@ pub async fn consolidate_in(
     })
 }
 
-/// A temporary directory for a dry run without a store, removed on drop.
-struct ScratchDir(PathBuf);
+/// The folder under the learned-memory root that holds dry-run scratch
+/// stores. Project directories never start with a dot.
+const SCRATCH_DIR: &str = ".tmp";
+
+/// Attempts at a fresh scratch name before giving up.
+const SCRATCH_ATTEMPTS: u32 = 16;
+
+/// A directory builder that creates private (`0700`) directories.
+fn private_dir_builder(recursive: bool) -> std::fs::DirBuilder {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(recursive);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+}
+
+/// A private temporary directory for a dry run without a store:
+/// `<learned-memory root>/.tmp/dry-run-<pid>-<nanos>-<n>`, mode `0700`,
+/// always newly created (never an existing directory). Dropping it removes
+/// it and then every parent it had to create, so a dry run leaves nothing.
+struct ScratchDir {
+    path: Option<PathBuf>,
+    /// The parents created for it, deepest first.
+    created: Vec<PathBuf>,
+}
 
 impl ScratchDir {
-    fn new() -> Result<Self> {
+    fn new(root: &Path) -> Result<Self> {
+        let parent = root.join(SCRATCH_DIR);
+        let mut scratch = Self {
+            path: None,
+            created: parent
+                .ancestors()
+                .take_while(|dir| !dir.exists())
+                .map(Path::to_path_buf)
+                .collect(),
+        };
+        private_dir_builder(true).create(&parent)?;
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "ax-learned-memory-dry-run-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
+        for attempt in 0..SCRATCH_ATTEMPTS {
+            let path = parent.join(format!("dry-run-{}-{nanos}-{attempt}", std::process::id()));
+            match private_dir_builder(false).create(&path) {
+                Ok(()) => {
+                    scratch.path = Some(path);
+                    return Ok(scratch);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(KnowledgeError::Io(
+            "no free temporary directory for the dry run".into(),
+        ))
+    }
+
+    /// Where the scratch store goes.
+    fn store_dir(&self) -> Result<PathBuf> {
+        self.path
+            .as_ref()
+            .map(|path| path.join("knowledge"))
+            .ok_or_else(|| KnowledgeError::Io("no temporary directory for the dry run".into()))
     }
 }
 
 impl Drop for ScratchDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(path) = &self.path {
+            let _ = std::fs::remove_dir_all(path);
+        }
+        // Only empty directories go: another dry run may still use them.
+        for dir in &self.created {
+            let _ = std::fs::remove_dir(dir);
+        }
     }
 }
 
@@ -555,8 +615,12 @@ async fn dry_run_in(
             outcome
         }
         None => {
-            let scratch = ScratchDir::new()?;
-            let store = KnowledgeStore::open_at(&scratch.0.join("knowledge"), &key, limits).await?;
+            let root = locations
+                .learned_memory_root
+                .as_ref()
+                .ok_or_else(|| KnowledgeError::Io("no home directory".into()))?;
+            let scratch = ScratchDir::new(root)?;
+            let store = KnowledgeStore::open_at(&scratch.store_dir()?, &key, limits).await?;
             let outcome = run_consolidation(&store, &sources, options).await;
             store.close().await;
             drop(scratch);
@@ -793,6 +857,33 @@ mod tests {
     use super::*;
     use crate::model::KnowledgeStatus;
     use serde_json::json;
+
+    #[test]
+    fn a_scratch_dir_is_private_under_the_root_and_leaves_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("home").join("learned-memory");
+        let scratch = ScratchDir::new(&root).expect("scratch");
+        let store_dir = scratch.store_dir().expect("store dir");
+        let path = scratch.path.clone().expect("path");
+        assert!(path.starts_with(root.join(SCRATCH_DIR)));
+        assert!(store_dir.starts_with(&path));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{mode:o}");
+        }
+        // A second scratch dir never reuses the first one.
+        let other = ScratchDir::new(&root).expect("second scratch");
+        let other_path = other.path.clone().expect("other path");
+        assert_ne!(other_path, path);
+        drop(other);
+        assert!(!other_path.exists());
+        assert!(path.exists(), "the first one is still in use");
+        // The first one created the parents, so it removes them too.
+        drop(scratch);
+        assert!(!dir.path().join("home").exists());
+    }
 
     struct Fixture {
         dir: tempfile::TempDir,
