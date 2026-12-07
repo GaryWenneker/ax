@@ -1,0 +1,4 @@
+{"round":"P06-C03","phase":"P06-C03","base":"6c5b2380","agent_commits":[],"integrated":["8957af00"],
+ "fixed":{"boundary E0106":"config.rs slot: explicit lifetime","clippy":"11 explicit_auto_deref in store.rs; 2 manual contains (store.rs scope check, engine/run.rs own-source check); cmp_owned in learned_memory_cli test"},
+ "builds_run":["OD-22 compile-check loop (clippy only)","full recheck at 8957af00","OD-23 rerun of ax-cli daemon_lifecycle and ax-mcp remote_intelligence"],
+ "result":"PASS","evidence":"evidence/P06-C03-recheck-8957af0"}

@@ -1,0 +1,14 @@
+rerun_cli exit=0 secs=12
+rerun_mcp exit=0 secs=4
+     Running tests/daemon_lifecycle.rs (/tmp/claude-0/s/412758025796/scratchpad/p06b/target/debug/deps/daemon_lifecycle-b2eef0cd0166de15)
+test d7_a_proxy_keeps_serving_after_its_daemon_is_killed ... ok
+test e4_an_older_proxy_attaches_to_a_newer_daemon_without_restarting_it ... ok
+test e5_the_daemon_stops_when_its_binary_is_replaced ... ok
+test e3_a_newer_proxy_restarts_an_older_daemon_on_its_own_binary ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.24s
+     Running tests/remote_intelligence.rs (/tmp/claude-0/s/412758025796/scratchpad/p06b/target/debug/deps/remote_intelligence-67fb4feb9cc54ad2)
+test k3_errors_share_one_shape_and_a_status_that_fits ... ok
+test k3_routes_need_an_admin_grant_on_that_project ... ok
+test k3_the_same_json_as_the_tool_with_get_for_reads_and_post_for_changes ... ok
+test k3_the_openapi_document_lists_every_action_and_nothing_else ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.78s

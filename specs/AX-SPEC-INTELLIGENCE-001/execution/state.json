@@ -480,18 +480,62 @@
     },
     "P06": {
       "title": "Knowledge consolidation engine",
-      "status": "IN_PROGRESS",
+      "status": "VERIFIED",
       "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
+        "A": "VERIFIED",
+        "B": "VERIFIED",
+        "C": "VERIFIED",
+        "D": "VERIFIED",
+        "E": "VERIFIED",
+        "F": "VERIFIED",
+        "G": "VERIFIED",
+        "H": "VERIFIED"
       },
-      "plan": "plans/P06-plan.md"
+      "plan": "plans/P06-plan.md",
+      "rounds": [
+        "P06-R01",
+        "P06-R02",
+        "P06-R03",
+        "P06-R04",
+        "P06-R05",
+        "P06-C01-B",
+        "P06-C01-A",
+        "P06-C02",
+        "P06-C03"
+      ],
+      "audits": [
+        {
+          "id": "P06-R06",
+          "result": "FAIL (2 P2, 4 P3, 4 P4, 3 P5)"
+        },
+        {
+          "id": "P06-C01-reaudit",
+          "audited_sha": "ef8858dd",
+          "result": "PASS (2 P4, 8 P5; L5: same-model auditor)"
+        }
+      ],
+      "boundary": {
+        "sha": "6c5b2380",
+        "result": "compile error ax-knowledge config.rs:134 E0106",
+        "evidence": "evidence/P06-boundary-6c5b238"
+      },
+      "recheck": {
+        "sha": "8957af00",
+        "result": "PASS: clippy clean, 3,274 tests (2 targets rerun after disk full, OD-23)",
+        "evidence": "evidence/P06-C03-recheck-8957af0"
+      },
+      "owner_decisions": [
+        "OD-21",
+        "OD-22",
+        "OD-23"
+      ],
+      "carried": [
+        "remote non-admin tool listing for ax_learned_memory (P12)",
+        "private-derived records invisible locally until per-user ACLs (P14)",
+        "quarantined source_revision hashes secret fields (documented)",
+        "instruction-like 'act as' false positives",
+        "REST surface via Capability.rest_exception (P12)"
+      ]
     },
     "P07": {
       "title": "Reflection dataset generation",

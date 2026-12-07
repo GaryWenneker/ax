@@ -116,3 +116,8 @@
 {"ts":"2026-12-07T12:44:04Z","event":"owner.decision","id":"OD-21","build":"P06 boundary at 7b77972b"}
 {"ts":"2026-12-07T12:54:50Z","event":"boundary.fail","phase":"P06","sha":"6c5b2380","compile_error":"ax-knowledge config.rs:134 E0106","evidence":"evidence/P06-boundary-6c5b238"}
 {"ts":"2026-12-07T12:54:50Z","event":"owner.decision","id":"OD-22","scope":"P06-C03 compile-check loop"}
+{"ts":"2026-12-07T13:33:13Z","event":"round.integrated","round":"P06-C03","commits":["8957af00"]}
+{"ts":"2026-12-07T13:33:13Z","event":"recheck.env_failure","phase":"P06-C03","sha":"8957af00","cause":"disk full","failed":{"ax-cli daemon_lifecycle":3,"ax-mcp remote_intelligence":1}}
+{"ts":"2026-12-07T13:33:13Z","event":"owner.decision","id":"OD-23","build":"rerun ax-cli daemon_lifecycle and ax-mcp remote_intelligence"}
+{"ts":"2026-12-07T13:33:13Z","event":"recheck.pass","phase":"P06-C03","sha":"8957af00","tests":{"passed":3274,"failed":0},"clippy":"clean","evidence":"evidence/P06-C03-recheck-8957af0"}
+{"ts":"2026-12-07T13:33:13Z","event":"phase.verified","phase":"P06"}

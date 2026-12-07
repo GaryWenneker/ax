@@ -406,3 +406,40 @@ Carried forward (P4/P5):
 - the openat window (documented);
 - keyed stamps (P14.A);
 - the admin settings page (P12/P15).
+
+## P06: knowledge consolidation engine
+
+Rounds:
+- R01: the `ax-knowledge` core: model, store, schema, canonical ids, config gate, project key
+- R02: read-only source adapters (memories, spec and plan revisions, graph edges, session outcomes)
+- R03: the engine: run, dedup, conflicts, supersession, invalidation, classification, secret quarantine
+- R04: surfaces: `ax learned-memory`, `ax_learned_memory` (unlisted), capability, remote gating, docs
+- R05: scenario tests
+
+The R06 audit found **FAIL**: two P2s (an incremental run differed from a rebuild; a superseded record stayed eligible) and four P3s. C01-B and C01-A fixed them. The C01 re-audit found **PASS**; C02 fixed its two P4s.
+
+The boundary at `6c5b2380` (OD-21) stopped at a compile error in `ax-knowledge` (`evidence/P06-boundary-6c5b238`). C03 fixed it and 14 clippy lints under the OD-22 check loop.
+
+The recheck at `8957af00` passed: clippy is clean with and without intelligence, the three checks pass, and fmt shows only the existing drift. The disk filled during the run, so two test targets were rerun once (OD-23); they passed. In total 3,274 tests pass. The evidence is in `evidence/P06-C03-recheck-8957af0`.
+
+### P06 acceptance
+
+| Criterion | Decision | Basis |
+|---|---|---|
+| All eligible facts traceable | PASS | Lineage with exact source revision; `every_record_traces_to_an_existing_source_at_its_exact_revision`, `every_record_traces_to_exact_source_revisions` |
+| Conflicts not silently merged | PASS | Conflict records, both sides `conflicted`; `contradicting_memories_open_a_conflict_and_are_never_merged`, `near_duplicates_are_linked_not_merged` |
+| Denied data excluded | PASS | Eligibility rules, secret quarantine, private scope; `a_secret_is_quarantined_and_its_text_is_nowhere_in_the_store`, `a_private_memory_is_owner_only_confidential_and_not_eligible`, `no_record_may_leave_the_machine`, `the_crate_has_no_http_or_socket_dependency` |
+| Source deletion or supersession invalidates derived knowledge | PASS | Invalidation drops text; `valid_until` on supersession; `deleting_purging_and_disabling_a_memory_invalidate_its_record`, `a_memory_supersedes_link_and_a_superseded_spec_revision_end_validity` |
+| No repeated duplicates | PASS | Canonical ids; `the_same_statement_in_two_memories_is_one_record_and_a_second_run_changes_nothing`, `rows_behind_the_cursor_are_consolidated_and_match_a_rebuild`, `an_interrupted_run_over_real_adapters_resumes_and_converges` |
+| No unverified output treated as authoritative | PASS | Classification; `candidate_untrusted_and_rejected_memories_are_never_verified`, `session_outcomes_are_never_verified_even_after_a_refresh`, `instruction_like_memories_are_flagged_and_never_verified_or_eligible` |
+
+Also covered: off by default (`off_by_default_nothing_runs_and_nothing_is_created`, CLI and MCP equivalents) and project isolation (`two_projects_have_two_stores_and_never_read_each_other`).
+
+**P06: VERIFIED** (same-model audits under OD-03).
+
+Carried forward:
+- the remote non-admin tool listing for `ax_learned_memory` (P12);
+- the REST surface through `Capability.rest_exception` (P12);
+- records derived from private sources are invisible locally until per-user ACLs exist (P14);
+- a quarantined record's `source_revision` hashes over secret fields (documented);
+- false positives from the instruction-like "act as" pattern.

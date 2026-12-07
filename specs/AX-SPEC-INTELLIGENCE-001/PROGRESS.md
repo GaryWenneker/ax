@@ -16,7 +16,7 @@ Only VERIFIED means accepted.
 | P03 | Universal agent seeding foundation | VERIFIED | A–H verified; boundary and four corrective phases (C01–C05) closed; minor findings carried to P05 |
 | P04 | Interface resolution, fallback and offline operation | VERIFIED | A–H verified; R05 FAIL fixed in C01 (re-audit PASS); boundary test fixes in C02; minor findings carried to P05 |
 | P05 | Selective seeding and vendor integration | VERIFIED | A–H verified; R06 FAIL fixed in C01 (re-audit PASS); C02 residuals; boundary fixes in C03 (recheck PASS); P4/P5 residuals carried to P06+ |
-| P06 | Knowledge consolidation engine | IN_PROGRESS | Boundary: compile error in ax-knowledge; P06-C03 check loop (OD-22) |
+| P06 | Knowledge consolidation engine | VERIFIED | A–H verified; R06 FAIL fixed in C01 (re-audit PASS); P4s in C02; boundary compile error and lints fixed in C03 (recheck PASS); residuals carried to P07+ |
 | P07 | Reflection dataset generation | NOT_STARTED | |
 | P08 | Optional training runtime and MeMo research prototype | NOT_STARTED | Feasibility gate (not Pink Gate) |
 | P09 | Versioned memory model registry | NOT_STARTED | Needs a positive P08 feasibility decision |

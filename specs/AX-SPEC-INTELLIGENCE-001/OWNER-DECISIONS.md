@@ -70,3 +70,7 @@ One build of the full P06 boundary set at `7b77972b`. It runs fmt, clippy with a
 ## OD-22 (2026-12-07): P06-C03 compile-check loop
 
 The P06 boundary build stopped at the first compile error in the new `ax-knowledge` crate. For P06-C03 only, the owner allows repeated `cargo check` and `cargo clippy` runs, without tests, on ax-knowledge and the crates that depend on it, while compile errors and lints are fixed. These runs reuse the OD-21 build output. One full recheck with tests follows at the end. All build output is deleted afterwards.
+
+## OD-23 (2026-12-07): P06-C03 rerun of two test targets
+
+The P06-C03 full recheck at `8957af00` filled the session disk. Four tests in two targets failed: `ax-cli` `daemon_lifecycle` with `No space left on device`, and one in `ax-mcp` `remote_intelligence`. The owner allowed one rerun of just those two targets, reusing the build output, once the incremental cache had been removed. All build output is deleted afterwards.
