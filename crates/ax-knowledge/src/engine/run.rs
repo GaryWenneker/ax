@@ -9,26 +9,53 @@
 //!    `limits().batch_size` rows per [`Batch`]. The batch holds every write
 //!    for the page, the new cursor and the run checkpoint, and commits all
 //!    or nothing.
+//!    Every row handled, whether it made a record or not, is recorded with
+//!    its revision in the store's `source_seen` table, and its own
+//!    `supersedes` list in `supersession_links`.
 //! 3. **Reconciles** each source: its [`Source::revisions`] listing is
-//!    compared with the lineage. A source id that is no longer listed is
-//!    detached from every record (`source_missing`). A source id whose
-//!    listed revision differs from the lineage changed without moving its
-//!    `updated_at` (an approval without an event, a status change on an
-//!    older revision, `set_enabled`), so the cursor did not page it: the
-//!    source is paged again from the start and every such row is extracted
-//!    and classified again (which also detaches disabled and rejected
-//!    rows). The `Source` contract has no single-row read, so this re-page
-//!    is the only way to fetch them; it happens only when some revision
-//!    differs, and writes no cursor.
-//! 4. **Refreshes** the records whose support could not be computed exactly
+//!    compared with the lineage and with `source_seen`. A source id that is
+//!    no longer listed is detached from every record (`source_missing`) and
+//!    forgotten. A listed id whose revision differs from the lineage or
+//!    from `source_seen`, or that was never seen, was not paged by the
+//!    cursor: it changed without moving its `updated_at` (an approval
+//!    without an event, `set_enabled`, a status change), or it sits behind
+//!    the cursor (an offline import with an old capture time, a replicated
+//!    row). The source is then paged again from the start and every such
+//!    row is extracted and classified again (which also creates the records
+//!    of a re-enabled or newly authoritative row, and detaches disabled and
+//!    rejected rows). The `Source` contract has no single-row read, so this
+//!    re-page is the only way to fetch them; it happens only when some id
+//!    differs, and writes no cursor. So an incremental run ends where a
+//!    rebuild from an empty store ends.
+//! 4. **Settles** supersession and conflicts from the stored state, so the
+//!    result does not depend on the order the sources were read in:
+//!    - every record whose source is listed in another live record's
+//!      source `supersession_links` gets `valid_until` and is listed in the
+//!      newer record's `supersedes`;
+//!    - a superseded record whose superseding source went (deleted,
+//!      disabled, now stating something else) gets its validity back, and a
+//!      `supersedes` entry without a link is dropped; such records are
+//!      refreshed;
+//!    - an open conflict with a side that is invalidated or superseded is
+//!      resolved by the engine (`side invalidated` / `side superseded`) and
+//!      the other side is refreshed, so it is not left `conflicted` by a
+//!      record that no longer counts.
+//! 5. **Refreshes** the records whose support could not be computed exactly
 //!    during extraction (a source left a record that still has others, or a
 //!    held source changed revision): their remaining sources are paged and
 //!    verification, classification, access, staleness and eligibility are
 //!    recomputed from all of them.
-//! 5. **Analyses** every record written in the run against the live records
+//! 6. **Analyses** every record written in the run against the live records
 //!    for near-duplicates (linked) and contradictions (conflict opened),
-//!    bounded by `max_comparisons`.
-//! 6. **Finishes** the run with its report as summary.
+//!    bounded by `max_comparisons`. Superseded records are history and take
+//!    no part. A conflict the engine resolved itself may be opened again; one
+//!    a person resolved is not.
+//! 7. **Finishes** the run with its report as summary.
+//!
+//! **Retention.** A run that is not a dry run calls
+//! [`KnowledgeStore::purge_expired`] once it holds the lock and again when
+//! it finishes, so invalidated records past retention, and their old
+//! events, go away, and a store that reached a limit recovers.
 //!
 //! **Interruption.** On an error the open batch rolls back, the lock is
 //! released and the run row stays `running` with the checkpoint of its last
@@ -52,11 +79,15 @@ use serde::{Deserialize, Serialize};
 use crate::canonical::tokens;
 use crate::error::{KnowledgeError, Result};
 use crate::model::{
-    now_ms, InvalidationReason, KnowledgeEventKind, KnowledgeRecord, KnowledgeStatus,
-    KnowledgeType, LineageEntry, QuarantineReason, RunState, SourceKind, SourceRef,
+    now_ms, ConflictState, InvalidationReason, KnowledgeEventKind, KnowledgeRecord,
+    KnowledgeStatus, KnowledgeType, LineageEntry, QuarantineReason, RunState, SourceKind,
+    SourceRef,
 };
 use crate::sources::{Cursor, Source, SourceRecord};
-use crate::store::{Batch, Checkpoint, KnowledgeStore, RecordFilter, RunHandle, UpsertOutcome};
+use crate::store::{
+    is_automatic_resolution, Batch, Checkpoint, KnowledgeStore, RecordFilter, RunHandle,
+    UpsertOutcome, RESOLUTION_SIDE_INVALIDATED, RESOLUTION_SIDE_SUPERSEDED,
+};
 
 use super::conflict;
 use super::dedup;
@@ -115,6 +146,17 @@ pub struct RunReport {
     pub conflicts_opened: u64,
     pub near_duplicates_linked: u64,
     pub superseded: u64,
+    /// Superseded records whose validity was opened again (the superseding
+    /// source went).
+    #[serde(default)]
+    pub supersession_cleared: u64,
+    /// Open conflicts the engine resolved because a side was invalidated or
+    /// superseded.
+    #[serde(default)]
+    pub conflicts_auto_resolved: u64,
+    /// Invalidated records deleted by the retention purge.
+    #[serde(default)]
+    pub purged: u64,
     /// Records that went stale in this run.
     pub stale: u64,
     /// Records the refresh pass changed.
@@ -206,7 +248,8 @@ impl Live {
         if !matches!(
             record.status,
             KnowledgeStatus::Active | KnowledgeStatus::Stale | KnowledgeStatus::Conflicted
-        ) {
+        ) || record.is_superseded()
+        {
             return None;
         }
         let statement = record.statement.as_deref()?;
@@ -269,6 +312,9 @@ struct Engine<'s> {
     touched: BTreeSet<String>,
     /// Records whose support must be recomputed exactly (persisted).
     refresh: BTreeSet<String>,
+    /// Source rows this run handled, per kind, with their revision: laid
+    /// over the committed `source_seen` rows (a dry run never commits).
+    seen: BTreeMap<SourceKind, BTreeMap<String, String>>,
     report: RunReport,
 }
 
@@ -304,17 +350,22 @@ impl<'s> Engine<'s> {
             view: LineageView::default(),
             touched,
             refresh,
+            seen: BTreeMap::new(),
             report,
         }
     }
 
     async fn run_phases(&mut self, sources: &[Box<dyn Source>]) -> Result<()> {
+        if !self.dry_run {
+            self.report.purged += self.store.purge_expired(now_ms()).await?;
+        }
         for source in sources {
             self.extract_source(source.as_ref()).await?;
         }
         for source in sources {
             self.reconcile_source(source.as_ref()).await?;
         }
+        self.settle().await?;
         self.refresh_records(sources).await?;
         self.analyse().await
     }
@@ -327,6 +378,7 @@ impl<'s> Engine<'s> {
         } else {
             self.phase = "finished";
             self.commit_point(None, None).await?;
+            self.report.purged += self.store.purge_expired(now_ms()).await?;
         }
         self.report.totals();
         let summary = serde_json::to_value(&self.report)?;
@@ -472,7 +524,27 @@ impl<'s> Engine<'s> {
         self.report.kind_mut(kind).seen += 1;
         let prior = self.view.records_for(self.store, &source_ref).await?;
         let now = now_ms();
-        match extract::extract(&self.project, source) {
+        let extraction = extract::extract(&self.project, source);
+        {
+            // What was seen, and what the source supersedes while it states
+            // something (the settle phase applies the links).
+            let links: &[String] = match &extraction {
+                Extraction::Record(_) => source.supersedes.as_slice(),
+                Extraction::Withdraw { .. } => &[],
+            };
+            let batch = open_batch(self.store, &self.run_id, &mut self.batch).await?;
+            batch
+                .mark_seen(kind, &source.id, &source.revision, now)
+                .await?;
+            batch
+                .set_supersession_links(kind, &source.id, links)
+                .await?;
+            self.seen
+                .entry(kind)
+                .or_default()
+                .insert(source.id.clone(), source.revision.clone());
+        }
+        match extraction {
             Extraction::Withdraw { reason, skip } => {
                 self.skip(kind, skip);
                 for knowledge_id in &prior {
@@ -504,19 +576,6 @@ impl<'s> Engine<'s> {
                 let applied = self.apply(&candidate, &support, &lineage, now).await?;
                 self.view.record_added(&source_ref, &id, &source.revision);
                 self.count(kind, &id, applied);
-
-                // Supersession by the source's own links.
-                for old in &source.supersedes {
-                    let old_ref = SourceRef::new(kind, old.clone());
-                    let old_ids = self.view.records_for(self.store, &old_ref).await?;
-                    let batch = open_batch(self.store, &self.run_id, &mut self.batch).await?;
-                    let changed = invalidate::supersede(batch, &old_ids, &id, now).await?;
-                    self.report.superseded += changed.len() as u64;
-                    if !changed.is_empty() {
-                        self.touched.insert(id.clone());
-                    }
-                    self.touched.extend(changed);
-                }
 
                 // The source no longer states what it stated before.
                 for old_id in prior.iter().filter(|old_id| **old_id != id) {
@@ -666,8 +725,33 @@ impl<'s> Engine<'s> {
         self.phase = "reconcile";
         let listed: BTreeMap<String, String> = source.revisions().await?.into_iter().collect();
         let lineage = self.view.by_kind(self.store, kind).await?;
+        let mut seen = self.store.seen_by_kind(kind).await?;
+        if let Some(handled) = self.seen.get(&kind) {
+            seen.extend(
+                handled
+                    .iter()
+                    .map(|(id, revision)| (id.clone(), revision.clone())),
+            );
+        }
         let mut changed: BTreeSet<String> = BTreeSet::new();
         let now = now_ms();
+        // Listed ids the cursor did not deliver at their listed revision:
+        // never seen (behind the cursor), or seen at another revision.
+        for (source_id, revision) in &listed {
+            if seen.get(source_id) != Some(revision) {
+                changed.insert(source_id.clone());
+            }
+        }
+        // Seen ids that are gone from the source.
+        for source_id in seen.keys().filter(|id| !listed.contains_key(*id)) {
+            let batch = open_batch(self.store, &self.run_id, &mut self.batch).await?;
+            batch.forget_source(kind, source_id).await?;
+            if let Some(handled) = self.seen.get_mut(&kind) {
+                handled.remove(source_id);
+            }
+            self.writes_in_batch += 1;
+            self.maybe_commit(Some(kind)).await?;
+        }
         for (source_id, holders) in &lineage {
             let source_ref = SourceRef::new(kind, source_id.clone());
             match listed.get(source_id) {
@@ -717,7 +801,110 @@ impl<'s> Engine<'s> {
         Ok(())
     }
 
-    // ---- phase 4: refresh ----
+    // ---- phase 4: settle supersession and conflicts ----
+
+    async fn settle(&mut self) -> Result<()> {
+        self.phase = "settle";
+        let now = now_ms();
+
+        // Supersession from the links, whatever order the sources came in.
+        let pairs = open_batch(self.store, &self.run_id, &mut self.batch)
+            .await?
+            .supersession_pairs()
+            .await?;
+        let mut superseded: BTreeSet<String> = BTreeSet::new();
+        let mut wanted: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (old, new) in &pairs {
+            superseded.insert(old.clone());
+            wanted.entry(new.clone()).or_default().push(old.clone());
+            let batch = open_batch(self.store, &self.run_id, &mut self.batch).await?;
+            let changed = invalidate::supersede(batch, std::slice::from_ref(old), new, now).await?;
+            if !changed.is_empty() {
+                self.report.superseded += changed.len() as u64;
+                self.touched.insert(new.clone());
+                self.touched.extend(changed);
+                self.writes_in_batch += 1;
+                self.maybe_commit(None).await?;
+            }
+        }
+
+        // Supersession whose link or superseding record went.
+        let ended = open_batch(self.store, &self.run_id, &mut self.batch)
+            .await?
+            .superseded_ids()
+            .await?;
+        for id in ended.iter().filter(|id| !superseded.contains(*id)) {
+            let batch = open_batch(self.store, &self.run_id, &mut self.batch).await?;
+            if batch.clear_superseded(id, now).await? {
+                self.report.supersession_cleared += 1;
+                self.refresh.insert(id.clone());
+                self.touched.insert(id.clone());
+                self.writes_in_batch += 1;
+                self.maybe_commit(None).await?;
+            }
+        }
+        let listing = open_batch(self.store, &self.run_id, &mut self.batch)
+            .await?
+            .superseding_ids()
+            .await?;
+        for id in listing.iter().filter(|id| !wanted.contains_key(*id)) {
+            let batch = open_batch(self.store, &self.run_id, &mut self.batch).await?;
+            if batch.set_supersedes(id, Vec::new(), now).await? {
+                self.touched.insert(id.clone());
+                self.writes_in_batch += 1;
+                self.maybe_commit(None).await?;
+            }
+        }
+        for (id, olds) in wanted {
+            let batch = open_batch(self.store, &self.run_id, &mut self.batch).await?;
+            if batch.set_supersedes(&id, olds, now).await? {
+                self.touched.insert(id);
+                self.writes_in_batch += 1;
+                self.maybe_commit(None).await?;
+            }
+        }
+
+        // Open conflicts with a side that no longer counts.
+        let open = open_batch(self.store, &self.run_id, &mut self.batch)
+            .await?
+            .open_conflicts()
+            .await?;
+        for found in open {
+            let batch = open_batch(self.store, &self.run_id, &mut self.batch).await?;
+            let mut resolution: Option<&'static str> = None;
+            let mut sides: Vec<String> = Vec::new();
+            for side in [&found.knowledge_a, &found.knowledge_b] {
+                match batch.record_unchecked(side).await? {
+                    None => resolution = Some(RESOLUTION_SIDE_INVALIDATED),
+                    Some(record) if record.status == KnowledgeStatus::Invalidated => {
+                        resolution = Some(RESOLUTION_SIDE_INVALIDATED);
+                    }
+                    Some(record) => {
+                        if record.is_superseded() && resolution.is_none() {
+                            resolution = Some(RESOLUTION_SIDE_SUPERSEDED);
+                        }
+                        sides.push(record.knowledge_id);
+                    }
+                }
+            }
+            let Some(resolution) = resolution else {
+                continue;
+            };
+            batch
+                .resolve_conflict(&found.conflict_id, resolution, now)
+                .await?;
+            self.report.conflicts_auto_resolved += 1;
+            for side in sides {
+                self.refresh.insert(side.clone());
+                self.touched.insert(side);
+            }
+            self.writes_in_batch += 1;
+            self.maybe_commit(None).await?;
+        }
+        self.commit_point(None, None).await
+    }
+
+    // ---- phase 5: refresh ----
 
     async fn refresh_records(&mut self, sources: &[Box<dyn Source>]) -> Result<()> {
         self.phase = "refresh";
@@ -859,7 +1046,7 @@ impl<'s> Engine<'s> {
         self.commit_point(None, None).await
     }
 
-    // ---- phase 5: analysis ----
+    // ---- phase 6: analysis ----
 
     async fn analyse(&mut self) -> Result<()> {
         self.phase = "analyse";
@@ -901,11 +1088,18 @@ impl<'s> Engine<'s> {
                 }
             }
         }
+        // A pair with an open conflict, or one a person resolved, is not
+        // opened again; one the engine resolved (a side was invalidated or
+        // superseded) may be, now that both sides count again.
         let mut known: BTreeSet<(String, String)> = self
             .store
             .conflicts_unchecked(None)
             .await?
             .into_iter()
+            .filter(|conflict| {
+                conflict.state == ConflictState::Open
+                    || !is_automatic_resolution(conflict.resolution.as_deref())
+            })
             .map(|conflict| (conflict.knowledge_a, conflict.knowledge_b))
             .collect();
 

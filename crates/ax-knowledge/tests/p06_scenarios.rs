@@ -854,9 +854,14 @@ async fn a_memory_supersedes_link_and_a_superseded_spec_revision_end_validity() 
         let old_record = f.record(&old_id).await;
         assert!(old_record.valid_until_ms.is_some(), "{old_id}");
         assert!(old_record.statement.is_some(), "kept as history: {old_id}");
+        // History is never current knowledge and never training data.
+        assert!(old_record.is_superseded(), "{old_id}");
+        assert!(!old_record.is_current(), "{old_id}");
+        assert!(!old_record.training_eligible, "{old_id}");
         let new_record = f.record(&new_id).await;
         assert_eq!(new_record.supersedes, vec![old_id.clone()]);
         assert_eq!(new_record.valid_until_ms, None);
+        assert!(new_record.training_eligible, "{new_id}");
     }
     // The superseded revision is still a verified source at its new revision.
     let spec_one_record = f.record(&spec_one).await;
@@ -876,6 +881,56 @@ async fn a_memory_supersedes_link_and_a_superseded_spec_revision_end_validity() 
         0,
         "{again:?}"
     );
+}
+
+// ---- incremental runs equal a rebuild (P06-C01) ----
+
+#[tokio::test]
+async fn rows_behind_the_cursor_are_consolidated_and_match_a_rebuild() {
+    let f = Fixture::new(2).await;
+    let first = "Billing runs nightly from the scheduler";
+    let paused = "Disabled memories come back when they are enabled again";
+    f.insert(mem("m-first", first, 100)).await;
+    f.insert(mem("m-paused", paused, 150)).await;
+    f.insert(mem(
+        "m-last",
+        "Invoices are archived after seven years",
+        300,
+    ))
+    .await;
+    assert!(ax_memory::store::set_enabled(f.pool(), "m-paused", false)
+        .await
+        .expect("disable"));
+    let report = f.run().await;
+    assert_eq!(report.created, 2, "{report:?}");
+
+    // An offline import keeps its capture time, behind the cursor; the
+    // paused memory is enabled again without moving `updated_at`.
+    let imported = "Offline imports keep their capture time";
+    f.insert(mem("m-import", imported, 50)).await;
+    assert!(ax_memory::store::set_enabled(f.pool(), "m-paused", true)
+        .await
+        .expect("enable"));
+    let report = f.run().await;
+    assert_eq!(report.created, 2, "{report:?}");
+    for statement in [imported, paused] {
+        let stored = f.record(&decision_id(statement)).await;
+        assert_eq!(stored.status, KnowledgeStatus::Active, "{statement}");
+        assert!(stored.training_eligible, "{statement}");
+    }
+
+    let rebuilt = open_store(&f._dir.path().join("rebuilt"), 2).await;
+    consolidate(
+        &rebuilt,
+        &sources_for(f.pool(), &rebuilt),
+        RunOptions::default(),
+    )
+    .await
+    .expect("rebuild");
+    assert_eq!(projection(&f.store).await, projection(&rebuilt).await);
+
+    let again = f.run().await;
+    assert_eq!(again.created + again.updated + again.invalidated, 0);
 }
 
 // ---- no repeated duplicates ----

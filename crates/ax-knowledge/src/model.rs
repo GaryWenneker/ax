@@ -208,6 +208,8 @@ string_enum! {
         ConflictResolved => "conflict_resolved",
         NearDuplicateLinked => "near_duplicate_linked",
         Superseded => "superseded",
+        /// The superseding source went: the record's validity is open again.
+        SupersessionCleared => "supersession_cleared",
         MarkedStale => "marked_stale",
         StaleCleared => "stale_cleared",
         Invalidated => "invalidated",
@@ -395,6 +397,21 @@ pub struct KnowledgeRecord {
 }
 
 impl KnowledgeRecord {
+    /// Whether a newer record superseded this one: its validity has an end
+    /// (`valid_until`) and it was not invalidated. A superseded record keeps
+    /// its status and its verification (it was true when it was valid), but
+    /// it is history: never training-eligible and never current.
+    pub fn is_superseded(&self) -> bool {
+        self.valid_until_ms.is_some() && self.status != KnowledgeStatus::Invalidated
+    }
+
+    /// Whether this record states current knowledge: active and with an
+    /// open validity. A verified current record is the only kind a reader
+    /// may treat as today's fact.
+    pub fn is_current(&self) -> bool {
+        self.status == KnowledgeStatus::Active && self.valid_until_ms.is_none()
+    }
+
     /// The lineage sources, parsed from `source_ids`.
     pub fn sources(&self) -> Vec<SourceRef> {
         self.source_ids

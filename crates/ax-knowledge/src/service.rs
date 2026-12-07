@@ -4,11 +4,27 @@
 //!
 //! | Action | Gate | Store | Writes |
 //! |---|---|---|---|
-//! | [`status`] | reported, never required | opened only when it exists | nothing |
+//! | [`status`] | reported, never required | opened read-only when it exists | nothing |
 //! | [`consolidate`] | required | created when missing | records, lineage, events, runs |
-//! | [`show`] | required | opened only when it exists | nothing |
-//! | [`conflicts`] | required | opened only when it exists | nothing |
+//! | [`consolidate`], dry run | required | the existing store, opened unchanged; else a temporary one, deleted afterwards | nothing |
+//! | [`show`] | required | opened read-only when it exists | nothing |
+//! | [`conflicts`] | required | opened read-only when it exists | nothing |
 //! | [`resolve_conflict`] | required | opened only when it exists | the resolution, then a refresh run |
+//!
+//! **Reads never write.** `status`, `show` and `conflicts` open the store
+//! read-only ([`KnowledgeStore::open_read_only_at`]): no migration, no
+//! manifest write, no write lock, so they never wait for a run (a dry run
+//! holds its one batch for the whole run). A store written by an older
+//! schema is refused by `show` and `conflicts` with `invalid` ("run
+//! consolidate"), and reported by `status` in its note.
+//!
+//! **A dry run creates nothing.** No store directory, database, manifest or
+//! lock file, and no project identity in `ax.db`: the key is read without
+//! creating it. With an existing current store the dry run works on it,
+//! opened without any write, and its single batch is rolled back. Without
+//! one it works on a temporary store in the system temporary directory,
+//! deleted afterwards, keyed by [`DRY_RUN_PROJECT_KEY`] when the project
+//! has no identity yet; the report then reads as a first run.
 //!
 //! **Gate.** The engine does not read the config gate; every action but
 //! `status` checks it here first and is refused with `prohibited` while
@@ -20,7 +36,8 @@
 //! checkout yet (P12), so the key is the per-database offline identity of
 //! the project `ax.db` ([`crate::project`]). `consolidate` creates that
 //! identity when the project has none (as the offline spool does); the other
-//! actions only read it, and a project without one has no store.
+//! actions (and a dry run) only read it, and a project without one has no
+//! store.
 //!
 //! **Caller.** The surface has already decided that the caller may use this
 //! project (the local server serves its own project; the remote server
@@ -45,6 +62,10 @@
 //! author included, until per-user memory ACLs arrive (P14); `status`
 //! counts it in `hidden_records` so the local user can see that it exists.
 //!
+//! **Resolutions** are scanned with the same secret filter as source text
+//! (`engine::secrets::scan`): every reader of the conflict sees them, so a
+//! resolution that looks like it holds a secret is refused with `invalid`.
+//!
 //! Results are plain serde structs; the surfaces print them as JSON or as a
 //! short text.
 
@@ -55,6 +76,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::config::{self, Gate, LoadedLimits, StoreLimits};
+use crate::engine::secrets;
 use crate::engine::{consolidate as run_consolidation, RunOptions, RunReport};
 use crate::error::{KnowledgeError, Result};
 use crate::model::{now_ms, Conflict, ConflictState, KnowledgeRecord, LineageEntry, NearDuplicate};
@@ -64,6 +86,11 @@ use crate::store::{KnowledgeCaller, KnowledgeStore, RecordFilter, StoreSummary, 
 
 /// Longest conflict resolution note, in characters.
 pub const MAX_RESOLUTION_CHARS: usize = 2000;
+
+/// The project key a dry run uses when the project has no identity yet (a
+/// dry run never creates one). Only counts leave a dry run, so the key is
+/// never stored.
+pub const DRY_RUN_PROJECT_KEY: &str = "dry-run";
 
 /// Records read per page when `status` counts hidden records.
 const HIDDEN_COUNT_PAGE: u32 = 500;
@@ -218,8 +245,12 @@ pub struct StatusReport {
 /// What `consolidate` did (or, for a dry run, would do).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConsolidateResult {
+    /// The project key; [`DRY_RUN_PROJECT_KEY`] for a dry run of a project
+    /// without an identity.
     pub project_key: String,
     pub key_source: KeySource,
+    /// Where the store is (or would be); empty for a dry run of a project
+    /// without an identity, which has no store location yet.
     pub store_path: String,
     pub report: RunReport,
 }
@@ -290,7 +321,25 @@ async fn existing_key(pool: &SqlitePool, root: &Path) -> Result<Option<ProjectKe
     ProjectKey::new(identity, KeySource::OfflineIdentity, alias).map(Some)
 }
 
-/// The store of the project, if it exists. Creates nothing.
+/// The store of the project, if it exists, opened read-only. Creates and
+/// writes nothing.
+async fn readable_store(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    limits: StoreLimits,
+) -> Result<Option<(ProjectKey, KnowledgeStore)>> {
+    let Some(key) = existing_key(pool, root).await? else {
+        return Ok(None);
+    };
+    let dir = locations.knowledge_dir(&key)?;
+    Ok(KnowledgeStore::open_read_only_at(&dir, &key, limits)
+        .await?
+        .map(|store| (key, store)))
+}
+
+/// The store of the project, if it exists, opened for writing (migrated
+/// when older). Creates nothing.
 async fn existing_store(
     locations: &Locations,
     root: &Path,
@@ -356,8 +405,14 @@ pub async fn status_in(
         return Ok(report);
     };
     report.store_path = Some(dir.join(DB_FILE).to_string_lossy().into_owned());
-    match KnowledgeStore::open_existing_at(&dir, &key, loaded.limits).await? {
-        Some(store) => {
+    match KnowledgeStore::open_read_only_or_outdated_at(&dir, &key, loaded.limits).await? {
+        Some(Err(found)) => {
+            report.store_exists = true;
+            report.note = Some(format!(
+                "the store has schema {found}, older than this build; run consolidate to upgrade it"
+            ));
+        }
+        Some(Ok(store)) => {
             report.store_exists = true;
             let caller = caller.for_project(&key);
             let counted = match store.summary(&caller).await {
@@ -429,6 +484,9 @@ pub async fn consolidate_in(
 ) -> Result<ConsolidateResult> {
     locations.gate(root).require()?;
     let limits = locations.limits(root).limits;
+    if options.dry_run {
+        return dry_run_in(locations, root, pool, options, limits).await;
+    }
     let key = resolve_project_key(pool, None, root).await?;
     let dir = locations.knowledge_dir(&key)?;
     let store = KnowledgeStore::open_at(&dir, &key, limits).await?;
@@ -439,6 +497,76 @@ pub async fn consolidate_in(
         project_key: key.key.clone(),
         key_source: key.source,
         store_path: dir.join(DB_FILE).to_string_lossy().into_owned(),
+        report: outcome?,
+    })
+}
+
+/// A temporary directory for a dry run without a store, removed on drop.
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new() -> Result<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ax-learned-memory-dry-run-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A dry run that creates nothing (module documentation).
+async fn dry_run_in(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    options: RunOptions,
+    limits: StoreLimits,
+) -> Result<ConsolidateResult> {
+    let alias = Some(canonical_root(root).to_string_lossy().into_owned());
+    let (key, store_path, existing) = match existing_key(pool, root).await? {
+        Some(key) => {
+            let dir = locations.knowledge_dir(&key)?;
+            let store = KnowledgeStore::open_unchanged_at(&dir, &key, limits).await?;
+            let path = dir.join(DB_FILE).to_string_lossy().into_owned();
+            (key, path, store)
+        }
+        None => (
+            ProjectKey::new(DRY_RUN_PROJECT_KEY, KeySource::OfflineIdentity, alias)?,
+            String::new(),
+            None,
+        ),
+    };
+    let sources = all_sources(pool, SourceOptions::from_limits(&limits));
+    let outcome = match existing {
+        Some(store) => {
+            let outcome = run_consolidation(&store, &sources, options).await;
+            store.close().await;
+            outcome
+        }
+        None => {
+            let scratch = ScratchDir::new()?;
+            let store = KnowledgeStore::open_at(&scratch.0.join("knowledge"), &key, limits).await?;
+            let outcome = run_consolidation(&store, &sources, options).await;
+            store.close().await;
+            drop(scratch);
+            outcome
+        }
+    };
+    Ok(ConsolidateResult {
+        project_key: key.key.clone(),
+        key_source: key.source,
+        store_path,
         report: outcome?,
     })
 }
@@ -467,7 +595,7 @@ pub async fn show_in(
     check_id(knowledge_id, "knowledge id")?;
     caller.require_read()?;
     let limits = locations.limits(root).limits;
-    let Some((key, store)) = existing_store(locations, root, pool, limits).await? else {
+    let Some((key, store)) = readable_store(locations, root, pool, limits).await? else {
         return Err(not_found_record(knowledge_id));
     };
     let result = show_from(&store, &caller.for_project(&key), knowledge_id).await;
@@ -542,7 +670,7 @@ pub async fn conflicts_in(
     locations.gate(root).require()?;
     caller.require_read()?;
     let limits = locations.limits(root).limits;
-    let Some((key, store)) = existing_store(locations, root, pool, limits).await? else {
+    let Some((key, store)) = readable_store(locations, root, pool, limits).await? else {
         return Ok(ConflictsResult {
             state,
             conflicts: Vec::new(),
@@ -603,6 +731,11 @@ pub async fn resolve_conflict_in(
         return Err(KnowledgeError::Invalid(format!(
             "resolution must be at most {MAX_RESOLUTION_CHARS} characters"
         )));
+    }
+    if secrets::scan(resolution).is_some() {
+        return Err(KnowledgeError::Invalid(
+            "the resolution looks like it contains a secret".into(),
+        ));
     }
     let limits = locations.limits(root).limits;
     let Some((key, store)) = existing_store(locations, root, pool, limits).await? else {
@@ -1024,5 +1157,151 @@ mod tests {
             .await
             .expect_err("no read permission");
         assert_eq!(refused.code(), "unauthorised");
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_creates_nothing_and_reports_what_a_run_would_do() {
+        let f = Fixture::new().await;
+        f.enable();
+        let caller = ServiceCaller::local();
+        f.memory("m1", "[]", "").await;
+        f.approved_spec().await;
+        let dry = consolidate_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            RunOptions {
+                dry_run: true,
+                ..RunOptions::default()
+            },
+            &caller,
+        )
+        .await
+        .expect("dry run");
+        assert!(dry.report.dry_run);
+        assert!(dry.report.created >= 2, "{:?}", dry.report);
+        assert_eq!(dry.project_key, DRY_RUN_PROJECT_KEY);
+        assert!(dry.store_path.is_empty());
+        // No store directory, no project identity.
+        assert!(!f.dir.path().join("home").exists());
+        assert_eq!(existing_identity(f.pool()).await.expect("read"), None);
+
+        let real = consolidate_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            RunOptions::default(),
+            &caller,
+        )
+        .await
+        .expect("consolidate");
+        assert_eq!(real.report.created, dry.report.created);
+
+        // With a store, a dry run works on it and changes nothing.
+        let before = f.records().await;
+        f.memory("m2", "[]", "").await;
+        let dry = consolidate_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            RunOptions {
+                dry_run: true,
+                ..RunOptions::default()
+            },
+            &caller,
+        )
+        .await
+        .expect("dry run on a store");
+        assert_eq!(dry.project_key, real.project_key);
+        assert_eq!(dry.report.created, 1, "{:?}", dry.report);
+        assert_eq!(f.records().await, before);
+    }
+
+    #[tokio::test]
+    async fn reads_go_on_while_a_write_is_held_and_never_migrate() {
+        let f = Fixture::new().await;
+        f.enable();
+        let caller = ServiceCaller::local();
+        f.memory("m1", "[]", "").await;
+        consolidate_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            RunOptions::default(),
+            &caller,
+        )
+        .await
+        .expect("consolidate");
+        let records = f.records().await;
+        let id = statement_of(&records, "monthly in euros")
+            .knowledge_id
+            .clone();
+
+        let key = existing_key(f.pool(), &f.root())
+            .await
+            .expect("key")
+            .expect("identity");
+        let dir = f.locations.knowledge_dir(&key).expect("dir");
+        let writer = KnowledgeStore::open_at(&dir, &key, StoreLimits::default())
+            .await
+            .expect("open");
+        let held = writer.batch(None).await.expect("hold a write transaction");
+        show_in(&f.locations, &f.root(), f.pool(), &id, &caller)
+            .await
+            .expect("show while a write is held");
+        conflicts_in(&f.locations, &f.root(), f.pool(), None, &caller)
+            .await
+            .expect("conflicts while a write is held");
+        let status = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+            .await
+            .expect("status while a write is held");
+        assert!(status.summary.is_some());
+        held.rollback().await.expect("rollback");
+
+        // An older store is refused by the reads, reported by status, and
+        // left as it is.
+        sqlx::query("DELETE FROM knowledge_schema_versions WHERE version = ?")
+            .bind(i64::from(crate::schema::current()))
+            .execute(writer.pool())
+            .await
+            .expect("pretend an older schema");
+        let refused = show_in(&f.locations, &f.root(), f.pool(), &id, &caller)
+            .await
+            .expect_err("outdated");
+        assert_eq!(refused.code(), "invalid");
+        assert!(refused.to_string().contains("consolidate"));
+        let status = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+            .await
+            .expect("status");
+        assert!(status.store_exists && status.summary.is_none());
+        assert!(status.note.unwrap_or_default().contains("consolidate"));
+        assert_eq!(
+            crate::schema::version(writer.pool())
+                .await
+                .expect("version")
+                + 1,
+            crate::schema::current()
+        );
+        writer.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_resolution_with_a_secret_is_refused() {
+        let f = Fixture::new().await;
+        f.enable();
+        let token = format!("ghp_{}", "A1b2".repeat(9));
+        let refused = resolve_conflict_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            "cfl_x",
+            &format!("kept a; deploy with {token}"),
+            &ServiceCaller::local(),
+        )
+        .await
+        .expect_err("secret");
+        assert_eq!(refused.code(), "invalid");
+        assert!(refused.to_string().contains("secret"));
+        assert!(!refused.to_string().contains(&token));
     }
 }

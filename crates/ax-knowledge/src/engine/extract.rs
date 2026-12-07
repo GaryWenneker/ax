@@ -127,7 +127,7 @@ impl Support {
             access_owner,
             training_permitted: source.scope.training_permitted && !private,
             instruction_like: source.instruction_like
-                || ax_memory::is_instruction_like(&source.statement),
+                || classify::instruction_like(&source.statement),
             anchors_stale: source.anchors_stale,
             valid_from_ms: if source.created_at_ms > 0 {
                 source.created_at_ms

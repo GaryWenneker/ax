@@ -359,6 +359,12 @@ async fn supersession_ends_validity_of_the_old_record() {
     let new_record = record(&store, &id_of(new)).await;
     assert_eq!(new_record.supersedes, vec![id_of(old)]);
     assert_eq!(new_record.valid_until_ms, None);
+    // The superseded record is history: kept, verified when it was valid,
+    // but neither current nor training-eligible.
+    assert!(old_record.is_superseded());
+    assert!(!old_record.is_current());
+    assert!(!old_record.training_eligible);
+    assert!(new_record.training_eligible);
 }
 
 #[tokio::test]
@@ -662,6 +668,12 @@ async fn a_run_is_busy_while_another_holds_the_lock() {
         .await
         .expect_err("busy");
     assert_eq!(error.code(), "busy");
+    // No local path reaches the caller, and the hint is the real remedy.
+    let text = error.to_string();
+    assert!(text.contains("try again"), "{text}");
+    assert!(!text.contains("ax.lock"), "{text}");
+    assert!(!text.contains(&*dir.path().to_string_lossy()), "{text}");
+    assert!(!text.contains("ax unlock"), "{text}");
     drop(held);
     let report = run(&store, &rows).await;
     assert!(report.resumed);
@@ -699,4 +711,188 @@ async fn a_dry_run_writes_nothing_and_reports_what_a_run_would_do() {
     assert_eq!(dry.conflicts_opened, real.conflicts_opened);
     assert_eq!(dry.near_duplicates_linked, real.near_duplicates_linked);
     assert_eq!(dry.superseded, real.superseded);
+}
+
+// ---- P06-C01: incremental equals rebuild ----
+
+/// A fresh store holding a full consolidation of `rows`.
+async fn rebuild(rows: &StaticSource) -> (tempfile::TempDir, KnowledgeStore) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open_store(&dir, 2).await;
+    run(&store, rows).await;
+    (dir, store)
+}
+
+#[tokio::test]
+async fn rows_behind_the_cursor_and_re_enabled_rows_are_consolidated() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open_store(&dir, 2).await;
+    let mut disabled = memory("m-off", LINEAGE, 1_500);
+    disabled.enabled = false;
+    let mut rejected = memory("m-rejected", FORMAT_ALWAYS, 1_600);
+    rejected.authority = Authority::Rejected;
+    let mut rows = StaticSource::new(
+        SourceKind::Memory,
+        vec![
+            memory("m1", SQLX, 1_000),
+            rehash(disabled),
+            rehash(rejected),
+            memory(
+                "m2",
+                "Releases are cut from the main branch every second week",
+                3_000,
+            ),
+        ],
+    );
+    run(&store, &rows).await;
+    assert!(store
+        .cursor(SourceKind::Memory)
+        .await
+        .expect("cursor")
+        .is_some_and(|cursor| cursor.updated_at_ms == 3_000));
+    assert!(store
+        .record_unchecked(&id_of(LINEAGE))
+        .await
+        .expect("read")
+        .is_none());
+
+    // An offline import captured before the cursor, a memory enabled again
+    // and a rejection lifted, all without moving past the cursor.
+    let imported = "Offline imports keep the capture time as their update time";
+    rows.upsert(memory("m-import", imported, 500));
+    rows.upsert(memory("m-off", LINEAGE, 1_500));
+    rows.upsert(memory("m-rejected", FORMAT_ALWAYS, 1_600));
+    let report = run(&store, &rows).await;
+    assert_eq!(report.created, 3, "{report:?}");
+    for statement in [imported, LINEAGE, FORMAT_ALWAYS] {
+        let stored = record(&store, &id_of(statement)).await;
+        assert_eq!(stored.status, KnowledgeStatus::Active, "{statement}");
+        assert!(stored.training_eligible, "{statement}");
+    }
+
+    // The incremental store ends exactly where a rebuild ends.
+    let (_rebuilt_dir, rebuilt) = rebuild(&rows).await;
+    assert_eq!(projection(&store).await, projection(&rebuilt).await);
+
+    // Nothing is left to re-read: a further run changes nothing.
+    let again = run(&store, &rows).await;
+    assert_eq!(again.created + again.updated + again.invalidated, 0);
+}
+
+#[tokio::test]
+async fn supersession_does_not_depend_on_the_order_of_the_sources() {
+    let old = "Knowledge records are stored as JSON files in the project";
+    let new = "Knowledge records are stored in a separate SQLite database";
+    // The superseding memory is older in cursor order than the one it
+    // supersedes, so it is processed first.
+    for (old_at, new_at) in [(1_000, 2_000), (2_000, 1_000)] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open_store(&dir, 200).await;
+        let mut newer = memory("m-new", new, new_at);
+        newer.supersedes = vec!["m-old".into()];
+        let mut rows = StaticSource::new(
+            SourceKind::Memory,
+            vec![memory("m-old", old, old_at), rehash(newer)],
+        );
+        let report = run(&store, &rows).await;
+        assert_eq!(report.superseded, 1, "order {old_at}/{new_at}");
+        let old_record = record(&store, &id_of(old)).await;
+        assert!(old_record.is_superseded(), "order {old_at}/{new_at}");
+        assert!(!old_record.training_eligible);
+        assert_eq!(
+            record(&store, &id_of(new)).await.supersedes,
+            vec![id_of(old)]
+        );
+        let (_rebuilt_dir, rebuilt) = rebuild(&rows).await;
+        assert_eq!(projection(&store).await, projection(&rebuilt).await);
+
+        // The superseding memory goes: the old record is current again.
+        rows.remove("m-new");
+        let report = run(&store, &rows).await;
+        assert_eq!(report.supersession_cleared, 1, "{report:?}");
+        let revived = record(&store, &id_of(old)).await;
+        assert_eq!(revived.valid_until_ms, None);
+        assert!(revived.is_current());
+        assert!(revived.training_eligible);
+        let (_rebuilt_dir, rebuilt) = rebuild(&rows).await;
+        let incremental = projection(&store).await;
+        let fresh = projection(&rebuilt).await;
+        let live: Vec<_> = incremental
+            .records
+            .iter()
+            .filter(|r| r.status != KnowledgeStatus::Invalidated)
+            .cloned()
+            .collect();
+        assert_eq!(live, fresh.records);
+    }
+}
+
+#[tokio::test]
+async fn a_conflict_whose_side_is_invalidated_is_resolved_by_the_engine() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open_store(&dir, 200).await;
+    let mut rows = StaticSource::new(
+        SourceKind::Memory,
+        vec![
+            memory("m1", FORMAT_ALWAYS, 1_000),
+            memory("m2", FORMAT_NEVER, 2_000),
+        ],
+    );
+    run(&store, &rows).await;
+    assert_eq!(
+        record(&store, &id_of(FORMAT_ALWAYS)).await.status,
+        KnowledgeStatus::Conflicted
+    );
+
+    rows.remove("m2");
+    let report = run(&store, &rows).await;
+    assert_eq!(report.conflicts_auto_resolved, 1, "{report:?}");
+    let conflicts = store.conflicts_unchecked(None).await.expect("conflicts");
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].state, ConflictState::Resolved);
+    assert_eq!(conflicts[0].resolution.as_deref(), Some("side invalidated"));
+    let kept = record(&store, &id_of(FORMAT_ALWAYS)).await;
+    assert_eq!(kept.status, KnowledgeStatus::Active);
+    assert!(kept.training_eligible);
+
+    // When the other side comes back, the engine may open it again.
+    rows.upsert(memory("m2", FORMAT_NEVER, 4_000));
+    let report = run(&store, &rows).await;
+    assert_eq!(report.conflicts_opened, 1, "{report:?}");
+}
+
+#[tokio::test]
+async fn a_run_purges_invalidated_records_past_retention() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = ProjectKey::new(KEY, KeySource::Replication, None).expect("key");
+    let limits = StoreLimits {
+        max_records: 1,
+        invalidated_retention_days: 0,
+        ..StoreLimits::default()
+    };
+    let store = KnowledgeStore::open_at(&dir.path().join("knowledge"), &project, limits)
+        .await
+        .expect("open store");
+    let mut rows = StaticSource::new(SourceKind::Memory, vec![memory("m1", SQLX, 1_000)]);
+    run(&store, &rows).await;
+    rows.remove("m1");
+    run(&store, &rows).await;
+    // With no retention the invalidated record goes at the latest on the
+    // next run, and an invalidated record never blocks the record quota.
+    rows.upsert(memory("m2", LINEAGE, 2_000));
+    let report = run(&store, &rows).await;
+    assert_eq!(report.created, 1, "{report:?}");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    run(&store, &rows).await;
+    assert!(store
+        .record_unchecked(&id_of(SQLX))
+        .await
+        .expect("read")
+        .is_none());
+    let events = store.events_since(0, 0).await.expect("events");
+    assert!(events
+        .iter()
+        .filter(|event| event.knowledge_id == id_of(SQLX))
+        .all(|event| event.kind == ax_knowledge::KnowledgeEventKind::Purged));
+    assert_eq!(all_records(&store).await.len(), 1);
 }

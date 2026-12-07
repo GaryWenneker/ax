@@ -47,10 +47,18 @@ sets them; a project may only lower them.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `maxRecords` | 100 000 | Records in one project's store; a write that would add more fails with `quota` |
-| `maxDatabaseBytes` | 268 435 456 (256 MiB) | Size of the store; at or above it every write fails with `quota` |
-| `invalidatedRetentionDays` | 90 | Invalidated and quarantined records (already without text) older than this are purged |
+| `maxRecords` | 100 000 | Live (not invalidated) records in one project's store; a write that would add more fails with `quota` |
+| `maxDatabaseBytes` | 268 435 456 (256 MiB) | Pages in use in the store; at or above it every write fails with `quota` |
+| `invalidatedRetentionDays` | 90 | Invalidated records (already without text) unchanged for longer than this are purged with their lineage, and older events of purged records are trimmed |
 | `batchSize` | 200 | Source rows per transaction during a run |
+
+**Retention.** Every run that is not a dry run purges at its start and again
+at its end, so expired records go even when nothing else changes. Only
+invalidated records are purged. A quarantined record is kept while its source
+exists; when the source goes, the record is invalidated and later purged.
+Purging is not subject to the size limit, so a full store can recover. The
+event log is append-only; only the purge may delete events, and only those
+older than the retention window whose record no longer exists.
 
 ## Where it is stored
 
@@ -67,8 +75,21 @@ One SQLite file per project:
   once in its `ax.db`). The checkout path is recorded as an alias only, so
   moving a checkout keeps its knowledge.
 - One run at a time per project: a run holds a lock in the knowledge folder.
-  A second run fails with `busy` (CLI exit 10, `conflict`). A run that was
-  interrupted resumes from its last committed batch.
+  A second run fails with `busy` (CLI exit 10, `conflict`) and the text
+  "another consolidation of this project is running; try again when it
+  finishes". A run that was interrupted resumes from its last committed
+  batch.
+- Error texts carry no local path (they can reach remote callers); the full
+  text goes to the local debug log.
+- `status`, `show` and `conflicts` open the store read-only: they never
+  migrate it, never write its manifest and never wait for a run. A store
+  written by an older ax is refused by `show` and `conflicts` with `invalid`
+  and reported by `status`; `consolidate` upgrades it.
+- `consolidate --dry-run` creates nothing: no store folder, database,
+  manifest or lock, and no project identity in `ax.db`. It works on the
+  existing store without writing to it, or, when there is none, on a
+  temporary store that is deleted afterwards. A dry run on a store written by
+  an older ax is refused; run `consolidate` once to upgrade it.
 
 ## Sources and what counts as verified
 
@@ -76,15 +97,19 @@ One SQLite file per project:
 |---|---|---|
 | Memory | kind `decision`, `architecture`, `convention`, `lesson`, `bug_fix` or `policy` | status `active`, enabled, trusted origin and not instruction-like |
 | Spec or plan revision | any revision | status `approved` (a superseded revision is still verified, with a validity end) |
-| Code relationship | a current graph edge | always (structural); see the limitations |
+| Code relationship | a current edge of the code graph (`edges` and `nodes`) of kind `calls`, `imports`, `extends`, `implements`, `overrides` or `instantiates`; at most 20 000 edges, the first in edge id order | always (structural) |
 | Session or turn outcome | an agent's recorded outcome | never: it is an agent's claim |
 
 A record is **verified** only when every one of its sources is authoritative.
 A candidate memory, an untrusted origin, instruction-like text or an agent
-claim makes it `unverified`. A rejected source makes it `rejected`.
+claim makes it `unverified`. Text counts as instruction-like when ax memory's
+own check flags it, or when it contains a phrase such as "ignore previous
+instructions", "disregard", "from now on", "you are now", "system prompt",
+"act as", "jailbreak", or the Dutch "negeer", "vanaf nu", "je bent nu" or
+"instructies". A rejected source makes it `rejected`.
 
-A record is **training-eligible** only when it is active and verified, not in
-a conflict, not stale, not instruction-like, holds no secret, is at most
+A record is **training-eligible** only when it is active and verified, not
+superseded, not in a conflict, not stale, not instruction-like, holds no secret, is at most
 `internal`, readable by the whole project, and every source permits training.
 Nothing trains on records yet; the flag prepares later phases.
 
@@ -102,8 +127,23 @@ Nothing trains on records yet; the flag prepares later phases.
 lineage. A source that is gone, disabled or rejected is detached; a record
 left without sources is invalidated, its statement is dropped and only the
 id, the reason and the time remain. A record that keeps only unverified
-sources is downgraded. Superseded memories and spec or plan revisions end the
-old record's validity and link the new record to it.
+sources is downgraded.
+
+**Supersession.** A memory link of kind `supersedes`, or a newer approved
+spec or plan revision, ends the old record's validity (`valid_until`) and
+links the new record to it. A superseded record stays `active` (the old fact
+is still true about the past) but is no longer current and never
+training-eligible. The result does not depend on the order in which the
+sources are consolidated. When the superseding source goes, the old record's
+validity reopens. Spec and plan revisions follow the order of approval: when
+an older version is approved again, it supersedes the versions approved
+before it.
+
+**Incremental runs.** A run reads each source after the last row it handled
+and then reconciles the full list of source ids with what it has seen. A row
+that appears behind the cursor (an imported memory with an old timestamp, a
+memory enabled again, a rejected source approved) is picked up, so an
+incremental run ends in the same state as `consolidate --refresh-all`.
 
 **Quarantine.** Every statement is checked by ax's secret patterns and the
 credential detector of the offline spool. A match puts the record in
@@ -118,6 +158,10 @@ source's fields, the text among them), as for every record.
 **Conflicts.** Two records whose directives contradict open a conflict, and
 both become `conflicted`. Conflicts are never merged automatically; a person
 resolves them (`conflicts resolve`), and ax then recomputes the two records.
+A resolution that looks like it contains a secret is refused with `invalid`.
+When one side of an open conflict is invalidated or superseded, the engine
+resolves the conflict itself (resolution "side invalidated" or "side
+superseded") and recomputes the other side.
 Near-duplicates are linked, never merged.
 
 Every transition is appended to an event log in the store.
@@ -183,9 +227,6 @@ error data carries the taxonomy code.
 
 ## Limitations
 
-- **Code relationships are empty for now.** The adapter reads the graph's
-  edge history (`graph_edge_versions`), which the indexer does not record
-  yet. Until it does, no record comes from the code graph.
 - **The project key is local.** It is the project's offline identity. Mapping
   a checkout to its replication project id is a later phase (P12); until
   then two checkouts of the same project have separate stores.
@@ -197,6 +238,5 @@ error data carries the taxonomy code.
   refresh of single records. On a large store this takes as long as
   `consolidate --refresh-all`. When another run holds the project, the
   resolution is kept and `--refresh-all` can be run later.
-- **Supersession needs the old record first**: a superseding source that is
-  consolidated before the record it supersedes exists may leave that record's
-  validity open.
+- **The code graph is capped.** Only the first 20 000 current edges in edge
+  id order are read; edges beyond the cap never become knowledge.

@@ -117,6 +117,19 @@ async fn enabled_in_the_machine_config_consolidates_and_shows_a_memory() {
     let status = ax_json(home, root, &["learned-memory", "status", "--json"]);
     assert_eq!(status["enabled"], Value::Bool(true), "{status}");
 
+    // A dry run reports what a run would do and creates nothing.
+    let dry = ax_json(
+        home,
+        root,
+        &["learned-memory", "consolidate", "--dry-run", "--json"],
+    );
+    assert_eq!(dry["report"]["dry_run"], Value::Bool(true), "{dry}");
+    assert!(dry["report"]["created"].as_u64().unwrap_or(0) >= 1, "{dry}");
+    assert!(
+        !home.join(".ax").join("learned-memory").exists(),
+        "a dry run creates no store"
+    );
+
     let run = ax_json(home, root, &["learned-memory", "consolidate", "--json"]);
     let report = &run["report"];
     assert!(report["created"].as_u64().unwrap_or(0) >= 1, "{run}");

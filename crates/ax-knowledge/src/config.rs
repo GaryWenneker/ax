@@ -15,9 +15,9 @@
 //!
 //! | Key | Default | Meaning |
 //! |---|---|---|
-//! | `maxRecords` | 100 000 | Records in one project's store; a write that would add more is refused with `quota`. |
-//! | `maxDatabaseBytes` | 268 435 456 (256 MiB) | Size of `knowledge.db`; at or above it every write batch is refused with `quota`. |
-//! | `invalidatedRetentionDays` | 90 | Invalidated and quarantined records (already without text) older than this are purged with their lineage; the event log keeps their ids. |
+//! | `maxRecords` | 100 000 | Live (not invalidated) records in one project's store; a write that would add more is refused with `quota`. |
+//! | `maxDatabaseBytes` | 268 435 456 (256 MiB) | Pages in use in `knowledge.db`; at or above it every write batch is refused with `quota`. |
+//! | `invalidatedRetentionDays` | 90 | Invalidated records (already without text) unchanged for longer than this are purged with their lineage at the start and end of every run; their older events are trimmed. Quarantined records are kept while their source exists. |
 //! | `batchSize` | 200 | Source rows per transaction during a run. |
 //!
 //! The values are starting points (spec §6.2) to validate against real use.

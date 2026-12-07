@@ -276,17 +276,157 @@ async fn invalidation_and_quarantine_drop_the_statement() {
         .await;
     assert!(forced.is_err());
 
-    // Purged after the retention window, with an event.
-    let later = 7_000 + store.limits().retention_ms() + 1;
-    assert_eq!(store.purge_expired(later).await.expect("purge"), 2);
+    // The invalidated record is purged after the retention window, with an
+    // event; the quarantined one stays while its source exists.
+    // (Events carry wall time, so the window is counted from now.)
+    let later = now_ms() + store.limits().retention_ms() + 1;
+    assert_eq!(store.purge_expired(later).await.expect("purge"), 1);
     assert!(store
         .record_unchecked(&rec.knowledge_id)
         .await
         .expect("read")
         .is_none());
-    assert!(event_kinds(&store)
+    assert!(store
+        .record_unchecked(&secret.knowledge_id)
         .await
-        .contains(&KnowledgeEventKind::Purged));
+        .expect("read")
+        .is_some());
+    let events = store.events_since(0, 0).await.expect("events");
+    // Its older events are trimmed; the `purged` event remains.
+    let of_purged: Vec<KnowledgeEventKind> = events
+        .iter()
+        .filter(|event| event.knowledge_id == rec.knowledge_id)
+        .map(|event| event.kind)
+        .collect();
+    assert_eq!(of_purged, vec![KnowledgeEventKind::Purged]);
+    assert!(events
+        .iter()
+        .any(|event| event.knowledge_id == secret.knowledge_id));
+
+    // A later purge trims the `purged` event too once it is past retention.
+    let much_later = later + store.limits().retention_ms() + 1;
+    assert_eq!(store.purge_expired(much_later).await.expect("purge"), 0);
+    assert!(!store
+        .events_since(0, 0)
+        .await
+        .expect("events")
+        .iter()
+        .any(|event| event.knowledge_id == rec.knowledge_id));
+}
+
+#[tokio::test]
+async fn invalidated_records_do_not_count_toward_the_record_quota() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let limits = StoreLimits {
+        max_records: 1,
+        ..StoreLimits::default()
+    };
+    let store = KnowledgeStore::open_at(&dir.path().join("knowledge"), &project(), limits)
+        .await
+        .expect("open");
+    let a = record("one");
+    let b = record("two");
+    store
+        .upsert(&a, &[lineage(&a, "m1", "blake3:1")])
+        .await
+        .expect("first");
+    assert!(store
+        .mark_invalidated(&a.knowledge_id, InvalidationReason::SourceMissing, 2_000)
+        .await
+        .expect("invalidate"));
+    store
+        .upsert(&b, &[lineage(&b, "m2", "blake3:2")])
+        .await
+        .expect("an invalidated record leaves room");
+    // Reviving the invalidated one would make two live records.
+    assert_eq!(
+        store
+            .upsert(&a, &[lineage(&a, "m1", "blake3:1b")])
+            .await
+            .expect_err("quota")
+            .code(),
+        "quota"
+    );
+    assert!(store.used_bytes().await.expect("bytes") > 0);
+}
+
+#[tokio::test]
+async fn read_only_and_unchanged_opens_write_nothing_and_refuse_old_schemas() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let knowledge = dir.path().join("knowledge");
+    assert!(
+        KnowledgeStore::open_read_only_at(&knowledge, &project(), StoreLimits::default())
+            .await
+            .expect("missing")
+            .is_none()
+    );
+    assert!(!knowledge.exists(), "a read creates nothing");
+    let store = open(&dir).await;
+    let rec = record("Read me without writing");
+    store
+        .upsert(&rec, &[lineage(&rec, "m1", "blake3:1")])
+        .await
+        .expect("insert");
+
+    // A write transaction is open (as a dry run holds one): reads go on.
+    let held = store.batch(None).await.expect("hold a write transaction");
+    let reader = KnowledgeStore::open_read_only_at(&knowledge, &project(), StoreLimits::default())
+        .await
+        .expect("open read-only")
+        .expect("exists");
+    assert_eq!(
+        reader
+            .read(&caller(None), &rec.knowledge_id)
+            .await
+            .expect("read")
+            .map(|found| found.knowledge_id),
+        Some(rec.knowledge_id.clone())
+    );
+    assert!(sqlx::query("DELETE FROM manifest")
+        .execute(reader.pool())
+        .await
+        .is_err());
+    reader.close().await;
+    held.rollback().await.expect("rollback");
+
+    let other = ProjectKey::new("other", KeySource::Replication, None).expect("key");
+    assert_eq!(
+        KnowledgeStore::open_read_only_at(&knowledge, &other, StoreLimits::default())
+            .await
+            .expect_err("foreign")
+            .code(),
+        "invalid"
+    );
+
+    // An older schema: refused by the read-only and unchanged opens, never
+    // migrated by them.
+    sqlx::query("DELETE FROM knowledge_schema_versions WHERE version = ?")
+        .bind(i64::from(schema::current()))
+        .execute(store.pool())
+        .await
+        .expect("pretend an older schema");
+    let refused = KnowledgeStore::open_read_only_at(&knowledge, &project(), StoreLimits::default())
+        .await
+        .expect_err("outdated");
+    assert_eq!(refused.code(), "invalid");
+    assert!(refused.to_string().contains("consolidate"));
+    assert_eq!(
+        KnowledgeStore::open_unchanged_at(&knowledge, &project(), StoreLimits::default())
+            .await
+            .expect_err("outdated")
+            .code(),
+        "invalid"
+    );
+    assert!(matches!(
+        KnowledgeStore::open_read_only_or_outdated_at(&knowledge, &project(), StoreLimits::default())
+            .await
+            .expect("status open"),
+        Some(Err(found)) if found + 1 == schema::current()
+    ));
+    assert_eq!(
+        schema::version(store.pool()).await.expect("version") + 1,
+        schema::current()
+    );
 }
 
 #[tokio::test]

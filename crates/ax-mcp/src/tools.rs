@@ -6283,7 +6283,10 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
                 .await
                 .map_err(failed)?;
             let text = learned_memory_status_text(&report);
-            (text, serde_json::to_value(report).map_err(|e| e.to_string())?)
+            (
+                text,
+                serde_json::to_value(report).map_err(|e| e.to_string())?,
+            )
         }
         "consolidate" => {
             let options = RunOptions {
@@ -6305,7 +6308,10 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
                 report.quarantined,
                 report.conflicts_opened
             );
-            (text, serde_json::to_value(result).map_err(|e| e.to_string())?)
+            (
+                text,
+                serde_json::to_value(result).map_err(|e| e.to_string())?,
+            )
         }
         "show" => {
             let id = required("id")?;
@@ -6322,7 +6328,10 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
                 record.source_ids.len(),
                 record.training_eligible
             );
-            (text, serde_json::to_value(shown).map_err(|e| e.to_string())?)
+            (
+                text,
+                serde_json::to_value(shown).map_err(|e| e.to_string())?,
+            )
         }
         "conflicts" => {
             let state = match params.get("state").and_then(Value::as_str) {
@@ -6336,7 +6345,10 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
                 .await
                 .map_err(failed)?;
             let text = format!("{} conflicts.", listed.conflicts.len());
-            (text, serde_json::to_value(listed).map_err(|e| e.to_string())?)
+            (
+                text,
+                serde_json::to_value(listed).map_err(|e| e.to_string())?,
+            )
         }
         "resolve" => {
             let conflict_id = required("conflictId")?;
@@ -6355,7 +6367,10 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
                     resolved.conflict.conflict_id
                 ),
             };
-            (text, serde_json::to_value(resolved).map_err(|e| e.to_string())?)
+            (
+                text,
+                serde_json::to_value(resolved).map_err(|e| e.to_string())?,
+            )
         }
         other => {
             return Err(format!(

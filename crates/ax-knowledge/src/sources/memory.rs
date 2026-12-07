@@ -25,8 +25,9 @@
 //!   text, an unknown status): [`Authority::Unverified`].
 //!
 //! A memory is instruction-like when its stored `instruction_like` flag is
-//! set or [`ax_memory::instruction_like::is_instruction_like`] flags its
-//! text now (fail closed).
+//! set or [`crate::engine::classify::instruction_like`] (the ax-memory
+//! detector, widened for derived knowledge) flags its text now (fail
+//! closed).
 //!
 //! **Revision:** [`revision_hash`] over the id, kind, title, body, source,
 //! status, enabled, trust level, instruction-like flag, author, tags, the
@@ -37,12 +38,12 @@
 //! **Paging:** `(updated_at, id)` strictly after the cursor, compared as a
 //! tuple, so rows sharing a millisecond are never skipped.
 
-use ax_memory::instruction_like::is_instruction_like;
 use ax_memory::provenance::trust_level_for;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
 
 use crate::canonical::revision_hash;
+use crate::engine::classify::instruction_like as is_instruction_like;
 use crate::error::Result;
 use crate::model::{KnowledgeType, SourceKind};
 use crate::sources::adapters::{flag, page_of, sql_limit, titled_statement, SourceOptions};

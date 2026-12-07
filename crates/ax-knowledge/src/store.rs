@@ -9,17 +9,41 @@
 //!   commits all or nothing. Dropping a batch without [`Batch::commit`]
 //!   rolls it back, which is also how a dry run discards its work.
 //! - Every state change appends to the `events` table, which triggers keep
-//!   append-only.
+//!   append-only. The one exception is the retention purge
+//!   ([`KnowledgeStore::purge_expired`]): in its own transaction it opens a
+//!   gate, deletes the events past retention of records that no longer
+//!   exist, and closes the gate again.
 //! - The store keeps a few invariants whatever the engine asks: a record
 //!   that is invalidated or quarantined has no statement; a record is
-//!   training-eligible only while active, verified, not instruction-like,
-//!   at most `Internal` and readable by the whole project; source ids and
-//!   revisions come from the lineage table only.
+//!   training-eligible only while active, current (no `valid_until`: a
+//!   superseded record is history), verified, not instruction-like, at most
+//!   `Internal` and readable by the whole project; source ids and revisions
+//!   come from the lineage table only.
+//! - **Limits.** `max_records` counts the records that are not invalidated;
+//!   `max_database_bytes` counts the pages in use (free pages left by a
+//!   purge are reused and not counted). Invalidated records are deleted
+//!   once they are older than the retention window, by
+//!   [`KnowledgeStore::purge_expired`], which every non-dry run calls at its
+//!   start and at its end, so a store that hit a limit recovers as soon as
+//!   retention frees space.
 //! - A run holds an exclusive file lock (`ax.lock` in the knowledge
 //!   directory, `ax_utils::file_lock::FileLock`) for its whole life, so one
 //!   project has at most one run at a time across processes. A run row left
 //!   `running` by a crashed process is resumed from its checkpoint by the
 //!   next run.
+//!
+//! **Opening.** [`KnowledgeStore::open_at`] creates, migrates and writes the
+//! manifest: for `consolidate` and `resolve`. The read actions use
+//! [`KnowledgeStore::open_read_only_at`]: a read-only connection that never
+//! migrates and never writes the manifest, so it takes no write lock, and
+//! refuses a store whose schema is older than this build ("run
+//! consolidate"). A dry run on an existing store uses
+//! [`KnowledgeStore::open_unchanged_at`]: read-write (its batch is rolled
+//! back), but nothing is created, migrated or written on open.
+//!
+//! **Errors** that may reach a remote caller carry no local path: the lock
+//! error says only that another consolidation is running, and file errors
+//! drop their path. The full text goes to the local debug log.
 //!
 //! Reads come in two kinds. `*_unchecked` reads are for the engine and do no
 //! access check. Surfaces must use the checked reads ([`KnowledgeStore::read`],
@@ -34,8 +58,8 @@ use std::time::Duration;
 use ax_memory::provider::CallerScope;
 use ax_utils::file_lock::FileLock;
 use serde::{Deserialize, Serialize};
-use sqlx::sqlite::{SqlitePoolOptions, SqliteRow};
-use sqlx::{Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
+use sqlx::{ConnectOptions, Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 
 use crate::canonical::{canonical_record, conflict_id, content_hash};
 use crate::config::StoreLimits;
@@ -52,6 +76,24 @@ use crate::sources::Cursor;
 
 /// File name of the database inside the knowledge directory.
 pub const DB_FILE: &str = "knowledge.db";
+/// The `busy` text: another run holds the project lock. The lock is
+/// released when that process ends, so waiting is the remedy.
+pub const BUSY_TEXT: &str =
+    "another consolidation of this project is running; try again when it finishes";
+/// The resolution the engine records when it closes a conflict because a
+/// side was invalidated.
+pub const RESOLUTION_SIDE_INVALIDATED: &str = "side invalidated";
+/// The resolution the engine records when it closes a conflict because a
+/// side was superseded.
+pub const RESOLUTION_SIDE_SUPERSEDED: &str = "side superseded";
+
+/// Whether `resolution` is one the engine recorded (not a person).
+pub fn is_automatic_resolution(resolution: Option<&str>) -> bool {
+    matches!(
+        resolution,
+        Some(RESOLUTION_SIDE_INVALIDATED) | Some(RESOLUTION_SIDE_SUPERSEDED)
+    )
+}
 /// Directory under `<home>/.ax` that holds every project's learned memory.
 pub const LEARNED_MEMORY_DIR: &str = "learned-memory";
 
@@ -237,7 +279,7 @@ impl KnowledgeStore {
     }
 
     /// The store of `project` at its default location, if one exists.
-    /// Creates nothing; for `status` while learned memory is off.
+    /// Creates nothing, but migrates an existing store (write actions).
     pub async fn open_existing(project: &ProjectKey, limits: StoreLimits) -> Result<Option<Self>> {
         let dir = default_knowledge_dir(project)?;
         Self::open_existing_at(&dir, project, limits).await
@@ -276,6 +318,122 @@ impl KnowledgeStore {
         };
         store.write_manifest().await?;
         Ok(store)
+    }
+
+    /// The store in `dir` for reading only, if it exists: a read-only
+    /// connection, no migration, no manifest write, so it never takes a
+    /// write lock and never waits for a run. `invalid` when the store
+    /// belongs to another project, or its schema is older than this build
+    /// (run `consolidate` to upgrade it) or newer.
+    pub async fn open_read_only_at(
+        dir: &Path,
+        project: &ProjectKey,
+        limits: StoreLimits,
+    ) -> Result<Option<Self>> {
+        match Self::open_checked(dir, project, limits, true).await? {
+            Opened::Missing => Ok(None),
+            Opened::Outdated(found) => Err(outdated(found)),
+            Opened::Store(store) => Ok(Some(store)),
+        }
+    }
+
+    /// [`KnowledgeStore::open_read_only_at`], but a store with an older
+    /// schema is `Some(Err(found version))` instead of an error (for
+    /// `status`, which reports it).
+    pub async fn open_read_only_or_outdated_at(
+        dir: &Path,
+        project: &ProjectKey,
+        limits: StoreLimits,
+    ) -> Result<Option<std::result::Result<Self, u32>>> {
+        Ok(
+            match Self::open_checked(dir, project, limits, true).await? {
+                Opened::Missing => None,
+                Opened::Outdated(found) => Some(Err(found)),
+                Opened::Store(store) => Some(Ok(store)),
+            },
+        )
+    }
+
+    /// The existing store in `dir`, read-write but opened without creating,
+    /// migrating or writing anything: for a dry run, whose single batch is
+    /// rolled back. `None` when no store exists; `invalid` as
+    /// [`KnowledgeStore::open_read_only_at`].
+    pub async fn open_unchanged_at(
+        dir: &Path,
+        project: &ProjectKey,
+        limits: StoreLimits,
+    ) -> Result<Option<Self>> {
+        match Self::open_checked(dir, project, limits, false).await? {
+            Opened::Missing => Ok(None),
+            Opened::Outdated(found) => Err(outdated(found)),
+            Opened::Store(store) => Ok(Some(store)),
+        }
+    }
+
+    async fn open_checked(
+        dir: &Path,
+        project: &ProjectKey,
+        limits: StoreLimits,
+        read_only: bool,
+    ) -> Result<Opened> {
+        let path = dir.join(DB_FILE);
+        if !path.is_file() {
+            return Ok(Opened::Missing);
+        }
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(false)
+            .read_only(read_only)
+            .busy_timeout(ax_db::busy_timeout())
+            .disable_statement_logging();
+        let pool = ax_db::with_busy_retry(|| {
+            SqlitePoolOptions::new()
+                .max_connections(4)
+                .connect_with(options.clone())
+        })
+        .await?;
+        let store = Self {
+            pool,
+            dir: dir.to_path_buf(),
+            project: project.clone(),
+            limits,
+        };
+        match store.check_opened().await {
+            Ok(None) => Ok(Opened::Store(store)),
+            Ok(Some(found)) => {
+                store.close().await;
+                Ok(Opened::Outdated(found))
+            }
+            Err(error) => {
+                store.close().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// `Some(version)` when the schema is older than this build; an error
+    /// when it is newer or the store belongs to another project.
+    async fn check_opened(&self) -> Result<Option<u32>> {
+        let found = schema::version(&self.pool).await?;
+        if found > schema::current() {
+            return Err(KnowledgeError::Invalid(format!(
+                "knowledge store schema {found} is newer than this build reads ({})",
+                schema::current()
+            )));
+        }
+        if found < schema::current() {
+            return Ok(Some(found));
+        }
+        let key: Option<String> =
+            sqlx::query_scalar("SELECT value FROM manifest WHERE key = 'project_key'")
+                .fetch_optional(&self.pool)
+                .await?;
+        if key.as_deref() != Some(self.project.key.as_str()) {
+            return Err(KnowledgeError::Invalid(
+                "this knowledge store belongs to another project".into(),
+            ));
+        }
+        Ok(None)
     }
 
     async fn write_manifest(&self) -> Result<()> {
@@ -391,19 +549,34 @@ impl KnowledgeStore {
     /// file has reached `max_database_bytes`. `run_id` is stamped on every
     /// event the batch appends.
     pub async fn batch(&self, run_id: Option<&str>) -> Result<Batch> {
-        let pages: i64 = sqlx::query_scalar("PRAGMA page_count")
-            .fetch_one(&self.pool)
-            .await?;
-        let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
-            .fetch_one(&self.pool)
-            .await?;
-        let bytes = u64::try_from(pages.saturating_mul(page_size)).unwrap_or(0);
+        let bytes = self.used_bytes().await?;
         if bytes >= self.limits.max_database_bytes {
             return Err(KnowledgeError::Quota(format!(
                 "knowledge store is {bytes} bytes; the limit is {}",
                 self.limits.max_database_bytes
             )));
         }
+        self.batch_unlimited(run_id).await
+    }
+
+    /// The bytes of the pages in use: free pages (left by a purge, reused
+    /// by later writes) are not counted.
+    pub async fn used_bytes(&self) -> Result<u64> {
+        let pages: i64 = sqlx::query_scalar("PRAGMA page_count")
+            .fetch_one(&self.pool)
+            .await?;
+        let free: i64 = sqlx::query_scalar("PRAGMA freelist_count")
+            .fetch_one(&self.pool)
+            .await?;
+        let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(u64::try_from(pages.saturating_sub(free).saturating_mul(page_size)).unwrap_or(0))
+    }
+
+    /// A batch without the size check: for the retention purge, which must
+    /// run on a store that reached its size limit.
+    async fn batch_unlimited(&self, run_id: Option<&str>) -> Result<Batch> {
         Ok(Batch {
             tx: self.begin().await?,
             project: self.project.key.clone(),
@@ -452,36 +625,65 @@ impl KnowledgeStore {
         Ok(changed)
     }
 
-    /// Purge invalidated and quarantined records whose last change is older
-    /// than the retention window, with their lineage and near-duplicate
-    /// links. Each purge appends a `purged` event. Returns how many.
+    /// The retention purge (§6.3). In one transaction:
+    ///
+    /// - delete the invalidated records whose last change is older than the
+    ///   retention window, with their lineage, near-duplicate links and
+    ///   conflicts, and append a `purged` event for each;
+    /// - delete the events older than the window whose record no longer
+    ///   exists, through the events table's retention gate (opened for that
+    ///   one statement and closed again before the commit).
+    ///
+    /// Quarantined records are kept while their source exists (when it goes
+    /// they are invalidated, then purged). Not subject to the size limit, so
+    /// a store that reached it can recover. Returns how many records were
+    /// purged.
     pub async fn purge_expired(&self, now_ms: i64) -> Result<u64> {
         let cutoff = now_ms.saturating_sub(self.limits.retention_ms());
-        let mut batch = self.batch(None).await?;
+        let mut batch = self.batch_unlimited(None).await?;
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT knowledge_id FROM records
-             WHERE status IN ('invalidated', 'quarantined') AND updated_at_ms < ?
+             WHERE status = 'invalidated' AND updated_at_ms < ?
              ORDER BY knowledge_id",
         )
         .bind(cutoff)
         .fetch_all(&mut *batch.tx)
         .await?;
         for id in &ids {
-            sqlx::query("DELETE FROM near_duplicates WHERE knowledge_a = ? OR knowledge_b = ?")
-                .bind(id)
-                .bind(id)
-                .execute(&mut *batch.tx)
-                .await?;
-            sqlx::query("DELETE FROM lineage WHERE knowledge_id = ?")
-                .bind(id)
-                .execute(&mut *batch.tx)
-                .await?;
-            sqlx::query("DELETE FROM records WHERE knowledge_id = ?")
-                .bind(id)
-                .execute(&mut *batch.tx)
-                .await?;
+            for sql in [
+                "DELETE FROM near_duplicates WHERE knowledge_a = ?1 OR knowledge_b = ?1",
+                "DELETE FROM conflicts WHERE knowledge_a = ?1 OR knowledge_b = ?1",
+                "DELETE FROM lineage WHERE knowledge_id = ?1",
+                "DELETE FROM records WHERE knowledge_id = ?1",
+            ] {
+                sqlx::query(sql).bind(id).execute(&mut *batch.tx).await?;
+            }
             batch
                 .append_event(id, KnowledgeEventKind::Purged, None, now_ms)
+                .await?;
+        }
+        let expired: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM events
+             WHERE at_ms < ?1
+               AND NOT EXISTS (SELECT 1 FROM records r WHERE r.knowledge_id = events.knowledge_id)",
+        )
+        .bind(cutoff)
+        .fetch_one(&mut *batch.tx)
+        .await?;
+        if expired > 0 {
+            sqlx::query("INSERT INTO retention_gate (held) VALUES (1)")
+                .execute(&mut *batch.tx)
+                .await?;
+            sqlx::query(
+                "DELETE FROM events
+                 WHERE at_ms < ?1
+                   AND NOT EXISTS (SELECT 1 FROM records r WHERE r.knowledge_id = events.knowledge_id)",
+            )
+            .bind(cutoff)
+            .execute(&mut *batch.tx)
+            .await?;
+            sqlx::query("DELETE FROM retention_gate")
+                .execute(&mut *batch.tx)
                 .await?;
         }
         batch.commit().await?;
@@ -570,6 +772,21 @@ impl KnowledgeStore {
             Some(text) => Some(serde_json::from_str(&text)?),
             None => None,
         })
+    }
+
+    /// Every source id of `kind` the engine handled, with the revision it
+    /// handled. No access check.
+    pub async fn seen_by_kind(&self, kind: SourceKind) -> Result<BTreeMap<String, String>> {
+        let rows =
+            sqlx::query("SELECT source_id, source_revision FROM source_seen WHERE source_kind = ?")
+                .bind(kind.as_str())
+                .fetch_all(&self.pool)
+                .await?;
+        rows.iter()
+            .map(|row| -> Result<(String, String)> {
+                Ok((row.try_get("source_id")?, row.try_get("source_revision")?))
+            })
+            .collect()
     }
 
     /// Events after `after_seq`, oldest first, at most `limit` (0 means
@@ -717,6 +934,9 @@ impl KnowledgeStore {
     /// row and resumes nothing.
     pub async fn begin_run(&self, dry_run: bool) -> Result<RunHandle> {
         let mut lock = FileLock::new(&self.dir);
+        // A held lock is `busy` with [`BUSY_TEXT`]; the lock path and the
+        // holder's PID go to the local debug log only (`KnowledgeError`'s
+        // `From<AxError>`).
         lock.acquire_wait_async(Duration::ZERO).await?;
         let now = crate::model::now_ms();
         if dry_run {
@@ -826,6 +1046,21 @@ impl KnowledgeStore {
                 .await?;
         row.as_ref().map(run_from_row).transpose()
     }
+}
+
+/// What [`KnowledgeStore::open_checked`] found.
+enum Opened {
+    Missing,
+    /// The schema version found, older than this build.
+    Outdated(u32),
+    Store(KnowledgeStore),
+}
+
+fn outdated(found: u32) -> KnowledgeError {
+    KnowledgeError::Invalid(format!(
+        "the knowledge store has schema {found}, older than this build ({}); run `ax learned-memory consolidate` to upgrade it",
+        schema::current()
+    ))
 }
 
 fn new_run_id(prefix: &str, now: i64) -> String {
@@ -962,10 +1197,17 @@ impl Batch {
         {
             return Ok(UpsertOutcome::Unchanged);
         }
-        if existing.is_none() {
-            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM records")
-                .fetch_one(&mut *self.tx)
-                .await?;
+        let revives = existing
+            .as_ref()
+            .is_some_and(|existing| existing.status == KnowledgeStatus::Invalidated)
+            && next.status != KnowledgeStatus::Invalidated;
+        if existing.is_none() || revives {
+            // Invalidated records do not count: they wait for the retention
+            // purge and never block new knowledge.
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM records WHERE status != 'invalidated'")
+                    .fetch_one(&mut *self.tx)
+                    .await?;
             if u64::try_from(count).unwrap_or(0) >= self.limits.max_records {
                 return Err(KnowledgeError::Quota(format!(
                     "knowledge store holds {count} records; the limit is {}",
@@ -1348,6 +1590,176 @@ impl Batch {
         Ok(())
     }
 
+    /// Record that the engine handled source `id` of `kind` at `revision`
+    /// (whether or not it made a record).
+    pub async fn mark_seen(
+        &mut self,
+        kind: SourceKind,
+        id: &str,
+        revision: &str,
+        at_ms: i64,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO source_seen (source_kind, source_id, source_revision, seen_at_ms)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(source_kind, source_id) DO UPDATE SET
+                source_revision = excluded.source_revision, seen_at_ms = excluded.seen_at_ms",
+        )
+        .bind(kind.as_str())
+        .bind(id)
+        .bind(revision)
+        .bind(at_ms)
+        .execute(&mut *self.tx)
+        .await?;
+        Ok(())
+    }
+
+    /// Forget a source that is no longer listed: its seen revision and its
+    /// supersession links.
+    pub async fn forget_source(&mut self, kind: SourceKind, id: &str) -> Result<()> {
+        sqlx::query("DELETE FROM source_seen WHERE source_kind = ? AND source_id = ?")
+            .bind(kind.as_str())
+            .bind(id)
+            .execute(&mut *self.tx)
+            .await?;
+        self.set_supersession_links(kind, id, &[]).await
+    }
+
+    /// Replace the supersession links of source `from_id` (of `kind`) with
+    /// `to_ids` (ids of the same kind).
+    pub async fn set_supersession_links(
+        &mut self,
+        kind: SourceKind,
+        from_id: &str,
+        to_ids: &[String],
+    ) -> Result<()> {
+        sqlx::query("DELETE FROM supersession_links WHERE source_kind = ? AND from_id = ?")
+            .bind(kind.as_str())
+            .bind(from_id)
+            .execute(&mut *self.tx)
+            .await?;
+        for to_id in to_ids.iter().filter(|to_id| to_id.as_str() != from_id) {
+            sqlx::query(
+                "INSERT OR IGNORE INTO supersession_links (source_kind, from_id, to_id)
+                 VALUES (?, ?, ?)",
+            )
+            .bind(kind.as_str())
+            .bind(from_id)
+            .bind(to_id)
+            .execute(&mut *self.tx)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Every `(old, new)` pair of records, neither invalidated, where a
+    /// source of `new` lists a source of `old` in its supersession links.
+    /// In `(old, new)` order.
+    pub async fn supersession_pairs(&mut self) -> Result<Vec<(String, String)>> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT old_l.knowledge_id AS old_id, new_l.knowledge_id AS new_id
+               FROM supersession_links s
+               JOIN lineage new_l
+                 ON new_l.source_kind = s.source_kind AND new_l.source_id = s.from_id
+               JOIN lineage old_l
+                 ON old_l.source_kind = s.source_kind AND old_l.source_id = s.to_id
+               JOIN records new_r ON new_r.knowledge_id = new_l.knowledge_id
+               JOIN records old_r ON old_r.knowledge_id = old_l.knowledge_id
+              WHERE new_r.status != 'invalidated' AND old_r.status != 'invalidated'
+                AND old_l.knowledge_id != new_l.knowledge_id
+              ORDER BY old_id, new_id",
+        )
+        .fetch_all(&mut *self.tx)
+        .await?;
+        rows.iter()
+            .map(|row| -> Result<(String, String)> {
+                Ok((row.try_get("old_id")?, row.try_get("new_id")?))
+            })
+            .collect()
+    }
+
+    /// Ids of the records that are superseded (`valid_until` set, not
+    /// invalidated), in id order.
+    pub async fn superseded_ids(&mut self) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT knowledge_id FROM records
+             WHERE valid_until_ms IS NOT NULL AND status != 'invalidated'
+             ORDER BY knowledge_id",
+        )
+        .fetch_all(&mut *self.tx)
+        .await?)
+    }
+
+    /// Ids of the records that list superseded records (not invalidated),
+    /// in id order.
+    pub async fn superseding_ids(&mut self) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT knowledge_id FROM records
+             WHERE supersedes != '[]' AND status != 'invalidated'
+             ORDER BY knowledge_id",
+        )
+        .fetch_all(&mut *self.tx)
+        .await?)
+    }
+
+    /// Reopen the validity of a superseded record whose superseding source
+    /// went. Its training eligibility stays off until the engine recomputes
+    /// it from its sources. Returns whether anything changed.
+    pub async fn clear_superseded(&mut self, knowledge_id: &str, at_ms: i64) -> Result<bool> {
+        let mut record = self.require(knowledge_id).await?;
+        if record.valid_until_ms.is_none() || record.status == KnowledgeStatus::Invalidated {
+            return Ok(false);
+        }
+        record.valid_until_ms = None;
+        self.rewrite(record, at_ms).await?;
+        self.append_event(
+            knowledge_id,
+            KnowledgeEventKind::SupersessionCleared,
+            None,
+            at_ms,
+        )
+        .await?;
+        Ok(true)
+    }
+
+    /// Replace the `supersedes` list of a record. Returns whether it
+    /// changed.
+    pub async fn set_supersedes(
+        &mut self,
+        knowledge_id: &str,
+        supersedes: Vec<String>,
+        at_ms: i64,
+    ) -> Result<bool> {
+        let mut record = self.require(knowledge_id).await?;
+        let mut wanted = supersedes;
+        wanted.sort();
+        wanted.dedup();
+        let mut held = record.supersedes.clone();
+        held.sort();
+        held.dedup();
+        if held == wanted {
+            return Ok(false);
+        }
+        record.supersedes = wanted;
+        self.rewrite(record, at_ms).await?;
+        self.append_event(
+            knowledge_id,
+            KnowledgeEventKind::Updated,
+            Some("supersedes changed"),
+            at_ms,
+        )
+        .await?;
+        Ok(true)
+    }
+
+    /// The open conflicts, as this transaction sees them.
+    pub async fn open_conflicts(&mut self) -> Result<Vec<Conflict>> {
+        let rows = sqlx::query("SELECT * FROM conflicts WHERE state = 'open' ORDER BY conflict_id")
+            .fetch_all(&mut *self.tx)
+            .await?;
+        rows.iter().map(conflict_from_row).collect()
+    }
+
     /// Save the run's checkpoint in this transaction, so it commits together
     /// with the batch's records. A no-op for a dry run.
     pub async fn checkpoint(
@@ -1425,6 +1837,7 @@ fn finalise(record: KnowledgeRecord) -> KnowledgeRecord {
     }
     record.training_eligible = record.training_eligible
         && record.status == KnowledgeStatus::Active
+        && record.valid_until_ms.is_none()
         && record.verification_status == VerificationStatus::Verified
         && !record.quality_flags.contains(&QualityFlag::InstructionLike)
         && record.security_classification <= Classification::Internal

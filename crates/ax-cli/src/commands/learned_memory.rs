@@ -283,6 +283,12 @@ fn consolidate_text(result: &ax_knowledge::ConsolidateResult) -> String {
         report.stale,
         report.refreshed
     ));
+    out.push_str(&format!(
+        "\n  supersessions cleared: {}, conflicts closed (side invalidated or superseded): {}, purged after retention: {}",
+        report.supersession_cleared,
+        report.conflicts_auto_resolved,
+        report.purged
+    ));
     for (kind, counts) in &report.by_kind {
         out.push_str(&format!(
             "\n  {kind}: {} seen, {} created, {} updated",

@@ -8,7 +8,7 @@
 //! | [`MemorySource`] | `memory` | `memories`, `memory_links`, `memory_anchors`, `memory_tombstones` |
 //! | [`SpecRevisionSource`] | `spec_revision` | `spec_revisions`, `specs`, `approval_events` |
 //! | [`PlanRevisionSource`] | `plan_revision` | `plan_revisions`, `plans`, `approval_events` |
-//! | [`CodeRelationshipSource`] | `code_relationship` | `graph_edge_versions`, `nodes` |
+//! | [`CodeRelationshipSource`] | `code_relationship` | `edges`, `nodes` |
 //! | [`SessionOutcomeSource`] | `session_outcome` | `agent_turns` |
 //!
 //! No adapter writes, creates a table or runs a migration. A table that does
@@ -23,7 +23,9 @@
 //! **Volume bound.** A page holds at most `min(limit, batch_size)` rows
 //! ([`SourceOptions::batch_size`], the store's `batchSize`). The code graph
 //! is the one source that can be very large, so it is also capped in total
-//! ([`SourceOptions::max_graph_edges`]); see [`CodeRelationshipSource`].
+//! ([`SourceOptions::max_graph_edges`]): the first current edges of the
+//! kinds `calls`, `imports`, `extends`, `implements`, `overrides` and
+//! `instantiates`, in edge id order; see [`CodeRelationshipSource`].
 
 use sqlx::SqlitePool;
 
@@ -46,7 +48,8 @@ pub const DEFAULT_MAX_GRAPH_EDGES: usize = 20_000;
 pub struct SourceOptions {
     /// Rows per page at most, whatever `limit` the caller passes.
     pub batch_size: usize,
-    /// Current code-graph edges served at most (oldest `valid_from` first).
+    /// Current code-graph edges served at most (the first ones in edge id
+    /// order).
     pub max_graph_edges: usize,
 }
 

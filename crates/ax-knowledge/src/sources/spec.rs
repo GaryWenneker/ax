@@ -17,9 +17,17 @@
 //! [`Authority::Authoritative`]; a `draft` (or any unknown status) is
 //! [`Authority::Unverified`]; `change_requested` is [`Authority::Rejected`].
 //!
-//! **Supersession:** an approved or superseded revision lists, in
-//! `supersedes`, the nearest lower version of the same artifact whose status
-//! is `superseded`. The chain therefore runs newest to oldest by version.
+//! **Supersession** follows the approval order, not the version order. The
+//! authoritative revisions (`approved` and `superseded`) of one artifact are
+//! ordered by when they were last approved: the newest `approved` approval
+//! event of that exact version, or, for a revision without one (the spec
+//! registry path writes no event), its `created_at`; ties go by version.
+//! Each `superseded` revision is superseded by the next revision in that
+//! order. A `superseded` revision that comes last (inconsistent data) is
+//! linked to the currently `approved` revision, when there is one. So when
+//! version 3 is approved and version 2 is approved again afterwards,
+//! version 2 supersedes version 3, and version 3 supersedes what was
+//! approved before it.
 //!
 //! **Statement:** the artifact title, a blank line and the revision body,
 //! bounded to [`crate::sources::adapters::MAX_STATEMENT_BYTES`].
@@ -28,13 +36,13 @@
 //! and the supersedes list.
 //!
 //! **Order:** `updated_at` is the later of the revision's `created_at` and
-//! the newest approval event of the same artifact at this or a later
-//! version (an approval supersedes the older approved revision). An approval
+//! the newest approval event of the same artifact at any version (an
+//! approval can supersede any other revision of the artifact). An approval
 //! that writes no event (the spec registry path) leaves `updated_at`
 //! unchanged; [`Source::revisions`] then reports the new revision. Spec and
 //! plan tables are small, so every call reads them whole and pages in memory.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use sqlx::{Row, SqlitePool};
 
@@ -158,7 +166,8 @@ impl RevisionReader {
             return Ok(Vec::new());
         }
         let rows = sqlx::query(
-            "SELECT artifact_id, version, created_at FROM approval_events WHERE artifact_kind = ?1",
+            "SELECT artifact_id, version, created_at FROM approval_events
+             WHERE artifact_kind = ?1 AND action = 'approved'",
         )
         .bind(self.family.artifact_kind())
         .fetch_all(&self.pool)
@@ -193,46 +202,71 @@ impl RevisionReader {
     }
 }
 
+/// When `row` was last approved: its newest approval event, else its
+/// creation time.
+fn approval_time(row: &RevisionRow, approvals: &[(String, i64, i64)]) -> i64 {
+    approvals
+        .iter()
+        .filter(|(artifact, version, _)| *artifact == row.artifact_id && *version == row.version)
+        .map(|(_, _, at)| *at)
+        .max()
+        .unwrap_or(row.created_at)
+}
+
+/// Per artifact: the revision index each authoritative revision supersedes
+/// (see the module documentation).
+fn supersession_chain(rows: &[RevisionRow], approvals: &[(String, i64, i64)]) -> Vec<Vec<usize>> {
+    let mut supersedes: Vec<Vec<usize>> = vec![Vec::new(); rows.len()];
+    let mut by_artifact: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        if revision_authority(&row.status) == Authority::Authoritative {
+            by_artifact
+                .entry(row.artifact_id.as_str())
+                .or_default()
+                .push(index);
+        }
+    }
+    for indexes in by_artifact.values_mut() {
+        indexes.sort_by_key(|&index| (approval_time(&rows[index], approvals), rows[index].version));
+        let current = indexes
+            .iter()
+            .rev()
+            .copied()
+            .find(|&index| rows[index].status.trim() == "approved");
+        for (position, &index) in indexes.iter().enumerate() {
+            if rows[index].status.trim() != "superseded" {
+                continue;
+            }
+            let next = indexes.get(position + 1).copied().or(current);
+            if let Some(next) = next.filter(|&next| next != index) {
+                supersedes[next].push(index);
+            }
+        }
+    }
+    supersedes
+}
+
 fn build_records(
     family: Family,
     rows: Vec<RevisionRow>,
     approvals: &[(String, i64, i64)],
 ) -> Vec<SourceRecord> {
-    // Versions and statuses per artifact, for supersession.
-    let mut by_artifact: HashMap<&str, Vec<(i64, &str)>> = HashMap::new();
-    for row in &rows {
-        by_artifact
-            .entry(row.artifact_id.as_str())
-            .or_default()
-            .push((row.version, row.status.trim()));
-    }
+    let chain = supersession_chain(&rows, approvals);
     rows.iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(index, row)| {
             let id = format!("{}@{}", row.artifact_id, row.version);
             let status = row.status.trim();
             let authority = revision_authority(status);
-            let supersedes: Vec<String> = if authority == Authority::Authoritative {
-                by_artifact
-                    .get(row.artifact_id.as_str())
-                    .and_then(|versions| {
-                        versions
-                            .iter()
-                            .filter(|(version, status)| {
-                                *version < row.version && *status == "superseded"
-                            })
-                            .map(|(version, _)| *version)
-                            .max()
-                    })
-                    .map(|older| vec![format!("{}@{older}", row.artifact_id)])
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            let mut supersedes: Vec<String> = chain[index]
+                .iter()
+                .map(|&older| format!("{}@{}", rows[older].artifact_id, rows[older].version))
+                .collect();
+            supersedes.sort();
+            supersedes.dedup();
             let approved_at = approvals
                 .iter()
-                .filter(|(artifact, version, _)| {
-                    *artifact == row.artifact_id && *version >= row.version
-                })
+                .filter(|(artifact, _, _)| *artifact == row.artifact_id)
                 .map(|(_, _, at)| *at)
                 .max()
                 .unwrap_or(0);
@@ -357,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn approved_revisions_supersede_the_nearest_superseded_one() {
+    fn approved_revisions_supersede_in_approval_order() {
         let rows = vec![
             row(1, "superseded"),
             row(2, "superseded"),
@@ -366,7 +400,7 @@ mod tests {
         ];
         let approvals = vec![("s".to_string(), 4, 100), ("s".to_string(), 2, 50)];
         let records = build_records(Family::Spec, rows, &approvals);
-        let by_id: HashMap<&str, &SourceRecord> =
+        let by_id: BTreeMap<&str, &SourceRecord> =
             records.iter().map(|r| (r.id.as_str(), r)).collect();
         assert!(by_id["s@1"].supersedes.is_empty());
         assert_eq!(by_id["s@2"].supersedes, vec!["s@1"]);
@@ -377,5 +411,45 @@ mod tests {
         assert_eq!(by_id["s@4"].updated_at_ms, 100);
         assert_eq!(by_id["s@4"].statement, "Title\n\nbody 4");
         assert_eq!(by_id["s@4"].knowledge_type, KnowledgeType::Specification);
+    }
+
+    #[test]
+    fn re_approving_an_older_version_follows_the_approval_order() {
+        // v1 approved at 10, v2 at 20, v3 at 30, then v2 again at 40: v3 is
+        // superseded and v2 is the approved revision.
+        let rows = vec![
+            row(1, "superseded"),
+            row(2, "approved"),
+            row(3, "superseded"),
+        ];
+        let approvals = vec![
+            ("s".to_string(), 1, 10),
+            ("s".to_string(), 2, 20),
+            ("s".to_string(), 3, 30),
+            ("s".to_string(), 2, 40),
+        ];
+        let records = build_records(Family::Plan, rows, &approvals);
+        let by_id: BTreeMap<&str, &SourceRecord> =
+            records.iter().map(|r| (r.id.as_str(), r)).collect();
+        assert_eq!(by_id["s@2"].supersedes, vec!["s@3"]);
+        assert_eq!(by_id["s@3"].supersedes, vec!["s@1"]);
+        assert!(by_id["s@1"].supersedes.is_empty());
+        // Every revision moved with the latest approval of the artifact.
+        for id in ["s@1", "s@2", "s@3"] {
+            assert_eq!(by_id[id].updated_at_ms, 40, "{id}");
+        }
+        assert_eq!(by_id["s@2"].knowledge_type, KnowledgeType::Plan);
+    }
+
+    #[test]
+    fn a_trailing_superseded_revision_links_to_the_approved_one() {
+        // Without events the order is the creation time: v2 (created 20)
+        // is approved, v3 (created 30) is superseded after it.
+        let rows = vec![row(2, "approved"), row(3, "superseded")];
+        let records = build_records(Family::Spec, rows, &[]);
+        let by_id: BTreeMap<&str, &SourceRecord> =
+            records.iter().map(|r| (r.id.as_str(), r)).collect();
+        assert_eq!(by_id["s@2"].supersedes, vec!["s@3"]);
+        assert!(by_id["s@3"].supersedes.is_empty());
     }
 }

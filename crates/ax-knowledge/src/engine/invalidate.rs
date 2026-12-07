@@ -11,8 +11,13 @@
 //!     closed), and the run's refresh pass recomputes it exactly from the
 //!     remaining sources. A record that keeps only agent claims therefore
 //!     ends unverified, exactly as a fresh consolidation would make it.
-//! - **Supersession** (a source's `supersedes` link): the old record's
-//!   `valid_until` ends and the new record lists it in `supersedes`.
+//! - **Supersession** (a source's `supersedes` link, kept in the store's
+//!   `supersession_links`): the old record's `valid_until` ends and the new
+//!   record lists it in `supersedes`. The run's settle phase applies every
+//!   link from the stored state, so the order the sources are read in does
+//!   not matter, and opens the validity again when the superseding source
+//!   goes. A superseded record keeps its statement and status as history,
+//!   but is never training-eligible.
 //! - **Staleness** (a source anchor is stale or orphaned): the record moves
 //!   `active` → `stale` (and back when no anchor is stale any more).
 //!

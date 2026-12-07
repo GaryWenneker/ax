@@ -83,11 +83,18 @@ impl From<serde_json::Error> for KnowledgeError {
     }
 }
 
+/// Error texts may reach remote callers, so they carry no local path: the
+/// lock error becomes the generic `busy` text (the lock is released when
+/// its process ends, so waiting is the remedy) and a file error keeps its
+/// message without its path. The full text goes to the local debug log.
 impl From<AxError> for KnowledgeError {
     fn from(error: AxError) -> Self {
+        ax_utils::logger::log_debug(&format!("learned memory: {error}"));
         match error {
-            AxError::LockUnavailable(message) => KnowledgeError::Busy(message),
-            AxError::File(file) => KnowledgeError::Io(file.to_string()),
+            AxError::LockUnavailable(_) => {
+                KnowledgeError::Busy(crate::store::BUSY_TEXT.to_string())
+            }
+            AxError::File(file) => KnowledgeError::Io(file.message),
             other => KnowledgeError::Storage(other.to_string()),
         }
     }

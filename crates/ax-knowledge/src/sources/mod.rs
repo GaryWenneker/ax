@@ -127,7 +127,8 @@ pub struct SourceRecord {
     pub supersedes: Vec<String>,
     /// An anchor of the source is stale or orphaned.
     pub anchors_stale: bool,
-    /// The text reads like an instruction (`ax_memory::is_instruction_like`).
+    /// The text reads like an instruction
+    /// (`crate::engine::classify::instruction_like`).
     pub instruction_like: bool,
     pub scope: SourceScope,
 }

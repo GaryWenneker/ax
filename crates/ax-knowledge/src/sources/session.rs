@@ -24,12 +24,12 @@
 //! `created_at` is `started_at`, else `ended_at`, else 0. Paging is strictly
 //! after the `(updated_at, id)` cursor.
 
-use ax_memory::instruction_like::is_instruction_like;
 use ax_utils::redact::redact_text;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
 
 use crate::canonical::revision_hash;
+use crate::engine::classify::instruction_like as is_instruction_like;
 use crate::error::Result;
 use crate::model::{KnowledgeType, SourceKind};
 use crate::sources::adapters::{bound_statement, page_of, sql_limit, table_exists, SourceOptions};
