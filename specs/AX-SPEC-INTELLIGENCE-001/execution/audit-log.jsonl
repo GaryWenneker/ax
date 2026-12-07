@@ -140,3 +140,4 @@
 {"ts":"2026-12-07T16:22:24Z","event":"phase.verified","phase":"P07"}
 {"ts":"2026-12-07T16:23:21Z","event":"owner.decision","id":"OD-26","scope":"P08 plumbing now; feasibility gate not measured; P09-P11 deferred"}
 {"ts":"2026-12-07T16:24:19Z","event":"phase.start","phase":"P08","plan":"plans/P08-plan.md","scope":"OD-26 plumbing"}
+{"ts":"2026-12-07T16:41:20Z","event":"round.integrated","round":"P08-R01","commits":["cb268efe"]}
