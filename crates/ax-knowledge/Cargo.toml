@@ -1,0 +1,26 @@
+[package]
+name = "ax-knowledge"
+version = "2026.3.0"
+license = "MIT"
+edition = "2021"
+description = "Learned-memory knowledge consolidation: derived records with lineage in a separate store (ADR-005). Off unless memoryProviders.providers.learned is enabled."
+
+[dependencies]
+ax-db = { workspace = true }
+ax-memory = { workspace = true }
+## Credential detector for the secret filter (P06.F).
+ax-offline = { workspace = true }
+## Spec and plan revisions and session outcomes (source adapters, P06-R02).
+ax-usage = { workspace = true }
+ax-utils = { workspace = true }
+blake3 = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+## Already in the tree; NFKC for the canonical knowledge identity.
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

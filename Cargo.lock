@@ -920,6 +920,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ax-knowledge"
+version = "2026.3.0"
+dependencies = [
+ "ax-db",
+ "ax-memory",
+ "ax-offline",
+ "ax-usage",
+ "ax-utils",
+ "blake3",
+ "chrono",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "ax-lsp"
 version = "2026.3.0"
 dependencies = [
