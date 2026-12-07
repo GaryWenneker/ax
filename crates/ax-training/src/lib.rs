@@ -25,6 +25,8 @@
 //! - [`package`]: the draft adapter manifest and artifact checksums.
 //! - [`jobs`]: job ids, states and transitions, and the per-project job
 //!   store (`<learned-memory>/<project>/jobs/jobs.db`).
+//! - [`evaluation`]: the evaluation contract, the retrieval baseline and
+//!   the feasibility record (P08.H; `not_measured` under OD-26).
 //! - [`error`]: the error type, with the knowledge layer's codes.
 //!
 //! The runner (spawn, limits, cancellation; P08-R02), the evaluation
@@ -76,6 +78,7 @@ macro_rules! string_enum {
 
 pub mod config;
 pub mod error;
+pub mod evaluation;
 pub mod hardware;
 pub mod jobs;
 pub mod models;
@@ -87,6 +90,11 @@ pub use config::{
     LoadedTrainingConfig, TrainerCommand, TrainingConfig, TrainingGate, TrainingLimits,
 };
 pub use error::{Result, TrainingError, TRAINING_BUSY_TEXT};
+pub use evaluation::{
+    default_evaluations_dir, evaluate_with_baseline, read_feasibility, read_report,
+    record_feasibility, run_retrieval_baseline, write_report, BaselineConfig, EvaluationReport,
+    EvaluationSet, FeasibilityRecord, FeasibilityState, SystemResult, SystemStatus,
+};
 pub use hardware::{
     discover, support, support_all, GpuInfo, HardwareReport, MethodSupport, SupportState,
     UnsupportedReason,

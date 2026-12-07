@@ -9,6 +9,8 @@ description = "Optional learned-memory training plumbing (spec P08 under OD-26):
 ax-db = { workspace = true }
 ## Datasets, the project key, the learned-memory gate and root.
 ax-knowledge = { workspace = true }
+## Memory recall, the retrieval baseline of the evaluation (P08.H).
+ax-memory = { workspace = true }
 ax-utils = { workspace = true }
 blake3 = { workspace = true }
 serde = { workspace = true }

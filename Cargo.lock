@@ -1396,6 +1396,7 @@ version = "2026.3.0"
 dependencies = [
  "ax-db",
  "ax-knowledge",
+ "ax-memory",
  "ax-utils",
  "blake3",
  "serde",
