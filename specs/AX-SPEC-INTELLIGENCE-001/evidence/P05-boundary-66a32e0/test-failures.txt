@@ -1,0 +1,147 @@
+failures:
+
+---- ide_seed::tests::an_ax_folder_linked_outside_is_reported_and_not_written stdout ----
+
+thread 'ide_seed::tests::an_ax_folder_linked_outside_is_reported_and_not_written' (1481) panicked at crates/ax-policy/src/ide_seed.rs:3766:78:
+called `Result::unwrap()` on an `Err` value: Os { code: 17, kind: AlreadyExists, message: "File exists" }
+stack backtrace:
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- ide_seed::tests::cline_rules_recorded_through_antigravity_are_kept_and_noticed_once stdout ----
+
+thread 'ide_seed::tests::cline_rules_recorded_through_antigravity_are_kept_and_noticed_once' (1492) panicked at crates/ax-policy/src/ide_seed.rs:3599:47:
+called `Result::unwrap()` on an `Err` value: Os { code: 17, kind: AlreadyExists, message: "File exists" }
+stack backtrace:
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+
+failures:
+
+---- a_local_sync_checks_the_uploader_of_a_remote_event stdout ----
+
+thread 'a_local_sync_checks_the_uploader_of_a_remote_event' (19566) panicked at crates/ax-mcp/tests/offline_local_revocation.rs:128:85:
+called `Result::unwrap()` on an `Err` value: Io { path: "/tmp/.tmpBjNqH5/.ax/offline", source: Os { code: 2, kind: NotFound, message: "No such file or directory" } }
+stack backtrace:
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+
+failures:
+
+---- policy_test_passes_on_a_clean_project stdout ----
+
+thread 'policy_test_passes_on_a_clean_project' (20121) panicked at crates/ax-cli/tests/policy_cli.rs:101:5:
+ax policy test failed:
+[
+  {
+    "name": "ensure_policy_ready",
+    "ok": true,
+    "detail": "0 rules, 0 skills (no bundled rule selected)"
+  },
+  {
+    "name": "policy_status",
+    "ok": true,
+    "detail": "mode=files rules=0 skills=0 (no bundled rule selected)"
+  },
+  {
+    "name": "startup_skill",
+    "ok": true,
+    "detail": "skipped — startup skill not selected"
+  },
+  {
+    "name": "match_baseline",
+    "ok": true,
+    "detail": "0 rules matched, every alwaysApply rule included"
+  },
+  {
+    "name": "preflight_meta",
+    "ok": true,
+    "detail": "guardRequired=false matchedRules=0"
+  },
+  {
+    "name": "inject_block",
+    "ok": true,
+    "detail": "skipped — no rule matched"
+  },
+  {
+    "name": "guard_utf8_new",
+    "ok": true,
+    "detail": "new UTF-8 file allowed"
+  },
+  {
+    "name": "guard_utf8_bom_blocked",
+    "ok": true,
+    "detail": "skipped — no CRITICAL UTF-8 rule indexed"
+  },
+  {
+    "name": "guard_sensitive_delete",
+    "ok": true,
+    "detail": "skipped — no secrets rule indexed"
+  },
+  {
+    "name": "bootstrap_startup",
+    "ok": true,
+    "detail": "startup skill file OK"
+  },
+  {
+    "name": "bootstrap_cursor",
+    "ok": false,
+    "detail": ".cursor/rules/ax.mdc OK"
+  }
+]
+[err] 1 policy check(s) failed
+
+stack backtrace:
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+
+---- policy_test_passes_on_a_fresh_project_without_ides stdout ----
+
+thread 'policy_test_passes_on_a_fresh_project_without_ides' (20782) panicked at crates/ax-cli/tests/policy_cli.rs:79:5:
+ax policy test failed:
+[
+  {
+    "name": "ensure_policy_ready",
+    "ok": true,
+    "detail": "7 rules, 5 skills"
+  },
+  {
+    "name": "policy_status",
+    "ok": true,
+    "detail": "mode=files rules=7 skills=5"
+  },
+  {
+    "name": "startup_skill",
+    "ok": true,
+    "detail": "startup skill indexed"
+  },
+  {
+    "name": "match_baseline",
+    "ok": true,
+    "detail": "5 rules matched, every alwaysApply rule included"
+  },
+  {
+    "name": "preflight_meta",
+    "ok": true,
+    "detail": "guardRequired=true matchedRules=5"
+  },
+  {
+    "name": "inject_block",
+    "ok": true,
+    "detail": "inject contains team policy"
+  },
+  {
+    "name": "guard_utf8_new",
+    "ok": true,
+    "detail": "new UTF-8 file allowed"
+  },
+  {
+    "name": "guard_utf8_bom_blocked",
+    "ok": true,
+    "detail": "UTF-8 BOM in proposed content blocked"
+  },
+  {
+    "name": "guard_sensitive_delete",
+    "ok": true,
+    "detail": "skipped — no secrets rule indexed"
+  },
+  {
+    "name": "bootstrap_startup",

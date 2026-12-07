@@ -1,0 +1,29 @@
+error: deref which would be done by auto-deref
+    --> crates/ax-policy/src/ide_seed.rs:1434:49
+     |
+1434 |         .map(|rel| ((*rel).to_string(), present(*rel)))
+     |                                                 ^^^^ help: try: `rel`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#explicit_auto_deref
+     = note: `-D clippy::explicit-auto-deref` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::explicit_auto_deref)]`
+--
+error: using `contains()` instead of `iter().any()` is more efficient
+  --> crates/ax-policy/src/instructions/reference/vendors.rs:98:9
+   |
+98 |         self.integrations.iter().any(|own| *own == id)
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: try: `self.integrations.contains(&id)`
+   |
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#manual_contains
+   = note: `-D clippy::manual-contains` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::manual_contains)]`
+--
+error: using `contains()` instead of `iter().any()` is more efficient
+   --> crates/ax-policy/src/instructions/reference/vendors.rs:353:5
+    |
+353 |     integration_names().iter().any(|known| *known == name)
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: try: `integration_names().contains(&name)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.97.0/index.html#manual_contains
+
+    Checking async-channel v2.5.0

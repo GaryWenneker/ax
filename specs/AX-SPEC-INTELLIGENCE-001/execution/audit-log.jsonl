@@ -97,3 +97,4 @@
 {"ts":"2026-12-06T20:59:20Z","event":"audit.pass","round":"P05-C01-reaudit","counts":{"P3":1,"P4":5,"P5":6},"report":"execution/audits/P05-C01-reaudit.md","next":"P05-C02 for the P3 (failing test) and P4s before the boundary"}
 {"ts":"2026-12-06T21:13:01Z","event":"round.integrated","round":"P05-C02","commits":["394ebb61"]}
 {"ts":"2026-12-07T08:07:36Z","event":"owner.decision","id":"OD-19","build":"P05 boundary at 1bedbc4e"}
+{"ts":"2026-12-07T08:30:18Z","event":"boundary.fail","phase":"P05","sha":"66a32e0e","tests":{"passed":3120,"failed":5},"clippy":3,"evidence":"evidence/P05-boundary-66a32e0"}
