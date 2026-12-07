@@ -921,10 +921,18 @@ mod tests {
             reason(&reflection, &view(vec![changed])),
             Some(RejectReason::EvidenceChanged)
         );
+        // An answer quoting evidence that is now conflicted holds ineligible
+        // text: the leak check runs before the evidence check so the text is
+        // dropped (T3); the evidence judgement alone still says not active.
         let mut conflicted = a.clone();
         conflicted.status = KnowledgeStatus::Conflicted;
         assert_eq!(
-            reason(&reflection, &view(vec![conflicted])),
+            reason(&reflection, &view(vec![conflicted.clone()])),
+            Some(RejectReason::IneligibleTextLeak)
+        );
+        assert_eq!(
+            Validator::new(&view(vec![conflicted]), ValidateOptions::new(WORDS, FIXED))
+                .evidence_failure(&reflection),
             Some(RejectReason::EvidenceNotActive)
         );
         let mut superseded = a.clone();
@@ -1072,9 +1080,11 @@ mod tests {
             validator.evidence_failure(&stored),
             Some(RejectReason::EvidenceChanged)
         );
+        // The candidate quotes the now-stale statement, so the leak check
+        // rejects it first and drops its text (T3).
         assert_eq!(
             validator.validate(&reflection).reason(),
-            Some(RejectReason::EvidenceChanged)
+            Some(RejectReason::IneligibleTextLeak)
         );
         assert_eq!(
             validator.evidence_failure(&reflection),
