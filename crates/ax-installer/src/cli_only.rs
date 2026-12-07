@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use ax_policy::instructions::legacy;
 use ax_policy::instructions::managed::{self, CommentStyle, Refresh, AX_CLI_MARKERS};
+use ax_policy::instructions::sections::LearnedMemoryText;
 
 use crate::report::{FileAction, InstallSummary, TargetReport};
 use crate::targets::display_name;
@@ -156,29 +157,28 @@ const SHARED_ONLY_TARGETS: &[&str] = &[
 /// The rendered CLI-only block for `text` with the Learned Memory section
 /// before its end marker when the learned memory provider is enabled for
 /// the project (P05 decision 4); without it otherwise. The CLI variant of
-/// the section: it names no MCP tool (P06-C01-A-F10).
-fn learned_block(text: &str, learned: bool) -> String {
+/// the section: it names no MCP tool (P06-C01-A-F10). Its training text
+/// only where training is enabled (P08-SV-F05).
+fn learned_block(text: &str, learned: LearnedMemoryText) -> String {
     let block = cli_block(text);
-    match (
-        ax_policy::instructions::sections::learned_memory_cli_section(learned),
-        block.strip_suffix(AX_CLI_END),
-    ) {
+    match (learned.cli_section(), block.strip_suffix(AX_CLI_END)) {
         (Some(section), Some(head)) => format!("{}\n\n{section}\n{AX_CLI_END}", head.trim_end()),
         _ => block,
     }
 }
 
 /// A whole CLI-only file's text with the Learned Memory section appended
-/// when the learned memory provider is enabled (the CLI variant).
-fn learned_file(body: &str, learned: bool) -> String {
-    match ax_policy::instructions::sections::learned_memory_cli_section(learned) {
+/// when the learned memory provider is enabled (the CLI variant, with its
+/// training text only where training is enabled).
+fn learned_file(body: &str, learned: LearnedMemoryText) -> String {
+    match learned.cli_section() {
         Some(section) => format!("{}\n\n{section}\n", body.trim_end()),
         None => body.to_string(),
     }
 }
 
-fn learned(project_root: &Path) -> bool {
-    ax_policy::instructions::sections::learned_memory_enabled(project_root)
+fn learned(project_root: &Path) -> LearnedMemoryText {
+    LearnedMemoryText::for_project(project_root)
 }
 
 /// The shared files every CLI-only target reads, in the order notes name
@@ -1038,7 +1038,7 @@ enum CliText {
 /// The CLI-only text for the surface at `rel` (a path of the vendor table,
 /// `ax_policy::instructions::reference::vendors`), as an install with
 /// `learned` writes it. `None` for a path that is no CLI-only surface.
-fn cli_surface(rel: &str, learned: bool) -> Option<CliText> {
+fn cli_surface(rel: &str, learned: LearnedMemoryText) -> Option<CliText> {
     let block = |template: &str| Some(CliText::Block(learned_block(&rendered(template), learned)));
     let file = |template: &str, texts: &'static [u64]| {
         Some(CliText::File(
@@ -1074,7 +1074,7 @@ pub fn manual_bootstrap(
     if !vendors::is_integration(integration) {
         return None;
     }
-    let learned = project_root.is_some_and(learned);
+    let learned = project_root.map(learned).unwrap_or_default();
     let surfaces = vendors::surfaces_for(integration, Mode::CliOnly)
         .into_iter()
         .filter_map(|surface| {
@@ -1160,7 +1160,7 @@ fn applicable_cli_surfaces(project_root: &Path) -> impl Iterator<Item = &'static
 fn remove_cli_surface(
     project_root: &Path,
     rel: &str,
-    learned: bool,
+    learned: LearnedMemoryText,
     force: bool,
     out: &mut CliRemoval,
 ) -> Result<managed::Removal, String> {
@@ -2433,5 +2433,54 @@ mod tests {
             format!("{}\n", surfaces[0].text)
         );
         assert!(manual_bootstrap(None, "notepad").is_none());
+    }
+
+    /// P08-SV-F05: the CLI-only Learned Memory text mentions training only
+    /// where training is enabled (learned memory on, the machine enables
+    /// training with a trainer, the project does not switch it off).
+    #[test]
+    fn training_text_follows_the_training_gate() {
+        use ax_policy::instructions::sections::{
+            self, LEARNED_MEMORY_HEADING, LEARNED_MEMORY_TRAINING_CLI_SECTION,
+        };
+        const LEARNED: &str =
+            r#"{"memoryProviders": {"enabled": true, "providers": {"learned": true}}}"#;
+        const TRAINING: &str = r#"{"memoryProviders": {"enabled": true, "providers": {"learned": true}}, "learnedMemory": {"training": {"enabled": true, "trainer": {"command": ["/opt/trainer/bin/train"]}}}}"#;
+        let machine = tempfile::tempdir().unwrap();
+        let config = machine.path().join("config.json");
+        let seed = |machine_text: &str, project: Option<&str>| {
+            let dir = tempdir().unwrap();
+            fs::write(&config, machine_text).unwrap();
+            sections::set_test_machine_config(Some(Some(config.clone())));
+            if let Some(project) = project {
+                fs::write(dir.path().join("ax.json"), project).unwrap();
+            }
+            install_cli_only(dir.path(), &["zed".into()]).unwrap();
+            let agents = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+            sections::set_test_machine_config(Some(None));
+            agents
+        };
+
+        let learned = seed(LEARNED, None);
+        assert!(learned.contains(LEARNED_MEMORY_HEADING), "{learned}");
+        assert!(!learned.contains("Training is enabled"), "{learned}");
+        assert!(!learned.contains("`ax learned-memory train --dry-run`"));
+
+        let training = seed(TRAINING, None);
+        assert_eq!(
+            training
+                .matches(LEARNED_MEMORY_TRAINING_CLI_SECTION)
+                .count(),
+            1,
+            "{training}"
+        );
+        assert!(!training.contains("`train_status`"), "{training}");
+
+        let restricted = seed(
+            TRAINING,
+            Some(r#"{"learnedMemory": {"training": {"enabled": false}}}"#),
+        );
+        assert!(restricted.contains(LEARNED_MEMORY_HEADING), "{restricted}");
+        assert!(!restricted.contains("Training is enabled"), "{restricted}");
     }
 }

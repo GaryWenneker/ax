@@ -464,6 +464,13 @@ The limits (`maxMemoryMb`, `maxWallSeconds`, `maxOutputBytes`,
 outside the trainer, by polling (see [Trust boundary](#trust-boundary)).
 External training (`allowExternalTraining`) is always refused.
 
+The seeded agent instructions mention training only where it is enabled:
+learned memory on, `learnedMemory.training.enabled: true` and a trainer
+command in the machine config, and no `learnedMemory.training.enabled:
+false` in the project's `ax.json`. Every other project's Learned Memory
+section carries no training text. When this changes, the next
+`ax policy sync --fix` refreshes the instructions nobody edited.
+
 How a job runs:
 
 - ax writes one JSON request on the trainer's stdin and reads one JSON event

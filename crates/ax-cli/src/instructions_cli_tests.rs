@@ -99,6 +99,15 @@ fn texts() -> Vec<(String, String)> {
         "learned memory cli section".into(),
         instructions::sections::LEARNED_MEMORY_CLI_SECTION.to_string(),
     ));
+    // P08-SV-F05: the training text, seeded only where training is enabled.
+    out.push((
+        "learned memory training section".into(),
+        instructions::sections::LEARNED_MEMORY_TRAINING_SECTION.to_string(),
+    ));
+    out.push((
+        "learned memory training cli section".into(),
+        instructions::sections::LEARNED_MEMORY_TRAINING_CLI_SECTION.to_string(),
+    ));
     out
 }
 

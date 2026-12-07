@@ -74,7 +74,7 @@ Limitations in CLI-only mode: `--force-ide` does not replace an edited CLI-only 
 
 ## Learned Memory
 
-When the learned memory provider is enabled (`memoryProviders.providers.learned` in `~/.ax/config.json`), the seeded instructions carry a Learned Memory section: its results are advisory hypotheses that an agent checks against the code graph, the approved spec or a stored memory before acting on them. Without the provider the section is left out.
+When the learned memory provider is enabled (`memoryProviders.providers.learned` in `~/.ax/config.json`), the seeded instructions carry a Learned Memory section: its results are advisory hypotheses that an agent checks against the code graph, the approved spec or a stored memory before acting on them. Without the provider the section is left out. The section mentions training (`ax learned-memory hardware`, `train`, `evaluate`, `feasibility`) only where training is enabled: learned memory on, `learnedMemory.training.enabled: true` and a trainer command in `~/.ax/config.json`, and no `learnedMemory.training.enabled: false` in the project's `ax.json`. Elsewhere it carries no training text.
 
 ## Vendor table
 

@@ -623,6 +623,9 @@ fn learned_memory_is_instructed_only_while_enabled() {
         let content = p.read(rel);
         assert!(content.contains(LEARNED_MEMORY_HEADING), "{rel}: {content}");
         assert!(content.contains("advisory hypothesis"), "{rel}");
+        // P08-SV-F05: training is not enabled, so no training text.
+        assert!(!content.contains("Training is enabled"), "{rel}");
+        assert!(!content.contains("`train_status`"), "{rel}");
     }
 
     set_learned(&p.home, false);

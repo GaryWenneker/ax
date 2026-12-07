@@ -11,7 +11,8 @@ use crate::instructions::managed::{
     self, CommentStyle, Refresh, Removal, RemoveOptions, AX_CLI_MARKERS, AX_MARKERS,
 };
 use crate::instructions::reference::vendors;
-use crate::instructions::{legacy, managed_sections, sections, Transport};
+use crate::instructions::sections::LearnedMemoryText;
+use crate::instructions::{legacy, managed_sections, Transport};
 use crate::seed::{InstructionCheck, SyncResult};
 
 // The shared procedures come from `crate::instructions::workflow`, the one
@@ -353,13 +354,15 @@ fn claude_instructions_block() -> &'static str {
 /// A base block (an `AX_START`…`AX_END` const above) with the managed
 /// sections the project receives (fallback order, continuity, evidence and,
 /// only after an opt-in, the ax repository's governance) and, only where the
-/// learned memory provider is enabled, the Learned Memory section, before
-/// its end marker. Not yet stamped.
-fn composed_block(base: &str, audiences: Audiences, learned: bool) -> String {
+/// learned memory provider is enabled, the Learned Memory section (with
+/// its training text only where training is enabled), before its end
+/// marker. Not yet stamped.
+fn composed_block(base: &str, audiences: Audiences, learned: LearnedMemoryText) -> String {
     let Some(head) = base.strip_suffix(AX_SECTION_END) else {
         return base.to_string();
     };
-    let learned = sections::learned_memory_section(learned)
+    let learned = learned
+        .section()
         .map(|section| format!("\n\n{section}"))
         .unwrap_or_default();
     format!(
@@ -371,15 +374,15 @@ fn composed_block(base: &str, audiences: Audiences, learned: bool) -> String {
 
 /// The block ax writes for `base` in a project with `audiences`: composed
 /// and stamped with the instructions version and body hash.
-fn managed_block(base: &str, audiences: Audiences, learned: bool) -> String {
+fn managed_block(base: &str, audiences: Audiences, learned: LearnedMemoryText) -> String {
     managed::stamped_block(&composed_block(base, audiences, learned), &AX_MARKERS)
 }
 
 /// A whole rule file's template with the Learned Memory section appended
-/// when the learned memory provider is enabled; the template itself
-/// otherwise.
-fn with_learned(body: &str, learned: bool) -> String {
-    match sections::learned_memory_section(learned) {
+/// when the learned memory provider is enabled (with its training text only
+/// where training is enabled); the template itself otherwise.
+fn with_learned(body: &str, learned: LearnedMemoryText) -> String {
+    match learned.section() {
         Some(section) => format!("{}\n\n{section}\n", body.trim_end()),
         None => body.to_string(),
     }
@@ -610,7 +613,7 @@ struct OwnedFile {
 }
 
 /// Every whole file of MCP mode, in seeding order.
-fn owned_files(learned: bool) -> Vec<OwnedFile> {
+fn owned_files(learned: LearnedMemoryText) -> Vec<OwnedFile> {
     vec![
         OwnedFile {
             rel: ".cursor/rules/ax.mdc",
@@ -753,7 +756,7 @@ struct Plan {
     /// `agents.mode` exists. Only a recorded mode removes the other family.
     mode_recorded: bool,
     audiences: Audiences,
-    learned: bool,
+    learned: LearnedMemoryText,
     history: PathBuf,
     /// Why the install history is not written: `.ax` (or the history file)
     /// links outside the project (P03-C04-A-F02).
@@ -884,7 +887,7 @@ impl Plan {
             mode,
             mode_recorded: recorded.is_some(),
             audiences: audience::for_project(project_root),
-            learned: sections::learned_memory_enabled(project_root),
+            learned: LearnedMemoryText::for_project(project_root),
             history_outside: managed::outside_reason(project_root, &history),
             history,
         }
@@ -1210,7 +1213,7 @@ fn cline_template_block() -> &'static str {
 
 /// The `.clinerules` file ax writes for a new project: the Cline template
 /// with its ax block composed and stamped.
-fn cline_rule_file(audiences: Audiences, learned: bool) -> String {
+fn cline_rule_file(audiences: Audiences, learned: LearnedMemoryText) -> String {
     let block = cline_template_block();
     cline_rule_body().replacen(block, &managed_block(block, audiences, learned), 1)
 }
@@ -1649,7 +1652,7 @@ pub fn remove_owned_surface(
     rel: &str,
     force: bool,
 ) -> std::io::Result<Removal> {
-    let learned = sections::learned_memory_enabled(project_root);
+    let learned = LearnedMemoryText::for_project(project_root);
     let Some(file) = owned_files(learned)
         .into_iter()
         .find(|file| file.rel == rel)
@@ -1703,9 +1706,9 @@ pub fn manual_bootstrap(
     let (audiences, learned) = match project_root {
         Some(root) => (
             audience::for_project(root),
-            sections::learned_memory_enabled(root),
+            LearnedMemoryText::for_project(root),
         ),
-        None => (Audiences::CUSTOMER, false),
+        None => (Audiences::CUSTOMER, LearnedMemoryText::Off),
     };
     let files = owned_files(learned);
     let surfaces = vendors::surfaces_for(integration, Mode::Mcp)
@@ -2023,6 +2026,7 @@ fn sync_ide(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instructions::sections;
     use tempfile::TempDir;
 
     /// A project that selected every integration in MCP mode (P05), so the
@@ -2930,8 +2934,12 @@ mod tests {
                 // The current template (base block plus managed sections),
                 // unstamped; the bare base block alone is no text any ax
                 // wrote and is kept, not refreshed.
-                composed_block(cline_template_block(), Audiences::CUSTOMER, false)
-                    .replace("\n", "\r\n")
+                composed_block(
+                    cline_template_block(),
+                    Audiences::CUSTOMER,
+                    LearnedMemoryText::Off
+                )
+                .replace("\n", "\r\n")
             ),
         )
         .unwrap();
@@ -3401,7 +3409,11 @@ mod tests {
         let root = dir.path();
         seed_ide_agent_workflow(root).unwrap();
         // GEMINI.md: the user's text around two unmodified copies.
-        let block = managed_block(agents_instructions_block(), Audiences::CUSTOMER, false);
+        let block = managed_block(
+            agents_instructions_block(),
+            Audiences::CUSTOMER,
+            LearnedMemoryText::Off,
+        );
         std::fs::write(
             root.join("GEMINI.md"),
             format!("# Gemini\n\n{block}\n\n{block}\n"),
@@ -3731,7 +3743,7 @@ mod tests {
         )
         .unwrap();
         let on = tempdir().unwrap();
-        sections::set_test_machine_config(Some(Some(config)));
+        sections::set_test_machine_config(Some(Some(config.clone())));
         seed_ide_agent_workflow(on.path()).unwrap();
         for rel in surfaces {
             let text = read(on.path(), rel);
@@ -3741,9 +3753,54 @@ mod tests {
                 "{rel}"
             );
             assert!(text.contains("never authoritative"), "{rel}");
+            // P08-SV-F05: training is off, so no training text.
+            assert!(
+                !text.contains(sections::LEARNED_MEMORY_TRAINING_SECTION),
+                "{rel}"
+            );
+            assert!(!text.contains("`train_status`"), "{rel}");
         }
         for check in verify_ide_bootstrap(on.path()) {
             assert!(check.ok, "{}: {:?}", check.label, check.issues);
+        }
+        // Training enabled on the machine, with a trainer: the training
+        // text joins the section, once.
+        std::fs::write(
+            &config,
+            r#"{"memoryProviders": {"enabled": true, "providers": {"learned": true}}, "learnedMemory": {"training": {"enabled": true, "trainer": {"command": ["/opt/trainer/bin/train"]}}}}"#,
+        )
+        .unwrap();
+        seed_ide_agent_workflow(on.path()).unwrap();
+        for rel in surfaces {
+            let text = read(on.path(), rel);
+            assert_eq!(
+                text.matches(sections::LEARNED_MEMORY_TRAINING_SECTION)
+                    .count(),
+                1,
+                "{rel}"
+            );
+        }
+        for check in verify_ide_bootstrap(on.path()) {
+            assert!(check.ok, "{}: {:?}", check.label, check.issues);
+        }
+        // The project switches training off: the training text goes, the
+        // section stays.
+        std::fs::write(on.path().join("ax.json"), {
+            let mut project: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(on.path().join("ax.json")).unwrap())
+                    .unwrap();
+            project["learnedMemory"] = serde_json::json!({"training": {"enabled": false}});
+            project.to_string()
+        })
+        .unwrap();
+        seed_ide_agent_workflow(on.path()).unwrap();
+        for rel in surfaces {
+            let text = read(on.path(), rel);
+            assert!(text.contains(sections::LEARNED_MEMORY_HEADING), "{rel}");
+            assert!(
+                !text.contains(sections::LEARNED_MEMORY_TRAINING_SECTION),
+                "{rel}"
+            );
         }
         // Switched off again: the unmodified texts lose the section.
         sections::set_test_machine_config(Some(None));
@@ -3795,7 +3852,11 @@ mod tests {
         );
         assert_eq!(
             cursor[0].text,
-            managed_block(agents_instructions_block(), Audiences::CUSTOMER, false)
+            managed_block(
+                agents_instructions_block(),
+                Audiences::CUSTOMER,
+                LearnedMemoryText::Off,
+            )
         );
         assert_eq!(
             cursor[1].text,
