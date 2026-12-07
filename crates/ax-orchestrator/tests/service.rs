@@ -599,11 +599,14 @@ async fn l14_a_panic_of_the_supervisor_task_restarts_the_service_loop() {
     let fault = armed.clone();
     options.supervisor_fault = Some(Arc::new(move || {
         // Each arm makes exactly one pass of the loop panic.
-        if fault
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok()
-        {
-            panic!("injected supervisor panic");
+        // A compare-exchange loop: `fetch_update` is deprecated on newer
+        // toolchains (renamed `try_update`), which the CI clippy denies.
+        let mut n = fault.load(Ordering::SeqCst);
+        while n > 0 {
+            match fault.compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => panic!("injected supervisor panic"),
+                Err(now) => n = now,
+            }
         }
     }));
     let lease = options.lease;
