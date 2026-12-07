@@ -1,0 +1,5 @@
+{"round":"P06-C01-B","phase":"P06-C01","base":"bae9e285","agent_commits":["f4b3015a","fcfcab6d"],"integrated":["1b9b4a32","e359f4fb"],
+ "fixed":{"F05":"graph source reads current edges+nodes (calls, imports, extends, implements, overrides, instantiates); stable revisions across re-index; graph_edge_versions optional for created_at","F04":"Capability.rest_exception + LEARNED_MEMORY_REST_EXCEPTION (remote MCP route; dedicated REST route P12); parity test for spec-added operations; Learned Memory seeded section names the CLI/MCP operations (only when enabled)"},
+ "handed_to_C01-A":["adapters.rs graph doc","docs/LEARNED_MEMORY.md graph limitation"],
+ "for_recheck":["ax-offline resolve.rs still reports no rest mapping for ax_learned_memory","graph paging re-runs capped DISTINCT per page (performance)"],
+ "unverified":"no compiler run (owner rule)","builds_run":[]}
