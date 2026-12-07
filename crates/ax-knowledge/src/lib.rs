@@ -46,6 +46,7 @@
 
 pub mod canonical;
 pub mod config;
+pub mod engine;
 pub mod error;
 pub mod model;
 pub mod project;
@@ -55,6 +56,7 @@ pub mod store;
 pub mod transfer;
 
 pub use config::{enabled, gate, Gate, StoreLimits};
+pub use engine::{consolidate, KindCounts, RunOptions, RunReport};
 pub use error::{KnowledgeError, Result};
 pub use model::{
     AccessScope, Classification, Conflict, ConflictState, InvalidationReason, KnowledgeEvent,
