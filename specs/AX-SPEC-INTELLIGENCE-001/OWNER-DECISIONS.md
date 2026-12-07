@@ -66,3 +66,7 @@ One recheck at `ed188af7`: clippy with and without intelligence (`--keep-going`,
 ## OD-21 (2026-12-07): P06 boundary build
 
 One build of the full P06 boundary set at `7b77972b`. It runs fmt, clippy with and without intelligence (`--keep-going`, all targets) on ax-knowledge, ax-memory, ax-usage, ax-offline, ax-capability, ax-policy, ax-installer, ax-mcp and ax-cli, the tests of those crates, the slim checks, and the default check with `AX_SKIP_WEB_BUILD=1`. It uses an isolated HOME and skips the three root-only tests. All build output is deleted afterwards. The approval covers this run only.
+
+## OD-22 (2026-12-07): P06-C03 compile-check loop
+
+The P06 boundary build stopped at the first compile error in the new `ax-knowledge` crate. For P06-C03 only, the owner allows repeated `cargo check` and `cargo clippy` runs, without tests, on ax-knowledge and the crates that depend on it, while compile errors and lints are fixed. These runs reuse the OD-21 build output. One full recheck with tests follows at the end. All build output is deleted afterwards.

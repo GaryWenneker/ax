@@ -1,0 +1,21 @@
+    Checking ax-extraction v2026.3.0 (/home/user/ax/crates/ax-extraction)
+    Checking ax-knowledge v2026.3.0 (/home/user/ax/crates/ax-knowledge)
+error[E0106]: missing lifetime specifier
+   --> crates/ax-knowledge/src/config.rs:134:56
+    |
+134 | fn slot(limits: &mut StoreLimits, key: &str) -> Option<&mut u64> {
+    |                 ----------------       ----            ^ expected named lifetime parameter
+    |
+    = help: this function's return type contains a borrowed value, but the signature does not say whether it is borrowed from `limits` or `key`
+help: consider introducing a named lifetime parameter
+    |
+134 | fn slot<'a>(limits: &'a mut StoreLimits, key: &'a str) -> Option<&'a mut u64> {
+    |        ++++          ++                        ++                 ++
+
+    Checking ax-pi v2026.3.0 (/home/user/ax/crates/ax-pi)
+    Checking ax-core v2026.3.0 (/home/user/ax/crates/ax-core)
+    Checking dav-server v0.12.0
+    Checking ax-docs-catalog v2026.3.0 (/home/user/ax/crates/ax-docs-catalog)
+For more information about this error, try `rustc --explain E0106`.
+error: could not compile `ax-knowledge` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
