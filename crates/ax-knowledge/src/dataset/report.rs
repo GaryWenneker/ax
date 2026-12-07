@@ -93,11 +93,7 @@ pub struct Ratio {
 
 impl Ratio {
     pub fn new(count: u64, total: u64) -> Self {
-        let per_mille = if total == 0 {
-            0
-        } else {
-            count.saturating_mul(1000) / total
-        };
+        let per_mille = count.saturating_mul(1000).checked_div(total).unwrap_or(0);
         Self {
             count,
             total,

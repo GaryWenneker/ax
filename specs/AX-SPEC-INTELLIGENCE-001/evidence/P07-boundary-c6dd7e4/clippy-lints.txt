@@ -1,0 +1,7 @@
+crates/ax-knowledge/src/dataset/report.rs:96:28: error: manual checked division: check performed here
+crates/ax-knowledge/src/reflection/generate/relational.rs:126:46: error: deref which would be done by auto-deref: help: try: `member`
+crates/ax-knowledge/src/reflection/store.rs:1431:21: error: unnecessary use of `clone` to create a slice from a reference: help: try: `std::slice::from_ref(&one.reflection_id)`
+crates/ax-knowledge/src/reflection/store.rs:1545:38: error: unnecessary use of `clone` to create a slice from a reference: help: try: `std::slice::from_ref(&one.reflection_id)`
+crates/ax-knowledge/src/reflection/store.rs:1578:34: error: unnecessary use of `clone` to create a slice from a reference: help: try: `std::slice::from_ref(&one.reflection_id)`
+crates/ax-knowledge/src/reflection/store.rs:1593:17: error: unnecessary use of `clone` to create a slice from a reference: help: try: `std::slice::from_ref(&one.reflection_id)`
+crates/ax-knowledge/src/reflection/validate.rs:541:9: error: using `contains()` instead of `iter().any()` is more efficient: help: try: `self.fixed.contains(&form)`

@@ -1428,7 +1428,7 @@ mod tests {
         assert_eq!(
             store
                 .invalidate(
-                    &[one.reflection_id.clone()],
+                    std::slice::from_ref(&one.reflection_id),
                     ReflectionInvalidationReason::EvidenceInvalidated
                 )
                 .await
@@ -1542,7 +1542,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .datasets_containing(&[one.reflection_id.clone()])
+                .datasets_containing(std::slice::from_ref(&one.reflection_id))
                 .await
                 .expect("containing"),
             vec!["ds_x".to_string()]
@@ -1575,7 +1575,7 @@ mod tests {
         );
         assert!(state.revoked_at_ms.is_some());
         assert!(store
-            .datasets_containing(&[one.reflection_id.clone()])
+            .datasets_containing(std::slice::from_ref(&one.reflection_id))
             .await
             .expect("containing")
             .is_empty());
@@ -1590,7 +1590,7 @@ mod tests {
         // A dataset may not list an invalidated reflection.
         store
             .invalidate(
-                &[one.reflection_id.clone()],
+                std::slice::from_ref(&one.reflection_id),
                 ReflectionInvalidationReason::EvidencePurged,
             )
             .await

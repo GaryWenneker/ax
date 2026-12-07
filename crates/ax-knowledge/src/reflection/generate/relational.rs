@@ -123,7 +123,7 @@ fn pairs<'v>(view: &'v KnowledgeView, seed: u64) -> BTreeSet<(&'v str, &'v str)>
         let reach = MULTI_HOP_MAX_PARTNERS.min(len - 1);
         for (index, member) in members.iter().enumerate() {
             for step in 1..=reach {
-                let a: &'v KnowledgeRecord = *member;
+                let a: &'v KnowledgeRecord = member;
                 let b: &'v KnowledgeRecord = members[(index + step) % len];
                 let (a, b) = (a.knowledge_id.as_str(), b.knowledge_id.as_str());
                 if a == b {

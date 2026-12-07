@@ -538,7 +538,7 @@ impl<'a> Validator<'a> {
                 form = form.replace(&id, EVIDENCE_ID_PLACEHOLDER);
             }
         }
-        self.fixed.iter().any(|fixed| *fixed == form)
+        self.fixed.contains(&form)
     }
 
     /// Check 4: whether `text` holds an indexed run of ineligible text that

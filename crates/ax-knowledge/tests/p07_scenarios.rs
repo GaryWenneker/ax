@@ -35,7 +35,7 @@ use ax_knowledge::{
     KnowledgeRecord, KnowledgeStatus, KnowledgeStore, KnowledgeType, LineageEntry, ManifestItem,
     Partition, ProjectKey, QualityFlag, RecordFilter, Reflection, ReflectionCategory,
     ReflectionFilter, ReflectionStatus, ReflectionStore, RevocationReason, RunOptions, RunReport,
-    Source, SourceKind, SourceOptions, SourceRef, StoreLimits, TransferPurpose, VerificationStatus,
+    SourceKind, SourceOptions, SourceRef, StoreLimits, TransferPurpose, VerificationStatus,
     KNOWLEDGE_SCHEMA_VERSION,
 };
 use sqlx::SqlitePool;

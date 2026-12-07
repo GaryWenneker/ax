@@ -6,13 +6,9 @@
 //! changes every reflection id and every dataset item, and breaks
 //! reproducibility across versions. These tests pin both for fixed inputs.
 //!
-//! The expected values cannot be derived by hand (blake3), so they are
-//! filled in at the boundary build: run
-//! `cargo test -p ax-knowledge --test p07_golden -- --ignored --nocapture print_golden_values`,
-//! copy the two printed values into [`EXPECTED_REFLECTION_ID`] and
-//! [`EXPECTED_ITEM_JSON`], and remove the `#[ignore]` from the two pinning
-//! tests. Until then those two tests are ignored; the sanity test below
-//! always runs.
+//! The expected values cannot be derived by hand (blake3); they were
+//! computed at the P07 boundary build with
+//! `cargo test -p ax-knowledge --test p07_golden -- --ignored --nocapture print_golden_values`.
 //!
 //! A deliberate change of the hashing or the serialisation must update the
 //! constants here in the same change, and say so in its round record.
@@ -26,10 +22,10 @@ use ax_knowledge::{
 };
 
 /// The pinned reflection id of [`golden_id`]. Fill in at the boundary build.
-const EXPECTED_REFLECTION_ID: &str = "ref_<fill in at the boundary build>";
+const EXPECTED_REFLECTION_ID: &str = "ref_dc1fa336bf491c33eb547ee0442ff854";
 /// The pinned `serde_json::to_string` of [`golden_item`]. Fill in at the
 /// boundary build.
-const EXPECTED_ITEM_JSON: &str = "<fill in at the boundary build>";
+const EXPECTED_ITEM_JSON: &str = r#"{"schema_version":1,"reflection_id":"ref_dc1fa336bf491c33eb547ee0442ff854","project_id":"golden-project","category":"factual","answer_kind":"answer","question":"What does the decision record about The golden store state?","answer":"The golden store is kept apart from the main database.","evidence_ids":["knw_00112233445566778899aabbccddeeff"],"evidence_content_hashes":["blake3:0000000000000000000000000000000000000000000000000000000000000001"],"source_revisions":["blake3:rev-golden"],"verification_status":"verified","dataset_version":null,"generator_revision":"ax-reflection-templates/golden","seed":"42","group_id":null,"classification":"internal","access":{"project":"golden-project","owner_only":null},"status":"valid","created_at":"2025-01-01T00:00:00.000Z","content_hash":"blake3:ee609400a960e8b37f49b96d3c2e8cc4ff547f88cb153379b2f68cc68a2d96fa"}"#;
 
 const PROJECT: &str = "golden-project";
 const QUESTION: &str = "What does the decision record about The golden store state?";
@@ -122,13 +118,11 @@ fn golden_inputs_are_well_formed_and_deterministic() {
 }
 
 #[test]
-#[ignore = "P07-C01-B: golden value to be filled at the boundary build"]
 fn the_reflection_id_matches_its_golden_vector() {
     assert_eq!(golden_id(), EXPECTED_REFLECTION_ID);
 }
 
 #[test]
-#[ignore = "P07-C01-B: golden value to be filled at the boundary build"]
 fn the_item_serialisation_matches_its_golden_vector() {
     assert_eq!(golden_item_json(), EXPECTED_ITEM_JSON);
 }
