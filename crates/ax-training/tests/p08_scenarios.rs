@@ -1786,7 +1786,7 @@ async fn recovery_closes_jobs_whose_runner_is_gone() {
         .expect("pid");
     let report = recover(&store).await.expect("recover");
     assert!(!report.busy);
-    assert_eq!(report.recovered, [running.job_id.clone()]);
+    assert_eq!(report.recovered, std::slice::from_ref(&running.job_id));
     assert!(report.killed.is_empty() && report.still_alive.is_empty());
     let record = store.require(&running.job_id).await.expect("record");
     assert_eq!(record.state, JobState::Failed);
@@ -1813,7 +1813,7 @@ async fn recovery_closes_jobs_whose_runner_is_gone() {
         .await
         .expect("pid");
     let report = recover(&store).await.expect("recover");
-    assert_eq!(report.recovered, [cancelling.job_id.clone()]);
+    assert_eq!(report.recovered, std::slice::from_ref(&cancelling.job_id));
     assert_eq!(
         store
             .require(&cancelling.job_id)
@@ -1869,8 +1869,8 @@ async fn recovery_closes_jobs_whose_runner_is_gone() {
             .await
             .expect("pid");
         let report = recover(&store).await.expect("recover");
-        assert_eq!(report.killed, [orphaned.job_id.clone()]);
-        assert_eq!(report.recovered, [orphaned.job_id.clone()]);
+        assert_eq!(report.killed, std::slice::from_ref(&orphaned.job_id));
+        assert_eq!(report.recovered, std::slice::from_ref(&orphaned.job_id));
         let status = child.wait().expect("wait");
         assert_eq!(status.code(), None, "ended by a signal: {status:?}");
         let record = store.require(&orphaned.job_id).await.expect("record");
@@ -1920,7 +1920,7 @@ async fn a_shutdown_stops_and_records_a_supervised_job() {
     };
     let (_after_shutdown, (started, job_id, closed)) = tokio::join!(run, driver);
     assert!(started, "the trainer reported a checkpoint: {seen:?}");
-    assert_eq!(closed, [job_id.clone()]);
+    assert_eq!(closed, std::slice::from_ref(&job_id));
 
     let record = store.require(&job_id).await.expect("record");
     assert_eq!(record.state, JobState::Failed, "{record:?}");
@@ -2234,8 +2234,16 @@ async fn recovery_kills_marked_processes_whose_leader_is_gone() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let report = recover(&store).await.expect("recover");
-    assert_eq!(report.killed, [job.job_id.clone()], "{report:?}");
-    assert_eq!(report.recovered, [job.job_id.clone()], "{report:?}");
+    assert_eq!(
+        report.killed,
+        std::slice::from_ref(&job.job_id),
+        "{report:?}"
+    );
+    assert_eq!(
+        report.recovered,
+        std::slice::from_ref(&job.job_id),
+        "{report:?}"
+    );
     let status = child.wait().expect("wait");
     assert_eq!(status.code(), None, "ended by a signal: {status:?}");
     store.close().await;

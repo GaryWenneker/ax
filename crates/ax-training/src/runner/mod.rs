@@ -361,7 +361,7 @@ impl JobDirs {
 /// How a job is closed.
 #[derive(Debug, Clone, PartialEq)]
 enum Final {
-    Succeeded(AdapterManifest),
+    Succeeded(Box<AdapterManifest>),
     Cancelled(String),
     Failed(FailureReason, String),
 }
@@ -759,7 +759,7 @@ impl Run<'_> {
         }
         if record.state == JobState::Succeeded {
             if let Final::Succeeded(manifest) = close {
-                outcome.adapter = Some(manifest);
+                outcome.adapter = Some(*manifest);
             }
         }
         self.hooks.observe(RunUpdate::Finished {
@@ -975,7 +975,7 @@ impl Run<'_> {
             Ending::Cancelled => Final::Cancelled(cancel::CANCELLED_TEXT.into()),
             Ending::Failed(reason, text) => Final::Failed(reason, text),
             Ending::Done => match self.package(&supervised).await? {
-                Ok(manifest) => Final::Succeeded(manifest),
+                Ok(manifest) => Final::Succeeded(Box::new(manifest)),
                 Err((reason, text)) => Final::Failed(reason, text),
             },
         };
