@@ -248,10 +248,224 @@ pub fn load_limits(machine: Option<&Path>, root: &Path) -> LoadedLimits {
     loaded
 }
 
+// ---- dataset limits (P07) ----
+//
+// Under `learnedMemory.dataset` of the same two files (camelCase). Unknown
+// keys are ignored; a value of the wrong type or out of range keeps the
+// previous value and adds a warning.
+//
+// | Key | Default | Meaning |
+// |---|---|---|
+// | `trainPercent` | 80 | Share of leakage groups in the train partition. |
+// | `validationPercent` | 10 | Share in the validation partition. |
+// | `testPercent` | 10 | Share in the test partition. The three must sum to 100, or all three keep their defaults with a warning. |
+// | `heldOutPercent` | 10 | Share of groups set aside first for the independent held-out evaluation set (0 to 50), which has its own seed; the rest is split by the three shares above. |
+// | `maxReflectionsPerBuild` | 50 000 | Reflections one build may generate; a build that would generate more is refused with `quota`. The project may only lower it. |
+//
+// The split shares do not widen access, so either file may set them (the
+// project's value wins). The values are starting points to validate
+// against real use.
+
+/// Default `trainPercent`.
+pub const DEFAULT_TRAIN_PERCENT: u64 = 80;
+/// Default `validationPercent`.
+pub const DEFAULT_VALIDATION_PERCENT: u64 = 10;
+/// Default `testPercent`.
+pub const DEFAULT_TEST_PERCENT: u64 = 10;
+/// Default `heldOutPercent`.
+pub const DEFAULT_HELD_OUT_PERCENT: u64 = 10;
+/// Default `maxReflectionsPerBuild`.
+pub const DEFAULT_MAX_REFLECTIONS_PER_BUILD: u64 = 50_000;
+
+/// How a dataset build splits and how much it may generate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DatasetLimits {
+    pub train_percent: u64,
+    pub validation_percent: u64,
+    pub test_percent: u64,
+    pub held_out_percent: u64,
+    pub max_reflections_per_build: u64,
+}
+
+impl Default for DatasetLimits {
+    fn default() -> Self {
+        Self {
+            train_percent: DEFAULT_TRAIN_PERCENT,
+            validation_percent: DEFAULT_VALIDATION_PERCENT,
+            test_percent: DEFAULT_TEST_PERCENT,
+            held_out_percent: DEFAULT_HELD_OUT_PERCENT,
+            max_reflections_per_build: DEFAULT_MAX_REFLECTIONS_PER_BUILD,
+        }
+    }
+}
+
+/// Dataset limits and what was ignored on the way.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LoadedDatasetLimits {
+    pub limits: DatasetLimits,
+    pub warnings: Vec<String>,
+}
+
+/// `(key, low, high, project may only lower)`.
+const DATASET_RANGES: [(&str, u64, u64, bool); 5] = [
+    ("trainPercent", 0, 100, false),
+    ("validationPercent", 0, 100, false),
+    ("testPercent", 0, 100, false),
+    ("heldOutPercent", 0, 50, false),
+    ("maxReflectionsPerBuild", 1, 10_000_000, true),
+];
+
+fn dataset_slot<'a>(limits: &'a mut DatasetLimits, key: &str) -> Option<&'a mut u64> {
+    match key {
+        "trainPercent" => Some(&mut limits.train_percent),
+        "validationPercent" => Some(&mut limits.validation_percent),
+        "testPercent" => Some(&mut limits.test_percent),
+        "heldOutPercent" => Some(&mut limits.held_out_percent),
+        "maxReflectionsPerBuild" => Some(&mut limits.max_reflections_per_build),
+        _ => None,
+    }
+}
+
+fn dataset_object<'a>(
+    value: &'a Value,
+    label: &str,
+    warnings: &mut Vec<String>,
+) -> Option<&'a Map<String, Value>> {
+    let dataset = value.get(LIMITS_KEY)?.get("dataset")?;
+    match dataset.as_object() {
+        Some(object) => Some(object),
+        None => {
+            warnings.push(format!(
+                "{label}: {LIMITS_KEY}.dataset is not an object; ignored"
+            ));
+            None
+        }
+    }
+}
+
+fn apply_dataset_limits(
+    limits: &mut DatasetLimits,
+    object: &Map<String, Value>,
+    label: &str,
+    project: bool,
+    warnings: &mut Vec<String>,
+) {
+    for (key, low, high, lower_only) in DATASET_RANGES {
+        let Some(value) = object.get(key) else {
+            continue;
+        };
+        let Some(number) = value.as_u64().filter(|n| (low..=high).contains(n)) else {
+            warnings.push(format!(
+                "{label}: {LIMITS_KEY}.dataset.{key} must be an integer from {low} to {high}; ignored"
+            ));
+            continue;
+        };
+        let Some(current) = dataset_slot(limits, key) else {
+            continue;
+        };
+        if project && lower_only && number > *current {
+            warnings.push(format!(
+                "{label}: {LIMITS_KEY}.dataset.{key} would widen what the machine allows; ignored"
+            ));
+        } else {
+            *current = number;
+        }
+    }
+}
+
+/// Combine the machine's and the project's whole config documents into
+/// dataset limits. Pure. When the three partition shares do not sum to 100
+/// they all fall back to their defaults with a warning.
+pub fn resolve_dataset_limits(
+    machine: Option<&Value>,
+    project: Option<&Value>,
+) -> LoadedDatasetLimits {
+    let mut loaded = LoadedDatasetLimits::default();
+    if let Some(object) =
+        machine.and_then(|value| dataset_object(value, "config.json", &mut loaded.warnings))
+    {
+        apply_dataset_limits(
+            &mut loaded.limits,
+            object,
+            "config.json",
+            false,
+            &mut loaded.warnings,
+        );
+    }
+    if let Some(object) =
+        project.and_then(|value| dataset_object(value, "ax.json", &mut loaded.warnings))
+    {
+        apply_dataset_limits(
+            &mut loaded.limits,
+            object,
+            "ax.json",
+            true,
+            &mut loaded.warnings,
+        );
+    }
+    let limits = &mut loaded.limits;
+    let sum = limits.train_percent + limits.validation_percent + limits.test_percent;
+    if sum != 100 {
+        loaded.warnings.push(format!(
+            "{LIMITS_KEY}.dataset: trainPercent, validationPercent and testPercent sum to {sum}, not 100; defaults used"
+        ));
+        limits.train_percent = DEFAULT_TRAIN_PERCENT;
+        limits.validation_percent = DEFAULT_VALIDATION_PERCENT;
+        limits.test_percent = DEFAULT_TEST_PERCENT;
+    }
+    loaded
+}
+
+/// Read the dataset limits from `machine` and `<root>/ax.json`. Reads
+/// only; an unusable file is skipped with a warning.
+pub fn load_dataset_limits(machine: Option<&Path>, root: &Path) -> LoadedDatasetLimits {
+    let mut warnings = Vec::new();
+    let machine_value = machine.and_then(|path| read_document(path, "config.json", &mut warnings));
+    let project_value = read_document(&root.join("ax.json"), "ax.json", &mut warnings);
+    let mut loaded = resolve_dataset_limits(machine_value.as_ref(), project_value.as_ref());
+    warnings.append(&mut loaded.warnings);
+    loaded.warnings = warnings;
+    loaded
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dataset_limits_default_and_resolve() {
+        let loaded = resolve_dataset_limits(None, None);
+        assert_eq!(loaded.limits, DatasetLimits::default());
+        assert_eq!(
+            (
+                loaded.limits.train_percent,
+                loaded.limits.validation_percent,
+                loaded.limits.test_percent
+            ),
+            (80, 10, 10)
+        );
+        assert!(loaded.warnings.is_empty());
+
+        let machine = json!({ "learnedMemory": { "dataset": {
+            "maxReflectionsPerBuild": 1000, "heldOutPercent": 20
+        } } });
+        let project = json!({ "learnedMemory": { "dataset": {
+            "maxReflectionsPerBuild": 5000, "trainPercent": 70, "validationPercent": 15,
+            "testPercent": 15, "heldOutPercent": 60
+        } } });
+        let loaded = resolve_dataset_limits(Some(&machine), Some(&project));
+        assert_eq!(loaded.limits.max_reflections_per_build, 1000);
+        assert_eq!(loaded.limits.train_percent, 70);
+        assert_eq!(loaded.limits.test_percent, 15);
+        assert_eq!(loaded.limits.held_out_percent, 20);
+        assert_eq!(loaded.warnings.len(), 2, "{:?}", loaded.warnings);
+
+        let bad_sum = json!({ "learnedMemory": { "dataset": { "trainPercent": 50 } } });
+        let loaded = resolve_dataset_limits(Some(&bad_sum), None);
+        assert_eq!(loaded.limits, DatasetLimits::default());
+        assert_eq!(loaded.warnings.len(), 1);
+    }
 
     fn write(path: &Path, value: &Value) {
         std::fs::write(path, serde_json::to_vec(value).expect("json")).expect("write");

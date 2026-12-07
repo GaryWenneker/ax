@@ -48,17 +48,20 @@
 
 pub mod canonical;
 pub mod config;
+pub mod dataset;
 pub mod engine;
 pub mod error;
 pub mod model;
 pub mod project;
+pub mod reflection;
 pub mod schema;
 pub mod service;
 pub mod sources;
 pub mod store;
 pub mod transfer;
 
-pub use config::{enabled, gate, Gate, StoreLimits};
+pub use config::{enabled, gate, DatasetLimits, Gate, StoreLimits};
+pub use dataset::{DatasetConfiguration, DatasetManifest, ManifestHeader, ManifestItem};
 pub use engine::{consolidate, KindCounts, RunOptions, RunReport};
 pub use error::{KnowledgeError, Result};
 pub use model::{
@@ -68,6 +71,14 @@ pub use model::{
     VerificationStatus, KNOWLEDGE_SCHEMA_VERSION,
 };
 pub use project::{resolve_project_key, KeySource, ProjectKey};
+pub use reflection::model::{
+    AnswerKind, DatasetState, Partition, Reflection, ReflectionCategory,
+    ReflectionInvalidationReason, ReflectionStatus, RevocationReason, REFLECTION_SCHEMA_VERSION,
+};
+pub use reflection::store::{
+    BuildHandle, BuildInfo, DatasetStateRow, ReflectionBatch, ReflectionFilter, ReflectionStore,
+};
+pub use reflection::{generator_revision, Generator, GeneratorKind, KnowledgeView};
 pub use service::{
     ConflictsResult, ConsolidateResult, LimitsView, Locations, ResolveResult, ServiceCaller,
     ShowResult, StatusReport,
