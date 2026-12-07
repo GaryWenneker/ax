@@ -174,6 +174,8 @@ pub struct RemoteState {
     /// The global database that holds `axc_` client tokens, opened on first use
     /// and then shared, so a request never opens a pool or runs schema setup.
     client_db: Arc<tokio::sync::OnceCell<sqlx::SqlitePool>>,
+    /// The REST `Idempotency-Key`s bound to their request (P12-R07 F06).
+    idempotency: Arc<super::tools_rest::IdempotencyKeys>,
 }
 
 impl RemoteState {
@@ -201,7 +203,13 @@ impl RemoteState {
             #[cfg(feature = "replication")]
             replication: None,
             client_db: Arc::new(tokio::sync::OnceCell::new()),
+            idempotency: Arc::default(),
         }
+    }
+
+    /// The REST `Idempotency-Key`s this host bound to their request.
+    pub(super) fn idempotency_keys(&self) -> &super::tools_rest::IdempotencyKeys {
+        &self.idempotency
     }
 
     /// Offers `ax_replication`: this process can run the replication service.
@@ -414,6 +422,15 @@ async fn intelligence_rest(
             Err(e) => return *e,
         }
     };
+    // The project's transports setting decides whether REST may reach it at
+    // all (OD-31, P12-R07 F13), as on the generic route.
+    if !rest_permitted(&project.root) {
+        return fail(
+            StatusCode::FORBIDDEN,
+            "prohibited",
+            super::tools_rest::REST_FORBIDDEN,
+        );
+    }
     if !principal.can_admin(&project) {
         return fail(
             StatusCode::FORBIDDEN,
@@ -429,7 +446,9 @@ async fn intelligence_rest(
         );
     }
     let write = rest::is_write(&action);
-    if method == axum::http::Method::GET && write {
+    // HEAD is GET without a body: it reads, never writes (P12-R07 F02).
+    let reads = matches!(method, axum::http::Method::GET | axum::http::Method::HEAD);
+    if reads && write {
         return fail(
             StatusCode::METHOD_NOT_ALLOWED,
             "method_not_allowed",
@@ -460,7 +479,7 @@ async fn intelligence_rest(
                 )
             }
         }
-    } else if method == axum::http::Method::GET {
+    } else if reads {
         super::intelligence_rest::query_args(uri.query())
     } else {
         json!({})
@@ -847,6 +866,17 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
 
 /// The learned-memory tool (P06–P08).
 const LEARNED_MEMORY: &str = "ax_learned_memory";
+
+/// Whether `tools/list` offers `ax_learned_memory` to a caller without the
+/// admin grant: learned memory is `enabled` for the project on this host and
+/// the caller may call a read action ([`learned_memory_readable`]).
+fn learned_memory_listed(
+    enabled: bool,
+    write: bool,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+) -> bool {
+    enabled && learned_memory_readable(write, client)
+}
 
 /// Whether a caller with these grants may call some read action of
 /// `ax_learned_memory`: the gates a call meets (`tool_permitted`,
@@ -2165,6 +2195,13 @@ pub(super) async fn post_request(
         Ok(request) => request,
         Err(response) => return *response,
     };
+    // The host enforces the project's transports setting (OD-31, P12-R07
+    // F13): a REST call to a project that forbids REST is refused before it
+    // runs, so behaviour agrees with discovery, which reports REST
+    // `prohibited` there.
+    if is_rest_call(&request) && !rest_permitted(&project.root) {
+        return error(StatusCode::FORBIDDEN, super::tools_rest::REST_FORBIDDEN);
+    }
     let modern = request
         .params
         .as_ref()
@@ -2275,6 +2312,12 @@ pub(super) async fn post_request(
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
+        // An operation that is not built (deferred or unsupported) answers
+        // `unsupported` before any grant check, for every caller and over
+        // MCP and REST alike (P12-R07 F04, SV-F04): no grant makes it exist.
+        if let Some(reply) = crate::server::refused_operation_reply(&name, &args) {
+            return rpc(request.id, Ok(reply));
+        }
         if !client_tool_permitted(client.as_ref(), &name, &args) {
             return error(StatusCode::FORBIDDEN, "Insufficient client scope");
         }
@@ -2704,7 +2747,7 @@ pub(super) async fn post_request(
                 "Remote seeding changes must remain project-local",
             );
         }
-        let mut args = match validated_call_args(&request.id, &project, args) {
+        let mut args = match validated_call_args(&request.id, &project, &name, args) {
             Ok(args) => args,
             Err(response) => return *response,
         };
@@ -2733,7 +2776,7 @@ pub(super) async fn post_request(
         } else {
             engine.current_chat.clone().expect("chat checked")
         };
-        for key in CHAT_ID_KEYS {
+        for key in chat_id_keys(&name) {
             args.as_object_mut().expect("object checked").remove(key);
         }
         args["session"] = json!(chat);
@@ -2959,6 +3002,25 @@ fn parse_request(body: &[u8]) -> Result<JsonRpcRequest, Box<Response>> {
     Ok(request)
 }
 
+/// Whether `request` is a call of the REST adapter: a `tools/call` whose
+/// client is [`super::tools_rest::REST_CLIENT_NAME`].
+fn is_rest_call(request: &JsonRpcRequest) -> bool {
+    request.method == "tools/call"
+        && request
+            .params
+            .as_ref()
+            .and_then(crate::protocol::client_name)
+            == Some(super::tools_rest::REST_CLIENT_NAME)
+}
+
+/// Whether the transports setting of the project at `root` (its `ax.json`
+/// and this machine's `~/.ax/config.json`) permits REST.
+pub(super) fn rest_permitted(root: &std::path::Path) -> bool {
+    ax_offline::config::load_transports(root)
+        .config
+        .allows(ax_offline::Transport::Rest)
+}
+
 /// The server instructions a remote client gets, from `initialize` or
 /// `server/discover`: the base instructions, the project sentence, and the
 /// remote note. The note has one generator,
@@ -3170,14 +3232,34 @@ async fn session_engine(
     Ok(engine)
 }
 
+/// The chat id argument names of `tool`: [`CHAT_ID_KEYS`] without the
+/// aliases its own schema declares as an argument of its own. `sessionId`
+/// of `ax_tool_economics`, `ax_cost` and the spec tools is the session the
+/// tool reports on or records, not the caller's chat handle, so it is
+/// passed on unchanged (P12-R07 F05). `session` always names the chat.
+fn chat_id_keys(tool: &str) -> Vec<&'static str> {
+    let properties = super::tools_rest::input_schema(tool)
+        .and_then(|schema| schema.get("properties"))
+        .and_then(Value::as_object);
+    CHAT_ID_KEYS
+        .into_iter()
+        .filter(|key| {
+            *key == CHAT_ID_KEYS[0] || !properties.is_some_and(|props| props.contains_key(*key))
+        })
+        .collect()
+}
+
 /// The `tools/call` arguments after the checks every remote call passes: an
 /// object, no project or policy session of its own, valid and agreeing chat
-/// ids, valid context arguments. Local-only arguments are dropped.
+/// ids ([`chat_id_keys`] of `tool`), valid context arguments. Local-only
+/// arguments are dropped.
 fn validated_call_args(
     id: &Option<Value>,
     project: &Project,
+    tool: &str,
     args: Value,
 ) -> Result<Value, Box<Response>> {
+    let chat_keys = chat_id_keys(tool);
     if !args.is_object() {
         return reject(rpc(
             id.clone(),
@@ -3198,7 +3280,7 @@ fn validated_call_args(
     }
     // Validate every public identity before normalization. Invalid IDs must not
     // silently turn into a newly minted chat or overwrite the selected project.
-    for key in CHAT_ID_KEYS {
+    for key in chat_keys.iter().copied() {
         if let Some(value) = args.get(key) {
             if ax_usage::session_from_args(&json!({"session":value})).is_none() {
                 return reject(rpc(
@@ -3214,9 +3296,9 @@ fn validated_call_args(
             Err(("Invalid tool context arguments", -32602)),
         ));
     }
-    let supplied_ids: HashSet<_> = CHAT_ID_KEYS
-        .into_iter()
-        .filter_map(|key| args.get(key).and_then(Value::as_str))
+    let supplied_ids: HashSet<_> = chat_keys
+        .iter()
+        .filter_map(|key| args.get(*key).and_then(Value::as_str))
         .collect();
     if supplied_ids.len() > 1 {
         return reject(rpc(
@@ -3231,8 +3313,9 @@ fn validated_call_args(
     // chat continued under an alias (an MCP chat moved to REST) would start
     // a new one (P12-R06).
     if !object.contains_key(CHAT_ID_KEYS[0]) {
-        if let Some(value) = CHAT_ID_KEYS[1..]
+        if let Some(value) = chat_keys
             .iter()
+            .skip(1)
             .find_map(|key| object.get(*key).cloned())
         {
             object.insert(CHAT_ID_KEYS[0].to_owned(), value);
@@ -3295,13 +3378,23 @@ fn rewrite_tool_list(
         // may be called (`tool_permitted`, `client_tool_permitted`), with the
         // read actions only. The admin grant lists every action below; the
         // admin actions stay refused on call either way (P12 decision 6).
-        if !admin
-            && learned_memory_readable(write, client)
-            && !tools.iter().any(|t| t["name"] == LEARNED_MEMORY)
-        {
-            tools.extend(crate::tools::ToolHandler::tool_definitions(&[
-                LEARNED_MEMORY,
-            ]));
+        // Only while learned memory is on for this project on this host
+        // (P12-R07 F03): off, every action but `status` is refused, so a
+        // non-admin would be offered a tool it cannot use.
+        if !admin {
+            if learned_memory_listed(
+                ax_knowledge::config::gate(&project.root).enabled,
+                write,
+                client,
+            ) {
+                if !tools.iter().any(|t| t["name"] == LEARNED_MEMORY) {
+                    tools.extend(crate::tools::ToolHandler::tool_definitions(&[
+                        LEARNED_MEMORY,
+                    ]));
+                }
+            } else {
+                tools.retain(|t| t["name"] != LEARNED_MEMORY);
+            }
         }
         if admin {
             // The local catalog hides heavy tools unless AX_MCP_TOOLS lists them.
@@ -4959,5 +5052,124 @@ mod offline_principals {
             state(None).principal_status("oauth:grant-live").await,
             PrincipalStatus::Unavailable
         );
+    }
+}
+
+/// P12-C01: the corrective round for the P12-R07 audit.
+#[cfg(test)]
+mod p12_c01_tests {
+    use super::*;
+
+    /// F03: a non-admin is offered `ax_learned_memory` only while learned
+    /// memory is on for the project and a read action is callable.
+    #[test]
+    fn learned_memory_is_listed_to_a_non_admin_only_while_it_is_on() {
+        for write in [false, true] {
+            assert!(!learned_memory_listed(false, write, None), "{write}");
+            assert_eq!(
+                learned_memory_listed(true, write, None),
+                learned_memory_readable(write, None),
+                "{write}"
+            );
+        }
+        assert!(learned_memory_listed(true, false, None));
+    }
+
+    /// F05: an alias a tool's own schema declares is that tool's argument,
+    /// not the chat handle.
+    #[test]
+    fn a_session_id_the_tool_declares_is_not_a_chat_handle() {
+        for tool in [
+            "ax_tool_economics",
+            "ax_cost",
+            "ax_spec_plan",
+            "ax_spec_select",
+        ] {
+            let keys = chat_id_keys(tool);
+            assert_eq!(keys[0], "session", "{tool}");
+            assert!(!keys.contains(&"sessionId"), "{tool}: {keys:?}");
+            assert!(keys.contains(&"chatId"), "{tool}: {keys:?}");
+        }
+        for tool in ["ax_preflight", "ax_session", "ax_recall", "no_such_tool"] {
+            assert_eq!(chat_id_keys(tool), CHAT_ID_KEYS.to_vec(), "{tool}");
+        }
+    }
+
+    /// F04: an operation that is not built has one reply, whoever asks.
+    #[test]
+    fn an_operation_that_is_not_built_has_its_unsupported_reply() {
+        let operations = capability::DEFERRED_OPERATIONS
+            .iter()
+            .map(|op| (op.capability, op.action, op.message()))
+            .chain(
+                capability::UNSUPPORTED_OPERATIONS
+                    .iter()
+                    .map(|op| (op.capability, op.action, op.message())),
+            );
+        for (tool, action, message) in operations {
+            let reply = crate::server::refused_operation_reply(tool, &json!({ "action": action }))
+                .unwrap_or_else(|| panic!("{tool} {action}: no refusal"));
+            assert_eq!(reply["isError"], json!(true), "{reply}");
+            assert_eq!(
+                crate::tools::reply_error_code(tool, &reply),
+                Some(capability::ErrorCode::Unsupported),
+                "{reply}"
+            );
+            assert!(
+                reply["structuredContent"]["error"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(&message)),
+                "{reply}"
+            );
+        }
+        for args in [
+            json!({"action": "status"}),
+            json!({"action": "train"}),
+            json!({}),
+            json!({"action": 3}),
+        ] {
+            assert!(
+                crate::server::refused_operation_reply("ax_learned_memory", &args).is_none(),
+                "{args}"
+            );
+        }
+        assert!(crate::server::refused_operation_reply("ax_status", &json!({})).is_none());
+    }
+
+    /// F12, SV-F07: the remote part of the server instructions is bounded
+    /// and points to discovery instead of naming every tool.
+    #[test]
+    fn the_remote_instructions_are_bounded() {
+        let text = remote_instructions("", "alpha");
+        let ceiling = ax_policy::instructions::remote_note::REMOTE_NOTE_MAX_BYTES + 256;
+        assert!(text.len() <= ceiling, "{} bytes: {text}", text.len());
+        assert!(text.contains("`ax_capabilities`"), "{text}");
+        assert!(
+            text.contains("GET /v1/projects/alpha/capabilities"),
+            "{text}"
+        );
+        assert!(!text.contains("`ax_explore`"), "{text}");
+    }
+
+    /// F13: the project's transports setting decides whether REST reaches it.
+    #[test]
+    fn the_transports_setting_decides_whether_rest_reaches_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let forbidden = dir.path().join("forbidden");
+        std::fs::create_dir_all(&forbidden).unwrap();
+        std::fs::write(
+            forbidden.join("ax.json"),
+            r#"{"transports":{"rest":false}}"#,
+        )
+        .unwrap();
+        assert!(!rest_permitted(&forbidden));
+        let left_out = dir.path().join("left_out");
+        std::fs::create_dir_all(&left_out).unwrap();
+        std::fs::write(
+            left_out.join("ax.json"),
+            r#"{"transports":{"order":["mcp","cli","offline"]}}"#,
+        )
+        .unwrap();
+        assert!(!rest_permitted(&left_out));
     }
 }

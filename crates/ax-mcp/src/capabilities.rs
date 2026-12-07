@@ -34,14 +34,16 @@ use ax_offline::{StaticProbe, Transport, TransportConfig};
 use ax_remote_client::capability::{
     self, ActionSpec, ActionWrites, Capability, ClientScope, DeferredOperation, Discovery,
     ParityBinding, ParityMapping, ParityOperation, ParityTransport, RemoteGrant, RemoteTier,
-    CAPABILITIES, COMMON_ERRORS, DEFERRED_OPERATIONS, PARITY_OPERATIONS,
+    UnsupportedOperation, CAPABILITIES, COMMON_ERRORS, DEFERRED_OPERATIONS, PARITY_OPERATIONS,
+    UNSUPPORTED_OPERATIONS,
 };
 use serde_json::{json, Map, Value};
 
-/// The deferred operation named by CLI words after `ax`: the CLI answers it
-/// `unsupported` (exit 3) before clap would call it a usage error
-/// (P12-R06 F2).
-pub use ax_remote_client::capability::deferred_by_cli;
+/// The deferred operation named by CLI words after `ax`, and the
+/// `unsupported` message of any operation that is not built (deferred or
+/// unsupported, P12-SV-F02) named by them: the CLI answers it `unsupported`
+/// (exit 3) before clap would call it a usage error (P12-R06 F2).
+pub use ax_remote_client::capability::{deferred_by_cli, refused_by_cli};
 
 /// The version of the shape of a discovery answer.
 pub const DISCOVERY_VERSION: u32 = 1;
@@ -182,7 +184,15 @@ impl Facts {
     pub fn gather(root: &Path, surface: Surface) -> Facts {
         let gate = ax_training::config::current_training_gate(root);
         let loaded = ax_offline::config::load_transports(root);
-        let transport_warnings = crate::tools::transport_warnings_shown(root, &loaded.warnings);
+        // A remote caller gets only facts that hold for it (P12-SV-F05): the
+        // order and the forbidden transports, which the host enforces
+        // (OD-31), but not what the host noticed reading its own
+        // configuration files, which the caller can neither see nor fix.
+        let transport_warnings = if surface == Surface::Remote {
+            Vec::new()
+        } else {
+            crate::tools::transport_warnings_shown(root, &loaded.warnings)
+        };
         Facts {
             surface,
             learned_memory_enabled: gate.learned_memory_enabled,
@@ -760,10 +770,16 @@ pub fn parity_mapping_text(mapping: &ParityMapping, transport: ParityTransport) 
             }
         }
         ParityTransport::Rest => cap.rest_route().map(|route| match mapping.action {
-            Some(action) => format!("{route} action={action}"),
+            Some(action) => format!("POST {route} with {}", rest_action_body(action)),
             None => route,
         }),
     }
+}
+
+/// The JSON body that names `action` on a REST route: an argument of the
+/// call, never part of the path (P12-SV-F01).
+fn rest_action_body(action: &str) -> String {
+    json!({ "action": action }).to_string()
 }
 
 /// The state of one parity mapping on one transport.
@@ -851,14 +867,30 @@ pub fn parity_matrix() -> Vec<Value> {
         .collect()
 }
 
+/// One parity mapping as Markdown: the request in backticks, and on REST
+/// the body that names the action in its own backticks.
+fn markdown_mapping(mapping: &ParityMapping, transport: ParityTransport) -> String {
+    let rest_action = match (transport, mapping.action) {
+        (ParityTransport::Rest, Some(action)) => Some(action),
+        _ => None,
+    };
+    let route = capability::get(mapping.capability).and_then(Capability::rest_route);
+    match (rest_action, route) {
+        (Some(action), Some(route)) => {
+            format!("`POST {route}` with `{}`", rest_action_body(action))
+        }
+        _ => match parity_mapping_text(mapping, transport) {
+            Some(text) => format!("`{text}`"),
+            None => format!("unsupported (`{}`)", mapping.capability),
+        },
+    }
+}
+
 fn markdown_cell(binding: ParityBinding, transport: ParityTransport) -> String {
     let text = match binding {
         ParityBinding::Mapped(mappings) => mappings
             .iter()
-            .map(|m| match parity_mapping_text(m, transport) {
-                Some(text) => format!("`{text}`"),
-                None => format!("unsupported (`{}`)", m.capability),
-            })
+            .map(|m| markdown_mapping(m, transport))
             .collect::<Vec<_>>()
             .join("<br>"),
         ParityBinding::Command(words) => words
@@ -896,6 +928,15 @@ pub fn parity_markdown() -> String {
             d.capability, d.action, d.proposed_cli, d.step, d.reason
         ));
     }
+    out.push_str(
+        "\nUnsupported operations (not built and not planned; a call answers `unsupported`):\n\n",
+    );
+    for u in UNSUPPORTED_OPERATIONS {
+        out.push_str(&format!(
+            "- `{}` action `{}` (proposed CLI words after ax: {}): {}\n",
+            u.capability, u.action, u.proposed_cli, u.reason
+        ));
+    }
     out
 }
 
@@ -918,6 +959,30 @@ fn deferred_value(d: &DeferredOperation) -> Value {
 /// and the `unsupported` message a call of it answers.
 pub fn deferred_operations() -> Vec<Value> {
     DEFERRED_OPERATIONS.iter().map(deferred_value).collect()
+}
+
+/// One unsupported operation (P12-SV-F02): not built and not planned.
+/// `proposedCli` is the words spec section 6.4 proposes after `ax`; no
+/// such command exists.
+fn unsupported_value(u: &UnsupportedOperation) -> Value {
+    json!({
+        "capability": u.capability,
+        "action": u.action,
+        "proposedCli": u.proposed_cli,
+        "state": "unsupported",
+        "reason": u.reason,
+        "error": capability::deferred::DEFERRED_ERROR.as_str(),
+        "message": u.message(),
+    })
+}
+
+/// Every unsupported operation ([`UNSUPPORTED_OPERATIONS`]) with its reason
+/// and the `unsupported` message a call of it answers.
+pub fn unsupported_operations() -> Vec<Value> {
+    UNSUPPORTED_OPERATIONS
+        .iter()
+        .map(unsupported_value)
+        .collect()
 }
 
 /// Whether a parity operation maps `capability` (and, when given, that
@@ -965,11 +1030,13 @@ pub fn build(facts: &Facts, filter: &Filter) -> Result<Value, String> {
     let mut caps: Vec<(&'static Capability, Option<&str>)> = Vec::new();
     let parity: Vec<&'static ParityOperation>;
     let deferred: Vec<&'static DeferredOperation>;
+    let mut unsupported: Vec<&'static UnsupportedOperation> = Vec::new();
     match (wanted, filter.operation.as_deref()) {
         (None, None) => {
             caps = CAPABILITIES.iter().map(|c| (c, None)).collect();
             parity = PARITY_OPERATIONS.iter().collect();
             deferred = DEFERRED_OPERATIONS.iter().collect();
+            unsupported = UNSUPPORTED_OPERATIONS.iter().collect();
         }
         (Some(cap), None) => {
             caps.push((cap, None));
@@ -980,6 +1047,10 @@ pub fn build(facts: &Facts, filter: &Filter) -> Result<Value, String> {
             deferred = DEFERRED_OPERATIONS
                 .iter()
                 .filter(|d| d.capability == cap.id)
+                .collect();
+            unsupported = UNSUPPORTED_OPERATIONS
+                .iter()
+                .filter(|u| u.capability == cap.id)
                 .collect();
         }
         (wanted, Some(operation)) => {
@@ -994,6 +1065,10 @@ pub fn build(facts: &Facts, filter: &Filter) -> Result<Value, String> {
                     .iter()
                     .filter(|d| caps.iter().any(|(c, _)| c.id == d.capability))
                     .collect();
+                unsupported = UNSUPPORTED_OPERATIONS
+                    .iter()
+                    .filter(|u| caps.iter().any(|(c, _)| c.id == u.capability))
+                    .collect();
             } else if let Some(cap) = wanted.filter(|c| c.action(operation).is_some()) {
                 caps.push((cap, Some(operation)));
                 parity = PARITY_OPERATIONS
@@ -1007,10 +1082,17 @@ pub fn build(facts: &Facts, filter: &Filter) -> Result<Value, String> {
             {
                 parity = Vec::new();
                 deferred = vec![d];
+            } else if let Some(u) = UNSUPPORTED_OPERATIONS
+                .iter()
+                .find(|u| u.action == operation && wanted.is_none_or(|w| w.id == u.capability))
+            {
+                parity = Vec::new();
+                deferred = Vec::new();
+                unsupported = vec![u];
             } else {
                 let ids: Vec<&str> = PARITY_OPERATIONS.iter().map(|op| op.id).collect();
                 return Err(format!(
-                    "invalid operation `{operation}`: use a parity operation ({}), an action of the capability given, or a deferred action",
+                    "invalid operation `{operation}`: use a parity operation ({}), an action of the capability given, or a deferred or unsupported action",
                     ids.join(", ")
                 ));
             }
@@ -1033,7 +1115,7 @@ pub fn build(facts: &Facts, filter: &Filter) -> Result<Value, String> {
     let order = crate::tools::effective_transport_order(&facts.transports);
     let forbidden = facts.transports.forbidden();
     let mut text = format!(
-        "{} capabilities ({}); {} parity operations; {} deferred operations; transports {}",
+        "{} capabilities ({}); {} parity operations; {} deferred operations; {} unsupported operations; transports {}",
         rows.len(),
         counts
             .iter()
@@ -1043,6 +1125,7 @@ pub fn build(facts: &Facts, filter: &Filter) -> Result<Value, String> {
             .join(", "),
         parity.len(),
         deferred.len(),
+        unsupported.len(),
         crate::tools::transport_list(&order, " > "),
     );
     if !forbidden.is_empty() {
@@ -1093,6 +1176,7 @@ pub fn build(facts: &Facts, filter: &Filter) -> Result<Value, String> {
         "capabilities": rows,
         "parity": parity.iter().map(|op| parity_value(op, Some(facts))).collect::<Vec<_>>(),
         "deferred": deferred.iter().copied().map(deferred_value).collect::<Vec<_>>(),
+        "unsupported": unsupported.iter().copied().map(unsupported_value).collect::<Vec<_>>(),
     }))
 }
 
@@ -1466,5 +1550,22 @@ mod tests {
         facts.probe.cli_executable = Some("/very/secret/bin/ax".into());
         let text = summary(&facts).to_string();
         assert!(!text.contains("/very/secret"), "{text}");
+    }
+
+    /// P12-SV-F05: a remote caller gets the transports the host enforces,
+    /// not the warnings of the host's own configuration files.
+    #[test]
+    fn a_remote_answer_leaves_out_the_hosts_configuration_warnings() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"transports":{"rest":false,"no_such_key":1}}"#,
+        )
+        .unwrap();
+        let local = Facts::gather(dir.path(), Surface::Mcp);
+        assert!(!local.transport_warnings.is_empty());
+        let remote = Facts::gather(dir.path(), Surface::Remote);
+        assert!(remote.transport_warnings.is_empty());
+        assert!(!remote.transports.allows(Transport::Rest));
     }
 }

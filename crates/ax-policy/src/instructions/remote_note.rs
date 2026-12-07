@@ -4,10 +4,15 @@
 //!
 //! It replaces a hand-written sentence that said index and sync were
 //! unavailable remotely, while the registry serves `ax_sync` and `ax_index`
-//! to a caller with the admin grant. Every remotely served tool is named
-//! once, under the grant its tier needs; a tool whose actions need
-//! different grants (`ActionSpec::remote`) gets its actions listed; every
-//! other tool is named as not served remotely.
+//! to a caller with the admin grant. The note counts the remotely served
+//! tools per grant their tier needs, names the few tools whose actions need
+//! different grants (`ActionSpec::remote`) or a build feature, counts the
+//! tools no remote host serves, and points to `ax_capabilities` (and its
+//! REST route) for the full list per tool and action. It does not name
+//! every tool: server instructions travel with every session, so their size
+//! must not grow with the registry (P12-R07 F12, SV-F07;
+//! [`REMOTE_NOTE_MAX_BYTES`]). `tools/list` shows what the caller's own
+//! grants list.
 //!
 //! This is the one generator of the note (P12-R06 F1). [`remote_note_for`]
 //! takes the host build's feature predicate: a feature-gated tool whose
@@ -17,7 +22,9 @@
 
 use ax_capability::{ActionSpec, Capability, RemoteTier, CAPABILITIES};
 
-use super::sections;
+/// The most bytes the note may take in any build. The note travels in the
+/// server instructions of every remote session (P12-R07 F12, SV-F07).
+pub const REMOTE_NOTE_MAX_BYTES: usize = 2048;
 
 /// One group of the note: what a call needs, and the tools in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,11 +152,11 @@ pub fn not_remote() -> Vec<&'static str> {
         .collect()
 }
 
-/// Remotely served tools whose actions need different grants than the
-/// tier's default (deferred actions left out).
-fn per_action(cap: &Capability, feature_enabled: &dyn Fn(&str) -> bool) -> Option<String> {
+/// Whether a remotely served tool has actions that need different grants
+/// than its tier's default (deferred actions left out).
+fn per_action(cap: &Capability, feature_enabled: &dyn Fn(&str) -> bool) -> bool {
     if !built(cap, feature_enabled) || cap.actions.is_empty() {
-        return None;
+        return false;
     }
     let actions: Vec<&ActionSpec> = cap
         .actions
@@ -157,14 +164,16 @@ fn per_action(cap: &Capability, feature_enabled: &dyn Fn(&str) -> bool) -> Optio
         .filter(|a| ax_capability::deferred(cap.id, a.name).is_none())
         .collect();
     let default = tier_grant(cap.remote);
-    if actions.iter().all(|a| Some(a.remote) == default) {
-        return None;
+    !actions.iter().all(|a| Some(a.remote) == default)
+}
+
+/// `1 tool` or `n tools`.
+fn tools(n: usize) -> String {
+    if n == 1 {
+        "1 tool".to_string()
+    } else {
+        format!("{n} tools")
     }
-    Some(format!(
-        "`{}`: {}",
-        cap.id,
-        sections::action_grants(&actions)
-    ))
 }
 
 fn ticked(ids: &[&str]) -> String {
@@ -180,28 +189,30 @@ pub fn remote_note() -> String {
     remote_note_for(&|_| true)
 }
 
-/// The note a host whose build has `feature_enabled` serves: what it serves
-/// to whom, what it does not serve, how to discover it, and how the chat
-/// continues. One paragraph; `remote_instructions` in
+/// The note a host whose build has `feature_enabled` serves: how many
+/// tools it serves to whom, what it does not serve, where the full list
+/// is, and how the chat continues. One paragraph of at most
+/// [`REMOTE_NOTE_MAX_BYTES`]; `remote_instructions` in
 /// `ax-mcp/src/remote/server.rs` appends it after the project line.
 pub fn remote_note_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     let mut parts: Vec<String> = Vec::new();
     let groups: Vec<String> = tier_groups_for(feature_enabled)
         .iter()
-        .map(|g| format!("needs {}: {}", g.needs, ticked(&g.tools)))
+        .map(|g| format!("{}: {}", g.needs, tools(g.tools.len())))
         .collect();
     parts.push(format!(
-        "Served by this host, by the grant a call needs (from the capability registry): {}.",
+        "Served by this host, counted by the grant a call needs (from the capability registry): {}.",
         groups.join("; ")
     ));
-    let actions: Vec<String> = CAPABILITIES
+    let actions: Vec<&str> = CAPABILITIES
         .iter()
-        .filter_map(|c| per_action(c, feature_enabled))
+        .filter(|c| per_action(c, feature_enabled))
+        .map(|c| c.id)
         .collect();
     if !actions.is_empty() {
         parts.push(format!(
-            "Per action, the grant each needs: {}.",
-            actions.join("; ")
+            "Actions that need another grant than their tool's: {}.",
+            ticked(&actions)
         ));
     }
     let gated: Vec<String> = CAPABILITIES
@@ -226,8 +237,8 @@ pub fn remote_note_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         ));
     }
     parts.push(format!(
-        "Not served remotely (use the local ax MCP server or the CLI on the project's machine): {}.",
-        ticked(&not_remote())
+        "{} are not served remotely (use the local ax MCP server or the CLI on the project's machine).",
+        tools(not_remote().len())
     ));
     if let Some(cap) = ax_capability::get(super::reference::cli::CAPABILITIES_TOOL) {
         let route = cap
@@ -235,7 +246,7 @@ pub fn remote_note_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
             .map(|r| format!(" or `{} {}`", r.methods.join("|"), r.path))
             .unwrap_or_default();
         parts.push(format!(
-            "`{}`{route} reports what your own grants allow here and the resolved transport order; it only reports, so switch transports yourself.",
+            "`{}`{route} lists every tool and action with the grant it needs, reports what your own grants allow here and the resolved transport order; it only reports, so switch transports yourself. `tools/list` shows the tools your grants list.",
             cap.id
         ));
     }
@@ -269,8 +280,9 @@ mod tests {
         &rest[..rest.find(". ").unwrap_or(rest.len())]
     }
 
-    /// The note matches the registry tiers: every remotely served tool once
-    /// in the group of its tier, every other tool once as not served.
+    /// The tier groups match the registry tiers: every remotely served tool
+    /// once in the group of its tier, every other tool once as not served;
+    /// the note counts them per group and names none of them.
     #[test]
     fn the_note_matches_the_registry_tiers() {
         let groups = tier_groups();
@@ -299,50 +311,76 @@ mod tests {
         let served = sentence(&note, "Served by this host");
         for group in &groups {
             assert!(
-                served.contains(&format!("needs {}: {}", group.needs, ticked(&group.tools))),
-                "{}",
+                served.contains(&format!("{}: {}", group.needs, tools(group.tools.len()))),
+                "{}: {served}",
                 group.needs
             );
         }
-        let served_ids: BTreeSet<&str> = ids(served).into_iter().collect();
-        let expected: BTreeSet<&str> = CAPABILITIES
-            .iter()
-            .filter(|c| c.served_remotely())
-            .map(|c| c.id)
-            .collect();
-        assert_eq!(served_ids, expected);
-        let local: BTreeSet<&str> = ids(sentence(&note, "Not served remotely"))
-            .into_iter()
-            .collect();
-        let expected_local: BTreeSet<&str> = not_remote().into_iter().collect();
-        assert_eq!(local, expected_local);
+        assert!(ids(served).is_empty(), "{served}");
+        let local = sentence(&note, &format!("{} are not", tools(not_remote().len())));
+        assert!(local.contains("are not served remotely"), "{local}");
+        assert!(ids(local).is_empty(), "{local}");
+    }
+
+    /// P12-R07 F12, SV-F07: the note counts instead of naming every tool,
+    /// stays under its ceiling in every build, and points to the full list.
+    #[test]
+    fn the_note_is_bounded_and_points_to_the_full_list() {
+        let none = |_: &str| false;
+        for note in [remote_note(), remote_note_for(&none)] {
+            assert!(
+                note.len() <= REMOTE_NOTE_MAX_BYTES,
+                "{} bytes: {note}",
+                note.len()
+            );
+            assert!(
+                note.contains("lists every tool and action with the grant it needs"),
+                "{note}"
+            );
+            // Only the tools the note must single out are named.
+            let named: BTreeSet<&str> = ids(&note)
+                .into_iter()
+                .filter(|id| *id != super::super::reference::cli::CAPABILITIES_TOOL)
+                .collect();
+            let singled_out: BTreeSet<&str> = CAPABILITIES
+                .iter()
+                .filter(|c| c.feature.is_some() || per_action(c, &|_| true))
+                .map(|c| c.id)
+                .collect();
+            assert!(named.is_subset(&singled_out), "{named:?}");
+            assert!(named.len() < CAPABILITIES.len() / 4, "{named:?}");
+        }
     }
 
     /// The sentence it replaces called index and sync unavailable remotely;
-    /// the registry serves them to the admin grant.
+    /// the registry serves them to the admin grant, which the note counts.
     #[test]
-    fn index_and_sync_are_named_where_the_registry_serves_them() {
+    fn index_and_sync_are_counted_where_the_registry_serves_them() {
         let note = remote_note();
         assert!(!note.contains("unavailable remotely"), "{note}");
-        let admin = sentence(&note, "Served by this host");
+        let admin_groups: Vec<TierGroup> = tier_groups()
+            .into_iter()
+            .filter(|g| g.needs.starts_with("the admin grant"))
+            .collect();
         for id in ["ax_sync", "ax_index"] {
             assert!(
                 ax_capability::get(id).is_some_and(|c| c.remote.is_admin()),
                 "{id}"
             );
-            assert!(admin.contains(&format!("`{id}`")), "{id}");
+            assert!(admin_groups.iter().any(|g| g.tools.contains(&id)), "{id}");
         }
     }
 
     /// Learned memory reads with any project grant although the tool is in
-    /// the admin tier (`ActionSpec::remote`).
+    /// the admin tier (`ActionSpec::remote`): the note names it, and
+    /// discovery lists the grant per action.
     #[test]
     fn per_action_grants_are_named() {
         let note = remote_note();
-        let per_action = sentence(&note, "Per action");
-        assert!(per_action.contains("`ax_learned_memory`: any project grant for `status`"));
-        assert!(per_action.contains("`ax_offline`: the write grant for `status`"));
-        // A tool whose actions all need the tier's grant is not repeated.
+        let per_action = sentence(&note, "Actions that need another grant");
+        assert!(per_action.contains("`ax_learned_memory`"), "{per_action}");
+        assert!(per_action.contains("`ax_offline`"), "{per_action}");
+        // A tool whose actions all need the tier's grant is not named.
         assert!(!per_action.contains("`ax_specs`"), "{per_action}");
         assert!(!per_action.contains("`ax_session`"), "{per_action}");
     }

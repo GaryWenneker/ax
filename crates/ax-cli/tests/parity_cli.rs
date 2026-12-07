@@ -30,11 +30,14 @@ fn ax_json(root: &std::path::Path, args: &[&str]) -> Value {
     serde_json::from_str(&out).unwrap_or_else(|e| panic!("not JSON ({e}): {out}\nstderr {err}"))
 }
 
-/// `(proposed CLI words, deferral message)` of every deferred operation
-/// (`ax_capability::DEFERRED_OPERATIONS`, as discovery lists them).
+/// `(proposed CLI words, message)` of every operation that is not built:
+/// the deferred ones (`ax_capability::DEFERRED_OPERATIONS`) and the
+/// unsupported ones (`UNSUPPORTED_OPERATIONS`, P12-SV-F02), as discovery
+/// lists them.
 fn deferred() -> Vec<(String, String)> {
     let list: Vec<(String, String)> = capabilities::deferred_operations()
         .iter()
+        .chain(capabilities::unsupported_operations().iter())
         .map(|d| {
             (
                 d["proposedCli"].as_str().unwrap().to_string(),
@@ -66,6 +69,10 @@ fn the_parity_json_is_the_mcp_parity_matrix() {
     assert_eq!(
         answer["deferred"],
         Value::Array(capabilities::deferred_operations())
+    );
+    assert_eq!(
+        answer["unsupported"],
+        Value::Array(capabilities::unsupported_operations())
     );
 
     let (status, out, err) = ax(dir.path(), &["instructions", "--parity"]);
@@ -148,6 +155,14 @@ fn a_deferred_phrase_answers_unsupported_with_exit_3() {
             assert!(out.is_empty(), "{out}");
         }
     }
+
+    // P12-SV-F03: a leading flag does not turn it into a usage error.
+    let (proposed, message) = deferred().remove(0);
+    let mut args = vec!["--json"];
+    args.extend(proposed.split_whitespace());
+    let (status, _, err) = ax(dir.path(), &args);
+    assert_eq!(status, 3, "ax --json {proposed}: {err}");
+    assert!(err.contains(&message), "ax --json {proposed}: {err}");
 
     // A real usage error is still clap's (exit 2).
     let (status, _, err) = ax(dir.path(), &["learned-memory", "no-such-word"]);

@@ -158,7 +158,7 @@ fn learned_memory_lines(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     let deferred = sections::deferred_text(cap.id, Transport::Cli);
     if !deferred.is_empty() {
         out.push_str(&format!(
-            "- Deferred operations of {}, not built (no such command exists; ax answers `{}`, exit {}): {deferred}.\n",
+            "- Operations of {} that are not built (no such command exists; ax answers `{}`, exit {}): {deferred}.\n",
             cap.id,
             DEFERRED_ERROR.as_str(),
             DEFERRED_ERROR.cli_exit_code()

@@ -49,9 +49,18 @@ project.
 `POST` sends the tool's arguments as a JSON object body
 (`Content-Type: application/json`), under the argument names of its MCP
 `inputSchema`. `GET` runs a tool or action that only reads, with the
-arguments as query parameters. A call that writes needs `POST`. The reply
-is 200 with the tool's `structuredContent`, or `{"text": "<text>"}` when the
-tool has none.
+arguments as query parameters. A call that writes needs `POST`. `HEAD` is
+`GET` without a body: it never runs a write (a call that writes answers
+405).
+
+The reply is 200 with the tool's whole `structuredContent` (the REST
+adapter always gets the full result, never the lean projection an MCP
+client may get) plus the reply text as `text`. When the tool's own
+structured result has a `text` field that differs, the reply text is in
+`contentText` instead. The reply text carries the rule, skill, memory and
+source bodies an MCP client reads. A tool without structured content
+answers `{"text": "<text>"}`. A large reply can be a context-cache stub with
+a `contextCacheId`: `ax_expand` with that id returns the rest.
 
 ```bash
 # The token comes from the environment, never from this file.
@@ -74,12 +83,31 @@ session and turn ids you have when you switch to REST from MCP or the CLI.
 
 ### Idempotency-Key
 
-`Idempotency-Key: <key>` on the generic route is passed as `operationId` to
-a tool whose arguments have one (`ax_remember`, `ax_spec_plan`,
-`ax_spec_revise`, `ax_spec_amend`, where served). A retry with the same key
-then takes effect once. An `operationId` in the body that differs from the
-key is refused with 400 `invalid`. On other tools the header gives no
-replay protection, so never retry a write automatically.
+`Idempotency-Key: <key>` on the generic route holds 1 to 128 letters,
+digits, `.`, `_` or `-`, the rule of an operation id. Any other key is
+refused with 400 `invalid`.
+
+The key is passed as `operationId` to a tool whose arguments have one
+(`ax_remember`, `ax_spec_plan`, `ax_spec_revise`, `ax_spec_amend`, where
+served). A retry with the same key and the same request then takes effect
+once. The host binds a key to the first request that succeeded with it,
+per credential and project. The same key with a different request is
+refused with 409 `conflict`, and an `operationId` in the body that differs
+from the key with 400 `invalid`. The binding is kept in memory for the
+last 4096 keys; after a restart of the host a reused key replays the first
+result, as the operation ledger records it.
+
+A tool without an `operationId` accepts the key only for a call that is
+idempotent anyway. On any other call it answers 400 `invalid`: the header
+gives no replay protection there, so never retry a write automatically.
+
+### Transports setting
+
+The host enforces the project's `transports` setting (`ax.json`, and
+`~/.ax/config.json` on the host). When it forbids REST, the generic route,
+the capabilities route and the dedicated REST routes of that project answer
+403 `prohibited`. Discovery over MCP reports REST as forbidden there. The
+MCP route is not affected.
 
 ## Status codes
 
@@ -100,22 +128,30 @@ of its code from the stable error taxonomy (`ErrorCode::http_status`):
 | `timeout_uncertain` | 504 | 11 |
 | `internal` | 500 | 1 |
 
-A tool the host does not serve answers 404 with `unsupported`; a deferred
-operation answers 501 `unsupported` with the step it is deferred to. A
-refusal before the tool runs (token, grant, client scope, origin, project,
-rate, re-index) answers as on the MCP route. The MCP route keeps its own
+A tool the host does not serve answers 404 with `unsupported`. A deferred
+operation answers 501 `unsupported` with the step it is deferred to, and an
+unsupported operation with why it is not built. Both answer so for every
+caller, before any grant check. A refusal before the tool runs (token,
+grant, client scope, origin, project, rate, re-index) answers as on the MCP
+route. The MCP route keeps its own
 statuses: a failed tool there is `isError: true` in a 200 reply. The
 intelligence route keeps its own status table for compatibility.
 
 Retry only an idempotent call (a read over `GET`, or a tool the reference
-lists as idempotent) and only on 429, 503, or 504 without
-`"running": true`, with exponential backoff. After 504 `timeout_uncertain`,
-read the state before you do anything else.
+lists as idempotent). Retry only on 429, on a 503 whose `error.code` is
+`unavailable` (or a 503 with `"reindexing": true`), or on 504 without
+`"running": true`, with exponential backoff. `disabled` and `unavailable`
+share 503, so the code decides: never retry a 503 `disabled`, because the
+capability is switched off by configuration. After 504
+`timeout_uncertain`, read the state before you do anything else.
 
-## Deferred operations
+## Operations that are not built
 
 These `ax_learned_memory` operations are not built. Every transport answers
-them with `unsupported` (CLI exit 3, HTTP 501) and the reason:
+them with `unsupported` (CLI exit 3, HTTP 501) and the reason, for every
+caller and before any grant check.
+
+Deferred operations, planned for a later step:
 
 | Action | Proposed CLI | Deferred to | Reason |
 |---|---|---|---|
@@ -123,6 +159,12 @@ them with `unsupported` (CLI exit 3, HTTP 501) and the reason:
 | `query` | `ax learned-memory query` | P10 | feasibility not measured (OD-26) |
 | `benchmark` | `ax learned-memory benchmark` | P15 | feasibility not measured (OD-26) |
 | `enable`, `disable` | `ax learned-memory enable\|disable` | P13.A | the machine configuration and AX Admin switch learned memory on, not an agent call (ADR-007) |
-| `doctor` | `ax learned-memory doctor` | P12.A | not built: `status` and `hardware` report what a doctor would |
+
+Unsupported operations, not built and not planned (discovery lists them as
+`unsupported`, not `deferred`):
+
+| Action | Proposed CLI | Reason |
+|---|---|---|
+| `doctor` | `ax learned-memory doctor` | `status` and `hardware` report what a doctor would (P12 decision 3) |
 
 The proposed CLI words are not commands yet.

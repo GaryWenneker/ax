@@ -11,7 +11,7 @@
 
 use ax_capability::actions::{ActionSpec, RemoteGrant, LEARNED_MEMORY_ACTIONS};
 use ax_capability::deferred::DEFERRED_ERROR;
-use ax_capability::{DeferredOperation, ErrorCode, DEFERRED_OPERATIONS};
+use ax_capability::{DeferredOperation, ErrorCode, DEFERRED_OPERATIONS, UNSUPPORTED_OPERATIONS};
 
 use super::audience::{Audience, Audiences};
 use super::{reference, workflow, Transport};
@@ -463,22 +463,37 @@ pub(crate) fn deferred_groups(capability: &str) -> Vec<DeferredGroup> {
     groups
 }
 
-/// The deferred operations of `capability` for `transport`: by action name
-/// (MCP and REST) or by the proposed command words (CLI; not in backticks,
-/// because no such command exists), each group with its step and reason.
+/// The operations of `capability` that are not built, for `transport`: by
+/// action name (MCP and REST) or by the proposed command words (CLI; not in
+/// backticks, because no such command exists). The deferred ones in groups
+/// with their step and reason, then the unsupported ones (P12-SV-F02) with
+/// their reason.
 pub(crate) fn deferred_text(capability: &str, transport: Transport) -> String {
+    let name = |action: &str, proposed_cli: &str| match transport {
+        Transport::Cli => format!("ax {proposed_cli}"),
+        Transport::Mcp | Transport::Rest => ticked(action),
+    };
     deferred_groups(capability)
         .iter()
         .map(|(step, reason, ops)| {
             let names: Vec<String> = ops
                 .iter()
-                .map(|op| match transport {
-                    Transport::Cli => format!("ax {}", op.proposed_cli),
-                    Transport::Mcp | Transport::Rest => ticked(op.action),
-                })
+                .map(|op| name(op.action, op.proposed_cli))
                 .collect();
             format!("{} (deferred to {step}: {reason})", listing_of(&names))
         })
+        .chain(
+            UNSUPPORTED_OPERATIONS
+                .iter()
+                .filter(|u| u.capability == capability)
+                .map(|u| {
+                    format!(
+                        "{} (unsupported, not planned: {})",
+                        name(u.action, u.proposed_cli),
+                        u.reason
+                    )
+                }),
+        )
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -1619,6 +1634,23 @@ mod tests {
                     );
                 } else {
                     assert!(!text.contains(&step), "{label}: {step}");
+                }
+            }
+            // P12-SV-F02: an unsupported operation (`doctor`) is named as
+            // unsupported with its reason, never as deferred to a step.
+            for op in UNSUPPORTED_OPERATIONS
+                .iter()
+                .filter(|u| u.capability == LEARNED_MEMORY_TOOL)
+            {
+                let named = match transport {
+                    Transport::Cli => format!("ax {}", op.proposed_cli),
+                    _ => format!("`{}`", op.action),
+                };
+                let why = format!("{named} (unsupported, not planned: {})", op.reason);
+                if part == LearnedPart::Base {
+                    assert!(text.contains(&why), "{label}: {why}");
+                } else {
+                    assert!(!text.contains(&why), "{label}: {why}");
                 }
             }
         }

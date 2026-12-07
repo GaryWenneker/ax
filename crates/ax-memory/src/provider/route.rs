@@ -32,7 +32,7 @@ use sqlx::SqlitePool;
 
 use ax_utils::errors::AxError;
 
-use super::config::load;
+use super::config::{load, LoadedConfig};
 use super::{
     elapsed_ms, Attempt, AttemptStatus, CallerScope, CancelToken, HybridProvider, LexicalProvider,
     MemoryProvider, MemoryProvidersConfig, ProviderExecutor, ProviderKind, ProviderQuery,
@@ -155,10 +155,7 @@ impl Router {
     /// [`ResolvedProject::for_host`]).
     pub fn load(root: &Path, host_project_id: Option<&str>) -> Option<Self> {
         let machine = machine_config_path();
-        let loaded = load(machine.as_deref(), root);
-        for warning in &loaded.warnings {
-            tracing::debug!("memoryProviders: {warning}");
-        }
+        let loaded = load_cached(machine.as_deref(), root);
         if !loaded.config.enabled {
             return None;
         }
@@ -197,6 +194,75 @@ impl Router {
 /// `~/.ax/config.json` (honouring `AX_HOME_DIR`).
 fn machine_config_path() -> Option<PathBuf> {
     ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json"))
+}
+
+/// One version of a configuration file: `None` when it does not exist,
+/// otherwise its modification time and length.
+type FileStamp = Option<(std::time::SystemTime, u64)>;
+
+/// A file changed less than this long ago is read again on every call: on
+/// a filesystem with coarse modification times a same-length edit within
+/// that window would otherwise keep the old settings (as
+/// `ax_offline::config::load_transports` does).
+const CONFIG_SETTLE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The stamp of a configuration file, or `Err` when it may not be cached:
+/// its metadata cannot be read for another reason than absence, or it
+/// changed within [`CONFIG_SETTLE`] (or in the future).
+fn config_stamp(path: &Path) -> Result<FileStamp, ()> {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let modified = meta.modified().map_err(|_| ())?;
+            if !modified.elapsed().is_ok_and(|age| age >= CONFIG_SETTLE) {
+                return Err(());
+            }
+            Ok(Some((modified, meta.len())))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// [`load`] with its warnings logged.
+fn read_config(machine: Option<&Path>, root: &Path) -> LoadedConfig {
+    let loaded = load(machine, root);
+    for warning in &loaded.warnings {
+        tracing::debug!("memoryProviders: {warning}");
+    }
+    loaded
+}
+
+/// The routing configuration of the project at `root`, parsed again only
+/// when the machine file or the project's `ax.json` changed (modification
+/// time and length, or a file that appeared or went away). Routing is off by
+/// default and preflight, the hottest path, asks on every turn: without
+/// this, every call would open and parse both files to learn nothing
+/// changed (P12-R07 F08). A file whose stamp cannot be cached is read on
+/// every call, as before.
+fn load_cached(machine: Option<&Path>, root: &Path) -> LoadedConfig {
+    type Key = (Option<PathBuf>, PathBuf);
+    type Entry = ((FileStamp, FileStamp), LoadedConfig);
+    static CACHE: OnceLock<Mutex<HashMap<Key, Entry>>> = OnceLock::new();
+    let machine_stamp = machine.map(config_stamp).transpose();
+    let project_stamp = config_stamp(&root.join("ax.json"));
+    let (Ok(machine_stamp), Ok(project_stamp)) = (machine_stamp, project_stamp) else {
+        return read_config(machine, root);
+    };
+    let stamps = (machine_stamp.flatten(), project_stamp);
+    let key: Key = (machine.map(Path::to_path_buf), root.to_path_buf());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(cache) = cache.lock() {
+        if let Some((seen, loaded)) = cache.get(&key) {
+            if *seen == stamps {
+                return loaded.clone();
+            }
+        }
+    }
+    let loaded = read_config(machine, root);
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(key, (stamps, loaded.clone()));
+    }
+    loaded
 }
 
 /// The configuration routing runs with: only [`ROUTED_KINDS`], in the
@@ -795,6 +861,46 @@ mod tests {
         assert_eq!(learned.availability_checks(), 0);
         // The real learned provider is not routable either.
         assert!(!routable(&crate::provider::LearnedProvider::new()));
+    }
+
+    #[test]
+    fn the_cached_configuration_follows_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let machine = dir.path().join("config.json");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        let write = |text: &str, modified: std::time::SystemTime| {
+            std::fs::write(&machine, text).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&machine)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        };
+        // No file: off, from the cache on the second call too.
+        assert!(!load_cached(Some(&machine), &project).config.enabled);
+        assert!(!load_cached(Some(&machine), &project).config.enabled);
+        // A settled file that switches routing on is read once it appears.
+        write(r#"{ "memoryProviders": { "enabled": true } }"#, old);
+        assert!(load_cached(Some(&machine), &project).config.enabled);
+        assert!(load_cached(Some(&machine), &project).config.enabled);
+        // A fresh edit is read at once, whatever the cache holds.
+        write(
+            r#"{ "memoryProviders": { "enabled": false } }"#,
+            std::time::SystemTime::now(),
+        );
+        assert!(!load_cached(Some(&machine), &project).config.enabled);
+        // Settled again with another stamp: the new content.
+        write(
+            r#"{ "memoryProviders": { "enabled": true } }"#,
+            old + std::time::Duration::from_secs(1),
+        );
+        assert!(load_cached(Some(&machine), &project).config.enabled);
+        // Gone: off again.
+        std::fs::remove_file(&machine).unwrap();
+        assert!(!load_cached(Some(&machine), &project).config.enabled);
     }
 
     #[test]

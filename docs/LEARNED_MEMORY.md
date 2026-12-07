@@ -258,7 +258,14 @@ words are not commands yet.
 | `benchmark` | `ax learned-memory benchmark` | P15 | feasibility not measured (OD-26) |
 | `enable` | `ax learned-memory enable` | P13.A | the machine configuration and AX Admin switch learned memory on, not an agent call (ADR-007) |
 | `disable` | `ax learned-memory disable` | P13.A | as `enable` |
-| `doctor` | `ax learned-memory doctor` | P12.A | not built: `status` and `hardware` report what a doctor would |
+
+`doctor` (`ax learned-memory doctor`) is unsupported rather than deferred:
+it is not built and not planned, because `status` and `hardware` report
+what a doctor would (P12 decision 3; `ax_capability::UNSUPPORTED_OPERATIONS`).
+It answers the same `unsupported` code (CLI exit 3, HTTP 501), and
+discovery lists it under `unsupported`. Both kinds answer so for every
+caller, before any grant check, and the CLI finds the words after leading
+global flags (`ax --json learned-memory doctor` exits 3).
 
 Runs happen only when asked; nothing schedules them yet.
 

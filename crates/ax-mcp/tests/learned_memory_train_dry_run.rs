@@ -1,8 +1,9 @@
 //! `ax_learned_memory` in P12 (AX-SPEC-INTELLIGENCE-001 P12.C, round
 //! P12-R03), called in process:
 //! - a deferred operation (`DEFERRED_OPERATIONS`: models, query, benchmark,
-//!   enable, disable, doctor) fails with taxonomy `unsupported` and its
-//!   deferral message, before any gate, locally and remotely;
+//!   enable, disable) fails with taxonomy `unsupported` and its deferral
+//!   message, before any gate, locally and remotely; so does the
+//!   unsupported `doctor` (`UNSUPPORTED_OPERATIONS`, P12-SV-F02);
 //! - `train` with `dryRun: true` returns the plan of
 //!   `ax learned-memory train --dry-run` and starts no job; the training
 //!   gate and the hardware-override refusal apply as without `dryRun`; a
@@ -14,7 +15,7 @@ mod common;
 
 use ax_mcp::offline_tool::{remote_submitter, with_remote_caller};
 use ax_mcp::tools::{error_code_for, ErrorCode, ToolHandler};
-use ax_remote_client::capability::DEFERRED_OPERATIONS;
+use ax_remote_client::capability::{DEFERRED_OPERATIONS, UNSUPPORTED_OPERATIONS};
 use serde_json::{json, Value};
 
 /// Verified, eligible decision memories `(id, body)` (as in
@@ -114,6 +115,20 @@ async fn deferred_are_unsupported(ax: &mut ax_core::Ax) {
             "{error}"
         );
         assert!(error.contains(deferred.step), "{error}");
+    }
+    for unsupported in UNSUPPORTED_OPERATIONS {
+        let error = refused(ax, json!({ "action": unsupported.action })).await;
+        assert_eq!(
+            error,
+            format!("unsupported: {}", unsupported.message()),
+            "{}",
+            unsupported.action
+        );
+        assert_eq!(
+            error_code_for("ax_learned_memory", &error),
+            Some(ErrorCode::Unsupported),
+            "{error}"
+        );
     }
 }
 

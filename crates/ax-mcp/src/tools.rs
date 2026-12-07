@@ -506,13 +506,10 @@ pub fn error_code_for(tool: &str, message: &str) -> Option<ErrorCode> {
         }
     }
     if tool == "ax_learned_memory" {
-        // A deferred operation (P12 decision 3) reads
-        // `unsupported: <DeferredOperation::message>`.
+        // An operation that is not built (P12 decision 3: deferred, or
+        // unsupported such as `doctor`) reads `unsupported: <message>`.
         if let Some(text) = message.strip_prefix("unsupported: ") {
-            if ax_remote_client::capability::DEFERRED_OPERATIONS
-                .iter()
-                .any(|deferred| text.starts_with(&deferred.message()))
-            {
+            if ax_remote_client::capability::deferred::is_refused_message(text) {
                 return Some(ax_remote_client::capability::deferred::DEFERRED_ERROR);
             }
         }
@@ -6482,9 +6479,9 @@ fn learned_memory_status_text(report: &ax_knowledge::StatusReport) -> String {
 /// plan of `ax learned-memory train --dry-run` (`training::train_plan`: no
 /// job store, lock or process); a remote answer leaves out its local paths.
 ///
-/// A deferred operation (`ax_remote_client::capability::DEFERRED_OPERATIONS`,
-/// P12 decision 3) is no action: naming one fails with
-/// `unsupported: <DeferredOperation::message>` before any gate.
+/// An operation that is not built (`ax_remote_client::capability::
+/// DEFERRED_OPERATIONS` and `UNSUPPORTED_OPERATIONS`, P12 decision 3) is no
+/// action: naming one fails with `unsupported: <message>` before any gate.
 async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     use ax_knowledge::service::{self, ServiceCaller};
     use ax_knowledge::{ConflictState, KnowledgeError, Locations, RunOptions};
@@ -6530,8 +6527,8 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or("status");
-    if let Some(deferred) = ax_remote_client::capability::deferred_learned_memory_action(action) {
-        return Err(format!("unsupported: {}", deferred.message()));
+    if let Some(message) = ax_remote_client::capability::refused_learned_memory_action(action) {
+        return Err(format!("unsupported: {message}"));
     }
     let (text, value) = match action {
         "status" => {
@@ -7017,6 +7014,16 @@ mod tests {
         use ax_remote_client::capability::DEFERRED_OPERATIONS;
         for deferred in DEFERRED_OPERATIONS {
             let text = format!("unsupported: {}", deferred.message());
+            assert_eq!(
+                error_code_for("ax_learned_memory", &text),
+                Some(ErrorCode::Unsupported),
+                "{text}"
+            );
+        }
+        // P12-SV-F02: `doctor` is unsupported, not deferred, and answers
+        // the same code.
+        for unsupported in ax_remote_client::capability::UNSUPPORTED_OPERATIONS {
+            let text = format!("unsupported: {}", unsupported.message());
             assert_eq!(
                 error_code_for("ax_learned_memory", &text),
                 Some(ErrorCode::Unsupported),

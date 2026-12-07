@@ -43,28 +43,54 @@ use serde::Serialize;
 
 use super::resolve_project_root;
 
-/// The `unsupported` answer to a deferred `ax learned-memory` operation
-/// (`ax_capability::DEFERRED_OPERATIONS`), for the command line `args`
-/// (`args[0]` is the program). `None` for any other command line.
+/// The `unsupported` answer to an `ax learned-memory` operation that is not
+/// built: a deferred one (`ax_capability::DEFERRED_OPERATIONS`) or an
+/// unsupported one (`ax_capability::UNSUPPORTED_OPERATIONS`, `doctor`), for
+/// the command line `args` (`args[0]` is the program). `None` for any other
+/// command line.
 ///
-/// The deferred words are no clap subcommand (P12 decision 3), so clap
-/// would call them a usage error (exit 2); `main` asks this first when
-/// parsing fails and exits 3 with the deferral message instead (P12-R06
-/// F2). The words directly after `learned-memory`, up to the first flag,
-/// are matched: two words (`models list`) before one (`query`).
+/// The words are no clap subcommand (P12 decision 3), so clap would call
+/// them a usage error (exit 2); `main` asks this first when parsing fails
+/// and exits 3 with the message instead (P12-R06 F2). Flags before
+/// `learned-memory` and before the operation words are skipped
+/// (`ax --json learned-memory query`, P12-SV-F03); a help or version flag
+/// there keeps clap's own answer. The words up to the next flag are
+/// matched: two words (`models list`) before one (`query`).
 pub fn deferred_message(args: &[String]) -> Option<String> {
-    if args.get(1).map(String::as_str) != Some("learned-memory") {
-        return None;
+    let asks_help = |word: &str| matches!(word, "-h" | "--help" | "-V" | "--version");
+    let mut rest = args.iter().skip(1).map(String::as_str);
+    loop {
+        let word = rest.next()?;
+        if asks_help(word) {
+            return None;
+        }
+        if word.starts_with('-') {
+            continue;
+        }
+        if word != "learned-memory" {
+            return None;
+        }
+        break;
     }
-    let words: Vec<&str> = args[2..]
-        .iter()
-        .map(String::as_str)
-        .take_while(|word| !word.starts_with('-'))
-        .take(2)
-        .collect();
+    let mut words: Vec<&str> = Vec::new();
+    for word in rest {
+        if word.starts_with('-') {
+            if !words.is_empty() {
+                break;
+            }
+            if asks_help(word) {
+                return None;
+            }
+            continue;
+        }
+        words.push(word);
+        if words.len() == 2 {
+            break;
+        }
+    }
     (1..=words.len()).rev().find_map(|n| {
         let phrase = format!("learned-memory {}", words[..n].join(" "));
-        ax_mcp::capabilities::deferred_by_cli(&phrase).map(|op| op.message())
+        ax_mcp::capabilities::refused_by_cli(&phrase)
     })
 }
 
@@ -1406,7 +1432,8 @@ mod tests {
     }
 
     /// P12-R06 F2: every deferred phrase answers its deferral message; a
-    /// real subcommand, a partial phrase or another command does not.
+    /// real subcommand, a partial phrase, another command or a help flag
+    /// does not.
     #[test]
     fn deferred_phrases_answer_their_message() {
         for (text, action) in [
@@ -1418,18 +1445,29 @@ mod tests {
             ("ax learned-memory benchmark", "benchmark"),
             ("ax learned-memory enable", "enable"),
             ("ax learned-memory disable", "disable"),
-            ("ax learned-memory doctor", "doctor"),
+            // P12-SV-F03: leading flags are skipped.
+            ("ax --json learned-memory query", "query"),
+            ("ax learned-memory --json query", "query"),
+            ("ax --json learned-memory --json models list", "models_list"),
         ] {
             let message = deferred_message(&line(text)).unwrap_or_else(|| panic!("{text}"));
             assert!(message.contains(&format!("`{action}`")), "{text}: {message}");
             assert!(message.contains("deferred to"), "{message}");
         }
+        // P12-SV-F02: `doctor` is unsupported, not deferred, and still
+        // answers (exit 3).
+        let message = deferred_message(&line("ax learned-memory doctor")).expect("doctor");
+        assert!(message.contains("`doctor`"), "{message}");
+        assert!(message.contains("is not supported"), "{message}");
+        assert!(!message.contains("deferred to"), "{message}");
         for text in [
             "ax learned-memory status",
             "ax learned-memory models",
-            "ax learned-memory --json query",
             "ax memory query",
             "ax query learned-memory query",
+            "ax --json memory query",
+            "ax --help learned-memory query",
+            "ax learned-memory --help query",
             "ax",
         ] {
             assert_eq!(deferred_message(&line(text)), None, "{text}");

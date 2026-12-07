@@ -838,6 +838,21 @@ async fn call_tool_and_wrap_as(
     }
 }
 
+/// The `tools/call` reply to an operation that is not built: `action` of
+/// `tool` is a deferred or unsupported operation
+/// (`ax_remote_client::capability::deferred::refused_operation`). The same
+/// `isError` reply the tool gives itself (`unsupported: <message>` with the
+/// `unsupported` error data), so the remote host can answer it before any
+/// grant check (P12-R07 F04, SV-F04). `None` for any other call.
+pub(crate) fn refused_operation_reply(tool: &str, args: &Value) -> Option<Value> {
+    let action = args.get("action").and_then(Value::as_str)?;
+    let message = ax_remote_client::capability::deferred::refused_operation(tool, action.trim())?;
+    let mut value = json!({ "error": format!("unsupported: {message}") });
+    value[crate::tools::ERROR_DATA_KEY] =
+        ax_remote_client::capability::deferred::DEFERRED_ERROR.mcp_error_data();
+    Some(wrap_call_tool_result(value, true))
+}
+
 /// MCP `tools/call` must return `{ content: [{ type, text }], structuredContent?, isError? }`.
 /// Raw JSON objects are invisible in strict clients (VS Code / Antigravity) and may not reach the model.
 fn wrap_call_tool_result(value: Value, is_error: bool) -> Value {
@@ -934,10 +949,17 @@ pub(crate) enum StructuredMode {
 /// "matchedRules: 23" and never the rules, so these clients get text only.
 const STRUCTURED_FIRST_CLIENTS: &[&str] = &["claude"];
 
+/// The client name of the remote REST adapter (`remote::tools_rest`). Its
+/// answer is the structured content plus the reply text, so it always gets
+/// the whole result: a Lean projection would leave a REST caller the counts
+/// and ids without the rule, skill, memory or source bodies (P12-R07 F01).
+pub(crate) const REST_CLIENT: &str = "ax-rest";
+
 /// `full` is `AX_MCP_FULL`; `choice` is `AX_MCP_STRUCTURED` (`off` or `lean`),
-/// which overrides the per-client default. Any other value is ignored.
+/// which overrides the per-client default. Any other value is ignored. The
+/// REST adapter ([`REST_CLIENT`]) is always `Full`.
 pub(crate) fn structured_mode(client: &str, full: bool, choice: Option<&str>) -> StructuredMode {
-    if full {
+    if full || client.eq_ignore_ascii_case(REST_CLIENT) {
         return StructuredMode::Full;
     }
     match choice
@@ -1014,6 +1036,9 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
             "policyError": value.get("policyError"),
             "policyFreshness": value.get("policyFreshness"),
             "timings": value.get("timings"),
+            // P12.E routing metadata (absent while routing is off): small,
+            // and the only place a fallback shows (P12-R07 F09).
+            "providers": value.get("providers"),
         })),
         // Summary text is in content.text; keep structured stats for scripts.
         "ax_status" => Some(json!({
@@ -1294,6 +1319,22 @@ mod wrap_tests {
         assert!(lean.get("captureProposal").is_some());
     }
 
+    /// P12-R07 F09: the routing `providers` metadata survives the lean
+    /// preflight and recall projections (null, so dropped on the wire, while
+    /// routing is off).
+    #[test]
+    fn lean_preflight_and_recall_keep_the_routing_providers() {
+        let providers = json!({ "order": ["hybrid", "lexical"], "fallback": true });
+        let preflight = json!({ "inject": "<ax_policy>x</ax_policy>", "providers": providers });
+        let lean = lean_structured("ax_preflight", &preflight).expect("preflight");
+        assert_eq!(lean["providers"], providers);
+        let recall = json!({ "matches": [], "providers": providers });
+        let lean = lean_structured("ax_recall", &recall).expect("recall");
+        assert_eq!(lean["providers"], providers);
+        let off = lean_structured("ax_preflight", &json!({ "inject": "x" })).expect("preflight");
+        assert!(off["providers"].is_null());
+    }
+
     #[test]
     fn lean_data_tools_omit_structured() {
         assert!(lean_structured("ax_search", &json!({ "results": [] })).is_none());
@@ -1490,6 +1531,10 @@ mod policy_integration {
         // A4 / N3: AX_MCP_FULL wins over everything.
         assert_eq!(structured_mode("claude-code", true, None), Full);
         assert_eq!(structured_mode("cursor-vscode", true, Some("off")), Full);
+        // P12-R07 F01: the REST adapter always gets the whole result.
+        assert_eq!(structured_mode(REST_CLIENT, false, None), Full);
+        assert_eq!(structured_mode(REST_CLIENT, false, Some("off")), Full);
+        assert_eq!(structured_mode(REST_CLIENT, false, Some("lean")), Full);
     }
 
     #[test]

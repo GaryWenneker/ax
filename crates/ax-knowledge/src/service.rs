@@ -12,7 +12,7 @@
 //! | [`resolve_conflict`] | required | opened only when it exists | the resolution, then a refresh run |
 //! | [`dataset_list`] | required | reflections store opened read-only when it exists | nothing |
 //! | [`dataset_show`] | required | reflections and knowledge stores opened read-only | nothing |
-//! | [`dataset_validate`] | required | reflections and knowledge stores opened read-only | only dataset directories no recorded dataset owns, when no build holds the lock (P07-R06-F04) |
+//! | [`dataset_validate`] | required | reflections and knowledge stores opened read-only | nothing: it counts orphan dataset directories, which the next build sweeps (P07-C01-F04) |
 //! | [`dataset_build`] | required | the existing knowledge store; the reflections store created when missing | reflections, dataset state, build log, `datasets/<version>/` |
 //! | [`dataset_build`], dry run | required | the knowledge store opened unchanged; the reflections store read-only, else a temporary one, deleted afterwards | nothing: no reflections directory, no lock file (P07-R06-F17) |
 //!

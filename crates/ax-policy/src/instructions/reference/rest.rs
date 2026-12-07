@@ -61,6 +61,10 @@ const INTELLIGENCE_ROUTE: &str = "/v1/projects/{project}/intelligence/{action}";
 /// decision 8).
 pub const IDEMPOTENCY_HEADER: &str = "Idempotency-Key";
 
+/// The longest `Idempotency-Key` the host accepts: the operation ledger's
+/// limit on an operation id (`ax_mcp::remote::tools_rest` checks it).
+pub const MAX_IDEMPOTENCY_KEY: usize = 128;
+
 /// The tools whose arguments have an `operationId` (their MCP schemas).
 /// The REST text names those a remote host serves.
 pub const OPERATION_ID_TOOLS: [&str; 4] = [
@@ -265,7 +269,7 @@ pub fn discovery_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         let deferred = sections::deferred_text(cap.id, Transport::Rest);
         if !deferred.is_empty() {
             out.push_str(&format!(
-                "- Deferred operations of {}, not built (the generic route answers {} `{}`): {deferred}.\n",
+                "- Operations of {} that are not built (the generic route answers {} `{}`): {deferred}.\n",
                 cap.id,
                 DEFERRED_ERROR.http_status(),
                 DEFERRED_ERROR.as_str()
@@ -291,7 +295,8 @@ pub fn invocation_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         "- Scopes: `ax:context` reads, `ax:write` also changes memory and policy, `ax:admin` also runs the admin tools. Each needs a grant on the project. A client token never holds `ax:admin`, and a call outside its own scopes is refused (403 `Insufficient client scope`).\n",
     );
     out.push_str(&format!(
-        "- `POST <base-url>{GENERIC_TOOL_ROUTE}` with `Content-Type: application/json` and the tool's arguments as a JSON object body, under the argument names of its MCP `inputSchema`. `GET` on the same path runs a tool or action that only reads, with the arguments as query parameters (`GET {OPENAPI_ROUTE}` names them); a call that writes needs `POST`. The reply is 200 with the tool's `structuredContent`, or `{{\"text\": \"<text>\"}}` when it has none.\n"
+        "- `POST <base-url>{GENERIC_TOOL_ROUTE}` with `Content-Type: application/json` and the tool's arguments as a JSON object body, under the argument names of its MCP `inputSchema`. `GET` on the same path runs a tool or action that only reads, with the arguments as query parameters (`GET {OPENAPI_ROUTE}` names them); a call that writes needs `POST`; `HEAD` is `GET` without a body and never runs a write (405). The reply is 200 with the tool's whole `structuredContent` plus the reply text as `text` (`contentText` when the tool's own `text` field differs; the text holds the rule, skill, memory and source bodies), or `{{\"text\": \"<text>\"}}` when it has none. A large reply may be a context-cache stub with a `contextCacheId`: `ax_expand` with that id returns the rest. A project whose transports setting (`ax.json` or `~/.ax/config.json`) forbids REST refuses every REST route with 403 `{}`, as discovery reports.\n",
+        ErrorCode::Prohibited.as_str()
     ));
     let chat = CHAT_ID_ARGUMENTS
         .iter()
@@ -311,9 +316,10 @@ pub fn invocation_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         .collect();
     if !with_operation_id.is_empty() {
         out.push_str(&format!(
-            "- `{IDEMPOTENCY_HEADER}: <key>` on the generic route: for a tool whose arguments have an `operationId` ({}), the host passes the key as `operationId`, so a retry with the same key takes effect once; an `operationId` in the body that differs from the key is refused with 400 `{}`. On other tools the header gives no replay protection: never retry a write automatically.\n",
+            "- `{IDEMPOTENCY_HEADER}: <key>` on the generic route: 1 to {MAX_IDEMPOTENCY_KEY} letters, digits, `.`, `_` or `-` (the rule of an operation id; any other key is 400 `{invalid}`). For a tool whose arguments have an `operationId` ({}), the host passes the key as `operationId`, so a retry with the same key and the same request takes effect once; the same key with a different request is refused with 409 `{}`, and an `operationId` in the body that differs from the key with 400 `{invalid}`. Another tool accepts the key only for a call that is idempotent anyway and refuses it with 400 `{invalid}` on any other call: the header gives no replay protection there, so never retry a write automatically.\n",
             with_operation_id.join(", "),
-            ErrorCode::Invalid.as_str()
+            ErrorCode::Conflict.as_str(),
+            invalid = ErrorCode::Invalid.as_str()
         ));
     }
     out.push_str(&format!(
@@ -359,7 +365,7 @@ pub fn errors_text() -> String {
 pub fn errors_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     let mut out = String::from("### Status codes, pagination and retry (REST)\n");
     out.push_str(&format!(
-        "- `{GENERIC_TOOL_ROUTE}`: 200 with the result. A failed call answers `{{\"error\": {{\"code\": \"<code>\", \"message\": \"<text>\"}}}}`, with the HTTP status of its code from the stable error taxonomy: {}. A tool the host does not serve answers 404 with `{}`, a deferred action {} `{}`. A refusal before the tool runs (token, grant, client scope, origin, project, rate, re-index) answers as on `{MCP_ROUTE}` below. After 504 `{}`, read the state before any retry.\n",
+        "- `{GENERIC_TOOL_ROUTE}`: 200 with the result. A failed call answers `{{\"error\": {{\"code\": \"<code>\", \"message\": \"<text>\"}}}}`, with the HTTP status of its code from the stable error taxonomy: {}. A tool the host does not serve answers 404 with `{}`, a deferred or unsupported action {} `{}`, for every caller and before any grant check. A refusal before the tool runs (token, grant, client scope, origin, project, rate, re-index) answers as on `{MCP_ROUTE}` below. After 504 `{}`, read the state before any retry.\n",
         generic_status_table(),
         ErrorCode::Unsupported.as_str(),
         DEFERRED_ERROR.http_status(),
@@ -410,7 +416,9 @@ pub fn errors_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     }
     out.push('\n');
     out.push_str(&format!(
-        "- Retry only an idempotent call: on `{MCP_ROUTE}` or `{GENERIC_TOOL_ROUTE}` a tool listed below or a read over `GET`; on another REST route a read action over `GET`. Retry only on 429, 503, 504 without `\"running\": true`, or 502 with a provider code such as `provider_unavailable`, with exponential backoff and jitter and a small attempt limit. After a 503, wait at least the seconds its `Retry-After` header names.\n"
+        "- Retry only an idempotent call: on `{MCP_ROUTE}` or `{GENERIC_TOOL_ROUTE}` a tool listed below or a read over `GET`; on another REST route a read action over `GET`. Retry only on 429, on 503 whose `error.code` is `{unavailable}` (or an HTTP-level 503 with `\"reindexing\": true`), on 504 without `\"running\": true`, or on 502 with a provider code such as `provider_unavailable`, with exponential backoff and jitter and a small attempt limit. After a 503, wait at least the seconds its `Retry-After` header names. Never retry a 503 `{disabled}`: the capability is switched off by configuration and stays off until someone changes it.\n",
+        unavailable = ErrorCode::Unavailable.as_str(),
+        disabled = ErrorCode::Disabled.as_str()
     ));
     out.push_str(
         "- Never retry a write automatically: after a 504 its outcome is unknown, so read the state first. A 504 with `\"running\": true` is never retried: the operation is still running; read its state later.\n",
@@ -538,6 +546,34 @@ mod tests {
             assert!(full.contains("resolved transport order"), "{full}");
             assert!(full.contains("switch to the next one yourself"), "{full}");
         }
+    }
+
+    /// P12-R07 F06 and F07: the key rule, the 409 for a reused key, the 400
+    /// on a call without an operation id; a 503 `disabled` is never retried.
+    #[test]
+    fn the_key_rule_and_the_retry_rule_are_stated() {
+        let text = invocation_text();
+        assert!(text.contains("1 to 128 letters, digits"), "{text}");
+        assert!(text.contains("409 `conflict`"), "{text}");
+        assert!(
+            text.contains("refuses it with 400 `invalid` on any other call"),
+            "{text}"
+        );
+        assert!(text.contains("`HEAD` is `GET` without a body"), "{text}");
+        assert!(text.contains("403 `prohibited`"), "{text}");
+        assert!(text.contains("`contextCacheId`"), "{text}");
+        let errors = errors_text();
+        assert!(
+            errors.contains("on 503 whose `error.code` is `unavailable`"),
+            "{errors}"
+        );
+        assert!(errors.contains("Never retry a 503 `disabled`"), "{errors}");
+        assert!(!errors.contains("Retry only on 429, 503,"), "{errors}");
+        // `disabled` and `unavailable` share 503, so the code decides.
+        assert_eq!(
+            ErrorCode::Disabled.http_status(),
+            ErrorCode::Unavailable.http_status()
+        );
     }
 
     /// P12 decision 8: `Idempotency-Key` becomes `operationId`, and the chat

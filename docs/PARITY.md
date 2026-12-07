@@ -12,7 +12,7 @@ The operations of AX-SPEC-INTELLIGENCE-001 section 3 on MCP, the CLI and REST: t
 | rules (`rules`) | `ax_rules` | `ax policy match` | `/v1/projects/{project}/tools/ax_rules` |
 | skills (`skills`) | `ax_skill` | `ax policy skill` | `/v1/projects/{project}/tools/ax_skill` |
 | specifications (`specifications`) | `ax_specs` | `ax specs` | `/v1/projects/{project}/tools/ax_specs` |
-| plans (`plans`) | `ax_specs action=plan` | `ax specs plan` | `/v1/projects/{project}/tools/ax_specs action=plan` |
+| plans (`plans`) | `ax_specs action=plan` | `ax specs plan` | `POST /v1/projects/{project}/tools/ax_specs` with `{"action":"plan"}` |
 | graph (`graph`) | `ax_explore`<br>`ax_node`<br>`ax_search`<br>`ax_callers`<br>`ax_callees`<br>`ax_impact` | `ax explore`<br>`ax node`<br>`ax query`<br>`ax callers`<br>`ax callees`<br>`ax impact` | `/v1/projects/{project}/tools/ax_explore`<br>`/v1/projects/{project}/tools/ax_node`<br>`/v1/projects/{project}/tools/ax_search`<br>`/v1/projects/{project}/tools/ax_callers`<br>`/v1/projects/{project}/tools/ax_callees`<br>`/v1/projects/{project}/tools/ax_impact` |
 | architecture (`architecture`) | `ax_insights`<br>`ax_report` | `ax insights`<br>`ax report` | `/v1/projects/{project}/tools/ax_insights`<br>`/v1/projects/{project}/tools/ax_report` |
 | Learned Memory queries and authorised management (`learned_memory`) | `ax_learned_memory` | `ax learned-memory` | `/v1/projects/{project}/tools/ax_learned_memory` |
@@ -29,4 +29,7 @@ Deferred operations (not built; a call answers `unsupported`):
 - `ax_learned_memory` action `benchmark` (proposed CLI words after ax: learned-memory benchmark): P15, feasibility not measured (OD-26)
 - `ax_learned_memory` action `enable` (proposed CLI words after ax: learned-memory enable): P13.A, machine decides, project restricts (ADR-007): learned memory is switched on in the machine configuration and AX Admin (P13.A), not by an agent call
 - `ax_learned_memory` action `disable` (proposed CLI words after ax: learned-memory disable): P13.A, machine decides, project restricts (ADR-007): learned memory is switched on in the machine configuration and AX Admin (P13.A), not by an agent call
-- `ax_learned_memory` action `doctor` (proposed CLI words after ax: learned-memory doctor): P12.A, not built: `status` and `hardware` report what a doctor would (P12 decision 3)
+
+Unsupported operations (not built and not planned; a call answers `unsupported`):
+
+- `ax_learned_memory` action `doctor` (proposed CLI words after ax: learned-memory doctor): `status` and `hardware` report what a doctor would (P12 decision 3)

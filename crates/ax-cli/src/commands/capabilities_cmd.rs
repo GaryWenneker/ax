@@ -238,6 +238,23 @@ pub fn summary_text(answer: &Value) -> String {
             str_of(d, "reason")
         ));
     }
+    let unsupported = answer["unsupported"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    if !unsupported.is_empty() {
+        out.push_str(&format!(
+            "\nUnsupported operations ({}; not planned, a call answers unsupported):\n",
+            unsupported.len()
+        ));
+    }
+    for u in unsupported {
+        out.push_str(&format!(
+            "  {} {:<16} {}\n",
+            str_of(u, "capability"),
+            str_of(u, "action"),
+            str_of(u, "reason")
+        ));
+    }
     out
 }
 
@@ -258,6 +275,9 @@ mod tests {
         }
         for d in answer["deferred"].as_array().unwrap() {
             assert!(text.contains(str_of(d, "action")));
+        }
+        for u in answer["unsupported"].as_array().unwrap() {
+            assert!(text.contains(str_of(u, "action")));
         }
         assert!(text.contains("ax capabilities (cli surface)"), "{text}");
     }

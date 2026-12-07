@@ -103,9 +103,10 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_history",
     "ax_impact",
     "ax_insights",
-    // P12 decision 6: listed to a caller who may read it, with its read
-    // actions only; its admin actions stay refused (T7).
-    "ax_learned_memory",
+    // `ax_learned_memory` is not here: P12 decision 6 lists it to a caller
+    // who may read it, with its read actions only, but only while learned
+    // memory is on for the project (P12-R07 F03), and it is off in these
+    // fixtures.
     "ax_memory_manage",
     "ax_node",
     "ax_path",
@@ -251,27 +252,6 @@ async fn call(
     (status, body)
 }
 
-/// The `ax_learned_memory` entry of the tool list `secret` gets on alpha.
-async fn learned_memory_entry(app: &Router, secret: &str) -> Value {
-    let session = open(app, "alpha", secret).await;
-    let (status, _, body) = send(
-        app,
-        "alpha",
-        secret,
-        Some(&session),
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    body["result"]["tools"]
-        .as_array()
-        .expect("tools")
-        .iter()
-        .find(|t| t["name"] == "ax_learned_memory")
-        .cloned()
-        .unwrap_or_else(|| panic!("ax_learned_memory not listed to the {}", grant(secret)))
-}
-
 fn text(body: &Value) -> String {
     body.pointer("/result/content/0/text")
         .and_then(Value::as_str)
@@ -291,35 +271,19 @@ async fn e1_non_admin_credentials_see_the_recorded_list_and_cannot_call_admin_to
         .filter(|name| *name != "ax_remember")
         .collect();
     assert_eq!(context_list, expected);
-    // The read-only learned-memory entry: only read actions in its enum,
-    // read-only, and no admin scope.
+    // P12-R07 F03: learned memory is off for alpha on this host, so a
+    // caller without the admin grant is not offered `ax_learned_memory` (its
+    // read actions would answer `disabled`); the lists above hold it out.
+    // The read-only entry it gets while learned memory is on (read actions
+    // only, read-only, no admin scope) is shaped by the `learned_reads`
+    // branch of `rewrite_tool_list`; switching learned memory on needs the
+    // machine configuration, which this process-wide fixture leaves alone.
     for secret in [CONTEXT_KEY, WRITE_KEY] {
-        let entry = learned_memory_entry(&app, secret).await;
-        let actions: Vec<&str> = entry
-            .pointer("/inputSchema/properties/action/enum")
-            .and_then(Value::as_array)
-            .expect("action enum")
-            .iter()
-            .map(|a| a.as_str().unwrap())
-            .collect();
-        assert!(!actions.is_empty(), "{entry}");
-        for action in &actions {
-            assert!(
-                ax_mcp::tools::LEARNED_MEMORY_READ_ACTIONS.contains(action),
-                "{action} listed to the {}",
-                grant(secret)
-            );
-        }
-        for admin_action in ["consolidate", "resolve", "dataset_build", "train", "evaluate"] {
-            assert!(!actions.contains(&admin_action), "{admin_action}");
-        }
-        assert_eq!(entry["annotations"]["readOnlyHint"], json!(true), "{entry}");
+        let listed = tool_names(&app, "alpha", secret).await;
         assert!(
-            !entry["securitySchemes"][0]["scopes"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("ax:admin")),
-            "{entry}"
+            !listed.iter().any(|name| name == "ax_learned_memory"),
+            "listed to the {} while learned memory is off",
+            grant(secret)
         );
     }
     for secret in [CONTEXT_KEY, WRITE_KEY] {
@@ -445,13 +409,13 @@ async fn e2_admin_key_lists_and_calls_admin_tools_on_its_own_project_only() {
     for tool in RECORDED_WRITE_LIST {
         assert!(list.contains(&tool.to_string()), "{tool} dropped");
     }
-    // `ax_learned_memory` is in both lists (read actions without the admin
-    // grant, every action with it) and listed once.
+    // No tool is in both lists while learned memory is off (P12-R07 F03:
+    // `ax_learned_memory` is admin-only then), and each is listed once.
     let both = RECORDED_WRITE_LIST
         .iter()
         .filter(|tool| ADMIN_TOOLS.contains(tool))
         .count();
-    assert_eq!(both, 1);
+    assert_eq!(both, 0);
     assert_eq!(
         list.len(),
         RECORDED_WRITE_LIST.len() + ADMIN_TOOLS.len() - both
@@ -951,8 +915,8 @@ async fn e1_the_non_admin_tool_list_is_the_admin_list_without_the_admin_tools() 
             body["result"]["tools"].as_array().unwrap().clone()
         }
     };
-    // `ax_learned_memory` is listed to both, with fewer actions without the
-    // admin grant (checked in e1 above); every other entry is the same.
+    // `ax_learned_memory` is listed to the admin grant only while learned
+    // memory is off (P12-R07 F03); every other entry is the same.
     let write: Vec<Value> = list(WRITE_KEY)
         .await
         .into_iter()

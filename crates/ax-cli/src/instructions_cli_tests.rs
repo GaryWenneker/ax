@@ -424,7 +424,10 @@ fn every_cli_mapping_of_the_parity_matrix_is_in_the_clap_tree() {
         }
         assert!(failures.is_empty(), "{failures:#?}");
         assert!(checked >= 15, "{checked}");
-        for deferred in ax_mcp::capabilities::deferred_operations() {
+        for deferred in ax_mcp::capabilities::deferred_operations()
+            .into_iter()
+            .chain(ax_mcp::capabilities::unsupported_operations())
+        {
             let words = deferred["proposedCli"].as_str().expect("proposed words");
             assert!(
                 check(&root, &format!("ax {words}")).is_err(),

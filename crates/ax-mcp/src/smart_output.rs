@@ -138,7 +138,12 @@ pub fn recall_metadata(value: &Value) -> Value {
         if let Some(obj) = meta.as_object_mut() { obj.retain(|_, v| !v.is_null()); }
         meta
     }).collect();
-    json!({"matches":entries})
+    let mut meta = json!({"matches":entries});
+    // P12.E routing metadata, when routing answered (P12-R07 F09).
+    if let Some(providers) = value.get("providers").filter(|v| !v.is_null()) {
+        meta["providers"] = providers.clone();
+    }
+    meta
 }
 
 #[cfg(test)]
@@ -168,5 +173,14 @@ mod tests {
         );
         assert_eq!(meta["matches"][0]["id"], "m1");
         assert!(!meta.to_string().contains("large body"));
+        assert!(meta.get("providers").is_none());
+    }
+
+    /// P12-R07 F09: the routing metadata survives the lean projection.
+    #[test]
+    fn recall_metadata_keeps_the_routing_providers() {
+        let providers = json!({"order":["hybrid","lexical"],"fallback":false,"latencyMs":3});
+        let meta = recall_metadata(&json!({"matches":[],"providers":providers}));
+        assert_eq!(meta["providers"], providers);
     }
 }

@@ -14,7 +14,12 @@
 //! - discovery: the `caller` block, the OpenAPI document of this build;
 //! - a deferred learned-memory action is 501 `unsupported`;
 //! - P12-R06 F3: a REST call does not change the client of the engine its
-//!   MCP traffic shares.
+//!   MCP traffic shares;
+//! - P12-C01: REST answers the full result (F01), HEAD never writes (F02),
+//!   an operation that is not built is `unsupported` for every caller
+//!   (F04), a `sessionId` a tool declares is its own argument (F05), a key
+//!   reused for another request is 409 (F06), and the host enforces a
+//!   transports setting that forbids REST (F13, OD-31).
 mod common;
 
 use ax_mcp::remote::{
@@ -186,20 +191,30 @@ async fn mcp_call(app: &Router, secret: &str, tool: &str, args: Value) -> (Statu
 }
 
 /// An MCP tool reply in the shape the REST route answers with: its
-/// `structuredContent`, or `{"text": ...}` when it has none.
+/// `structuredContent` plus the reply text (P12-R07 F01), or
+/// `{"text": ...}` when it has none.
 fn as_rest(result: &Value) -> Value {
-    match result.get("structuredContent") {
-        Some(content) if !content.is_null() => content.clone(),
-        _ => {
-            let text: Vec<&str> = result["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|part| part["text"].as_str())
-                .collect();
-            json!({ "text": text.join("\n") })
-        }
-    }
+    tools_rest::success_body(result)
+}
+
+/// The text of an MCP tool reply.
+fn reply_text(result: &Value) -> String {
+    let text: Vec<&str> = result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    text.join("\n")
+}
+
+/// The reply text a REST body carries: `contentText` when the tool has a
+/// `text` field of its own that differs, else `text`.
+fn rest_text(body: &Value) -> &str {
+    body["contentText"]
+        .as_str()
+        .or_else(|| body["text"].as_str())
+        .unwrap_or("")
 }
 
 /// The ADR-002 code of a REST error body.
@@ -620,6 +635,57 @@ async fn an_idempotency_key_replays_a_write_once_and_a_conflicting_key_is_invali
     assert_eq!(status, StatusCode::OK, "{state}");
     assert_eq!(state["status"], json!("committed"), "{state}");
 
+    // P12-R07 F06: the same key with another request is 409 conflict, and
+    // the other body is not written.
+    let (status, _, body) = post_tool(
+        &app,
+        "ax_remember",
+        WRITE_KEY,
+        &[("idempotency-key", key)],
+        json!({"body": "A different body under a used key.", "kind": "note"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(code(&body), "conflict", "{body}");
+    let (status, _, found) = post_tool(
+        &app,
+        "ax_recall",
+        WRITE_KEY,
+        &[],
+        json!({"query": "different body under a used key"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        !found
+            .to_string()
+            .contains("A different body under a used key"),
+        "{found}"
+    );
+    // Another credential has keys of its own.
+    let (status, _, other) = post_tool(
+        &app,
+        "ax_remember",
+        ADMIN_KEY,
+        &[("idempotency-key", "rest-idem-0005")],
+        json!({"body": "The admin key's own write.", "kind": "note"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    // A key that is not an operation id is 400 before anything runs.
+    for bad in ["has space", "a/b", "k:1"] {
+        let (status, _, body) = post_tool(
+            &app,
+            "ax_remember",
+            WRITE_KEY,
+            &[("idempotency-key", bad)],
+            json!({"body": "never written", "kind": "note"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+        assert_eq!(code(&body), "invalid", "{bad}");
+    }
+
     // The header and an operationId in the body that differ: 400, nothing
     // written under either.
     let (status, _, body) = post_tool(
@@ -804,48 +870,248 @@ async fn the_openapi_document_lists_exactly_the_tools_this_build_serves() {
     assert_eq!(served_ids, adapter_ids);
 }
 
+/// A deferred or unsupported operation is 501 `unsupported` for every
+/// caller, before any grant check (P12-R07 F04, SV-F04): a context key gets
+/// the same answer as the admin key, over REST and MCP alike.
 #[tokio::test]
 async fn a_deferred_learned_memory_action_is_501_unsupported_over_rest() {
     let (_dir, app) = fixture().await;
-    for deferred in registry::DEFERRED_OPERATIONS
+    let operations: Vec<(&str, &str, String)> = registry::DEFERRED_OPERATIONS
         .iter()
-        .filter(|d| d.capability == "ax_learned_memory")
-    {
-        let (status, _, body) = post_tool(
-            &app,
-            "ax_learned_memory",
-            ADMIN_KEY,
-            &[],
-            json!({"action": deferred.action}),
+        .map(|d| (d.capability, d.action, d.message()))
+        .chain(
+            registry::UNSUPPORTED_OPERATIONS
+                .iter()
+                .map(|u| (u.capability, u.action, u.message())),
         )
-        .await;
+        .filter(|(capability, _, _)| *capability == "ax_learned_memory")
+        .collect();
+    assert!(operations.iter().any(|(_, action, _)| *action == "doctor"));
+    for secret in [ADMIN_KEY, WRITE_KEY, CONTEXT_KEY] {
+        for (tool, action, expected) in &operations {
+            let (status, _, body) =
+                post_tool(&app, tool, secret, &[], json!({"action": action})).await;
+            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{action}: {body}");
+            assert_eq!(code(&body), "unsupported", "{body}");
+            assert!(message(&body).contains(expected), "{action}: {body}");
+            // The same answer over MCP.
+            let (status, mcp) = mcp_call(&app, secret, tool, json!({"action": action})).await;
+            assert_eq!(status, StatusCode::OK, "{action}: {mcp}");
+            assert_eq!(
+                ax_mcp::tools::reply_error_code(tool, &mcp["result"]),
+                Some(ax_mcp::tools::ErrorCode::Unsupported),
+                "{mcp}"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P12-C01
+// ---------------------------------------------------------------------------
+
+/// F01: REST answers the full result. An MCP client in the default (lean)
+/// mode reads the bodies in the reply text; REST carries that text and
+/// every structured field the MCP reply has, plus the fields a lean reply
+/// leaves out.
+#[tokio::test]
+async fn rest_answers_the_full_result_an_mcp_client_reads() {
+    let (_dir, app) = fixture().await;
+    let memory = "Full REST replies carry the recalled memory body.";
+    let (status, _, stored) = post_tool(
+        &app,
+        "ax_remember",
+        WRITE_KEY,
+        &[],
+        json!({"body": memory, "kind": "note"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    let (status, _, listed) = post_tool(&app, "ax_skill", CONTEXT_KEY, &[], json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let skill = listed["skills"][0]["name"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no skill listed: {listed}"))
+        .to_owned();
+    for (tool, args, marker) in [
+        ("ax_preflight", json!({}), "<ax_chat session="),
+        ("ax_skill", json!({"name": skill}), ""),
+        (
+            "ax_recall",
+            json!({"query": "recalled memory body"}),
+            memory,
+        ),
+        (
+            "ax_explore",
+            json!({"query": "remote_fixture"}),
+            "remote_fixture",
+        ),
+        (
+            "ax_context",
+            json!({"task": "remote_fixture"}),
+            "remote_fixture",
+        ),
+    ] {
+        let (status, mcp) = mcp_call(&app, CONTEXT_KEY, tool, args.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{tool}: {mcp}");
+        assert_ne!(mcp["result"]["isError"], json!(true), "{tool}: {mcp}");
+        let mcp_text = reply_text(&mcp["result"]);
+        let (status, _, body) = post_tool(&app, tool, CONTEXT_KEY, &[], args).await;
+        assert_eq!(status, StatusCode::OK, "{tool}: {body}");
+        // A large reply may be a context-cache stub on either transport;
+        // `ax_expand` returns the rest. Nothing to compare then.
+        if body.to_string().contains("contextCacheId") || mcp.to_string().contains("contextCacheId")
+        {
+            continue;
+        }
+        let text = rest_text(&body);
+        if !marker.is_empty() {
+            assert!(mcp_text.contains(marker), "{tool}: MCP {mcp_text}");
+            assert!(text.contains(marker), "{tool}: REST {body}");
+        }
+        // Every structured field of the (lean) MCP reply is in the REST body.
+        if let Some(lean) = mcp["result"]["structuredContent"].as_object() {
+            for (key, value) in lean {
+                if value.is_null() || matches!(key.as_str(), "text" | "contentText") {
+                    continue;
+                }
+                assert!(body.get(key).is_some(), "{tool}: {key} missing from {body}");
+            }
+        }
+    }
+    // The skill body: left out of the lean structured reply, in REST's.
+    let ax = ax_core::Ax::open(&_dir.path().join("alpha")).await.unwrap();
+    let local = ax.get_policy_skill(&skill).await.unwrap().unwrap();
+    let (_, _, body) = post_tool(&app, "ax_skill", CONTEXT_KEY, &[], json!({"name": skill})).await;
+    assert!(
+        rest_text(&body).contains(local.body.trim()) || body.to_string().contains("contextCacheId"),
+        "{body}"
+    );
+    let (_, mcp) = mcp_call(&app, CONTEXT_KEY, "ax_skill", json!({"name": skill})).await;
+    assert!(
+        mcp["result"]["structuredContent"].get("body").is_none(),
+        "the lean reply drops the body: {mcp}"
+    );
+}
+
+/// F02: `HEAD` is `GET` without a body. A call that writes is 405, never
+/// run, whatever the grant.
+#[tokio::test]
+async fn a_head_never_runs_a_write() {
+    let (_dir, app) = fixture().await;
+    for path in [
+        "/v1/projects/alpha/tools/ax_sync",
+        "/v1/projects/alpha/tools/ax_learned_memory?action=consolidate",
+        "/v1/projects/alpha/tools/ax_remember?body=x",
+    ] {
+        let (status, headers, body) = rest(&app, "HEAD", path, Some(ADMIN_KEY), &[], None).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{path}");
+        assert_eq!(body, Value::Null, "{path}: a HEAD answer has no body");
         assert_eq!(
-            status,
-            StatusCode::NOT_IMPLEMENTED,
-            "{}: {body}",
-            deferred.action
-        );
-        assert_eq!(code(&body), "unsupported", "{body}");
-        assert!(
-            message(&body).contains(&deferred.message()),
-            "{}: {body}",
-            deferred.action
-        );
-        // The same answer over MCP.
-        let (status, mcp) = mcp_call(
-            &app,
-            ADMIN_KEY,
-            "ax_learned_memory",
-            json!({"action": deferred.action}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            ax_mcp::tools::reply_error_code("ax_learned_memory", &mcp["result"]),
-            Some(ax_mcp::tools::ErrorCode::Unsupported),
-            "{mcp}"
+            headers.get("allow").and_then(|v| v.to_str().ok()),
+            Some("POST"),
+            "{path}"
         );
     }
+    // A read answers as GET does, without the body.
+    let (status, _, body) = rest(
+        &app,
+        "HEAD",
+        "/v1/projects/alpha/tools/ax_status",
+        Some(CONTEXT_KEY),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, Value::Null);
+}
+
+/// F05: `sessionId` of `ax_tool_economics` is the session it reports on,
+/// not a chat handle: it reaches the tool instead of "Unknown chat id".
+#[tokio::test]
+async fn a_session_id_the_tool_declares_reaches_the_tool() {
+    let (_dir, app) = fixture().await;
+    for tool in ["ax_tool_economics", "ax_cost"] {
+        let (status, _, body) = post_tool(
+            &app,
+            tool,
+            ADMIN_KEY,
+            &[],
+            json!({"sessionId": "economics-session-1"}),
+        )
+        .await;
+        assert!(
+            !message(&body).starts_with("Unknown chat id"),
+            "{tool}: {body}"
+        );
+        assert_ne!(
+            message(&body),
+            "Invalid explicit chat identifier",
+            "{tool}: {body}"
+        );
+        assert_eq!(status, StatusCode::OK, "{tool}: {body}");
+    }
+}
+
+/// F13 (OD-31): a project whose transports setting forbids REST refuses
+/// every REST route with 403 `prohibited`; MCP keeps working, and its
+/// discovery says REST is forbidden.
+#[tokio::test]
+async fn the_host_enforces_a_transports_setting_that_forbids_rest() {
+    let (dir, app) = fixture().await;
+    std::fs::write(
+        dir.path().join("alpha").join("ax.json"),
+        r#"{"transports":{"rest":false}}"#,
+    )
+    .unwrap();
+    let (status, _, body) = post_tool(&app, "ax_status", ADMIN_KEY, &[], json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(code(&body), "prohibited", "{body}");
+    assert_eq!(message(&body), tools_rest::REST_FORBIDDEN);
+    for path in [
+        "/v1/projects/alpha/tools/ax_status",
+        "/v1/projects/alpha/capabilities",
+    ] {
+        let (status, _, body) = rest(&app, "GET", path, Some(CONTEXT_KEY), &[], None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
+        assert_eq!(code(&body), "prohibited", "{path}: {body}");
+    }
+    if built("intelligence") {
+        let (status, _, body) = rest(
+            &app,
+            "GET",
+            "/v1/projects/alpha/intelligence/status",
+            Some(ADMIN_KEY),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.to_string().contains("prohibited"), "{body}");
+    }
+    // MCP is not REST: it still answers, and discovery agrees with the host.
+    let (status, mcp) = mcp_call(&app, CONTEXT_KEY, "ax_capabilities", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{mcp}");
+    assert_ne!(mcp["result"]["isError"], json!(true), "{mcp}");
+    let forbidden = &mcp["result"]["structuredContent"]["transports"]["forbidden"];
+    assert!(
+        forbidden
+            .as_array()
+            .is_some_and(|list| list.contains(&json!("rest"))),
+        "{forbidden}"
+    );
+    // Beta has no such setting: REST reaches it.
+    let (status, _, body) = rest(
+        &app,
+        "GET",
+        "/v1/projects/beta/tools/ax_status",
+        Some(BETA_KEY),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 // ---------------------------------------------------------------------------

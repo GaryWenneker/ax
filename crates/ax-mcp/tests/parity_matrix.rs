@@ -235,7 +235,17 @@ async fn every_parity_binding_resolves_to_a_served_mapping_or_a_stated_exception
                                     cap.id
                                 );
                                 let route = cap.rest_route().expect("a served tool has a route");
-                                assert!(text.starts_with(&route), "{at}: {text} vs {route}");
+                                assert!(text.contains(&route), "{at}: {text} vs {route}");
+                                // P12-SV-F01: an action is a body argument,
+                                // never text that looks like part of a URL.
+                                match mapping.action {
+                                    Some(action) => assert_eq!(
+                                        text,
+                                        format!("POST {route} with {{\"action\":\"{action}\"}}"),
+                                        "{at}"
+                                    ),
+                                    None => assert_eq!(text, route, "{at}"),
+                                }
                                 let status = rest_status(&app, cap, &route).await;
                                 assert!(
                                     status != StatusCode::NOT_FOUND
@@ -293,6 +303,33 @@ fn discovery_lists_every_registry_entry_parity_operation_and_deferred_action() {
     }
     // The deferred list is the one `ax instructions --parity --json` prints.
     assert_eq!(deferred, &capabilities::deferred_operations());
+
+    // P12-SV-F02: `doctor` is listed as unsupported, not deferred.
+    let unsupported = answer["unsupported"].as_array().unwrap();
+    assert_eq!(unsupported.len(), registry::UNSUPPORTED_OPERATIONS.len());
+    for (row, u) in unsupported.iter().zip(registry::UNSUPPORTED_OPERATIONS) {
+        assert_eq!(row["action"], json!(u.action), "{row}");
+        assert_eq!(row["state"], json!("unsupported"), "{row}");
+        assert_eq!(row["error"], json!("unsupported"), "{row}");
+        assert_eq!(row["message"], json!(u.message()), "{row}");
+        assert!(row.get("step").is_none(), "{row}");
+        assert!(!deferred.iter().any(|d| d["action"] == json!(u.action)));
+        let one = capabilities::build(
+            &Facts::defaults(Surface::Mcp),
+            &Filter {
+                capability: None,
+                operation: Some(u.action.to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            one["unsupported"].as_array().map(Vec::len),
+            Some(1),
+            "{one}"
+        );
+        assert_eq!(one["deferred"].as_array().map(Vec::len), Some(0), "{one}");
+    }
+    assert_eq!(unsupported, &capabilities::unsupported_operations());
 }
 
 #[tokio::test]
@@ -311,6 +348,19 @@ async fn a_deferred_action_answers_unsupported_with_its_message() {
             d.action
         );
         assert!(error.contains(&d.message()), "{}: {error}", d.action);
+    }
+    // P12-SV-F02: an unsupported operation answers the same code.
+    for u in registry::UNSUPPORTED_OPERATIONS {
+        let error = ToolHandler::call_tool(&mut ax, u.capability, json!({ "action": u.action }))
+            .await
+            .expect_err(u.action);
+        assert_eq!(
+            error_code_for(u.capability, &error),
+            Some(ErrorCode::Unsupported),
+            "{}: {error}",
+            u.action
+        );
+        assert!(error.contains(&u.message()), "{}: {error}", u.action);
     }
 }
 

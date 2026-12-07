@@ -25,8 +25,10 @@ pub mod parity;
 
 pub use actions::{ActionSpec, RemoteGrant};
 pub use deferred::{
-    deferred, deferred_learned_memory_action, is_deferred_learned_memory_action, DeferredOperation,
-    DEFERRED_OPERATIONS,
+    deferred, deferred_by_cli, deferred_learned_memory_action, is_deferred_learned_memory_action,
+    is_refused_learned_memory_action, refused_by_cli, refused_learned_memory_action,
+    refused_operation, unsupported_operation, DeferredOperation, UnsupportedOperation,
+    DEFERRED_OPERATIONS, UNSUPPORTED_OPERATIONS,
 };
 pub use parity::{
     parity_operation, ParityBinding, ParityMapping, ParityOperation, ParityTransport,
@@ -1595,7 +1597,6 @@ mod tests {
             ("benchmark", "P15"),
             ("enable", "P13.A"),
             ("disable", "P13.A"),
-            ("doctor", "P12.A"),
         ] {
             let d = deferred_learned_memory_action(name).unwrap_or_else(|| panic!("{name}"));
             assert_eq!(d.step, step, "{name}");
@@ -1610,6 +1611,41 @@ mod tests {
         assert!(!is_deferred_learned_memory_action("status"));
         assert!(!is_deferred_learned_memory_action("train"));
         assert_eq!(deferred::DEFERRED_ERROR, ErrorCode::Unsupported);
+    }
+
+    /// P12-SV-F02: `doctor` is not deferred to a step; it is unsupported,
+    /// with its reason, and still answers `unsupported` on every transport.
+    #[test]
+    fn doctor_is_unsupported_not_deferred() {
+        assert!(deferred_learned_memory_action("doctor").is_none());
+        assert!(!DEFERRED_OPERATIONS.iter().any(|d| d.action == "doctor"));
+        let doctor = unsupported_operation("ax_learned_memory", "doctor").expect("doctor");
+        assert_eq!(doctor.reason, deferred::DOCTOR_REASON);
+        assert_eq!(
+            refused_learned_memory_action("doctor"),
+            Some(doctor.message())
+        );
+        assert!(is_refused_learned_memory_action("doctor"));
+        assert_eq!(
+            refused_by_cli("learned-memory doctor"),
+            Some(doctor.message())
+        );
+        assert!(deferred::is_refused_message(&doctor.message()));
+        for u in UNSUPPORTED_OPERATIONS {
+            let c = get(u.capability).unwrap_or_else(|| panic!("{} not registered", u.capability));
+            assert!(c.action(u.action).is_none(), "{}", u.action);
+            assert!(deferred(u.capability, u.action).is_none(), "{}", u.action);
+            assert!(u.message().contains(u.reason), "{}", u.action);
+            assert!(!u.proposed_cli.starts_with("ax "), "{}", u.action);
+        }
+        // A deferred operation is refused through the same lookups.
+        for d in DEFERRED_OPERATIONS {
+            assert_eq!(refused_operation(d.capability, d.action), Some(d.message()));
+            assert_eq!(refused_by_cli(d.proposed_cli), Some(d.message()));
+            assert!(deferred::is_refused_message(&d.message()));
+        }
+        assert_eq!(refused_learned_memory_action("status"), None);
+        assert_eq!(refused_by_cli("learned-memory status"), None);
     }
 
     #[test]

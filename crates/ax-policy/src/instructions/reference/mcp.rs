@@ -159,7 +159,7 @@ pub fn discovery_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         let deferred = sections::deferred_text(cap.id, Transport::Mcp);
         if !deferred.is_empty() {
             out.push_str(&format!(
-                "- Deferred operations of {}, not built (a call answers `{}`): {deferred}.\n",
+                "- Operations of {} that are not built (a call answers `{}`): {deferred}.\n",
                 cap.id,
                 DEFERRED_ERROR.as_str()
             ));

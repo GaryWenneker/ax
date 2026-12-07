@@ -4,6 +4,7 @@
 //!
 //!   POST /v1/projects/{project}/tools/{tool}   body: the tool's arguments
 //!   GET  /v1/projects/{project}/tools/{tool}   read-only calls; arguments from the query
+//!   HEAD /v1/projects/{project}/tools/{tool}   as GET (read-only calls only), no body
 //!   GET  /v1/projects/{project}/capabilities   `ax_capabilities`
 //!   GET  /v1/openapi.json                       this surface, OpenAPI 3.1, no token
 //!
@@ -15,8 +16,12 @@
 //! checks an MCP call of the same tool meets (threat T7). Only the shape of
 //! the reply changes:
 //!
-//! - success: 200 with the tool's `structuredContent`, or `{"text": ...}`
-//!   when the reply has none;
+//! - success: 200 with the tool's whole `structuredContent` (the adapter's
+//!   client always gets the full result, `crate::server::REST_CLIENT`) plus
+//!   the reply text as `text` (as `contentText` when the tool's own `text`
+//!   field differs), or `{"text": ...}` when the reply has none (P12-R07
+//!   F01). A large reply can still be a context-cache stub
+//!   (`contextCacheId`); `ax_expand` returns the rest;
 //! - a tool error (`isError`): `{"error": {"code", "message"}}` with the
 //!   HTTP status of its ADR-002 code (`ErrorCode::http_status`); a reply
 //!   without a known code is 500 `internal`;
@@ -30,7 +35,14 @@
 //! reason. Chat ids use the MCP argument names and aliases (`session`,
 //! `sessionId`, `conversation`, `conversationId`, `chatId`), and an
 //! `Idempotency-Key` header becomes the `operationId` argument of a tool
-//! whose schema has one.
+//! whose schema has one. A key is bound to the first request it succeeded
+//! with: the same key with another request is 409 `conflict`
+//! ([`IdempotencyKeys`]).
+//!
+//! The host enforces the transports setting of the project: when it
+//! forbids REST, every route of this surface (and the dedicated REST routes)
+//! answers 403 `prohibited` (owner decision OD-31, P12-R07 F13), as
+//! discovery reports.
 
 use super::server::{post_request, RemoteState};
 use ax_remote_client::capability::{
@@ -44,17 +56,29 @@ use axum::{
     Json,
 };
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 
 /// The request header whose value becomes the `operationId` argument.
 pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 
-/// The longest `Idempotency-Key` accepted.
-pub const MAX_IDEMPOTENCY_KEY: usize = 256;
+/// The longest `Idempotency-Key` accepted: the operation ledger's limit on
+/// an operation id (P12-R07 F06).
+pub const MAX_IDEMPOTENCY_KEY: usize = 128;
+
+/// The characters an `Idempotency-Key` may hold, as a JSON Schema pattern:
+/// those of an operation id (`[A-Za-z0-9._-]`).
+pub const IDEMPOTENCY_KEY_PATTERN: &str = "^[A-Za-z0-9._-]{1,128}$";
 
 /// The client name the adapter's `tools/call` carries in `params._meta`.
-pub const REST_CLIENT_NAME: &str = "ax-rest";
+/// The engine answers it with the full result (`structured_mode`).
+pub const REST_CLIENT_NAME: &str = crate::server::REST_CLIENT;
+
+/// The refusal of a REST call to a project whose transports setting forbids
+/// REST (owner decision OD-31): 403 `prohibited`.
+pub const REST_FORBIDDEN: &str =
+    "REST is forbidden for this project by its transports setting (ax.json or ~/.ax/config.json)";
 
 /// The tool behind [`capability::CAPABILITIES_ROUTE`] (P12 decision 5).
 pub const DISCOVERY_TOOL: &str = "ax_capabilities";
@@ -68,10 +92,11 @@ const UNKNOWN_HANDLE_PREFIXES: [&str; 2] = ["Unknown chat id", "Unknown cache id
 
 /// 403 refusals of `post_request` that are policy, whoever asks
 /// (`prohibited`), not a missing grant (`unauthorised`).
-const PROHIBITED_REFUSALS: [&str; 3] = [
+const PROHIBITED_REFUSALS: [&str; 4] = [
     "Remote policy writes must remain project-local",
     "Remote seeding changes must remain project-local",
     "Only action=index, history and restore are available remotely",
+    REST_FORBIDDEN,
 ];
 
 /// A refusal this adapter answers itself, before the MCP pipeline runs.
@@ -257,9 +282,9 @@ pub fn apply_idempotency_key(
         return Ok(());
     };
     let key = key.trim();
-    if key.is_empty() || key.len() > MAX_IDEMPOTENCY_KEY {
+    if !valid_idempotency_key(key) {
         return Err(RestError::invalid(format!(
-            "Idempotency-Key must hold 1 to {MAX_IDEMPOTENCY_KEY} characters"
+            "Idempotency-Key must hold 1 to {MAX_IDEMPOTENCY_KEY} letters, digits, '.', '_' or '-', as an operation id does"
         )));
     }
     if !takes_operation_id {
@@ -289,6 +314,116 @@ pub fn apply_idempotency_key(
         fields.insert("operationId".into(), Value::String(key.to_owned()));
     }
     Ok(())
+}
+
+/// Whether `key` is a valid operation id: 1 to [`MAX_IDEMPOTENCY_KEY`]
+/// characters from `[A-Za-z0-9._-]` (the ledger's rule).
+pub fn valid_idempotency_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_IDEMPOTENCY_KEY
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// How many bound idempotency keys a host keeps; the oldest goes first.
+const IDEMPOTENCY_KEYS_KEPT: usize = 4096;
+
+/// The idempotency keys this host saw succeed, each with the request it
+/// was bound to (P12-R07 F06). The operation ledger makes a retried write a
+/// no-op, but it records no request body: without this, the same key with
+/// another body would answer the first write's result and drop the new
+/// body silently. Kept in memory, per caller credential and project, for
+/// the last [`IDEMPOTENCY_KEYS_KEPT`] keys: after a restart a reused key
+/// replays as before.
+#[derive(Default)]
+pub struct IdempotencyKeys {
+    bound: std::sync::Mutex<(HashMap<String, String>, VecDeque<String>)>,
+}
+
+impl IdempotencyKeys {
+    /// Whether `scope` was bound to a request other than `fingerprint`.
+    pub fn conflicts(&self, scope: &str, fingerprint: &str) -> bool {
+        let guard = self.bound.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0.get(scope).is_some_and(|bound| bound != fingerprint)
+    }
+
+    /// Binds `scope` to `fingerprint` once a call with it succeeded. A scope
+    /// that is bound already keeps its request.
+    pub fn bind(&self, scope: &str, fingerprint: &str) {
+        let mut guard = self.bound.lock().unwrap_or_else(|e| e.into_inner());
+        let (bound, order) = &mut *guard;
+        if bound.contains_key(scope) {
+            return;
+        }
+        if order.len() >= IDEMPOTENCY_KEYS_KEPT {
+            if let Some(oldest) = order.pop_front() {
+                bound.remove(&oldest);
+            }
+        }
+        bound.insert(scope.to_owned(), fingerprint.to_owned());
+        order.push_back(scope.to_owned());
+    }
+}
+
+/// The refusal of a key reused for another request.
+const IDEMPOTENCY_CONFLICT: &str =
+    "This Idempotency-Key was used for a different request; send a new key for a new request";
+
+/// The scope of an idempotency key: the project, the caller's credential
+/// (hashed) and the key.
+fn idempotency_scope(project: &str, headers: &HeaderMap, key: &str) -> String {
+    let credential = headers
+        .get(header::AUTHORIZATION)
+        .map(|value| hex::encode(Sha256::digest(value.as_bytes())))
+        .unwrap_or_default();
+    format!("{project}\n{credential}\n{key}")
+}
+
+/// Appends `value` as JSON with the keys of every object sorted, so equal
+/// arguments give equal text whatever their order.
+fn canonical_json(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(fields) => {
+            let mut entries: Vec<(&String, &Value)> = fields.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            out.push('{');
+            for (i, (name, field)) in entries.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(name.clone()).to_string());
+                out.push(':');
+                canonical_json(field, out);
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+/// The request a key is bound to: the tool and its arguments without the
+/// operation id, hashed.
+fn request_fingerprint(tool: &str, args: &Value) -> String {
+    let mut args = args.clone();
+    if let Some(fields) = args.as_object_mut() {
+        for name in OPERATION_ID_KEYS {
+            fields.remove(name);
+        }
+    }
+    let mut text = format!("{tool}\n");
+    canonical_json(&args, &mut text);
+    hex::encode(Sha256::digest(text.as_bytes()))
 }
 
 /// The `Idempotency-Key` header, if any.
@@ -478,7 +613,7 @@ fn definitions() -> &'static HashMap<String, Value> {
 }
 
 /// The input schema of a tool, if a definition describes it.
-fn input_schema(id: &str) -> Option<&'static Value> {
+pub(super) fn input_schema(id: &str) -> Option<&'static Value> {
     definitions()
         .get(id)
         .and_then(|definition| definition.get("inputSchema"))
@@ -538,6 +673,22 @@ fn adapter_headers(caller: &HeaderMap, tool: &str, version: &str) -> Result<Head
     Ok(headers)
 }
 
+/// The `tools/call` a REST call becomes.
+#[derive(Debug)]
+struct Prepared {
+    headers: HeaderMap,
+    body: Bytes,
+    /// The `Idempotency-Key` that became the `operationId`, with the
+    /// fingerprint of its request ([`request_fingerprint`]).
+    idempotency: Option<(String, String)>,
+}
+
+/// Whether `method` reads only: `GET`, and `HEAD`, which is `GET` without a
+/// body (P12-R07 F02: a `HEAD` never runs a write).
+fn reads_only(method: &Method) -> bool {
+    matches!(*method, Method::GET | Method::HEAD)
+}
+
 /// The headers and body of the `tools/call` a REST call becomes.
 fn prepare(
     cap: &Capability,
@@ -545,11 +696,11 @@ fn prepare(
     query: Option<&str>,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<(HeaderMap, Bytes), RestError> {
+) -> Result<Prepared, RestError> {
     let properties = input_schema(cap.id)
         .and_then(|schema| schema.get("properties"))
         .and_then(Value::as_object);
-    let get = *method == Method::GET;
+    let get = reads_only(method);
     let mut args = if get {
         query_args(query, properties)
     } else {
@@ -562,19 +713,22 @@ fn prepare(
             "This call may change state; use POST",
         ));
     }
-    apply_idempotency_key(
-        cap,
-        declares_operation_id(properties),
-        &mut args,
-        idempotency_header(headers)?,
-    )?;
+    let takes_operation_id = declares_operation_id(properties);
+    let key = idempotency_header(headers)?;
+    apply_idempotency_key(cap, takes_operation_id, &mut args, key)?;
+    // Only a key that became the operation id is bound to its request; a
+    // key a call of an idempotent tool ignores binds nothing.
+    let idempotency = key
+        .filter(|_| takes_operation_id)
+        .map(|key| (key.trim().to_owned(), request_fingerprint(cap.id, &args)));
     let version = modern_version().ok_or_else(RestError::internal)?;
     let request = serde_json::to_vec(&tools_call(cap.id, args, version))
         .map_err(|_| RestError::internal())?;
-    Ok((
-        adapter_headers(headers, cap.id, version)?,
-        Bytes::from(request),
-    ))
+    Ok(Prepared {
+        headers: adapter_headers(headers, cap.id, version)?,
+        body: Bytes::from(request),
+        idempotency,
+    })
 }
 
 /// Runs one REST call of `cap` through the remote MCP pipeline.
@@ -587,15 +741,36 @@ async fn call(
     headers: HeaderMap,
     body: &[u8],
 ) -> Response {
-    let (headers, request) = match prepare(cap, method, query, &headers, body) {
+    let prepared = match prepare(cap, method, query, &headers, body) {
         Ok(prepared) => prepared,
         Err(refusal) => return refusal.into_response(),
     };
-    let reply = post_request(State(state), Path(project), headers, request).await;
-    map_response(cap.id, reply).await
+    let binding = prepared
+        .idempotency
+        .map(|(key, fingerprint)| (idempotency_scope(&project, &headers, &key), fingerprint));
+    if let Some((scope, fingerprint)) = &binding {
+        if state.idempotency_keys().conflicts(scope, fingerprint) {
+            return RestError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                IDEMPOTENCY_CONFLICT,
+            )
+            .into_response();
+        }
+    }
+    let keys = state.clone();
+    let reply = post_request(State(state), Path(project), prepared.headers, prepared.body).await;
+    let response = map_response(cap.id, reply).await;
+    if let Some((scope, fingerprint)) = &binding {
+        if response.status() == StatusCode::OK {
+            keys.idempotency_keys().bind(scope, fingerprint);
+        }
+    }
+    response
 }
 
-/// `GET|POST /v1/projects/{project}/tools/{tool}`.
+/// `GET|HEAD|POST /v1/projects/{project}/tools/{tool}`. Axum routes `HEAD`
+/// to the `GET` handler; [`prepare`] reads it as `GET`.
 pub async fn tool_route(
     State(state): State<RemoteState>,
     Path((project, tool)): Path<(String, String)>,
@@ -708,6 +883,11 @@ fn reply_text(result: &Value) -> Option<String> {
     {
         return Some(error.to_owned());
     }
+    content_text(result)
+}
+
+/// The content texts of a tool reply, joined by newlines.
+fn content_text(result: &Value) -> Option<String> {
     let parts: Vec<&str> = result
         .get("content")?
         .as_array()?
@@ -715,6 +895,34 @@ fn reply_text(result: &Value) -> Option<String> {
         .filter_map(|part| part.get("text").and_then(Value::as_str))
         .collect();
     (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// The REST body of a successful tool reply: its `structuredContent` with
+/// the reply text as `text`, or as `contentText` when the tool's own `text`
+/// field holds something else (P12-R07 F01: the text carries the rule,
+/// skill, memory and source bodies an MCP client reads). `{"text": ...}`
+/// when the reply has no structured content.
+pub fn success_body(result: &Value) -> Value {
+    let text = content_text(result);
+    match result.get("structuredContent") {
+        Some(Value::Object(content)) => {
+            let mut content = content.clone();
+            if let Some(text) = text {
+                match content.get("text") {
+                    None => {
+                        content.insert("text".into(), Value::String(text));
+                    }
+                    Some(Value::String(own)) if *own == text => {}
+                    Some(_) => {
+                        content.insert("contentText".into(), Value::String(text));
+                    }
+                }
+            }
+            Value::Object(content)
+        }
+        Some(content) if !content.is_null() => content.clone(),
+        _ => json!({ "text": text.unwrap_or_default() }),
+    }
 }
 
 /// Maps the reply of `post_request` for a `tools/call` of `tool`: its HTTP
@@ -783,13 +991,9 @@ pub fn map_reply(tool: &str, status: StatusCode, body: Option<Value>) -> Mapped 
         mapped.challenge = challenge;
         return mapped;
     }
-    let body = match result.get("structuredContent") {
-        Some(content) if !content.is_null() => content.clone(),
-        _ => json!({ "text": reply_text(result).unwrap_or_default() }),
-    };
     Mapped {
         status: StatusCode::OK,
-        body,
+        body: success_body(result),
         challenge: None,
     }
 }
@@ -880,7 +1084,7 @@ fn responses() -> Value {
     out.insert(
         "200".into(),
         json!({
-            "description": "The tool's structuredContent, or {\"text\": ...} when the reply has none",
+            "description": "The tool's full structuredContent plus the reply text as `text` (`contentText` when the tool's own `text` differs), or {\"text\": ...} when the reply has none. A large reply may be a context-cache stub (`contextCacheId`; ax_expand returns the rest)",
             "content": { "application/json": { "schema": { "type": "object" } } }
         }),
     );
@@ -1015,7 +1219,7 @@ fn build_openapi() -> Value {
         "info": {
             "title": "ax REST",
             "version": "1",
-            "description": "A thin REST layer over the remote MCP pipeline (ADR-003). Every operation runs its tool through a stateless tools/call with the caller's own bearer, so tiers, client scopes, grants, the project lock, the rate limit and the timeout are those of MCP. Generated from the capability registry for this build's features. Chat ids use the MCP argument names; an Idempotency-Key header becomes the operationId argument of a tool that has one. A tool no remote host serves answers 404 with error code unsupported."
+            "description": "A thin REST layer over the remote MCP pipeline (ADR-003). Every operation runs its tool through a stateless tools/call with the caller's own bearer, so tiers, client scopes, grants, the project lock, the rate limit and the timeout are those of MCP. Generated from the capability registry for this build's features. Chat ids use the MCP argument names; an Idempotency-Key header becomes the operationId argument of a tool that has one. A tool no remote host serves answers 404 with error code unsupported. HEAD is GET without a body. A project whose transports setting forbids REST answers 403 prohibited."
         },
         "servers": [{ "url": "/" }],
         "security": [{ "bearer": [] }],
@@ -1049,8 +1253,8 @@ fn build_openapi() -> Value {
                     "name": "Idempotency-Key",
                     "in": "header",
                     "required": false,
-                    "schema": { "type": "string", "minLength": 1, "maxLength": MAX_IDEMPOTENCY_KEY },
-                    "description": "Becomes the operationId argument; a retry with the same key writes nothing new. A different operationId in the body is refused with 400 invalid"
+                    "schema": { "type": "string", "minLength": 1, "maxLength": MAX_IDEMPOTENCY_KEY, "pattern": IDEMPOTENCY_KEY_PATTERN },
+                    "description": "Becomes the operationId argument; a retry with the same key and request writes nothing new. The same key with a different request is refused with 409 conflict; a different operationId in the body with 400 invalid. A tool without an operationId refuses a key with 400 invalid unless the call is idempotent anyway"
                 }
             }
         },
@@ -1082,7 +1286,27 @@ mod tests {
         }});
         let mapped = map_reply("ax_status", StatusCode::OK, Some(reply));
         assert_eq!(mapped.status, StatusCode::OK);
-        assert_eq!(mapped.body, json!({"answer":42}));
+        // P12-R07 F01: the structured content plus the reply text.
+        assert_eq!(mapped.body, json!({"answer":42,"text":"ok"}));
+    }
+
+    #[test]
+    fn a_tool_text_field_of_its_own_keeps_the_reply_text_beside_it() {
+        let same = json!({"result":{
+            "content":[{"type":"text","text":"ok"}],
+            "structuredContent":{"text":"ok","n":1}
+        }});
+        let mapped = map_reply("ax_capabilities", StatusCode::OK, Some(same));
+        assert_eq!(mapped.body, json!({"text":"ok","n":1}));
+        let other = json!({"result":{
+            "content":[{"type":"text","text":"<ax_policy>rule body</ax_policy>"}],
+            "structuredContent":{"text":"summary"}
+        }});
+        let mapped = map_reply("ax_preflight", StatusCode::OK, Some(other));
+        assert_eq!(
+            mapped.body,
+            json!({"text":"summary","contentText":"<ax_policy>rule body</ax_policy>"})
+        );
     }
 
     #[test]
@@ -1285,10 +1509,65 @@ mod tests {
         let mut args = json!({"operationId": 7});
         assert!(apply_idempotency_key(remember, true, &mut args, Some("7")).is_err());
         let long = "k".repeat(MAX_IDEMPOTENCY_KEY + 1);
-        for key in ["", "   ", long.as_str()] {
+        // P12-R07 F06: the ledger's rule, `[A-Za-z0-9._-]`, at most 128.
+        for key in ["", "   ", long.as_str(), "op 1", "op/1", "op:1", "op\u{e9}"] {
             let mut args = json!({});
-            assert!(apply_idempotency_key(remember, true, &mut args, Some(key)).is_err());
+            assert!(
+                apply_idempotency_key(remember, true, &mut args, Some(key)).is_err(),
+                "{key}"
+            );
         }
+        let longest = "k".repeat(MAX_IDEMPOTENCY_KEY);
+        for key in ["a.b_c-D9", longest.as_str()] {
+            let mut args = json!({});
+            apply_idempotency_key(remember, true, &mut args, Some(key)).unwrap();
+            assert_eq!(args["operationId"], key);
+        }
+    }
+
+    #[test]
+    fn a_bound_key_conflicts_only_with_another_request() {
+        let keys = IdempotencyKeys::default();
+        let first = request_fingerprint("ax_remember", &json!({"body":"a","kind":"note"}));
+        // Key order and the operation id do not change the request.
+        let same = request_fingerprint(
+            "ax_remember",
+            &json!({"kind":"note","operationId":"k1","body":"a"}),
+        );
+        assert_eq!(first, same);
+        let other = request_fingerprint("ax_remember", &json!({"body":"b","kind":"note"}));
+        assert_ne!(first, other);
+        assert_ne!(
+            first,
+            request_fingerprint("ax_spec_plan", &json!({"body":"a","kind":"note"}))
+        );
+        assert!(!keys.conflicts("p/c/k1", &first));
+        keys.bind("p/c/k1", &first);
+        assert!(!keys.conflicts("p/c/k1", &same));
+        assert!(keys.conflicts("p/c/k1", &other));
+        // Another caller or project has its own keys.
+        assert!(!keys.conflicts("p/d/k1", &other));
+        // A bound key keeps its first request.
+        keys.bind("p/c/k1", &other);
+        assert!(keys.conflicts("p/c/k1", &other));
+        let mut a = HeaderMap::new();
+        a.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer a"));
+        let mut b = HeaderMap::new();
+        b.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer b"));
+        assert_ne!(
+            idempotency_scope("p", &a, "k1"),
+            idempotency_scope("p", &b, "k1")
+        );
+        assert_ne!(
+            idempotency_scope("p", &a, "k1"),
+            idempotency_scope("q", &a, "k1")
+        );
+        assert!(!idempotency_scope("p", &a, "k1").contains("Bearer"));
+        // The generated REST reference states the same limit.
+        assert_eq!(
+            MAX_IDEMPOTENCY_KEY,
+            ax_policy::instructions::reference::rest::MAX_IDEMPOTENCY_KEY
+        );
     }
 
     #[test]
@@ -1440,6 +1719,37 @@ mod tests {
         assert_eq!(response.headers()[header::ALLOW], "POST");
     }
 
+    /// P12-R07 F02: `HEAD` is `GET`: a write is refused, never run, and a
+    /// read takes its arguments from the query.
+    #[test]
+    fn a_head_is_a_get() {
+        let headers = HeaderMap::new();
+        for query in ["action=train", "action=consolidate", ""] {
+            let refusal = prepare(
+                cap("ax_learned_memory"),
+                &Method::HEAD,
+                Some(query),
+                &headers,
+                br#"{"action":"status"}"#,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{query}: a HEAD write was prepared"));
+            assert_eq!(refusal.status, StatusCode::METHOD_NOT_ALLOWED, "{query}");
+        }
+        let prepared = prepare(
+            cap("ax_learned_memory"),
+            &Method::HEAD,
+            Some("action=status"),
+            &headers,
+            &[],
+        )
+        .unwrap_or_else(|refusal| panic!("{}", refusal.message));
+        let request: Value = serde_json::from_slice(&prepared.body).unwrap();
+        assert_eq!(request["params"]["arguments"], json!({"action":"status"}));
+        assert!(reads_only(&Method::GET) && reads_only(&Method::HEAD));
+        assert!(!reads_only(&Method::POST) && !reads_only(&Method::PUT));
+    }
+
     #[test]
     fn a_post_body_must_be_a_json_object() {
         let mut headers = HeaderMap::new();
@@ -1473,7 +1783,11 @@ mod tests {
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
-        let (headers, body) = prepare(
+        let Prepared {
+            headers,
+            body,
+            idempotency,
+        } = prepare(
             cap("ax_remember"),
             &Method::POST,
             None,
@@ -1481,6 +1795,15 @@ mod tests {
             br#"{"title":"t","body":"b","session":"s1"}"#,
         )
         .unwrap();
+        let (key, fingerprint) = idempotency.expect("the key became the operation id");
+        assert_eq!(key, "op-9");
+        assert_eq!(
+            fingerprint,
+            request_fingerprint(
+                "ax_remember",
+                &json!({"title":"t","body":"b","session":"s1"})
+            )
+        );
         assert_eq!(headers[header::AUTHORIZATION], "Bearer ax_key");
         assert!(headers.get("mcp-session-id").is_none());
         assert_eq!(headers["mcp-method"], "tools/call");

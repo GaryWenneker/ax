@@ -1,4 +1,5 @@
-//! Deferred operations (AX-SPEC-INTELLIGENCE-001 P12.A, plan decision 3).
+//! Deferred and unsupported operations (AX-SPEC-INTELLIGENCE-001 P12.A,
+//! plan decision 3).
 //!
 //! The Learned Memory operations that spec section 6.4 proposes and that
 //! depend on phases owner decision OD-26 deferred (the feasibility gate is
@@ -7,6 +8,12 @@
 //! answers [`DEFERRED_ERROR`] (`unsupported`: CLI exit 3, HTTP 501) with
 //! [`DeferredOperation::message`], so the caller learns why and where it is
 //! planned instead of meeting a fabricated command.
+//!
+//! A proposed operation that is not built and not planned either
+//! ([`UNSUPPORTED_OPERATIONS`], `doctor`) answers the same `unsupported`
+//! with [`UnsupportedOperation::message`], but discovery reports it as
+//! `unsupported`, not `deferred` (P12-SV-F02). [`refused_operation`] and
+//! [`refused_by_cli`] find either kind.
 //!
 //! Pure data: no I/O, no dependency.
 
@@ -66,7 +73,7 @@ pub const ENABLE_DISABLE_REASON: &str = "machine decides, project restricts (ADR
 
 /// Why there is no `doctor`.
 pub const DOCTOR_REASON: &str =
-    "not built: `status` and `hardware` report what a doctor would (P12 decision 3)";
+    "`status` and `hardware` report what a doctor would (P12 decision 3)";
 
 /// Every deferred operation.
 pub static DEFERRED_OPERATIONS: &[DeferredOperation] = &[
@@ -112,8 +119,41 @@ pub static DEFERRED_OPERATIONS: &[DeferredOperation] = &[
         "P13.A",
         ENABLE_DISABLE_REASON,
     ),
-    learned("doctor", "learned-memory doctor", "P12.A", DOCTOR_REASON),
 ];
+
+/// A proposed operation that is not built and is not planned in a later
+/// step: a call answers [`DEFERRED_ERROR`] (`unsupported`) with
+/// [`UnsupportedOperation::message`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsupportedOperation {
+    /// The tool the operation would belong to.
+    pub capability: &'static str,
+    /// The action name it would have; never an action of any tool.
+    pub action: &'static str,
+    /// The CLI words spec section 6.4 proposes, after `ax`. Not a command of
+    /// the clap tree.
+    pub proposed_cli: &'static str,
+    /// Why it is not built.
+    pub reason: &'static str,
+}
+
+impl UnsupportedOperation {
+    /// The text of the `unsupported` answer.
+    pub fn message(&self) -> String {
+        format!(
+            "{} action `{}` (`ax {}`) is not supported: {}",
+            self.capability, self.action, self.proposed_cli, self.reason
+        )
+    }
+}
+
+/// Every proposed operation that is unsupported, not deferred.
+pub static UNSUPPORTED_OPERATIONS: &[UnsupportedOperation] = &[UnsupportedOperation {
+    capability: LEARNED,
+    action: "doctor",
+    proposed_cli: "learned-memory doctor",
+    reason: DOCTOR_REASON,
+}];
 
 /// The deferred operation `action` of `capability`, if it is one.
 pub fn deferred(capability: &str, action: &str) -> Option<&'static DeferredOperation> {
@@ -136,4 +176,58 @@ pub fn is_deferred_learned_memory_action(action: &str) -> bool {
 /// `ax`, single spaces), if any: for the CLI's `unsupported` answer.
 pub fn deferred_by_cli(words: &str) -> Option<&'static DeferredOperation> {
     DEFERRED_OPERATIONS.iter().find(|d| d.proposed_cli == words)
+}
+
+/// The unsupported operation `action` of `capability`, if it is one.
+pub fn unsupported_operation(
+    capability: &str,
+    action: &str,
+) -> Option<&'static UnsupportedOperation> {
+    UNSUPPORTED_OPERATIONS
+        .iter()
+        .find(|u| u.capability == capability && u.action == action)
+}
+
+/// The message of the `unsupported` answer to `action` of `capability`
+/// when it names an operation that is not built: a deferred one or an
+/// unsupported one. `None` for anything else.
+pub fn refused_operation(capability: &str, action: &str) -> Option<String> {
+    deferred(capability, action)
+        .map(DeferredOperation::message)
+        .or_else(|| unsupported_operation(capability, action).map(UnsupportedOperation::message))
+}
+
+/// [`refused_operation`] for `ax_learned_memory`.
+pub fn refused_learned_memory_action(action: &str) -> Option<String> {
+    refused_operation(LEARNED, action)
+}
+
+/// Whether `action` names an `ax_learned_memory` operation that is not
+/// built (deferred or unsupported).
+pub fn is_refused_learned_memory_action(action: &str) -> bool {
+    refused_learned_memory_action(action).is_some()
+}
+
+/// [`refused_operation`] by the proposed CLI words (after `ax`, single
+/// spaces): for the CLI's `unsupported` answer (exit 3).
+pub fn refused_by_cli(words: &str) -> Option<String> {
+    deferred_by_cli(words)
+        .map(DeferredOperation::message)
+        .or_else(|| {
+            UNSUPPORTED_OPERATIONS
+                .iter()
+                .find(|u| u.proposed_cli == words)
+                .map(UnsupportedOperation::message)
+        })
+}
+
+/// Whether `message` (the text after `unsupported: `) is the answer to an
+/// operation that is not built.
+pub fn is_refused_message(message: &str) -> bool {
+    DEFERRED_OPERATIONS
+        .iter()
+        .any(|d| message.starts_with(&d.message()))
+        || UNSUPPORTED_OPERATIONS
+            .iter()
+            .any(|u| message.starts_with(&u.message()))
 }
