@@ -62,3 +62,7 @@ One build of the full P05 boundary set at `1bedbc4e`: fmt, clippy with and witho
 ## OD-20 (2026-12-07): P05-C03 recheck
 
 One recheck at `ed188af7`: clippy with and without intelligence (`--keep-going`, all targets) on ax-policy, ax-installer, ax-offline, ax-memory, ax-usage, ax-mcp and ax-cli, plus the tests of ax-policy, ax-mcp and ax-cli. It runs in an isolated HOME and skips the root-only tests. All build output is deleted afterwards. The approval covers this run only.
+
+## OD-21 (2026-12-07): P06 boundary build
+
+One build of the full P06 boundary set at `7b77972b`. It runs fmt, clippy with and without intelligence (`--keep-going`, all targets) on ax-knowledge, ax-memory, ax-usage, ax-offline, ax-capability, ax-policy, ax-installer, ax-mcp and ax-cli, the tests of those crates, the slim checks, and the default check with `AX_SKIP_WEB_BUILD=1`. It uses an isolated HOME and skips the three root-only tests. All build output is deleted afterwards. The approval covers this run only.
