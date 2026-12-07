@@ -61,7 +61,10 @@ pub mod store;
 pub mod transfer;
 
 pub use config::{enabled, gate, DatasetLimits, Gate, StoreLimits};
-pub use dataset::{DatasetConfiguration, DatasetManifest, ManifestHeader, ManifestItem};
+pub use dataset::{
+    build_dataset, BuildOptions, BuildOutcome, BuildStatus, DatasetConfiguration, DatasetManifest,
+    ManifestHeader, ManifestItem, QualityReport, RegenerationReport,
+};
 pub use engine::{consolidate, KindCounts, RunOptions, RunReport};
 pub use error::{KnowledgeError, Result};
 pub use model::{
@@ -80,7 +83,8 @@ pub use reflection::store::{
 };
 pub use reflection::{generator_revision, Generator, GeneratorKind, KnowledgeView};
 pub use service::{
-    ConflictsResult, ConsolidateResult, LimitsView, Locations, ResolveResult, ServiceCaller,
+    ConflictsResult, ConsolidateResult, DatasetBuildResult, DatasetEntry, DatasetListResult,
+    DatasetShowResult, DatasetValidateResult, LimitsView, Locations, ResolveResult, ServiceCaller,
     ShowResult, StatusReport,
 };
 pub use sources::adapters::{all as all_sources, SourceOptions};

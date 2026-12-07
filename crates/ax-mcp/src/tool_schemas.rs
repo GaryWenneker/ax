@@ -349,17 +349,20 @@ fn base_extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_learned_memory",
-            "description": "Learned memory: knowledge derived from confirmed memories and approved spec and plan revisions, with exact lineage, in a separate store on this machine. Off unless the machine enables memoryProviders.providers.learned; while off only status works and other actions fail with prohibited. status: on or off, limits and store counts. consolidate: derive or refresh records (dryRun: report only; refreshAll: recompute every record). show: one record with its lineage, conflicts and near-duplicates. conflicts: contradictions waiting for a person (state open or resolved). resolve: record a resolution of one conflict, then refresh. Records you may not read are not found; invalidated and quarantined records have no text. Advisory only: the sources stay authoritative.",
+            "description": "Learned memory: knowledge derived from confirmed memories and approved spec and plan revisions, with exact lineage, in a separate store on this machine. Off unless the machine enables memoryProviders.providers.learned; while off only status works and other actions fail with prohibited. status: on or off, limits and store counts. consolidate: derive or refresh records (dryRun: report only; refreshAll: recompute every record). show: one record with its lineage, conflicts and near-duplicates. conflicts: contradictions waiting for a person (state open or resolved). resolve: record a resolution of one conflict, then refresh. dataset_list: reflection datasets with state and counts. dataset_show: one dataset's state, manifest summary and quality report (items: also return up to that many items with question and answer, at most 200). dataset_validate: re-verify a dataset's manifest, items, reflections and evidence. dataset_build: generate question and answer items from verified records with local templates (no model) and write a versioned dataset (seed; dryRun: report only); datasets never leave this machine. Records you may not read are not found; invalidated and quarantined records have no text. Advisory only: the sources stay authoritative.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["status", "consolidate", "show", "conflicts", "resolve"], "description": "Default status" },
-                    "dryRun": { "type": "boolean", "description": "consolidate: report what would change without writing" },
+                    "action": { "type": "string", "enum": ["status", "consolidate", "show", "conflicts", "resolve", "dataset_list", "dataset_show", "dataset_validate", "dataset_build"], "description": "Default status" },
+                    "dryRun": { "type": "boolean", "description": "consolidate, dataset_build: report what would change without writing" },
                     "refreshAll": { "type": "boolean", "description": "consolidate: recompute every record from its sources" },
                     "id": { "type": "string", "description": "show: the knowledge id (knw_...)" },
                     "state": { "type": "string", "enum": ["open", "resolved"], "description": "conflicts: only this state; omit for both" },
                     "conflictId": { "type": "string", "description": "resolve: the conflict id" },
-                    "resolution": { "type": "string", "description": "resolve: what was decided, at most 2000 characters" }
+                    "resolution": { "type": "string", "description": "resolve: what was decided, at most 2000 characters" },
+                    "version": { "type": "string", "description": "dataset_show, dataset_validate: the dataset version (ds_...)" },
+                    "items": { "type": "integer", "minimum": 0, "maximum": 200, "description": "dataset_show: also return up to this many items with their text (default 0)" },
+                    "seed": { "type": "integer", "minimum": 0, "description": "dataset_build: generation and partition seed (default 0)" }
                 }
             }
         }),

@@ -10,6 +10,20 @@
 //! | [`show`] | required | opened read-only when it exists | nothing |
 //! | [`conflicts`] | required | opened read-only when it exists | nothing |
 //! | [`resolve_conflict`] | required | opened only when it exists | the resolution, then a refresh run |
+//! | [`dataset_list`] | required | reflections store opened read-only when it exists | nothing |
+//! | [`dataset_show`] | required | reflections and knowledge stores opened read-only | nothing |
+//! | [`dataset_validate`] | required | reflections and knowledge stores opened read-only | nothing |
+//! | [`dataset_build`] | required | the existing knowledge store; the reflections store created when missing | reflections, dataset state, build log, `datasets/<version>/` |
+//! | [`dataset_build`], dry run | required | the knowledge store opened unchanged; the reflections store read-only, else a temporary one, deleted afterwards | nothing |
+//!
+//! **Datasets (P07).** Reflection datasets are built from the knowledge
+//! store by `crate::dataset::build` under the project's build lock. The
+//! reflections store's reads are unchecked, so every dataset read here
+//! filters by caller (T1): a dataset or item whose access scope excludes
+//! the caller's principal is not found (lists count it as hidden), and item
+//! text is returned only by `dataset_show` with `items` > 0, only for items
+//! whose reflection is still valid and whose evidence the caller can read
+//! unchanged through the knowledge store's checked reads.
 //!
 //! **Reads never write.** `status`, `show` and `conflicts` open the store
 //! read-only ([`KnowledgeStore::open_read_only_at`]): no migration, no
@@ -71,18 +85,31 @@
 //! Results are plain serde structs; the surfaces print them as JSON or as a
 //! short text.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use ax_memory::provider::CallerScope;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
-use crate::config::{self, Gate, LoadedLimits, StoreLimits};
+use crate::config::{self, Gate, LoadedDatasetLimits, LoadedLimits, StoreLimits};
+use crate::dataset::{
+    build_dataset, is_dataset_version, read_items, read_manifest, BuildOptions, BuildOutcome,
+    DatasetConfiguration, DatasetManifest, DEFAULT_SEED, ITEMS_FILE,
+};
 use crate::engine::secrets;
 use crate::engine::{consolidate as run_consolidation, RunOptions, RunReport};
 use crate::error::{KnowledgeError, Result};
-use crate::model::{now_ms, Conflict, ConflictState, KnowledgeRecord, LineageEntry, NearDuplicate};
+use crate::model::{
+    now_ms, Classification, Conflict, ConflictState, KnowledgeRecord, KnowledgeStatus,
+    LineageEntry, NearDuplicate,
+};
 use crate::project::{canonical_root, resolve_project_key, KeySource, ProjectKey};
+use crate::reflection::model::{
+    AnswerKind, DatasetState, Partition, Reflection, ReflectionCategory, ReflectionStatus,
+    RevocationReason,
+};
+use crate::reflection::store::{DatasetStateRow, ReflectionStore, REFLECTIONS_DIR};
 use crate::sources::adapters::{all as all_sources, SourceOptions};
 use crate::store::{KnowledgeCaller, KnowledgeStore, RecordFilter, StoreSummary, DB_FILE};
 
@@ -852,6 +879,794 @@ async fn resolve_on(
     })
 }
 
+// ---- Datasets (P07-R04, plan decisions 8 to 10) ----
+
+/// Items `dataset_show` returns at most.
+pub const MAX_SHOWN_ITEMS: u32 = 200;
+
+impl Locations {
+    /// The reflections directory of `project`, beside its knowledge store.
+    pub fn reflections_dir(&self, project: &ProjectKey) -> Result<PathBuf> {
+        self.learned_memory_root
+            .as_ref()
+            .map(|root| root.join(project.directory_name()).join(REFLECTIONS_DIR))
+            .ok_or_else(|| KnowledgeError::Io("no home directory".into()))
+    }
+
+    /// The dataset limits for the project at `root`.
+    pub fn dataset_limits(&self, root: &Path) -> LoadedDatasetLimits {
+        config::load_dataset_limits(self.machine_config.as_deref(), root)
+    }
+}
+
+/// One dataset as `dataset_list` shows it. Ids and counts only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatasetEntry {
+    pub dataset_version: String,
+    pub state: DatasetState,
+    pub item_count: u64,
+    pub created_at_ms: i64,
+    pub revoked_reason: Option<RevocationReason>,
+    pub revoked_at_ms: Option<i64>,
+    /// The manifest is on disk and verifies.
+    pub manifest_present: bool,
+    /// Items files are on disk (never for a revoked dataset).
+    pub items_present: bool,
+    /// `{category: {partition: n}}` from the manifest; empty without one.
+    pub counts: BTreeMap<String, BTreeMap<String, u64>>,
+}
+
+/// What `dataset_list` returns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatasetListResult {
+    /// The project key, when the project has one.
+    pub project_key: Option<String>,
+    /// Newest first.
+    pub datasets: Vec<DatasetEntry>,
+    /// Datasets whose access scope does not include this caller. Counted,
+    /// never listed.
+    pub hidden: u64,
+}
+
+/// The manifest without its item list. No text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestSummary {
+    pub schema_version: u32,
+    pub dataset_version: String,
+    pub project_key: String,
+    pub created_at_ms: i64,
+    pub generator_revisions: Vec<String>,
+    #[serde(with = "crate::reflection::model::seed_text")]
+    pub seed: u64,
+    #[serde(with = "crate::reflection::model::seed_text")]
+    pub held_out_seed: u64,
+    pub configuration: DatasetConfiguration,
+    pub knowledge_schema_version: u32,
+    pub reflection_schema_version: u32,
+    pub knowledge_event_seq: i64,
+    pub item_count: u64,
+    pub counts: BTreeMap<String, BTreeMap<String, u64>>,
+    pub max_classification: Classification,
+    /// The access scope is the whole project (no owner-only restriction).
+    pub project_wide: bool,
+    pub nondeterminism: Vec<String>,
+    pub may_transfer: bool,
+}
+
+impl From<&DatasetManifest> for ManifestSummary {
+    fn from(manifest: &DatasetManifest) -> Self {
+        Self {
+            schema_version: manifest.schema_version,
+            dataset_version: manifest.dataset_version.clone(),
+            project_key: manifest.project_key.clone(),
+            created_at_ms: manifest.created_at_ms,
+            generator_revisions: manifest.generator_revisions.clone(),
+            seed: manifest.seed,
+            held_out_seed: manifest.held_out_seed,
+            configuration: manifest.configuration,
+            knowledge_schema_version: manifest.knowledge_schema_version,
+            reflection_schema_version: manifest.reflection_schema_version,
+            knowledge_event_seq: manifest.knowledge_event_seq,
+            item_count: manifest.item_count,
+            counts: manifest.counts.clone(),
+            max_classification: manifest.max_classification,
+            project_wide: manifest.access.owner_only.is_none(),
+            nondeterminism: manifest.nondeterminism.clone(),
+            may_transfer: manifest.may_transfer,
+        }
+    }
+}
+
+/// One item `dataset_show` returns with its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownItem {
+    pub reflection_id: String,
+    pub partition: Partition,
+    pub category: ReflectionCategory,
+    pub answer_kind: AnswerKind,
+    pub question: String,
+    pub answer: String,
+    pub evidence_ids: Vec<String>,
+}
+
+/// What `dataset_show` returns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatasetShowResult {
+    pub dataset_version: String,
+    pub state: DatasetStateRow,
+    /// `None` when the manifest cannot be read; see `manifest_error`.
+    pub manifest: Option<ManifestSummary>,
+    pub manifest_error: Option<String>,
+    /// The summary of the newest finished build that produced this
+    /// version: the quality report, the regeneration counts and the row
+    /// counts. No text.
+    pub build_summary: Option<serde_json::Value>,
+    /// Items with text, only when asked for (`items` > 0), and only those
+    /// in the caller's access scope whose reflection is still valid and
+    /// whose evidence is unchanged and readable by the caller.
+    pub items: Vec<ShownItem>,
+    /// Items looked at but not shown.
+    pub items_withheld: u64,
+    /// Why no items are shown, when asked for and none could be.
+    pub items_note: Option<String>,
+}
+
+/// An evidence record of a dataset item that no longer holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaleEvidence {
+    pub reflection_id: String,
+    pub knowledge_id: String,
+    /// `missing` (gone, or not readable by this caller), `changed` (its
+    /// content hash differs) or `not_active` (an answer item's evidence is
+    /// no longer active).
+    pub problem: String,
+}
+
+/// A dataset item whose reflection is no longer valid in the store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvalidReflection {
+    pub reflection_id: String,
+    /// The stored status; `None` when the row is gone.
+    pub status: Option<ReflectionStatus>,
+}
+
+/// What `dataset_validate` found. Ids and reasons only; it changes
+/// nothing (the next build revokes what regeneration finds).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatasetValidateResult {
+    pub dataset_version: String,
+    pub state: DatasetState,
+    pub revoked: bool,
+    /// Everything holds: built, manifest and items verify, the recorded
+    /// items match the manifest, every reflection is valid and every
+    /// evidence record is unchanged.
+    pub ok: bool,
+    /// The manifest re-hashes to its version.
+    pub manifest_ok: bool,
+    pub manifest_error: Option<String>,
+    /// The item count recorded in the store equals the manifest's.
+    pub item_count_matches: bool,
+    /// The items recorded in the store are exactly the manifest's, in the
+    /// same partitions.
+    pub recorded_items_match: bool,
+    pub items_present: bool,
+    /// Every items line matches the manifest hash; `None` when the items
+    /// are deleted.
+    pub items_ok: Option<bool>,
+    pub items_error: Option<String>,
+    pub items_checked: u64,
+    pub evidence_checked: u64,
+    pub stale_evidence: Vec<StaleEvidence>,
+    pub invalid_reflections: Vec<InvalidReflection>,
+}
+
+/// What `dataset_build` did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatasetBuildResult {
+    pub project_key: String,
+    /// What the dataset limits ignored on the way.
+    pub warnings: Vec<String>,
+    pub outcome: BuildOutcome,
+}
+
+fn check_dataset_version(dataset_version: &str) -> Result<()> {
+    if is_dataset_version(dataset_version) {
+        Ok(())
+    } else {
+        Err(KnowledgeError::Invalid(
+            "a dataset version is ds_ followed by 32 lowercase hex digits".into(),
+        ))
+    }
+}
+
+fn not_found_dataset(dataset_version: &str) -> KnowledgeError {
+    KnowledgeError::NotFound(format!("no dataset {dataset_version}"))
+}
+
+fn no_knowledge_store() -> KnowledgeError {
+    KnowledgeError::NotFound(
+        "this project has no knowledge store yet; run `ax learned-memory consolidate` first".into(),
+    )
+}
+
+/// Whether items files of `dataset_version` are on disk.
+fn items_present(datasets_dir: &Path, dataset_version: &str) -> bool {
+    is_dataset_version(dataset_version)
+        && Partition::ALL.iter().any(|partition| {
+            datasets_dir
+                .join(dataset_version)
+                .join(partition.as_str())
+                .join(ITEMS_FILE)
+                .is_file()
+        })
+}
+
+/// The project key and its reflections store opened read-only, when they
+/// exist. Creates and writes nothing.
+async fn readable_reflections(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+) -> Result<(Option<ProjectKey>, Option<ReflectionStore>)> {
+    let Some(key) = existing_key(pool, root).await? else {
+        return Ok((None, None));
+    };
+    let dir = locations.reflections_dir(&key)?;
+    let store = ReflectionStore::open_read_only_at(&dir, &key).await?;
+    Ok((Some(key), store))
+}
+
+/// The summary of the newest finished build that recorded
+/// `dataset_version`. Reads only.
+async fn build_summary_for(
+    store: &ReflectionStore,
+    dataset_version: &str,
+) -> Result<Option<serde_json::Value>> {
+    let text: Option<String> = sqlx::query_scalar(
+        "SELECT summary_json FROM builds
+          WHERE dataset_version = ? AND state = 'finished' AND summary_json IS NOT NULL
+          ORDER BY started_at_ms DESC, build_id DESC LIMIT 1",
+    )
+    .bind(dataset_version)
+    .fetch_optional(store.pool())
+    .await?;
+    Ok(match text {
+        Some(text) => Some(serde_json::from_str(&text)?),
+        None => None,
+    })
+}
+
+/// `dataset_list` with the machine's own [`Locations`].
+pub async fn dataset_list(
+    root: &Path,
+    pool: &SqlitePool,
+    caller: &ServiceCaller,
+) -> Result<DatasetListResult> {
+    dataset_list_in(&Locations::current(), root, pool, caller).await
+}
+
+/// Every dataset of the project, newest first, with its state and counts.
+/// Empty when the project has no reflections store. Writes nothing.
+pub async fn dataset_list_in(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    caller: &ServiceCaller,
+) -> Result<DatasetListResult> {
+    locations.gate(root).require()?;
+    caller.require_read()?;
+    let (key, store) = readable_reflections(locations, root, pool).await?;
+    let mut result = DatasetListResult {
+        project_key: key.map(|key| key.key),
+        datasets: Vec::new(),
+        hidden: 0,
+    };
+    let Some(store) = store else {
+        return Ok(result);
+    };
+    let listed = list_datasets(&store, caller, &mut result).await;
+    store.close().await;
+    listed.map(|()| result)
+}
+
+async fn list_datasets(
+    store: &ReflectionStore,
+    caller: &ServiceCaller,
+    result: &mut DatasetListResult,
+) -> Result<()> {
+    let datasets_dir = store.datasets_dir();
+    for row in store.datasets(None).await? {
+        let manifest = read_manifest(&datasets_dir, &row.dataset_version).ok();
+        if manifest
+            .as_ref()
+            .is_some_and(|manifest| !manifest.access.owner_permits(caller.principal.as_deref()))
+        {
+            result.hidden += 1;
+            continue;
+        }
+        result.datasets.push(DatasetEntry {
+            items_present: items_present(&datasets_dir, &row.dataset_version),
+            manifest_present: manifest.is_some(),
+            counts: manifest.map(|manifest| manifest.counts).unwrap_or_default(),
+            dataset_version: row.dataset_version,
+            state: row.state,
+            item_count: row.item_count,
+            created_at_ms: row.created_at_ms,
+            revoked_reason: row.revoked_reason,
+            revoked_at_ms: row.revoked_at_ms,
+        });
+    }
+    Ok(())
+}
+
+/// `dataset_show` with the machine's own [`Locations`].
+pub async fn dataset_show(
+    root: &Path,
+    pool: &SqlitePool,
+    dataset_version: &str,
+    items: u32,
+    caller: &ServiceCaller,
+) -> Result<DatasetShowResult> {
+    dataset_show_in(
+        &Locations::current(),
+        root,
+        pool,
+        dataset_version,
+        items,
+        caller,
+    )
+    .await
+}
+
+/// One dataset: its state, its manifest without the item list, and the
+/// summary (quality report) of the build that made it. With `items` > 0,
+/// up to that many items (at most [`MAX_SHOWN_ITEMS`]) with their question
+/// and answer, each only when the caller's principal is within the item's
+/// access scope, its reflection is still valid, and every evidence record is
+/// unchanged and readable by the caller through the knowledge store's
+/// checked reads (T1). `not_found` when the dataset does not exist or its
+/// scope excludes the caller. Writes nothing.
+pub async fn dataset_show_in(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    dataset_version: &str,
+    items: u32,
+    caller: &ServiceCaller,
+) -> Result<DatasetShowResult> {
+    locations.gate(root).require()?;
+    check_dataset_version(dataset_version)?;
+    caller.require_read()?;
+    let (Some(key), Some(store)) = readable_reflections(locations, root, pool).await? else {
+        return Err(not_found_dataset(dataset_version));
+    };
+    let limits = locations.limits(root).limits;
+    let shown = show_dataset(
+        locations,
+        &key,
+        &store,
+        limits,
+        dataset_version,
+        items.min(MAX_SHOWN_ITEMS),
+        caller,
+    )
+    .await;
+    store.close().await;
+    shown
+}
+
+async fn show_dataset(
+    locations: &Locations,
+    key: &ProjectKey,
+    store: &ReflectionStore,
+    limits: StoreLimits,
+    dataset_version: &str,
+    limit: u32,
+    caller: &ServiceCaller,
+) -> Result<DatasetShowResult> {
+    let principal = caller.principal.as_deref();
+    let Some(state) = store.dataset_state(dataset_version).await? else {
+        return Err(not_found_dataset(dataset_version));
+    };
+    let datasets_dir = store.datasets_dir();
+    let (manifest, manifest_error) = match read_manifest(&datasets_dir, dataset_version) {
+        Ok(manifest) => (Some(manifest), None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    if manifest
+        .as_ref()
+        .is_some_and(|manifest| !manifest.access.owner_permits(principal))
+    {
+        return Err(not_found_dataset(dataset_version));
+    }
+    let mut result = DatasetShowResult {
+        dataset_version: dataset_version.to_string(),
+        manifest: manifest.as_ref().map(ManifestSummary::from),
+        manifest_error,
+        build_summary: build_summary_for(store, dataset_version).await?,
+        items: Vec::new(),
+        items_withheld: 0,
+        items_note: None,
+        state,
+    };
+    if limit == 0 {
+        return Ok(result);
+    }
+    if result.state.state != DatasetState::Built {
+        result.items_note = Some("the dataset is revoked; its items are deleted".into());
+        return Ok(result);
+    }
+    let Some(manifest) = manifest else {
+        result.items_note = Some("the manifest cannot be read; no items are shown".into());
+        return Ok(result);
+    };
+    let partitions = match read_items(&datasets_dir, &manifest) {
+        Ok(partitions) => partitions,
+        Err(error) => {
+            result.items_note = Some(error.to_string());
+            return Ok(result);
+        }
+    };
+    let knowledge =
+        KnowledgeStore::open_read_only_at(&locations.knowledge_dir(key)?, key, limits).await?;
+    let store_caller = caller.for_project(key);
+    let mut shown: Result<()> = Ok(());
+    'items: for (partition, list) in &partitions {
+        for item in list {
+            if result.items.len() >= limit as usize {
+                break 'items;
+            }
+            match item_readable(item, store, knowledge.as_ref(), &store_caller, principal).await {
+                Ok(true) => result.items.push(ShownItem {
+                    reflection_id: item.reflection_id.clone(),
+                    partition: *partition,
+                    category: item.category,
+                    answer_kind: item.answer_kind,
+                    question: item.question.clone().unwrap_or_default(),
+                    answer: item.answer.clone().unwrap_or_default(),
+                    evidence_ids: item.evidence_ids.clone(),
+                }),
+                Ok(false) => result.items_withheld += 1,
+                Err(error) => {
+                    shown = Err(error);
+                    break 'items;
+                }
+            }
+        }
+    }
+    if let Some(knowledge) = knowledge {
+        knowledge.close().await;
+    }
+    shown?;
+    if result.items.is_empty() && result.items_withheld > 0 {
+        result.items_note = Some(
+            "no item may be shown: their reflections or evidence changed, or are not readable by this caller"
+                .into(),
+        );
+    }
+    Ok(result)
+}
+
+/// Whether the text of the dataset item `item` may be returned to
+/// `caller`.
+async fn item_readable(
+    item: &Reflection,
+    store: &ReflectionStore,
+    knowledge: Option<&KnowledgeStore>,
+    caller: &KnowledgeCaller,
+    principal: Option<&str>,
+) -> Result<bool> {
+    if !item.access.owner_permits(principal) || item.question.is_none() || item.answer.is_none() {
+        return Ok(false);
+    }
+    match store.get(&item.reflection_id).await? {
+        Some(stored) if stored.status == ReflectionStatus::Valid => {}
+        _ => return Ok(false),
+    }
+    let Some(knowledge) = knowledge else {
+        return Ok(false);
+    };
+    for (knowledge_id, hash) in item
+        .evidence_ids
+        .iter()
+        .zip(item.evidence_content_hashes.iter())
+    {
+        match knowledge.read(caller, knowledge_id).await? {
+            Some(record)
+                if &record.content_hash == hash
+                    && !matches!(
+                        record.status,
+                        KnowledgeStatus::Invalidated | KnowledgeStatus::Quarantined
+                    ) => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// `dataset_validate` with the machine's own [`Locations`].
+pub async fn dataset_validate(
+    root: &Path,
+    pool: &SqlitePool,
+    dataset_version: &str,
+    caller: &ServiceCaller,
+) -> Result<DatasetValidateResult> {
+    dataset_validate_in(&Locations::current(), root, pool, dataset_version, caller).await
+}
+
+/// Re-verify one dataset: the manifest hash, every items line against the
+/// manifest, the items the store recorded, that every reflection is still
+/// valid, and that every evidence record still exists with the content
+/// hash it had (and, for answer items, is still active), through the
+/// knowledge store's checked reads. Reports revoked and stale parts;
+/// changes nothing. `not_found` when the dataset does not exist or its
+/// scope excludes the caller.
+pub async fn dataset_validate_in(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    dataset_version: &str,
+    caller: &ServiceCaller,
+) -> Result<DatasetValidateResult> {
+    locations.gate(root).require()?;
+    check_dataset_version(dataset_version)?;
+    caller.require_read()?;
+    let (Some(key), Some(store)) = readable_reflections(locations, root, pool).await? else {
+        return Err(not_found_dataset(dataset_version));
+    };
+    let limits = locations.limits(root).limits;
+    let validated =
+        validate_dataset(locations, &key, &store, limits, dataset_version, caller).await;
+    store.close().await;
+    validated
+}
+
+async fn validate_dataset(
+    locations: &Locations,
+    key: &ProjectKey,
+    store: &ReflectionStore,
+    limits: StoreLimits,
+    dataset_version: &str,
+    caller: &ServiceCaller,
+) -> Result<DatasetValidateResult> {
+    let Some(state) = store.dataset_state(dataset_version).await? else {
+        return Err(not_found_dataset(dataset_version));
+    };
+    let datasets_dir = store.datasets_dir();
+    let mut result = DatasetValidateResult {
+        dataset_version: dataset_version.to_string(),
+        state: state.state,
+        revoked: state.state == DatasetState::Revoked,
+        ok: false,
+        manifest_ok: false,
+        manifest_error: None,
+        item_count_matches: false,
+        recorded_items_match: false,
+        items_present: items_present(&datasets_dir, dataset_version),
+        items_ok: None,
+        items_error: None,
+        items_checked: 0,
+        evidence_checked: 0,
+        stale_evidence: Vec::new(),
+        invalid_reflections: Vec::new(),
+    };
+    let manifest = match read_manifest(&datasets_dir, dataset_version) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            result.manifest_error = Some(error.to_string());
+            return Ok(result);
+        }
+    };
+    if !manifest.access.owner_permits(caller.principal.as_deref()) {
+        return Err(not_found_dataset(dataset_version));
+    }
+    result.manifest_ok = true;
+    result.item_count_matches = manifest.item_count == state.item_count;
+
+    if result.items_present {
+        match read_items(&datasets_dir, &manifest) {
+            Ok(partitions) => {
+                result.items_ok = Some(true);
+                result.items_checked = partitions.values().map(|list| list.len() as u64).sum();
+            }
+            Err(error) => {
+                result.items_ok = Some(false);
+                result.items_error = Some(error.to_string());
+            }
+        }
+    }
+
+    let recorded: BTreeMap<String, Partition> = store
+        .dataset_items(dataset_version)
+        .await?
+        .into_iter()
+        .collect();
+    let listed: BTreeMap<String, Partition> = manifest
+        .items
+        .iter()
+        .map(|item| (item.reflection_id.clone(), item.partition))
+        .collect();
+    result.recorded_items_match = recorded == listed;
+
+    for item in &manifest.items {
+        match store.get(&item.reflection_id).await? {
+            Some(stored) if stored.status == ReflectionStatus::Valid => {}
+            other => result.invalid_reflections.push(InvalidReflection {
+                reflection_id: item.reflection_id.clone(),
+                status: other.map(|stored| stored.status),
+            }),
+        }
+    }
+
+    let knowledge =
+        KnowledgeStore::open_read_only_at(&locations.knowledge_dir(key)?, key, limits).await?;
+    let store_caller = caller.for_project(key);
+    let checked = check_evidence(&manifest, knowledge.as_ref(), &store_caller, &mut result).await;
+    if let Some(knowledge) = knowledge {
+        knowledge.close().await;
+    }
+    checked?;
+
+    result.ok = state.state == DatasetState::Built
+        && result.manifest_ok
+        && result.item_count_matches
+        && result.recorded_items_match
+        && result.items_ok == Some(true)
+        && result.stale_evidence.is_empty()
+        && result.invalid_reflections.is_empty();
+    Ok(result)
+}
+
+/// Check every evidence record of every manifest item, reading each once.
+async fn check_evidence(
+    manifest: &DatasetManifest,
+    knowledge: Option<&KnowledgeStore>,
+    caller: &KnowledgeCaller,
+    result: &mut DatasetValidateResult,
+) -> Result<()> {
+    // Knowledge id → (content hash, status) as the caller may read it.
+    let mut seen: HashMap<String, Option<(String, KnowledgeStatus)>> = HashMap::new();
+    for item in &manifest.items {
+        let answer_item = item.category.answer_kind() == AnswerKind::Answer;
+        for evidence in &item.evidence {
+            result.evidence_checked += 1;
+            if !seen.contains_key(&evidence.knowledge_id) {
+                let found = match knowledge {
+                    Some(knowledge) => knowledge
+                        .read(caller, &evidence.knowledge_id)
+                        .await?
+                        .map(|record| (record.content_hash, record.status)),
+                    None => None,
+                };
+                seen.insert(evidence.knowledge_id.clone(), found);
+            }
+            let problem = match seen.get(&evidence.knowledge_id).and_then(Option::as_ref) {
+                None => Some("missing"),
+                Some((hash, _)) if *hash != evidence.content_hash => Some("changed"),
+                Some((_, status)) if answer_item && *status != KnowledgeStatus::Active => {
+                    Some("not_active")
+                }
+                Some(_) => None,
+            };
+            if let Some(problem) = problem {
+                result.stale_evidence.push(StaleEvidence {
+                    reflection_id: item.reflection_id.clone(),
+                    knowledge_id: evidence.knowledge_id.clone(),
+                    problem: problem.to_string(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `dataset_build` with the machine's own [`Locations`].
+pub async fn dataset_build(
+    root: &Path,
+    pool: &SqlitePool,
+    seed: Option<u64>,
+    dry_run: bool,
+    caller: &ServiceCaller,
+) -> Result<DatasetBuildResult> {
+    dataset_build_in(&Locations::current(), root, pool, seed, dry_run, caller).await
+}
+
+/// Build a reflection dataset from the project's knowledge store
+/// (`crate::dataset::build`). `prohibited` while learned memory is off;
+/// `not_found` without a knowledge store; `busy` while another build holds
+/// the project's build lock; `invalid` when the split fails the leakage
+/// check. The seed defaults to [`crate::dataset::DEFAULT_SEED`].
+///
+/// A dry run writes nothing: the knowledge store is opened without any
+/// write (its one read batch is rolled back), an existing reflections store
+/// read-only, and without one a temporary store under the learned-memory
+/// root is used and deleted afterwards.
+///
+/// `_caller` is not consulted: the surface decides who may build (the
+/// admin tier remotely).
+pub async fn dataset_build_in(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    seed: Option<u64>,
+    dry_run: bool,
+    _caller: &ServiceCaller,
+) -> Result<DatasetBuildResult> {
+    locations.gate(root).require()?;
+    let loaded = locations.dataset_limits(root);
+    let store_limits = locations.limits(root).limits;
+    let options = BuildOptions {
+        seed: seed.unwrap_or(DEFAULT_SEED),
+        held_out_seed: None,
+        dry_run,
+        created_at_ms: now_ms(),
+        limits: loaded.limits,
+    };
+    let Some(key) = existing_key(pool, root).await? else {
+        return Err(no_knowledge_store());
+    };
+    let knowledge_dir = locations.knowledge_dir(&key)?;
+    let reflections_dir = locations.reflections_dir(&key)?;
+    let outcome = if dry_run {
+        let Some(knowledge) =
+            KnowledgeStore::open_unchanged_at(&knowledge_dir, &key, store_limits).await?
+        else {
+            return Err(no_knowledge_store());
+        };
+        let outcome = dry_run_build(locations, &key, &knowledge, &reflections_dir, options).await;
+        knowledge.close().await;
+        outcome?
+    } else {
+        let Some(knowledge) =
+            KnowledgeStore::open_existing_at(&knowledge_dir, &key, store_limits).await?
+        else {
+            return Err(no_knowledge_store());
+        };
+        let outcome = match ReflectionStore::open_at(&reflections_dir, &key).await {
+            Ok(reflections) => {
+                let outcome = build_dataset(&knowledge, &reflections, options).await;
+                reflections.close().await;
+                outcome
+            }
+            Err(error) => Err(error),
+        };
+        knowledge.close().await;
+        outcome?
+    };
+    Ok(DatasetBuildResult {
+        project_key: key.key.clone(),
+        warnings: loaded.warnings,
+        outcome,
+    })
+}
+
+/// A dry-run build: on the existing reflections store opened read-only,
+/// or on a temporary one that is deleted afterwards.
+async fn dry_run_build(
+    locations: &Locations,
+    key: &ProjectKey,
+    knowledge: &KnowledgeStore,
+    reflections_dir: &Path,
+    options: BuildOptions,
+) -> Result<BuildOutcome> {
+    if let Some(reflections) = ReflectionStore::open_read_only_at(reflections_dir, key).await? {
+        let outcome = build_dataset(knowledge, &reflections, options).await;
+        reflections.close().await;
+        return outcome;
+    }
+    let root = locations
+        .learned_memory_root
+        .as_ref()
+        .ok_or_else(|| KnowledgeError::Io("no home directory".into()))?;
+    let scratch = ScratchDir::new(root)?;
+    let dir = scratch.store_dir()?.with_file_name(REFLECTIONS_DIR);
+    let reflections = ReflectionStore::open_at(&dir, key).await?;
+    let outcome = build_dataset(knowledge, &reflections, options).await;
+    reflections.close().await;
+    drop(scratch);
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1394,5 +2209,62 @@ mod tests {
         assert_eq!(refused.code(), "invalid");
         assert!(refused.to_string().contains("secret"));
         assert!(!refused.to_string().contains(&token));
+    }
+
+    #[tokio::test]
+    async fn dataset_actions_follow_the_gate_and_need_a_knowledge_store() {
+        let f = Fixture::new().await;
+        let caller = ServiceCaller::local();
+        let version = format!("ds_{}", "0".repeat(32));
+        let refused = dataset_list_in(&f.locations, &f.root(), f.pool(), &caller)
+            .await
+            .expect_err("off");
+        assert_eq!(refused.code(), "prohibited");
+        let refused = dataset_show_in(&f.locations, &f.root(), f.pool(), &version, 0, &caller)
+            .await
+            .expect_err("off");
+        assert_eq!(refused.code(), "prohibited");
+        let refused = dataset_validate_in(&f.locations, &f.root(), f.pool(), &version, &caller)
+            .await
+            .expect_err("off");
+        assert_eq!(refused.code(), "prohibited");
+        for dry_run in [false, true] {
+            let refused =
+                dataset_build_in(&f.locations, &f.root(), f.pool(), None, dry_run, &caller)
+                    .await
+                    .expect_err("off");
+            assert_eq!(refused.code(), "prohibited");
+        }
+
+        f.enable();
+        let listed = dataset_list_in(&f.locations, &f.root(), f.pool(), &caller)
+            .await
+            .expect("list without a store");
+        assert!(listed.datasets.is_empty());
+        let missing = dataset_show_in(&f.locations, &f.root(), f.pool(), &version, 5, &caller)
+            .await
+            .expect_err("no dataset");
+        assert_eq!(missing.code(), "not_found");
+        let malformed = dataset_validate_in(&f.locations, &f.root(), f.pool(), "ds_x", &caller)
+            .await
+            .expect_err("malformed");
+        assert_eq!(malformed.code(), "invalid");
+        for dry_run in [false, true] {
+            let missing =
+                dataset_build_in(&f.locations, &f.root(), f.pool(), Some(1), dry_run, &caller)
+                    .await
+                    .expect_err("no knowledge store");
+            assert_eq!(missing.code(), "not_found");
+        }
+        let unreadable = ServiceCaller {
+            may_read: false,
+            principal: None,
+        };
+        let refused = dataset_list_in(&f.locations, &f.root(), f.pool(), &unreadable)
+            .await
+            .expect_err("may not read");
+        assert_eq!(refused.code(), "unauthorised");
+        // Nothing was created.
+        assert!(!f.dir.path().join("home").exists());
     }
 }

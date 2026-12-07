@@ -10,6 +10,12 @@
 //! counts; statement text appears only in `show` of a record the caller may
 //! read, and never for an invalidated or quarantined record.
 //!
+//! `dataset` (P07) lists, builds, validates and shows reflection datasets:
+//! question and answer items generated from verified knowledge records by
+//! local templates (no model, no network), kept under
+//! `~/.ax/learned-memory/<project>/datasets/`. `show --items N` is the only
+//! output with question and answer text.
+//!
 //! The local CLI calls as [`ServiceCaller::local`], without a principal:
 //! ax records no memory author, so there is no local identity to carry, and
 //! a record derived from a private memory is shown to nobody until per-user
@@ -57,6 +63,48 @@ pub enum LearnedMemoryCommand {
         /// open or resolved; omit for both
         #[arg(long)]
         state: Option<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Reflection datasets generated from the knowledge records: list, build, validate, show
+    Dataset {
+        #[command(subcommand)]
+        action: DatasetAction,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DatasetAction {
+    /// Every dataset with its state (built or revoked) and counts
+    List {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Build a dataset from the current knowledge records (local templates, no model)
+    Build {
+        /// Report what would be built without writing anything
+        #[arg(long)]
+        dry_run: bool,
+        /// Generation and partition seed (default 0); the same inputs and seed give the same dataset
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Re-verify a dataset: manifest hash, items, reflections and evidence
+    Validate {
+        /// The dataset version (ds_...)
+        dataset_version: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// One dataset: state, manifest summary and quality report
+    Show {
+        /// The dataset version (ds_...)
+        dataset_version: String,
+        /// Also show up to this many items with their question and answer (at most 200)
+        #[arg(long, default_value_t = 0)]
+        items: u32,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -200,7 +248,265 @@ pub async fn run(command: LearnedMemoryCommand) -> Result<(), String> {
                 out
             })
         }
+        LearnedMemoryCommand::Dataset { action } => run_dataset(&root, &caller, action).await,
     }
+}
+
+async fn run_dataset(
+    root: &Path,
+    caller: &ServiceCaller,
+    action: DatasetAction,
+) -> Result<(), String> {
+    match action {
+        DatasetAction::List { json } => {
+            let ax = open_project(root).await?;
+            let listed = service::dataset_list(root, ax.db_pool(), caller)
+                .await
+                .map_err(knowledge_error)?;
+            print(json, &listed, || dataset_list_text(&listed))
+        }
+        DatasetAction::Build {
+            dry_run,
+            seed,
+            json,
+        } => {
+            let ax = open_project(root).await?;
+            let built = service::dataset_build(root, ax.db_pool(), seed, dry_run, caller)
+                .await
+                .map_err(knowledge_error)?;
+            print(json, &built, || dataset_build_text(&built))
+        }
+        DatasetAction::Validate {
+            dataset_version,
+            json,
+        } => {
+            let ax = open_project(root).await?;
+            let checked = service::dataset_validate(root, ax.db_pool(), &dataset_version, caller)
+                .await
+                .map_err(knowledge_error)?;
+            print(json, &checked, || dataset_validate_text(&checked))?;
+            if checked.ok {
+                Ok(())
+            } else {
+                Err(crate::coded_error(
+                    ErrorCode::Invalid,
+                    format!("dataset {dataset_version} does not validate"),
+                ))
+            }
+        }
+        DatasetAction::Show {
+            dataset_version,
+            items,
+            json,
+        } => {
+            let ax = open_project(root).await?;
+            let shown = service::dataset_show(root, ax.db_pool(), &dataset_version, items, caller)
+                .await
+                .map_err(knowledge_error)?;
+            print(json, &shown, || dataset_show_text(&shown))
+        }
+    }
+}
+
+/// `{category: {partition: n}}` as `partition n, ...` totals.
+fn partition_totals(
+    counts: &std::collections::BTreeMap<String, std::collections::BTreeMap<String, u64>>,
+) -> String {
+    let mut totals: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
+    for partitions in counts.values() {
+        for (partition, count) in partitions {
+            *totals.entry(partition.as_str()).or_insert(0) += count;
+        }
+    }
+    if totals.is_empty() {
+        return "no items".into();
+    }
+    totals
+        .iter()
+        .map(|(partition, count)| format!("{partition} {count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn dataset_list_text(listed: &ax_knowledge::DatasetListResult) -> String {
+    let mut out = format!("{} datasets", listed.datasets.len());
+    for entry in &listed.datasets {
+        out.push_str(&format!(
+            "\n  {}  {}  {} items ({})",
+            entry.dataset_version,
+            entry.state,
+            entry.item_count,
+            partition_totals(&entry.counts)
+        ));
+        if let Some(reason) = entry.revoked_reason {
+            out.push_str(&format!("  revoked: {reason}"));
+        }
+    }
+    if listed.hidden > 0 {
+        out.push_str(&format!("\n  hidden from you: {}", listed.hidden));
+    }
+    out
+}
+
+fn dataset_build_text(built: &ax_knowledge::DatasetBuildResult) -> String {
+    let outcome = &built.outcome;
+    let report = &outcome.report;
+    let what = match (outcome.dry_run, outcome.status) {
+        (true, ax_knowledge::BuildStatus::Built) => "dry run: would build",
+        (true, ax_knowledge::BuildStatus::Unchanged) => "dry run: unchanged",
+        (true, ax_knowledge::BuildStatus::Empty) => "dry run: nothing to build",
+        (false, ax_knowledge::BuildStatus::Built) => "built",
+        (false, ax_knowledge::BuildStatus::Unchanged) => "unchanged",
+        (false, ax_knowledge::BuildStatus::Empty) => "nothing to build",
+    };
+    let mut out = match &outcome.dataset_version {
+        Some(version) => format!(
+            "{what} {version}: {} items ({})",
+            report.items,
+            partition_totals(&report.counts)
+        ),
+        None => format!("{what}: no reflection was accepted"),
+    };
+    out.push_str(&format!(
+        "\n  candidates: {} (+{} under the held-out seed), accepted {}, rejected {}, capped {}",
+        report.candidates,
+        report.candidates_held_out_seed,
+        report.accepted,
+        report.rejected,
+        report.capped
+    ));
+    for (reason, count) in &report.reject_reasons {
+        out.push_str(&format!("\n    {reason}: {count}"));
+    }
+    out.push_str(&format!(
+        "\n  evidence coverage {}/{}, abstentions {}, contradictions {}, duplicate questions {}",
+        report.evidence_coverage.count,
+        report.evidence_coverage.total,
+        report.abstention_share.count,
+        report.contradiction_share.count,
+        report.duplicate_questions.count
+    ));
+    out.push_str(&format!(
+        "\n  groups: {} (largest {}), leakage check: {}",
+        report.groups,
+        report.largest_group,
+        if report.leakage_ok { "clean" } else { "failed" }
+    ));
+    let regeneration = &outcome.regeneration;
+    out.push_str(&format!(
+        "\n  regeneration: {} events, {} reflections invalidated, {} datasets revoked",
+        regeneration.events_read,
+        regeneration.reflections_invalidated,
+        regeneration.datasets_revoked.len()
+    ));
+    for version in &regeneration.datasets_revoked {
+        out.push_str(&format!("\n    revoked {version}"));
+    }
+    out.push_str(&format!(
+        "\n  seed {}, held-out seed {}; never transferred off this machine",
+        outcome.seed, outcome.held_out_seed
+    ));
+    for warning in &built.warnings {
+        out.push_str(&format!("\nwarning: {warning}"));
+    }
+    out
+}
+
+fn dataset_validate_text(checked: &ax_knowledge::DatasetValidateResult) -> String {
+    let mut out = format!(
+        "{}  {}: {}",
+        checked.dataset_version,
+        checked.state,
+        if checked.ok {
+            "valid"
+        } else {
+            "does not validate"
+        }
+    );
+    if let Some(error) = &checked.manifest_error {
+        out.push_str(&format!("\n  manifest: {error}"));
+    } else {
+        out.push_str("\n  manifest: hash verified");
+    }
+    match (checked.items_ok, &checked.items_error) {
+        (None, _) => out.push_str("\n  items: deleted"),
+        (Some(true), _) => out.push_str(&format!(
+            "\n  items: {} verified against the manifest",
+            checked.items_checked
+        )),
+        (Some(false), Some(error)) => out.push_str(&format!("\n  items: {error}")),
+        (Some(false), None) => out.push_str("\n  items: do not match the manifest"),
+    }
+    if !checked.item_count_matches || !checked.recorded_items_match {
+        out.push_str("\n  the recorded items differ from the manifest");
+    }
+    out.push_str(&format!(
+        "\n  evidence checked: {}, stale: {}",
+        checked.evidence_checked,
+        checked.stale_evidence.len()
+    ));
+    for stale in &checked.stale_evidence {
+        out.push_str(&format!(
+            "\n    {} cites {}: {}",
+            stale.reflection_id, stale.knowledge_id, stale.problem
+        ));
+    }
+    for invalid in &checked.invalid_reflections {
+        out.push_str(&format!(
+            "\n    {} is {}",
+            invalid.reflection_id,
+            invalid
+                .status
+                .map(|status| status.as_str())
+                .unwrap_or("missing")
+        ));
+    }
+    out
+}
+
+fn dataset_show_text(shown: &ax_knowledge::DatasetShowResult) -> String {
+    let state = &shown.state;
+    let mut out = format!(
+        "{}  {}  {} items",
+        shown.dataset_version, state.state, state.item_count
+    );
+    if let Some(reason) = state.revoked_reason {
+        out.push_str(&format!("  revoked: {reason}"));
+    }
+    match &shown.manifest {
+        Some(manifest) => {
+            out.push_str(&format!(
+                "\n  {} ({}); seed {}, held-out seed {}; knowledge event seq {}",
+                partition_totals(&manifest.counts),
+                manifest.generator_revisions.join(", "),
+                manifest.seed,
+                manifest.held_out_seed,
+                manifest.knowledge_event_seq
+            ));
+            for (category, partitions) in &manifest.counts {
+                let total: u64 = partitions.values().sum();
+                out.push_str(&format!("\n    {category}: {total}"));
+            }
+        }
+        None => {
+            if let Some(error) = &shown.manifest_error {
+                out.push_str(&format!("\n  manifest: {error}"));
+            }
+        }
+    }
+    for item in &shown.items {
+        out.push_str(&format!(
+            "\n\n{}  {} {}\nQ: {}\nA: {}",
+            item.reflection_id, item.partition, item.category, item.question, item.answer
+        ));
+    }
+    if shown.items_withheld > 0 {
+        out.push_str(&format!("\n  items withheld: {}", shown.items_withheld));
+    }
+    if let Some(note) = &shown.items_note {
+        out.push_str(&format!("\n  {note}"));
+    }
+    out
 }
 
 fn status_text(report: &ax_knowledge::StatusReport) -> String {

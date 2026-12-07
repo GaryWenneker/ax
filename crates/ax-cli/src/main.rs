@@ -725,7 +725,7 @@ enum Commands {
         #[command(subcommand)]
         action: commands::offline::OfflineCommand,
     },
-    /// Learned memory: status, consolidate, show, conflicts. Off by default
+    /// Learned memory: status, consolidate, show, conflicts, dataset. Off by default
     #[command(name = "learned-memory", long_about = help_text::LEARNED_MEMORY_LONG)]
     LearnedMemory {
         #[command(subcommand)]

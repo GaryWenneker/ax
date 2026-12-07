@@ -7,16 +7,27 @@
 //! - [`partition`]: union-find leakage groups and the seeded held-out,
 //!   train, validation and test assignment (decision 6).
 //! - [`leakage`]: the leakage check over a finished split (decision 6).
+//! - [`build`]: the dataset build under the project's build lock
+//!   (decisions 6 to 8).
+//! - [`regenerate`]: incremental regeneration and revocation from the
+//!   knowledge event feed (decision 8).
+//! - [`report`]: the quality report of a build (decision 9).
 //!
-//! The build, the quality report and regeneration (P07-R04) build on
-//! these. Datasets are never in git, never replicated and never transferred
+//! Datasets are never in git, never replicated and never transferred
 //! (`crate::transfer`, T2).
 
+pub mod build;
 pub mod leakage;
 pub mod manifest;
 pub mod partition;
+pub mod regenerate;
+pub mod report;
 
 pub use crate::reflection::model::Partition;
+pub use build::{
+    build_dataset, default_held_out_seed, fixed_answer_forms, load_view, BuildOptions,
+    BuildOutcome, BuildStatus, RowCounts, DEFAULT_SEED, HELD_OUT_SEED_DOMAIN,
+};
 pub use leakage::{
     check as check_leakage, DuplicateQuestion, GroupCrossing, GroupIdMismatch, LeakageReport,
 };
@@ -30,3 +41,8 @@ pub use partition::{
     assign_partition, group_id, group_ids, partition_reflections, PartitionOptions,
     GROUP_ID_PREFIX, HELD_OUT_DOMAIN, SPLIT_DOMAIN,
 };
+pub use regenerate::{
+    apply_regeneration, delete_revoked_items, plan_regeneration, regenerate, RegenerationPlan,
+    RegenerationReport,
+};
+pub use report::{quality_report, QualityReport, Ratio, ReportInputs, StepReport};

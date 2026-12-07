@@ -821,9 +821,10 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     if name == "ax_memory_manage" {
         return write || !memory_manage_writes(args);
     }
-    // Learned memory (P06): status, show and conflicts read with any project
-    // grant; every other call (a missing action included) is admin only and
-    // reaches the tool through `admin_tool_permitted`.
+    // Learned memory (P06, P07): status, show, conflicts, dataset_list,
+    // dataset_show and dataset_validate read with any project grant; every
+    // other call (dataset_build and a missing action included) is admin only
+    // and reaches the tool through `admin_tool_permitted`.
     if name == "ax_learned_memory" {
         return !crate::tools::learned_memory_admin(args);
     }
@@ -1902,12 +1903,16 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
 }
 
 /// Whether an `ax_learned_memory` call runs consolidation (consolidate, and
-/// resolve with its refresh): it then runs alone on the project.
+/// resolve with its refresh) or writes a dataset (dataset_build that is not
+/// a dry run): it then runs alone on the project. A dataset dry run writes
+/// nothing (its reflections store is opened read-only or is a temporary
+/// one) and holds only the project's own build lock, so it does not.
 fn learned_memory_mutates(args: &Value) -> bool {
-    matches!(
-        args.get("action").and_then(Value::as_str),
-        Some("consolidate" | "resolve")
-    )
+    match args.get("action").and_then(Value::as_str) {
+        Some("consolidate" | "resolve") => true,
+        Some("dataset_build") => args.get("dryRun").and_then(Value::as_bool) != Some(true),
+        _ => false,
+    }
 }
 
 /// Whether an `ax_seeding` call changes files: apply, and an import or a
@@ -1961,8 +1966,8 @@ fn client_tool_permitted(
         "ax_offline" => "memory:write",
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
         "ax_memory_manage" => "memory:read",
-        // The admin grant decides consolidate and resolve afterwards; a client
-        // token never holds it.
+        // The admin grant decides consolidate, resolve and dataset_build
+        // afterwards; a client token never holds it.
         "ax_learned_memory" if crate::tools::learned_memory_admin(args) => "memory:write",
         "ax_learned_memory" => "memory:read",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
@@ -4100,8 +4105,9 @@ mod registry_tier_tests {
         // Present only in a build with the `intelligence` feature. Admin for
         // every action; a write action also runs alone on the project.
         "ax_intelligence",
-        // P06: admin for consolidate and resolve; status, show and conflicts
-        // read with any project grant (`tool_permitted`).
+        // P06, P07: admin for consolidate, resolve and dataset_build; status,
+        // show, conflicts and the dataset reads read with any project grant
+        // (`tool_permitted`).
         "ax_learned_memory",
     ];
     const OLD_ADMIN_MUTATING_TOOLS: &[&str] = &[
@@ -4328,15 +4334,23 @@ mod registry_tier_tests {
         }
     }
 
-    /// P06: learned-memory reads need only a project grant (and `memory:read`
-    /// on a client token); consolidate and resolve need the admin grant, and
-    /// a call without a read action is treated as admin (fail closed).
+    /// P06, P07: learned-memory reads (the dataset reads included) need only
+    /// a project grant (and `memory:read` on a client token); consolidate,
+    /// resolve and dataset_build need the admin grant, and a call without a
+    /// read action is treated as admin (fail closed).
     #[test]
     fn learned_memory_reads_with_any_grant_and_changes_need_admin() {
         let name = "ax_learned_memory";
         assert!(capability::is_remote_admin(name));
         assert!(!capability::is_remote_admin_mutating(name));
-        for action in ["status", "show", "conflicts"] {
+        for action in [
+            "status",
+            "show",
+            "conflicts",
+            "dataset_list",
+            "dataset_show",
+            "dataset_validate",
+        ] {
             let args = json!({ "action": action });
             for write in [false, true] {
                 assert!(tool_permitted(name, &args, write), "{action}");
@@ -4353,6 +4367,8 @@ mod registry_tier_tests {
             json!({"action": "consolidate"}),
             json!({"action": "consolidate", "dryRun": true}),
             json!({"action": "resolve", "conflictId": "c", "resolution": "r"}),
+            json!({"action": "dataset_build"}),
+            json!({"action": "dataset_build", "dryRun": true, "seed": 3}),
             json!({"action": "something_new"}),
         ] {
             for write in [false, true] {
@@ -4368,6 +4384,18 @@ mod registry_tier_tests {
         }
         assert!(admin_call_mutates(name, &json!({"action": "consolidate"})));
         assert!(admin_call_mutates(name, &json!({"action": "resolve"})));
+        assert!(admin_call_mutates(
+            name,
+            &json!({"action": "dataset_build"})
+        ));
+        assert!(admin_call_mutates(
+            name,
+            &json!({"action": "dataset_build", "dryRun": false})
+        ));
+        assert!(!admin_call_mutates(
+            name,
+            &json!({"action": "dataset_build", "dryRun": true})
+        ));
         assert!(!admin_call_mutates(name, &json!({})));
     }
 

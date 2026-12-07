@@ -3,8 +3,10 @@
 Learned memory turns a project's authoritative facts into **derived
 knowledge records**, each with the exact revision of every source it came
 from. It is the first part of AX-SPEC-INTELLIGENCE-001 (phase P06: the
-knowledge consolidation engine). Later phases build reflections, datasets and
-an optional memory model on top of these records; none of that exists yet.
+knowledge consolidation engine) and builds reflection datasets from those
+records (phase P07, see [Reflection datasets](#reflection-datasets)). An
+optional memory model on top of them is a later phase and does not exist
+yet.
 
 Learned memory is **advisory**. The sources stay the authority: a derived
 record never confirms a memory, approves a spec or writes policy, and
@@ -247,6 +249,112 @@ Runs happen only when asked; nothing schedules them yet.
 
 The MCP error text starts with the knowledge code (`prohibited: ...`), and the
 error data carries the taxonomy code.
+
+## Reflection datasets
+
+A **reflection** is one question and answer item generated from verified
+knowledge records; a **dataset** is a sealed, versioned set of them. This is
+phase P07. No memory model exists yet: datasets are built and checked, but
+nothing trains on them.
+
+### How items are made
+
+- **Templates only.** Items come from fixed local templates over the
+  records' own text. No model is called and no network connection is opened.
+- **Categories.** Factual; multi-hop and relationship (records joined by a
+  shared source, anchor or supersession); causal, procedural, architectural
+  reasoning, troubleshooting and temporal; and robustness items:
+  contradiction (sources disagree, no side is picked), abstention,
+  insufficient information, stale information and misleading source
+  (instruction-like source text is treated as data).
+- **Evidence.** Every item cites the knowledge ids and content hashes it was
+  made from. Only verified, eligible records are used, and every item is
+  validated before it is kept: evidence present and current, answer
+  supported by the evidence or a fixed abstention or contradiction answer,
+  no instruction-like text. Rejections are counted by reason in the report.
+- **Seeds.** `--seed` (default 0) fixes template choice and the split. The
+  held-out set has its own seed, derived from the build seed, so its items
+  are generated independently of the main split. The same records, limits
+  and seed give the same dataset.
+
+### Partitions and leakage
+
+Items are grouped so that items connected through a cited record, a
+shared source, a near-duplicate or supersession link, or the same question
+always land in the same partition. Groups are drawn for the held-out set
+first (`heldOutPercent`, default 10), then split into train, validation and
+test (`trainPercent`, `validationPercent`, `testPercent`, default 80/10/10).
+These limits live under `learnedMemory.dataset` in `~/.ax/config.json` and
+the project `ax.json`; `maxReflectionsPerBuild` (default 50 000, the project
+may only lower it) caps one build, keeping the lowest reflection ids.
+
+Before anything is written, a leakage check confirms that no group, evidence
+id or question crosses partitions. A build that fails it writes nothing and
+ends with `invalid`; the failed build and its report are recorded.
+
+### Versions and storage
+
+```text
+~/.ax/learned-memory/<project key>/reflections/reflections.db
+~/.ax/learned-memory/<project key>/datasets/<ds_...>/manifest.json
+~/.ax/learned-memory/<project key>/datasets/<ds_...>/<partition>/items.jsonl
+```
+
+- The version (`ds_` plus 32 hex digits) is a hash of the manifest, which
+  holds every item's content hash, the seeds, the limits, the generator
+  revision and the knowledge event position. The creation time is left out,
+  so a rebuild over unchanged records gives the same version and reports
+  `unchanged` without writing.
+- A dataset is written once, atomically (a temporary folder renamed into
+  place), and never overwritten. Reads recompute the hash and refuse a
+  manifest that does not match.
+- Same storage rules as the knowledge store: `0700` folders, not in git, not
+  replicated. One build at a time per project (`busy` otherwise).
+- `build --dry-run` writes nothing: it reports the version that would be
+  built, the counts and the quality report.
+
+### Revocation and regeneration
+
+Each build first reads the knowledge events since the last build. A record
+that was updated, conflicted, superseded, marked stale, invalidated,
+quarantined or purged invalidates every reflection citing it (the reason is
+recorded, never text), and every dataset containing such a reflection is
+**revoked**: its items files are deleted, its manifest (ids and hashes, no
+text) is kept, and the next build generates fresh items from the current
+records. An invalidated reflection is not revived.
+
+### Quality report
+
+Every build (dry runs included) returns a report: candidates, accepted and
+rejected counts with reasons, how many the cap dropped, items by partition and
+category, evidence coverage, the abstention and contradiction shares,
+duplicate questions, group counts, the leakage result and timings per step.
+Shares are integer per mille.
+
+### Dataset commands
+
+| CLI | MCP (`ax_learned_memory`) | Remote grant |
+|---|---|---|
+| `ax learned-memory dataset list [--json]` | `action: "dataset_list"` | any project grant |
+| `ax learned-memory dataset show <version> [--items N] [--json]` | `action: "dataset_show"`, `version`, `items` | any project grant |
+| `ax learned-memory dataset validate <version> [--json]` | `action: "dataset_validate"`, `version` | any project grant |
+| `ax learned-memory dataset build [--dry-run] [--seed N] [--json]` | `action: "dataset_build"`, `dryRun`, `seed` | admin |
+
+- `validate` re-checks the manifest hash, the items against the manifest,
+  the recorded items, the reflections' status and every cited record's
+  current content hash. The CLI exits 9 (`invalid`) when it does not
+  validate.
+- `show` prints the manifest summary and the quality report. Only
+  `--items N` (at most 200) adds question and answer text, and only for
+  items whose every cited record the caller may read with the same content
+  hash; the rest are counted as withheld. `list` counts datasets the
+  caller may not see as hidden.
+- Remotely, `dataset_build` runs alone on the project unless it is a dry
+  run, and remote answers do not carry local paths.
+
+Datasets never leave the machine: the manifest records `may_transfer:
+false`, no command exports or uploads one, and the transfer rule denies
+external training for every record.
 
 ## Limitations
 

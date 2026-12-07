@@ -511,9 +511,10 @@ pub static CAPABILITIES: &[Capability] = &[
     .with_feature("intelligence")
     .with_native("intelligence")
     .with_rest(INTELLIGENCE_REST),
-    // Learned memory (AX-SPEC-INTELLIGENCE-001 P06): status, show and
-    // conflicts read with any project grant (the context tier, through
-    // `tool_permitted`); consolidate and resolve need the admin grant. A call
+    // Learned memory (AX-SPEC-INTELLIGENCE-001 P06, P07): status, show,
+    // conflicts, dataset_list, dataset_show and dataset_validate read with
+    // any project grant (the context tier, through `tool_permitted`);
+    // consolidate, resolve and dataset_build need the admin grant. A call
     // without a read action counts as admin remotely (fail closed). Not
     // feature-gated: ax-knowledge is in every build, off at run time.
     cap(

@@ -6183,12 +6183,22 @@ pub fn intelligence_writes(args: &Value) -> bool {
     }
 }
 
-/// `ax_learned_memory` actions that only read.
-pub const LEARNED_MEMORY_READ_ACTIONS: &[&str] = &["status", "show", "conflicts"];
+/// `ax_learned_memory` actions that only read. `dataset_list`,
+/// `dataset_show` and `dataset_validate` (P07) read with any project grant;
+/// `dataset_build` is not here, so it is admin.
+pub const LEARNED_MEMORY_READ_ACTIONS: &[&str] = &[
+    "status",
+    "show",
+    "conflicts",
+    "dataset_list",
+    "dataset_show",
+    "dataset_validate",
+];
 
 /// Whether an `ax_learned_memory` call needs the remote admin grant: every
-/// call without an explicit read action (fail closed). Locally a missing
-/// action is `status`.
+/// call without an explicit read action (fail closed), so `consolidate`,
+/// `resolve`, `dataset_build` and any unknown action are admin. Locally a
+/// missing action is `status`.
 pub fn learned_memory_admin(args: &Value) -> bool {
     !args
         .get("action")
@@ -6372,15 +6382,106 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
                 serde_json::to_value(resolved).map_err(|e| e.to_string())?,
             )
         }
+        "dataset_list" => {
+            let listed = service::dataset_list(root, pool, &caller)
+                .await
+                .map_err(failed)?;
+            let text = format!("{} datasets.", listed.datasets.len());
+            (
+                text,
+                serde_json::to_value(listed).map_err(|e| e.to_string())?,
+            )
+        }
+        "dataset_show" => {
+            let version = required("version")?;
+            let items = match params.get("items") {
+                None | Some(Value::Null) => 0,
+                Some(value) => value
+                    .as_u64()
+                    .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+                    .ok_or_else(|| "items must be a whole number".to_string())?,
+            };
+            let shown = service::dataset_show(root, pool, &version, items, &caller)
+                .await
+                .map_err(failed)?;
+            let text = format!(
+                "{}: {}, {} items; {} shown, {} withheld.",
+                shown.dataset_version,
+                shown.state.state,
+                shown.state.item_count,
+                shown.items.len(),
+                shown.items_withheld
+            );
+            (
+                text,
+                serde_json::to_value(shown).map_err(|e| e.to_string())?,
+            )
+        }
+        "dataset_validate" => {
+            let version = required("version")?;
+            let checked = service::dataset_validate(root, pool, &version, &caller)
+                .await
+                .map_err(failed)?;
+            let text = format!(
+                "{}: {}; {} stale evidence, {} invalid reflections.",
+                checked.dataset_version,
+                if checked.ok {
+                    "valid"
+                } else {
+                    "does not validate"
+                },
+                checked.stale_evidence.len(),
+                checked.invalid_reflections.len()
+            );
+            (
+                text,
+                serde_json::to_value(checked).map_err(|e| e.to_string())?,
+            )
+        }
+        "dataset_build" => {
+            let seed = match params.get("seed") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(
+                    value
+                        .as_u64()
+                        .ok_or_else(|| "seed must be a whole number".to_string())?,
+                ),
+            };
+            let built = service::dataset_build(root, pool, seed, flag("dryRun")?, &caller)
+                .await
+                .map_err(failed)?;
+            let outcome = &built.outcome;
+            let text = format!(
+                "{}{}: {} items{}; {} rejected; {} reflections invalidated, {} datasets revoked.",
+                if outcome.dry_run { "Dry run, " } else { "" },
+                outcome.status.as_str(),
+                outcome.report.items,
+                outcome
+                    .dataset_version
+                    .as_deref()
+                    .map(|version| format!(" in {version}"))
+                    .unwrap_or_default(),
+                outcome.report.rejected,
+                outcome.regeneration.reflections_invalidated,
+                outcome.regeneration.datasets_revoked.len()
+            );
+            (
+                text,
+                serde_json::to_value(built).map_err(|e| e.to_string())?,
+            )
+        }
         other => {
             return Err(format!(
-                "unknown action {other}: use status, consolidate, show, conflicts or resolve"
+                "unknown action {other}: use status, consolidate, show, conflicts, resolve, dataset_list, dataset_show, dataset_validate or dataset_build"
             ))
         }
     };
     if remote {
         if let Some(object) = value.as_object_mut() {
             object.remove("store_path");
+            if let Some(outcome) = object.get_mut("outcome").and_then(Value::as_object_mut) {
+                outcome.remove("dataset_dir");
+            }
         }
     }
     value["text"] = json!(text);
