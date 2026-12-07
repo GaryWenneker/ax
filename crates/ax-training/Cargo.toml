@@ -1,0 +1,20 @@
+[package]
+name = "ax-training"
+version = "2026.3.0"
+license = "MIT"
+edition = "2021"
+description = "Optional learned-memory training plumbing (spec P08 under OD-26): trainer protocol, hardware discovery, base model descriptors, job store and draft adapter manifests. No ML dependency; the trainer is an external program. Off unless learned memory and learnedMemory.training are enabled on the machine."
+
+[dependencies]
+ax-db = { workspace = true }
+## Datasets, the project key, the learned-memory gate and root.
+ax-knowledge = { workspace = true }
+ax-utils = { workspace = true }
+blake3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

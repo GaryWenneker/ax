@@ -42,6 +42,7 @@ members = [
     "crates/ax-global-db",
     "crates/ax-intelligence",
     "crates/ax-knowledge",
+    "crates/ax-training",
     "crates/ratatouille",
 ]
 resolver = "2"
@@ -90,6 +91,7 @@ ax-reasoning = { path = "crates/ax-reasoning" }
 ax-neural = { path = "crates/ax-neural" }
 ax-intelligence = { path = "crates/ax-intelligence" }
 ax-knowledge = { path = "crates/ax-knowledge" }
+ax-training = { path = "crates/ax-training" }
 ax-db = { path = "crates/ax-db" }
 ax-extraction = { path = "crates/ax-extraction" }
 ax-resolution = { path = "crates/ax-resolution" }
