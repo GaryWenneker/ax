@@ -180,6 +180,11 @@ pub fn discovery_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
             ));
         }
     }
+    for cap in reachable(feature_enabled) {
+        if let Some(reason) = cap.rest_exception {
+            out.push_str(&format!("  - `{}` has {reason}.\n", cap.id));
+        }
+    }
     out.push_str(
         "- Other routes on the host (health, sign-in, host control) do not serve tools.\n",
     );
@@ -347,6 +352,25 @@ mod tests {
                 assert!(line.ends_with(rest.path), "{}", cap.id);
             }
         }
+    }
+
+    /// P06-R06-F04: a stated REST exception is discoverable in the REST
+    /// reference, and the tool stays reachable through the MCP route.
+    #[test]
+    fn stated_rest_exceptions_are_rendered_with_their_reason() {
+        let text = discovery_text_for(&|_| true);
+        for cap in CAPABILITIES {
+            let Some(reason) = cap.rest_exception else {
+                continue;
+            };
+            assert!(
+                text.contains(&format!("`{}` has {reason}.", cap.id)),
+                "{}",
+                cap.id
+            );
+            assert!(invocation(cap).is_some_and(|line| line.starts_with("POST ")));
+        }
+        assert!(text.contains("`ax_learned_memory` has no dedicated REST route yet"));
     }
 
     #[test]

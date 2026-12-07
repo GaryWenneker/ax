@@ -212,6 +212,12 @@ fn every_command_the_instructions_name_is_in_the_clap_tree() {
             "ax mcp remote serve --config <file>",
             "ax doctor --capabilities",
             "ax instructions --transport all",
+            // P06-R06-F04: the Learned Memory section names its commands.
+            "ax learned-memory status",
+            "ax learned-memory consolidate --dry-run",
+            "ax learned-memory show <id>",
+            "ax learned-memory conflicts --state open",
+            "ax learned-memory conflicts resolve <id> --resolution <text>",
         ] {
             assert!(
                 checked.contains(expected),

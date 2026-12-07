@@ -820,7 +820,7 @@ ax learned-memory conflicts --state open
 ax learned-memory conflicts resolve cnf_0123 --resolution "kept the newer decision"
 ```
 
-Through the remote MCP server, the read actions of `ax_learned_memory` (`status`, `show`, `conflicts`) are open to any credential with a grant on the project, read-only included (an OAuth client needs `memory:read`); `consolidate`, `resolve` and a call without an action need the admin grant. Owner-only records stay hidden from every caller but their author.
+Through the remote MCP server, the read actions of `ax_learned_memory` (`status`, `show`, `conflicts`) are open to any credential with a grant on the project, read-only included (an OAuth client needs `memory:read`); `consolidate`, `resolve` and a call without an action need the admin grant. Owner-only records stay hidden from every caller but their author. There is no dedicated REST route yet: over REST, call `ax_learned_memory` through the remote MCP route (`POST /projects/{project}/mcp`, `tools/call`) with the same actions and grants. This is a recorded exception in the capability registry; a dedicated route is deferred to the full MCP, CLI and REST integration (P12).
 
 See [docs/LEARNED_MEMORY.md](https://github.com/GaryWenneker/ax/blob/main/docs/LEARNED_MEMORY.md) for what counts as verified, invalidation, quarantine and the limitations.
 

@@ -164,6 +164,12 @@ pub struct Capability {
     pub feature: Option<&'static str>,
     pub cli: CliMapping,
     pub rest: Option<RestMapping>,
+    /// Why the tool has no dedicated REST route, when that is a stated
+    /// exception to the parity rule of AX-SPEC-INTELLIGENCE-001 section 0.1
+    /// ("MCP/CLI/REST mappings or explicitly justified exceptions"). A tool
+    /// has a [`RestMapping`] or a reason here, never both; see
+    /// [`REST_PARITY_REQUIRED`].
+    pub rest_exception: Option<&'static str>,
     /// A repeat call with the same arguments has the same effect.
     pub idempotent: bool,
 }
@@ -189,6 +195,7 @@ const fn cap(
             native: None,
         },
         rest: None,
+        rest_exception: None,
         idempotent: matches!(action_writes, ActionWrites::Never),
     }
 }
@@ -225,6 +232,13 @@ impl Capability {
         }
     }
 
+    const fn with_rest_exception(self, reason: &'static str) -> Self {
+        Capability {
+            rest_exception: Some(reason),
+            ..self
+        }
+    }
+
     /// The client scope this call needs, given the result of the tool's
     /// action classifier.
     pub const fn client_scope_for(&self, writes: bool) -> Option<&'static str> {
@@ -250,6 +264,15 @@ const INTELLIGENCE_REST: RestMapping = RestMapping {
     path: "/v1/projects/{project}/intelligence/{action}",
     methods: &["GET", "POST"],
 };
+
+/// Why `ax_learned_memory` has no dedicated REST route (P06-R06-F04).
+pub const LEARNED_MEMORY_REST_EXCEPTION: &str = "no dedicated REST route yet: over REST, call the tool through the remote MCP route (`POST /projects/{project}/mcp`, `tools/call`) with the same actions and grants; a dedicated route is deferred to P12 (complete MCP, CLI and REST integration)";
+
+/// The tools that fall under the parity rule of AX-SPEC-INTELLIGENCE-001
+/// section 0.1: each must have a REST mapping or a stated
+/// [`Capability::rest_exception`]. A new operation of that spec is added
+/// here when it is registered.
+pub const REST_PARITY_REQUIRED: &[&str] = &["ax_intelligence", "ax_learned_memory"];
 
 /// Every tool, one entry each. Order: the admin tools keep the order of the
 /// old `ADMIN_TOOLS` list relative to each other, because the remote
@@ -503,7 +526,8 @@ pub static CAPABILITIES: &[Capability] = &[
         },
         PerAction("learned_memory_admin"),
     )
-    .with_native("learned-memory"),
+    .with_native("learned-memory")
+    .with_rest_exception(LEARNED_MEMORY_REST_EXCEPTION),
     // Remote-only tools with their own `definition()`.
     cap(
         "ax_access",
@@ -1034,5 +1058,28 @@ mod tests {
         assert_eq!(c.client_scope_for(false), Some("memory:read"));
         assert_eq!(c.client_scope_for(true), Some("memory:write"));
         assert!(!c.idempotent);
+        assert_eq!(c.rest, None);
+        assert_eq!(c.rest_exception, Some(LEARNED_MEMORY_REST_EXCEPTION));
+    }
+
+    #[test]
+    fn parity_tools_have_a_rest_mapping_or_a_stated_exception() {
+        for id in REST_PARITY_REQUIRED {
+            let c = get(id).unwrap_or_else(|| panic!("{id} is not registered"));
+            assert!(
+                c.rest.is_some() != c.rest_exception.is_some(),
+                "{id}: needs exactly one of a REST mapping and a REST exception"
+            );
+        }
+        for c in CAPABILITIES {
+            assert!(
+                c.rest.is_none() || c.rest_exception.is_none(),
+                "{}: a REST mapping and a REST exception",
+                c.id
+            );
+            if let Some(reason) = c.rest_exception {
+                assert!(!reason.trim().is_empty(), "{}: empty reason", c.id);
+            }
+        }
     }
 }

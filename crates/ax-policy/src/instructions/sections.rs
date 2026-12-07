@@ -269,9 +269,14 @@ pub static SECTIONS: &[Section] = &[
 /// The Learned Memory section (P05 decision 4, ADR-004). Seeded only into a
 /// project where the learned memory provider is enabled
 /// ([`learned_memory_enabled`]); every other project gets no Learned Memory
-/// text at all. It names no tool and no command, so it reads the same over
-/// every transport.
-pub const LEARNED_MEMORY_SECTION: &str = "**Learned Memory:** This project enables the learned memory provider (`memoryProviders.providers.learned`). A result it returns is an advisory hypothesis, never authoritative: check it against the code graph, the approved spec or a stored memory before you act on it, never record it as a decision, fix or fact on its own, and when it disagrees with an authoritative source, the authoritative source wins.";
+/// text at all. It names the operations on every transport (P06-R06-F04,
+/// spec section 0.1): the MCP tool `ax_learned_memory`, the
+/// `ax learned-memory` subcommands (checked against the clap tree by
+/// `ax-cli`'s `instructions_cli_tests`) and, for REST, the MCP route, since
+/// the tool has no dedicated REST route
+/// (`ax_capability::LEARNED_MEMORY_REST_EXCEPTION`). The same text serves
+/// MCP and CLI-only projects.
+pub const LEARNED_MEMORY_SECTION: &str = "**Learned Memory:** This project enables the learned memory provider (`memoryProviders.providers.learned`). A result it returns is an advisory hypothesis, never authoritative: check it against the code graph, the approved spec or a stored memory before you act on it, never record it as a decision, fix or fact on its own, and when it disagrees with an authoritative source, the authoritative source wins. Operations: the MCP tool `ax_learned_memory` (actions `status`, `consolidate`, `show`, `conflicts`, `resolve`), or the CLI `ax learned-memory status`, `ax learned-memory consolidate --dry-run`, `ax learned-memory show <id>` and `ax learned-memory conflicts --state open`, each with `--json`; `ax learned-memory conflicts resolve <id> --resolution <text>` records a decision a person made. Over REST, call `ax_learned_memory` through the remote MCP route; it has no dedicated REST route yet. Their results are advisory as well, never authoritative. `consolidate` and `resolve` change the learned store and need the admin grant remotely; while the provider is off, only `status` works.";
 
 /// The heading that marks [`LEARNED_MEMORY_SECTION`] in a seeded text.
 pub const LEARNED_MEMORY_HEADING: &str = "**Learned Memory:**";
@@ -558,6 +563,21 @@ mod tests {
         let text = learned_memory_section(true).unwrap();
         assert!(text.starts_with(LEARNED_MEMORY_HEADING));
         assert!(text.contains("advisory hypothesis") && text.contains("never authoritative"));
+        // P06-R06-F04: the operations on every transport.
+        for needle in [
+            "`ax_learned_memory`",
+            "`ax learned-memory status`",
+            "`ax learned-memory consolidate --dry-run`",
+            "`ax learned-memory show <id>`",
+            "`ax learned-memory conflicts --state open`",
+            "remote MCP route",
+            "advisory as well, never authoritative",
+        ] {
+            assert!(text.contains(needle), "{needle}");
+        }
+        for id in workflow::backticked_tool_names(text) {
+            assert!(ax_capability::get(id).is_some(), "{id}");
+        }
         // Nothing else the project receives mentions it.
         for transport in Transport::ALL {
             assert!(!managed_sections(transport, Audiences::WITH_INTERNAL)
