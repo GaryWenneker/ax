@@ -132,3 +132,4 @@
 {"ts":"2026-12-07T15:11:52Z","event":"round.integrated","round":"P07-C01-A","commits":["753cebb3"]}
 {"ts":"2026-12-07T15:27:41Z","event":"audit.pass","round":"P07-C01-reaudit","counts":{"P3":1,"P4":1,"P5":7},"report":"execution/audits/P07-C01-reaudit.md","next":"P07-C02 for C01-F01 (P3), C01-F02 (P4), F04/F05 (P5) before the boundary"}
 {"ts":"2026-12-07T15:36:10Z","event":"round.integrated","round":"P07-C02","commits":["39fc7007"]}
+{"ts":"2026-12-07T15:36:40Z","event":"owner.decision","id":"OD-24","build":"P07 boundary at c6dd7e48 with check loop"}
