@@ -54,3 +54,7 @@ One recheck at `2e992017`, building incrementally on the OD-16 output: clippy wi
 ## OD-18 (2026-12-06): a broken project ax.json fails closed for transports
 
 Answer to P05-R06-F08. When the project's `ax.json` cannot be parsed, its transport restrictions are not dropped. Every transport except the CLI is forbidden, with a warning naming the file, until the file is fixed. The offline settings read a broken project file the same way. A broken machine file still forbids every transport. This replaces the P04-C01-F03 fallback to the machine settings.
+
+## OD-19 (2026-12-07): P05 boundary build
+
+One build of the full P05 boundary set at `1bedbc4e`: fmt, clippy with and without intelligence (`--keep-going`, all targets), the tests of ax-policy, ax-installer, ax-offline, ax-memory, ax-usage, ax-mcp and ax-cli, the slim checks and the default check with `AX_SKIP_WEB_BUILD=1`, in an isolated HOME and skipping the three root-only tests. All build output is deleted afterwards. The approval covers this run only.
