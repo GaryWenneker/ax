@@ -344,6 +344,19 @@ pub fn router(state: RemoteState) -> Router {
             "/projects/{project}/mcp",
             axum::routing::post(post).delete(delete),
         )
+        // REST over the same pipeline (P12 decision 4), in every build.
+        .route(
+            capability::GENERIC_TOOL_ROUTE,
+            get(super::tools_rest::tool_route).post(super::tools_rest::tool_route),
+        )
+        .route(
+            capability::CAPABILITIES_ROUTE,
+            get(super::tools_rest::capabilities_route),
+        )
+        .route(
+            capability::OPENAPI_ROUTE,
+            get(super::tools_rest::openapi_route),
+        )
         .merge(intelligence_routes())
         .layer(DefaultBodyLimit::max(128 * 1024))
         .with_state(state);
@@ -832,6 +845,25 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     capability::is_remote_context(name) || (write && capability::is_remote_write(name))
 }
 
+/// The learned-memory tool (P06–P08).
+const LEARNED_MEMORY: &str = "ax_learned_memory";
+
+/// Whether a caller with these grants may call some read action of
+/// `ax_learned_memory`: the gates a call meets (`tool_permitted`,
+/// `client_tool_permitted`), tried with each read action.
+fn learned_memory_readable(
+    write: bool,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+) -> bool {
+    crate::tools::LEARNED_MEMORY_READ_ACTIONS
+        .iter()
+        .any(|action| {
+            let args = json!({ "action": action });
+            tool_permitted(LEARNED_MEMORY, &args, write)
+                && client_tool_permitted(client, LEARNED_MEMORY, &args)
+        })
+}
+
 async fn project_lock(state: &RemoteState, project: &str) -> Arc<tokio::sync::RwLock<()>> {
     state
         .mutations
@@ -891,6 +923,58 @@ fn add_remote_status(value: &mut Value, state: &RemoteState, project: &str) {
             "replication": replication,
         }),
     );
+}
+
+/// Adds the caller's own grants to an `ax_capabilities` answer over remote
+/// (P12 decision 5), as `add_remote_status` adds the host to `ax_settings`:
+/// what kind of credential called, its project grants and its scopes. Never
+/// a key, a token, a subject or another caller's grant.
+fn add_caller(
+    value: &mut Value,
+    principal: &Principal,
+    project: &Project,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+) {
+    let Some(content) = value
+        .pointer_mut("/structuredContent")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    content.insert("caller".into(), caller_block(principal, project, client));
+}
+
+/// The `caller` block of [`add_caller`].
+fn caller_block(
+    principal: &Principal,
+    project: &Project,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+) -> Value {
+    let credential = match principal.id.split_once(':').map(|(kind, _)| kind) {
+        Some("key") => "api_key",
+        Some("client") => "client_token",
+        Some("oauth") => "oauth",
+        _ => "token",
+    };
+    let mut scopes: Vec<&str> = principal.scopes.iter().map(String::as_str).collect();
+    scopes.sort_unstable();
+    let client_scopes = client.map(|client| {
+        let mut scopes = client.scopes.clone();
+        scopes.sort_unstable();
+        scopes
+    });
+    json!({
+        "transport": "remote",
+        "credential": credential,
+        "project": project.id,
+        "grants": {
+            "read": principal.permits(project),
+            "write": principal.can_write(project),
+            "admin": principal.can_admin(project),
+        },
+        "scopes": scopes,
+        "clientScopes": client_scopes,
+    })
 }
 
 async fn access_call(
@@ -1397,7 +1481,7 @@ fn server_stop_allowed(
     client.is_none() && admin
 }
 
-fn server_definition() -> Value {
+pub(super) fn server_definition() -> Value {
     json!({
         "name": "ax_server",
         "description": "Remote MCP only. This server process. status (default) says whether it can be stopped from here and how many projects it serves. stop with confirm: true shuts the whole server down for every project and every connected client, after running index operations finished. It cannot be started again through this connection: somebody at the machine, or its service manager, starts it.",
@@ -2038,7 +2122,10 @@ async fn complete_result(response: Response) -> Response {
     Response::from_parts(parts, axum::body::Body::from(bytes))
 }
 
-async fn post_request(
+/// Serves one JSON-RPC request of the remote MCP route. The REST adapter
+/// (`tools_rest`) calls it with a stateless `tools/call` and the caller's
+/// own headers, so a REST call meets exactly these checks (threat T7).
+pub(super) async fn post_request(
     State(state): State<RemoteState>,
     Path(project_id): Path<String>,
     headers: HeaderMap,
@@ -2174,6 +2261,7 @@ async fn post_request(
     engine.engine.set_event_source(event_source);
     let owner: HandleOwner = (principal.id.clone(), project.id.clone());
     let mut settings_call = false;
+    let mut capabilities_call = false;
     if request.method == "tools/call" {
         let params = request.params.get_or_insert_with(|| json!({}));
         let name = params
@@ -2182,6 +2270,7 @@ async fn post_request(
             .unwrap_or("")
             .to_string();
         settings_call = name == "ax_settings";
+        capabilities_call = name == super::tools_rest::DISCOVERY_TOOL;
         let args = params
             .get("arguments")
             .cloned()
@@ -2771,6 +2860,9 @@ async fn post_request(
     if settings_call {
         add_remote_status(&mut value, &state, &project.id);
     }
+    if capabilities_call {
+        add_caller(&mut value, &principal, &project, client.as_ref());
+    }
     if request.method == "server/discover" {
         let base = value["instructions"].as_str().unwrap_or("").to_owned();
         value["instructions"] = json!(remote_instructions(&base, &project.id));
@@ -2836,7 +2928,75 @@ fn parse_request(body: &[u8]) -> Result<JsonRpcRequest, Box<Response>> {
 
 /// The server instructions a remote client gets, from `initialize` or `server/discover`.
 fn remote_instructions(base: &str, project: &str) -> String {
-    format!("{base}\nRemote project: {project}. This server permits context tools and explicitly granted memory/policy writes only. Index, sync, ship, LSP and shell-running operations are unavailable remotely. Use the session returned by preflight; a new preflight without it starts a new chat.")
+    format!("{base}\n{}", remote_note(project))
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn spoken_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The remote note of the server instructions, derived from the registry
+/// tiers of this build: who may call what, and what no remote host serves.
+/// P12-R05 generates this note in ax-policy (`instructions/remote_note.rs`)
+/// from the same registry; until this call site moves there, the facts are
+/// derived here so they cannot drift from the gates above.
+fn remote_note(project: &str) -> String {
+    let built: Vec<&capability::Capability> = super::tools_rest::served_capabilities().collect();
+    let named = |pred: &dyn Fn(&capability::Capability) -> bool| -> Vec<String> {
+        built
+            .iter()
+            .filter(|cap| pred(**cap))
+            .map(|cap| format!("`{}`", cap.id))
+            .collect()
+    };
+    let writes = named(&|cap: &capability::Capability| cap.remote == RemoteTier::Write);
+    let action_writes = named(&|cap: &capability::Capability| {
+        matches!(cap.remote, RemoteTier::Context | RemoteTier::ContextGated)
+            && matches!(cap.action_writes, capability::ActionWrites::PerAction(_))
+    });
+    let admins = named(&|cap: &capability::Capability| cap.remote.is_admin());
+    let lower = named(&|cap: &capability::Capability| {
+        cap.remote.is_admin()
+            && cap
+                .actions
+                .iter()
+                .any(|action| action.remote != capability::RemoteGrant::Admin)
+    });
+    let own_gate =
+        named(&|cap: &capability::Capability| matches!(cap.remote, RemoteTier::RemoteOnly(_)));
+    let local: Vec<String> = capability::CAPABILITIES
+        .iter()
+        .filter(|cap| !cap.served_remotely())
+        .map(|cap| format!("`{}`", cap.id))
+        .collect();
+    let mut write_text = spoken_list(&writes);
+    if !action_writes.is_empty() {
+        write_text.push_str(&format!(
+            ", and the write actions of {}",
+            spoken_list(&action_writes)
+        ));
+    }
+    let lower_text = if lower.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " (some actions of {} need a lower grant)",
+            spoken_list(&lower)
+        )
+    };
+    let discovery = capability::CAPABILITIES_ROUTE.replace("{project}", project);
+    format!(
+        "Remote project: {project}. Context tools work with any project grant. Writes ({write_text}) need ax:write and an explicit project write grant. Admin tools ({}) need ax:admin and an explicit admin grant on this project{lower_text}. The remote-only management tools ({}) check their own grant. Local-only tools ({} in this build, among them {}) are unavailable remotely. `ax_capabilities` (REST `GET {discovery}`) reports each tool's state for this connection. Use the session returned by preflight; a new preflight without it starts a new chat.",
+        spoken_list(&admins),
+        spoken_list(&own_gate),
+        local.len(),
+        spoken_list(&local[..local.len().min(3)]),
+    )
 }
 
 /// Refuses a modern request whose transport headers are missing or disagree
@@ -3140,6 +3300,18 @@ fn rewrite_tool_list(
                 tools.extend(crate::tools::ToolHandler::tool_definitions(&[name]));
             }
         }
+        // Learned memory without the admin grant: listed when a read action
+        // may be called (`tool_permitted`, `client_tool_permitted`), with the
+        // read actions only. The admin grant lists every action below; the
+        // admin actions stay refused on call either way (P12 decision 6).
+        if !admin
+            && learned_memory_readable(write, client)
+            && !tools.iter().any(|t| t["name"] == LEARNED_MEMORY)
+        {
+            tools.extend(crate::tools::ToolHandler::tool_definitions(&[
+                LEARNED_MEMORY,
+            ]));
+        }
         if admin {
             // The local catalog hides heavy tools unless AX_MCP_TOOLS lists them.
             // An admin grant is the opt-in here, so take them from the full catalog.
@@ -3181,7 +3353,9 @@ fn rewrite_tool_list(
         }
         for tool in tools {
             let name = tool["name"].as_str().unwrap_or("").to_owned();
-            let admin_tool = capability::is_remote_admin(&name)
+            // Listed for its read actions only (see above).
+            let learned_reads = name == LEARNED_MEMORY && !admin;
+            let admin_tool = (capability::is_remote_admin(&name) && !learned_reads)
                 || matches!(
                     name.as_str(),
                     "ax_access"
@@ -3211,30 +3385,31 @@ fn rewrite_tool_list(
             };
             tool["securitySchemes"] = json!([{"type":"oauth2", "scopes":scopes}]);
             tool["_meta"]["securitySchemes"] = tool["securitySchemes"].clone();
-            let read_only = !requires_write
-                && !capability::is_remote_admin_mutating(&name)
-                && !matches!(
-                    name.as_str(),
-                    "ax_session"
-                        | "ax_durable"
-                        | "ax_stash"
-                        | "ax_policy_capture"
-                        | "ax_settings"
-                        | "ax_learned_memory"
-                        | "ax_access"
-                        | "ax_api_keys"
-                        | "ax_replication"
-                        | "ax_knowledge_export"
-                        | "ax_vault_folders"
-                        | "ax_plugins"
-                        | "ax_sign_ins"
-                        | "ax_orchestration"
-                        | "ax_server"
-                        | "ax_policy_review"
-                        | "ax_policy_pack"
-                        | "ax_policy_share"
-                        | "ax_login"
-                );
+            let read_only = learned_reads
+                || (!requires_write
+                    && !capability::is_remote_admin_mutating(&name)
+                    && !matches!(
+                        name.as_str(),
+                        "ax_session"
+                            | "ax_durable"
+                            | "ax_stash"
+                            | "ax_policy_capture"
+                            | "ax_settings"
+                            | "ax_learned_memory"
+                            | "ax_access"
+                            | "ax_api_keys"
+                            | "ax_replication"
+                            | "ax_knowledge_export"
+                            | "ax_vault_folders"
+                            | "ax_plugins"
+                            | "ax_sign_ins"
+                            | "ax_orchestration"
+                            | "ax_server"
+                            | "ax_policy_review"
+                            | "ax_policy_pack"
+                            | "ax_policy_share"
+                            | "ax_login"
+                    ));
             // ax_remember action=purge deletes a memory permanently.
             let destructive = name == "ax_remember";
             tool["annotations"] = json!({"readOnlyHint":read_only,"destructiveHint":destructive,"openWorldHint":false});
@@ -3250,6 +3425,20 @@ fn rewrite_tool_list(
                     if let Some(action) = props.get_mut("action") {
                         action["enum"] = json!(["index", "history", "restore"]);
                         action["description"] = json!("index re-imports the project's policy files. history lists what was removed from and restored to this project. restore writes one removed bundled rule or skill of this project back; pass id.");
+                    }
+                }
+                if learned_reads {
+                    // Discovery shows the actions this caller may call.
+                    if let Some(actions) = props
+                        .get_mut("action")
+                        .and_then(|a| a.get_mut("enum"))
+                        .and_then(Value::as_array_mut)
+                    {
+                        actions.retain(|action| {
+                            action.as_str().is_some_and(|a| {
+                                crate::tools::LEARNED_MEMORY_READ_ACTIONS.contains(&a)
+                            })
+                        });
                     }
                 }
                 if !write && (policy_capture || memory_manage) {
@@ -4096,6 +4285,8 @@ mod registry_tier_tests {
         "ax_expand",
         "ax_stash",
         "ax_cache_status",
+        // P12 decision 5: discovery, read-only with any project grant.
+        "ax_capabilities",
         "ax_policy_capture",
     ];
     const OLD_WRITE_TOOLS: &[&str] = &["ax_remember"];

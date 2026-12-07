@@ -495,18 +495,33 @@ mod intelligence {
         assert_eq!(served, openapi());
         let paths = served["paths"].as_object().expect("paths");
         assert!(paths.contains_key(docs[0]));
+        // The intelligence document describes its own route; the document
+        // generated from the registry (P12) describes every REST mapping.
+        let (code, body) = status(&app, "GET", registry::OPENAPI_ROUTE).await;
+        assert_eq!(code, StatusCode::OK, "no token is needed for the document");
+        let generated: Value = serde_json::from_slice(&body).expect("JSON");
+        let generated = generated["paths"].as_object().expect("paths");
         for cap in registry::CAPABILITIES {
             let Some(mapping) = cap.rest else {
                 continue;
             };
-            let methods: BTreeSet<String> = paths[mapping.path]
+            let registered: BTreeSet<String> =
+                mapping.methods.iter().map(|m| m.to_string()).collect();
+            if cap.id == "ax_intelligence" {
+                let methods: BTreeSet<String> = paths[mapping.path]
+                    .as_object()
+                    .expect("the intelligence route is in its document")
+                    .keys()
+                    .map(|m| m.to_ascii_uppercase())
+                    .collect();
+                assert_eq!(methods, registered, "{}", mapping.path);
+            }
+            let methods: BTreeSet<String> = generated[mapping.path]
                 .as_object()
                 .unwrap_or_else(|| panic!("{} is not in the OpenAPI document", mapping.path))
                 .keys()
                 .map(|m| m.to_ascii_uppercase())
                 .collect();
-            let registered: BTreeSet<String> =
-                mapping.methods.iter().map(|m| m.to_string()).collect();
             assert_eq!(methods, registered, "{}", mapping.path);
         }
     }
