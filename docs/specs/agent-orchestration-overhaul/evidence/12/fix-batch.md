@@ -372,3 +372,33 @@ Found by triaging the surviving mutants of `crates/ax-utils/src/redact.rs` (103 
 | e2e orchestration-views / orchestration / modules / admin / workflow-designer | 84 / 30 / 3 / 29 / 62 passed |
 | feature-check, feature-smoke | 0, 0 |
 | ax-utils, ax-memory | all passed except `folder_sync s7_unreadable_files_and_folders_keep_their_memories`, which fails as root (`chmod 0` does not stop root): environment |
+
+### 12-H fence group (no defect)
+
+- cargo-mutants on `events.rs` `fence_parts`, the `runs.rs` ledger view, replay, prune and note, and `workflow.rs` website schedules, workflow agent runs and `step_fenced`: 72 mutants, 35 missed, 32 caught, 3 unviable, 2 timeouts.
+- 6 of the 35 are also in the ledger group and are counted there. Each of the other 29 ran alone against the full ax-orchestrator suite: 15 were caught, 14 were not.
+- `crates/ax-orchestrator/tests/fence_mutants.rs` (9 tests) kills all 14. `events.rs:823` (`!=` to `==`) was checked again in the main tree: 2 of 9 red with the mutant, 9 of 9 green without it.
+- The 2 timeouts (`workflow.rs:2047`, `step_fenced` returning `Ok(true)` or `Ok(false)`) hang: `advance` repeats a step forever or no node ever moves. A hang is a detection.
+
+### Final gate run (`gates.sh` on `ff349f41` plus `fence_mutants.rs`, then `cargo test -p ax-utils -p ax-memory`)
+
+| Gate | Result |
+|---|---|
+| fmt, clippy (3 runs, including ax-cli with and without orchestration) | clean |
+| Rust tests (ax-orchestrator, ax-mcp, ax-policy, ax-usage) | 2343 passed, 1 failed: `ax-policy agents::tests::a_policy_file_that_cannot_be_removed_is_named` (root only) |
+| npm test, tsc, vite | 658 passed; clean; built |
+| `ax version` | `ax 2026.3.0 (headless)` |
+| e2e orchestration / modules / workflow-designer | 30 / 3 / 62 passed |
+| e2e orchestration-views | 83 passed, 1 failed (12-P5); run again twice: 84 of 84 both times |
+| e2e admin | stopped after 9 passed, 1 failed (12-P4); run again twice: 15 passed and 1 failed (12-P6), then 29 of 29 |
+| feature-check, feature-smoke | 0, 0 |
+| ax-utils, ax-memory | all passed except `folder_sync s7` (root only, environment) |
+
+The code under test did not change during the run (`fence_mutants.rs` is byte-identical to the file the fence subagent checked); only evidence text was edited.
+
+### Flakes of the final run (pink gate)
+
+- 12-P4. `e2e/admin.spec.ts:476` ("links"): a `locator.click` ran out the 30 s test time. 1 in 3 runs of the file.
+- 12-P5. `e2e/orchestration-views.spec.ts:1707` ("08 scenario 10"): after a connect the header still named the previous connection after 20 s (`Alpha views` for `Alpha reader`). 1 in 3 runs.
+- 12-P6. `e2e/admin.spec.ts:953` ("focus lap"): the focused field's box was 14 px lower after the lap than before it (`29.14` to `43.14`), in the step the 12-P3 fix made wait for a stable box. Something above the field still moves the layout after the box was stable. 1 in 3 runs.
+- No product code changed since the previous gate run, where all three stories passed. None meets the bar for a real defect; the cause of each is left for the owner.
