@@ -58,3 +58,7 @@ Answer to P05-R06-F08. When the project's `ax.json` cannot be parsed, its transp
 ## OD-19 (2026-12-07): P05 boundary build
 
 One build of the full P05 boundary set at `1bedbc4e`: fmt, clippy with and without intelligence (`--keep-going`, all targets), the tests of ax-policy, ax-installer, ax-offline, ax-memory, ax-usage, ax-mcp and ax-cli, the slim checks and the default check with `AX_SKIP_WEB_BUILD=1`, in an isolated HOME and skipping the three root-only tests. All build output is deleted afterwards. The approval covers this run only.
+
+## OD-20 (2026-12-07): P05-C03 recheck
+
+One recheck at `ed188af7`: clippy with and without intelligence (`--keep-going`, all targets) on ax-policy, ax-installer, ax-offline, ax-memory, ax-usage, ax-mcp and ax-cli, plus the tests of ax-policy, ax-mcp and ax-cli. It runs in an isolated HOME and skips the root-only tests. All build output is deleted afterwards. The approval covers this run only.

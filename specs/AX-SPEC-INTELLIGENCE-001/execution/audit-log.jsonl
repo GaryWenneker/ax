@@ -99,3 +99,4 @@
 {"ts":"2026-12-07T08:07:36Z","event":"owner.decision","id":"OD-19","build":"P05 boundary at 1bedbc4e"}
 {"ts":"2026-12-07T08:30:18Z","event":"boundary.fail","phase":"P05","sha":"66a32e0e","tests":{"passed":3120,"failed":5},"clippy":3,"evidence":"evidence/P05-boundary-66a32e0"}
 {"ts":"2026-12-07T08:37:22Z","event":"round.integrated","round":"P05-C03","commits":["a3b8403a"]}
+{"ts":"2026-12-07T08:47:21Z","event":"owner.decision","id":"OD-20","build":"P05-C03 recheck at ed188af7"}
