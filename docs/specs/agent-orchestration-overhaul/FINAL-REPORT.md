@@ -87,7 +87,7 @@ The CI run was on `7b56b817`. The 12-H tests, RD-7 and RD-8 run in CI first in r
   - AOO-04-01, 04, 06, 07, 11, 14 (built differently or partly verified);
   - AOO-05-04, 20, 23;
   - AOO-06-02; AOO-06-04, 05 and AOO-11-13 (wait on AOO-12-03);
-  - AOO-03-14, AOO-11-10, AOO-11-11 (phase 12 evidence exists; ticks need the owner's yes on the earlier plans).
+  - AOO-03-14, AOO-11-10 (phase 12 evidence exists; ticks need the owner's yes on the earlier plans). AOO-11-11 is ticked: phase 12 took it over (SPEC-12, R20) and [previous-binary.md](evidence/12/previous-binary.md) meets it.
 - **RD-1 rule.** Reads while off read a private copy of an older store; SPEC-12's "nothing reads" is stricter than AOO-02-04 (PG-7).
 - **RD-5 rule.** A replay on a runtime that cannot enforce its restrictions runs when the person who asks accepts, and then passes the agent's `env:` variables; push and deploy stay off.
 - **Downgrade.** After the previous build has run on an upgraded store, its runs have no ledger row (previous-binary observation 1, partly met by RD-4).

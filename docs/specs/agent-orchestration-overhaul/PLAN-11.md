@@ -38,7 +38,7 @@ A box is ticked only with the evidence named in `EVIDENCE-11.md`. Ticked at the 
 - [ ] **AOO-11-10** Performance targets of the spec measured against the AUDIT §5 baseline, with the same build profile.
   - *Acceptance:* a table with before and after for each target, each either met or listed as a defect.
   - *Not ticked:* the fix batch (EVIDENCE-11 part 2) measured every target: preflight met like-for-like, idle writes and log batching fixed and met, tick latency met. The RSS overhead was measured on `ax mcp remote serve`, not on `ax server run` as SPEC.md says (draft revision note R26), and tick latency not beside `ax sync`. Phase 12 runs them again (AOO-12-06).
-- [ ] **AOO-11-11** Upgrade test: a database and `~/.ax` from 2026.3.0, holding agents, schedules, runs and global agents, upgrades.
+- [x] **AOO-11-11** Upgrade test: a database and `~/.ax` from 2026.3.0, holding agents, schedules, runs and global agents, upgrades.
   - *Acceptance:* the PLAN-04 migration report is correct.
   - *Acceptance:* runs and schedules are kept.
   - *Acceptance:* the module stays off until enabled.
