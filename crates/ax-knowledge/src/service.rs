@@ -29,8 +29,21 @@
 //! checked reads (T1): whether the caller may read memory at all, and its
 //! principal for owner-only records. Reads never use the unchecked store
 //! API, so a record the caller may not read is reported as not found and
-//! its text never leaves the store. Invalidated and quarantined records
-//! never carry text.
+//! its text never leaves the store; the one exception is `status`, which
+//! counts the records the caller may not read ([`StatusReport::hidden_records`])
+//! without returning any of them. Invalidated and quarantined records never
+//! carry text.
+//!
+//! **Local principal.** A record derived from a memory tagged `private`,
+//! `noshare` or `local` is readable by that memory's author only
+//! (`memories.author`). No ax write path sets that column today (it keeps
+//! its default, empty), so there is no local author identity to map the
+//! local caller onto: the local CLI and the stdio MCP server call with
+//! [`ServiceCaller::local`] (no principal), and a remote caller with its
+//! remote principal. A private memory without an author makes a record that
+//! is owner-only for nobody, so it is invisible to every caller, its local
+//! author included, until per-user memory ACLs arrive (P14); `status`
+//! counts it in `hidden_records` so the local user can see that it exists.
 //!
 //! Results are plain serde structs; the surfaces print them as JSON or as a
 //! short text.
@@ -47,10 +60,13 @@ use crate::error::{KnowledgeError, Result};
 use crate::model::{now_ms, Conflict, ConflictState, KnowledgeRecord, LineageEntry, NearDuplicate};
 use crate::project::{canonical_root, resolve_project_key, KeySource, ProjectKey};
 use crate::sources::adapters::{all as all_sources, SourceOptions};
-use crate::store::{KnowledgeCaller, KnowledgeStore, StoreSummary, DB_FILE};
+use crate::store::{KnowledgeCaller, KnowledgeStore, RecordFilter, StoreSummary, DB_FILE};
 
 /// Longest conflict resolution note, in characters.
 pub const MAX_RESOLUTION_CHARS: usize = 2000;
+
+/// Records read per page when `status` counts hidden records.
+const HIDDEN_COUNT_PAGE: u32 = 500;
 
 /// Longest knowledge or conflict id a caller may pass, in bytes.
 const MAX_ID_BYTES: usize = 128;
@@ -105,9 +121,10 @@ pub struct ServiceCaller {
     /// The caller may read memory (`ax_memory::provider::CallerScope`).
     pub may_read: bool,
     /// The authenticated principal, for records only their owner may read.
-    /// `None` for the local user: memories written locally record no
-    /// author, so owner-only records stay hidden from every caller until
-    /// per-user ACLs arrive (P14).
+    /// `None` for the local user: no ax write path records a memory author,
+    /// so there is no local identity to match, and records derived from
+    /// private memories stay hidden from every caller until per-user ACLs
+    /// arrive (P14). See the module documentation.
     pub principal: Option<String>,
 }
 
@@ -191,6 +208,11 @@ pub struct StatusReport {
     pub summary: Option<StoreSummary>,
     /// Why there is no store summary, when there is none.
     pub note: Option<String>,
+    /// Records this caller may not read (owner-only for another principal,
+    /// or for nobody: a private memory without an author). Counted, never
+    /// shown; 0 when there is no store.
+    #[serde(default)]
+    pub hidden_records: u64,
 }
 
 /// What `consolidate` did (or, for a dry run, would do).
@@ -317,6 +339,7 @@ pub async fn status_in(
         store_exists: false,
         summary: None,
         note: None,
+        hidden_records: 0,
     };
     let Some(pool) = pool else {
         report.note = Some("the project is not initialised (ax init); it has no store".into());
@@ -336,15 +359,49 @@ pub async fn status_in(
     match KnowledgeStore::open_existing_at(&dir, &key, loaded.limits).await? {
         Some(store) => {
             report.store_exists = true;
-            let summary = store.summary(&caller.for_project(&key)).await;
+            let caller = caller.for_project(&key);
+            let counted = match store.summary(&caller).await {
+                Ok(summary) => hidden_records(&store, &caller)
+                    .await
+                    .map(|hidden| (summary, hidden)),
+                Err(error) => Err(error),
+            };
             store.close().await;
-            report.summary = Some(summary?);
+            let (summary, hidden) = counted?;
+            report.summary = Some(summary);
+            report.hidden_records = hidden;
         }
         None => {
             report.note = Some("no consolidation has run for this project yet".into());
         }
     }
     Ok(report)
+}
+
+/// Records the store holds that `caller` may not read. Only access fields
+/// are looked at; nothing of a record leaves this function but the count.
+/// The caller's project scope was checked by [`KnowledgeStore::summary`].
+async fn hidden_records(store: &KnowledgeStore, caller: &KnowledgeCaller) -> Result<u64> {
+    let mut hidden: u64 = 0;
+    let mut after: Option<String> = None;
+    loop {
+        let page = store
+            .records_unchecked(&RecordFilter {
+                after: after.clone(),
+                limit: HIDDEN_COUNT_PAGE,
+                ..RecordFilter::default()
+            })
+            .await?;
+        let full = page.len() >= HIDDEN_COUNT_PAGE as usize;
+        after = page.last().map(|record| record.knowledge_id.clone());
+        hidden += page
+            .iter()
+            .filter(|record| !record.access.owner_permits(caller.principal.as_deref()))
+            .count() as u64;
+        if !full || after.is_none() {
+            return Ok(hidden);
+        }
+    }
 }
 
 /// `consolidate` with the machine's own [`Locations`].
@@ -602,7 +659,6 @@ async fn resolve_on(
 mod tests {
     use super::*;
     use crate::model::KnowledgeStatus;
-    use crate::store::RecordFilter;
     use serde_json::json;
 
     struct Fixture {
@@ -857,6 +913,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_private_memory_without_an_author_is_hidden_from_everyone_and_counted() {
+        let f = Fixture::new().await;
+        f.enable();
+        // What every local write stores: no author.
+        f.memory("mine", r#"["private"]"#, "").await;
+        f.memory("open", "[]", "").await;
+        consolidate_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            RunOptions::default(),
+            &ServiceCaller::local(),
+        )
+        .await
+        .expect("consolidate");
+        let records = f.records().await;
+        let private = statement_of(&records, "mine are issued");
+        assert_eq!(private.access.owner_only.as_deref(), Some(""));
+        assert!(!private.training_eligible);
+        let open = statement_of(&records, "open are issued");
+        assert_eq!(open.access.owner_only, None);
+
+        for caller in [
+            ServiceCaller::local(),
+            ServiceCaller::principal(""),
+            ServiceCaller::principal("alice"),
+        ] {
+            let hidden = show_in(
+                &f.locations,
+                &f.root(),
+                f.pool(),
+                &private.knowledge_id,
+                &caller,
+            )
+            .await
+            .expect_err("owner-only for nobody");
+            assert_eq!(hidden.code(), "not_found", "{caller:?}");
+            show_in(
+                &f.locations,
+                &f.root(),
+                f.pool(),
+                &open.knowledge_id,
+                &caller,
+            )
+            .await
+            .expect("a project record is readable");
+            let report = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+                .await
+                .expect("status");
+            assert_eq!(report.hidden_records, 1, "{caller:?}");
+            let summary = report.summary.expect("summary");
+            assert_eq!(summary.records_by_status["active"], 2);
+        }
+    }
+
+    #[tokio::test]
     async fn a_private_record_is_hidden_from_another_principal() {
         let f = Fixture::new().await;
         f.enable();
@@ -892,6 +1004,17 @@ mod tests {
                 .expect_err("hidden");
             assert_eq!(hidden.code(), "not_found");
             assert!(!hidden.to_string().contains("issued"));
+        }
+        // `status` counts what each caller may not read.
+        for (caller, hidden) in [
+            (ServiceCaller::principal("alice"), 0),
+            (ServiceCaller::principal("bob"), 1),
+            (ServiceCaller::local(), 1),
+        ] {
+            let report = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+                .await
+                .expect("status");
+            assert_eq!(report.hidden_records, hidden, "{caller:?}");
         }
         let blind = ServiceCaller {
             may_read: false,

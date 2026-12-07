@@ -9,6 +9,11 @@
 //! subcommand fails with `prohibited` (exit 8). Output names ids, states and
 //! counts; statement text appears only in `show` of a record the caller may
 //! read, and never for an invalidated or quarantined record.
+//!
+//! The local CLI calls as [`ServiceCaller::local`], without a principal:
+//! ax records no memory author, so there is no local identity to carry, and
+//! a record derived from a private memory is shown to nobody until per-user
+//! memory ACLs arrive (P14). `status` counts such records as hidden.
 
 use std::path::Path;
 
@@ -223,6 +228,12 @@ fn status_text(report: &ax_knowledge::StatusReport) -> String {
                 "\n  open conflicts: {}\n  near-duplicates: {}",
                 summary.open_conflicts, summary.near_duplicates
             ));
+            if report.hidden_records > 0 {
+                out.push_str(&format!(
+                    "\n  hidden from you: {} (derived from private memories; readable by their author only, and memories record no author yet)",
+                    report.hidden_records
+                ));
+            }
             if let Some(run) = &summary.last_run {
                 out.push_str(&format!("\nlast run: {} ({})", run.run_id, run.state));
             }

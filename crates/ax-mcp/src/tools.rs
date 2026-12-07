@@ -6217,6 +6217,12 @@ fn learned_memory_status_text(report: &ax_knowledge::StatusReport) -> String {
                 " Store: {records}; {} open conflicts.",
                 summary.open_conflicts
             ));
+            if report.hidden_records > 0 {
+                text.push_str(&format!(
+                    " {} hidden from this caller (owner-only, derived from private memories).",
+                    report.hidden_records
+                ));
+            }
         }
         None => {
             if let Some(note) = &report.note {
@@ -6242,6 +6248,10 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
     use ax_knowledge::{ConflictState, KnowledgeError, RunOptions};
 
     let remote = crate::offline_tool::is_remote_call();
+    // A remote caller reads as its remote principal. The stdio server has
+    // none: ax records no memory author, so there is no local identity to
+    // carry, and records derived from private memories stay hidden from it
+    // (counted in `hidden_records`) until per-user ACLs (P14).
     let caller = ServiceCaller {
         may_read: true,
         principal: crate::offline_tool::current_principal(),
