@@ -3117,7 +3117,7 @@ mod tests {
         assert!(once.contains(&managed_block(
             agents_instructions_block(),
             Audiences::CUSTOMER,
-            false
+            LearnedMemoryText::Off
         )));
 
         let second = seed_ide_agent_workflow(dir.path()).unwrap();

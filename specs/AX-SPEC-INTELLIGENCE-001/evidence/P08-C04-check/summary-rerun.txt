@@ -1,0 +1,7 @@
+== clippy_plain start 20:55:17
+== clippy_plain exit=0 secs=80
+== clippy_intel start 20:56:37
+== clippy_intel exit=0 secs=29
+== test_libs start 20:57:06
+== test_libs exit=0 secs=58
+DONE

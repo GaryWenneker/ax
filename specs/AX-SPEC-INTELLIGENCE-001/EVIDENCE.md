@@ -525,5 +525,5 @@ Carried forward:
 - the stub bin target;
 - coalescing progress writes, and an allow-list for remote hyperparameters;
 - the macOS window between spawn and recording the process group;
-- the seeded sections mention training unconditionally (the owner question is open);
+- the seeded sections mention training unconditionally: resolved in P08-C04 (OD-29);
 - the graph and hybrid baselines.

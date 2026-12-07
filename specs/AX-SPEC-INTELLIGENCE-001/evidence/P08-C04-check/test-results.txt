@@ -1,0 +1,20 @@
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:     Running unittests src/lib.rs (/tmp/claude-0/s/412758025796/scratchpad/c04b/target/debug/deps/ax_installer-20e4f5ce56d2808d)
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:test result: ok. 145 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:     Running unittests src/lib.rs (/tmp/claude-0/s/412758025796/scratchpad/c04b/target/debug/deps/ax_policy-03774c4fbe0486c8)
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:test result: ok. 638 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 11.68s
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:     Running tests/freshness.rs (/tmp/claude-0/s/412758025796/scratchpad/c04b/target/debug/deps/freshness-eaa32b028d1710a1)
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:     Running tests/instructions_validation.rs (/tmp/claude-0/s/412758025796/scratchpad/c04b/target/debug/deps/instructions_validation-08f5b54e9d899405)
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:     Running tests/offline_procedure.rs (/tmp/claude-0/s/412758025796/scratchpad/c04b/target/debug/deps/offline_procedure-34af32cc3f760e18)
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:     Running tests/p05_seeding_scenarios.rs (/tmp/claude-0/s/412758025796/scratchpad/c04b/target/debug/deps/p05_seeding_scenarios-e1144563cfa67dad)
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:     Running tests/save_vs_index.rs (/tmp/claude-0/s/412758025796/scratchpad/c04b/target/debug/deps/save_vs_index-f1a3f94797ccc27f)
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.39s
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_libs.log:test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_cli.log:     Running unittests src/main.rs (/tmp/claude-0/s/412758025796/scratchpad/c04b/target/debug/deps/ax-05f31bed96d19f4d)
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_cli.log:test result: ok. 359 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.40s
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_cli.log:     Running tests/p05_selective_seeding.rs (/tmp/claude-0/s/412758025796/scratchpad/c04b/target/debug/deps/p05_selective_seeding-a57e5d138e79a6b2)
+/tmp/claude-0/s/412758025796/scratchpad/c04b/test_cli.log:test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.94s

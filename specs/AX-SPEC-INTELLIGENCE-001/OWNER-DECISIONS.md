@@ -112,3 +112,20 @@ One build of the P08 boundary set at the head after P08-C02:
 It runs with `AX_SKIP_WEB_BUILD=1` and `CARGO_INCREMENTAL=0` in an isolated HOME, and skips the root-only tests. Compile, lint and test failures in P08 code may be fixed with repeated check, clippy and targeted test runs on ax-training and its dependents, followed by one full recheck. All build output is deleted afterwards.
 
 The owner did not answer whether the seeded instructions should mention training only when it is enabled (P08-SV-F05). The code stays unchanged, and the question stays open.
+
+## OD-29 (2026-12-07): P08-SV-F05 and the P08-C04 check
+
+The owner had skipped the SV-F05 question by mistake and asked for the item to be done. P08-C04 follows the P08 plan: the seeded instructions mention training only when training is enabled. The owner then allowed one targeted check with a fix loop:
+- fmt;
+- clippy, plain and with intelligence, on ax-policy, ax-installer and ax-cli;
+- the tests of ax-policy and ax-installer;
+- the ax-cli `--bin ax` and `p05_selective_seeding` targets.
+
+All build output is deleted afterwards. This closes the open question recorded in OD-28.
+
+## OD-30 (2026-12-07): P12 plan questions
+
+1. The generic REST route also serves the existing P06–P08 `ax_learned_memory` actions, which involve no model. `LEARNED_MEMORY_REST_EXCEPTION` is retired.
+2. P12.E is built now. The non-learned provider executor is wired into recall and preflight. Routing is opt-in and off by default, and the output is byte-identical while it is off. The learned provider is never routed.
+3. P12 uses the host's configured project id. The verified mapping between replication id and checkout (ADR-008) stays in P14.D/F.
+4. Discovery reports the resolved transport order, and agents switch transports themselves. Automatic fallback in ax's own CLI stays out of P12.

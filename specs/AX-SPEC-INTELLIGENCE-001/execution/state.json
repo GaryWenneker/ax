@@ -621,7 +621,8 @@
       "owner_decisions": [
         "OD-26",
         "OD-27",
-        "OD-28"
+        "OD-28",
+        "OD-29"
       ],
       "feasibility_gate": "not_measured (no capable hardware, OD-26); P09-P11 deferred",
       "rounds": [
@@ -632,7 +633,8 @@
         "P08-R05",
         "P08-C01",
         "P08-C02",
-        "P08-C03"
+        "P08-C03",
+        "P08-C04"
       ],
       "audits": [
         {
@@ -670,9 +672,14 @@
         "F19 stub bin target in the ax-training package",
         "F08 progress writes not coalesced; F09 no remote hyperparameter allow-list",
         "N09 macOS spawn-to-pgid window",
-        "SV-F05 seeded sections mention training unconditionally (owner question open)",
         "graph and hybrid baselines outstanding (SV-F04)"
-      ]
+      ],
+      "c04_check": {
+        "sha": "4e06a8fe",
+        "fix": "ide_seed.rs:3120 test call site",
+        "result": "PASS: clippy clean, 809 lib tests + 380 ax-cli tests",
+        "evidence": "evidence/P08-C04-check"
+      }
     },
     "P09": {
       "title": "Versioned memory model registry",
@@ -718,7 +725,7 @@
     },
     "P12": {
       "title": "Complete MCP, CLI and REST integration",
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "steps": {
         "A": "NOT_STARTED",
         "B": "NOT_STARTED",
@@ -728,7 +735,11 @@
         "F": "NOT_STARTED",
         "G": "NOT_STARTED",
         "H": "NOT_STARTED"
-      }
+      },
+      "plan": "plans/P12-plan.md",
+      "owner_decisions": [
+        "OD-30"
+      ]
     },
     "P13": {
       "title": "AX Admin, settings and management interface",
