@@ -2,6 +2,11 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      only_orchestration:
+        description: "Run only the orchestration platform job (SPEC-12 V5)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,6 +24,7 @@ concurrency:
 jobs:
   changes:
     name: detect-changed-components
+    if: ${{ !inputs.only_orchestration }}
     runs-on: ubuntu-latest
     outputs:
       backend: ${{ steps.paths.outputs.backend }}
@@ -211,3 +217,42 @@ jobs:
             sleep 1
           done
           npm run test:e2e -- --project=desktop-chrome
+
+  # SPEC-12 V5 (AOO-12-05): the headless agent orchestration crates on Linux,
+  # Windows and macOS. A platform is claimed only from a run of this job.
+  orchestration:
+    name: orchestration-${{ matrix.os }}
+    if: ${{ inputs.only_orchestration }}
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      AX_SKIP_WEB_BUILD: "1"
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-orchestration
+      - name: Orchestration, MCP, policy and usage crates
+        shell: bash
+        run: cargo test --locked --no-fail-fast -p ax-orchestrator -p ax-mcp -p ax-policy -p ax-usage
+      - name: Headless ax with orchestration builds
+        shell: bash
+        run: cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration"
+      - name: Headless ax unit tests and CLI/MCP parity
+        shell: bash
+        run: |
+          cargo test --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration" --bin ax
+          cargo test --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration" --test orchestration_parity
+      - name: Headless ax reports itself
+        shell: bash
+        run: |
+          bin=target/debug/ax
+          [ -x "$bin" ] || bin=target/debug/ax.exe
+          "$bin" version | tee version.txt
+          grep -q "(headless)$" version.txt
