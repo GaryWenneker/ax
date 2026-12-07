@@ -22,7 +22,7 @@ Only VERIFIED means accepted.
 | P09 | Versioned memory model registry | NOT_STARTED | Needs a positive P08 feasibility decision |
 | P10 | Hybrid intelligence router and evidence verification | NOT_STARTED | |
 | P11 | Continuous learning scheduler | NOT_STARTED | |
-| P12 | Complete MCP, CLI and REST integration | IN_PROGRESS | plan with owner answers (OD-30); core parity, learned model operations deferred (OD-26); R01–R06 integrated; R07 FAIL (1 P2) → C01 running |
+| P12 | Complete MCP, CLI and REST integration | IN_PROGRESS | plan with owner answers (OD-30); core parity, learned model operations deferred (OD-26); R01–R06 integrated; R07 FAIL (1 P2) fixed in C01; re-audit running |
 | P13 | AX Admin, settings and management interface | NOT_STARTED | |
 | P14 | Security, replication and model revocation | NOT_STARTED | |
 | P15 | Benchmarking, optimisation and release gates | NOT_STARTED | |
