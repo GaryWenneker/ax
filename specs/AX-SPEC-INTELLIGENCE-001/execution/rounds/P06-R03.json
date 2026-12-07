@@ -1,0 +1,6 @@
+{"round":"P06-R03","phase":"P06","steps":["C","D","E","F"],"base":"ba308486","agent_commits":["e092aed4"],"integrated":["0c0aba70"],
+ "engine":"consolidate(): run lock + resume from checkpoint; paged extraction per source with cursor; reconciliation by revisions() (missing -> source_missing; changed revision -> re-page kind from start); refresh pass; analysis (near-duplicates same type, conflicts compatible types, capped); dry run = one rolled-back batch",
+ "decided":{"invalidation":"no remaining source -> invalidate; remaining non-authoritative sources -> downgrade + recompute (accepted: incremental == rebuild)","conflict resolution eligibility":"R04 runs a refresh after resolving","secret filter fails closed":"accepted","config gate":"surfaces (R04) check the gate before opening the store"},
+ "for_R05":["quarantined knowledge_id is derived from the secret statement: derive it from project + source ids instead (small engine fix)"],
+ "for_audit":["supersession applies only when the superseded record exists first (no reverse index)","valid_until from supersession not cleared when the superseding source disappears; revived record loses it"],
+ "unverified":"no compiler run (owner rule)","builds_run":[]}
