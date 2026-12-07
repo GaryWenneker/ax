@@ -129,3 +129,7 @@ All build output is deleted afterwards. This closes the open question recorded i
 2. P12.E is built now. The non-learned provider executor is wired into recall and preflight. Routing is opt-in and off by default, and the output is byte-identical while it is off. The learned provider is never routed.
 3. P12 uses the host's configured project id. The verified mapping between replication id and checkout (ADR-008) stays in P14.D/F.
 4. Discovery reports the resolved transport order, and agents switch transports themselves. Automatic fallback in ax's own CLI stays out of P12.
+
+## OD-31 (2026-12-08): the remote host enforces a project's transports setting
+
+P12-R07 F13 found that a project's `transports` setting could forbid REST and discovery would report REST as `prohibited`, yet the host still served it. The owner decided that the host enforces the setting. For a project whose transports forbid REST, the generic REST route, the capabilities route and the per-tool REST paths answer 403 `prohibited`. Discovery and behaviour agree.
