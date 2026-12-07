@@ -27,6 +27,8 @@
 //!   store (`<learned-memory>/<project>/jobs/jobs.db`).
 //! - [`evaluation`]: the evaluation contract, the retrieval baseline and
 //!   the feasibility record (P08.H; `not_measured` under OD-26).
+//! - [`runner`]: runs a job (spawn, protocol, limits, cancellation,
+//!   recovery, packaging).
 //! - [`error`]: the error type, with the knowledge layer's codes.
 //!
 //! The runner (spawn, limits, cancellation; P08-R02), the evaluation
@@ -84,6 +86,7 @@ pub mod jobs;
 pub mod models;
 pub mod package;
 pub mod protocol;
+pub mod runner;
 
 pub use config::{
     current_training_gate, load_training_config, resolve_training_config, training_gate,
@@ -111,4 +114,9 @@ pub use package::{
 pub use protocol::{
     parse_event, ControlMessage, DatasetInputs, Event, Hyperparameters, RequestLimits,
     TrainRequest, TrainingMethod, MAX_EVENT_LINE_BYTES, PROTOCOL_VERSION,
+};
+pub use runner::{
+    cancel_job, recover, run_job, CancelOutcome, CancelToken, DatasetSource, DatasetVerdict,
+    JobOutcome, P07Datasets, RecoveryReport, RunHooks, RunObserver, RunOptions, RunRequest,
+    RunUpdate,
 };
