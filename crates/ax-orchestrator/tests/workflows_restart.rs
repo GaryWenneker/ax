@@ -171,6 +171,7 @@ async fn until<F: Fn() -> Fut, Fut: std::future::Future<Output = bool>>(what: &s
 }
 
 /// A live (not defunct) process with this marker in its command line.
+#[cfg(unix)]
 fn alive(marker: &str) -> bool {
     let out = std::process::Command::new("ps")
         .args(["-eo", "stat=,args="])
@@ -180,6 +181,25 @@ fn alive(marker: &str) -> bool {
         let line = line.trim_start();
         !line.starts_with('Z') && line.contains(marker)
     })
+}
+
+/// A process with this marker in its command line. Windows has no `ps` that
+/// takes `-eo` (the CI log: "timed out waiting for the runtime up"), so the
+/// command lines come from WMI.
+#[cfg(windows)]
+fn alive(marker: &str) -> bool {
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }",
+        ])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .any(|line| line.contains(marker))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -233,7 +253,9 @@ async fn a_graceful_restart_retries_the_running_node_and_the_approval_still_wait
         RunState::UnknownOutcome,
         "a run the service stop cut off is not a person's cancel"
     );
-    assert!(!alive("sleep 36.101"), "the cut-off runtime is stopped");
+    // The marker alone: on Windows the command line of `sleep` is its program
+    // path and then `36.101`.
+    assert!(!alive("36.101"), "the cut-off runtime is stopped");
 
     until("the second attempt completed", || async {
         node(&f.status(&id).await, "work").state == "completed"

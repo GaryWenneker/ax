@@ -1,0 +1,64 @@
+{
+  "agentList": {
+    "count": 20,
+    "maxMs": 7.5,
+    "p50Ms": 6.19,
+    "p95Ms": 7.12
+  },
+  "agents": 200,
+  "agentsCreateTotalMs": 2878.7,
+  "budgetReport": {
+    "count": 20,
+    "maxMs": 417.42,
+    "p50Ms": 337.75,
+    "p95Ms": 366.24
+  },
+  "eventEmit": {
+    "count": 10000,
+    "maxMs": 18.07,
+    "p50Ms": 0.61,
+    "p95Ms": 1.02
+  },
+  "eventPasses": 50,
+  "events": 10000,
+  "eventsProcessTotalMs": 55330.1,
+  "healthRead": {
+    "count": 20,
+    "maxMs": 74.37,
+    "p50Ms": 37.4,
+    "p95Ms": 54.98
+  },
+  "historyInsertTotalMs": 14324.0,
+  "runCounts": {
+    "count": 20,
+    "maxMs": 46.01,
+    "p50Ms": 34.31,
+    "p95Ms": 38.45
+  },
+  "runs": 100000,
+  "runsAgentFilter": {
+    "count": 20,
+    "maxMs": 4.52,
+    "p50Ms": 3.99,
+    "p95Ms": 4.34
+  },
+  "runsFirstPage": {
+    "count": 20,
+    "maxMs": 5.13,
+    "p50Ms": 3.95,
+    "p95Ms": 4.75
+  },
+  "runsStateFilter": {
+    "count": 20,
+    "maxMs": 64.59,
+    "p50Ms": 51.76,
+    "p95Ms": 56.91
+  },
+  "runsTextQuery": {
+    "count": 20,
+    "maxMs": 313.1,
+    "p50Ms": 259.72,
+    "p95Ms": 302.17
+  },
+  "storeBytes": 55627776
+}

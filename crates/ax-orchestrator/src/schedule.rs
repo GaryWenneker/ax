@@ -954,23 +954,31 @@ fn record(row: &sqlx::sqlite::SqliteRow) -> Result<ScheduleRecord> {
 /// Read one schedule.
 pub async fn get(pool: &SqlitePool, id: &str) -> Result<ScheduleRecord> {
     ensure_schema(pool).await?;
-    let row = sqlx::query("SELECT * FROM orch_schedules WHERE id = ?1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| Error::not_found("schedule", id.to_string()))?;
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        crate::schema::schedule_columns!(),
+        " FROM orch_schedules WHERE id = ?1"
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| Error::not_found("schedule", id.to_string()))?;
     record(&row)
 }
 
 /// Every schedule, by id.
 pub async fn list(pool: &SqlitePool) -> Result<Vec<ScheduleRecord>> {
     ensure_schema(pool).await?;
-    sqlx::query("SELECT * FROM orch_schedules ORDER BY id")
-        .fetch_all(pool)
-        .await?
-        .iter()
-        .map(record)
-        .collect()
+    sqlx::query(concat!(
+        "SELECT ",
+        crate::schema::schedule_columns!(),
+        " FROM orch_schedules ORDER BY id"
+    ))
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(record)
+    .collect()
 }
 
 /// Create or change a schedule. Each change is a new revision. A new schedule
@@ -1720,9 +1728,13 @@ pub async fn fire_startup(registry: &Registry) -> Result<Vec<Run>> {
     registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     ensure_schema(pool).await?;
-    let rows = sqlx::query("SELECT * FROM orch_schedules WHERE enabled = 1 ORDER BY id")
-        .fetch_all(pool)
-        .await?;
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        crate::schema::schedule_columns!(),
+        " FROM orch_schedules WHERE enabled = 1 ORDER BY id"
+    ))
+    .fetch_all(pool)
+    .await?;
     let mut started = Vec::new();
     // A schedule that cannot be read is left to `tick`, which pauses and names it;
     // a startup run that cannot be made stops that schedule only.
@@ -1757,9 +1769,11 @@ pub async fn tick(registry: &Registry, now: i64) -> Result<Vec<Run>> {
     if runs::kill_switch(pool).await? {
         return Ok(Vec::new());
     }
-    let due = sqlx::query(
-        "SELECT * FROM orch_schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1",
-    )
+    let due = sqlx::query(concat!(
+        "SELECT ",
+        crate::schema::schedule_columns!(),
+        " FROM orch_schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1"
+    ))
     .bind(now)
     .fetch_all(pool)
     .await?;

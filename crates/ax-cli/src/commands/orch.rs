@@ -432,6 +432,11 @@ pub enum RunCommand {
         mode: String,
         #[arg(long, help = "Use this runtime instead of the first run's")]
         vendor: Option<String>,
+        #[arg(
+            long,
+            help = "Accept, for this replay, restrictions the runtime cannot enforce; push and deployment stay off"
+        )]
+        accept_unenforced: bool,
         #[arg(long, help = "Queue the replay and return")]
         no_wait: bool,
         #[arg(long, help = "JSON output")]
@@ -1005,7 +1010,13 @@ pub async fn run_write_window() -> Option<(
     Some((pool, run, window))
 }
 
-async fn open() -> Result<Session, String> {
+/// Open the stores for a command that does `access`. While the module is off
+/// a read takes the stored data as it is (AOO-02-04, review 12 RD-1): a store
+/// this build's schema reads is held, and one an older ax wrote is read
+/// through a private copy ([`ax_orchestrator::stored_view`]), so nothing in
+/// it is created or upgraded. Stopping work changes the store, as it did
+/// before the module could be turned off.
+async fn open(access: Option<Access>) -> Result<Session, String> {
     let root = resolve_project_root(None);
     let global_path = ax_global_db::global_db_path().map_err(err)?;
     let global = ax_global_db::open_and_init(&global_path)
@@ -1019,7 +1030,17 @@ async fn open() -> Result<Session, String> {
         None
     };
     let module = module_source(&root);
-    let mut registry = Registry::new(global, project.clone()).with_module(module);
+    let (global, stores) = if module.status().enabled || access == Some(Access::Shutdown) {
+        (global, project.clone())
+    } else {
+        let global = ax_orchestrator::stored_view(&global).await.map_err(err)?;
+        let stores = match &project {
+            Some(pool) => Some(ax_orchestrator::stored_view(pool).await.map_err(err)?),
+            None => None,
+        };
+        (global, stores)
+    };
+    let mut registry = Registry::new(global, stores).with_module(module);
     if let Some(pool) = &project {
         // Project agents are policy agents (SPEC-04): files changed by hand
         // are read in first.
@@ -1553,6 +1574,13 @@ pub const CLI_CALL_SITES: &[CliCallSite] = &[
         service: "exec::start",
     },
     CliCallSite {
+        command: "run replay",
+        example: &["run", "replay", "r", "--accept-unenforced"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun, Operation::AcceptUnenforced],
+        service: "exec::start",
+    },
+    CliCallSite {
         command: "run diff",
         example: &["run", "diff", "r", "q"],
         access: Some(Access::Read),
@@ -1873,6 +1901,13 @@ fn schedule_operations(command: &ScheduleCommand) -> Vec<Operation> {
 
 fn run_operations(command: &RunCommand) -> Vec<Operation> {
     use RunCommand as C;
+    if let C::Replay {
+        accept_unenforced: true,
+        ..
+    } = command
+    {
+        return vec![Operation::StartRun, Operation::AcceptUnenforced];
+    }
     vec![match command {
         C::List { .. } | C::Show { .. } | C::Logs { .. } | C::Snapshot { .. } | C::Diff { .. } => {
             Operation::Read
@@ -2087,7 +2122,6 @@ async fn start_here(
 }
 
 pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
-    let session = open().await?;
     // Agent definitions are policy agents: reading them goes on whatever the
     // module state, and creates no orchestration table (SPEC-04 R8).
     let reads_policy = matches!(
@@ -2099,6 +2133,12 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             | AgentCommand::Preview { .. }
             | AgentCommand::ContextOptions { .. }
     );
+    let session = open(if reads_policy {
+        Some(Access::Read)
+    } else {
+        agent_access(&command)
+    })
+    .await?;
     if reads_policy {
         session
             .registry
@@ -2629,7 +2669,7 @@ fn print_last_fire(record: &schedule::ScheduleRecord) {
 }
 
 pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
-    let session = open().await?;
+    let session = open(Some(schedule_access(&command))).await?;
     if let Gate::Nothing = gate(&session, Some(schedule_access(&command))).await? {
         return Ok(());
     }
@@ -2988,7 +3028,7 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
 }
 
 pub async fn run_run(command: RunCommand) -> Result<(), String> {
-    let session = open().await?;
+    let session = open(Some(run_access(&command))).await?;
     if let Gate::Nothing = gate(&session, Some(run_access(&command))).await? {
         return Ok(());
     }
@@ -3307,6 +3347,7 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             id,
             mode,
             vendor,
+            accept_unenforced,
             no_wait,
             json,
         } => {
@@ -3314,6 +3355,7 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
                 id: id.clone(),
                 mode,
                 vendor,
+                accept_unenforced,
             };
             let replay = start_here(&session, start, &who, !no_wait).await?;
             if json {
@@ -3676,7 +3718,7 @@ async fn run_health(root: &Path, json: bool) -> Result<(), String> {
 /// `ax audit`: the orchestration audit trail, newest first. The same read as
 /// the admin's `audit` action; details were redacted when they were written.
 pub async fn run_audit(limit: i64, json: bool) -> Result<(), String> {
-    let session = open().await?;
+    let session = open(Some(Access::Read)).await?;
     if let Gate::Nothing = gate(&session, Some(Access::Read)).await? {
         return Ok(());
     }
@@ -3715,7 +3757,7 @@ fn print_problems(title: &str, problems: &[workflow::Problem]) {
 }
 
 pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
-    let session = open().await?;
+    let session = open(workflow_access(&command)).await?;
     if let Gate::Nothing = gate(&session, workflow_access(&command)).await? {
         return Ok(());
     }
@@ -3965,7 +4007,7 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
 }
 
 pub async fn run_event(command: EventCommand) -> Result<(), String> {
-    let session = open().await?;
+    let session = open(Some(event_access(&command))).await?;
     if let Gate::Nothing = gate(&session, Some(event_access(&command))).await? {
         return Ok(());
     }

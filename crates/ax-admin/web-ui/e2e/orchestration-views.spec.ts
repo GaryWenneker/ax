@@ -2990,6 +2990,33 @@ test('11-D: a run outside the newest hundred is found by state and date; its det
   }
 });
 
+// Fix batch RD-3 (review 12): the Definition tab showed "No text." when the agent's text could not be read,
+// as if the agent had an empty prompt (N15). A refusal shows the server's words and Try again; so does a call
+// that got no answer; the no-grant source view says why it shows only the text, and the error when that fails.
+test('fix batch RD-3: a failed read of the agent text shows the error and Try again, never No text.', async ({ page }) => {
+  const AGENTS = /\/remote\/tools\/ax_agents$/;
+  let mode: 'refuse' | 'drop' = 'refuse';
+  await page.route(AGENTS, async (route) => {
+    const args = (route.request().postDataJSON() as { arguments?: { name?: unknown } } | null)?.arguments ?? {};
+    if (args.name !== 'e2e-writer') return route.continue();
+    if (mode === 'drop') return route.abort('connectionreset');
+    return route.fulfill({ json: { text: 'agent store locked', structuredContent: null, isError: true } });
+  });
+  await connect(page);
+  await page.goto('/#/shared/agents/e2e-writer');
+  const card = page.locator('.page-frame:not([hidden]) .detail-card');
+  const refused = card.getByRole('alert').filter({ hasText: 'agent store locked' });
+  await expect(refused).toContainText('The text of e2e-writer could not be read');
+  await expect(card.getByText('No text.')).toHaveCount(0);
+  await expect(refused.getByRole('button', { name: 'Try again' })).toBeVisible();
+
+  // No answer at all: said as one, never an empty definition.
+  mode = 'drop';
+  await refused.getByRole('button', { name: 'Try again' }).click();
+  await expect(card.getByRole('alert').filter({ hasText: 'could not be reached' })).toBeVisible();
+  await expect(card.getByText('No text.')).toHaveCount(0);
+});
+
 // Last: it stops the remote server.
 // SPEC-11 U5, scenario 9: the Overview's Health card shows the health model the server reads, the same
 // one `ax worker health --json` prints for this project.

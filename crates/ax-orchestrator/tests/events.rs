@@ -364,22 +364,35 @@ async fn a_replay_uses_the_original_agent_and_never_pushes_or_deploys() {
         assert_eq!(value["agent"]["permissions"]["deploy"], false);
         assert_eq!(value["replayOf"], first.id);
     }
-    // A runtime that cannot enforce push and deployment may not replay, even when a person accepts.
-    let replay = runs::replay(&f.registry, &first.id, "latest", None, "gary")
-        .await
-        .unwrap();
-    sqlx::query("UPDATE orch_runs SET accept_unenforced = 1 WHERE id = ?1")
-        .bind(&replay.id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    // A runtime that cannot enforce push and deployment does not replay by
+    // itself; when the person who asks accepts that for the replay, it runs,
+    // and push and deployment stay off (review 12 RD-5, SPEC-05 X15).
     let weak = shell("echo ok", Enforced::default());
+    runs::replay(&f.registry, &first.id, "latest", None, "owner")
+        .await
+        .unwrap();
     let blocked = exec::work_once(&f.registry, &options(&f), Some(&weak))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(blocked.state, RunState::Failed);
     assert!(blocked.error.unwrap().contains("deployment"));
+    runs::replay_accepting(&f.registry, &first.id, "latest", None, true, "owner")
+        .await
+        .unwrap();
+    let accepted = exec::work_once(&f.registry, &options(&f), Some(&weak))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(accepted.state, RunState::Completed, "{accepted:?}");
+    let snapshot: String = sqlx::query_scalar("SELECT snapshot FROM orch_runs WHERE id = ?1")
+        .bind(&accepted.id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+    assert_eq!(value["agent"]["permissions"]["gitPush"], false);
+    assert_eq!(value["agent"]["permissions"]["deploy"], false);
     assert!(
         runs::replay(&f.registry, &first.id, "sideways", None, "gary")
             .await

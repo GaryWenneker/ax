@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MODES, NAV_GROUPS, PAGES, hasAdminAccess, hashFor, modeAllows, modeFrom, pageFromHash, routeFromHash, visibleGroups, visiblePages, visibleSections } from './pages.ts';
+import { MODES, NAV_GROUPS, PAGES, firstRowAddress, hasAdminAccess, hashFor, modeAllows, modeFrom, pageFromHash, routeFromHash, visibleGroups, visiblePages, visibleSections } from './pages.ts';
 
 /** Tools a remote server lists only with an admin grant (a fixture; the UI itself asks the server). */
 const MANAGEMENT_TOOLS = [
@@ -190,4 +190,18 @@ test('SPEC-07 U5/U6, AOO-07-02: one Agents route, under Policy; the old orchestr
   assert.deepEqual(routeFromHash('#/agents/list', on), { page: 'shared-agents', item: null });
   // With the module off it still leads to the Policy page, which does not need the module.
   assert.deepEqual(routeFromHash('#/agents/list', visiblePages(tools, 'hardcore', {})), { page: 'shared-agents', item: null });
+});
+
+test('a page that opens its first row after the user has left it does not take the address back (D1)', () => {
+  const pages = visiblePages(CONTEXT);
+  // The user went from Rules to Skills; the change of page is still pending, so Rules is still rendered and its list loads.
+  assert.equal(firstRowAddress('#/shared/skills', 'shared-rules', 'author-skill-rule', pages), null);
+  // Rules is still the address: its first row replaces it.
+  assert.equal(firstRowAddress('#/shared/rules', 'shared-rules', 'author-skill-rule', pages), '#/shared/rules/author-skill-rule');
+  // An arrival on Skills may open the first skill even before React has rendered Skills.
+  assert.equal(firstRowAddress('#/shared/skills', 'shared-skills', 'startup', pages), '#/shared/skills/startup');
+  // The address already names that row: nothing to write.
+  assert.equal(firstRowAddress('#/shared/rules/author-skill-rule', 'shared-rules', 'author-skill-rule', pages), null);
+  // Another row of the same page is open in the address: a page-level replace still applies to its own page.
+  assert.equal(firstRowAddress('#/shared/rules/other', 'shared-rules', null, pages), '#/shared/rules');
 });

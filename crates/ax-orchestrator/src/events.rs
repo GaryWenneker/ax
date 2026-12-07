@@ -107,24 +107,32 @@ fn event_from(row: &sqlx::sqlite::SqliteRow) -> Result<Event> {
 
 /// Read one event.
 pub async fn get(pool: &SqlitePool, id: &str) -> Result<Event> {
-    let row = sqlx::query("SELECT * FROM orch_events WHERE id = ?1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| Error::not_found("event", id.to_string()))?;
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        crate::schema::event_columns!(),
+        " FROM orch_events WHERE id = ?1"
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| Error::not_found("event", id.to_string()))?;
     event_from(&row)
 }
 
 /// Events, newest first.
 pub async fn list(pool: &SqlitePool, limit: i64) -> Result<Vec<Event>> {
     ensure_schema(pool).await?;
-    sqlx::query("SELECT * FROM orch_events ORDER BY at DESC, rowid DESC LIMIT ?1")
-        .bind(limit)
-        .fetch_all(pool)
-        .await?
-        .iter()
-        .map(event_from)
-        .collect()
+    sqlx::query(concat!(
+        "SELECT ",
+        crate::schema::event_columns!(),
+        " FROM orch_events ORDER BY at DESC, rowid DESC LIMIT ?1"
+    ))
+    .bind(limit)
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(event_from)
+    .collect()
 }
 
 /// The shortest start of an id that the `correlation` and `fromRun`
@@ -258,7 +266,11 @@ pub(crate) fn query_sql(query: &EventQuery) -> String {
     .filter_map(|(set, condition)| set.then_some(condition))
     .collect();
     // Numbered by position: each present value takes the next number.
-    let mut sql = String::from("SELECT * FROM orch_events ");
+    let mut sql = String::from(concat!(
+        "SELECT ",
+        crate::schema::event_columns!(),
+        " FROM orch_events "
+    ));
     let mut next = 0;
     for (i, condition) in conditions.iter().enumerate() {
         sql.push_str(if i == 0 { "WHERE " } else { " AND " });
@@ -851,9 +863,13 @@ pub const CLAIM_LEASE_MS: i64 = 5 * 60_000;
 
 /// The events a pass takes: not handled, not claimed within the lease,
 /// oldest first (index `orch_events_pending`).
-pub(crate) const PENDING_SQL: &str = "SELECT * FROM orch_events
+pub(crate) const PENDING_SQL: &str = concat!(
+    "SELECT ",
+    crate::schema::event_columns!(),
+    " FROM orch_events
      WHERE processed_at IS NULL AND (claimed_at IS NULL OR claimed_at < ?1)
-     ORDER BY at, rowid LIMIT ?2";
+     ORDER BY at, rowid LIMIT ?2"
+);
 
 /// Match every unprocessed event to the enabled schedules with an event
 /// trigger, and create their runs; see [`process_at`].

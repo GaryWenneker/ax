@@ -568,8 +568,8 @@ impl Group {
 
     /// Stop the group: ask first, then force. Unix and macOS: SIGTERM to the
     /// group, wait up to `grace` while any member lives, then SIGKILL.
-    /// Windows: `taskkill /T`, wait up to `grace` for the runtime, then the
-    /// job is terminated. A second call does nothing.
+    /// Windows: `taskkill /T`; when it was accepted, wait up to `grace` for
+    /// the runtime; then the job is terminated. A second call does nothing.
     async fn stop(&mut self, child: &mut tokio::process::Child, grace: Duration) {
         if self.stopped {
             return;
@@ -604,13 +604,20 @@ impl Group {
         #[cfg(windows)]
         {
             if let Some(pid) = self.pid {
-                let _ = tokio::process::Command::new("taskkill")
+                let asked = tokio::process::Command::new("taskkill")
                     .args(["/T", "/PID", &pid.to_string()])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
-                    .await;
-                let _ = tokio::time::timeout_at(deadline, child.wait()).await;
+                    .await
+                    .is_ok_and(|status| status.success());
+                // A console program has no window to close: `taskkill` without
+                // /F refuses it ("can only be terminated forcefully") and asks
+                // nothing. Waiting the grace then only delays the stop, so the
+                // job is terminated at once (evidence/12/windows-ci.md W2, W3).
+                if asked {
+                    let _ = tokio::time::timeout_at(deadline, child.wait()).await;
+                }
             }
             if let Some(job) = &self.job {
                 job.terminate();
@@ -875,10 +882,11 @@ async fn execute_claimed(
     }
     let replay = run.replay_of.is_some();
     // Grants come from the agent as it is stored, never from the run's
-    // input (SPEC-05 X15, X17). A replay uses none of them.
+    // input (SPEC-05 X15, X17). A replay uses none of them by itself.
     let granted = |key: &str| !replay && agent.grants.contains_key(key);
     // Push and deployment are allowed only with their grant (X16); a replay
-    // repeats the reasoning, not the side effects.
+    // repeats the reasoning, not the side effects, and never uses a git or
+    // deploy grant, whatever was accepted.
     if !granted("git") {
         agent.merged.permissions.git_push = false;
     }
@@ -890,15 +898,11 @@ async fn execute_claimed(
         .iter()
         .map(|(_, label)| label.to_string())
         .collect();
-    // Nobody can accept, for a replay, that push and deployment go unenforced.
-    let must_enforce = replay
-        && controls
-            .iter()
-            .any(|(key, _)| *key == "git" || *key == "deploy");
-    let blocked: Vec<String> = if must_enforce {
-        missing.clone()
-    } else if run.accept_unenforced {
-        // An operator's flag for this one run.
+    // An operator's flag for this one run (`--accept-unenforced`, remote
+    // `acceptUnenforced`): for a replay, the person who asks for it accepts
+    // what this runtime cannot enforce, the network among it (X15), as a
+    // manual run needs (review 12 RD-5). Push and deployment stay off.
+    let blocked: Vec<String> = if run.accept_unenforced {
         Vec::new()
     } else {
         controls
@@ -911,8 +915,10 @@ async fn execute_claimed(
         let message = Error::Blocked(blocked).to_string();
         return fail(registry, &run, &message).await;
     }
-    // A replay uses none of the agent's grants, its variables included.
-    let (passed_env, withheld_env) = if replay {
+    // The agent's granted variables (X16). A replay passes them only when
+    // the person who asks for it accepted, as above; without that it passes
+    // none of them (review 12 RD-5).
+    let (passed_env, withheld_env) = if replay && !run.accept_unenforced {
         (
             Vec::new(),
             agent.merged.execution_policy.env.iter().cloned().collect(),
@@ -983,7 +989,11 @@ async fn execute_claimed(
         "contextHash": context.as_deref().map(content_hash),
         "unenforcedAccepted": missing,
         "enforcement": runtime.claims(),
-        "grantsUsed": if replay { Vec::new() } else { agent.grants.keys().cloned().collect::<Vec<_>>() },
+        "grantsUsed": if replay {
+            passed_env.iter().map(|(name, _)| format!("env:{name}")).collect::<Vec<_>>()
+        } else {
+            agent.grants.keys().cloned().collect::<Vec<_>>()
+        },
         "envPassed": passed_env.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
         "envWithheld": withheld_env,
         "matchedRules": built.as_ref().map(|b| b.matched_rules.clone()).unwrap_or_default(),
@@ -1398,6 +1408,7 @@ pub async fn work_once(
         return Ok(None);
     }
     let module = registry.require(crate::settings::Access::Execute)?;
+    crate::service::require_primary(registry).await?;
     runs::cancel_stale_queued(pool, module.enabled_at).await?;
     // The machine's maximum, lowered by the project, counts every active run,
     // inside the claim itself.
@@ -1432,6 +1443,9 @@ pub enum Start {
         id: String,
         mode: String,
         vendor: Option<String>,
+        /// The person who asks accepts what the runtime cannot enforce, for
+        /// this replay only (`--accept-unenforced`, remote `acceptUnenforced`).
+        accept_unenforced: bool,
     },
 }
 
@@ -1460,10 +1474,29 @@ pub async fn start(
     actor: &str,
     here: Option<Here>,
 ) -> Result<Started> {
+    // A run executed here runs on a Primary only; refused before anything
+    // is stored (review 12 RD-2). Queued without `here`, the run waits for
+    // the service, which checks the same.
+    if here.is_some() {
+        crate::service::require_primary(registry).await?;
+    }
     let run = match start {
         Start::Manual(new) => runs::start_manual(registry, *new, actor).await?,
-        Start::Replay { id, mode, vendor } => {
-            Box::pin(runs::replay(registry, &id, &mode, vendor, actor)).await?
+        Start::Replay {
+            id,
+            mode,
+            vendor,
+            accept_unenforced,
+        } => {
+            Box::pin(runs::replay_accepting(
+                registry,
+                &id,
+                &mode,
+                vendor,
+                accept_unenforced,
+                actor,
+            ))
+            .await?
         }
     };
     let Some(here) = here else {

@@ -229,6 +229,18 @@ export function hashFor(page: PageId, item: string | null = null): string {
   return `#${base}${item ? `/${encodeURIComponent(item)}` : ''}`;
 }
 
+/**
+ * The address a page's own first-row opener writes over the current one, or null when it must not.
+ * It reads the live address, not the page React last rendered: a change of page is applied in a
+ * transition, so for a moment the rendered page is the one the user has just left, and its list
+ * may finish loading then. That stale page must not write itself back over the new address.
+ */
+export function firstRowAddress(liveHash: string, page: PageId, item: string | null, pages: readonly PageDef[]): string | null {
+  const target = hashFor(page, item);
+  if (liveHash === target || routeFromHash(liveHash, pages).page !== page) return null;
+  return target;
+}
+
 /** Kept for callers that only need the page. */
 export function pageFromHash(hash: string, pages: readonly PageDef[]): PageId {
   return routeFromHash(hash, pages).page;

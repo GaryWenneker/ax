@@ -226,9 +226,10 @@ async fn a_grant_lets_a_scheduled_run_start_and_only_an_operator_adds_one() {
     );
 }
 
-/// Scenario 18, the replay: a replay uses none of the agent's grants. Push
-/// and deployment are never accepted for it, so a runtime that cannot
-/// enforce them does not replay.
+/// Scenario 18, the replay: a replay uses none of the agent's grants, so a
+/// runtime that cannot enforce the agent's restrictions does not replay it
+/// by itself. The person who asks may accept that for the replay (review 12
+/// RD-5); push and deployment then stay off: no git or deploy grant is used.
 #[tokio::test]
 async fn a_replay_never_uses_a_git_grant() {
     let f = fixture(needs_network(json!({
@@ -248,6 +249,35 @@ async fn a_replay_never_uses_a_git_grant() {
     let error = replay.error.unwrap();
     assert!(error.contains("the git restriction"), "{error}");
     assert!(error.contains("the deployment restriction"), "{error}");
+
+    let accepted = runs::replay_accepting(&f.registry, &first.id, "latest", None, true, "gary")
+        .await
+        .unwrap();
+    assert!(accepted.accept_unenforced);
+    let replay = exec::work_once(&f.registry, &options(&f), Some(&shell("echo ok")))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(replay.state, RunState::Completed, "{replay:?}");
+    let snapshot = snapshot_of(&f, &replay.id).await;
+    assert_eq!(snapshot["grantsUsed"], json!([]), "{snapshot}");
+    assert_eq!(
+        snapshot["agent"]["permissions"]["gitPush"],
+        json!(false),
+        "{snapshot}"
+    );
+    assert_eq!(
+        snapshot["agent"]["permissions"]["deploy"],
+        json!(false),
+        "{snapshot}"
+    );
+    let audit = runs::audit_trail(&f.pool, 20).await.unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|entry| entry.action == "run.accept_unenforced" && entry.subject == replay.id),
+        "{audit:?}"
+    );
 }
 
 /// Scenario 19: credentials in this environment stay out of the child. Only a

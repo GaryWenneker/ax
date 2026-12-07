@@ -534,3 +534,50 @@ async fn s8_the_machine_monthly_limit_is_reported_as_its_source() {
     assert_eq!(month["used"], json!(3.0), "{month}");
     assert_eq!(month["remaining"], json!(17.0));
 }
+
+/// Fix batch RD-4 (12-D observation 1): a run that ended while its ledger
+/// row still says `reserved` (an older binary ended it, or it was cancelled
+/// before it started) is counted by what its run row says: the cost the
+/// runtime reported, or, with none, as unknown at its reservation (never
+/// $0.00, U1). Its row no longer reads as a reservation of a run that goes
+/// on.
+#[tokio::test]
+async fn rd4_an_ended_run_with_a_reserved_ledger_row_is_settled_from_its_run() {
+    let f = fixture(agent(json!({}))).await;
+    set(&f, json!({ "maxCostPerDayUsd": 10, "perRunDefaultUsd": 2 })).await;
+    // Queued by this build: its attempt reserved 2.
+    let old = runs::create_run(&f.registry, manual()).await.unwrap();
+    assert_eq!(old.state, RunState::Queued);
+    // An older binary, which knows no ledger, ran it to its end and stored
+    // the reported cost on the run only.
+    sqlx::query(
+        "UPDATE orch_runs SET state = 'completed', started_at = created_at + 1,
+             ended_at = created_at + 2, cost_usd = 0.5, cost_kind = 'reported'
+         WHERE id = ?1",
+    )
+    .bind(&old.id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    // This build cancels another run before it started.
+    let cancelled = runs::create_run(&f.registry, manual()).await.unwrap();
+    let cancelled = runs::cancel(&f.pool, &cancelled.id, "tester")
+        .await
+        .unwrap();
+    assert_eq!(cancelled.state, RunState::Cancelled);
+
+    let ledger = runs::ledger(&f.pool, &old.id).await.unwrap();
+    assert_eq!(ledger.len(), 1, "{ledger:?}");
+    assert_eq!(ledger[0].kind, "reported", "{ledger:?}");
+    assert_eq!(ledger[0].reported_usd, Some(0.5), "{ledger:?}");
+    assert_eq!(ledger[0].reserved_usd, Some(2.0), "{ledger:?}");
+    let ledger = runs::ledger(&f.pool, &cancelled.id).await.unwrap();
+    assert_eq!(ledger[0].kind, "unknown", "{ledger:?}");
+    assert_eq!(ledger[0].reported_usd, None, "{ledger:?}");
+
+    // Used: the reported 0.5 of the first run, and the cancelled run's
+    // reservation as unknown cost (2), not the first run's reservation.
+    let day = usage(&f, "maxCostPerDayUsd").await;
+    assert_eq!(day["used"], json!(2.5), "{day}");
+    assert_eq!(day["reservedUsd"], json!(2.0), "{day}");
+}

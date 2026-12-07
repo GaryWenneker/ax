@@ -13,6 +13,18 @@ export function runTabsState({ tool, module }: { tool: boolean; module: boolean 
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** The text of an agent from the `ax_agents {name}` answer; `''` when it has none. */
+export function agentBody(data: unknown): string {
+  return isRecord(data) && typeof data.body === 'string' ? data.body : '';
+}
+
+/**
+ * How the Definition tab reads `ax_agents {name}` (fix batch RD-3, N15): a refusal or a call
+ * without an answer is an error with the server's words, never "No text."; only an answer whose
+ * text is blank is empty.
+ */
+export const AGENT_TEXT = { isEmpty: (data: unknown) => agentBody(data).trim() === '' };
+
 function scalar(value: unknown): string {
   if (typeof value === 'string') {
     const plain = value !== ''

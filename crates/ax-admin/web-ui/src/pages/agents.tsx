@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Tool } from '../api';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
@@ -9,7 +9,7 @@ import {
   agentsFrom, countAgents, exportNote, filterAgents,
   type AgentItem, type AgentStateFilter, type UnmanagedAgent,
 } from '../policyModel';
-import { AGENT_PAGE_TABS, agentSource, globalAgents, runTabsState, type AgentPageTab } from '../agentPageModel';
+import { AGENT_PAGE_TABS, AGENT_TEXT, agentBody, agentSource, globalAgents, runTabsState, type AgentPageTab } from '../agentPageModel';
 import { PAGES, type PageId } from '../pages';
 import { useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import { useFirstRow } from '../useFirstRow';
@@ -462,8 +462,12 @@ function Detail({ agent, canManage, onEdit, onDuplicate, onRemove, onToggle, onC
   const item = (full.result?.structuredContent as { item?: { frontmatter?: unknown; body?: unknown } } | null | undefined)?.item;
   // The list has no bodies; one agent is loaded with its text.
   const one = useQuery('ax_agents', { name: agent.name }, { maxAgeMs: 60_000 });
-  const structured = (one.result && !one.result.isError ? one.result.structuredContent : null) as Record<string, unknown> | null;
-  const body = structured && typeof structured.body === 'string' ? structured.body : '';
+  // A failed read is said with the server's words and Try again, never as "No text." (N15).
+  const text = (shown: (body: string) => ReactNode) => (
+    <QueryView query={one} what={`the text of ${agent.name}`} empty={<p className="hint">No text.</p>} lines={8} options={AGENT_TEXT}>
+      {(data) => shown(agentBody(data))}
+    </QueryView>
+  );
   return (
     <PageCard className="detail-card">
       <div className="detail-head">
@@ -509,8 +513,8 @@ function Detail({ agent, canManage, onEdit, onDuplicate, onRemove, onToggle, onC
             <div className="orch-facts">
               <button type="button" className="btn btn-subtle btn-sm" aria-pressed={source} onClick={() => setSource((v) => !v)}>{source ? 'Show text' : 'Show source'}</button>
             </div>
-            {!source ? (one.loading ? <Skeleton lines={8} /> : body ? <Markdown text={body} /> : <p className="hint">No text.</p>)
-              : !canManage ? <><p className="hint">The fields of the source need the admin grant; this is its text.</p><pre className="orch-log" aria-label="Source">{body}</pre></>
+            {!source ? text((body) => <Markdown text={body} />)
+              : !canManage ? <><p className="hint">The fields of the source need the admin grant, which this key does not have; this is its text.</p>{text((body) => <pre className="orch-log" aria-label="Source">{body}</pre>)}</>
                 : (
                   <QueryView query={full} what={`the source of ${agent.name}`} empty="" lines={8}>
                     {() => <pre className="orch-log" aria-label="Source">{agentSource(item?.frontmatter, typeof item?.body === 'string' ? item.body : '')}</pre>}

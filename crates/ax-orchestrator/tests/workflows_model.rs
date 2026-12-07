@@ -569,13 +569,23 @@ async fn mappings_fill_a_later_prompt_inside_a_fence_it_cannot_close() {
         .execute(&f.pool)
         .await
         .unwrap();
-    drain(&f, &answers(&[("inspector", &answer)])).await;
+    // The 9 KB answer is read from a file, not passed in the script: on
+    // Windows the script is one command-line argument of `sh`, and this test
+    // is about the fence, not about command-line limits (windows-ci.md W4).
+    let file = f.dir.path().join("inspect-answer.json");
+    std::fs::write(&file, &answer).unwrap();
+    let script = format!(
+        "case \"$AX_AGENT_ID\" in\ninspector) cat '{}' ;;\n*) printf '%s' '{{}}' ;;\nesac\n",
+        file.to_string_lossy().replace('\\', "/")
+    );
+    drain(&f, &script).await;
     let run = workflow::advance(&f.registry, &run.id).await.unwrap();
     assert_eq!(
         state(&run, "inspect"),
         "completed",
-        "{:?}",
-        node(&run, "inspect")
+        "{:?}; the run: {:?}",
+        node(&run, "inspect"),
+        run_error(&f, "inspect").await
     );
     workflow::approve_node(&f.registry, &run.id, "gate", "gary")
         .await

@@ -271,6 +271,24 @@ pub async fn replication_role(global: &SqlitePool) -> Result<Option<String>> {
     }
 }
 
+/// Ok only on a node that is proven not to be a Replica (SPEC-03 S4, N4):
+/// no replication is set up, or this node is the Primary. A Replica is
+/// refused, and so is a role that cannot be read (fail closed). Every path
+/// that executes a run in this process asks it first: the service, `ax
+/// schedule serve --once`, and a run started here by `ax agent run` or `ax
+/// run replay` (review 12 RD-2).
+pub async fn require_primary(registry: &Registry) -> Result<()> {
+    match replication_role(registry.global()).await {
+        Ok(Some(role)) if role.eq_ignore_ascii_case("replica") => Err(Error::Disabled(
+            "this node is a Replica: the Primary schedules and executes".into(),
+        )),
+        Ok(_) => Ok(()),
+        Err(error) => Err(Error::Disabled(format!(
+            "the replication role cannot be read ({error}); nothing runs until it can"
+        ))),
+    }
+}
+
 /// What is shared between the supervisor and its components.
 struct Shared {
     registry: Registry,
@@ -1135,19 +1153,7 @@ pub struct PassReport {
 /// the service lease for the pass, so it never runs next to a live service.
 pub async fn run_once(registry: Registry, options: ServiceOptions) -> Result<PassReport> {
     let module = registry.require(Access::Execute)?;
-    match replication_role(registry.global()).await {
-        Ok(Some(role)) if role.eq_ignore_ascii_case("replica") => {
-            return Err(Error::Disabled(
-                "this node is a Replica: the Primary schedules and executes".into(),
-            ))
-        }
-        Ok(_) => {}
-        Err(error) => {
-            return Err(Error::Disabled(format!(
-                "the replication role cannot be read ({error})"
-            )))
-        }
-    }
+    require_primary(&registry).await?;
     let pool = registry
         .project()
         .ok_or_else(|| Error::Invalid("no project store is open".into()))?

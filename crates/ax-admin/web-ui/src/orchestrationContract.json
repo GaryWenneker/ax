@@ -66,7 +66,8 @@
   ],
   "argumentTakers": {
     "acceptUnenforced": [
-      "runStart"
+      "runStart",
+      "runReplay"
     ],
     "afterSeq": [
       "run"

@@ -2347,12 +2347,15 @@ ax run budget                                     # each limit's kind, used and 
 ax run budget --json                              # the same as MCP `limits`
 ax run kill-switch on
 ax run replay <run-id> --mode original
+ax run replay <run-id> --accept-unenforced     # accept, for this replay, what the runtime cannot enforce; no push or deploy
 ax run diff <run-id> <replay-id>
 ax run prune                                      # the retention that applies (90 and 365 days by default)
 ax run prune --days 30                            # logs, snapshots and output of runs that ended over 30 days ago, now
 ax run prune --run-days 400                       # finished run rows and their events, now
 ax run prune --auto-days 30 --auto-run-days 730   # change the automatic retention; 0 turns one off
 ```
+
+`replay` runs a new run with the context of the first (`--mode original`, the default) or of the agent as it is now (`--mode latest`), without push or deployment permission and without the agent's grants. On a runtime that cannot enforce the agent's restrictions it is blocked unless `--accept-unenforced` accepts that for this replay (operators only, audited); the replay then also gets the variables the agent holds `env:` grants for, and push and deployment stay off. Without `--no-wait`, `ax agent run` and `ax run replay` execute the run in this process, and are refused on a replication Replica or where the role cannot be read. With the module off, a read of a store that an older ax wrote shows what is stored; nothing is created or upgraded while it is off.
 
 `prune` prints the retention that applies as JSON: `automaticAfterDays` (logs, snapshots and output; 90 unless set), `automaticRunsAfterDays` (finished run rows with their state changes, logs, ledger rows and finished workflow runs; 365 unless set), `retention` with whether each was set, and `audit` (never pruned automatically). The service prunes by itself at most once an hour. `--days` and `--run-days` prune now and add `pruned` and `prunedRuns` with what was removed.
 

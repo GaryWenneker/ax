@@ -1566,11 +1566,15 @@ pub struct WorkflowRun {
 /// Read one workflow run.
 pub async fn status(pool: &SqlitePool, id: &str) -> Result<WorkflowRun> {
     ensure_schema(pool).await?;
-    let row = sqlx::query("SELECT * FROM orch_workflow_runs WHERE id = ?1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| Error::not_found("workflow run", id.to_string()))?;
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        crate::schema::workflow_run_columns!(),
+        " FROM orch_workflow_runs WHERE id = ?1"
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| Error::not_found("workflow run", id.to_string()))?;
     let nodes = sqlx::query(
         "SELECT node.node_id, node.state, node.run_id, node.message, node.output, node.attempt,
                 node.retries_used, run.state AS run_state

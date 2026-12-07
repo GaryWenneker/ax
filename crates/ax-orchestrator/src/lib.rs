@@ -61,7 +61,10 @@ pub use ax_utils::redact::redact_text as redact;
 pub use error::{Error, Result};
 pub use model::*;
 pub use resolve::{LayerKind, LayerRef, ResolvedAgent};
-pub use schema::{ensure_schema, has_tables, recheck_schema, schema_version, SCHEMA_VERSION};
+pub use schema::{
+    ensure_schema, has_tables, hold_schema, recheck_schema, schema_version, stored_view,
+    SCHEMA_VERSION,
+};
 pub use settings::{
     orchestration_enabled, orchestration_enabled_from, Access, ConfigFiles, ModuleSource,
     ModuleStatus, ModuleWatch, Transition,

@@ -8,7 +8,7 @@ import GridBackdrop from './components/GridBackdrop';
 import SettingsDialog from './components/SettingsDialog';
 import { holdNavigation } from './leaveGuard';
 import {
-  MODES, NAV_GROUPS, PAGES, hasAdminAccess, hashFor, modeFrom, routeFromHash, visibleGroups, visiblePages,
+  MODES, NAV_GROUPS, PAGES, firstRowAddress, hasAdminAccess, hashFor, modeFrom, routeFromHash, visibleGroups, visiblePages,
   type Mode, type PageId,
 } from './pages';
 import { PageView } from './pages/index';
@@ -173,6 +173,8 @@ export default function Shell(props: Props) {
   const route = routeFromHash(hash, pages);
   const routeRef = useRef(route);
   routeRef.current = route;
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
 
   useEffect(() => {
     const onHash = () => {
@@ -220,8 +222,9 @@ export default function Shell(props: Props) {
 
   // An item the page opens by itself (its first row) replaces the address: no step in the history.
   const replace = useCallback((page: PageId, item: string | null = null) => {
-    const target = hashFor(page, item);
-    if (window.location.hash === target || routeRef.current.page !== page) return;
+    // The live address decides, not the route last rendered: a page the user has just left may still be rendered (D1).
+    const target = firstRowAddress(window.location.hash, page, item, pagesRef.current);
+    if (!target) return;
     window.history.replaceState(null, '', target);
     setHash(target);
   }, []);

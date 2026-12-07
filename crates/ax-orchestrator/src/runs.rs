@@ -867,7 +867,9 @@ pub struct LedgerRow {
     pub reserved_usd: Option<f64>,
     pub reported_usd: Option<f64>,
     /// `reserved` while the attempt has not ended, `reported` when the
-    /// runtime reported its cost, `unknown` when it ended without one.
+    /// runtime reported its cost, `unknown` when it ended without one. A
+    /// row an older binary left `reserved` after its run ended reads as the
+    /// run row says (review 12 RD-4).
     pub kind: String,
     pub at: i64,
 }
@@ -875,10 +877,52 @@ pub struct LedgerRow {
 /// A ledger row as it is read: run, attempt, reserved, reported, kind, at.
 type LedgerTuple = (String, i64, Option<f64>, Option<f64>, String, i64);
 
+/// The states of a run that has not ended: its attempt's reservation holds.
+macro_rules! active_states {
+    () => {
+        "('pending', 'queued', 'waiting_for_approval', 'preparing', 'running', 'cancelling', \
+         'retrying')"
+    };
+}
+
+/// A ledger row of `l` (joined with its run `r`) as it is counted (review
+/// 12 RD-4). A row still `reserved` whose attempt has ended (a later
+/// attempt exists, or the run is in an end state) is settled from the run
+/// row, as an older binary or a cancel before the start left it: the cost
+/// the run reported for its current attempt, else unknown. Unknown counts
+/// its reservation (U1: unknown is never zero). Read this way, nothing is
+/// written: it holds on a store read while the module is off as well.
+macro_rules! settled_reported {
+    () => {
+        concat!(
+            "(CASE WHEN l.kind = 'reserved' AND l.attempt = r.attempt AND r.state NOT IN ",
+            active_states!(),
+            " THEN r.cost_usd ELSE l.reported_usd END)"
+        )
+    };
+}
+
+/// The kind of a ledger row as it is counted; see [`settled_reported`].
+macro_rules! settled_kind {
+    () => {
+        concat!(
+            "(CASE WHEN l.kind = 'reserved' AND (l.attempt < r.attempt OR r.state NOT IN ",
+            active_states!(),
+            ") THEN (CASE WHEN l.attempt = r.attempt AND r.cost_usd IS NOT NULL \
+             THEN 'reported' ELSE 'unknown' END) ELSE l.kind END)"
+        )
+    };
+}
+
 /// The ledger rows of one run, by attempt: the ledger's primary key.
-pub(crate) const LEDGER_OF_RUN_SQL: &str =
-    "SELECT run_id, attempt, reserved_usd, reported_usd, kind, at FROM orch_budget_ledger
-     WHERE run_id = ?1 ORDER BY attempt";
+pub(crate) const LEDGER_OF_RUN_SQL: &str = concat!(
+    "SELECT l.run_id, l.attempt, l.reserved_usd, ",
+    settled_reported!(),
+    ", ",
+    settled_kind!(),
+    ", l.at FROM orch_budget_ledger l JOIN orch_runs r ON r.id = l.run_id
+     WHERE l.run_id = ?1 ORDER BY l.attempt"
+);
 
 /// The ledger rows of one run, by attempt.
 pub async fn ledger(pool: &SqlitePool, run_id: &str) -> Result<Vec<LedgerRow>> {
@@ -973,18 +1017,19 @@ pub fn cost_text(known_usd: f64, unknown_runs: i64) -> String {
 /// started, without a reported cost.
 pub async fn agent_costs(pool: &SqlitePool) -> Result<Vec<AgentCost>> {
     ensure_schema(pool).await?;
-    let rows: Vec<(String, f64, i64)> = sqlx::query_as(
-        "SELECT r.agent_id, TOTAL(l.reported_usd),
-                COUNT(DISTINCT CASE WHEN l.reported_usd IS NULL AND r.started_at IS NOT NULL
-                          AND (l.attempt < r.attempt
-                               OR r.state NOT IN ('pending', 'queued', 'waiting_for_approval',
-                                                  'preparing', 'running', 'cancelling',
-                                                  'retrying'))
-                     THEN r.id END)
+    let rows: Vec<(String, f64, i64)> = sqlx::query_as(concat!(
+        "SELECT r.agent_id, TOTAL(",
+        settled_reported!(),
+        "), COUNT(DISTINCT CASE WHEN ",
+        settled_reported!(),
+        " IS NULL AND r.started_at IS NOT NULL
+                          AND (l.attempt < r.attempt OR r.state NOT IN ",
+        active_states!(),
+        ") THEN r.id END)
          FROM orch_budget_ledger l JOIN orch_runs r ON r.id = l.run_id
          WHERE r.state != 'skipped'
-         GROUP BY r.agent_id ORDER BY r.agent_id",
-    )
+         GROUP BY r.agent_id ORDER BY r.agent_id"
+    ))
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -1244,9 +1289,12 @@ macro_rules! scope_filter {
 /// Money used in a period by a scope, over the ledger by its time index:
 /// `?1` and `?2` the period, `?3` the target, `?5` the scope.
 pub(crate) const SPENT_SQL: &str = concat!(
-    "SELECT TOTAL(COALESCE(l.reported_usd, l.reserved_usd, 0.0)),
-            TOTAL(CASE WHEN l.reported_usd IS NULL THEN COALESCE(l.reserved_usd, 0.0)
-                       ELSE 0.0 END)
+    "SELECT TOTAL(COALESCE(",
+    settled_reported!(),
+    ", l.reserved_usd, 0.0)),
+            TOTAL(CASE WHEN ",
+    settled_reported!(),
+    " IS NULL THEN COALESCE(l.reserved_usd, 0.0) ELSE 0.0 END)
      FROM orch_budget_ledger l JOIN orch_runs r ON r.id = l.run_id
      WHERE l.at >= ?1 AND l.at < ?2 AND r.state != 'skipped' AND ",
     scope_filter!()
@@ -1851,11 +1899,15 @@ async fn reserve_attempt(
 /// Read one run.
 pub async fn get_run(pool: &SqlitePool, id: &str) -> Result<Run> {
     ensure_schema(pool).await?;
-    let row = sqlx::query("SELECT * FROM orch_runs WHERE id = ?1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| Error::not_found("run", id.to_string()))?;
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        crate::schema::run_columns!(),
+        " FROM orch_runs WHERE id = ?1"
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| Error::not_found("run", id.to_string()))?;
     run_from(&row)
 }
 
@@ -1912,11 +1964,15 @@ async fn get_one<'e, E>(executor: E, id: &str) -> Result<sqlx::sqlite::SqliteRow
 where
     E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
 {
-    sqlx::query("SELECT * FROM orch_runs WHERE id = ?1")
-        .bind(id)
-        .fetch_optional(executor)
-        .await?
-        .ok_or_else(|| Error::not_found("run", id.to_string()))
+    sqlx::query(concat!(
+        "SELECT ",
+        crate::schema::run_columns!(),
+        " FROM orch_runs WHERE id = ?1"
+    ))
+    .bind(id)
+    .fetch_optional(executor)
+    .await?
+    .ok_or_else(|| Error::not_found("run", id.to_string()))
 }
 
 /// Move a run, inside `tx`, from its stored state to `to`. Refused when the
@@ -3513,7 +3569,11 @@ pub(crate) fn list_runs_query(filter: &RunFilter) -> Result<(String, Vec<Bound>)
         conditions.push("created_at <= ? AND (created_at < ? OR id > ?)");
         binds.extend([Bound::Number(at), Bound::Number(at), Bound::Text(id)]);
     }
-    let mut sql = String::from("SELECT * FROM orch_runs ");
+    let mut sql = String::from(concat!(
+        "SELECT ",
+        crate::schema::run_columns!(),
+        " FROM orch_runs "
+    ));
     if !conditions.is_empty() {
         sql.push_str("WHERE ");
         sql.push_str(&conditions.join(" AND "));
@@ -3870,6 +3930,22 @@ pub async fn replay(
     vendor: Option<String>,
     actor: &str,
 ) -> Result<Run> {
+    replay_accepting(registry, id, mode, vendor, false, actor).await
+}
+
+/// [`replay`], where the person who asks for it may accept, for this replay
+/// only, what the runtime cannot enforce (`--accept-unenforced`, remote
+/// `acceptUnenforced`; audited as `run.accept_unenforced`, as for a manual
+/// run). The replay still uses no git or deploy grant: it runs without push
+/// and deployment permission (SPEC-05 X15, review 12 RD-5).
+pub async fn replay_accepting(
+    registry: &Registry,
+    id: &str,
+    mode: &str,
+    vendor: Option<String>,
+    accept_unenforced: bool,
+    actor: &str,
+) -> Result<Run> {
     registry.require(crate::settings::Access::Execute)?;
     let pool = project(registry)?;
     if !matches!(mode, "original" | "latest") {
@@ -3916,11 +3992,15 @@ pub async fn replay(
             correlation_id: source.correlation_id.clone(),
             replay_of: Some(id.to_string()),
             replay_mode: Some(mode.to_string()),
+            accept_unenforced,
             ..NewRun::default()
         },
     )
     .await?;
     audit(pool, actor, "run.replay", id, &run.id).await?;
+    if accept_unenforced {
+        audit_acceptance(pool, actor, &run.id).await?;
+    }
     Ok(run)
 }
 

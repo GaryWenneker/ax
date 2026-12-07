@@ -1,7 +1,7 @@
 //! The registry's tables. Created on first use in whichever pool is given,
 //! in numbered steps recorded in `orch_schema_version`.
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use sqlx::SqlitePool;
 
 const TABLES: [&str; 26] = [
@@ -396,6 +396,55 @@ CREATE INDEX IF NOT EXISTS orch_workflow_runs_created ON orch_workflow_runs (cre
 ///   (`orch_workflow_runs_workflow`). No row changes.
 pub const SCHEMA_VERSION: i64 = 17;
 
+/// The columns of `orch_runs`, `orch_events`, `orch_schedules` and
+/// `orch_workflow_runs` by name,
+/// in the order of [`SCHEMA`], for the reads that take every column. A
+/// `SELECT *` is not used on them (review 12 RD-1): a connection that read
+/// the schema before another connection of the pool added columns prepares
+/// `*` with the old columns, SQLite prepares it again with the new ones when
+/// it runs, and sqlx then reads past the end of the old list (a panic in its
+/// worker, seen as an empty answer). Named columns are the same in both.
+/// A test holds each list to the table in [`SCHEMA`].
+macro_rules! run_columns {
+    () => {
+        "id, agent_id, agent_version, vendor, model, state, prompt, trigger_kind, trigger_ref, \
+         schedule_id, workflow_run_id, node_id, idempotency_key, correlation_id, \
+         accept_unenforced, event_depth, replay_of, replay_mode, attempt, priority, \
+         concurrency_limit, not_before, lease_owner, lease_expires_at, fencing, snapshot, \
+         snapshot_hash, manifest_id, workdir, exit_code, error, output, cost_usd, reserved_usd, \
+         cost_kind, cost_bound_usd, turns, vendor_session, limits, created_at, started_at, \
+         ended_at"
+    };
+}
+pub(crate) use run_columns;
+
+/// See [`run_columns`].
+macro_rules! event_columns {
+    () => {
+        "id, envelope_version, type, source, at, correlation_id, causation_run, origin_agent, \
+         depth, dedupe_key, payload, processed_at, external, claimed_at"
+    };
+}
+pub(crate) use event_columns;
+
+/// See [`run_columns`].
+macro_rules! schedule_columns {
+    () => {
+        "id, body, version, enabled, next_run_at, last_run_at, created_at, updated_at, \
+         last_fire_at, last_fire_outcome, last_fire_reason, last_fire_run"
+    };
+}
+pub(crate) use schedule_columns;
+
+/// See [`run_columns`].
+macro_rules! workflow_run_columns {
+    () => {
+        "id, workflow_id, workflow_version, body, state, input, inputs, schedule_id, \
+         trigger_kind, trigger_ref, idempotency_key, event_depth, created_at, ended_at, epoch"
+    };
+}
+pub(crate) use workflow_run_columns;
+
 /// The pools whose schema was checked in this process, by the identity of
 /// their connect options (one allocation per pool, shared by its clones).
 /// A `Weak` keeps that allocation, so its address is not given to another
@@ -492,6 +541,178 @@ pub async fn ensure_schema(pool: &SqlitePool) -> Result<()> {
     Ok(())
 }
 
+/// The pools whose schema must not change: the interfaces hold the pools
+/// they open while the module is off (review 12 RD-1). Kept as [`CHECKED`]
+/// keeps its pools.
+static HELD: std::sync::Mutex<Vec<std::sync::Weak<sqlx::sqlite::SqliteConnectOptions>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The pools [`stored_view`] made: a private copy of a store an older ax
+/// wrote, with the attached store under the name `stored`.
+static VIEWS: std::sync::Mutex<Vec<std::sync::Weak<sqlx::sqlite::SqliteConnectOptions>>> =
+    std::sync::Mutex::new(Vec::new());
+
+type PoolSet = std::sync::Mutex<Vec<std::sync::Weak<sqlx::sqlite::SqliteConnectOptions>>>;
+
+fn in_set(set: &PoolSet, pool: &SqlitePool) -> bool {
+    let options = pool.connect_options();
+    let mine = std::sync::Arc::as_ptr(&options);
+    set.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .any(|seen| std::ptr::eq(seen.as_ptr(), mine))
+}
+
+fn add_to_set(set: &PoolSet, pool: &SqlitePool) {
+    let options = pool.connect_options();
+    let mut seen = set.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    seen.retain(|entry| entry.strong_count() > 0);
+    let mine = std::sync::Arc::as_ptr(&options);
+    if !seen.iter().any(|entry| std::ptr::eq(entry.as_ptr(), mine)) {
+        seen.push(std::sync::Arc::downgrade(&options));
+    }
+}
+
+fn held(pool: &SqlitePool) -> bool {
+    in_set(&HELD, pool)
+}
+
+/// Hold this pool's schema: [`ensure_schema`] on it (and on its clones)
+/// never creates or changes a table, never records a step and never moves a
+/// row. A held pool on a store behind this build fails its reads with
+/// [`Error::Disabled`] instead of upgrading it. The interfaces do not hold
+/// such a store: they read it through [`stored_view`].
+pub fn hold_schema(pool: &SqlitePool) {
+    add_to_set(&HELD, pool);
+}
+
+/// The pool a read takes stored data through while the module is off
+/// (AOO-02-04, review 12 RD-1): nothing in the store is created, changed or
+/// upgraded, and what is stored is read.
+///
+/// - A store at [`SCHEMA_VERSION`] or later: the pool itself, held.
+/// - Any other store (an older ax wrote it, or it holds no orchestration
+///   table): a private in-memory copy of its `orch_*` tables, brought to
+///   [`SCHEMA_VERSION`] by the same steps the module would run, so a column
+///   or table a newer build added reads as its default or as empty. The
+///   store is attached read-only behind the copy as `stored`, so the other
+///   tables a read joins (policy agents, specs, memories) are read from it.
+///   The copy refuses every write (`query_only`), so a change made through
+///   it fails and is never lost silently.
+///
+/// A store that cannot be read is an error, never an empty answer.
+pub async fn stored_view(pool: &SqlitePool) -> Result<SqlitePool> {
+    if schema_version(pool).await? >= SCHEMA_VERSION {
+        hold_schema(pool);
+        return Ok(pool.clone());
+    }
+    let options = pool.connect_options();
+    let file = options.get_filename();
+    if file.as_os_str().is_empty() || file.to_string_lossy().contains(":memory:") {
+        // Nothing to attach: hold it, so a read says why it cannot be read.
+        hold_schema(pool);
+        return Ok(pool.clone());
+    }
+    let file = file.to_path_buf();
+    let copy_options = sqlx::sqlite::SqliteConnectOptions::new()
+        .in_memory(true)
+        .foreign_keys(false);
+    // One connection that never closes: the copy lives in it.
+    let view = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .min_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .connect_with(copy_options)
+        .await?;
+    {
+        let mut connection = view.acquire().await?;
+        // Read-only, and never created: `mode=ro` also keeps the file from
+        // taking the in-memory flag of this connection.
+        sqlx::query("ATTACH DATABASE ?1 AS stored")
+            .bind(read_only_uri(&file))
+            .execute(&mut *connection)
+            .await?;
+        let tables: Vec<(String, String)> = sqlx::query_as(
+            "SELECT name, sql FROM stored.sqlite_master
+             WHERE type = 'table' AND name LIKE 'orch\\_%' ESCAPE '\\' AND sql IS NOT NULL
+             ORDER BY rowid",
+        )
+        .fetch_all(&mut *connection)
+        .await?;
+        for (name, sql) in &tables {
+            sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+                .execute(&mut *connection)
+                .await?;
+            let quoted = name.replace('"', "\"\"");
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO main.\"{quoted}\" SELECT * FROM stored.\"{quoted}\""
+            )))
+            .execute(&mut *connection)
+            .await?;
+        }
+        let rest: Vec<String> = sqlx::query_scalar(
+            "SELECT sql FROM stored.sqlite_master
+             WHERE type IN ('index', 'trigger') AND tbl_name LIKE 'orch\\_%' ESCAPE '\\'
+               AND sql IS NOT NULL
+             ORDER BY type = 'trigger', rowid",
+        )
+        .fetch_all(&mut *connection)
+        .await?;
+        for sql in rest {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *connection)
+                .await?;
+        }
+    }
+    check(&view).await?;
+    remember(&view);
+    sqlx::query("PRAGMA query_only = 1").execute(&view).await?;
+    add_to_set(&VIEWS, &view);
+    Ok(view)
+}
+
+/// `file` as a read-only SQLite URI.
+fn read_only_uri(file: &std::path::Path) -> String {
+    let mut path = file.to_string_lossy().replace('\\', "/");
+    if !path.starts_with('/') {
+        path.insert(0, '/');
+    }
+    let mut uri = String::from("file://");
+    for c in path.chars() {
+        match c {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3F"),
+            '#' => uri.push_str("%23"),
+            ' ' => uri.push_str("%20"),
+            c => uri.push(c),
+        }
+    }
+    uri.push_str("?mode=ro");
+    uri
+}
+
+/// Why a held pool's store is not read: no orchestration data, or data an
+/// older ax stored. The interfaces read such a store through
+/// [`stored_view`]; this is said only by a pool held by hand.
+fn behind(found: i64, stored: bool) -> Error {
+    let what = match (stored, found) {
+        (false, _) => "no orchestration data is stored here".to_string(),
+        (true, 0) => {
+            "the orchestration data here was stored by an older ax (no schema step recorded)"
+                .to_string()
+        }
+        (true, step) => {
+            format!("the orchestration data here was stored by an older ax (schema step {step})")
+        }
+    };
+    Error::Disabled(format!(
+        "{what}, and this build reads schema step {SCHEMA_VERSION}. Nothing is created or \
+         upgraded while the module is off; turn it on to upgrade the store: \
+         `ax settings set orchestration.enabled=true`"
+    ))
+}
+
 /// Forget that this pool checked the schema, and check it again: for a pool
 /// whose store was replaced or edited by hand while it was open.
 pub async fn recheck_schema(pool: &SqlitePool) -> Result<()> {
@@ -500,8 +721,12 @@ pub async fn recheck_schema(pool: &SqlitePool) -> Result<()> {
 }
 
 async fn check(pool: &SqlitePool) -> Result<()> {
-    if schema_version(pool).await? >= SCHEMA_VERSION {
+    let found = schema_version(pool).await?;
+    if found >= SCHEMA_VERSION {
         return Ok(());
+    }
+    if held(pool) {
+        return Err(behind(found, has_tables(pool).await?));
     }
     let reference = reference_columns().await?;
     // BEGIN IMMEDIATE takes the write lock first, so two processes that start
@@ -861,10 +1086,47 @@ async fn repair(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, reference: &[Colum
 /// creating anything. An off module uses it to answer reads with "nothing
 /// stored" instead of creating tables.
 pub async fn has_tables(pool: &SqlitePool) -> Result<bool> {
-    let found: Option<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'orch_runs'",
-    )
-    .fetch_optional(pool)
-    .await?;
+    // A stored view has every table; whether data is stored is the store's.
+    let query = if in_set(&VIEWS, pool) {
+        "SELECT name FROM stored.sqlite_master WHERE type = 'table' AND name = 'orch_runs'"
+    } else {
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'orch_runs'"
+    };
+    let found: Option<String> = sqlx::query_scalar(query).fetch_optional(pool).await?;
     Ok(found.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The named column lists are the tables of [`SCHEMA`], in order.
+    #[tokio::test]
+    async fn the_named_column_lists_are_the_tables_of_the_schema() {
+        use sqlx::Connection;
+        let mut memory = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        for statement in statements() {
+            sqlx::query(sqlx::AssertSqlSafe(statement.to_string()))
+                .execute(&mut memory)
+                .await
+                .unwrap();
+        }
+        for (table, listed) in [
+            ("orch_runs", run_columns!()),
+            ("orch_events", event_columns!()),
+            ("orch_schedules", schedule_columns!()),
+            ("orch_workflow_runs", workflow_run_columns!()),
+        ] {
+            let columns: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT name FROM pragma_table_info('{table}') ORDER BY cid"
+            )))
+            .fetch_all(&mut memory)
+            .await
+            .unwrap();
+            let listed: Vec<String> = listed.split(',').map(|c| c.trim().to_string()).collect();
+            assert_eq!(listed, columns, "{table}");
+        }
+    }
 }

@@ -60,6 +60,17 @@ async fn orch_tables(pool: &SqlitePool) -> Vec<String> {
     .unwrap()
 }
 
+/// Every column of every orchestration table, as `table.column`.
+async fn orch_columns(pool: &SqlitePool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT m.name || '.' || c.name FROM sqlite_master AS m, pragma_table_info(m.name) AS c
+         WHERE m.type = 'table' AND m.name LIKE 'orch_%' ORDER BY m.name, c.cid",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
 /// One stored agent as the 2026.3.0 registry wrote it: the agent row and
 /// one revision per body.
 async fn stored_agent(
@@ -321,6 +332,93 @@ async fn an_upgrade_from_2026_3_0_keeps_every_row_and_setting_and_leaves_the_mod
     .await;
     assert_eq!(recorded, 0, "no schema step recorded while off");
     assert_kept(&pool, "while off").await;
+
+    // 1b. (review 12 RD-1) The reads of the interfaces while off: the runs,
+    //     the schedules, the overview (with the service lease holder), the
+    //     workers, the agents and health. Each answers what is stored, never
+    //     an error and never "nothing stored", and none creates a table,
+    //     adds a column or records a schema step, in the project store or in
+    //     the machine store (AOO-02-04).
+    let global_tables_before = orch_tables(&global).await;
+    let columns_before = orch_columns(&pool).await;
+    let global_columns_before = orch_columns(&global).await;
+    for action in [
+        "runs",
+        "schedules",
+        "overview",
+        "workers",
+        "agents",
+        "health",
+    ] {
+        let answer =
+            ax_mcp::remote::orchestration::tool(root, &json!({ "action": action }), "person").await;
+        let value = answer.unwrap_or_else(|error| panic!("{action} while off: {error}"));
+        let text = value.to_string();
+        assert!(
+            value.get("empty").is_none(),
+            "{action}: stored data is not shown as nothing stored: {text}"
+        );
+        match action {
+            "runs" => {
+                for id in ["r-done", "r-lost", "r-next", "r-wait"] {
+                    assert!(text.contains(id), "{action}: {id} in {text}");
+                }
+            }
+            "schedules" => assert!(text.contains("nightly"), "{action}: {text}"),
+            "agents" => {
+                for id in ["g-helper", "g-writer"] {
+                    assert!(text.contains(id), "{action}: {id} in {text}");
+                }
+            }
+            _ => {}
+        }
+        assert_eq!(
+            orch_tables(&pool).await,
+            tables_before,
+            "{action}: no table added to the project store while off"
+        );
+        assert_eq!(
+            orch_tables(&global).await,
+            global_tables_before,
+            "{action}: no table added to the machine store while off"
+        );
+        assert_eq!(
+            orch_columns(&pool).await,
+            columns_before,
+            "{action}: no column added"
+        );
+        assert_eq!(
+            orch_columns(&global).await,
+            global_columns_before,
+            "{action}: no column added to the machine store"
+        );
+        for store in [&pool, &global] {
+            assert_eq!(
+                count(
+                    store,
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'orch_schema_version'"
+                )
+                .await,
+                0,
+                "{action}: no schema step recorded while off"
+            );
+        }
+    }
+    // The service functions themselves, on the view the interfaces read an
+    // older store through while the module is off.
+    let view = ax_orchestrator::stored_view(&pool).await.unwrap();
+    let listed = runs::list_runs(&view, None, None, 10).await.unwrap();
+    assert_eq!(listed.len(), 4, "{listed:?}");
+    let schedules = schedule::list(&view).await.unwrap();
+    assert_eq!(schedules.len(), 1, "{schedules:?}");
+    ax_orchestrator::service::lease_holder(&view).await.unwrap();
+    // A change through the view fails; it is never kept in the copy alone.
+    let changed = sqlx::query("DELETE FROM orch_runs").execute(&view).await;
+    assert!(changed.is_err(), "{changed:?}");
+    view.close().await;
+    assert_eq!(orch_tables(&pool).await, tables_before, "no table added");
+    assert_eq!(orch_columns(&pool).await, columns_before, "no column added");
+    assert_kept(&pool, "after the reads while off").await;
 
     // 2. The person switches the module on.
     let mut machine = read(&machine_config);

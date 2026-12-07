@@ -781,3 +781,82 @@ async fn s16_the_schema_is_checked_once_per_pool() {
     assert!(ensure_schema(&broken).await.is_err());
     assert!(ensure_schema(&broken).await.is_err(), "checked again");
 }
+
+/// Review 12 RD-1 (AOO-02-04): the view a read takes while the module is
+/// off. A store without orchestration tables reads as truly empty, a
+/// 2026.3.0 store reads its rows with the newer columns at their defaults,
+/// a current store is read in place, and none of them is changed.
+#[tokio::test]
+async fn rd1_a_stored_view_reads_what_is_stored_and_changes_nothing() {
+    use ax_orchestrator::{runs, schedule, stored_view};
+    let dir = tempfile::tempdir().unwrap();
+    let shape = |pool: SqlitePool| async move {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT m.name || '.' || c.name FROM sqlite_master AS m, pragma_table_info(m.name) AS c
+             WHERE m.type = 'table' ORDER BY m.name, c.cid",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        rows
+    };
+
+    // No orchestration table: an empty answer, and nothing created.
+    let bare_path = dir.path().join("bare.db");
+    let bare = open(&bare_path, false).await;
+    sqlx::query("CREATE TABLE other (id TEXT)")
+        .execute(&bare)
+        .await
+        .unwrap();
+    let before = shape(bare.clone()).await;
+    let view = stored_view(&bare).await.unwrap();
+    assert!(!has_tables(&view).await.unwrap(), "nothing is stored");
+    assert!(runs::list_runs(&view, None, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(schedule::list(&view).await.unwrap().is_empty());
+    // The store's other tables are read through the view.
+    sqlx::query("SELECT COUNT(*) FROM other")
+        .fetch_one(&view)
+        .await
+        .unwrap();
+    view.close().await;
+    assert_eq!(shape(bare.clone()).await, before, "nothing created");
+
+    // A 2026.3.0 store: its runs, with the newer columns at their defaults.
+    let old_path = dir.path().join("old.db");
+    let old = open(&old_path, false).await;
+    script(&old, FIRST_RELEASE).await;
+    sqlx::query(
+        "INSERT INTO orch_runs (id, agent_id, agent_version, vendor, state, trigger_kind,
+             reserved_usd, created_at)
+         VALUES ('r-old', 'reviewer', 1, 'mock', 'queued', 'manual', 1.0, 10)",
+    )
+    .execute(&old)
+    .await
+    .unwrap();
+    let before = shape(old.clone()).await;
+    let view = stored_view(&old).await.unwrap();
+    assert!(has_tables(&view).await.unwrap());
+    let listed = runs::list_runs(&view, None, None, 10).await.unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].id, "r-old");
+    // A change through the view fails; it is never kept in the copy alone.
+    assert!(sqlx::query("DELETE FROM orch_runs")
+        .execute(&view)
+        .await
+        .is_err());
+    view.close().await;
+    assert_eq!(shape(old.clone()).await, before, "nothing changed");
+    assert_eq!(schema_version(&old).await.unwrap(), 0);
+
+    // A current store is read in place.
+    ensure_schema(&old).await.unwrap();
+    let view = stored_view(&old).await.unwrap();
+    assert_eq!(
+        runs::list_runs(&view, None, None, 10).await.unwrap().len(),
+        1
+    );
+    assert_eq!(schema_version(&view).await.unwrap(), SCHEMA_VERSION);
+}
