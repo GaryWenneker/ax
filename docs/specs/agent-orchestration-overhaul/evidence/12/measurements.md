@@ -92,3 +92,24 @@ The one slow `ax agent run` (2.19 s) is a single sample; the other two were 0.84
 - **Reads of `orch_*` tables during a preflight.** As in phase 11, the check is that no `orch_*` table exists before the first orchestration call, not a trace of reads.
 - **Windows and macOS.** Linux only (V5).
 - **A release build.** Debug only, as the baseline.
+
+## Run again after the fix batch
+
+The fix batch (`7b56b817`, `0c706d84`) changed read and ledger queries (RD-1, RD-4) and ax-memory transactions (RD-8), so the whole driver ran again on the product code of `f65a69b6` (the binary of the final gate run; `3ff0bb00` to `f65a69b6` add only tests and docs). Same machine and profile, same command as above with `SRC` the repository; the one uncommitted file was a test (`tests/service.rs`, the l14 change of `70a9e28b`). Load: 1-minute load average median 1.0, max 1.8; nothing else ran. Raw numbers: [measurements-after-fixes.json](measurements-after-fixes.json).
+
+| Target (SPEC.md) | First run (`bf65d478`) | After the fix batch (`f65a69b6`) | Verdict |
+|---|---|---|---|
+| Preflight, module off (≤ 5% over AUDIT 1.16 s; 0 `orch_*` reads) | 1.17 s | **0.99 s** median of 5 (0.94–1.06 s), 184 MB, 195,002 bytes | met |
+| Preflight, module on | 1.04 s | **1.05 s** median of 5 (0.97–1.11 s), 184 MB | met |
+| Scheduler tick, p95 under 1 s | alone p95 2–4 ms; beside `ax sync` p95 3–21 ms, max 634 ms | alone p95 2–5 ms, max 6 ms; **beside `ax sync`** (120 s, 2 busy slots, 59 intervals per component): p95 scheduler 2, events 11, workflows 2, maintenance 4, lease renewal **231** ms; max 532 ms (lease renewal); slowest single step 26 ms; 0 lease read errors | met |
+| Heartbeat, p95 write under 250 ms beside `ax sync` | p95 8.83 ms, max 431 ms | **p95 42.82 ms**, max 732 ms (458 samples); alone p95 1.78 ms | met |
+| Log writes | 5 transactions, 250–252 ms apart | not run again (no change to the log path) | met (first run) |
+| Idle host | 4 statements in 4 ticks | not run again as a test; system calls in 30 s with 101 agents: 158 `pwrite64`, 2,059 `pread64`, 5 `fsync` | met (first run) |
+| Memory, RSS overhead under 30 MB on `ax server run` | +15.7 MB VmRSS, +6.2 MB VmHWM | off 145.8 / 153.6 / 159.6 MB, on 158.5 / 154.6 / 149.9 MB: median difference **+1.0 MB** VmRSS, **+2.9 MB** VmHWM | met |
+
+Contention (N14), beside `ax sync`, against the first run: claim p95 6.28 ms (4.28), create p95 43.63 ms (39.42), max 449.78 ms (64.26); service lease renewal p95 19.06 ms (4.03), max 530.2 ms (79.94). Every run kept its lease.
+
+Notes:
+
+- The spread beside `ax sync` is wider than in the first run (heartbeat p95 42.8 against 8.8 ms, lease renewal p95 231 against 21 ms in the tick run). Every value is still under its target. The fix batch did not touch the heartbeat, lease or claim statements; a sync pass holding the write lock is the cause the first run also showed. Whether the wider spread is the fix batch or run-to-run variance is not known from two runs (pink gate, 12-P7).
+- The memory difference moved from +15.7 to +1.0 MB. With about 9–14 MB spread within one mode over 3 rounds, both runs say only that the overhead is well under 30 MB.

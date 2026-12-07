@@ -96,7 +96,7 @@ The CI run was on `7b56b817`. The 12-H tests, RD-7 and RD-8 run in CI first in r
 
 ## Known limits
 
-- Measurements are of a debug build in a 4-vCPU container, relative to AUDIT §5 with another feature set (R22), on the product code of `bf65d478`, before the fix batch.
+- Measurements are of a debug build in a 4-vCPU container, relative to AUDIT §5 with another feature set (R22), on the product code of `bf65d478` and again on `f65a69b6` after the fix batch (every target met both times).
 - Idle host: one write statement per tick (the lease renewal); the target 0 is not reached, the limit of 1 is met.
 - `ax agent run` takes about 1.0 s against 0.11 s at the AUDIT; phase 11 found it is by design.
 - Unknown cost is shown as unknown, never as $0.00; a run that never started counts its reservation as unknown spend (FB-P1).

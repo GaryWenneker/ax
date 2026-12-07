@@ -20,7 +20,7 @@ A box is ticked only with the evidence named in `EVIDENCE-12.md`.
   - *Acceptance:* The failure suite results.
 - [ ] **AOO-12-05** Platforms: Windows, macOS and Linux builds and tests with evidence, plus Primary and Replica behaviour. No claim without evidence.
   - *Acceptance:* CI or owner-machine logs per platform.
-- [ ] **AOO-12-06** Full browser pass and the final performance comparison.
+- [x] **AOO-12-06** Full browser pass and the final performance comparison.
   - *Acceptance:* Stories and screenshots; the measurement table.
 - [ ] **AOO-12-07** Quality gates: unit, integration, property, browser and E2E tests, clippy and fmt, coverage, mutation testing where required, independent review.
   - *Acceptance:* Gate output.
