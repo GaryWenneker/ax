@@ -806,7 +806,7 @@ Learned memory: knowledge derived from the project's confirmed memories and appr
 
 | Subcommand | What it does |
 |---|---|
-| `status` | On or off with the warnings of the configuration, the limits in force, the project key and, when a store exists, its counts per record state, open conflicts, near-duplicates and the last run. Creates nothing |
+| `status` | On or off with the warnings of the configuration, the limits in force, the project key and, when a store exists, its counts per record state, open conflicts, near-duplicates, the last run and how many records are hidden from you (`hidden_records`: records derived from a private memory, which only their author may read; ax records no memory author yet, so locally these are hidden from everyone). Creates nothing |
 | `consolidate [--dry-run] [--refresh-all]` | Derives new and changed records from the sources, invalidates records whose source was deleted, disabled, rejected or superseded, links near-duplicates and opens conflicts. `--dry-run` reports without writing; `--refresh-all` recomputes every record from its sources. Exits 10 (`conflict`) while another run holds the project |
 | `show KNOWLEDGE_ID` | One record with its statement, verification, training eligibility, lineage (each source with its exact revision), conflicts and near-duplicates. A record you may not read is not found; an invalidated or quarantined record has no text |
 | `conflicts [--state open\|resolved]` | Contradictions between records, waiting for a person |
@@ -819,6 +819,8 @@ ax learned-memory show knw_0123456789abcdef
 ax learned-memory conflicts --state open
 ax learned-memory conflicts resolve cnf_0123 --resolution "kept the newer decision"
 ```
+
+Through the remote MCP server, the read actions of `ax_learned_memory` (`status`, `show`, `conflicts`) are open to any credential with a grant on the project, read-only included (an OAuth client needs `memory:read`); `consolidate`, `resolve` and a call without an action need the admin grant. Owner-only records stay hidden from every caller but their author.
 
 See [docs/LEARNED_MEMORY.md](https://github.com/GaryWenneker/ax/blob/main/docs/LEARNED_MEMORY.md) for what counts as verified, invalidation, quarantine and the limitations.
 

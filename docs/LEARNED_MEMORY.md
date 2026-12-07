@@ -108,6 +108,12 @@ old record's validity and link the new record to it.
 **Quarantine.** Every statement is checked by ax's secret patterns and the
 credential detector of the offline spool. A match puts the record in
 quarantine: no text is stored, only its id, its source ids and the reason.
+A quarantined record's id is derived from the project, its type and its
+source ids, never from the text, so the id is no hash of the secret. When the
+source is edited and no longer holds the secret, the quarantined record is
+invalidated (`source_missing`) and the new text becomes a record of its own.
+The lineage still keeps the source's exact revision (a hash over all of the
+source's fields, the text among them), as for every record.
 
 **Conflicts.** Two records whose directives contradict open a conflict, and
 both become `conflicted`. Conflicts are never merged automatically; a person
@@ -125,9 +131,13 @@ such a source is readable only by that author; with private sources of
 different or unknown authors it is readable by nobody.
 
 Reads go through checked store calls. A record you may not read is reported
-as not found, and its text is never returned. Memories written on this
-machine record no author, so a record derived from a local private memory is
-not shown to anyone until per-user access arrives.
+as not found, and its text is never returned. No ax command records a
+memory's author yet (the `author` field stays empty), so there is no local
+identity to match: the CLI and the local MCP server read without a
+principal, a remote caller reads as its remote principal, and a record
+derived from a private memory is shown to nobody, its local author included,
+until per-user access arrives (P14). `status` counts these records in
+`hidden_records`, so you can see that they exist.
 
 ## No external transfer
 
@@ -143,6 +153,12 @@ replication path, and the engine opens no network connection.
 | `ax learned-memory show <knowledge_id> [--json]` | `action: "show"`, `id` | any project grant |
 | `ax learned-memory conflicts [--state open\|resolved] [--json]` | `action: "conflicts"`, `state` | any project grant |
 | `ax learned-memory conflicts resolve <conflict_id> --resolution <text> [--json]` | `action: "resolve"`, `conflictId`, `resolution` | admin |
+
+The read actions (`status`, `show`, `conflicts`) are open to any credential
+with a grant on the project, read-only included, through the remote MCP
+server; only `consolidate`, `resolve` and a call without an action need the
+admin grant. What a reader sees is still limited per record: owner-only
+records stay hidden from everyone but their author.
 
 `ax_learned_memory` is not in the default MCP `tools/list`; it is callable by
 name, listed with `AX_MCP_TOOLS=learned_memory`, and offered to remote
