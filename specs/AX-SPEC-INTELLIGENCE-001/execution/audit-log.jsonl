@@ -127,3 +127,4 @@
 {"ts":"2026-12-07T14:02:48Z","event":"round.integrated","round":"P07-R02","commits":["87e4360a"]}
 {"ts":"2026-12-07T14:23:00Z","event":"round.integrated","round":"P07-R04","commits":["0c481299"]}
 {"ts":"2026-12-07T14:37:52Z","event":"round.integrated","round":"P07-R05","commits":["53f1f86b"]}
+{"ts":"2026-12-07T14:50:46Z","event":"audit.fail","round":"P07-R06","counts":{"P1":1,"P2":1,"P3":4,"P4":9,"P5":6},"report":"execution/audits/P07-R06-audit.md"}
