@@ -1,0 +1,4 @@
+{"round":"P12-R03","phase":"P12","step":"B, C","base":"a5ae6219","agent_commits":["b279dad7"],"integrated":["c624e300"],
+ "content":"ax-mcp capabilities.rs (ax_capabilities: per capability/action state, tier, scope, errors, transports, resolved order, parity matrix, deferred list; surfaces mcp/cli/remote); CLI ax capabilities [--capability] [--operation] [--json]; ax instructions --parity [--json]; MCP train dryRun via the CLI's service function with remote path stripping; deferred learned-memory actions answer unsupported with the deferral message; coherence and clap tests",
+ "open":["ax learned-memory <deferred> on the CLI is a clap error (exit 2), not unsupported (exit 3): deferred_by_cli not wired","a refused train dry-run plan is Ok over MCP while the CLI exits 8/9 (intended)"],
+ "unverified":"no compiler run","builds_run":[]}
