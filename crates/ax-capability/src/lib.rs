@@ -122,7 +122,7 @@ pub enum ActionWrites {
     /// Depends on the action. The value names the classifier. Those that
     /// exist as functions in `ax-mcp`: `memory_manage_writes`, `specs_writes`,
     /// `budget_writes`, `offline_writes`, `seeding_writes`,
-    /// `intelligence_writes`. The others describe the rule inline in the
+    /// `intelligence_writes`, `learned_memory_admin`. The others describe the rule inline in the
     /// remote gates (`policy_capture_save`: `action=save`;
     /// `policy_manage_not_get`: any action but `get`;
     /// `policy_index_not_history`: any action but `history`) or, for tools
@@ -488,6 +488,22 @@ pub static CAPABILITIES: &[Capability] = &[
     .with_feature("intelligence")
     .with_native("intelligence")
     .with_rest(INTELLIGENCE_REST),
+    // Learned memory (AX-SPEC-INTELLIGENCE-001 P06): status, show and
+    // conflicts read with any project grant (the context tier, through
+    // `tool_permitted`); consolidate and resolve need the admin grant. A call
+    // without a read action counts as admin remotely (fail closed). Not
+    // feature-gated: ax-knowledge is in every build, off at run time.
+    cap(
+        "ax_learned_memory",
+        Unlisted,
+        RemoteTier::Admin,
+        ClientScope::PerAction {
+            read: "memory:read",
+            write: "memory:write",
+        },
+        PerAction("learned_memory_admin"),
+    )
+    .with_native("learned-memory"),
     // Remote-only tools with their own `definition()`.
     cap(
         "ax_access",
@@ -825,6 +841,23 @@ impl ErrorCode {
             _ => return None,
         })
     }
+
+    /// The taxonomy code of a learned-memory error code
+    /// (`ax_knowledge::KnowledgeError::code()`). There is no `not_found`
+    /// code: an unknown record or conflict id is a wrong argument
+    /// (`invalid`). Another run holding the project lock is `conflict`; a
+    /// quota is a refusal by configuration (`prohibited`). `None` for a
+    /// string it does not know.
+    pub fn from_knowledge_code(code: &str) -> Option<ErrorCode> {
+        Some(match code {
+            "prohibited" | "quota" => Self::Prohibited,
+            "unauthorised" => Self::Unauthorised,
+            "invalid" | "not_found" => Self::Invalid,
+            "busy" => Self::Conflict,
+            "storage" | "io" => Self::Internal,
+            _ => return None,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -968,5 +1001,38 @@ mod tests {
             );
         }
         assert_eq!(ErrorCode::from_intelligence_code("no_such_code"), None);
+    }
+
+    #[test]
+    fn knowledge_codes_map_into_the_taxonomy() {
+        for (code, expected) in [
+            ("prohibited", ErrorCode::Prohibited),
+            ("unauthorised", ErrorCode::Unauthorised),
+            ("invalid", ErrorCode::Invalid),
+            ("not_found", ErrorCode::Invalid),
+            ("busy", ErrorCode::Conflict),
+            ("quota", ErrorCode::Prohibited),
+            ("storage", ErrorCode::Internal),
+            ("io", ErrorCode::Internal),
+        ] {
+            assert_eq!(
+                ErrorCode::from_knowledge_code(code),
+                Some(expected),
+                "{code}"
+            );
+        }
+        assert_eq!(ErrorCode::from_knowledge_code("no_such_code"), None);
+    }
+
+    #[test]
+    fn learned_memory_is_unlisted_admin_with_per_action_reads() {
+        let c = get("ax_learned_memory").expect("registered");
+        assert_eq!(c.discovery, Discovery::Unlisted);
+        assert_eq!(c.remote, RemoteTier::Admin);
+        assert_eq!(c.feature, None);
+        assert_eq!(c.cli.native, Some("learned-memory"));
+        assert_eq!(c.client_scope_for(false), Some("memory:read"));
+        assert_eq!(c.client_scope_for(true), Some("memory:write"));
+        assert!(!c.idempotent);
     }
 }

@@ -348,6 +348,22 @@ fn base_extra_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ax_learned_memory",
+            "description": "Learned memory: knowledge derived from confirmed memories and approved spec and plan revisions, with exact lineage, in a separate store on this machine. Off unless the machine enables memoryProviders.providers.learned; while off only status works and other actions fail with prohibited. status: on or off, limits and store counts. consolidate: derive or refresh records (dryRun: report only; refreshAll: recompute every record). show: one record with its lineage, conflicts and near-duplicates. conflicts: contradictions waiting for a person (state open or resolved). resolve: record a resolution of one conflict, then refresh. Records you may not read are not found; invalidated and quarantined records have no text. Advisory only: the sources stay authoritative.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "consolidate", "show", "conflicts", "resolve"], "description": "Default status" },
+                    "dryRun": { "type": "boolean", "description": "consolidate: report what would change without writing" },
+                    "refreshAll": { "type": "boolean", "description": "consolidate: recompute every record from its sources" },
+                    "id": { "type": "string", "description": "show: the knowledge id (knw_...)" },
+                    "state": { "type": "string", "enum": ["open", "resolved"], "description": "conflicts: only this state; omit for both" },
+                    "conflictId": { "type": "string", "description": "resolve: the conflict id" },
+                    "resolution": { "type": "string", "description": "resolve: what was decided, at most 2000 characters" }
+                }
+            }
+        }),
+        json!({
             "name": "ax_agents",
             "description": "Agent definitions of this project (policy, next to rules and skills). Without name: every agent (name, description, model, tools, enabled, and whether .claude/agents/<name>.md is written, absent or in conflict) and the files in .claude/agents that Ax does not manage. With name: that agent with its body. Read-only; change agents with ax_policy_manage kind=agent.",
             "inputSchema": {

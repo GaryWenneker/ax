@@ -92,6 +92,7 @@ impl ToolHandler {
             "ax_policy_capture" => policy_capture(ax, params).await,
             "ax_policy_manage" => policy_manage(ax, params).await,
             "ax_seeding" => seeding_tool(ax, params).await,
+            "ax_learned_memory" => learned_memory_tool(ax, params).await,
             "ax_agents" => agents(ax, params).await,
             "ax_memory_manage" => memory_manage(ax, params).await,
             "ax_sessions" => sessions_tool(ax, params).await,
@@ -500,6 +501,15 @@ pub fn error_code_for(tool: &str, message: &str) -> Option<ErrorCode> {
             .and_then(Value::as_str)
         {
             return ErrorCode::from_intelligence_code(code);
+        }
+    }
+    if tool == "ax_learned_memory" {
+        // `KnowledgeError` reads `<code>: <message>`.
+        if let Some(code) = message
+            .split_once(": ")
+            .and_then(|(code, _)| ErrorCode::from_knowledge_code(code))
+        {
+            return Some(code);
         }
     }
     let first = message.lines().next().unwrap_or("");
@@ -6171,6 +6181,185 @@ pub fn intelligence_writes(args: &Value) -> bool {
         let _ = args;
         false
     }
+}
+
+/// `ax_learned_memory` actions that only read.
+pub const LEARNED_MEMORY_READ_ACTIONS: &[&str] = &["status", "show", "conflicts"];
+
+/// Whether an `ax_learned_memory` call needs the remote admin grant: every
+/// call without an explicit read action (fail closed). Locally a missing
+/// action is `status`.
+pub fn learned_memory_admin(args: &Value) -> bool {
+    !args
+        .get("action")
+        .and_then(Value::as_str)
+        .is_some_and(|action| LEARNED_MEMORY_READ_ACTIONS.contains(&action))
+}
+
+/// A short line for a learned-memory status report. Counts only.
+fn learned_memory_status_text(report: &ax_knowledge::StatusReport) -> String {
+    let state = if report.enabled { "on" } else { "off" };
+    let mut text = format!("Learned memory is {state} for this project.");
+    match &report.summary {
+        Some(summary) => {
+            let counts: Vec<String> = summary
+                .records_by_status
+                .iter()
+                .filter(|(_, count)| **count > 0)
+                .map(|(status, count)| format!("{count} {status}"))
+                .collect();
+            let records = if counts.is_empty() {
+                "no records".to_string()
+            } else {
+                counts.join(", ")
+            };
+            text.push_str(&format!(
+                " Store: {records}; {} open conflicts.",
+                summary.open_conflicts
+            ));
+        }
+        None => {
+            if let Some(note) = &report.note {
+                text.push_str(&format!(" No store: {note}."));
+            }
+        }
+    }
+    for warning in &report.warnings {
+        text.push_str(&format!("\nWarning: {warning}"));
+    }
+    text
+}
+
+/// `ax_learned_memory`: the service of `ax learned-memory`
+/// (`ax_knowledge::service`), so both answer the same way. Off unless the
+/// machine enables `memoryProviders.providers.learned`; then every action
+/// but `status` fails with `prohibited`. Errors read `<code>: <message>`
+/// with the knowledge error code, which [`error_code_for`] maps to the
+/// taxonomy. A remote caller's principal decides owner-only records, and a
+/// remote answer carries no local path.
+async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    use ax_knowledge::service::{self, ServiceCaller};
+    use ax_knowledge::{ConflictState, KnowledgeError, RunOptions};
+
+    let remote = crate::offline_tool::is_remote_call();
+    let caller = ServiceCaller {
+        may_read: true,
+        principal: crate::offline_tool::current_principal(),
+    };
+    let root = ax.project_root();
+    let pool = ax.db_pool();
+    let failed = |error: KnowledgeError| error.to_string();
+    let flag = |key: &str| -> Result<bool, String> {
+        match params.get(key) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(value)) => Ok(*value),
+            Some(_) => Err(format!("{key} must be true or false")),
+        }
+    };
+    let required = |key: &str| -> Result<String, String> {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("{key} is required"))
+    };
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("status");
+    let (text, mut value) = match action {
+        "status" => {
+            let report = service::status(root, Some(pool), &caller)
+                .await
+                .map_err(failed)?;
+            let text = learned_memory_status_text(&report);
+            (text, serde_json::to_value(report).map_err(|e| e.to_string())?)
+        }
+        "consolidate" => {
+            let options = RunOptions {
+                dry_run: flag("dryRun")?,
+                refresh_all: flag("refreshAll")?,
+                ..RunOptions::default()
+            };
+            let result = service::consolidate(root, pool, options, &caller)
+                .await
+                .map_err(failed)?;
+            let report = &result.report;
+            let text = format!(
+                "{}: {} created, {} updated, {} unchanged, {} invalidated, {} quarantined, {} conflicts opened.",
+                if report.dry_run { "Dry run" } else { "Consolidated" },
+                report.created,
+                report.updated,
+                report.unchanged,
+                report.invalidated,
+                report.quarantined,
+                report.conflicts_opened
+            );
+            (text, serde_json::to_value(result).map_err(|e| e.to_string())?)
+        }
+        "show" => {
+            let id = required("id")?;
+            let shown = service::show(root, pool, &id, &caller)
+                .await
+                .map_err(failed)?;
+            let record = &shown.record;
+            let text = format!(
+                "{}: {} {}, {}, {} sources, training eligible: {}.",
+                record.knowledge_id,
+                record.status,
+                record.knowledge_type,
+                record.verification_status,
+                record.source_ids.len(),
+                record.training_eligible
+            );
+            (text, serde_json::to_value(shown).map_err(|e| e.to_string())?)
+        }
+        "conflicts" => {
+            let state = match params.get("state").and_then(Value::as_str) {
+                None => None,
+                Some(name) => Some(
+                    ConflictState::parse(name)
+                        .ok_or_else(|| "state must be open or resolved".to_string())?,
+                ),
+            };
+            let listed = service::conflicts(root, pool, state, &caller)
+                .await
+                .map_err(failed)?;
+            let text = format!("{} conflicts.", listed.conflicts.len());
+            (text, serde_json::to_value(listed).map_err(|e| e.to_string())?)
+        }
+        "resolve" => {
+            let conflict_id = required("conflictId")?;
+            let resolution = required("resolution")?;
+            let resolved =
+                service::resolve_conflict(root, pool, &conflict_id, &resolution, &caller)
+                    .await
+                    .map_err(failed)?;
+            let text = match &resolved.refresh_error {
+                None => format!(
+                    "Conflict {} resolved; records refreshed.",
+                    resolved.conflict.conflict_id
+                ),
+                Some(error) => format!(
+                    "Conflict {} resolved; the refresh did not run ({error}). Run consolidate with refreshAll later.",
+                    resolved.conflict.conflict_id
+                ),
+            };
+            (text, serde_json::to_value(resolved).map_err(|e| e.to_string())?)
+        }
+        other => {
+            return Err(format!(
+                "unknown action {other}: use status, consolidate, show, conflicts or resolve"
+            ))
+        }
+    };
+    if remote {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("store_path");
+        }
+    }
+    value["text"] = json!(text);
+    Ok(value)
 }
 
 /// `ax_intelligence`: one tool, one `action`. The same JSON as `ax intelligence`.

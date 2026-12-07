@@ -494,6 +494,28 @@ Examples:
   ax mcp audit --session <uuid>
   ax mcp audit --session path/to/transcript.jsonl --json";
 
+pub const LEARNED_MEMORY_LONG: &str =
+    "Learned memory: knowledge derived from this project's confirmed memories and
+approved spec and plan revisions, with the exact revision of every source, in a
+separate store under ~/.ax/learned-memory/. Advisory only: the sources stay
+authoritative, and deleting, disabling or superseding a source invalidates what
+was derived from it. Nothing leaves the machine.
+
+Off by default. Enable it on the machine in ~/.ax/config.json:
+  \"memoryProviders\": {\"enabled\": true, \"providers\": {\"learned\": true}}
+A project's ax.json may only switch it off. While off, only `status` works; the
+other subcommands fail with `prohibited` (exit 8).
+
+Examples:
+  ax learned-memory status --json
+  ax learned-memory consolidate --dry-run
+  ax learned-memory consolidate
+  ax learned-memory show knw_0123456789abcdef
+  ax learned-memory conflicts --state open
+  ax learned-memory conflicts resolve <conflict_id> --resolution \"kept the newer decision\"
+
+Docs: docs/LEARNED_MEMORY.md";
+
 #[cfg(test)]
 mod tests {
     use super::ROOT_AFTER;

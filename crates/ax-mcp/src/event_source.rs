@@ -117,6 +117,7 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
         "ax_policy_index" => action == Some("history"),
         "ax_policy_capture" => matches!(action, None | Some("propose")),
         "ax_lsp" => matches!(action, None | Some("status")),
+        "ax_learned_memory" => matches!(action, None | Some("status" | "show" | "conflicts")),
         _ => false,
     }
 }
@@ -171,6 +172,12 @@ mod tests {
             ("ax_durable", json!({"action": "read"})),
             // P05: the integrations action only reads; changes go through apply.
             ("ax_seeding", json!({"action": "integrations"})),
+            ("ax_learned_memory", json!({})),
+            (
+                "ax_learned_memory",
+                json!({"action": "show", "id": "knw_1"}),
+            ),
+            ("ax_learned_memory", json!({"action": "conflicts"})),
         ] {
             assert!(read_only_call(name, &args), "{name} {args}");
         }
@@ -194,6 +201,11 @@ mod tests {
             ("ax_durable", json!({})),
             ("ax_durable", json!({"action": "append"})),
             ("ax_seeding", json!({"action": "apply"})),
+            (
+                "ax_learned_memory",
+                json!({"action": "consolidate", "dryRun": true}),
+            ),
+            ("ax_learned_memory", json!({"action": "resolve"})),
             ("ax_preflight", json!({})),
             ("ax_stash", json!({})),
             ("ax_future_tool", json!({})),

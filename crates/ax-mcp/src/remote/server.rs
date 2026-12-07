@@ -821,6 +821,12 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     if name == "ax_memory_manage" {
         return write || !memory_manage_writes(args);
     }
+    // Learned memory (P06): status, show and conflicts read with any project
+    // grant; every other call (a missing action included) is admin only and
+    // reaches the tool through `admin_tool_permitted`.
+    if name == "ax_learned_memory" {
+        return !crate::tools::learned_memory_admin(args);
+    }
     capability::is_remote_context(name) || (write && capability::is_remote_write(name))
 }
 
@@ -1889,7 +1895,19 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
     if name == "ax_intelligence" && !crate::tools::intelligence_writes(args) {
         return false;
     }
+    if name == "ax_learned_memory" {
+        return learned_memory_mutates(args);
+    }
     capability::is_remote_admin_mutating(name)
+}
+
+/// Whether an `ax_learned_memory` call runs consolidation (consolidate, and
+/// resolve with its refresh): it then runs alone on the project.
+fn learned_memory_mutates(args: &Value) -> bool {
+    matches!(
+        args.get("action").and_then(Value::as_str),
+        Some("consolidate" | "resolve")
+    )
 }
 
 /// Whether an `ax_seeding` call changes files: apply, and an import or a
@@ -1943,6 +1961,10 @@ fn client_tool_permitted(
         "ax_offline" => "memory:write",
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
         "ax_memory_manage" => "memory:read",
+        // The admin grant decides consolidate and resolve afterwards; a client
+        // token never holds it.
+        "ax_learned_memory" if crate::tools::learned_memory_admin(args) => "memory:write",
+        "ax_learned_memory" => "memory:read",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
             "share:write"
         }
@@ -3188,6 +3210,7 @@ fn rewrite_tool_list(
                         | "ax_stash"
                         | "ax_policy_capture"
                         | "ax_settings"
+                        | "ax_learned_memory"
                         | "ax_access"
                         | "ax_api_keys"
                         | "ax_replication"
@@ -4077,6 +4100,9 @@ mod registry_tier_tests {
         // Present only in a build with the `intelligence` feature. Admin for
         // every action; a write action also runs alone on the project.
         "ax_intelligence",
+        // P06: admin for consolidate and resolve; status, show and conflicts
+        // read with any project grant (`tool_permitted`).
+        "ax_learned_memory",
     ];
     const OLD_ADMIN_MUTATING_TOOLS: &[&str] = &[
         "ax_sync",
@@ -4162,7 +4188,7 @@ mod registry_tier_tests {
             // These three are decided by their own arms before the lists.
             if matches!(
                 name,
-                "ax_offline" | "ax_policy_capture" | "ax_memory_manage"
+                "ax_offline" | "ax_policy_capture" | "ax_memory_manage" | "ax_learned_memory"
             ) {
                 continue;
             }
@@ -4191,6 +4217,7 @@ mod registry_tier_tests {
                     | "ax_budget"
                     | "ax_offline"
                     | "ax_intelligence"
+                    | "ax_learned_memory"
             ) {
                 continue;
             }
@@ -4232,6 +4259,7 @@ mod registry_tier_tests {
             "ax_policy_manage" => json!({"action": "set"}),
             "ax_specs" => json!({"action": crate::tools::SPECS_WRITE_ACTIONS[0]}),
             "ax_seeding" => json!({"action": "apply"}),
+            "ax_learned_memory" => json!({"action": "consolidate"}),
             other => panic!("no write arguments for {other}"),
         }
     }
@@ -4240,6 +4268,7 @@ mod registry_tier_tests {
     fn read_args(id: &str) -> Value {
         match id {
             "ax_policy_manage" => json!({"action": "get"}),
+            "ax_learned_memory" => json!({"action": "status"}),
             _ => Value::Null,
         }
     }
@@ -4297,6 +4326,49 @@ mod registry_tier_tests {
                 }
             }
         }
+    }
+
+    /// P06: learned-memory reads need only a project grant (and `memory:read`
+    /// on a client token); consolidate and resolve need the admin grant, and
+    /// a call without a read action is treated as admin (fail closed).
+    #[test]
+    fn learned_memory_reads_with_any_grant_and_changes_need_admin() {
+        let name = "ax_learned_memory";
+        assert!(capability::is_remote_admin(name));
+        assert!(!capability::is_remote_admin_mutating(name));
+        for action in ["status", "show", "conflicts"] {
+            let args = json!({ "action": action });
+            for write in [false, true] {
+                assert!(tool_permitted(name, &args, write), "{action}");
+            }
+            assert!(!admin_call_mutates(name, &args), "{action}");
+            assert!(client_tool_permitted(
+                Some(&client(&["memory:read"])),
+                name,
+                &args
+            ));
+        }
+        for args in [
+            json!({}),
+            json!({"action": "consolidate"}),
+            json!({"action": "consolidate", "dryRun": true}),
+            json!({"action": "resolve", "conflictId": "c", "resolution": "r"}),
+            json!({"action": "something_new"}),
+        ] {
+            for write in [false, true] {
+                assert!(!tool_permitted(name, &args, write), "{args}");
+            }
+            assert!(!admin_tool_permitted(name, false), "{args}");
+            assert!(admin_tool_permitted(name, true), "{args}");
+            assert!(!client_tool_permitted(
+                Some(&client(&["memory:read"])),
+                name,
+                &args
+            ));
+        }
+        assert!(admin_call_mutates(name, &json!({"action": "consolidate"})));
+        assert!(admin_call_mutates(name, &json!({"action": "resolve"})));
+        assert!(!admin_call_mutates(name, &json!({})));
     }
 
     /// P02-I-F003: the client scope of `ax_intelligence` is explicit, and a

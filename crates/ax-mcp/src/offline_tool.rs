@@ -92,6 +92,17 @@ fn principal() -> Option<String> {
         .flatten()
 }
 
+/// [`principal`] for other tools (`ax_learned_memory`): the remote caller's
+/// stable principal name, `None` for the local server.
+pub(crate) fn current_principal() -> Option<String> {
+    principal()
+}
+
+/// Whether the current request came through the remote server.
+pub(crate) fn is_remote_call() -> bool {
+    matches!(submitter(), ax_offline::Submitter::Remote(_))
+}
+
 fn limit(params: &Value) -> usize {
     params
         .get("limit")

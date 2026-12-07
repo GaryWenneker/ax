@@ -74,6 +74,9 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_policy_share",
     "ax_login",
     "ax_orchestration",
+    // P06: consolidate and resolve are admin; a call without a read action
+    // is treated as admin, so `{}` is refused like the others.
+    "ax_learned_memory",
 ];
 
 /// The tool list a write-only credential received before the admin extension.
@@ -277,6 +280,70 @@ async fn e1_non_admin_credentials_see_the_recorded_list_and_cannot_call_admin_to
             assert_eq!(body["error"], "Tool is unavailable remotely", "{tool}");
         }
     }
+}
+
+/// P06-R04: a read grant reads learned memory (status, show, conflicts) but
+/// cannot consolidate or resolve; the admin grant reaches consolidate, which
+/// is refused with `prohibited` while learned memory is off. A remote answer
+/// carries no local path.
+#[tokio::test]
+async fn learned_memory_reads_need_a_grant_and_consolidate_needs_admin() {
+    let (_dir, app) = fixture().await;
+    let session = open(&app, "alpha", CONTEXT_KEY).await;
+    let (status, body) = call(
+        &app,
+        "alpha",
+        CONTEXT_KEY,
+        &session,
+        "ax_learned_memory",
+        json!({"action": "status"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_ne!(body["result"]["isError"], json!(true), "{body}");
+    assert!(text(&body).contains("Learned memory is off"), "{body}");
+    assert!(!body.to_string().contains("store_path"), "{body}");
+    for args in [
+        json!({"action": "consolidate"}),
+        json!({"action": "consolidate", "dryRun": true}),
+        json!({"action": "resolve", "conflictId": "c1", "resolution": "kept a"}),
+    ] {
+        for secret in [CONTEXT_KEY, WRITE_KEY] {
+            let session = open(&app, "alpha", secret).await;
+            let (status, body) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_learned_memory",
+                args.clone(),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{args} with the {}",
+                grant(secret)
+            );
+            assert_eq!(body["error"], "Tool is unavailable remotely", "{args}");
+        }
+    }
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_learned_memory",
+        json!({"action": "consolidate"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        ax_mcp::tools::reply_error_code("ax_learned_memory", &body["result"]),
+        Some(ax_mcp::tools::ErrorCode::Prohibited),
+        "{body}"
+    );
 }
 
 #[tokio::test]

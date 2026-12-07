@@ -725,6 +725,12 @@ enum Commands {
         #[command(subcommand)]
         action: commands::offline::OfflineCommand,
     },
+    /// Learned memory: status, consolidate, show, conflicts. Off by default
+    #[command(name = "learned-memory", long_about = help_text::LEARNED_MEMORY_LONG)]
+    LearnedMemory {
+        #[command(subcommand)]
+        action: commands::learned_memory::LearnedMemoryCommand,
+    },
     /// Local monthly budget plan, simulation, and thresholds
     Budget {
         #[command(subcommand)]
@@ -3475,6 +3481,7 @@ async fn async_main() {
             } => commands::agent::run_optimize(path, json).await,
         },
         Some(Commands::Offline { action }) => commands::offline::run(action).await,
+        Some(Commands::LearnedMemory { action }) => commands::learned_memory::run(action).await,
         Some(Commands::Budget { action }) => match action {
             Some(BudgetAction::Plan { json }) => commands::budget_cmd::run_plan(json, None).await,
             None => commands::budget_cmd::run_plan(false, None).await,
@@ -4020,6 +4027,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Pricing { .. }) => Some("pricing".into()),
         Some(Commands::Costs { .. }) => Some("costs".into()),
         Some(Commands::Offline { .. }) => Some("offline".into()),
+        Some(Commands::LearnedMemory { .. }) => Some("learned-memory".into()),
         Some(Commands::Budget { .. }) => Some("budget".into()),
         Some(Commands::Agent { .. }) => Some("agent".into()),
         Some(Commands::Schedule { .. }) => Some("schedule".into()),

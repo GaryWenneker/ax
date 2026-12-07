@@ -800,6 +800,28 @@ ax offline config --set retention_days=60 --unset sync_interval_seconds
 
 Settings live under `"offline"` in `ax.json` (see the [memory guide](/guides/memory/#offline-events)).
 
+### `ax learned-memory`
+
+Learned memory: knowledge derived from the project's confirmed memories and approved spec and plan revisions, with the exact revision of every source, in a separate store under `~/.ax/learned-memory/`. It is advisory: the sources stay authoritative, and nothing leaves the machine. Off by default; the machine turns it on in `~/.ax/config.json` with `"memoryProviders": {"enabled": true, "providers": {"learned": true}}`, and a project's `ax.json` may only turn it off. While it is off, only `status` works and the other subcommands fail with `prohibited` (exit 8). Every subcommand takes `--json`. The same operations are the `ax_learned_memory` MCP tool.
+
+| Subcommand | What it does |
+|---|---|
+| `status` | On or off with the warnings of the configuration, the limits in force, the project key and, when a store exists, its counts per record state, open conflicts, near-duplicates and the last run. Creates nothing |
+| `consolidate [--dry-run] [--refresh-all]` | Derives new and changed records from the sources, invalidates records whose source was deleted, disabled, rejected or superseded, links near-duplicates and opens conflicts. `--dry-run` reports without writing; `--refresh-all` recomputes every record from its sources. Exits 10 (`conflict`) while another run holds the project |
+| `show KNOWLEDGE_ID` | One record with its statement, verification, training eligibility, lineage (each source with its exact revision), conflicts and near-duplicates. A record you may not read is not found; an invalidated or quarantined record has no text |
+| `conflicts [--state open\|resolved]` | Contradictions between records, waiting for a person |
+| `conflicts resolve CONFLICT_ID --resolution TEXT` | Records how a conflict was decided, then recomputes the records' eligibility |
+
+```bash
+ax learned-memory status --json
+ax learned-memory consolidate --dry-run
+ax learned-memory show knw_0123456789abcdef
+ax learned-memory conflicts --state open
+ax learned-memory conflicts resolve cnf_0123 --resolution "kept the newer decision"
+```
+
+See [docs/LEARNED_MEMORY.md](https://github.com/GaryWenneker/ax/blob/main/docs/LEARNED_MEMORY.md) for what counts as verified, invalidation, quarantine and the limitations.
+
 ### `ax docs-catalog sync`
 
 Build `documentation-catalog` memories from an optional git wiki, `.docs/`, agent skills, and script READMEs, import them into `ax.db`, and run `ax sync`.

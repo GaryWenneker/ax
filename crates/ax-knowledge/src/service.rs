@@ -1,0 +1,905 @@
+//! The one service behind the surfaces (P06-R04, plan decision 10):
+//! `ax learned-memory` (ax-cli) and `ax_learned_memory` (ax-mcp) both call
+//! these functions, so the two answer the same way.
+//!
+//! | Action | Gate | Store | Writes |
+//! |---|---|---|---|
+//! | [`status`] | reported, never required | opened only when it exists | nothing |
+//! | [`consolidate`] | required | created when missing | records, lineage, events, runs |
+//! | [`show`] | required | opened only when it exists | nothing |
+//! | [`conflicts`] | required | opened only when it exists | nothing |
+//! | [`resolve_conflict`] | required | opened only when it exists | the resolution, then a refresh run |
+//!
+//! **Gate.** The engine does not read the config gate; every action but
+//! `status` checks it here first and is refused with `prohibited` while
+//! learned memory is off. `status` works when off: it reports the gate, its
+//! warnings and the limits, and a store summary only when a store already
+//! exists. It creates no store, no directory and no project identity.
+//!
+//! **Project key.** The replication id is not resolvable for a local
+//! checkout yet (P12), so the key is the per-database offline identity of
+//! the project `ax.db` ([`crate::project`]). `consolidate` creates that
+//! identity when the project has none (as the offline spool does); the other
+//! actions only read it, and a project without one has no store.
+//!
+//! **Caller.** The surface has already decided that the caller may use this
+//! project (the local server serves its own project; the remote server
+//! checks the project grant and, for `consolidate` and `resolve_conflict`,
+//! the admin grant). [`ServiceCaller`] carries what is left for the store's
+//! checked reads (T1): whether the caller may read memory at all, and its
+//! principal for owner-only records. Reads never use the unchecked store
+//! API, so a record the caller may not read is reported as not found and
+//! its text never leaves the store. Invalidated and quarantined records
+//! never carry text.
+//!
+//! Results are plain serde structs; the surfaces print them as JSON or as a
+//! short text.
+
+use std::path::{Path, PathBuf};
+
+use ax_memory::provider::CallerScope;
+use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
+
+use crate::config::{self, Gate, LoadedLimits, StoreLimits};
+use crate::engine::{consolidate as run_consolidation, RunOptions, RunReport};
+use crate::error::{KnowledgeError, Result};
+use crate::model::{now_ms, Conflict, ConflictState, KnowledgeRecord, LineageEntry, NearDuplicate};
+use crate::project::{canonical_root, resolve_project_key, KeySource, ProjectKey};
+use crate::sources::adapters::{all as all_sources, SourceOptions};
+use crate::store::{KnowledgeCaller, KnowledgeStore, StoreSummary, DB_FILE};
+
+/// Longest conflict resolution note, in characters.
+pub const MAX_RESOLUTION_CHARS: usize = 2000;
+
+/// Longest knowledge or conflict id a caller may pass, in bytes.
+const MAX_ID_BYTES: usize = 128;
+
+/// The `project_metadata` key of the offline project identity. The same key
+/// as `ax_memory::offline::project_identity`, which only has a creating
+/// accessor; `status` must read without creating.
+const OFFLINE_PROJECT_ID_KEY: &str = "offline_project_id";
+
+/// Where the machine config and the knowledge stores are. The surfaces use
+/// [`Locations::current`]; tests pass their own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Locations {
+    /// The machine config file (`<home>/.ax/config.json`), if any.
+    pub machine_config: Option<PathBuf>,
+    /// `<home>/.ax/learned-memory`; `None` without a home directory.
+    pub learned_memory_root: Option<PathBuf>,
+}
+
+impl Locations {
+    /// The machine's own locations (`ax_utils::paths::home_dir`, so
+    /// `AX_HOME_DIR` redirects them).
+    pub fn current() -> Self {
+        Self {
+            machine_config: config::machine_config_path(),
+            learned_memory_root: crate::store::learned_memory_root().ok(),
+        }
+    }
+
+    /// The knowledge directory of `project`.
+    pub fn knowledge_dir(&self, project: &ProjectKey) -> Result<PathBuf> {
+        self.learned_memory_root
+            .as_ref()
+            .map(|root| root.join(project.directory_name()).join("knowledge"))
+            .ok_or_else(|| KnowledgeError::Io("no home directory".into()))
+    }
+
+    /// The config gate for the project at `root`.
+    pub fn gate(&self, root: &Path) -> Gate {
+        config::gate_with(self.machine_config.as_deref(), root)
+    }
+
+    /// The store limits for the project at `root`.
+    pub fn limits(&self, root: &Path) -> LoadedLimits {
+        config::load_limits(self.machine_config.as_deref(), root)
+    }
+}
+
+/// Who calls, as far as the store's checked reads need to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceCaller {
+    /// The caller may read memory (`ax_memory::provider::CallerScope`).
+    pub may_read: bool,
+    /// The authenticated principal, for records only their owner may read.
+    /// `None` for the local user: memories written locally record no
+    /// author, so owner-only records stay hidden from every caller until
+    /// per-user ACLs arrive (P14).
+    pub principal: Option<String>,
+}
+
+impl ServiceCaller {
+    /// The local user of this checkout.
+    pub fn local() -> Self {
+        Self {
+            may_read: true,
+            principal: None,
+        }
+    }
+
+    /// An authenticated principal that may read memory.
+    pub fn principal(principal: impl Into<String>) -> Self {
+        Self {
+            may_read: true,
+            principal: Some(principal.into()),
+        }
+    }
+
+    /// The store caller for `project`. The project scope is the resolved
+    /// key itself: the surface has already authorised the caller for this
+    /// project.
+    pub fn for_project(&self, project: &ProjectKey) -> KnowledgeCaller {
+        KnowledgeCaller {
+            scope: CallerScope {
+                project_ids: vec![project.key.clone()],
+                may_read_memory: self.may_read,
+            },
+            principal: self.principal.clone(),
+        }
+    }
+
+    fn require_read(&self) -> Result<()> {
+        if self.may_read {
+            Ok(())
+        } else {
+            Err(KnowledgeError::Unauthorised(
+                "caller may not read memory".into(),
+            ))
+        }
+    }
+}
+
+/// The store limits in force, as reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitsView {
+    pub max_records: u64,
+    pub max_database_bytes: u64,
+    pub invalidated_retention_days: u64,
+    pub batch_size: u64,
+}
+
+impl From<StoreLimits> for LimitsView {
+    fn from(limits: StoreLimits) -> Self {
+        Self {
+            max_records: limits.max_records,
+            max_database_bytes: limits.max_database_bytes,
+            invalidated_retention_days: limits.invalidated_retention_days,
+            batch_size: limits.batch_size,
+        }
+    }
+}
+
+/// What `status` reports. Counts only, never statement text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatusReport {
+    /// Learned memory may run for this project.
+    pub enabled: bool,
+    /// What the gate and the limits ignored on the way.
+    pub warnings: Vec<String>,
+    pub limits: LimitsView,
+    /// The project key, when the project has one.
+    pub project_key: Option<String>,
+    pub key_source: Option<KeySource>,
+    /// Where the store is or would be. Surfaces that answer remote callers
+    /// leave it out.
+    pub store_path: Option<String>,
+    pub store_exists: bool,
+    /// Counts of the store, when it exists.
+    pub summary: Option<StoreSummary>,
+    /// Why there is no store summary, when there is none.
+    pub note: Option<String>,
+}
+
+/// What `consolidate` did (or, for a dry run, would do).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConsolidateResult {
+    pub project_key: String,
+    pub key_source: KeySource,
+    pub store_path: String,
+    pub report: RunReport,
+}
+
+/// One record the caller may read, with its lineage and links.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShowResult {
+    pub record: KnowledgeRecord,
+    pub lineage: Vec<LineageEntry>,
+    /// Conflicts of this record whose other side the caller may read.
+    pub conflicts: Vec<Conflict>,
+    /// Near-duplicate links whose other side the caller may read.
+    pub near_duplicates: Vec<NearDuplicate>,
+}
+
+/// Conflicts whose both sides the caller may read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictsResult {
+    pub state: Option<ConflictState>,
+    pub conflicts: Vec<Conflict>,
+}
+
+/// A resolved conflict and the refresh run that recomputed eligibility.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolveResult {
+    pub conflict: Conflict,
+    /// The report of the refresh run, when it ran.
+    pub refresh: Option<RunReport>,
+    /// Why the refresh did not run (for example `busy`). The resolution is
+    /// recorded either way; `consolidate --refresh-all` recomputes later.
+    pub refresh_error: Option<String>,
+}
+
+fn check_id(id: &str, what: &str) -> Result<()> {
+    if id.is_empty() || id.trim() != id || id.len() > MAX_ID_BYTES {
+        return Err(KnowledgeError::Invalid(format!(
+            "{what} must be a non-empty id of at most {MAX_ID_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// The offline project identity, if the project has one. Reads only.
+async fn existing_identity(pool: &SqlitePool) -> Result<Option<String>> {
+    let table: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_metadata'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if table.is_none() {
+        return Ok(None);
+    }
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM project_metadata WHERE key = ?1")
+            .bind(OFFLINE_PROJECT_ID_KEY)
+            .fetch_optional(pool)
+            .await?;
+    Ok(value.filter(|value| !value.is_empty() && value.trim() == value))
+}
+
+/// The project key without creating anything; `None` when the project has
+/// no identity yet (and so no store).
+async fn existing_key(pool: &SqlitePool, root: &Path) -> Result<Option<ProjectKey>> {
+    let Some(identity) = existing_identity(pool).await? else {
+        return Ok(None);
+    };
+    let alias = Some(canonical_root(root).to_string_lossy().into_owned());
+    ProjectKey::new(identity, KeySource::OfflineIdentity, alias).map(Some)
+}
+
+/// The store of the project, if it exists. Creates nothing.
+async fn existing_store(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    limits: StoreLimits,
+) -> Result<Option<(ProjectKey, KnowledgeStore)>> {
+    let Some(key) = existing_key(pool, root).await? else {
+        return Ok(None);
+    };
+    let dir = locations.knowledge_dir(&key)?;
+    Ok(KnowledgeStore::open_existing_at(&dir, &key, limits)
+        .await?
+        .map(|store| (key, store)))
+}
+
+/// `status` with the machine's own [`Locations`].
+pub async fn status(
+    root: &Path,
+    pool: Option<&SqlitePool>,
+    caller: &ServiceCaller,
+) -> Result<StatusReport> {
+    status_in(&Locations::current(), root, pool, caller).await
+}
+
+/// Whether learned memory is on for the project at `root`, the limits in
+/// force, and the store's counts when a store exists. Works while off.
+/// `pool` is the project `ax.db`, `None` when the project is not
+/// initialised. Writes nothing.
+pub async fn status_in(
+    locations: &Locations,
+    root: &Path,
+    pool: Option<&SqlitePool>,
+    caller: &ServiceCaller,
+) -> Result<StatusReport> {
+    let gate = locations.gate(root);
+    let loaded = locations.limits(root);
+    let mut warnings = gate.warnings.clone();
+    warnings.extend(loaded.warnings.iter().cloned());
+    let mut report = StatusReport {
+        enabled: gate.enabled,
+        warnings,
+        limits: loaded.limits.into(),
+        project_key: None,
+        key_source: None,
+        store_path: None,
+        store_exists: false,
+        summary: None,
+        note: None,
+    };
+    let Some(pool) = pool else {
+        report.note = Some("the project is not initialised (ax init); it has no store".into());
+        return Ok(report);
+    };
+    let Some(key) = existing_key(pool, root).await? else {
+        report.note = Some("the project has no identity yet; it has no store".into());
+        return Ok(report);
+    };
+    report.project_key = Some(key.key.clone());
+    report.key_source = Some(key.source);
+    let Ok(dir) = locations.knowledge_dir(&key) else {
+        report.note = Some("no home directory; no store can exist".into());
+        return Ok(report);
+    };
+    report.store_path = Some(dir.join(DB_FILE).to_string_lossy().into_owned());
+    match KnowledgeStore::open_existing_at(&dir, &key, loaded.limits).await? {
+        Some(store) => {
+            report.store_exists = true;
+            let summary = store.summary(&caller.for_project(&key)).await;
+            store.close().await;
+            report.summary = Some(summary?);
+        }
+        None => {
+            report.note = Some("no consolidation has run for this project yet".into());
+        }
+    }
+    Ok(report)
+}
+
+/// `consolidate` with the machine's own [`Locations`].
+pub async fn consolidate(
+    root: &Path,
+    pool: &SqlitePool,
+    options: RunOptions,
+    caller: &ServiceCaller,
+) -> Result<ConsolidateResult> {
+    consolidate_in(&Locations::current(), root, pool, options, caller).await
+}
+
+/// Run one consolidation of the project's sources into its store, creating
+/// the store when missing. `prohibited` while learned memory is off; `busy`
+/// when another run holds the project lock. The report holds counts only.
+///
+/// `_caller` is not consulted: the surface decides who may run this (the
+/// admin tier remotely); the parameter keeps every action the same shape.
+pub async fn consolidate_in(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    options: RunOptions,
+    _caller: &ServiceCaller,
+) -> Result<ConsolidateResult> {
+    locations.gate(root).require()?;
+    let limits = locations.limits(root).limits;
+    let key = resolve_project_key(pool, None, root).await?;
+    let dir = locations.knowledge_dir(&key)?;
+    let store = KnowledgeStore::open_at(&dir, &key, limits).await?;
+    let sources = all_sources(pool, SourceOptions::from_limits(&limits));
+    let outcome = run_consolidation(&store, &sources, options).await;
+    store.close().await;
+    Ok(ConsolidateResult {
+        project_key: key.key.clone(),
+        key_source: key.source,
+        store_path: dir.join(DB_FILE).to_string_lossy().into_owned(),
+        report: outcome?,
+    })
+}
+
+/// `show` with the machine's own [`Locations`].
+pub async fn show(
+    root: &Path,
+    pool: &SqlitePool,
+    knowledge_id: &str,
+    caller: &ServiceCaller,
+) -> Result<ShowResult> {
+    show_in(&Locations::current(), root, pool, knowledge_id, caller).await
+}
+
+/// One record with its lineage, conflicts and near-duplicates, through the
+/// store's checked reads. `not_found` when it does not exist or the caller
+/// may not read it (its existence is not disclosed).
+pub async fn show_in(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    knowledge_id: &str,
+    caller: &ServiceCaller,
+) -> Result<ShowResult> {
+    locations.gate(root).require()?;
+    check_id(knowledge_id, "knowledge id")?;
+    caller.require_read()?;
+    let limits = locations.limits(root).limits;
+    let Some((key, store)) = existing_store(locations, root, pool, limits).await? else {
+        return Err(not_found_record(knowledge_id));
+    };
+    let result = show_from(&store, &caller.for_project(&key), knowledge_id).await;
+    store.close().await;
+    result
+}
+
+fn not_found_record(knowledge_id: &str) -> KnowledgeError {
+    KnowledgeError::NotFound(format!("no knowledge record {knowledge_id}"))
+}
+
+async fn show_from(
+    store: &KnowledgeStore,
+    caller: &KnowledgeCaller,
+    knowledge_id: &str,
+) -> Result<ShowResult> {
+    let mut record = store
+        .read(caller, knowledge_id)
+        .await?
+        .ok_or_else(|| not_found_record(knowledge_id))?;
+    // The store already drops the text of these; never rely on it alone.
+    if !record.status.keeps_statement() {
+        record.statement = None;
+    }
+    let lineage = store.lineage(caller, knowledge_id).await?;
+    let conflicts = store
+        .conflicts(caller, None)
+        .await?
+        .into_iter()
+        .filter(|conflict| {
+            conflict.knowledge_a == knowledge_id || conflict.knowledge_b == knowledge_id
+        })
+        .collect();
+    let mut near_duplicates = Vec::new();
+    for link in store.near_duplicates_unchecked(knowledge_id).await? {
+        let other = if link.knowledge_a == knowledge_id {
+            link.knowledge_b.as_str()
+        } else {
+            link.knowledge_a.as_str()
+        };
+        if store.read(caller, other).await?.is_some() {
+            near_duplicates.push(link);
+        }
+    }
+    Ok(ShowResult {
+        record,
+        lineage,
+        conflicts,
+        near_duplicates,
+    })
+}
+
+/// `conflicts` with the machine's own [`Locations`].
+pub async fn conflicts(
+    root: &Path,
+    pool: &SqlitePool,
+    state: Option<ConflictState>,
+    caller: &ServiceCaller,
+) -> Result<ConflictsResult> {
+    conflicts_in(&Locations::current(), root, pool, state, caller).await
+}
+
+/// Conflicts in `state` (all when `None`) whose both sides the caller may
+/// read. Empty when the project has no store yet.
+pub async fn conflicts_in(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    state: Option<ConflictState>,
+    caller: &ServiceCaller,
+) -> Result<ConflictsResult> {
+    locations.gate(root).require()?;
+    caller.require_read()?;
+    let limits = locations.limits(root).limits;
+    let Some((key, store)) = existing_store(locations, root, pool, limits).await? else {
+        return Ok(ConflictsResult {
+            state,
+            conflicts: Vec::new(),
+        });
+    };
+    let found = store.conflicts(&caller.for_project(&key), state).await;
+    store.close().await;
+    Ok(ConflictsResult {
+        state,
+        conflicts: found?,
+    })
+}
+
+/// `resolve_conflict` with the machine's own [`Locations`].
+pub async fn resolve_conflict(
+    root: &Path,
+    pool: &SqlitePool,
+    conflict_id: &str,
+    resolution: &str,
+    caller: &ServiceCaller,
+) -> Result<ResolveResult> {
+    resolve_conflict_in(
+        &Locations::current(),
+        root,
+        pool,
+        conflict_id,
+        resolution,
+        caller,
+    )
+    .await
+}
+
+/// Record a person's resolution of a conflict whose both sides the caller
+/// may read, then run a refresh-only consolidation so the two records'
+/// eligibility is recomputed (P06-R03: the store only lifts `conflicted`).
+///
+/// The engine has no refresh of named records, so the refresh is a run with
+/// `refresh_all`: it recomputes every record that is not invalidated from
+/// its sources, which includes the two. When that run cannot happen (another
+/// run holds the lock, say) the resolution stays recorded and
+/// [`ResolveResult::refresh_error`] says why.
+pub async fn resolve_conflict_in(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    conflict_id: &str,
+    resolution: &str,
+    caller: &ServiceCaller,
+) -> Result<ResolveResult> {
+    locations.gate(root).require()?;
+    check_id(conflict_id, "conflict id")?;
+    caller.require_read()?;
+    let resolution = resolution.trim();
+    if resolution.is_empty() {
+        return Err(KnowledgeError::Invalid("resolution is required".into()));
+    }
+    if resolution.chars().count() > MAX_RESOLUTION_CHARS {
+        return Err(KnowledgeError::Invalid(format!(
+            "resolution must be at most {MAX_RESOLUTION_CHARS} characters"
+        )));
+    }
+    let limits = locations.limits(root).limits;
+    let Some((key, store)) = existing_store(locations, root, pool, limits).await? else {
+        return Err(not_found_conflict(conflict_id));
+    };
+    let outcome = resolve_on(&store, &key, pool, limits, conflict_id, resolution, caller).await;
+    store.close().await;
+    outcome
+}
+
+fn not_found_conflict(conflict_id: &str) -> KnowledgeError {
+    KnowledgeError::NotFound(format!("no conflict {conflict_id}"))
+}
+
+async fn resolve_on(
+    store: &KnowledgeStore,
+    key: &ProjectKey,
+    pool: &SqlitePool,
+    limits: StoreLimits,
+    conflict_id: &str,
+    resolution: &str,
+    caller: &ServiceCaller,
+) -> Result<ResolveResult> {
+    let visible = store.conflicts(&caller.for_project(key), None).await?;
+    if !visible
+        .iter()
+        .any(|conflict| conflict.conflict_id == conflict_id)
+    {
+        return Err(not_found_conflict(conflict_id));
+    }
+    let mut batch = store.batch(None).await?;
+    let conflict = batch
+        .resolve_conflict(conflict_id, resolution, now_ms())
+        .await?;
+    batch.commit().await?;
+
+    let sources = all_sources(pool, SourceOptions::from_limits(&limits));
+    let refresh_options = RunOptions {
+        refresh_all: true,
+        ..RunOptions::default()
+    };
+    let (refresh, refresh_error) = match run_consolidation(store, &sources, refresh_options).await {
+        Ok(report) => (Some(report), None),
+        Err(error) => (None, Some(error.to_string())),
+    };
+    Ok(ResolveResult {
+        conflict,
+        refresh,
+        refresh_error,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::KnowledgeStatus;
+    use crate::store::RecordFilter;
+    use serde_json::json;
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        db: ax_db::Database,
+        locations: Locations,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().join("project");
+            std::fs::create_dir_all(root.join(".ax")).expect("project");
+            let db = ax_db::Database::open(&root.join(".ax").join("ax.db"))
+                .await
+                .expect("ax.db");
+            let locations = Locations {
+                machine_config: Some(dir.path().join("config.json")),
+                learned_memory_root: Some(dir.path().join("home").join("learned-memory")),
+            };
+            Self { dir, db, locations }
+        }
+
+        fn root(&self) -> PathBuf {
+            self.dir.path().join("project")
+        }
+
+        fn pool(&self) -> &SqlitePool {
+            self.db.pool()
+        }
+
+        fn enable(&self) {
+            let config = json!({
+                "memoryProviders": { "enabled": true, "providers": { "learned": true } }
+            });
+            std::fs::write(
+                self.dir.path().join("config.json"),
+                serde_json::to_vec(&config).expect("json"),
+            )
+            .expect("config");
+        }
+
+        async fn memory(&self, id: &str, tags: &str, author: &str) {
+            sqlx::query(
+                "INSERT INTO memories
+                   (id, kind, title, body, tags, source, created_at, updated_at,
+                    status, enabled, trust_level, instruction_like, author)
+                 VALUES (?1, 'decision', ?2, ?3, ?4, 'manual', 10, 10,
+                         'active', 1, 'trusted', 0, ?5)",
+            )
+            .bind(id)
+            .bind(format!("Billing decision {id}"))
+            .bind(format!("Invoices for {id} are issued monthly in euros."))
+            .bind(tags)
+            .bind(author)
+            .execute(self.pool())
+            .await
+            .expect("insert memory");
+        }
+
+        async fn approved_spec(&self) {
+            ax_usage::ensure_hierarchy_schema(self.pool())
+                .await
+                .expect("hierarchy schema");
+            for sql in [
+                "INSERT INTO specs (id, project_id, title, markdown_path, created_at)
+                 VALUES ('s1', 'p', 'Billing', 'docs/specs/s1/SPEC.md', 1)",
+                "INSERT INTO spec_revisions
+                   (spec_id, version, status, body, content_hash, source, created_at)
+                 VALUES ('s1', 1, 'approved', 'Refunds are paid within ten days.', 'h1', 'create', 20)",
+            ] {
+                sqlx::query(sql)
+                    .execute(self.pool())
+                    .await
+                    .expect("insert spec");
+            }
+        }
+
+        async fn records(&self) -> Vec<KnowledgeRecord> {
+            let key = existing_key(self.pool(), &self.root())
+                .await
+                .expect("key")
+                .expect("identity");
+            let dir = self.locations.knowledge_dir(&key).expect("dir");
+            let store = KnowledgeStore::open_existing_at(&dir, &key, StoreLimits::default())
+                .await
+                .expect("open")
+                .expect("store exists");
+            let records = store
+                .records_unchecked(&RecordFilter {
+                    limit: 500,
+                    ..RecordFilter::default()
+                })
+                .await
+                .expect("records");
+            store.close().await;
+            records
+        }
+    }
+
+    fn statement_of<'a>(records: &'a [KnowledgeRecord], needle: &str) -> &'a KnowledgeRecord {
+        records
+            .iter()
+            .find(|record| {
+                record
+                    .statement
+                    .as_deref()
+                    .is_some_and(|text| text.contains(needle))
+            })
+            .unwrap_or_else(|| panic!("no record with {needle}"))
+    }
+
+    #[tokio::test]
+    async fn off_refuses_every_action_but_status_and_status_creates_nothing() {
+        let f = Fixture::new().await;
+        let caller = ServiceCaller::local();
+        f.memory("m1", "[]", "").await;
+
+        let refused = consolidate_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            RunOptions::default(),
+            &caller,
+        )
+        .await
+        .expect_err("off");
+        assert_eq!(refused.code(), "prohibited");
+        let refused = show_in(&f.locations, &f.root(), f.pool(), "knw_x", &caller)
+            .await
+            .expect_err("off");
+        assert_eq!(refused.code(), "prohibited");
+        let refused = conflicts_in(&f.locations, &f.root(), f.pool(), None, &caller)
+            .await
+            .expect_err("off");
+        assert_eq!(refused.code(), "prohibited");
+        let refused = resolve_conflict_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            "cfl_x",
+            "kept a",
+            &caller,
+        )
+        .await
+        .expect_err("off");
+        assert_eq!(refused.code(), "prohibited");
+
+        let report = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+            .await
+            .expect("status works when off");
+        assert!(!report.enabled);
+        assert!(!report.store_exists);
+        assert!(report.summary.is_none());
+        assert!(report.project_key.is_none());
+        assert_eq!(report.limits, LimitsView::from(StoreLimits::default()));
+        let uninitialised = status_in(&f.locations, &f.root(), None, &caller)
+            .await
+            .expect("status without ax.db");
+        assert!(uninitialised.note.is_some());
+
+        // Nothing was created: no store directory, no project identity.
+        assert!(!f.dir.path().join("home").exists());
+        assert_eq!(existing_identity(f.pool()).await.expect("read"), None);
+    }
+
+    #[tokio::test]
+    async fn on_consolidates_memories_and_approved_specs_into_records() {
+        let f = Fixture::new().await;
+        f.enable();
+        let caller = ServiceCaller::local();
+        f.memory("m1", "[]", "").await;
+        f.approved_spec().await;
+
+        let result = consolidate_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            RunOptions::default(),
+            &caller,
+        )
+        .await
+        .expect("consolidate");
+        assert_eq!(result.key_source, KeySource::OfflineIdentity);
+        assert!(result.report.created >= 2, "{:?}", result.report);
+        assert!(result.report.by_kind.contains_key("memory"));
+        assert!(result.report.by_kind.contains_key("spec_revision"));
+
+        let status = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+            .await
+            .expect("status");
+        assert!(status.enabled && status.store_exists);
+        assert_eq!(
+            status.project_key.as_deref(),
+            Some(result.project_key.as_str())
+        );
+        let summary = status.summary.expect("summary");
+        assert!(summary.records_by_status["active"] >= 2, "{summary:?}");
+
+        let records = f.records().await;
+        let memory = statement_of(&records, "monthly in euros");
+        let shown = show_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            &memory.knowledge_id,
+            &caller,
+        )
+        .await
+        .expect("show");
+        assert_eq!(shown.record.knowledge_id, memory.knowledge_id);
+        assert!(shown.record.statement.is_some());
+        assert_eq!(shown.lineage.len(), 1);
+        assert_eq!(shown.lineage[0].source.id, "m1");
+
+        let none = conflicts_in(&f.locations, &f.root(), f.pool(), None, &caller)
+            .await
+            .expect("conflicts");
+        assert!(none.conflicts.is_empty());
+
+        let missing = show_in(&f.locations, &f.root(), f.pool(), "knw_missing", &caller)
+            .await
+            .expect_err("missing");
+        assert_eq!(missing.code(), "not_found");
+        let missing = resolve_conflict_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            "cfl_missing",
+            "kept the newer one",
+            &caller,
+        )
+        .await
+        .expect_err("missing");
+        assert_eq!(missing.code(), "not_found");
+        let empty = resolve_conflict_in(&f.locations, &f.root(), f.pool(), "cfl_x", "  ", &caller)
+            .await
+            .expect_err("empty");
+        assert_eq!(empty.code(), "invalid");
+
+        // A second run changes nothing.
+        let again = consolidate_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            RunOptions::default(),
+            &caller,
+        )
+        .await
+        .expect("again");
+        assert_eq!(again.report.created, 0, "{:?}", again.report);
+    }
+
+    #[tokio::test]
+    async fn a_private_record_is_hidden_from_another_principal() {
+        let f = Fixture::new().await;
+        f.enable();
+        f.memory("mine", r#"["private"]"#, "alice").await;
+        consolidate_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            RunOptions::default(),
+            &ServiceCaller::local(),
+        )
+        .await
+        .expect("consolidate");
+        let records = f.records().await;
+        let private = statement_of(&records, "mine are issued");
+        assert_eq!(private.access.owner_only.as_deref(), Some("alice"));
+        assert_eq!(private.status, KnowledgeStatus::Active);
+
+        let id = private.knowledge_id.clone();
+        let shown = show_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            &id,
+            &ServiceCaller::principal("alice"),
+        )
+        .await
+        .expect("the owner reads it");
+        assert!(shown.record.statement.is_some());
+        for other in [ServiceCaller::principal("bob"), ServiceCaller::local()] {
+            let hidden = show_in(&f.locations, &f.root(), f.pool(), &id, &other)
+                .await
+                .expect_err("hidden");
+            assert_eq!(hidden.code(), "not_found");
+            assert!(!hidden.to_string().contains("issued"));
+        }
+        let blind = ServiceCaller {
+            may_read: false,
+            principal: Some("alice".into()),
+        };
+        let refused = show_in(&f.locations, &f.root(), f.pool(), &id, &blind)
+            .await
+            .expect_err("no read permission");
+        assert_eq!(refused.code(), "unauthorised");
+    }
+}

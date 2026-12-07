@@ -40,6 +40,8 @@
 //! - [`project`]: the project key (ADR-008).
 //! - [`config`]: the run-time gate and the store limits.
 //! - [`transfer`]: the external transfer rule.
+//! - [`service`]: the actions the surfaces call (status, consolidate, show,
+//!   conflicts, resolve), with the config gate and checked reads.
 //!
 //! The consolidation engine (P06-R03) lives in `engine`, the surfaces
 //! (`ax learned-memory`, `ax_learned_memory`) in ax-cli and ax-mcp (P06-R04).
@@ -51,6 +53,7 @@ pub mod error;
 pub mod model;
 pub mod project;
 pub mod schema;
+pub mod service;
 pub mod sources;
 pub mod store;
 pub mod transfer;
@@ -65,6 +68,11 @@ pub use model::{
     VerificationStatus, KNOWLEDGE_SCHEMA_VERSION,
 };
 pub use project::{resolve_project_key, KeySource, ProjectKey};
+pub use service::{
+    ConflictsResult, ConsolidateResult, LimitsView, Locations, ResolveResult, ServiceCaller,
+    ShowResult, StatusReport,
+};
+pub use sources::adapters::{all as all_sources, SourceOptions};
 pub use sources::{Authority, Cursor, Page, Source, SourceRecord, SourceScope};
 pub use store::{
     Batch, Checkpoint, KnowledgeCaller, KnowledgeStore, Manifest, RecordFilter, RunHandle, RunInfo,

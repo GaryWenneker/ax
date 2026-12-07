@@ -35,6 +35,7 @@ pub mod install;
 pub mod instructions_cmd;
 #[cfg(feature = "intelligence")]
 pub mod intelligence;
+pub mod learned_memory;
 pub mod lsp;
 pub mod mcp;
 pub mod memory;
