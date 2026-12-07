@@ -18,6 +18,12 @@
 //! The futures are boxed (as in `ax_memory::provider`) so the trait stays
 //! object safe without a new dependency.
 
+pub mod adapters;
+pub mod graph;
+pub mod memory;
+pub mod session;
+pub mod spec;
+
 use std::future::Future;
 use std::pin::Pin;
 
