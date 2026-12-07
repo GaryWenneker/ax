@@ -606,7 +606,7 @@
     },
     "P08": {
       "title": "Optional training runtime and MeMo research prototype",
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "steps": {
         "A": "NOT_STARTED",
         "B": "NOT_STARTED",
@@ -616,7 +616,11 @@
         "F": "NOT_STARTED",
         "G": "NOT_STARTED",
         "H": "NOT_STARTED"
-      }
+      },
+      "plan": "plans/P08-plan.md",
+      "owner_decisions": [
+        "OD-26"
+      ]
     },
     "P09": {
       "title": "Versioned memory model registry",
