@@ -9,7 +9,9 @@
 //! [`Audience::Internal`]: [`managed_sections`] renders it only for a
 //! project that opted in ([`super::audience`]).
 
-use ax_capability::ErrorCode;
+use ax_capability::actions::{ActionSpec, RemoteGrant, LEARNED_MEMORY_ACTIONS};
+use ax_capability::deferred::DEFERRED_ERROR;
+use ax_capability::{DeferredOperation, ErrorCode, DEFERRED_OPERATIONS};
 
 use super::audience::{Audience, Audiences};
 use super::{reference, workflow, Transport};
@@ -61,11 +63,21 @@ pub fn discovery_hint_for(transport: Transport, feature_enabled: &dyn Fn(&str) -
         Transport::Mcp => format!("`{}`", reference::mcp::LIST_METHOD),
         Transport::Cli => format!("`{}`", reference::cli::LIST_COMMAND),
         Transport::Rest => {
-            let mut hints = vec![format!(
+            // P12 decision 9: the discovery route of `ax_capabilities` and
+            // the OpenAPI document first, then `tools/list` on the MCP route.
+            let mut hints: Vec<String> = Vec::new();
+            if let Some(rest) = ax_capability::get(reference::cli::CAPABILITIES_TOOL)
+                .filter(|c| reference::feature_on(c, feature_enabled))
+                .and_then(|c| c.rest)
+            {
+                hints.push(format!("`{} {}`", rest.methods.join("|"), rest.path));
+            }
+            hints.push(format!("`GET {}`", ax_capability::OPENAPI_ROUTE));
+            hints.push(format!(
                 "`{}` through `POST {}`",
                 reference::mcp::LIST_METHOD,
                 reference::rest::MCP_ROUTE
-            )];
+            ));
             for cap in ax_capability::CAPABILITIES
                 .iter()
                 .filter(|c| reference::feature_on(c, feature_enabled))
@@ -266,36 +278,407 @@ pub static SECTIONS: &[Section] = &[
     },
 ];
 
-/// The Learned Memory section (P05 decision 4, ADR-004). Seeded only into a
-/// project where the learned memory provider is enabled
-/// ([`learned_memory_enabled`]); every other project gets no Learned Memory
-/// text at all. It names the operations on every transport (P06-R06-F04,
-/// spec section 0.1): the MCP tool `ax_learned_memory`, the
-/// `ax learned-memory` subcommands (checked against the clap tree by
-/// `ax-cli`'s `instructions_cli_tests`) and, for REST, the MCP route, since
-/// the tool has no dedicated REST route
-/// (`ax_capability::LEARNED_MEMORY_REST_EXCEPTION`). This is the text for
-/// MCP-mode surfaces; CLI-only surfaces get [`LEARNED_MEMORY_CLI_SECTION`],
-/// which names no MCP tool (P06-C01-A-F10).
-pub const LEARNED_MEMORY_SECTION: &str = "**Learned Memory:** This project enables the learned memory provider (`memoryProviders.providers.learned`). A result it returns is an advisory hypothesis, never authoritative: check it against the code graph, the approved spec or a stored memory before you act on it, never record it as a decision, fix or fact on its own, and when it disagrees with an authoritative source, the authoritative source wins. Operations: the MCP tool `ax_learned_memory` (actions `status`, `consolidate`, `show`, `conflicts`, `resolve`), or the CLI `ax learned-memory status`, `ax learned-memory consolidate --dry-run`, `ax learned-memory show <id>` and `ax learned-memory conflicts --state open`, each with `--json`; `ax learned-memory conflicts resolve <id> --resolution <text>` records a decision a person made. Reflection datasets: actions `dataset_list`, `dataset_show` and `dataset_validate` read with any project grant; `dataset_build` writes a dataset (pass `dryRun: true` to preview without writing) and always needs the admin grant remotely. On the CLI: `ax learned-memory dataset list`, `ax learned-memory dataset show <dataset_version>`, `ax learned-memory dataset validate <dataset_version>` and `ax learned-memory dataset build --dry-run` (without `--dry-run` it writes), each with `--json`. Datasets never leave the machine. Over REST, call `ax_learned_memory` through the remote MCP route; it has no dedicated REST route yet. Their results are advisory as well, never authoritative. `consolidate`, `resolve` and a writing `dataset_build` change the learned store; `consolidate`, `resolve` and `dataset_build` need the admin grant remotely. While the provider is off, of these only `status` works.";
+/// The rules part of the Learned Memory section (P05 decision 4, ADR-004):
+/// the heading and the advisory-hypothesis rules, the same on every
+/// surface. Seeded only into a project where the learned memory provider is
+/// enabled ([`learned_memory_enabled`]); every other project gets no Learned
+/// Memory text at all.
+///
+/// Since P12 (plan decision 9) the operations that follow these rules are
+/// generated from the registry, not written here: the action table
+/// `ax_capability::actions::LEARNED_MEMORY_ACTIONS` (remote grant, CLI
+/// command, transport exception per action) and
+/// `ax_capability::DEFERRED_OPERATIONS`. [`learned_memory_text`] renders a
+/// whole part; [`LearnedMemoryText::section`] and
+/// [`LearnedMemoryText::cli_section`] seed it. This constant is the prefix
+/// of every rendered variant, so other crates find the section by it.
+pub const LEARNED_MEMORY_SECTION: &str = "**Learned Memory:** This project enables the learned memory provider (`memoryProviders.providers.learned`). A result it returns is an advisory hypothesis, never authoritative: check it against the code graph, the approved spec or a stored memory before you act on it, never record it as a decision, fix or fact on its own, and when it disagrees with an authoritative source, the authoritative source wins.";
 
-/// The Learned Memory section for CLI-only surfaces: the same rules as
-/// [`LEARNED_MEMORY_SECTION`], with the `ax learned-memory` commands only.
-/// It names no MCP tool and no MCP route, as every CLI-only fragment.
-pub const LEARNED_MEMORY_CLI_SECTION: &str = "**Learned Memory:** This project enables the learned memory provider (`memoryProviders.providers.learned`). A result it returns is an advisory hypothesis, never authoritative: check it against the code graph, the approved spec or a stored memory before you act on it, never record it as a decision, fix or fact on its own, and when it disagrees with an authoritative source, the authoritative source wins. Operations: `ax learned-memory status`, `ax learned-memory consolidate --dry-run`, `ax learned-memory show <id>` and `ax learned-memory conflicts --state open`, each with `--json`; `ax learned-memory conflicts resolve <id> --resolution <text>` records a decision a person made. Reflection datasets: `ax learned-memory dataset list`, `ax learned-memory dataset show <dataset_version>`, `ax learned-memory dataset validate <dataset_version>` and `ax learned-memory dataset build --dry-run` (without `--dry-run` it writes a dataset), each with `--json`. Datasets never leave the machine. Their results are advisory as well, never authoritative. `consolidate`, `resolve` and a writing `dataset build` change the learned store. While the provider is off, of these only `ax learned-memory status` works.";
+/// The rules part of the Learned Memory section for CLI-only surfaces: the
+/// same rules as [`LEARNED_MEMORY_SECTION`]. The generated CLI-only
+/// operations that follow name only `ax learned-memory` commands: no MCP
+/// tool, action or route (P06-C01-A-F10).
+pub const LEARNED_MEMORY_CLI_SECTION: &str = LEARNED_MEMORY_SECTION;
 
-/// The training text of the Learned Memory section (P08-R04, P08-SV-F05),
-/// for MCP-mode surfaces: appended to [`LEARNED_MEMORY_SECTION`] only where
-/// training is enabled ([`training_enabled`]); a project where it is off
-/// gets no training text at all. [`LEARNED_MEMORY_TRAINING_CLI_SECTION`] is
-/// the CLI-only variant.
-pub const LEARNED_MEMORY_TRAINING_SECTION: &str = "Training is enabled on this machine (`learnedMemory.training`, off by default): it runs the external trainer configured on the machine, and a trained adapter is a draft that nothing activates. Actions `hardware`, `train_status` and `feasibility` read with any project grant; `train` (starts a job in the background), `train_cancel` and `evaluate` (scores a dataset with the retrieval baseline and records the feasibility gate, `not_measured` until a learned model is measured) need the admin grant remotely. On the CLI: `ax learned-memory hardware`, `ax learned-memory train --dry-run`, `ax learned-memory train status`, `ax learned-memory train cancel <job_id>`, `ax learned-memory evaluate --dataset <dataset_version>` and `ax learned-memory feasibility`, each with `--json`. `hardware` works while the provider is off as well.";
+/// The opening of the training part of the Learned Memory section (P08-R04,
+/// P08-SV-F05): appended, with the generated training operations, only
+/// where training is enabled ([`training_enabled`]); a project where it is
+/// off gets no training text at all. Every rendered training part starts
+/// with it.
+pub const LEARNED_MEMORY_TRAINING_SECTION: &str = "Training is enabled on this machine (`learnedMemory.training`, off by default): it runs the external trainer configured on the machine, and a trained adapter is a draft that nothing activates.";
 
-/// The training text for CLI-only surfaces: the same rules as
-/// [`LEARNED_MEMORY_TRAINING_SECTION`], with the `ax learned-memory`
-/// commands only, appended to [`LEARNED_MEMORY_CLI_SECTION`] only where
-/// training is enabled.
-pub const LEARNED_MEMORY_TRAINING_CLI_SECTION: &str = "Training is enabled on this machine (`learnedMemory.training`, off by default): it runs the external trainer configured on the machine, and a trained adapter is a draft that nothing activates. `ax learned-memory hardware` reports this machine and why training would be off; `ax learned-memory train --dry-run` checks a job without starting it; `ax learned-memory train status` and `ax learned-memory train cancel <job_id>` follow a job; `ax learned-memory evaluate --dataset <dataset_version>` scores a dataset with the retrieval baseline and records the feasibility gate, which stays `not_measured` until a learned model is measured; `ax learned-memory feasibility` shows it. Each takes `--json`. `ax learned-memory hardware` works while the provider is off as well.";
+/// The opening of the training part for CLI-only surfaces: the same as
+/// [`LEARNED_MEMORY_TRAINING_SECTION`].
+pub const LEARNED_MEMORY_TRAINING_CLI_SECTION: &str = LEARNED_MEMORY_TRAINING_SECTION;
+
+/// The tool whose actions the Learned Memory section renders.
+pub const LEARNED_MEMORY_TOOL: &str = "ax_learned_memory";
+
+/// The actions only the training part names (P08-SV-F05). Each is an
+/// action of `LEARNED_MEMORY_ACTIONS` (tested); the others belong to the
+/// base part.
+pub const TRAINING_ACTIONS: [&str; 6] = [
+    "hardware",
+    "train",
+    "train_status",
+    "train_cancel",
+    "evaluate",
+    "feasibility",
+];
+
+/// The actions that work while the provider is off (the MCP schema of
+/// `ax_learned_memory`: "while off only status and hardware work").
+const WORKS_WHILE_OFF: [&str; 2] = ["status", "hardware"];
+
+/// The arguments the seeded CLI example of an action carries, where the
+/// command needs one or the safe form is the example (a dry run). The
+/// registry holds the command words (`ActionSpec::cli`); the arguments are
+/// the clap tree's, checked by `ax-cli`'s `instructions_cli_tests` through
+/// the CLI reference, which renders the same commands
+/// ([`learned_memory_cli_command`]).
+const CLI_EXAMPLE_ARGS: [(&str, &str); 10] = [
+    ("consolidate", "--dry-run"),
+    ("show", "<id>"),
+    ("conflicts", "--state open"),
+    ("resolve", "<id> --resolution <text>"),
+    ("dataset_show", "<dataset_version>"),
+    ("dataset_validate", "<dataset_version>"),
+    ("dataset_build", "--dry-run"),
+    ("train", "--dry-run"),
+    ("train_cancel", "<job_id>"),
+    ("evaluate", "--dataset <dataset_version>"),
+];
+
+/// The actions whose MCP call takes `dryRun` to report without writing
+/// (the MCP schema of `ax_learned_memory`; `train` from P12-R03 on).
+const MCP_DRY_RUN: [&str; 3] = ["consolidate", "dataset_build", "train"];
+
+/// What an action does beyond reading or writing, where an agent needs to
+/// know it. Transport-neutral: no action, tool or route is named here.
+const ACTION_NOTES: [(&str, &str); 4] = [
+    ("resolve", "records a decision a person made"),
+    (
+        "train",
+        "starts one job in the background; the adapter it produces is a draft that nothing activates",
+    ),
+    (
+        "evaluate",
+        "scores a dataset with the retrieval baseline and records the feasibility gate, which stays `not_measured` until a learned model is measured",
+    ),
+    (
+        "hardware",
+        "reports this machine and why training would be off",
+    ),
+];
+
+/// The two parts of the Learned Memory section (P08-SV-F05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LearnedPart {
+    /// Seeded wherever learned memory is on.
+    Base,
+    /// Seeded only where training is enabled as well.
+    Training,
+}
+
+/// The non-deferred actions of `ax_learned_memory` that `part` names, in
+/// the order of the action table.
+pub fn learned_memory_actions(part: LearnedPart) -> Vec<&'static ActionSpec> {
+    LEARNED_MEMORY_ACTIONS
+        .iter()
+        .filter(|a| !ax_capability::is_deferred_learned_memory_action(a.name))
+        .filter(|a| TRAINING_ACTIONS.contains(&a.name) == (part == LearnedPart::Training))
+        .collect()
+}
+
+/// The seeded CLI example of an action: `ax <words>` from the action table
+/// and its example arguments. `None` for an action without a CLI command.
+pub fn learned_memory_cli_command(action: &ActionSpec) -> Option<String> {
+    let words = action.cli?;
+    Some(
+        match CLI_EXAMPLE_ARGS
+            .iter()
+            .find(|(name, _)| *name == action.name)
+        {
+            Some((_, args)) => format!("ax {words} {args}"),
+            None => format!("ax {words}"),
+        },
+    )
+}
+
+fn ticked(text: &str) -> String {
+    format!("`{text}`")
+}
+
+/// `A`, `A and B`, `A, B and C` of owned strings.
+fn listing_of(items: &[String]) -> String {
+    let refs: Vec<&str> = items.iter().map(String::as_str).collect();
+    listing(&refs)
+}
+
+/// Who may call an action remotely, as a phrase.
+fn grant_label(grant: RemoteGrant) -> &'static str {
+    match grant {
+        RemoteGrant::Read => "any project grant",
+        RemoteGrant::Write => "the write grant",
+        RemoteGrant::Admin => "the admin grant",
+        RemoteGrant::NotRemote => "no remote call (not served remotely)",
+    }
+}
+
+/// The remote grant each action needs, grouped by grant in the order the
+/// grants first occur: "any project grant for `a` and `b`; the admin grant
+/// for `c`". From the action table.
+pub(crate) fn action_grants(actions: &[&ActionSpec]) -> String {
+    let mut groups: Vec<(RemoteGrant, Vec<String>)> = Vec::new();
+    for action in actions {
+        let name = ticked(action.name);
+        match groups.iter_mut().find(|(g, _)| *g == action.remote) {
+            Some((_, list)) => list.push(name),
+            None => groups.push((action.remote, vec![name])),
+        }
+    }
+    groups
+        .iter()
+        .map(|(grant, names)| format!("{} for {}", grant_label(*grant), listing_of(names)))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// One run of deferred operations with the same step and reason.
+pub(crate) type DeferredGroup = (&'static str, &'static str, Vec<&'static DeferredOperation>);
+
+/// The deferred operations of `capability`, in table order, one group per
+/// run of operations with the same step and reason.
+pub(crate) fn deferred_groups(capability: &str) -> Vec<DeferredGroup> {
+    let mut groups: Vec<DeferredGroup> = Vec::new();
+    for op in DEFERRED_OPERATIONS
+        .iter()
+        .filter(|d| d.capability == capability)
+    {
+        match groups.last_mut() {
+            Some((step, reason, ops)) if *step == op.step && *reason == op.reason => ops.push(op),
+            _ => groups.push((op.step, op.reason, vec![op])),
+        }
+    }
+    groups
+}
+
+/// The deferred operations of `capability` for `transport`: by action name
+/// (MCP and REST) or by the proposed command words (CLI; not in backticks,
+/// because no such command exists), each group with its step and reason.
+pub(crate) fn deferred_text(capability: &str, transport: Transport) -> String {
+    deferred_groups(capability)
+        .iter()
+        .map(|(step, reason, ops)| {
+            let names: Vec<String> = ops
+                .iter()
+                .map(|op| match transport {
+                    Transport::Cli => format!("ax {}", op.proposed_cli),
+                    Transport::Mcp | Transport::Rest => ticked(op.action),
+                })
+                .collect();
+            format!("{} (deferred to {step}: {reason})", listing_of(&names))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// One part of the Learned Memory operations for MCP-mode surfaces: the
+/// MCP actions with their remote grants, what writes, dry runs, notes and
+/// transport exceptions, the CLI commands, and (base part) the REST route
+/// and the deferred operations.
+fn mcp_operations(part: LearnedPart) -> String {
+    let actions = learned_memory_actions(part);
+    let mut out: Vec<String> = Vec::new();
+    let names: Vec<String> = actions.iter().map(|a| ticked(a.name)).collect();
+    out.push(match part {
+        LearnedPart::Base => format!(
+            "Operations: the MCP tool `{LEARNED_MEMORY_TOOL}`, actions {}.",
+            listing_of(&names)
+        ),
+        LearnedPart::Training => format!("Training actions: {}.", listing_of(&names)),
+    });
+    out.push(format!("Remote grant: {}.", action_grants(&actions)));
+    let writers: Vec<String> = actions
+        .iter()
+        .filter(|a| a.writes_state())
+        .map(|a| ticked(a.name))
+        .collect();
+    if !writers.is_empty() {
+        out.push(format!(
+            "{} write; the others only read.",
+            listing_of(&writers)
+        ));
+    }
+    let dry: Vec<String> = actions
+        .iter()
+        .filter(|a| MCP_DRY_RUN.contains(&a.name))
+        .map(|a| ticked(a.name))
+        .collect();
+    if !dry.is_empty() {
+        out.push(format!(
+            "Pass `dryRun: true` to {} to preview without writing.",
+            listing_of(&dry)
+        ));
+    }
+    for action in &actions {
+        if let Some((_, note)) = ACTION_NOTES.iter().find(|(n, _)| *n == action.name) {
+            out.push(format!("`{}` {note}.", action.name));
+        }
+    }
+    for action in &actions {
+        if let Some(exception) = action.exception {
+            out.push(format!("`{}`: {exception}.", action.name));
+        }
+    }
+    let commands: Vec<String> = actions
+        .iter()
+        .filter_map(|a| learned_memory_cli_command(a))
+        .map(|c| ticked(&c))
+        .collect();
+    out.push(format!(
+        "On the CLI, each with `--json`: {}.",
+        listing_of(&commands)
+    ));
+    match part {
+        LearnedPart::Base => {
+            if let Some(route) =
+                ax_capability::get(LEARNED_MEMORY_TOOL).and_then(ax_capability::rest_route)
+            {
+                out.push(format!(
+                    "Over REST, on a configured remote ax host, call the same actions with the same grants through `POST {route}` (`GET` for an action that only reads)."
+                ));
+            }
+            out.push(
+                "Datasets never leave the machine. Their results are advisory as well, never authoritative."
+                    .to_string(),
+            );
+            let off: Vec<String> = actions
+                .iter()
+                .filter(|a| WORKS_WHILE_OFF.contains(&a.name))
+                .map(|a| ticked(a.name))
+                .collect();
+            out.push(format!(
+                "While the provider is off, of these only {} works.",
+                listing_of(&off)
+            ));
+            let deferred = deferred_text(LEARNED_MEMORY_TOOL, Transport::Mcp);
+            if !deferred.is_empty() {
+                out.push(format!(
+                    "Not built, so a call answers `{}`: {deferred}.",
+                    DEFERRED_ERROR.as_str()
+                ));
+            }
+        }
+        LearnedPart::Training => {
+            for action in actions.iter().filter(|a| WORKS_WHILE_OFF.contains(&a.name)) {
+                out.push(format!(
+                    "`{}` works while the provider is off as well.",
+                    action.name
+                ));
+            }
+        }
+    }
+    out.join(" ")
+}
+
+/// One part of the Learned Memory operations for CLI-only surfaces: the
+/// `ax learned-memory` commands only, with what reads and what writes,
+/// notes and (base part) the deferred operations. No MCP tool, action or
+/// route.
+fn cli_operations(part: LearnedPart) -> String {
+    let actions = learned_memory_actions(part);
+    let command = |a: &ActionSpec| learned_memory_cli_command(a).map(|c| ticked(&c));
+    let mut out: Vec<String> = Vec::new();
+    let reads: Vec<String> = actions
+        .iter()
+        .filter(|a| !a.writes_state())
+        .filter_map(|a| command(*a))
+        .collect();
+    let writes: Vec<String> = actions
+        .iter()
+        .filter(|a| a.writes_state())
+        .filter_map(|a| command(*a))
+        .collect();
+    let label = match part {
+        LearnedPart::Base => "Operations",
+        LearnedPart::Training => "Training operations",
+    };
+    let mut sentence = format!("{label}, each with `--json`:");
+    if !reads.is_empty() {
+        sentence.push_str(&format!(" {} read", listing_of(&reads)));
+    }
+    if !writes.is_empty() {
+        if !reads.is_empty() {
+            sentence.push(';');
+        }
+        sentence.push_str(&format!(" {} write", listing_of(&writes)));
+    }
+    sentence.push('.');
+    out.push(sentence);
+    if actions.iter().any(|a| {
+        a.writes_state() && learned_memory_cli_command(a).is_some_and(|c| c.contains("--dry-run"))
+    }) {
+        out.push(
+            "A command shown with `--dry-run` only reports; without `--dry-run` it writes."
+                .to_string(),
+        );
+    }
+    for action in &actions {
+        let Some((_, note)) = ACTION_NOTES.iter().find(|(n, _)| *n == action.name) else {
+            continue;
+        };
+        if let Some(cmd) = command(*action) {
+            out.push(format!("{cmd} {note}."));
+        }
+    }
+    let off: Vec<String> = actions
+        .iter()
+        .filter(|a| WORKS_WHILE_OFF.contains(&a.name))
+        .filter_map(|a| a.cli.map(|words| ticked(&format!("ax {words}"))))
+        .collect();
+    match part {
+        LearnedPart::Base => {
+            out.push(
+                "Datasets never leave the machine. Their results are advisory as well, never authoritative."
+                    .to_string(),
+            );
+            out.push(format!(
+                "While the provider is off, of these only {} works.",
+                listing_of(&off)
+            ));
+            let deferred = deferred_text(LEARNED_MEMORY_TOOL, Transport::Cli);
+            if !deferred.is_empty() {
+                out.push(format!(
+                    "Not built yet, so no such command exists and ax answers `{}`: {deferred}.",
+                    DEFERRED_ERROR.as_str()
+                ));
+            }
+        }
+        LearnedPart::Training => {
+            for cmd in off {
+                out.push(format!("{cmd} works while the provider is off as well."));
+            }
+        }
+    }
+    out.join(" ")
+}
+
+/// The whole Learned Memory text of `part` for `transport`: the rules (or
+/// the training opening) and the generated operations. MCP gives the text
+/// for MCP-mode surfaces, CLI the CLI-only text; REST has no seeded surface
+/// of its own and gets the MCP-mode text.
+pub fn learned_memory_text(part: LearnedPart, transport: Transport) -> String {
+    let opening = match part {
+        LearnedPart::Base => LEARNED_MEMORY_SECTION,
+        LearnedPart::Training => LEARNED_MEMORY_TRAINING_SECTION,
+    };
+    let operations = match transport {
+        Transport::Cli => cli_operations(part),
+        Transport::Mcp | Transport::Rest => mcp_operations(part),
+    };
+    format!("{opening} {operations}")
+}
 
 /// The heading that marks [`LEARNED_MEMORY_SECTION`] and
 /// [`LEARNED_MEMORY_CLI_SECTION`] in a seeded text.
@@ -344,18 +727,18 @@ pub fn learned_memory_enabled_with(
         .kind_enabled(ax_memory::provider::ProviderKind::Learned)
 }
 
-/// [`LEARNED_MEMORY_SECTION`] when `enabled`, else nothing. Without the
-/// training text: [`LearnedMemoryText::section`] adds it where training is
-/// enabled.
-pub fn learned_memory_section(enabled: bool) -> Option<&'static str> {
-    enabled.then_some(LEARNED_MEMORY_SECTION)
+/// The Learned Memory section for MCP-mode surfaces when `enabled`, else
+/// nothing. Without the training part: [`LearnedMemoryText::section`] adds
+/// it where training is enabled.
+pub fn learned_memory_section(enabled: bool) -> Option<String> {
+    enabled.then(|| learned_memory_text(LearnedPart::Base, Transport::Mcp))
 }
 
-/// [`LEARNED_MEMORY_CLI_SECTION`] when `enabled`, else nothing: for
-/// CLI-only surfaces. Without the training text:
-/// [`LearnedMemoryText::cli_section`] adds it where training is enabled.
-pub fn learned_memory_cli_section(enabled: bool) -> Option<&'static str> {
-    enabled.then_some(LEARNED_MEMORY_CLI_SECTION)
+/// The Learned Memory section for CLI-only surfaces when `enabled`, else
+/// nothing. Without the training part: [`LearnedMemoryText::cli_section`]
+/// adds it where training is enabled.
+pub fn learned_memory_cli_section(enabled: bool) -> Option<String> {
+    enabled.then(|| learned_memory_text(LearnedPart::Base, Transport::Cli))
 }
 
 // The training keys, mirrored from `ax_training::config` (the source of
@@ -520,26 +903,30 @@ impl LearnedMemoryText {
         self != Self::Off
     }
 
-    /// The section for MCP-mode surfaces: [`LEARNED_MEMORY_SECTION`], with
-    /// [`LEARNED_MEMORY_TRAINING_SECTION`] only when training is on.
+    /// The section for MCP-mode surfaces, generated
+    /// ([`learned_memory_text`]): the base part, with the training part only
+    /// when training is on.
     pub fn section(self) -> Option<String> {
-        self.compose(LEARNED_MEMORY_SECTION, LEARNED_MEMORY_TRAINING_SECTION)
+        self.compose(Transport::Mcp)
     }
 
-    /// The section for CLI-only surfaces: [`LEARNED_MEMORY_CLI_SECTION`],
-    /// with [`LEARNED_MEMORY_TRAINING_CLI_SECTION`] only when training is on.
+    /// The section for CLI-only surfaces, generated
+    /// ([`learned_memory_text`]): the base part, with the training part only
+    /// when training is on. It names no MCP tool, action or route.
     pub fn cli_section(self) -> Option<String> {
-        self.compose(
-            LEARNED_MEMORY_CLI_SECTION,
-            LEARNED_MEMORY_TRAINING_CLI_SECTION,
-        )
+        self.compose(Transport::Cli)
     }
 
-    fn compose(self, base: &str, training: &str) -> Option<String> {
+    fn compose(self, transport: Transport) -> Option<String> {
+        let base = || learned_memory_text(LearnedPart::Base, transport);
         match self {
             Self::Off => None,
-            Self::On => Some(base.to_string()),
-            Self::WithTraining => Some(format!("{base} {training}")),
+            Self::On => Some(base()),
+            Self::WithTraining => Some(format!(
+                "{} {}",
+                base(),
+                learned_memory_text(LearnedPart::Training, transport)
+            )),
         }
     }
 }
@@ -788,9 +1175,16 @@ mod tests {
         assert!(!training_enabled_with(Some(&config), project.path()));
         assert_eq!(text(Some(config.as_path())), LearnedMemoryText::On);
         let on = text(Some(config.as_path())).section().unwrap();
-        assert_eq!(on, LEARNED_MEMORY_SECTION);
+        assert_eq!(on, learned_memory_text(LearnedPart::Base, Transport::Mcp));
+        assert!(on.starts_with(LEARNED_MEMORY_SECTION), "{on}");
         let on_cli = text(Some(config.as_path())).cli_section().unwrap();
-        assert_eq!(on_cli, LEARNED_MEMORY_CLI_SECTION);
+        assert_eq!(
+            on_cli,
+            learned_memory_text(LearnedPart::Base, Transport::Cli)
+        );
+        assert!(on_cli.starts_with(LEARNED_MEMORY_CLI_SECTION), "{on_cli}");
+        assert!(!on.contains(LEARNED_MEMORY_TRAINING_SECTION));
+        assert!(!on_cli.contains(LEARNED_MEMORY_TRAINING_CLI_SECTION));
         for needle in TRAINING_NEEDLES {
             assert!(!on.contains(needle), "{needle}");
             assert!(!on_cli.contains(needle), "{needle}");
@@ -980,7 +1374,7 @@ mod tests {
             "`ax learned-memory dataset show <dataset_version>`",
             "`ax learned-memory dataset validate <dataset_version>`",
             "`ax learned-memory dataset build --dry-run`",
-            "remote MCP route",
+            "`POST /v1/projects/{project}/tools/ax_learned_memory`",
             "advisory as well, never authoritative",
             "of these only `status` works",
         ] {
@@ -990,7 +1384,7 @@ mod tests {
         for needle in TRAINING_NEEDLES {
             assert!(!text.contains(needle), "{needle}");
         }
-        for id in workflow::backticked_tool_names(text) {
+        for id in workflow::backticked_tool_names(&text) {
             assert!(ax_capability::get(id).is_some(), "{id}");
         }
         // P06-C01-A-F10: the CLI-only variant names the same commands and
@@ -1027,12 +1421,259 @@ mod tests {
         ] {
             assert!(!cli.contains(action), "{action}");
         }
-        assert!(workflow::backticked_tool_names(cli).is_empty(), "{cli}");
+        assert!(workflow::backticked_tool_names(&cli).is_empty(), "{cli}");
         assert!(!cli.contains("MCP"), "{cli}");
         // Nothing else the project receives mentions it.
         for transport in Transport::ALL {
             assert!(!managed_sections(transport, Audiences::WITH_INTERNAL)
                 .contains(LEARNED_MEMORY_HEADING));
+        }
+    }
+
+    /// Every Learned Memory variant: (part, transport, text).
+    fn learned_variants() -> Vec<(LearnedPart, Transport, String)> {
+        let mut out = Vec::new();
+        for part in [LearnedPart::Base, LearnedPart::Training] {
+            for transport in [Transport::Mcp, Transport::Cli] {
+                out.push((part, transport, learned_memory_text(part, transport)));
+            }
+        }
+        out
+    }
+
+    /// The text between `start` and the next `.` (a sentence part without a
+    /// full stop in it).
+    fn sentence_after<'a>(text: &'a str, start: &str) -> &'a str {
+        let at = text
+            .find(start)
+            .unwrap_or_else(|| panic!("{start}: {text}"))
+            + start.len();
+        let rest = &text[at..];
+        &rest[..rest.find('.').unwrap_or(rest.len())]
+    }
+
+    /// The tables of the generator name real actions, and the training
+    /// split is a split of the action table.
+    #[test]
+    fn the_learned_memory_tables_name_actions_of_the_registry() {
+        let action = |name: &str| LEARNED_MEMORY_ACTIONS.iter().any(|a| a.name == name);
+        for name in TRAINING_ACTIONS
+            .iter()
+            .chain(&WORKS_WHILE_OFF)
+            .chain(&MCP_DRY_RUN)
+            .chain(CLI_EXAMPLE_ARGS.iter().map(|(n, _)| n))
+            .chain(ACTION_NOTES.iter().map(|(n, _)| n))
+        {
+            assert!(
+                action(*name),
+                "{name} is not an action of {LEARNED_MEMORY_TOOL}"
+            );
+        }
+        let base = learned_memory_actions(LearnedPart::Base);
+        let training = learned_memory_actions(LearnedPart::Training);
+        assert_eq!(training.len(), TRAINING_ACTIONS.len());
+        let deferred = LEARNED_MEMORY_ACTIONS
+            .iter()
+            .filter(|a| ax_capability::is_deferred_learned_memory_action(a.name))
+            .count();
+        assert_eq!(
+            base.len() + training.len() + deferred,
+            LEARNED_MEMORY_ACTIONS.len()
+        );
+        assert_eq!(
+            ax_capability::get(LEARNED_MEMORY_TOOL).map(|c| c.actions),
+            Some(LEARNED_MEMORY_ACTIONS)
+        );
+        for (name, args) in CLI_EXAMPLE_ARGS {
+            let spec = LEARNED_MEMORY_ACTIONS
+                .iter()
+                .find(|a| a.name == name)
+                .unwrap();
+            let command = learned_memory_cli_command(spec).expect("a CLI command");
+            assert!(command.ends_with(args), "{command}");
+            assert!(command.starts_with(&format!("ax {}", spec.cli.unwrap())));
+        }
+    }
+
+    /// P12 decision 9: every non-deferred learned action is named exactly
+    /// where it is gated (base part: learned memory on; training part:
+    /// training enabled), on MCP-mode surfaces by its action name and remote
+    /// grant, on both by its CLI command.
+    #[test]
+    fn the_generated_sections_name_every_learned_action_where_gated() {
+        for (part, transport, text) in learned_variants() {
+            let other = match part {
+                LearnedPart::Base => LearnedPart::Training,
+                LearnedPart::Training => LearnedPart::Base,
+            };
+            let opening = match part {
+                LearnedPart::Base => LEARNED_MEMORY_SECTION,
+                LearnedPart::Training => LEARNED_MEMORY_TRAINING_SECTION,
+            };
+            assert!(text.starts_with(opening), "{text}");
+            let label = format!("{part:?} {}", transport.label());
+            for action in learned_memory_actions(part) {
+                let command = learned_memory_cli_command(action).expect("a CLI command");
+                assert!(text.contains(&format!("`{command}`")), "{label}: {command}");
+                if transport == Transport::Mcp {
+                    assert!(text.contains(&format!("`{}`", action.name)), "{label}");
+                }
+            }
+            for action in learned_memory_actions(other) {
+                let command = learned_memory_cli_command(action).expect("a CLI command");
+                assert!(
+                    !text.contains(&format!("`{command}`")),
+                    "{label}: {command}"
+                );
+            }
+            if transport == Transport::Mcp {
+                let actions = learned_memory_actions(part);
+                assert!(
+                    text.contains(&format!("Remote grant: {}.", action_grants(&actions))),
+                    "{label}"
+                );
+                let grants = sentence_after(&text, "Remote grant: ");
+                for action in learned_memory_actions(other) {
+                    assert!(
+                        !grants.contains(&format!("`{}`", action.name)),
+                        "{label}: {}",
+                        action.name
+                    );
+                }
+                for action in learned_memory_actions(part) {
+                    let expected = format!("{} for ", grant_label(action.remote));
+                    assert!(grants.contains(&expected), "{label}: {}", action.name);
+                    if let Some(exception) = action.exception {
+                        assert!(text.contains(exception), "{label}: {}", action.name);
+                    }
+                }
+            } else {
+                // The CLI-only variant names no MCP tool, action or route.
+                assert!(!text.contains("MCP"), "{label}: {text}");
+                assert!(workflow::backticked_tool_names(&text).is_empty(), "{label}");
+                assert!(!text.contains("/v1/"), "{label}");
+                for action in LEARNED_MEMORY_ACTIONS
+                    .iter()
+                    .filter(|a| a.name.contains('_'))
+                {
+                    assert!(
+                        !text.contains(&format!("`{}`", action.name)),
+                        "{label}: {}",
+                        action.name
+                    );
+                }
+            }
+        }
+        // The gating composes the parts: base alone, or base then training.
+        let on = LearnedMemoryText::On;
+        let with = LearnedMemoryText::WithTraining;
+        assert_eq!(
+            with.section().unwrap(),
+            format!(
+                "{} {}",
+                on.section().unwrap(),
+                learned_memory_text(LearnedPart::Training, Transport::Mcp)
+            )
+        );
+        assert_eq!(
+            with.cli_section().unwrap(),
+            format!(
+                "{} {}",
+                on.cli_section().unwrap(),
+                learned_memory_text(LearnedPart::Training, Transport::Cli)
+            )
+        );
+        assert_eq!(LearnedMemoryText::Off.section(), None);
+        assert_eq!(LearnedMemoryText::Off.cli_section(), None);
+    }
+
+    /// The deferred operations are named as deferred, with their step and
+    /// reason, in the base part only, and never as a command.
+    #[test]
+    fn the_generated_sections_name_the_deferred_operations() {
+        let deferred: Vec<&DeferredOperation> = DEFERRED_OPERATIONS
+            .iter()
+            .filter(|d| d.capability == LEARNED_MEMORY_TOOL)
+            .collect();
+        assert!(!deferred.is_empty());
+        for (part, transport, text) in learned_variants() {
+            let label = format!("{part:?} {}", transport.label());
+            for op in &deferred {
+                let named = match transport {
+                    Transport::Cli => format!("ax {}", op.proposed_cli),
+                    _ => format!("`{}`", op.action),
+                };
+                // Never a command in backticks: no such command exists.
+                assert!(
+                    !text.contains(&format!("`ax {}", op.proposed_cli)),
+                    "{label}: {}",
+                    op.proposed_cli
+                );
+                let step = format!("deferred to {}: {}", op.step, op.reason);
+                if part == LearnedPart::Base {
+                    assert!(text.contains(&named), "{label}: {named}");
+                    assert!(text.contains(&step), "{label}: {step}");
+                    assert!(
+                        text.contains(&format!("`{}`", DEFERRED_ERROR.as_str())),
+                        "{label}"
+                    );
+                } else {
+                    assert!(!text.contains(&step), "{label}: {step}");
+                }
+            }
+        }
+    }
+
+    /// OD-30 answer 1: the MCP-mode section names the generic REST route of
+    /// the tool, and no text says the route is missing.
+    #[test]
+    fn the_learned_memory_section_names_the_generic_rest_route() {
+        let route = ax_capability::get(LEARNED_MEMORY_TOOL)
+            .and_then(ax_capability::rest_route)
+            .expect("served remotely");
+        assert_eq!(
+            route,
+            ax_capability::GENERIC_TOOL_ROUTE.replace("{tool}", LEARNED_MEMORY_TOOL)
+        );
+        let base = learned_memory_text(LearnedPart::Base, Transport::Mcp);
+        assert!(base.contains(&format!("`POST {route}`")), "{base}");
+        for (_, _, text) in learned_variants() {
+            assert!(!text.contains("no dedicated REST route"), "{text}");
+            assert!(!text.contains("/projects/{project}/mcp"), "{text}");
+        }
+    }
+
+    /// Every `ax …` command the generated sections name is also named by the
+    /// CLI reference, which the clap checker of `ax-cli`
+    /// (`instructions_cli_tests`) walks, so the seeded commands are checked
+    /// against the clap tree as well.
+    #[test]
+    fn every_learned_memory_command_is_in_the_cli_reference() {
+        let cli_reference = reference::reference(Transport::Cli, &|_| true);
+        for (_, _, text) in learned_variants() {
+            for span in text.split('`').skip(1).step_by(2) {
+                if span.starts_with("ax ") {
+                    assert!(
+                        cli_reference.contains(&format!("`{span}`")),
+                        "`{span}` is not in the CLI reference"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_learned_memory_sections_hold_no_secret_or_host() {
+        for (_, _, text) in learned_variants() {
+            assert!(!text.contains("http://") && !text.contains("https://"));
+            assert!(!text.contains("Bearer"), "{text}");
+            assert!(!text.contains("axc_"), "{text}");
+            let longest = text
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .map(str::len)
+                .max()
+                .unwrap_or(0);
+            assert!(longest < 32, "a token-like run of {longest}");
         }
     }
 

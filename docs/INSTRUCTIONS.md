@@ -76,6 +76,14 @@ Limitations in CLI-only mode: `--force-ide` does not replace an edited CLI-only 
 
 When the learned memory provider is enabled (`memoryProviders.providers.learned` in `~/.ax/config.json`), the seeded instructions carry a Learned Memory section: its results are advisory hypotheses that an agent checks against the code graph, the approved spec or a stored memory before acting on them. Without the provider the section is left out. The section mentions training (`ax learned-memory hardware`, `train`, `evaluate`, `feasibility`) only where training is enabled: learned memory on, `learnedMemory.training.enabled: true` and a trainer command in `~/.ax/config.json`, and no `learnedMemory.training.enabled: false` in the project's `ax.json`. Elsewhere it carries no training text.
 
+The operations in the section are generated from the action table of `ax_learned_memory` in the capability registry (`ax_capability::actions::LEARNED_MEMORY_ACTIONS`): each action with its remote grant, and its CLI command in the CLI-only variant, which names no MCP action, tool or route. The deferred operations (`ax_capability::DEFERRED_OPERATIONS`: models list, activate and rollback, query, benchmark, enable, disable, doctor) are named with the step they are deferred to and the reason; every transport answers them with `unsupported` (CLI exit 3, HTTP 501). Over REST the tool is called through the generic route `POST|GET /v1/projects/{project}/tools/ax_learned_memory` (see [REST](REST.md)).
+
+## Discovery and REST
+
+The compact bootstrap, the MCP and CLI references and the REST reference name the discovery capability on each transport: `ax_capabilities` (MCP), `ax capabilities --json` (CLI) and `GET /v1/projects/{project}/capabilities` (REST). It reports what the caller may call, each operation's state and the resolved transport order; it does not switch transports, the agent does. The REST reference (`ax instructions --transport rest`) is generated from the registry: the generic tool route, the capabilities route, `GET /v1/openapi.json`, `Idempotency-Key`, the session argument names and the status table of the error taxonomy. [REST](REST.md) explains it.
+
+The instructions version in the managed-block stamp is 2 from P12-R05 on: `ax policy sync --fix` refreshes an unmodified block an earlier ax wrote.
+
 ## Vendor table
 
 Every surface ax writes, which integration selects it, in which mode, and where the vendor documents that its agent reads it. No vendor agent runs where ax is tested, so every row is `documented-unverified`.

@@ -15,8 +15,10 @@
 //!   `ax-cli/src/commands/mcp.rs` (`ax mcp audit` exits 2 on critical
 //!   findings).
 
+use ax_capability::deferred::DEFERRED_ERROR;
 use ax_capability::{Capability, ErrorCode, CAPABILITIES};
 
+use super::super::{sections, Transport};
 use super::{exceptions_section, feature_on, ids, list_line, meaning, no_features, FEATURE_OFF};
 
 /// The label of the native subcommand bullet (tests find the line by it).
@@ -100,6 +102,68 @@ pub fn discovery_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     ));
     let via_tool = ids(reachable(feature_enabled).filter(|c| c.cli.tool));
     list_line(&mut out, "Callable through `ax tool <name>`", &via_tool);
+    if let Some(command) = capabilities_command(feature_enabled) {
+        out.push_str(&format!(
+            "- `{command}` reports, per capability and action, its state here (available, disabled, unsupported, deferred, unavailable or prohibited), its mapping on each transport and the resolved transport order. It only reports: when a transport is unavailable or forbidden, switch to the next one yourself.\n"
+        ));
+    }
+    out.push_str(&learned_memory_lines(feature_enabled));
+    out
+}
+
+/// The discovery command of the registry (`ax_capabilities`), with
+/// `--json`, when the CLI reaches it with these features.
+pub fn capabilities_command(feature_enabled: &dyn Fn(&str) -> bool) -> Option<String> {
+    let cap = ax_capability::get(CAPABILITIES_TOOL)?;
+    if unavailable_reason(cap, feature_enabled).is_some() {
+        return None;
+    }
+    cap.cli.native.map(|native| format!("ax {native} --json"))
+}
+
+/// The registry's discovery capability.
+pub(crate) const CAPABILITIES_TOOL: &str = "ax_capabilities";
+
+/// The `ax learned-memory` command of every action of `ax_learned_memory`,
+/// from its action table, and its deferred operations (P12 decision 9).
+/// The seeded Learned Memory section names the same commands
+/// (`sections::learned_memory_cli_command`), so the clap check of this
+/// reference covers them.
+fn learned_memory_lines(feature_enabled: &dyn Fn(&str) -> bool) -> String {
+    let Some(cap) = ax_capability::get(sections::LEARNED_MEMORY_TOOL) else {
+        return String::new();
+    };
+    if unavailable_reason(cap, feature_enabled).is_some() {
+        return String::new();
+    }
+    let commands: Vec<String> = cap
+        .actions
+        .iter()
+        .filter(|a| !ax_capability::is_deferred_learned_memory_action(a.name))
+        .filter_map(|a| {
+            sections::learned_memory_cli_command(a).map(|c| format!("`{c}` (`{}`)", a.name))
+        })
+        .collect();
+    let mut out = String::new();
+    if let Some(native) = cap.cli.native {
+        list_line(
+            &mut out,
+            &format!(
+                "`ax {native}` per action of {} (from its action table; each takes `--json`)",
+                cap.id
+            ),
+            &commands,
+        );
+    }
+    let deferred = sections::deferred_text(cap.id, Transport::Cli);
+    if !deferred.is_empty() {
+        out.push_str(&format!(
+            "- Deferred operations of {}, not built (no such command exists; ax answers `{}`, exit {}): {deferred}.\n",
+            cap.id,
+            DEFERRED_ERROR.as_str(),
+            DEFERRED_ERROR.cli_exit_code()
+        ));
+    }
     out
 }
 

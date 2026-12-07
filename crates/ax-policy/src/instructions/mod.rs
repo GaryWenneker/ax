@@ -31,6 +31,7 @@ pub mod bootstrap;
 pub mod legacy;
 pub mod managed;
 pub mod reference;
+pub mod remote_note;
 pub mod sections;
 pub mod workflow;
 

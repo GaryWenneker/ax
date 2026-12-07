@@ -76,7 +76,12 @@ use std::path::{Component, Path, PathBuf};
 
 /// The version of the managed instruction text. Raise it when the meaning of
 /// the seeded instructions changes; the hash covers every text change anyway.
-pub const INSTRUCTIONS_VERSION: u32 = 1;
+///
+/// - 1: P03/P05 managed blocks.
+/// - 2: P12-R05: the Learned Memory section and the REST text are generated
+///   from the registry (action table, deferred operations, generic route).
+///   An unmodified v1 block or file is refreshed; an edited one is kept.
+pub const INSTRUCTIONS_VERSION: u32 = 2;
 
 const STAMP_PREFIX: &str = "<!-- ax:instructions v=";
 const STAMP_SHA: &str = " sha=";

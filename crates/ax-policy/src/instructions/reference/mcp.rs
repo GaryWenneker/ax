@@ -20,8 +20,10 @@
 //! - the structured error body of `ax_intelligence`:
 //!   `ax-intelligence/src/dispatch.rs` (`failure`).
 
-use ax_capability::{Capability, Discovery, ErrorCode, RemoteTier, CAPABILITIES};
+use ax_capability::deferred::DEFERRED_ERROR;
+use ax_capability::{ActionSpec, Capability, Discovery, ErrorCode, RemoteTier, CAPABILITIES};
 
+use super::super::{sections, Transport};
 use super::{exceptions_section, feature_on, ids, list_line, meaning, no_features, FEATURE_OFF};
 
 /// The environment variable that widens `tools/list`
@@ -133,6 +135,36 @@ pub fn discovery_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
     );
     let policy = ids(reachable(feature_enabled).filter(|c| c.policy_referenced));
     list_line(&mut out, "Named by the shipped policy", &policy);
+    if let Some(cap) = ax_capability::get(super::cli::CAPABILITIES_TOOL)
+        .filter(|c| unavailable_reason(c, feature_enabled).is_none())
+    {
+        out.push_str(&format!(
+            "- {} (callable by name) reports, per capability and action, its state here (available, disabled, unsupported, deferred, unavailable or prohibited), its mapping on each transport and the resolved transport order. It only reports: when a transport is unavailable or forbidden, switch to the next one yourself.\n",
+            cap.id
+        ));
+    }
+    if let Some(cap) = ax_capability::get(sections::LEARNED_MEMORY_TOOL)
+        .filter(|c| unavailable_reason(c, feature_enabled).is_none())
+    {
+        let actions: Vec<&ActionSpec> = cap
+            .actions
+            .iter()
+            .filter(|a| !ax_capability::is_deferred_learned_memory_action(a.name))
+            .collect();
+        out.push_str(&format!(
+            "- {} actions, with the remote grant each needs (from its action table): {}.\n",
+            cap.id,
+            sections::action_grants(&actions)
+        ));
+        let deferred = sections::deferred_text(cap.id, Transport::Mcp);
+        if !deferred.is_empty() {
+            out.push_str(&format!(
+                "- Deferred operations of {}, not built (a call answers `{}`): {deferred}.\n",
+                cap.id,
+                DEFERRED_ERROR.as_str()
+            ));
+        }
+    }
     out
 }
 

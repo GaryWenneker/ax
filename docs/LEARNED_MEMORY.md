@@ -227,13 +227,38 @@ records stay hidden from everyone but their author.
 name, listed with `AX_MCP_TOOLS=learned_memory`, and offered to remote
 credentials with the admin grant. Remotely, a call without an action counts
 as an admin call. A remote credential without the admin grant may call the
-read actions by name but does not see the tool in its `tools/list`: the
-non-admin remote lists are pinned by the remote-admin tests, so listing it
-for readers is left to P12 together with the dedicated REST route.
+read actions by name but does not see the tool in its `tools/list`; the
+capabilities discovery (`ax_capabilities`, `ax capabilities --json`,
+`GET /v1/projects/{project}/capabilities`) reports which actions its grants
+allow.
 
-Over REST the tool has no route of its own yet; call it through the remote
-MCP route. The transport resolver (`ax_offline`, preflight) reports this
-exception as the reason REST cannot carry the call directly.
+Over REST the tool is called through the generic tool route
+`POST|GET /v1/projects/{project}/tools/ax_learned_memory`: `POST` with the
+MCP arguments as a JSON body, `GET` for a read action with the arguments as
+query parameters. See [REST](REST.md).
+
+The seeded Learned Memory section is generated from the action table
+(`ax_capability::actions::LEARNED_MEMORY_ACTIONS`), so it names the same
+actions and grants as the table above; the training actions appear in it
+only where training is enabled.
+
+### Deferred operations
+
+These operations are not built. Every transport answers them with the
+`unsupported` code (CLI exit 3, HTTP 501) and a message that names the step
+and the reason (`ax_capability::DEFERRED_OPERATIONS`). The proposed CLI
+words are not commands yet.
+
+| Action | Proposed CLI | Deferred to | Reason |
+|---|---|---|---|
+| `models_list` | `ax learned-memory models list` | P09 | feasibility not measured (OD-26) |
+| `models_activate` | `ax learned-memory models activate` | P09 | feasibility not measured (OD-26) |
+| `models_rollback` | `ax learned-memory models rollback` | P09 | feasibility not measured (OD-26) |
+| `query` | `ax learned-memory query` | P10 | feasibility not measured (OD-26) |
+| `benchmark` | `ax learned-memory benchmark` | P15 | feasibility not measured (OD-26) |
+| `enable` | `ax learned-memory enable` | P13.A | the machine configuration and AX Admin switch learned memory on, not an agent call (ADR-007) |
+| `disable` | `ax learned-memory disable` | P13.A | as `enable` |
+| `doctor` | `ax learned-memory doctor` | P12.A | not built: `status` and `hardware` report what a doctor would |
 
 Runs happen only when asked; nothing schedules them yet.
 

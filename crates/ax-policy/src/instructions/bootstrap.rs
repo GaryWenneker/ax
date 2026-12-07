@@ -37,6 +37,32 @@ fn turn_start_name(transport: Transport) -> Option<String> {
     }
 }
 
+/// The discovery capability (`ax_capabilities`, P12 decision 5) as it is
+/// called on each transport that reaches it, from the registry: the MCP
+/// tool, the CLI native subcommand with `--json`, and the REST route. Per
+/// OD-30 answer 4 it only reports the resolved transport order; the agent
+/// switches transports itself.
+fn capabilities_line(feature_enabled: &dyn Fn(&str) -> bool) -> Option<String> {
+    let cap = ax_capability::get(reference::cli::CAPABILITIES_TOOL)
+        .filter(|c| reference::feature_on(c, feature_enabled))?;
+    let mut calls: Vec<String> = Vec::new();
+    if reference::invocation(cap.id, Transport::Mcp).is_some() {
+        calls.push(format!("`{}` (MCP)", cap.id));
+    }
+    if let Some(command) = reference::cli::capabilities_command(feature_enabled) {
+        calls.push(format!("`{command}` (CLI)"));
+    }
+    if let Some(rest) = cap.rest {
+        calls.push(format!("`{} {}` (REST)", rest.methods.join("|"), rest.path));
+    }
+    (!calls.is_empty()).then(|| {
+        format!(
+            "What you may call here, each operation's state and the resolved transport order: {}. It only reports; switch transports yourself.",
+            calls.join(", ")
+        )
+    })
+}
+
 /// The compact bootstrap, at most [`MAX_LINES`] lines, Markdown, for a
 /// build without optional features.
 pub fn compact_bootstrap() -> String {
@@ -69,6 +95,9 @@ pub fn compact_bootstrap_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
             transport.label(),
             discovery_hint_for(transport, feature_enabled)
         ));
+    }
+    if let Some(line) = capabilities_line(feature_enabled) {
+        lines.push(line);
     }
     let mut chain: Vec<&str> = Transport::ALL.iter().map(|t| t.label()).collect();
     chain.push(OFFLINE_STEP);
@@ -147,8 +176,14 @@ mod tests {
             .iter()
             .map(|c| c.as_str())
             .collect();
-        let mut rest_paths = BTreeSet::from([reference::rest::MCP_ROUTE.to_string()]);
+        let mut rest_paths = BTreeSet::from([
+            reference::rest::MCP_ROUTE.to_string(),
+            ax_capability::OPENAPI_ROUTE.to_string(),
+        ]);
         for cap in ax_capability::CAPABILITIES {
+            if let Some(rest) = cap.rest {
+                rest_paths.insert(rest.path.to_string());
+            }
             if let Some(doc) = cap.rest.and_then(|r| reference::rest::openapi_path(r.path)) {
                 rest_paths.insert(doc.to_string());
             }
@@ -163,10 +198,12 @@ mod tests {
                     "{span} is not registered"
                 );
             } else if span.starts_with("ax ") {
+                // A native command may carry flags (`ax capabilities --json`).
+                let command = span.split(" --").next().unwrap_or(span);
                 assert!(
                     span == reference::cli::LIST_COMMAND
                         || span.starts_with(reference::cli::REFERENCE_COMMAND)
-                        || natives.contains(span),
+                        || natives.contains(command),
                     "{span} is neither `ax tool` discovery nor a registered native command"
                 );
             } else if let Some(path) = span
@@ -196,6 +233,25 @@ mod tests {
         assert!(on.lines().count() <= MAX_LINES, "{on}");
         assert!(on.contains("/v1/openapi/intelligence.json"));
         assert!(!compact_bootstrap().contains("/v1/openapi/"));
+    }
+
+    /// P12 decision 9, OD-30 answer 4: the bootstrap names the discovery
+    /// capability on every transport, and says it only reports.
+    #[test]
+    fn the_bootstrap_names_the_capabilities_discovery() {
+        for text in [compact_bootstrap(), compact_bootstrap_for(&|_| true)] {
+            for needle in [
+                "`ax_capabilities` (MCP)",
+                "`ax capabilities --json` (CLI)",
+                "`GET /v1/projects/{project}/capabilities` (REST)",
+                "resolved transport order",
+                "switch transports yourself",
+                "`GET /v1/openapi.json`",
+            ] {
+                assert!(text.contains(needle), "{needle}: {text}");
+            }
+            assert!(text.lines().count() <= MAX_LINES, "{text}");
+        }
     }
 
     #[test]

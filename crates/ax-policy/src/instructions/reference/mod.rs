@@ -421,9 +421,20 @@ mod tests {
             .collect()
     }
 
+    /// The routes every build serves beside the registry's own mappings:
+    /// MCP over HTTP, the generic tool route and the OpenAPI document (P12
+    /// decision 4).
+    fn fixed_routes() -> BTreeSet<String> {
+        BTreeSet::from([
+            rest::MCP_ROUTE.to_string(),
+            ax_capability::GENERIC_TOOL_ROUTE.to_string(),
+            ax_capability::OPENAPI_ROUTE.to_string(),
+        ])
+    }
+
     #[test]
     fn rest_paths_are_the_registry_routes_and_the_mcp_route() {
-        let mut expected: BTreeSet<String> = BTreeSet::from([rest::MCP_ROUTE.to_string()]);
+        let mut expected: BTreeSet<String> = fixed_routes();
         for cap in CAPABILITIES {
             if let Some(mapping) = cap.rest {
                 expected.insert(mapping.path.to_string());
@@ -434,7 +445,7 @@ mod tests {
         }
         assert_eq!(rest_paths(&reference(Transport::Rest, &all_on)), expected);
 
-        let mut without_features: BTreeSet<String> = BTreeSet::from([rest::MCP_ROUTE.to_string()]);
+        let mut without_features: BTreeSet<String> = fixed_routes();
         for cap in CAPABILITIES.iter().filter(|c| c.feature.is_none()) {
             if let Some(mapping) = cap.rest {
                 without_features.insert(mapping.path.to_string());
