@@ -1,0 +1,4 @@
+{"round":"P06-C02","phase":"P06-C02","base":"f4749ffe","agent_commits":["1c4fba27"],"integrated":["b5b3007b"],
+ "fixed":{"C01-A-F01":"supersession and side-superseded closure need a verified active superseder (exception: verified record conflicted only with the record it explicitly supersedes - accepted, the supersedes link is an explicit source link)","C01-A-F02":"graph snapshot per instance; pages served by keyset over the snapshot","P5":"retention test assertion; dry-run scratch under learned-memory/.tmp 0700; runs trimmed to 100; resolver cites rest_exception; CLI-only Learned Memory section without MCP names; docs"},
+ "deferred":{"F12 reader listing":"remote non-admin tool lists are pinned by remote_admin tests; deferred to P12 (documented)"},
+ "unverified":"no compiler run (owner rule)","builds_run":[]}
