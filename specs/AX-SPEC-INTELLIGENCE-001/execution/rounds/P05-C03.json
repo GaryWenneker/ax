@@ -1,0 +1,4 @@
+{"round":"P05-C03","phase":"P05-C03","base":"9b6e0b43","agent_commits":["f173b734"],"integrated":["a3b8403a"],
+ "fixed":{"clippy":"ide_seed.rs:1434 explicit_auto_deref; vendors.rs:98,:353 manual_contains; upgrade.rs test useless_vec (found in downstream review)","ide_seed tests":"tempdir helper records integrations so .ax exists: create_dir_all / remove before symlink","offline_local_revocation":"Spool::init before open","policy test bootstrap_cursor":"production: no ax.mdc check selected -> ok, skipped; otherwise ok when any ax.mdc check ok or optional (matches fail_count)"},
+ "uncertain":["needless_borrows_for_generic_args remote/server.rs:4413 (pre-existing shape)","type-aware lints in downstream crates only visible to clippy"],
+ "builds_run":[]}
