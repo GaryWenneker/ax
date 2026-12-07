@@ -59,3 +59,14 @@ How it was done:
 ## Gates (Linux)
 
 See `fix-batch.md`, "Part 2", Gates.
+
+## Green run after the fixes
+
+- CI run 47832147107 (`workflow_dispatch`, `only_orchestration=true`), commit `7b56b817`, 2026-12-07.
+- Jobs:
+  - `orchestration-windows-latest`: success, 101 test binaries, 2577 passed, 0 failed, 5 ignored. `ax version` printed `ax 2026.3.0 (headless)`. Job 146673547210.
+  - `orchestration-macos-latest`: success, 2644 passed, 0 failed, 5 ignored. Job 146673546759.
+  - `orchestration-ubuntu-latest`: success, 2644 passed, 0 failed, 5 ignored. Job 146673547159.
+- Windows runs 67 tests fewer than Linux and macOS. The Unix-only tests (`tests/service.rs` is `#![cfg(unix)]`, plus the per-test `#[cfg(unix)]` cases) are the expected source; the 67 were not matched one by one.
+- W1 to W7 are green on Windows. W4 passed, so the large-argument cause stays unconfirmed, and the file-based answer is kept.
+- What this shows: the orchestration crates build, and their tests pass, on Windows, macOS and Linux runners. It does not show a real vendor runtime on any of them (AOO-12-03).
