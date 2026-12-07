@@ -10,8 +10,28 @@
 //! consumer can read it: `ax-mcp` and `ax-admin` through the re-export
 //! `ax_remote_client::capability` (ADR-001's home), and `ax-policy`, which
 //! generates agent instructions from it (spec P03.A), without a network stack.
+//!
+//! P12.A (plan `P12-plan.md` decisions 1–3) adds per-action metadata
+//! ([`actions`]), per-capability error codes ([`Capability::errors`]), the
+//! parity set of spec section 3 ([`parity`]), the deferred Learned Memory
+//! operations ([`deferred`](mod@deferred)) and the REST route of every remotely served
+//! tool ([`rest_route`]).
 
 use serde_json::{json, Value};
+
+pub mod actions;
+pub mod deferred;
+pub mod parity;
+
+pub use actions::{ActionSpec, RemoteGrant};
+pub use deferred::{
+    deferred, deferred_learned_memory_action, is_deferred_learned_memory_action, DeferredOperation,
+    DEFERRED_OPERATIONS,
+};
+pub use parity::{
+    parity_operation, ParityBinding, ParityMapping, ParityOperation, ParityTransport,
+    PARITY_OPERATIONS,
+};
 
 /// How a tool shows up in the local MCP `tools/list` (`ax_mcp::tool_filter`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,15 +183,24 @@ pub struct Capability {
     /// The Cargo feature of `ax-mcp` the tool needs; `None`: always built.
     pub feature: Option<&'static str>,
     pub cli: CliMapping,
+    /// A dedicated REST route. Without one, a remotely served tool is reached
+    /// over REST through [`GENERIC_TOOL_ROUTE`]; see [`rest_route`].
     pub rest: Option<RestMapping>,
-    /// Why the tool has no dedicated REST route, when that is a stated
-    /// exception to the parity rule of AX-SPEC-INTELLIGENCE-001 section 0.1
-    /// ("MCP/CLI/REST mappings or explicitly justified exceptions"). A tool
-    /// has a [`RestMapping`] or a reason here, never both; see
-    /// [`REST_PARITY_REQUIRED`].
+    /// Why the tool has no REST route at all, when that is a stated exception
+    /// to the parity rule of AX-SPEC-INTELLIGENCE-001 section 0.1 ("MCP/CLI/REST
+    /// mappings or explicitly justified exceptions"). A tool has a
+    /// [`RestMapping`] or a reason here, never both. Since P12 the parity
+    /// exceptions are [`PARITY_OPERATIONS`] data and no entry sets this; the
+    /// field stays for its readers in other crates.
     pub rest_exception: Option<&'static str>,
     /// A repeat call with the same arguments has the same effect.
     pub idempotent: bool,
+    /// Per-action metadata of a multi-action tool ([`ActionSpec`]); empty for
+    /// a tool without actions or whose actions are not tabled yet.
+    pub actions: &'static [ActionSpec],
+    /// Error codes a call can return beyond [`COMMON_ERRORS`], from what the
+    /// dispatch returns (`ax_mcp::tools::error_code_for`).
+    pub errors: &'static [ErrorCode],
 }
 
 const fn cap(
@@ -197,6 +226,8 @@ const fn cap(
         rest: None,
         rest_exception: None,
         idempotent: matches!(action_writes, ActionWrites::Never),
+        actions: &[],
+        errors: &[],
     }
 }
 
@@ -232,11 +263,12 @@ impl Capability {
         }
     }
 
-    const fn with_rest_exception(self, reason: &'static str) -> Self {
-        Capability {
-            rest_exception: Some(reason),
-            ..self
-        }
+    const fn with_actions(self, actions: &'static [ActionSpec]) -> Self {
+        Capability { actions, ..self }
+    }
+
+    const fn with_errors(self, errors: &'static [ErrorCode]) -> Self {
+        Capability { errors, ..self }
     }
 
     /// The client scope this call needs, given the result of the tool's
@@ -244,6 +276,71 @@ impl Capability {
     pub const fn client_scope_for(&self, writes: bool) -> Option<&'static str> {
         self.client_scope.required(writes)
     }
+
+    /// The metadata of one action ([`Capability::actions`]).
+    pub fn action(&self, name: &str) -> Option<&'static ActionSpec> {
+        self.actions.iter().find(|a| a.name == name)
+    }
+
+    /// Every error code a call can return: [`COMMON_ERRORS`], then
+    /// [`Capability::errors`].
+    pub fn all_errors(&self) -> Vec<ErrorCode> {
+        COMMON_ERRORS.iter().chain(self.errors).copied().collect()
+    }
+
+    /// Whether a remote host serves the tool (any tier but `NotRemote`).
+    pub const fn served_remotely(&self) -> bool {
+        !matches!(self.remote, RemoteTier::NotRemote)
+    }
+
+    /// [`rest_route`] of this capability.
+    pub fn rest_route(&self) -> Option<String> {
+        rest_route(self)
+    }
+}
+
+/// The error codes any call can return, whatever the tool (ADR-002): an
+/// unknown tool or action, or a feature that is not built (`unsupported`); a
+/// transport or dependency that cannot serve it (`unavailable`); the
+/// transport's authentication and grants (`unauthenticated`,
+/// `unauthorised`); a prohibited transport or a policy refusal
+/// (`prohibited`); rejected arguments (`invalid`); a timeout whose effect is
+/// not known (`timeout_uncertain`); and a fault in ax (`internal`).
+/// [`Capability::errors`] lists what a tool returns beyond these.
+pub const COMMON_ERRORS: &[ErrorCode] = &[
+    ErrorCode::Unsupported,
+    ErrorCode::Unavailable,
+    ErrorCode::Unauthenticated,
+    ErrorCode::Unauthorised,
+    ErrorCode::Prohibited,
+    ErrorCode::Invalid,
+    ErrorCode::TimeoutUncertain,
+    ErrorCode::Internal,
+];
+
+/// The REST route of every remotely served tool without a dedicated one
+/// (ADR-003, P12 decision 4): `POST` runs `tools/call` through the remote
+/// MCP pipeline with the caller's own bearer (`GET` for read-only calls).
+/// `{project}` is the project id on the host, `{tool}` the tool id.
+pub const GENERIC_TOOL_ROUTE: &str = "/v1/projects/{project}/tools/{tool}";
+
+/// The discovery route (`ax_capabilities`, P12 decision 5).
+pub const CAPABILITIES_ROUTE: &str = "/v1/projects/{project}/capabilities";
+
+/// The OpenAPI document of the REST surface, generated from this registry.
+pub const OPENAPI_ROUTE: &str = "/v1/openapi.json";
+
+/// The REST route of a capability: its dedicated [`RestMapping`] path, else
+/// [`GENERIC_TOOL_ROUTE`] with `{tool}` filled in when a remote host serves
+/// the tool, else `None` (a `NotRemote` tool). `{project}` stays a
+/// placeholder. Feature gating is the caller's: a tool whose Cargo feature
+/// is off is served by no build.
+pub fn rest_route(cap: &Capability) -> Option<String> {
+    if let Some(rest) = cap.rest {
+        return Some(rest.path.to_string());
+    }
+    cap.served_remotely()
+        .then(|| GENERIC_TOOL_ROUTE.replace("{tool}", cap.id))
 }
 
 use ActionWrites::{Always, ChatState, Never, PerAction};
@@ -265,14 +362,18 @@ const INTELLIGENCE_REST: RestMapping = RestMapping {
     methods: &["GET", "POST"],
 };
 
-/// Why `ax_learned_memory` has no dedicated REST route (P06-R06-F04).
-pub const LEARNED_MEMORY_REST_EXCEPTION: &str = "no dedicated REST route yet: over REST, call the tool through the remote MCP route (`POST /projects/{project}/mcp`, `tools/call`) with the same actions and grants; a dedicated route is deferred to P12 (complete MCP, CLI and REST integration)";
+/// The dedicated REST mapping of `ax_capabilities` (P12 decision 4).
+const CAPABILITIES_REST: RestMapping = RestMapping {
+    path: CAPABILITIES_ROUTE,
+    methods: &["GET"],
+};
 
-/// The tools that fall under the parity rule of AX-SPEC-INTELLIGENCE-001
-/// section 0.1: each must have a REST mapping or a stated
-/// [`Capability::rest_exception`]. A new operation of that spec is added
-/// here when it is registered.
-pub const REST_PARITY_REQUIRED: &[&str] = &["ax_intelligence", "ax_learned_memory"];
+/// Retired (P12, owner decision OD-30 answer 1): `ax_learned_memory` is
+/// served over REST by [`GENERIC_TOOL_ROUTE`], and no registry entry cites
+/// this text any more. Kept, unchanged, only because a test of `ax-offline`
+/// (`resolve.rs`) still names it until P12-R04 moves the resolver to
+/// [`rest_route`]; remove it then.
+pub const LEARNED_MEMORY_REST_EXCEPTION: &str = "no dedicated REST route yet: over REST, call the tool through the remote MCP route (`POST /projects/{project}/mcp`, `tools/call`) with the same actions and grants; a dedicated route is deferred to P12 (complete MCP, CLI and REST integration)";
 
 /// Every tool, one entry each. Order: the admin tools keep the order of the
 /// old `ADMIN_TOOLS` list relative to each other, because the remote
@@ -288,28 +389,47 @@ pub static CAPABILITIES: &[Capability] = &[
     )
     .by_policy()
     .with_native("preflight"),
-    cap("ax_rules", Core, RemoteTier::Context, SHARE_READ, Never).by_policy(),
-    cap("ax_skill", Core, RemoteTier::Context, SHARE_READ, Never).by_policy(),
+    cap("ax_rules", Core, RemoteTier::Context, SHARE_READ, Never)
+        .by_policy()
+        .with_native("policy match"),
+    cap("ax_skill", Core, RemoteTier::Context, SHARE_READ, Never)
+        .by_policy()
+        .with_native("policy skill"),
     cap(
         "ax_agents",
         Unlisted,
         RemoteTier::Context,
         SHARE_READ,
         Never,
-    ),
-    cap("ax_guard", Core, RemoteTier::Context, SHARE_READ, Never).by_policy(),
+    )
+    .with_native("policy agents"),
+    cap("ax_guard", Core, RemoteTier::Context, SHARE_READ, Never)
+        .by_policy()
+        .with_native("policy guard"),
     cap("ax_explore", Core, RemoteTier::Context, CONTEXT_READ, Never)
         .by_policy()
         .with_native("explore"),
-    cap("ax_search", Core, RemoteTier::Context, CONTEXT_READ, Never).by_policy(),
-    cap("ax_node", Core, RemoteTier::Context, CONTEXT_READ, Never).by_policy(),
-    cap("ax_callers", Core, RemoteTier::Context, CONTEXT_READ, Never).by_policy(),
-    cap("ax_callees", Core, RemoteTier::Context, CONTEXT_READ, Never).by_policy(),
-    cap("ax_impact", Core, RemoteTier::Context, CONTEXT_READ, Never).by_policy(),
+    cap("ax_search", Core, RemoteTier::Context, CONTEXT_READ, Never)
+        .by_policy()
+        .with_native("query"),
+    cap("ax_node", Core, RemoteTier::Context, CONTEXT_READ, Never)
+        .by_policy()
+        .with_native("node"),
+    cap("ax_callers", Core, RemoteTier::Context, CONTEXT_READ, Never)
+        .by_policy()
+        .with_native("callers"),
+    cap("ax_callees", Core, RemoteTier::Context, CONTEXT_READ, Never)
+        .by_policy()
+        .with_native("callees"),
+    cap("ax_impact", Core, RemoteTier::Context, CONTEXT_READ, Never)
+        .by_policy()
+        .with_native("impact"),
     cap("ax_path", Core, RemoteTier::Context, CONTEXT_READ, Never).with_native("path"),
     cap("ax_cycles", Core, RemoteTier::Context, CONTEXT_READ, Never).with_native("cycles"),
     cap("ax_api", Core, RemoteTier::Context, CONTEXT_READ, Never).with_native("api"),
-    cap("ax_context", Core, RemoteTier::Context, CONTEXT_READ, Never).by_policy(),
+    cap("ax_context", Core, RemoteTier::Context, CONTEXT_READ, Never)
+        .by_policy()
+        .with_native("context"),
     cap(
         "ax_session",
         Core,
@@ -318,7 +438,8 @@ pub static CAPABILITIES: &[Capability] = &[
         ChatState,
     )
     .by_policy()
-    .with_native("session"),
+    .with_native("session")
+    .with_actions(actions::SESSION_ACTIONS),
     cap(
         "ax_durable",
         Core,
@@ -376,21 +497,34 @@ pub static CAPABILITIES: &[Capability] = &[
         Never,
     )
     .with_native("history"),
-    cap("ax_expand", Core, RemoteTier::Context, CONTEXT_READ, Never),
+    cap("ax_expand", Core, RemoteTier::Context, CONTEXT_READ, Never).with_native("cache expand"),
     cap(
         "ax_stash",
         Core,
         RemoteTier::Context,
         CONTEXT_READ,
         ChatState,
-    ),
+    )
+    .with_native("cache stash"),
     cap(
         "ax_cache_status",
         Core,
         RemoteTier::Context,
         CONTEXT_READ,
         Never,
-    ),
+    )
+    .with_native("cache status"),
+    // Discovery (P12 decision 5): unlisted, so the `tools/list` size does not
+    // change; read-only with any project grant; REST by its own route.
+    cap(
+        "ax_capabilities",
+        Unlisted,
+        RemoteTier::Context,
+        CONTEXT_READ,
+        Never,
+    )
+    .with_native("capabilities")
+    .with_rest(CAPABILITIES_REST),
     cap(
         "ax_policy_capture",
         Core,
@@ -398,7 +532,8 @@ pub static CAPABILITIES: &[Capability] = &[
         SHARE_RW,
         PerAction("policy_capture_save"),
     )
-    .by_policy(),
+    .by_policy()
+    .with_native("policy capture"),
     // Remote write tier.
     cap(
         "ax_remember",
@@ -408,7 +543,8 @@ pub static CAPABILITIES: &[Capability] = &[
         Always,
     )
     .by_policy()
-    .with_native("remember"),
+    .with_native("remember")
+    .with_errors(&[ErrorCode::Conflict]),
     // Context scope, read/write decided per action by `tool_permitted`.
     cap(
         "ax_memory_manage",
@@ -419,7 +555,8 @@ pub static CAPABILITIES: &[Capability] = &[
             write: "memory:write",
         },
         PerAction("memory_manage_writes"),
-    ),
+    )
+    .with_native("memory"),
     // Remote admin tier, in the order of the old `ADMIN_TOOLS`.
     cap("ax_sync", Core, AdminMutating, ADMIN, Always)
         .by_policy()
@@ -434,7 +571,8 @@ pub static CAPABILITIES: &[Capability] = &[
         ADMIN,
         PerAction("policy_index_not_history"),
     )
-    .by_policy(),
+    .by_policy()
+    .with_native("policy index"),
     cap("ax_files", Unlisted, RemoteTier::Admin, ADMIN, Never).with_native("files"),
     cap("ax_cost", Core, RemoteTier::Admin, ADMIN, Never),
     cap("ax_tool_economics", Core, RemoteTier::Admin, ADMIN, Never),
@@ -453,14 +591,17 @@ pub static CAPABILITIES: &[Capability] = &[
         ClientScope::Fixed("memory:write"),
         PerAction("offline_writes"),
     )
-    .with_native("offline"),
+    .with_native("offline")
+    .with_actions(actions::OFFLINE_ACTIONS)
+    .with_errors(&[ErrorCode::Disabled]),
     cap(
         "ax_optimization_advice",
         Core,
         RemoteTier::Admin,
         ADMIN,
         Never,
-    ),
+    )
+    .with_native("agent optimize"),
     cap("ax_logs", Unlisted, RemoteTier::Admin, ADMIN, Never),
     cap(
         "ax_policy_manage",
@@ -483,7 +624,8 @@ pub static CAPABILITIES: &[Capability] = &[
         ADMIN,
         PerAction("sessions_end_resume_repair"),
     )
-    .with_native("sessions"),
+    .with_native("sessions")
+    .with_actions(actions::SESSIONS_ACTIONS),
     cap(
         "ax_specs",
         Unlisted,
@@ -491,7 +633,8 @@ pub static CAPABILITIES: &[Capability] = &[
         SHARE_RW,
         PerAction("specs_writes"),
     )
-    .with_native("specs"),
+    .with_native("specs")
+    .with_actions(actions::SPECS_ACTIONS),
     cap(
         "ax_settings",
         Unlisted,
@@ -500,7 +643,7 @@ pub static CAPABILITIES: &[Capability] = &[
         PerAction("settings_set"),
     )
     .with_native("settings"),
-    cap("ax_neural_status", Core, RemoteTier::Admin, ADMIN, Never),
+    cap("ax_neural_status", Core, RemoteTier::Admin, ADMIN, Never).with_native("neural status"),
     cap(
         "ax_intelligence",
         Unlisted,
@@ -510,13 +653,14 @@ pub static CAPABILITIES: &[Capability] = &[
     )
     .with_feature("intelligence")
     .with_native("intelligence")
-    .with_rest(INTELLIGENCE_REST),
-    // Learned memory (AX-SPEC-INTELLIGENCE-001 P06, P07): status, show,
-    // conflicts, dataset_list, dataset_show and dataset_validate read with
-    // any project grant (the context tier, through `tool_permitted`);
-    // consolidate, resolve and dataset_build need the admin grant. A call
-    // without a read action counts as admin remotely (fail closed). Not
-    // feature-gated: ax-knowledge is in every build, off at run time.
+    .with_rest(INTELLIGENCE_REST)
+    .with_errors(&[ErrorCode::Disabled]),
+    // Learned memory (AX-SPEC-INTELLIGENCE-001 P06–P08): the read actions
+    // (`actions::LEARNED_MEMORY_ACTIONS`) read with any project grant (the
+    // context tier, through `tool_permitted`); the others need the admin
+    // grant. A call without a read action counts as admin remotely (fail
+    // closed). Not feature-gated: ax-knowledge is in every build, off at run
+    // time. Over REST through the generic route (OD-30 answer 1).
     cap(
         "ax_learned_memory",
         Unlisted,
@@ -528,7 +672,8 @@ pub static CAPABILITIES: &[Capability] = &[
         PerAction("learned_memory_admin"),
     )
     .with_native("learned-memory")
-    .with_rest_exception(LEARNED_MEMORY_REST_EXCEPTION),
+    .with_actions(actions::LEARNED_MEMORY_ACTIONS)
+    .with_errors(&[ErrorCode::Conflict]),
     // Remote-only tools with their own `definition()`.
     cap(
         "ax_access",
@@ -637,38 +782,47 @@ pub static CAPABILITIES: &[Capability] = &[
         .by_policy()
         .with_native("ship"),
     cap("ax_diagnostics", GatedByDesign, NotRemote, LOCAL, Never).by_policy(),
-    cap("ax_spec_create", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_spec_plan", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_spec_revise", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_spec_amend", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_spec_link", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_spec_select", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_spec_compare", Unlisted, NotRemote, LOCAL, Never),
-    cap("ax_spec_tree", Unlisted, NotRemote, LOCAL, Never),
-    cap("ax_spec_provenance", Unlisted, NotRemote, LOCAL, Never),
-    cap("ax_spec_approve", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_spec_flag", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_spec_review", Unlisted, NotRemote, LOCAL, Never),
-    cap("ax_spec_policy", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_spec_compatibility", Unlisted, NotRemote, LOCAL, Never),
-    cap("ax_neural_search", Core, NotRemote, LOCAL, Never),
-    cap("ax_neural_rank", Core, NotRemote, LOCAL, Never),
-    cap("ax_neural_predict", Core, NotRemote, LOCAL, Never),
-    cap("ax_neural_explain", Core, NotRemote, LOCAL, Never),
-    cap("ax_neural_model_list", Core, NotRemote, LOCAL, Never),
-    cap("ax_neural_model_status", Core, NotRemote, LOCAL, Never),
-    cap("ax_neural_benchmark", Core, NotRemote, LOCAL, Never),
-    cap("ax_neural_benchmark_abc", Unlisted, NotRemote, LOCAL, Never),
-    cap("ax_neural_embed_bakeoff", Unlisted, NotRemote, LOCAL, Never),
-    cap("ax_neural_agent_eval", Unlisted, NotRemote, LOCAL, Never),
-    cap("ax_neural_graph", Unlisted, NotRemote, LOCAL, Never),
-    cap("ax_neural_evaluate", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_neural_feedback", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_neural_learn", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_neural_register", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_neural_promote", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_neural_rollback", Unlisted, NotRemote, LOCAL, Always),
-    cap("ax_neural_share", Unlisted, NotRemote, LOCAL, Always),
+    cap("ax_spec_create", Unlisted, NotRemote, LOCAL, Always).with_native("spec-create"),
+    cap("ax_spec_plan", Unlisted, NotRemote, LOCAL, Always)
+        .with_native("spec-plan")
+        .with_errors(&[ErrorCode::Conflict]),
+    cap("ax_spec_revise", Unlisted, NotRemote, LOCAL, Always)
+        .with_native("spec-revise")
+        .with_errors(&[ErrorCode::Conflict]),
+    cap("ax_spec_amend", Unlisted, NotRemote, LOCAL, Always)
+        .with_native("spec-amend")
+        .with_errors(&[ErrorCode::Conflict]),
+    cap("ax_spec_link", Unlisted, NotRemote, LOCAL, Always).with_native("spec-link"),
+    cap("ax_spec_select", Unlisted, NotRemote, LOCAL, Always).with_native("spec-select"),
+    cap("ax_spec_compare", Unlisted, NotRemote, LOCAL, Never).with_native("spec-compare"),
+    cap("ax_spec_tree", Unlisted, NotRemote, LOCAL, Never).with_native("spec-tree"),
+    cap("ax_spec_provenance", Unlisted, NotRemote, LOCAL, Never).with_native("spec-provenance"),
+    cap("ax_spec_approve", Unlisted, NotRemote, LOCAL, Always).with_native("spec-approve"),
+    cap("ax_spec_flag", Unlisted, NotRemote, LOCAL, Always).with_native("spec-flag"),
+    cap("ax_spec_review", Unlisted, NotRemote, LOCAL, Never).with_native("spec-review"),
+    cap("ax_spec_policy", Unlisted, NotRemote, LOCAL, Always).with_native("spec-policy"),
+    cap("ax_spec_compatibility", Unlisted, NotRemote, LOCAL, Never)
+        .with_native("spec-compatibility"),
+    cap("ax_neural_search", Core, NotRemote, LOCAL, Never).with_native("neural search"),
+    cap("ax_neural_rank", Core, NotRemote, LOCAL, Never).with_native("neural rank"),
+    cap("ax_neural_predict", Core, NotRemote, LOCAL, Never).with_native("neural predict"),
+    cap("ax_neural_explain", Core, NotRemote, LOCAL, Never).with_native("neural explain"),
+    cap("ax_neural_model_list", Core, NotRemote, LOCAL, Never).with_native("neural models"),
+    cap("ax_neural_model_status", Core, NotRemote, LOCAL, Never).with_native("neural model-status"),
+    cap("ax_neural_benchmark", Core, NotRemote, LOCAL, Never).with_native("neural benchmark"),
+    cap("ax_neural_benchmark_abc", Unlisted, NotRemote, LOCAL, Never)
+        .with_native("neural benchmark-abc"),
+    cap("ax_neural_embed_bakeoff", Unlisted, NotRemote, LOCAL, Never)
+        .with_native("neural embed-bakeoff"),
+    cap("ax_neural_agent_eval", Unlisted, NotRemote, LOCAL, Never).with_native("neural agent-eval"),
+    cap("ax_neural_graph", Unlisted, NotRemote, LOCAL, Never).with_native("neural graph"),
+    cap("ax_neural_evaluate", Unlisted, NotRemote, LOCAL, Always).with_native("neural evaluate"),
+    cap("ax_neural_feedback", Unlisted, NotRemote, LOCAL, Always).with_native("neural feedback"),
+    cap("ax_neural_learn", Unlisted, NotRemote, LOCAL, Always).with_native("neural learn"),
+    cap("ax_neural_register", Unlisted, NotRemote, LOCAL, Always).with_native("neural register"),
+    cap("ax_neural_promote", Unlisted, NotRemote, LOCAL, Always).with_native("neural promote"),
+    cap("ax_neural_rollback", Unlisted, NotRemote, LOCAL, Always).with_native("neural rollback"),
+    cap("ax_neural_share", Unlisted, NotRemote, LOCAL, Always).with_native("neural share"),
 ];
 
 /// The entry of one tool.
@@ -1059,19 +1213,259 @@ mod tests {
         assert_eq!(c.client_scope_for(false), Some("memory:read"));
         assert_eq!(c.client_scope_for(true), Some("memory:write"));
         assert!(!c.idempotent);
+        // OD-30 answer 1: the generic REST route, no dedicated route and no
+        // exception.
         assert_eq!(c.rest, None);
-        assert_eq!(c.rest_exception, Some(LEARNED_MEMORY_REST_EXCEPTION));
+        assert_eq!(c.rest_exception, None);
+        assert_eq!(
+            rest_route(c).as_deref(),
+            Some("/v1/projects/{project}/tools/ax_learned_memory")
+        );
+    }
+
+    /// The 15 actions of the `ax_learned_memory` schema, in schema order; the
+    /// read actions are those of `ax_mcp::tools::LEARNED_MEMORY_READ_ACTIONS`.
+    #[test]
+    fn learned_memory_actions_match_the_schema_and_the_read_list() {
+        let c = get("ax_learned_memory").expect("registered");
+        let names: Vec<&str> = c.actions.iter().map(|a| a.name).collect();
+        assert_eq!(
+            names,
+            [
+                "status",
+                "consolidate",
+                "show",
+                "conflicts",
+                "resolve",
+                "dataset_list",
+                "dataset_show",
+                "dataset_validate",
+                "dataset_build",
+                "hardware",
+                "train",
+                "train_status",
+                "train_cancel",
+                "evaluate",
+                "feasibility",
+            ]
+        );
+        let reads = [
+            "status",
+            "show",
+            "conflicts",
+            "dataset_list",
+            "dataset_show",
+            "dataset_validate",
+            "hardware",
+            "train_status",
+            "feasibility",
+        ];
+        for a in c.actions {
+            let read = reads.contains(&a.name);
+            assert_eq!(a.writes == ActionWrites::Never, read, "{}", a.name);
+            let grant = if read {
+                RemoteGrant::Read
+            } else {
+                RemoteGrant::Admin
+            };
+            assert_eq!(a.remote, grant, "{}", a.name);
+            assert!(a.mcp, "{}", a.name);
+            assert!(a.cli.is_some(), "{}", a.name);
+        }
+        let train = c.action("train").expect("train");
+        assert_eq!(
+            train.exception,
+            Some(actions::ALLOW_UNSUPPORTED_HARDWARE_EXCEPTION)
+        );
+        assert_eq!(train.cli, Some("learned-memory train"));
+        assert_eq!(
+            c.action("train_status").and_then(|a| a.cli),
+            Some("learned-memory train status")
+        );
     }
 
     #[test]
-    fn parity_tools_have_a_rest_mapping_or_a_stated_exception() {
-        for id in REST_PARITY_REQUIRED {
-            let c = get(id).unwrap_or_else(|| panic!("{id} is not registered"));
+    fn action_specs_are_consistent() {
+        for c in CAPABILITIES {
+            let mut seen = HashSet::new();
+            for a in c.actions {
+                assert!(seen.insert(a.name), "{}: action {} twice", c.id, a.name);
+                assert!(
+                    !matches!(a.writes, ActionWrites::PerAction(_)),
+                    "{}.{}: an action decides its own writes",
+                    c.id,
+                    a.name
+                );
+                if a.writes == ActionWrites::Never {
+                    assert!(a.idempotent, "{}.{}: a read is idempotent", c.id, a.name);
+                }
+                assert_eq!(a.writes_state(), a.writes != ActionWrites::Never);
+                // A per-action CLI path is under the tool's native command.
+                if let Some(path) = a.cli {
+                    let native = c.cli.native.unwrap_or_else(|| {
+                        panic!("{}.{}: a CLI path without a native", c.id, a.name)
+                    });
+                    assert!(
+                        path == native || path.starts_with(&format!("{native} ")),
+                        "{}.{}: `{path}` is not under `{native}`",
+                        c.id,
+                        a.name
+                    );
+                }
+                if let Some(reason) = a.exception {
+                    assert!(!reason.trim().is_empty(), "{}.{}", c.id, a.name);
+                }
+                // The grant follows the tier.
+                match c.remote {
+                    RemoteTier::NotRemote => {
+                        assert_eq!(a.remote, RemoteGrant::NotRemote, "{}.{}", c.id, a.name)
+                    }
+                    RemoteTier::Context => {
+                        assert_eq!(a.remote, RemoteGrant::Read, "{}.{}", c.id, a.name)
+                    }
+                    _ => assert_ne!(a.remote, RemoteGrant::NotRemote, "{}.{}", c.id, a.name),
+                }
+                // An admin tool needs the admin grant for every action, but
+                // where `tool_permitted` opens actions to other grants: the
+                // learned-memory reads, and `ax_offline` status and import.
+                if c.remote.is_admin() && c.id != "ax_learned_memory" && c.id != "ax_offline" {
+                    assert_eq!(a.remote, RemoteGrant::Admin, "{}.{}", c.id, a.name);
+                }
+            }
+            if !c.actions.is_empty() {
+                assert!(
+                    matches!(
+                        c.action_writes,
+                        ActionWrites::PerAction(_) | ActionWrites::ChatState
+                    ),
+                    "{}: actions are tabled for a tool whose writes depend on the action",
+                    c.id
+                );
+            }
+        }
+        for id in [
+            "ax_learned_memory",
+            "ax_offline",
+            "ax_specs",
+            "ax_session",
+            "ax_sessions",
+        ] {
             assert!(
-                c.rest.is_some() != c.rest_exception.is_some(),
-                "{id}: needs exactly one of a REST mapping and a REST exception"
+                !get(id).expect("registered").actions.is_empty(),
+                "{id} has no action table"
             );
         }
+        assert_eq!(get("ax_offline").unwrap().actions.len(), 14);
+        assert_eq!(get("ax_specs").unwrap().actions.len(), 6);
+        assert_eq!(get("ax_session").unwrap().actions.len(), 9);
+        assert_eq!(get("ax_sessions").unwrap().actions.len(), 7);
+    }
+
+    #[test]
+    fn native_paths_are_unique_command_words() {
+        let mut seen = HashSet::new();
+        for c in CAPABILITIES {
+            let Some(native) = c.cli.native else {
+                continue;
+            };
+            assert!(
+                seen.insert(native),
+                "`ax {native}` is the native of two tools"
+            );
+            assert!(!native.starts_with("ax "), "{}: `{native}`", c.id);
+            for word in native.split(' ') {
+                assert!(
+                    !word.is_empty()
+                        && word.starts_with(|ch: char| ch.is_ascii_lowercase())
+                        && word
+                            .chars()
+                            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-'),
+                    "{}: `{native}` is not a path of command words",
+                    c.id
+                );
+            }
+        }
+        // P12 decision 1: the tools with a clap command of the same purpose.
+        for (id, native) in [
+            ("ax_node", "node"),
+            ("ax_callers", "callers"),
+            ("ax_callees", "callees"),
+            ("ax_impact", "impact"),
+            ("ax_context", "context"),
+            ("ax_search", "query"),
+            ("ax_memory_manage", "memory"),
+            ("ax_cache_status", "cache status"),
+            ("ax_rules", "policy match"),
+            ("ax_skill", "policy skill"),
+            ("ax_agents", "policy agents"),
+            ("ax_guard", "policy guard"),
+            ("ax_policy_capture", "policy capture"),
+            ("ax_policy_index", "policy index"),
+            ("ax_spec_create", "spec-create"),
+            ("ax_spec_compatibility", "spec-compatibility"),
+            ("ax_neural_status", "neural status"),
+            ("ax_neural_model_list", "neural models"),
+            ("ax_neural_model_status", "neural model-status"),
+            ("ax_capabilities", "capabilities"),
+        ] {
+            assert_eq!(get(id).and_then(|c| c.cli.native), Some(native), "{id}");
+        }
+        for c in CAPABILITIES {
+            if c.id.starts_with("ax_spec_") || c.id.starts_with("ax_neural_") {
+                assert!(c.cli.native.is_some(), "{}", c.id);
+            }
+        }
+    }
+
+    #[test]
+    fn rest_route_is_dedicated_then_generic_then_none() {
+        for c in CAPABILITIES {
+            let route = rest_route(c);
+            assert_eq!(route, c.rest_route(), "{}", c.id);
+            match (c.rest, c.remote) {
+                (Some(rest), _) => assert_eq!(route.as_deref(), Some(rest.path), "{}", c.id),
+                (None, RemoteTier::NotRemote) => assert_eq!(route, None, "{}", c.id),
+                (None, _) => assert_eq!(
+                    route,
+                    Some(format!("/v1/projects/{{project}}/tools/{}", c.id)),
+                    "{}",
+                    c.id
+                ),
+            }
+            if c.remote == RemoteTier::NotRemote {
+                assert!(!c.served_remotely());
+                assert_eq!(route, None, "{}: a NotRemote tool has no REST route", c.id);
+            }
+        }
+        assert_eq!(
+            get("ax_intelligence").and_then(rest_route).as_deref(),
+            Some("/v1/projects/{project}/intelligence/{action}")
+        );
+        assert_eq!(get("ax_lsp").and_then(rest_route), None);
+        assert!(GENERIC_TOOL_ROUTE.starts_with("/v1/projects/{project}/"));
+        assert!(CAPABILITIES_ROUTE.starts_with("/v1/projects/{project}/"));
+        assert_eq!(OPENAPI_ROUTE, "/v1/openapi.json");
+    }
+
+    #[test]
+    fn capabilities_is_unlisted_read_only_discovery() {
+        let c = get("ax_capabilities").expect("registered");
+        assert_eq!(c.discovery, Discovery::Unlisted);
+        assert!(!c.policy_referenced);
+        assert_eq!(c.remote, RemoteTier::Context);
+        assert_eq!(c.client_scope, ClientScope::Fixed("context:read"));
+        assert_eq!(c.action_writes, ActionWrites::Never);
+        assert!(c.idempotent);
+        assert_eq!(c.feature, None);
+        assert!(c.cli.tool);
+        assert_eq!(c.cli.native, Some("capabilities"));
+        assert_eq!(rest_route(c).as_deref(), Some(CAPABILITIES_ROUTE));
+        assert_eq!(c.rest.map(|r| r.methods), Some(&["GET"][..]));
+        assert!(c.actions.is_empty());
+    }
+
+    #[test]
+    fn no_entry_has_both_a_rest_mapping_and_a_rest_exception() {
         for c in CAPABILITIES {
             assert!(
                 c.rest.is_none() || c.rest_exception.is_none(),
@@ -1081,6 +1475,191 @@ mod tests {
             if let Some(reason) = c.rest_exception {
                 assert!(!reason.trim().is_empty(), "{}: empty reason", c.id);
             }
+        }
+    }
+
+    /// Replaces the old `REST_PARITY_REQUIRED` test: every operation of spec
+    /// section 3 has, on every transport, a mapping to what exists or a
+    /// stated exception.
+    #[test]
+    fn parity_matrix_maps_to_what_exists_or_states_why_not() {
+        assert_eq!(PARITY_OPERATIONS.len(), 15);
+        let mut ids = HashSet::new();
+        for op in PARITY_OPERATIONS {
+            assert!(ids.insert(op.id), "operation {} twice", op.id);
+            assert!(!op.title.trim().is_empty(), "{}", op.id);
+            assert_eq!(parity_operation(op.id), Some(op));
+            for t in ParityTransport::ALL {
+                let at = format!("{} over {}", op.id, t.as_str());
+                match op.binding(t) {
+                    ParityBinding::Mapped(mappings) => {
+                        assert!(!mappings.is_empty(), "{at}: an empty mapping");
+                        for m in mappings {
+                            let c = get(m.capability).unwrap_or_else(|| {
+                                panic!("{at}: {} is not registered", m.capability)
+                            });
+                            assert!(parity::in_parity_set(c.id), "{at}");
+                            let action = m.action.map(|name| {
+                                c.action(name).unwrap_or_else(|| {
+                                    panic!("{at}: {} has no action {name}", c.id)
+                                })
+                            });
+                            match t {
+                                ParityTransport::Mcp => {
+                                    assert!(action.is_none_or(|a| a.mcp), "{at}");
+                                }
+                                ParityTransport::Cli => {
+                                    assert!(c.cli.tool || c.cli.native.is_some(), "{at}");
+                                    assert!(action.is_none_or(|a| a.cli.is_some()), "{at}");
+                                }
+                                ParityTransport::Rest => {
+                                    assert!(rest_route(c).is_some(), "{at}: no REST route");
+                                    assert!(
+                                        action.is_none_or(|a| a.remote != RemoteGrant::NotRemote),
+                                        "{at}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    ParityBinding::Command(paths) => {
+                        assert_eq!(t, ParityTransport::Cli, "{at}: a command off the CLI");
+                        assert!(!paths.is_empty(), "{at}");
+                        for path in paths {
+                            assert!(
+                                !path.trim().is_empty() && !path.starts_with("ax "),
+                                "{at}: `{path}`"
+                            );
+                        }
+                    }
+                    ParityBinding::Exception { reason } => {
+                        assert!(
+                            !reason.trim().is_empty(),
+                            "{at}: an exception without a reason"
+                        );
+                    }
+                }
+            }
+        }
+        // P12 decision 2: explicit turns are a CLI command, an exception on
+        // MCP and REST.
+        let turns = parity_operation("turns").expect("turns");
+        assert_eq!(turns.mcp.exception(), Some(parity::TURN_EXCEPTION));
+        assert_eq!(turns.rest.exception(), Some(parity::TURN_EXCEPTION));
+        assert!(matches!(turns.cli, ParityBinding::Command(_)));
+        // OD-30 answer 1: Learned Memory is mapped on REST, by the generic route.
+        let learned = parity_operation("learned_memory").expect("learned memory");
+        assert_eq!(
+            learned.rest.mappings(),
+            &[ParityMapping {
+                capability: "ax_learned_memory",
+                action: None,
+            }]
+        );
+        assert!(!parity::in_parity_set("ax_lsp"));
+    }
+
+    #[test]
+    fn deferred_operations_are_records_not_actions() {
+        let mut seen = HashSet::new();
+        for d in DEFERRED_OPERATIONS {
+            assert!(
+                seen.insert((d.capability, d.action)),
+                "{}.{} twice",
+                d.capability,
+                d.action
+            );
+            let c = get(d.capability).unwrap_or_else(|| panic!("{} not registered", d.capability));
+            assert!(
+                !d.step.trim().is_empty() && !d.reason.trim().is_empty(),
+                "{}",
+                d.action
+            );
+            assert!(!d.proposed_cli.starts_with("ax "), "{}", d.action);
+            assert!(d.message().contains(d.reason), "{}", d.action);
+            // Never an action of its tool (another tool may have an action of
+            // the same name, such as `ax_offline` `doctor`), and never a
+            // native path or an action's CLI path.
+            assert!(
+                c.action(d.action).is_none(),
+                "{}.{} is deferred and an action",
+                c.id,
+                d.action
+            );
+            for other in CAPABILITIES {
+                assert_ne!(other.cli.native, Some(d.proposed_cli), "{}", d.action);
+                for a in other.actions {
+                    assert_ne!(a.cli, Some(d.proposed_cli), "{}", d.action);
+                }
+            }
+            assert_eq!(deferred::deferred_by_cli(d.proposed_cli), Some(d));
+        }
+        for (name, step) in [
+            ("models_list", "P09"),
+            ("models_activate", "P09"),
+            ("models_rollback", "P09"),
+            ("query", "P10"),
+            ("benchmark", "P15"),
+            ("enable", "P13.A"),
+            ("disable", "P13.A"),
+            ("doctor", "P12.A"),
+        ] {
+            let d = deferred_learned_memory_action(name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(d.step, step, "{name}");
+            assert!(is_deferred_learned_memory_action(name));
+        }
+        for name in ["models_list", "query", "benchmark"] {
+            assert_eq!(
+                deferred_learned_memory_action(name).map(|d| d.reason),
+                Some(deferred::FEASIBILITY_NOT_MEASURED)
+            );
+        }
+        assert!(!is_deferred_learned_memory_action("status"));
+        assert!(!is_deferred_learned_memory_action("train"));
+        assert_eq!(deferred::DEFERRED_ERROR, ErrorCode::Unsupported);
+    }
+
+    #[test]
+    fn per_capability_errors_extend_the_common_set() {
+        for c in CAPABILITIES {
+            let mut seen = HashSet::new();
+            for code in c.errors {
+                assert!(
+                    !COMMON_ERRORS.contains(code),
+                    "{}: {} is in the common set",
+                    c.id,
+                    code.as_str()
+                );
+                assert!(seen.insert(*code), "{}: {} twice", c.id, code.as_str());
+            }
+            let all = c.all_errors();
+            assert_eq!(all.len(), COMMON_ERRORS.len() + c.errors.len(), "{}", c.id);
+        }
+        let mut common = HashSet::new();
+        for code in COMMON_ERRORS {
+            assert!(common.insert(*code), "{} twice", code.as_str());
+        }
+        // What `error_code_for` returns beyond the common set.
+        assert_eq!(
+            get("ax_learned_memory").unwrap().errors,
+            &[ErrorCode::Conflict]
+        );
+        assert_eq!(get("ax_remember").unwrap().errors, &[ErrorCode::Conflict]);
+        assert_eq!(get("ax_offline").unwrap().errors, &[ErrorCode::Disabled]);
+        assert_eq!(
+            get("ax_intelligence").unwrap().errors,
+            &[ErrorCode::Disabled]
+        );
+        for id in ["ax_spec_plan", "ax_spec_revise", "ax_spec_amend"] {
+            assert_eq!(get(id).unwrap().errors, &[ErrorCode::Conflict], "{id}");
+        }
+        for code in ErrorCode::ALL {
+            assert!(
+                COMMON_ERRORS.contains(&code)
+                    || matches!(code, ErrorCode::Disabled | ErrorCode::Conflict),
+                "{} is neither common nor per tool",
+                code.as_str()
+            );
         }
     }
 }
