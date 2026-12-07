@@ -1,0 +1,5 @@
+{"round":"P07-R05","phase":"P07","step":"H tests","base":"720901f0","agent_commits":["aafd9b0b"],"integrated":["53f1f86b"],
+ "content":"crates/ax-knowledge/tests/p07_scenarios.rs (10 scenarios), crates/ax-cli/tests/learned_memory_dataset_cli.rs, crates/ax-mcp/tests/learned_memory_dataset_tool.rs",
+ "findings":[],
+ "limitations":["reproducibility and shared-source scenarios use hand-built stores (consolidation stamps wall-clock time into hashes; one memory yields one record)","held-out non-empty assertion depends on deterministic draw","build-level leakage forcing not possible via public API; covered by unit test dataset::build::tests::a_leakage_failure_writes_nothing","some assertions relaxed (>=1 affected ids)","assumes P06 behaviour not run-verified"],
+ "unverified":"no compiler run (owner rule)","builds_run":[]}
