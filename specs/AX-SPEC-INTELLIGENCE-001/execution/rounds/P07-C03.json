@@ -1,0 +1,4 @@
+{"round":"P07-C03","phase":"P07-C03","base":"c6dd7e48","agent_commits":[],"integrated":["17b96ead","e00a137f"],
+ "fixed":{"clippy":"manual_checked_division (report.rs), explicit_auto_deref (relational.rs), 4 cloned_ref_to_slice_refs (reflection/store.rs), manual contains (validate.rs), unused import (p07_scenarios.rs)","golden":"p07_golden values computed at the build and pinned; ignores removed","tests":"two validate unit tests aligned with the leak-first order (e00a137f)"},
+ "builds_run":["OD-24 boundary (fmt+clippy) at c6dd7e48","OD-24 check loop (clippy only)","OD-24 p07_golden print once","full recheck at 17b96ead","OD-25 ax-knowledge lib rerun at e00a137f"],
+ "result":"PASS","evidence":["evidence/P07-boundary-c6dd7e4","evidence/P07-C03-recheck-17b96ea"]}

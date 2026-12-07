@@ -443,3 +443,50 @@ Carried forward:
 - records derived from private sources are invisible locally until per-user ACLs exist (P14);
 - a quarantined record's `source_revision` hashes over secret fields (documented);
 - false positives from the instruction-like "act as" pattern.
+
+## P07: reflection dataset generation
+
+Rounds:
+- R01: the reflection record (§5.2), the reflections store and the immutable dataset manifest
+- R02: deterministic template generators for 13 categories (no model, no network)
+- R03: validation, grouped partitions with a held-out set, and the leakage check
+- R04: build, regeneration and revocation, the quality report, `ax learned-memory dataset …` and the `ax_learned_memory` dataset actions
+- R05: scenario tests
+
+The R06 audit found **FAIL**: one P1 (deleted text could survive in old datasets when the event feed was purged), one P2 (an invalidated reflection could never return) and four P3s.
+- C01-A fixed them by reconciling every build against one knowledge snapshot, allowing revival, sweeping orphan folders and other fixes.
+- C01-B made templates safe for T3, added discoverability, kept fresh datasets from citing deleted or restricted records, and added unknown-subject abstentions.
+
+The C01 re-audit found **PASS**. C02 fixed its P3 (the feed high-water mark) and P4 (evidence-free items are evaluation-only), plus several P5s.
+
+The boundary at `c6dd7e48` (OD-24) compiled with no errors and showed 7 clippy lints. C03 fixed them, filled in the golden values, and aligned two unit tests with the leak-first check order.
+
+The recheck at `17b96ead` passed: clippy is clean with and without intelligence, the three checks pass, and fmt shows only the existing drift. After the OD-25 library rerun at `e00a137f`, 2,075 tests pass and 0 fail. The evidence is in `evidence/P07-boundary-c6dd7e4` and `evidence/P07-C03-recheck-17b96ea`.
+
+### P07 acceptance
+
+| Criterion | Decision | Basis |
+|---|---|---|
+| Verified evidence per training item | PASS | Validation (evidence exists, active, verified, eligible, at the recorded hash, supported answer); evidence-free items are evaluation-only; `every_dataset_item_traces_to_existing_evidence_at_the_manifest_hashes`, `evaluation_only_groups_never_enter_training` |
+| Reproducible versioned manifests | PASS | Content-addressed `dataset_version`, generator revision, seeds and config in the manifest; `the_same_inputs_and_seed_give_the_same_dataset_and_another_seed_another`; golden id and item JSON pinned in `p07_golden` |
+| Grouped evaluation partitions | PASS | Union-find groups; held-out first with its own seed; leakage gate before any write; `groups_and_questions_stay_in_one_partition_and_held_out_is_isolated`, `the_leakage_check_fails_crafted_splits` |
+| Unsupported or prohibited content excluded | PASS | Token-support check, secret scan, T3 detectors, ineligible-text runs, access and classification checks; `prohibited_and_unverified_content_never_enters_a_dataset`, `no_rendered_template_variant_reads_as_an_instruction_or_a_secret` |
+| Deleted/restricted knowledge cannot enter fresh datasets | PASS | Snapshot reconciliation every build, revocation with item deletion, feed gap detection; `deleted_disabled_and_restricted_memories_revoke_old_datasets_and_stay_out_of_new_ones`, `purged_events_still_revoke_the_old_dataset`, `purging_the_newest_events_keeps_the_high_water_mark` |
+
+Also covered: incremental regeneration (`changing_one_memory_touches_only_the_reflections_citing_it`), dry run (`a_dry_run_writes_nothing_and_predicts_the_next_dataset`), off by default, and no transfer (`a_build_permits_no_transfer`).
+
+**P07: VERIFIED** (same-model audits under OD-03).
+
+Orchestrator decisions within the plan, recorded for the owner:
+- generation is template-only, with no model;
+- robustness items never cite invalidated, quarantined, owner-only or above-Internal records;
+- unknown-subject abstentions cite no evidence and are evaluation-only.
+
+Carried forward:
+- one dominant source can form a single giant group (suspected);
+- a one-bit side channel through unknown-subject selection;
+- valid rows and built datasets are never retired;
+- the snapshot loads every event after the cursor;
+- an old unknown-subject abstention is not revoked when the subject later gains evidence;
+- propagating deletion into models (P14);
+- the REST surface (P12).

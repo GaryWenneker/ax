@@ -539,18 +539,70 @@
     },
     "P07": {
       "title": "Reflection dataset generation",
-      "status": "IN_PROGRESS",
+      "status": "VERIFIED",
       "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
+        "A": "VERIFIED",
+        "B": "VERIFIED",
+        "C": "VERIFIED",
+        "D": "VERIFIED",
+        "E": "VERIFIED",
+        "F": "VERIFIED",
+        "G": "VERIFIED",
+        "H": "VERIFIED"
       },
-      "plan": "plans/P07-plan.md"
+      "plan": "plans/P07-plan.md",
+      "rounds": [
+        "P07-R01",
+        "P07-R02",
+        "P07-R03",
+        "P07-R04",
+        "P07-R05",
+        "P07-C01-B",
+        "P07-C01-A",
+        "P07-C02",
+        "P07-C03"
+      ],
+      "audits": [
+        {
+          "id": "P07-R06",
+          "result": "FAIL (1 P1, 1 P2, 4 P3, 9 P4, 6 P5)"
+        },
+        {
+          "id": "P07-C01-reaudit",
+          "audited_sha": "7d1c490b",
+          "result": "PASS (1 P3, 1 P4, 7 P5; fixed in C02; L5: same-model auditor)"
+        }
+      ],
+      "boundary": {
+        "sha": "c6dd7e48",
+        "result": "no compile errors; 7 clippy lints",
+        "evidence": "evidence/P07-boundary-c6dd7e4"
+      },
+      "recheck": {
+        "sha": "17b96ead",
+        "rerun_sha": "e00a137f",
+        "result": "PASS: clippy clean, 2,075 tests (2 test-only fixes rerun, OD-25)",
+        "evidence": "evidence/P07-C03-recheck-17b96ea"
+      },
+      "owner_decisions": [
+        "OD-24",
+        "OD-25"
+      ],
+      "orchestrator_decisions": [
+        "template-only local generator (no model)",
+        "robustness items never cite invalidated/quarantined/owner-only/>Internal records (R06-F08)",
+        "evidence-free unknown-subject abstentions are evaluation-only (C01-F02)"
+      ],
+      "carried": [
+        "R06-F15 dominant source can make one giant group (suspected)",
+        "C01-F03 one-bit side channel via unknown-subject selection",
+        "C01-F07 valid rows and built datasets never retired",
+        "C01-F08 snapshot loads all events after the cursor",
+        "StoreSummary.last_event_seq uses MAX(seq)",
+        "unknown-subject abstentions in old datasets not revoked when a subject gets coverage",
+        "full deletion propagation into models (P14)",
+        "REST surface (P12)"
+      ]
     },
     "P08": {
       "title": "Optional training runtime and MeMo research prototype",

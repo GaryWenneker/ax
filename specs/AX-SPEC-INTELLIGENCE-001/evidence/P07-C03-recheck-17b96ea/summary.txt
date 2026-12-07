@@ -1,0 +1,19 @@
+== fmt start 15:43:25
+== fmt exit=1 secs=4 disk=54G
+== clippy_plain start 15:43:29
+== clippy_plain exit=0 secs=1 disk=54G
+== clippy_intel start 15:43:30
+== clippy_intel exit=0 secs=1 disk=54G
+== test_libs start 15:43:31
+== test_libs exit=101 secs=68 disk=52G
+== test_mcp start 15:44:39
+== test_mcp exit=0 secs=221 disk=34G
+== test_cli start 15:48:20
+== test_cli exit=0 secs=293 disk=25G
+== check_slim_intel start 15:53:13
+== check_slim_intel exit=0 secs=54 disk=24G
+== check_slim start 15:54:07
+== check_slim exit=0 secs=17 disk=24G
+== check_default start 15:54:24
+== check_default exit=0 secs=55 disk=24G
+DONE

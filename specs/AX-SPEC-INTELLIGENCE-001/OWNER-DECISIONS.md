@@ -78,3 +78,7 @@ The P06-C03 full recheck at `8957af00` filled the session disk. Four tests in tw
 ## OD-24 (2026-12-07): P07 boundary build with a check loop
 
 One build of the P07 boundary set at `c6dd7e48`: fmt, clippy with and without intelligence (`--keep-going`, all targets) on ax-knowledge, ax-policy, ax-capability, ax-mcp and ax-cli, the tests of those crates, the slim checks and the default check. It runs with `AX_SKIP_WEB_BUILD=1` and `CARGO_INCREMENTAL=0` in an isolated HOME, and skips the root-only tests. If it hits compile errors or lints, repeated `cargo check`/`cargo clippy` runs without tests are allowed on ax-knowledge and its dependents while they are fixed, as OD-22 allowed for P06. `p07_golden` may be run once to fill in the fixed test values. One full recheck with tests follows. All build output is deleted afterwards.
+
+## OD-25 (2026-12-07): P07-C03 rerun of the ax-knowledge library tests
+
+The P07 recheck at `17b96ead` failed two `reflection::validate` unit tests whose expected reasons predated the C01-A leak-first check order. The owner allowed one rerun of `cargo test -p ax-knowledge --lib` at `e00a137f`, after the test-only fix, reusing the build output. All build output is deleted afterwards.
