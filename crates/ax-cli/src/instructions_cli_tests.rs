@@ -95,6 +95,10 @@ fn texts() -> Vec<(String, String)> {
         "learned memory section".into(),
         instructions::sections::LEARNED_MEMORY_SECTION.to_string(),
     ));
+    out.push((
+        "learned memory cli section".into(),
+        instructions::sections::LEARNED_MEMORY_CLI_SECTION.to_string(),
+    ));
     out
 }
 
@@ -218,6 +222,11 @@ fn every_command_the_instructions_name_is_in_the_clap_tree() {
             "ax learned-memory show <id>",
             "ax learned-memory conflicts --state open",
             "ax learned-memory conflicts resolve <id> --resolution <text>",
+            // P07-C01-B F06: and its dataset commands.
+            "ax learned-memory dataset list",
+            "ax learned-memory dataset show <dataset_version>",
+            "ax learned-memory dataset validate <dataset_version>",
+            "ax learned-memory dataset build --dry-run",
         ] {
             assert!(
                 checked.contains(expected),

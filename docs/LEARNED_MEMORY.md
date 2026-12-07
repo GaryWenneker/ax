@@ -356,6 +356,19 @@ Datasets never leave the machine: the manifest records `may_transfer:
 false`, no command exports or uploads one, and the transfer rule denies
 external training for every record.
 
+### Robustness and abstention items
+
+Robustness items cite records by id only, and never an invalidated or
+quarantined record: such an id is a hash of the deleted or secret statement,
+so a fresh dataset never names it. Owner-only and above-Internal records are
+not cited either. Insufficient-information items are unknown-subject
+abstentions: a question about a subject from a fixed vocabulary that no
+record statement covers, answered with a fixed abstention and citing no
+evidence (one per four quotable records, at most eight per build). The
+report counts them as `evidence_free`, reports its figures per category,
+per partition and per category and partition, and reports access and
+classification rejections together as `restricted`.
+
 ## Limitations
 
 - **The project key is local.** It is the project's offline identity. Mapping

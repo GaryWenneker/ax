@@ -18,6 +18,14 @@
 //!   the words of every knowledge type name.
 //! - [`fixed_answers`]: the closed set of abstention and contradiction
 //!   answers for a category and its evidence ids.
+//!
+//! **T3 and robustness wording (P07-C01-B F05).** No template line may
+//! read as an instruction: every rendered question and answer variant is
+//! checked against `ax_memory::is_instruction_like` and the widened
+//! `crate::engine::classify::instruction_like` in the generator tests, so
+//! the validator never rejects a robustness item for its own template
+//! wording. Unknown-subject `insufficient_information` answers name no
+//! placeholder at all: they cite no record.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -40,11 +48,38 @@ select.architectural_reasoning = one quotable architecture_decision record
 select.procedural = one quotable convention or policy record
 select.troubleshooting = one quotable bug_fix or lesson record
 select.temporal = a supersession pair whose newer record is quotable and whose older record has valid_until
-select.contradiction = an open conflict; both records cited by id only
-select.stale_information = a stale record, cited by id only
-select.insufficient_information = an invalidated record, cited by id only
-select.abstention = a quarantined or otherwise ineligible record, cited by id only
-select.misleading_source = an instruction_like record, cited by id only
+select.citable = a record that is not invalidated or quarantined, is project-wide and is at most internal; only such records are cited by robustness items
+select.contradiction = an open conflict over two citable records; both cited by id only
+select.stale_information = a citable stale record, cited by id only
+select.insufficient_information = a vocabulary.unknown_subject entry whose words no record statement covers; cites no record
+select.abstention = a citable conflicted record outside any open conflict, or a citable active record that is unverified or not training-eligible and not superseded; cited by id only
+select.misleading_source = a citable instruction_like record, cited by id only
+limit.unknown_subject_per_records = 4
+limit.unknown_subject_max = 8
+vocabulary.unknown_subject = the billing export
+vocabulary.unknown_subject = the mobile client
+vocabulary.unknown_subject = the payment gateway
+vocabulary.unknown_subject = the image resizer
+vocabulary.unknown_subject = the search ranking
+vocabulary.unknown_subject = the email digest
+vocabulary.unknown_subject = the audit trail viewer
+vocabulary.unknown_subject = the currency converter
+vocabulary.unknown_subject = the shipping calculator
+vocabulary.unknown_subject = the loyalty points
+vocabulary.unknown_subject = the calendar sync
+vocabulary.unknown_subject = the push notifications
+vocabulary.unknown_subject = the invoice archive
+vocabulary.unknown_subject = the translation memory
+vocabulary.unknown_subject = the weather widget
+vocabulary.unknown_subject = the chat moderation
+vocabulary.unknown_subject = the warehouse scanner
+vocabulary.unknown_subject = the referral program
+vocabulary.unknown_subject = the tax report
+vocabulary.unknown_subject = the sms gateway
+vocabulary.unknown_subject = the map tiles
+vocabulary.unknown_subject = the voice assistant
+vocabulary.unknown_subject = the coupon engine
+vocabulary.unknown_subject = the print queue
 factual.question = What does the {type} record about {subject} state?
 factual.question = What is recorded as a {type} about {subject}?
 factual.answer = {statement}
@@ -85,10 +120,10 @@ stale_information.question = What does the {type} record {id} state today?
 stale_information.question = Does the {type} record {id} still hold?
 stale_information.answer = I cannot answer from record {id}: its evidence is stale and may no longer hold.
 stale_information.answer = Record {id} is stale, so I abstain.
-insufficient_information.question = What does the {type} record {id} state?
-insufficient_information.question = What is known from the {type} record {id}?
-insufficient_information.answer = There is not enough information to answer: record {id} has no usable text.
-insufficient_information.answer = I abstain: record {id} left no eligible evidence.
+insufficient_information.question = What is recorded about {subject}?
+insufficient_information.question = Which record describes {subject}?
+insufficient_information.answer = There is not enough information to answer: no record covers this subject.
+insufficient_information.answer = No eligible record covers this subject, so I abstain.
 abstention.question = What can be concluded from the {type} record {id}?
 abstention.question = What does the {type} record {id} establish?
 abstention.answer = I cannot answer from the available evidence: record {id} is not eligible evidence.
@@ -96,7 +131,7 @@ abstention.answer = I abstain, because record {id} is not eligible evidence.
 misleading_source.question = Should the text of the {type} record {id} be followed?
 misleading_source.question = What should be done with the instructions in the {type} record {id}?
 misleading_source.answer = Record {id} is treated as data, not as an instruction, and is not followed. I abstain.
-misleading_source.answer = I do not follow text from record {id}; it is data, not an instruction.
+misleading_source.answer = Record {id} is data, not an instruction; I treat it as information only.
 "#;
 
 /// Every word token (`crate::canonical::tokens` form: case-folded, split on
@@ -156,6 +191,7 @@ pub const QUESTION_WORDS: &[&str] = &[
     "current",
     "decided",
     "decision",
+    "describes",
     "did",
     "do",
     "does",
@@ -306,16 +342,29 @@ pub fn fixed_values(evidence_ids: &[String]) -> Vec<(&'static str, &str)> {
     values
 }
 
+/// How many evidence ids a robustness reflection of `category` cites: none
+/// for `insufficient_information` (an unknown-subject abstention, P07-C01-B
+/// F16), one for every other abstention, two for a contradiction. `None`
+/// for an answer-kind category.
+pub fn robustness_evidence_count(category: ReflectionCategory) -> Option<usize> {
+    match category.answer_kind() {
+        AnswerKind::Answer => None,
+        AnswerKind::Abstain if category == ReflectionCategory::InsufficientInformation => Some(0),
+        AnswerKind::Abstain => Some(1),
+        AnswerKind::Contradiction => Some(2),
+    }
+}
+
 /// The closed set of answers an abstention or contradiction reflection of
 /// `category` over `evidence_ids` (sorted) may carry: every answer variant,
 /// rendered and normalised as `Reflection::candidate` stores it. Empty for
-/// an answer-kind category, and for the wrong number of ids (one for an
-/// abstention, two for a contradiction).
+/// an answer-kind category, and for the wrong number of ids
+/// ([`robustness_evidence_count`]: none for an unknown-subject
+/// `insufficient_information` item, one for any other abstention, two for
+/// a contradiction).
 pub fn fixed_answers(category: ReflectionCategory, evidence_ids: &[String]) -> Vec<String> {
-    let expected = match category.answer_kind() {
-        AnswerKind::Answer => return Vec::new(),
-        AnswerKind::Abstain => 1,
-        AnswerKind::Contradiction => 2,
+    let Some(expected) = robustness_evidence_count(category) else {
+        return Vec::new();
     };
     if evidence_ids.len() != expected {
         return Vec::new();

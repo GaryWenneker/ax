@@ -27,6 +27,18 @@
 //! holds at most a short subject of its evidence ([`subject_of`]), never the
 //! whole statement.
 //!
+//! **What may be cited (T2, P07-C01-B F08 and F21).** Robustness items cite
+//! only [`citable`] records: never an invalidated or quarantined record (its
+//! `knw_` id is a hash of the deleted or secret statement, so citing it in
+//! a fresh dataset would be a confirmation oracle), and never an owner-only
+//! or above-Internal record (validation would reject the item anyway, and
+//! the rejection count would reveal how many such records exist).
+//!
+//! **Unknown subjects (F16).** `insufficient_information` items ask about a
+//! subject from the fixed `vocabulary.unknown_subject` list in the template
+//! table that no record statement covers, cite no evidence and carry a fixed
+//! abstention answer. The vocabulary is fixed text, never record text.
+//!
 //! **Support.** An answer-kind answer is built only from quotable evidence
 //! statements, fixed template words ([`TEMPLATE_WORDS`]), evidence ids and
 //! evidence `valid_until` timestamps; [`allowed_answer_tokens`] is that set.
@@ -55,7 +67,9 @@ use crate::model::{
 use crate::reflection::model::{CandidateParts, Reflection, ReflectionCategory};
 use crate::reflection::{generator_revision, seeded_u64, Generator, KnowledgeView};
 
-pub use templates::{fixed_answers, QUESTION_WORDS, TEMPLATE_TABLE, TEMPLATE_WORDS};
+pub use templates::{
+    fixed_answers, robustness_evidence_count, QUESTION_WORDS, TEMPLATE_TABLE, TEMPLATE_WORDS,
+};
 
 /// The constant part of the template generator revision. Bump the version
 /// when the selection code changes in a way the table does not show.
@@ -66,6 +80,12 @@ pub const SUBJECT_MAX_WORDS: usize = 4;
 /// At most this many multi-hop partners per record (also
 /// `limit.multi_hop_max_partners` in the table).
 pub const MULTI_HOP_MAX_PARTNERS: usize = 2;
+/// One unknown-subject item per this many quotable records (also
+/// `limit.unknown_subject_per_records` in the table).
+pub const UNKNOWN_SUBJECT_PER_RECORDS: usize = 4;
+/// At most this many unknown-subject items per generation (also
+/// `limit.unknown_subject_max` in the table).
+pub const UNKNOWN_SUBJECT_MAX: usize = 8;
 
 /// The revision every template generator records:
 /// `generator_revision(GENERATOR_CONSTANT, TEMPLATE_TABLE)`.
@@ -237,6 +257,22 @@ pub fn may_quote(record: &KnowledgeRecord) -> bool {
             .is_some_and(|statement| !normalise_statement(statement).is_empty())
 }
 
+/// Whether a robustness item may cite `record` by id: not invalidated or
+/// quarantined, project-wide and at most Internal (P07-C01-B F08, F21).
+pub fn citable(record: &KnowledgeRecord) -> bool {
+    !matches!(
+        record.status,
+        KnowledgeStatus::Invalidated | KnowledgeStatus::Quarantined
+    ) && record.access.owner_only.is_none()
+        && record.security_classification <= Classification::Internal
+}
+
+/// The fixed subjects unknown-subject items may ask about, in table order
+/// (`vocabulary.unknown_subject`).
+pub fn unknown_subject_vocabulary() -> &'static [&'static str] {
+    templates::variants("vocabulary.unknown_subject")
+}
+
 /// The normalised statement of a [`may_quote`] record; `None` for every
 /// other record.
 pub fn quoted(record: &KnowledgeRecord) -> Option<String> {
@@ -316,6 +352,22 @@ pub fn allowed_answer_tokens(evidence: &[&KnowledgeRecord]) -> BTreeSet<String> 
     allowed
 }
 
+/// The seed of the template variant of an evidence-free item. It does not
+/// depend on the generation seed, so the build seed and the held-out seed
+/// ask an unknown subject with the same question: the same reflection id,
+/// one leakage group, one partition (no paraphrase across partitions).
+const EVIDENCE_FREE_VARIANT_SEED: u64 = 0;
+
+/// A seeded variant of `key` for the item identified by `identity`.
+fn pick_with(seed: u64, key: &str, identity: &str) -> Option<&'static str> {
+    let options = templates::variants(key);
+    if options.is_empty() {
+        return None;
+    }
+    let index = seeded_u64(seed, key, identity) % options.len() as u64;
+    options.get(index as usize).copied()
+}
+
 /// Collects candidates in emission order, dropping a repeated reflection id.
 pub(crate) struct Emitter<'v> {
     view: &'v KnowledgeView,
@@ -350,12 +402,7 @@ impl<'v> Emitter<'v> {
 
     /// A seeded variant of `key` for the item identified by `identity`.
     fn pick(&self, key: &str, identity: &str) -> Option<&'static str> {
-        let options = templates::variants(key);
-        if options.is_empty() {
-            return None;
-        }
-        let index = seeded_u64(self.seed, key, identity) % options.len() as u64;
-        options.get(index as usize).copied()
+        pick_with(self.seed, key, identity)
     }
 
     /// Render a seeded question and answer variant of `category` with
@@ -392,6 +439,55 @@ impl<'v> Emitter<'v> {
             question: &question,
             answer: &answer,
             evidence,
+            generator_revision: &self.revision,
+            seed: self.seed,
+            created_at_ms: self.created_at_ms,
+        });
+        if self.seen.insert(reflection.reflection_id.clone()) {
+            self.items.push(reflection);
+        }
+    }
+
+    /// Render a seeded question and answer variant of `category` with
+    /// `values` and add a candidate that cites no evidence (an
+    /// unknown-subject abstention). `identity` keys the variant choice,
+    /// which does not depend on the generation seed
+    /// ([`EVIDENCE_FREE_VARIANT_SEED`]).
+    /// Callers pass only fixed vocabulary text in `values`, never record
+    /// text, and only categories whose fixed answers take no id
+    /// ([`templates::robustness_evidence_count`] is `Some(0)`).
+    pub(crate) fn emit_evidence_free(
+        &mut self,
+        category: ReflectionCategory,
+        values: &[(&str, &str)],
+        identity: &str,
+    ) {
+        if templates::robustness_evidence_count(category) != Some(0) {
+            return;
+        }
+        let (Some(question), Some(answer)) = (
+            pick_with(
+                EVIDENCE_FREE_VARIANT_SEED,
+                &templates::question_key(category),
+                identity,
+            ),
+            pick_with(
+                EVIDENCE_FREE_VARIANT_SEED,
+                &templates::answer_key(category),
+                identity,
+            ),
+        ) else {
+            return;
+        };
+        let question = templates::render(question, values);
+        let answer = templates::render(answer, values);
+        let reflection = Reflection::candidate(CandidateParts {
+            project_key: &self.view.project_key,
+            category,
+            answer_kind: category.answer_kind(),
+            question: &question,
+            answer: &answer,
+            evidence: &[],
             generator_revision: &self.revision,
             seed: self.seed,
             created_at_ms: self.created_at_ms,

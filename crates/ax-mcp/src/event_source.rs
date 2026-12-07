@@ -117,7 +117,21 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
         "ax_policy_index" => action == Some("history"),
         "ax_policy_capture" => matches!(action, None | Some("propose")),
         "ax_lsp" => matches!(action, None | Some("status")),
-        "ax_learned_memory" => matches!(action, None | Some("status" | "show" | "conflicts")),
+        // P07-C01-B F07: the dataset reads, and a dataset build preview.
+        "ax_learned_memory" => {
+            matches!(
+                action,
+                None | Some(
+                    "status"
+                        | "show"
+                        | "conflicts"
+                        | "dataset_list"
+                        | "dataset_show"
+                        | "dataset_validate"
+                )
+            ) || (action == Some("dataset_build")
+                && args.get("dryRun").and_then(Value::as_bool) == Some(true))
+        }
         _ => false,
     }
 }
@@ -178,6 +192,20 @@ mod tests {
                 json!({"action": "show", "id": "knw_1"}),
             ),
             ("ax_learned_memory", json!({"action": "conflicts"})),
+            // P07-C01-B F07: dataset reads and a build preview.
+            ("ax_learned_memory", json!({"action": "dataset_list"})),
+            (
+                "ax_learned_memory",
+                json!({"action": "dataset_show", "version": "ds_1"}),
+            ),
+            (
+                "ax_learned_memory",
+                json!({"action": "dataset_validate", "version": "ds_1"}),
+            ),
+            (
+                "ax_learned_memory",
+                json!({"action": "dataset_build", "dryRun": true}),
+            ),
         ] {
             assert!(read_only_call(name, &args), "{name} {args}");
         }
@@ -206,6 +234,11 @@ mod tests {
                 json!({"action": "consolidate", "dryRun": true}),
             ),
             ("ax_learned_memory", json!({"action": "resolve"})),
+            ("ax_learned_memory", json!({"action": "dataset_build"})),
+            (
+                "ax_learned_memory",
+                json!({"action": "dataset_build", "dryRun": false}),
+            ),
             ("ax_preflight", json!({})),
             ("ax_stash", json!({})),
             ("ax_future_tool", json!({})),

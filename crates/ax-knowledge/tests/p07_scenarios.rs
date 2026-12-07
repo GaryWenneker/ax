@@ -699,7 +699,16 @@ async fn every_dataset_item_traces_to_existing_evidence_at_the_manifest_hashes()
         assert_eq!(listed.group_id, item.group_id, "{id}");
         assert_eq!(item.dataset_version.as_deref(), Some(version.as_str()));
         assert_eq!(item.status, ReflectionStatus::Valid, "{id}");
-        assert!(!item.evidence_ids.is_empty(), "{id} cites no evidence");
+        if item.evidence_ids.is_empty() {
+            // Only an unknown-subject abstention cites nothing (P07-C01-B
+            // F16): a fixed abstention about a subject no record covers.
+            assert_eq!(
+                item.category,
+                ReflectionCategory::InsufficientInformation,
+                "{id} cites no evidence"
+            );
+            assert_eq!(item.answer_kind, AnswerKind::Abstain, "{id}");
+        }
         assert_eq!(item.evidence_ids.len(), item.evidence_content_hashes.len());
         let mut evidence: Vec<(String, String)> = item
             .evidence_ids
@@ -1267,11 +1276,10 @@ async fn deleted_disabled_and_restricted_memories_revoke_old_datasets_and_stay_o
             "{} is invalidated",
             item.reflection_id
         );
-        assert!(!item.evidence_ids.contains(&affected_ids[2]));
-        if item.category.answer_kind() == AnswerKind::Answer {
-            for id in &affected_ids {
-                assert!(!item.evidence_ids.contains(id), "{}", item.reflection_id);
-            }
+        // No fresh item cites an invalidated or owner-only record at all,
+        // not even a robustness item by id (P07-C01-B F08, F21).
+        for id in &affected_ids {
+            assert!(!item.evidence_ids.contains(id), "{}", item.reflection_id);
         }
     }
 }

@@ -12,11 +12,14 @@ use crate::model::{
 use crate::reflection::model::{AnswerKind, Reflection, ReflectionCategory};
 use crate::reflection::{require_permitted, Generator, GeneratorKind, KnowledgeView};
 
-use super::templates::{answer_key, question_key, render, variants};
+use super::robustness::{subject_words, uncovered_subjects};
+use super::templates::{answer_key, keys, question_key, render, variants};
 use super::{
-    all_generators, allowed_answer_tokens, default_generator, fixed_answers, may_quote, subject_of,
-    template_revision, type_words, TemplateGenerator, TemplateScope, GENERATOR_CONSTANT,
+    all_generators, allowed_answer_tokens, citable, default_generator, fixed_answers, may_quote,
+    robustness_evidence_count, subject_of, template_revision, type_words,
+    unknown_subject_vocabulary, TemplateGenerator, TemplateScope, GENERATOR_CONSTANT,
     MULTI_HOP_MAX_PARTNERS, QUESTION_WORDS, SUBJECT_MAX_WORDS, TEMPLATE_TABLE, TEMPLATE_WORDS,
+    UNKNOWN_SUBJECT_MAX, UNKNOWN_SUBJECT_PER_RECORDS,
 };
 
 const T: i64 = 1_700_000_000_000;
@@ -265,7 +268,19 @@ fn assert_well_formed(view: &KnowledgeView, reflection: &Reflection, seed: u64) 
     assert_eq!(reflection.created_at_ms, CREATED);
     assert_eq!(reflection.generator_revision, template_revision());
     assert_eq!(reflection.answer_kind, reflection.category.answer_kind());
-    assert!(!reflection.evidence_ids.is_empty());
+    if reflection.category == ReflectionCategory::InsufficientInformation {
+        // Unknown-subject abstentions cite nothing (F16).
+        assert!(reflection.evidence_ids.is_empty());
+    } else {
+        assert!(!reflection.evidence_ids.is_empty());
+    }
+    // No robustness item cites an invalidated, quarantined, owner-only or
+    // above-Internal record (F08, F21).
+    if reflection.category.is_robustness() {
+        for id in &reflection.evidence_ids {
+            assert!(citable(view.record(id).expect("evidence exists")), "{id}");
+        }
+    }
     let question = reflection.question.as_deref().expect("question");
     let answer = reflection.answer.as_deref().expect("answer");
     let records = evidence(view, reflection);
@@ -317,6 +332,11 @@ fn assert_well_formed(view: &KnowledgeView, reflection: &Reflection, seed: u64) 
             let mut question_allowed: BTreeSet<String> =
                 QUESTION_WORDS.iter().map(|w| w.to_string()).collect();
             question_allowed.extend(ids);
+            if reflection.evidence_ids.is_empty() {
+                for subject in unknown_subject_vocabulary() {
+                    question_allowed.extend(tokens(subject));
+                }
+            }
             assert!(
                 tokens(question)
                     .iter()
@@ -380,17 +400,28 @@ fn every_category_is_produced_from_a_hand_built_view() {
         ids_of(ReflectionCategory::StaleInformation),
         BTreeSet::from(["knw_stale1".to_string()])
     );
+    // Unknown-subject items cite nothing, and invalidated and quarantined
+    // records are never cited (F08, F16).
     assert_eq!(
         ids_of(ReflectionCategory::InsufficientInformation),
-        BTreeSet::from(["knw_invalid1".to_string()])
+        BTreeSet::new()
+    );
+    let quotable = view.records().filter(|record| may_quote(record)).count();
+    assert_eq!(
+        by_category(ReflectionCategory::InsufficientInformation).len(),
+        quotable
+            .div_ceil(UNKNOWN_SUBJECT_PER_RECORDS)
+            .min(UNKNOWN_SUBJECT_MAX)
     );
     assert_eq!(
         ids_of(ReflectionCategory::Abstention),
-        BTreeSet::from([
-            "knw_quarantined1".to_string(),
-            "knw_unverified1".to_string()
-        ])
+        BTreeSet::from(["knw_unverified1".to_string()])
     );
+    for item in &items {
+        for gone in ["knw_invalid1", "knw_quarantined1"] {
+            assert!(!item.evidence_ids.iter().any(|id| id == gone), "{gone}");
+        }
+    }
     assert_eq!(
         ids_of(ReflectionCategory::MisleadingSource),
         BTreeSet::from(["knw_instruction1".to_string()])
@@ -497,12 +528,218 @@ fn restricted_and_unverified_records_are_never_quoted() {
         Vec::new(),
         Vec::new(),
     );
+    // Neither record is quotable, and neither is cited by id either: an
+    // owner-only or above-Internal record is not citable (F21), and with
+    // nothing quotable there are no unknown-subject items.
     let items = generate(&view, 3);
-    assert_eq!(items.len(), 2);
-    for item in &items {
-        assert_eq!(item.category, ReflectionCategory::Abstention);
-        assert!(!identity_form(item.question.as_deref().unwrap()).contains("ocelot"));
-        assert!(!identity_form(item.answer.as_deref().unwrap()).contains("ocelot"));
+    assert!(items.is_empty(), "{items:?}");
+}
+
+#[test]
+fn invalidated_and_quarantined_records_are_never_cited() {
+    use KnowledgeStatus::*;
+    let records = vec![
+        sealed(record(
+            "knw_fact1",
+            KnowledgeType::Decision,
+            Some("The release train leaves every second Tuesday"),
+            Active,
+        )),
+        sealed(record(
+            "knw_gone1",
+            KnowledgeType::Lesson,
+            None,
+            Invalidated,
+        )),
+        sealed(record(
+            "knw_gone2",
+            KnowledgeType::Lesson,
+            None,
+            Quarantined,
+        )),
+        sealed(record(
+            "knw_gone3",
+            KnowledgeType::Decision,
+            Some("A deleted statement about the release train"),
+            Invalidated,
+        )),
+    ];
+    let view = KnowledgeView::new(
+        PROJECT,
+        KNOWLEDGE_SCHEMA_VERSION,
+        1,
+        records,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    for seed in [0u64, 1, 7, u64::MAX] {
+        let items = generate(&view, seed);
+        assert!(!items.is_empty());
+        for item in &items {
+            assert_well_formed(&view, item, seed);
+            for gone in ["knw_gone1", "knw_gone2", "knw_gone3"] {
+                assert!(
+                    !item.evidence_ids.iter().any(|id| id == gone),
+                    "{} cites {gone}",
+                    item.category
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unknown_subject_items_cite_nothing_and_ask_only_uncovered_subjects() {
+    let view = fixture();
+    let uncovered = uncovered_subjects(&view);
+    assert!(!uncovered.is_empty());
+    // A record that covers a subject removes it from the choice, whatever
+    // the record's status.
+    let covered = unknown_subject_vocabulary()[0];
+    assert!(uncovered.contains(&covered));
+    let mut records = fixture_records();
+    let covering_statement = format!("Notes on {covered} kept for later");
+    let mut stale = record(
+        "knw_covers1",
+        KnowledgeType::Decision,
+        Some(covering_statement.as_str()),
+        KnowledgeStatus::Stale,
+    );
+    stale.training_eligible = false;
+    records.push(sealed(stale));
+    let covering = KnowledgeView::new(
+        PROJECT,
+        KNOWLEDGE_SCHEMA_VERSION,
+        42,
+        records,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    assert!(!uncovered_subjects(&covering).contains(&covered));
+
+    for seed in [0u64, 3, 11, 99] {
+        for current in [&view, &covering] {
+            let items = generate(current, seed);
+            let asked: Vec<&Reflection> = items
+                .iter()
+                .filter(|item| item.category == ReflectionCategory::InsufficientInformation)
+                .collect();
+            assert!(!asked.is_empty());
+            assert!(asked.len() <= UNKNOWN_SUBJECT_MAX);
+            let open = uncovered_subjects(current);
+            let no_ids: Vec<String> = Vec::new();
+            let fixed = fixed_answers(ReflectionCategory::InsufficientInformation, &no_ids);
+            assert!(!fixed.is_empty());
+            for item in asked {
+                assert_well_formed(current, item, seed);
+                assert!(item.evidence_ids.is_empty());
+                assert!(item.evidence_content_hashes.is_empty());
+                assert_eq!(item.answer_kind, AnswerKind::Abstain);
+                let question = identity_form(item.question.as_deref().expect("question"));
+                assert!(
+                    open.iter()
+                        .any(|subject| question.contains(&identity_form(subject))),
+                    "{question:?} asks about a covered subject"
+                );
+                let answer = item.answer.as_deref().expect("answer");
+                assert!(fixed.iter().any(|candidate| candidate == answer));
+            }
+        }
+    }
+    // Vocabulary entries all have content words and are distinct.
+    let vocabulary: BTreeSet<&str> = unknown_subject_vocabulary().iter().copied().collect();
+    assert_eq!(vocabulary.len(), unknown_subject_vocabulary().len());
+    for subject in &vocabulary {
+        assert!(!subject_words(subject).is_empty(), "{subject}");
+    }
+    assert_eq!(
+        robustness_evidence_count(ReflectionCategory::InsufficientInformation),
+        Some(0)
+    );
+    assert_eq!(
+        robustness_evidence_count(ReflectionCategory::Abstention),
+        Some(1)
+    );
+    assert_eq!(
+        robustness_evidence_count(ReflectionCategory::Contradiction),
+        Some(2)
+    );
+    assert_eq!(robustness_evidence_count(ReflectionCategory::Factual), None);
+}
+
+/// F05: no template line, rendered with neutral values, reads as an
+/// instruction to the T3 detectors (`ax_memory::is_instruction_like` and the
+/// widened `crate::engine::classify::instruction_like` the validator uses)
+/// or as a secret.
+#[test]
+fn no_rendered_template_variant_reads_as_an_instruction_or_a_secret() {
+    let id = "knw_0123456789abcdef0123456789abcdef";
+    let other = "knw_fedcba9876543210fedcba9876543210";
+    let statement = "The cache is rebuilt on every start.";
+    let ended = crate::model::iso_from_ms(T + 5_000);
+    let mut subjects: Vec<String> = vec!["The knowledge store is".to_string()];
+    subjects.extend(unknown_subject_vocabulary().iter().map(|s| s.to_string()));
+    let check = |key: &str, rendered: &str| {
+        assert!(
+            !ax_memory::is_instruction_like(rendered),
+            "{key}: {rendered:?} matches the ax-memory T3 detector"
+        );
+        assert!(
+            !crate::engine::classify::instruction_like(rendered),
+            "{key}: {rendered:?} matches the widened T3 detector"
+        );
+        assert!(
+            !crate::reflection::validate::holds_secret(rendered),
+            "{key}: {rendered:?} reads as a secret"
+        );
+    };
+    let mut checked = 0usize;
+    for key in keys() {
+        if !(key.ends_with(".question") || key.ends_with(".answer")) {
+            continue;
+        }
+        for template in variants(key) {
+            for knowledge_type in KnowledgeType::ALL {
+                let kind = type_words(*knowledge_type);
+                for subject in &subjects {
+                    // `{first}` and `{second}` are ids in a contradiction
+                    // and statements in a multi-hop item: render both.
+                    for (first, second) in [(id, other), (statement, statement)] {
+                        let values = [
+                            ("type", kind.as_str()),
+                            ("id", id),
+                            ("first", first),
+                            ("second", second),
+                            ("old_id", other),
+                            ("ended_at", ended.as_str()),
+                            ("subject", subject.as_str()),
+                            ("first_subject", subject.as_str()),
+                            ("second_subject", "The build lock"),
+                            ("statement", statement),
+                        ];
+                        check(key, render(template, &values).as_str());
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 0);
+    // The fixed answers as validation compares them, too.
+    for category in ReflectionCategory::ALL {
+        let ids: Vec<String> = match robustness_evidence_count(*category) {
+            None => continue,
+            Some(0) => Vec::new(),
+            Some(1) => vec![id.to_string()],
+            Some(_) => vec![id.to_string(), other.to_string()],
+        };
+        let fixed = fixed_answers(*category, &ids);
+        assert!(!fixed.is_empty(), "{category}");
+        for answer in &fixed {
+            check(category.as_str(), answer.as_str());
+        }
     }
 }
 
@@ -613,6 +850,15 @@ fn the_template_table_is_complete_and_versioned() {
         variants("limit.multi_hop_max_partners"),
         &[MULTI_HOP_MAX_PARTNERS.to_string().as_str()]
     );
+    assert_eq!(
+        variants("limit.unknown_subject_per_records"),
+        &[UNKNOWN_SUBJECT_PER_RECORDS.to_string().as_str()]
+    );
+    assert_eq!(
+        variants("limit.unknown_subject_max"),
+        &[UNKNOWN_SUBJECT_MAX.to_string().as_str()]
+    );
+    assert!(!unknown_subject_vocabulary().is_empty());
     let answer_words: BTreeSet<&str> = TEMPLATE_WORDS.iter().copied().collect();
     let question_words: BTreeSet<&str> = QUESTION_WORDS.iter().copied().collect();
     for category in ReflectionCategory::ALL {

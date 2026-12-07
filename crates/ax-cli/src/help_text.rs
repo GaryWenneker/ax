@@ -506,6 +506,15 @@ Off by default. Enable it on the machine in ~/.ax/config.json:
 A project's ax.json may only switch it off. While off, only `status` works; the
 other subcommands fail with `prohibited` (exit 8).
 
+Reflection datasets: `dataset` lists, builds, validates and shows question and
+answer datasets generated from the knowledge records with local templates (no
+model). Every item cites verified evidence; datasets never leave the machine.
+`dataset list`, `dataset show` and `dataset validate` only read. `dataset build`
+writes a new dataset (and revokes datasets whose evidence changed); preview it
+with `--dry-run`, which writes no dataset. Over MCP the same operations are the
+`ax_learned_memory` actions dataset_list, dataset_show, dataset_validate and
+dataset_build (admin remotely; dryRun: true previews).
+
 Examples:
   ax learned-memory status --json
   ax learned-memory consolidate --dry-run
@@ -513,6 +522,11 @@ Examples:
   ax learned-memory show knw_0123456789abcdef
   ax learned-memory conflicts --state open
   ax learned-memory conflicts resolve <conflict_id> --resolution \"kept the newer decision\"
+  ax learned-memory dataset list --json
+  ax learned-memory dataset build --dry-run
+  ax learned-memory dataset build --seed 7
+  ax learned-memory dataset validate <dataset_version>
+  ax learned-memory dataset show <dataset_version> --items 20
 
 Docs: docs/LEARNED_MEMORY.md";
 
