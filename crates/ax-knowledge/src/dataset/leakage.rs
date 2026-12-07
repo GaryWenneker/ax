@@ -10,7 +10,10 @@
 //!   partitions;
 //! - every reflection id listed more than once;
 //! - every reflection whose recorded `group_id` differs from the recomputed
-//!   one (a split built from other inputs, or edited afterwards).
+//!   one (a split built from other inputs, or edited afterwards);
+//! - every evaluation-only item
+//!   ([`super::partition::is_evaluation_only`], P07-C01-F02) found in
+//!   `train` or `validation`.
 //!
 //! A build fails unless [`LeakageReport::ok`]. The report carries ids and
 //! partition names only, never question or answer text.
@@ -23,7 +26,7 @@ use crate::canonical::identity_form;
 use crate::reflection::model::{Partition, Reflection};
 use crate::reflection::KnowledgeView;
 
-use super::partition::group_ids;
+use super::partition::{group_ids, is_evaluation_only};
 
 /// A recomputed group found in more than one partition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,18 +73,24 @@ pub struct LeakageReport {
     pub duplicate_reflections: Vec<String>,
     /// Recorded group ids that differ from the recomputed ones.
     pub group_id_mismatches: Vec<GroupIdMismatch>,
+    /// Evaluation-only items (no evidence) in `train` or `validation`,
+    /// sorted (P07-C01-F02).
+    #[serde(default)]
+    pub evaluation_only_in_training: Vec<String>,
 }
 
 impl LeakageReport {
     /// Whether the split is free of leakage: no crossing, no held-out
-    /// overlap, no duplicate question or reflection, and every recorded
-    /// group id recomputes.
+    /// overlap, no duplicate question or reflection, every recorded group
+    /// id recomputes, and no evaluation-only item is in a training
+    /// partition.
     pub fn ok(&self) -> bool {
         self.crossings.is_empty()
             && self.held_out_overlaps.is_empty()
             && self.duplicate_questions.is_empty()
             && self.duplicate_reflections.is_empty()
             && self.group_id_mismatches.is_empty()
+            && self.evaluation_only_in_training.is_empty()
     }
 }
 
@@ -118,6 +127,11 @@ pub fn check(
             spread.1.insert(id);
         }
         *seen.entry(id).or_insert(0) += 1;
+        if matches!(partition, Partition::Train | Partition::Validation)
+            && is_evaluation_only(reflection)
+        {
+            report.evaluation_only_in_training.push(id.to_string());
+        }
         if reflection.group_id.as_deref() != Some(group.as_str()) {
             report.group_id_mismatches.push(GroupIdMismatch {
                 reflection_id: id.to_string(),
@@ -166,6 +180,7 @@ pub fn check(
     report
         .group_id_mismatches
         .sort_by(|a, b| a.reflection_id.cmp(&b.reflection_id));
+    report.evaluation_only_in_training.sort();
     report
 }
 
@@ -275,6 +290,28 @@ mod tests {
         let report = check(&split, &view);
         assert!(report.ok(), "{report:?}");
         assert!(split.contains_key(&Partition::HeldOut));
+    }
+
+    #[test]
+    fn an_evaluation_only_item_in_training_is_caught() {
+        let free = crate::dataset::partition::tests::evidence_free("What about topic 7?");
+        let view = view(vec![], vec![], vec![]);
+        for partition in [Partition::Train, Partition::Validation] {
+            let mut split = partition_reflections(vec![free.clone()], &view, &options(0));
+            let item = split.values_mut().next().expect("a partition").remove(0);
+            split.retain(|_, list| !list.is_empty());
+            split.insert(partition, vec![item]);
+            let report = check(&split, &view);
+            assert!(!report.ok());
+            assert_eq!(
+                report.evaluation_only_in_training,
+                vec![free.reflection_id.clone()]
+            );
+        }
+        // Where partitioning puts it, it passes.
+        let split = partition_reflections(vec![free], &view, &options(0));
+        assert!(split.contains_key(&Partition::Test));
+        assert!(check(&split, &view).ok());
     }
 
     #[test]

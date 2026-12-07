@@ -296,8 +296,12 @@ with more is not refused, it keeps the lowest reflection ids, reports the
 number cut (`capped`) next to the cap in the quality report, and returns a
 warning.
 
+Items that cite no evidence are evaluation-only and are kept out of train
+and validation (see Robustness and abstention items below).
+
 Before anything is written, a leakage check confirms that no group, evidence
-id or question crosses partitions. A build that fails it writes nothing and
+id or question crosses partitions and that no evaluation-only item is in
+train or validation. A build that fails it writes nothing and
 ends with `invalid`; the failed build and its report are recorded.
 
 ### Versions and storage
@@ -334,7 +338,9 @@ recorded knowledge event position is that snapshot's.
 - **Events.** A record that was updated, conflicted, superseded, marked
   stale, invalidated, quarantined or purged invalidates every reflection
   citing it (the reason is recorded, never text). Events that were purged
-  before a build read them are reported as a gap.
+  before a build read them are reported as a gap, the newest events
+  included: the position is the store's event counter, which never goes
+  back, not the newest event still kept.
 - **Reconciliation.** Every build also checks every stored reflection
   against the snapshot, whatever the events say: a reflection whose cited
   record is gone, has changed, or may no longer back its kind of answer is
@@ -374,9 +380,11 @@ Shares are integer per mille.
 - `validate` re-checks the manifest hash, the items against the manifest,
   the recorded items, the reflections' status and every cited record's
   current content hash, and reports `revocation_pending` when the next build
-  will revoke the dataset. It changes no record; when no build is running it
-  removes dataset folders that no dataset record lists. The CLI exits 9
-  (`invalid`) when it does not validate.
+  will revoke the dataset. It only reads: it changes no record, removes no
+  folder and never takes the build lock, so it cannot make a build that
+  starts at the same time fail as busy. It counts dataset folders that no
+  dataset record lists (`orphan_dirs`); the next build removes them. The
+  CLI exits 9 (`invalid`) when it does not validate.
 - `show` prints the manifest summary and the quality report. Only
   `--items N` (at most 200) adds question and answer text, and only for
   items whose every cited record the caller may read with the same content
@@ -393,14 +401,26 @@ external training for every record.
 
 Robustness items cite records by id only, and never an invalidated or
 quarantined record: such an id is a hash of the deleted or secret statement,
-so a fresh dataset never names it. Owner-only and above-Internal records are
-not cited either. Insufficient-information items are unknown-subject
+so a fresh dataset never names it. Validation checks this too, so a
+dataset built by an older version with such an item is revoked at the next
+build. Owner-only and above-Internal records are not cited either.
+Insufficient-information items are unknown-subject
 abstentions: a question about a subject from a fixed vocabulary that no
 record statement covers, answered with a fixed abstention and citing no
-evidence (one per four quotable records, at most eight per build). The
-report counts them as `evidence_free`, reports its figures per category,
-per partition and per category and partition, and reports access and
-classification rejections together as `restricted`.
+evidence (one per four quotable records, at most eight per build). Because a
+training item needs verified evidence, these evidence-free items are
+**evaluation-only**: their group goes to the held-out set when the held-out
+draw picks it and to `test` otherwise, never to `train` or `validation`
+(also when `testPercent` is 0). An item that shares a group with one (the
+same question, for example) moves with it. The leakage check fails a split
+that has an evaluation-only item in `train` or `validation`. The report
+counts them as `evidence_free` and `evaluation_only`, reports its figures
+per category, per partition and per category and partition, and reports
+access and classification rejections together as `restricted`. That bucket
+is not always empty: a temporal item names the superseded record of a
+supersession pair, and when that record is owner-only or above Internal the
+validator rejects the item, which is counted there (only the total, never
+which records).
 
 ## Limitations
 

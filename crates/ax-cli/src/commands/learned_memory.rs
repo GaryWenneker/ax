@@ -386,6 +386,12 @@ fn dataset_build_text(built: &ax_knowledge::DatasetBuildResult) -> String {
         report.contradiction_share.count,
         report.duplicate_questions.count
     ));
+    if report.evaluation_only > 0 {
+        out.push_str(&format!(
+            "\n  evaluation-only (test and held-out only): {}",
+            report.evaluation_only
+        ));
+    }
     out.push_str(&format!(
         "\n  groups: {} (largest {}), leakage check: {}",
         report.groups,
@@ -402,11 +408,18 @@ fn dataset_build_text(built: &ax_knowledge::DatasetBuildResult) -> String {
     for version in &regeneration.datasets_revoked {
         out.push_str(&format!("\n    revoked {version}"));
     }
+    if regeneration.gap_detected {
+        out.push_str(
+            "\n    knowledge events were purged before this build read them; reconciliation covered them",
+        );
+    }
     out.push_str(&format!(
         "\n  seed {}, held-out seed {}; never transferred off this machine",
         outcome.seed, outcome.held_out_seed
     ));
-    for warning in &built.warnings {
+    // The limits' warnings, then the build's own (P07-C01-F05: the cap cut
+    // and a missing held-out partition must show without `--json`).
+    for warning in built.warnings.iter().chain(outcome.warnings.iter()) {
         out.push_str(&format!("\nwarning: {warning}"));
     }
     out
@@ -459,6 +472,17 @@ fn dataset_validate_text(checked: &ax_knowledge::DatasetValidateResult) -> Strin
                 .status
                 .map(|status| status.as_str())
                 .unwrap_or("missing")
+        ));
+    }
+    if checked.revocation_pending {
+        out.push_str(
+            "\nwarning: revocation pending: the next build revokes this dataset and deletes its items",
+        );
+    }
+    if checked.orphan_dirs > 0 {
+        out.push_str(&format!(
+            "\n  dataset folders without a record: {} (the next build removes them)",
+            checked.orphan_dirs
         ));
     }
     out
@@ -644,4 +668,79 @@ fn show_text(shown: &ax_knowledge::ShowResult) -> String {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outcome(warnings: Vec<String>) -> ax_knowledge::BuildOutcome {
+        ax_knowledge::BuildOutcome {
+            build_id: "build_1".into(),
+            dry_run: false,
+            status: ax_knowledge::BuildStatus::Built,
+            written: true,
+            dataset_version: Some(format!("ds_{}", "0".repeat(32))),
+            existing_state: None,
+            dataset_dir: None,
+            seed: 7,
+            held_out_seed: 8,
+            generator_revision: "templates/v1".into(),
+            knowledge_event_seq: 3,
+            rows: ax_knowledge::dataset::build::RowCounts::default(),
+            interrupted_builds: Vec::new(),
+            regeneration: ax_knowledge::RegenerationReport::default(),
+            report: ax_knowledge::QualityReport::default(),
+            may_transfer: false,
+            transfer_denied: "never".into(),
+            warnings,
+        }
+    }
+
+    /// P07-C01-F05: the build's own warnings show in the text output.
+    #[test]
+    fn build_text_prints_the_build_warnings() {
+        let built = ax_knowledge::DatasetBuildResult {
+            project_key: "p".into(),
+            warnings: vec!["a limit was ignored".into()],
+            outcome: outcome(vec![
+                "maxReflectionsPerBuild (10) cut 4 accepted reflections".into(),
+                "heldOutPercent is 0: this dataset has no held-out evaluation partition".into(),
+            ]),
+        };
+        let text = dataset_build_text(&built);
+        assert!(text.contains("warning: a limit was ignored"), "{text}");
+        assert!(
+            text.contains("warning: maxReflectionsPerBuild (10) cut 4"),
+            "{text}"
+        );
+        assert!(text.contains("warning: heldOutPercent is 0"), "{text}");
+    }
+
+    /// P07-C01-F05: a pending revocation shows in the text output.
+    #[test]
+    fn validate_text_prints_a_pending_revocation() {
+        let checked = ax_knowledge::DatasetValidateResult {
+            dataset_version: format!("ds_{}", "0".repeat(32)),
+            state: ax_knowledge::DatasetState::Built,
+            revoked: false,
+            ok: false,
+            manifest_ok: true,
+            manifest_error: None,
+            item_count_matches: true,
+            recorded_items_match: true,
+            items_present: true,
+            items_ok: Some(true),
+            items_error: None,
+            items_checked: 2,
+            evidence_checked: 2,
+            stale_evidence: Vec::new(),
+            invalid_reflections: Vec::new(),
+            revocation_pending: true,
+            orphan_dirs: 1,
+        };
+        let text = dataset_validate_text(&checked);
+        assert!(text.contains("revocation pending"), "{text}");
+        assert!(text.contains("without a record: 1"), "{text}");
+    }
 }

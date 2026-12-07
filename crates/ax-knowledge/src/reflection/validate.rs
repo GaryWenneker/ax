@@ -29,9 +29,12 @@
 //!    current (`valid_until` unset); the one exception is a `temporal` item,
 //!    which may cite a superseded record together with the current record
 //!    that superseded it. Robustness items (abstain and contradiction) cite
-//!    conflicted, stale or invalidated records by design, so for them only
-//!    existence and the hash are checked: any change to such a record
-//!    changes its hash and rejects the item. Every item cites at least one
+//!    conflicted or stale records by design, so for them existence and the
+//!    hash are checked (any change to such a record changes its hash and
+//!    rejects the item), and no cited record may be invalidated or
+//!    quarantined (`evidence_not_active`): the generator never cites one
+//!    (P07-C01-B F08), and this check lets reconciliation revoke items an
+//!    older generator made that do (P07-C01-F06). Every item cites at least one
 //!    record, except an `insufficient_information` item about an unknown
 //!    subject, which cites none (and so has nothing to reconcile).
 //! 6. **Access and classification** (part of the evidence judgement). The
@@ -390,6 +393,18 @@ impl<'a> Validator<'a> {
                     return Some(R::EvidenceSuperseded);
                 }
             }
+        } else if evidence.iter().any(|record| {
+            matches!(
+                record.status,
+                KnowledgeStatus::Invalidated | KnowledgeStatus::Quarantined
+            )
+        }) {
+            // A robustness item never cites an invalidated or quarantined
+            // record (the generator's `citable`, P07-C01-B F08). Checked here
+            // too, so reconciliation revokes items an older generator made
+            // that cite one (P07-C01-F06); owner-only and above-Internal
+            // evidence is refused below.
+            return Some(R::EvidenceNotActive);
         }
 
         let access = intersect_access(
@@ -1191,6 +1206,41 @@ mod tests {
             reason(&abstention, &records),
             Some(RejectReason::NoEvidence)
         );
+    }
+
+    #[test]
+    fn a_robustness_item_citing_a_gone_record_fails_its_evidence() {
+        // P07-C01-F06: an older generator let robustness items cite
+        // invalidated or quarantined records; the evidence judgement (and
+        // so reconciliation) now refuses them.
+        const UNKNOWN: &str = "There is not enough verified information to answer.";
+        let active = record("knw_a", STORE);
+        let item = make(
+            ReflectionCategory::Abstention,
+            "What is decided about the release train?",
+            UNKNOWN,
+            &[&active],
+        );
+        let records = view(vec![active.clone()]);
+        let validator = Validator::new(&records, ValidateOptions::new(WORDS, FIXED));
+        assert_eq!(validator.evidence_failure(&item), None);
+        for status in [KnowledgeStatus::Invalidated, KnowledgeStatus::Quarantined] {
+            let mut gone = active.clone();
+            gone.status = status;
+            let item = make(
+                ReflectionCategory::Abstention,
+                "What is decided about the release train?",
+                UNKNOWN,
+                &[&gone],
+            );
+            let records = view(vec![gone]);
+            let validator = Validator::new(&records, ValidateOptions::new(WORDS, FIXED));
+            assert_eq!(
+                validator.evidence_failure(&item),
+                Some(RejectReason::EvidenceNotActive),
+                "{status:?}"
+            );
+        }
     }
 
     #[test]

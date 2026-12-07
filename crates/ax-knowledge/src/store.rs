@@ -272,7 +272,9 @@ pub struct KnowledgeSnapshot {
     pub supersession_pairs: Vec<(String, String)>,
     /// The events after the seq asked for, oldest first.
     pub events: Vec<KnowledgeEvent>,
-    /// The highest event seq in the store; 0 when there is none.
+    /// The highest event seq the store ever assigned (its `AUTOINCREMENT`
+    /// high-water mark), whether or not that event is still retained; 0
+    /// when there was none. Never decreases.
     pub last_event_seq: i64,
     /// The lowest event seq still retained, if any.
     pub oldest_event_seq: Option<i64>,
@@ -841,11 +843,13 @@ impl KnowledgeStore {
     /// Everything a dataset build reads, from one point in time (P07
     /// decision 8): every record with its lineage, every conflict, every
     /// near-duplicate link, the supersession pairs, the schema version, the
-    /// events after `after_seq`, and the highest and lowest retained event
-    /// seq. Read in one deferred (read-only) transaction, so every part comes
-    /// from the same snapshot; it takes no write lock, runs no quota check and
-    /// is rolled back. Each table is read with one query (no per-record
-    /// reads). No access check: engine use only.
+    /// events after `after_seq`, the event seq high-water mark (never
+    /// decreases, even when retention deleted the newest events) and the
+    /// lowest retained event seq. Read in one deferred (read-only)
+    /// transaction, so every part comes from the same snapshot; it takes no
+    /// write lock, runs no quota check and is rolled back. Each table is
+    /// read with one query (no per-record reads). No access check: engine
+    /// use only.
     pub async fn read_snapshot_unchecked(&self, after_seq: i64) -> Result<KnowledgeSnapshot> {
         let tx = ax_db::with_busy_retry(|| self.pool.begin_with("BEGIN DEFERRED")).await?;
         let mut batch = Batch {
@@ -909,10 +913,21 @@ impl KnowledgeStore {
             .iter()
             .map(event_from_row)
             .collect::<Result<Vec<_>>>()?;
-        let (last, oldest): (Option<i64>, Option<i64>) =
-            sqlx::query_as("SELECT MAX(seq), MIN(seq) FROM events")
-                .fetch_one(&mut *batch.tx)
-                .await?;
+        // The high-water mark comes from `sqlite_sequence` (the events
+        // table is `AUTOINCREMENT`), not from `MAX(seq)` of the retained
+        // rows: the retention purge may delete the newest events, and the
+        // mark must never fall back (P07-C01-F01). `MAX(seq)` covers a store
+        // whose `sqlite_sequence` row is missing.
+        let (last, oldest): (Option<i64>, Option<i64>) = sqlx::query_as(
+            "SELECT MAX(
+                        COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0),
+                        COALESCE(MAX(seq), 0)
+                    ),
+                    MIN(seq)
+             FROM events",
+        )
+        .fetch_one(&mut *batch.tx)
+        .await?;
         batch.rollback().await?;
         Ok(KnowledgeSnapshot {
             schema_version,

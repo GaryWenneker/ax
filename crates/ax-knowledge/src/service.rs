@@ -94,9 +94,8 @@ use sqlx::SqlitePool;
 
 use crate::config::{self, Gate, LoadedDatasetLimits, LoadedLimits, StoreLimits};
 use crate::dataset::{
-    build_dataset, is_dataset_version, read_items, read_manifest, remove_orphan_dirs,
-    remove_temp_dirs, BuildOptions, BuildOutcome, DatasetConfiguration, DatasetManifest,
-    DEFAULT_SEED, ITEMS_FILE,
+    build_dataset, is_dataset_version, read_items, read_manifest, BuildOptions, BuildOutcome,
+    DatasetConfiguration, DatasetManifest, DEFAULT_SEED, ITEMS_FILE,
 };
 use crate::engine::secrets;
 use crate::engine::{consolidate as run_consolidation, RunOptions, RunReport};
@@ -1031,10 +1030,11 @@ pub struct InvalidReflection {
     pub status: Option<ReflectionStatus>,
 }
 
-/// What `dataset_validate` found. Ids and reasons only. It changes no
-/// row: the next build's reconciliation revokes a built dataset whose
-/// evidence or reflections no longer hold (`revocation_pending`). Its one
-/// write is the orphan-directory sweep (`orphan_dirs_removed`).
+/// What `dataset_validate` found. Ids and reasons only. It writes nothing
+/// and takes no lock: the next build's reconciliation revokes a built
+/// dataset whose evidence or reflections no longer hold
+/// (`revocation_pending`), and the next build's sweep removes the orphan
+/// directories it counts (`orphan_dirs`, P07-C01-F04).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatasetValidateResult {
     pub dataset_version: String,
@@ -1066,11 +1066,12 @@ pub struct DatasetValidateResult {
     #[serde(default)]
     pub revocation_pending: bool,
     /// Dataset directories that no recorded dataset owns (left by a build
-    /// that crashed between writing and committing), removed under the
-    /// build lock; `None` when the sweep did not run (no build has used the
-    /// store, or a build holds the lock).
+    /// that crashed between writing and committing). Counted only; the
+    /// next real build removes them under its lock. A build running while
+    /// validate reads may add its own not-yet-committed directory to the
+    /// count.
     #[serde(default)]
-    pub orphan_dirs_removed: Option<u64>,
+    pub orphan_dirs: u64,
 }
 
 /// What `dataset_build` did.
@@ -1416,9 +1417,10 @@ pub async fn dataset_validate(
 /// hash it had (and, for answer items, is still active), through the
 /// knowledge store's checked reads: a reconciliation of this dataset
 /// against the current knowledge. Reports revoked and stale parts, and
-/// whether the next build will revoke it; changes no row. When no build
-/// holds the project's build lock, it takes the lock and removes dataset
-/// directories that no recorded dataset owns (P07-R06-F04). `not_found`
+/// whether the next build will revoke it, and counts dataset directories
+/// that no recorded dataset owns. It changes no row, removes nothing and
+/// never takes the build lock, so it cannot make a concurrent build fail
+/// `busy` (P07-C01-F04); the sweep runs in builds only. `not_found`
 /// when the dataset does not exist or its scope excludes the caller.
 pub async fn dataset_validate_in(
     locations: &Locations,
@@ -1438,7 +1440,7 @@ pub async fn dataset_validate_in(
         validate_dataset(locations, &key, &store, limits, dataset_version, caller).await;
     let validated = match validated {
         Ok(mut result) => {
-            result.orphan_dirs_removed = sweep_orphan_dirs(&store).await;
+            result.orphan_dirs = count_orphan_dirs(&store).await;
             Ok(result)
         }
         Err(error) => Err(error),
@@ -1447,29 +1449,26 @@ pub async fn dataset_validate_in(
     validated
 }
 
-/// Remove temporary and orphan dataset directories under the build lock
-/// (P07-R06-F04), the same sweep a build runs first. Only when the lock is
-/// free: a running build's directory has no row until it commits. The lock
-/// is taken the way a dry run takes it (`begin_build(true, _)`): only when
-/// the lock file exists, so a store no real build has used is left as it
-/// is. `None` when the sweep did not run or failed (it is best effort).
-async fn sweep_orphan_dirs(store: &ReflectionStore) -> Option<u64> {
-    let handle = store.begin_build(true, 0).await.ok()?;
-    if !handle.holds_lock() {
-        return None;
-    }
-    let recorded: BTreeSet<String> = store
-        .datasets(None)
-        .await
-        .ok()?
-        .into_iter()
-        .map(|row| row.dataset_version)
-        .collect();
-    let datasets_dir = store.datasets_dir();
-    remove_temp_dirs(&datasets_dir).ok()?;
-    let removed = remove_orphan_dirs(&datasets_dir, &recorded).ok();
-    drop(handle);
-    removed
+/// How many dataset directories no recorded dataset owns (P07-R06-F04),
+/// without removing any and without the build lock (P07-C01-F04: a read
+/// must not hold the lock a build needs). The build's own sweep removes
+/// them. Best effort: 0 when the directory or the rows cannot be read.
+async fn count_orphan_dirs(store: &ReflectionStore) -> u64 {
+    let Ok(rows) = store.datasets(None).await else {
+        return 0;
+    };
+    let recorded: BTreeSet<String> = rows.into_iter().map(|row| row.dataset_version).collect();
+    let Ok(entries) = std::fs::read_dir(store.datasets_dir()) else {
+        return 0;
+    };
+    entries
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            is_dataset_version(&name) && !recorded.contains(&name)
+        })
+        .count() as u64
 }
 
 async fn validate_dataset(
@@ -1501,7 +1500,7 @@ async fn validate_dataset(
         stale_evidence: Vec::new(),
         invalid_reflections: Vec::new(),
         revocation_pending: false,
-        orphan_dirs_removed: None,
+        orphan_dirs: 0,
     };
     let manifest = match read_manifest(&datasets_dir, dataset_version) {
         Ok(manifest) => manifest,

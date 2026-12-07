@@ -27,8 +27,11 @@
 //!    gone). The cost is linear: two queries for the rows and their
 //!    evidence, and one lookup per evidence id in the view.
 //! 3. **Gap detection.** The feed has a gap when an event after the cursor
-//!    was deleted (fewer events after the cursor than the seq range holds)
-//!    or the cursor is past the newest event. The plan records it
+//!    was deleted (fewer events after the cursor than the seq range up to
+//!    the store's high-water mark holds) or the cursor is past that mark.
+//!    The mark is the events table's `AUTOINCREMENT` counter, which never
+//!    decreases, so purging the newest events is detected too
+//!    (P07-C01-F01). The plan records it
 //!    ([`RegenerationPlan::gap_detected`]); reconciliation already covers
 //!    what the gap lost.
 //! 4. **Datasets.** Every `built` dataset that lists a reflection
@@ -36,7 +39,7 @@
 //!    invalidated or gone, is marked `revoked` (`reflection_invalidated`)
 //!    and its items files are deleted; the manifest stays as the hash-only
 //!    record (the §5.3 deletion contract).
-//! 5. The cursor moves to the snapshot's newest event seq.
+//! 5. The cursor moves to the snapshot's event seq high-water mark.
 //!
 //! Invalidation drops a reflection's question and answer; only the id, the
 //! lineage, the reason and the time remain. It does not ban the id: when
@@ -83,7 +86,9 @@ pub struct EventFeed {
     pub from_seq: i64,
     /// The events after `from_seq`, oldest first.
     pub events: Vec<KnowledgeEvent>,
-    /// The newest event seq in the snapshot (0 when there is none).
+    /// The snapshot's event seq high-water mark (0 when there was none):
+    /// the highest seq ever assigned, retained or not, so it never
+    /// decreases (P07-C01-F01).
     pub last_event_seq: i64,
     /// The oldest event seq the store still holds.
     pub oldest_event_seq: Option<i64>,
@@ -102,9 +107,12 @@ impl EventFeed {
     }
 
     /// Whether events after the cursor were deleted before they were read,
-    /// or the cursor is past the newest event (module documentation, step
-    /// 3). Seqs are `AUTOINCREMENT`, so without deletions the events after
-    /// the cursor are exactly `from_seq + 1 ..= last_event_seq`.
+    /// or the cursor is past the high-water mark (module documentation,
+    /// step 3). Seqs are `AUTOINCREMENT` and `last_event_seq` is the
+    /// high-water mark, not the newest retained seq, so without deletions
+    /// the events after the cursor are exactly `from_seq + 1 ..=
+    /// last_event_seq`, and any deletion in that range, the newest events
+    /// included, makes the count fall short.
     pub fn gap_detected(&self) -> bool {
         if self.last_event_seq < self.from_seq {
             return true;
@@ -119,8 +127,8 @@ impl EventFeed {
 pub struct RegenerationPlan {
     /// The cursor the plan started from.
     pub from_seq: i64,
-    /// The newest event seq of the snapshot: the cursor after the plan is
-    /// applied.
+    /// The event seq high-water mark of the snapshot: the cursor after the
+    /// plan is applied.
     pub to_seq: i64,
     /// Events read.
     pub events_read: u64,
@@ -425,8 +433,9 @@ pub async fn apply_regeneration(
     }
     let cursor = batch.events_cursor().await?;
     if plan.to_seq != cursor {
-        // Forward normally; back only when the knowledge store's newest
-        // event is older than the cursor (a gap), so later events are read.
+        // Forward normally. The high-water mark never decreases, so the
+        // cursor moves back only when the knowledge store was recreated (a
+        // gap); later events are then read from the new mark.
         batch.set_events_cursor(plan.to_seq).await?;
     }
     // Delete before the commit: a failed commit leaves the dataset `built`
@@ -655,7 +664,7 @@ mod tests {
         assert!(feed(3, &[4, 6], 6).gap_detected());
         // Every event after the cursor was purged.
         assert!(feed(3, &[], 6).gap_detected());
-        // The cursor is past the newest event.
+        // The cursor is past the high-water mark.
         assert!(feed(9, &[], 6).gap_detected());
     }
 
@@ -722,6 +731,10 @@ mod tests {
         let second = build_dataset(&fx.knowledge, &fx.reflections, later)
             .await
             .expect("second build");
+        // The `invalidated` (and `purged`) events of the cited record came
+        // after the first build's cursor and are gone, whichever record is
+        // cited: the high-water mark counts them, so this is a gap
+        // (P07-C01-F01).
         assert!(
             second.regeneration.gap_detected,
             "{:?}",
@@ -762,6 +775,99 @@ mod tests {
                 .iter()
                 .all(|item| item.evidence.iter().all(|e| e.knowledge_id != cited)));
         }
+    }
+
+    /// P07-C01-F01: when retention purges the newest events, the snapshot's
+    /// high-water mark does not fall back. The next build reports the gap
+    /// and moves the cursor to the mark; the build after it reports none.
+    #[tokio::test]
+    async fn purging_the_newest_events_keeps_the_high_water_mark() {
+        let fx = fixture(STATEMENTS).await;
+        let first = build_dataset(&fx.knowledge, &fx.reflections, options(7))
+            .await
+            .expect("first build");
+        assert!(!first.regeneration.gap_detected, "{:?}", first.regeneration);
+        let cursor = fx.reflections.events_cursor().await.expect("cursor");
+        assert_eq!(cursor, first.knowledge_event_seq);
+
+        // The newest events: an invalidation and the purge of its record.
+        let target = record(STATEMENTS[0]).knowledge_id;
+        assert!(fx
+            .knowledge
+            .mark_invalidated(&target, InvalidationReason::SourceDeleted, 1)
+            .await
+            .expect("invalidate knowledge"));
+        let purging = KnowledgeStore::open_at(
+            fx.knowledge.dir(),
+            fx.knowledge.project(),
+            StoreLimits {
+                invalidated_retention_days: 0,
+                ..StoreLimits::default()
+            },
+        )
+        .await
+        .expect("purging handle");
+        assert_eq!(purging.purge_expired(2).await.expect("purge"), 1);
+        purging
+            .purge_expired(crate::model::now_ms() + 86_400_000)
+            .await
+            .expect("purge events");
+        let retained_max = fx
+            .knowledge
+            .events_since(0, 0)
+            .await
+            .expect("events")
+            .iter()
+            .map(|event| event.seq)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            retained_max <= cursor,
+            "the events after the cursor are gone"
+        );
+
+        let mut snapshot = fx
+            .knowledge
+            .read_snapshot_unchecked(cursor)
+            .await
+            .expect("snapshot");
+        assert!(snapshot.events.is_empty());
+        assert!(
+            snapshot.last_event_seq > cursor,
+            "the mark counts the purged events: {} vs cursor {cursor}",
+            snapshot.last_event_seq
+        );
+        let feed = EventFeed::take(&mut snapshot, cursor);
+        assert!(feed.gap_detected());
+
+        let mut later = options(7);
+        later.created_at_ms += 60_000;
+        let second = build_dataset(&fx.knowledge, &fx.reflections, later)
+            .await
+            .expect("second build");
+        assert!(
+            second.regeneration.gap_detected,
+            "{:?}",
+            second.regeneration
+        );
+        assert_eq!(second.regeneration.from_seq, cursor);
+        assert_eq!(second.regeneration.to_seq, feed.last_event_seq);
+        assert_eq!(
+            fx.reflections.events_cursor().await.expect("cursor"),
+            feed.last_event_seq,
+            "the cursor moves to the mark, never back"
+        );
+
+        // Nothing changed since: no gap, in the other direction too.
+        let mut again = options(7);
+        again.created_at_ms += 120_000;
+        let third = build_dataset(&fx.knowledge, &fx.reflections, again)
+            .await
+            .expect("third build");
+        assert!(!third.regeneration.gap_detected, "{:?}", third.regeneration);
+        assert_eq!(third.regeneration.from_seq, feed.last_event_seq);
+        assert_eq!(third.regeneration.to_seq, feed.last_event_seq);
+        assert_eq!(third.regeneration.events_read, 0);
     }
 
     /// P07-R06-F02: a record goes stale, then is refreshed to the same

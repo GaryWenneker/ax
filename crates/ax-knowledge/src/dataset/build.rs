@@ -7,7 +7,8 @@
 //! 1. **Snapshot**: one read transaction of the knowledge store
 //!    (`super::regenerate::snapshot_view`): the events after the cursor and
 //!    every record, conflict, near-duplicate link and supersession pair,
-//!    the schema version and the newest event seq, as a [`KnowledgeView`].
+//!    the schema version and the event seq high-water mark, as a
+//!    [`KnowledgeView`].
 //!    The plan, the view and the seq the manifest records all describe the
 //!    same state (P07-R06-F03), and the read takes no write lock and no
 //!    quota check (F14).
@@ -40,7 +41,9 @@
 //!    of every variant joined the grouping, so the kept items form a
 //!    refinement of the drawn groups: no group and no question crosses a
 //!    partition. The kept items' `group_id`s are recomputed on the final
-//!    split, so the leakage check recomputes them exactly. With
+//!    split, so the leakage check recomputes them exactly. A group that
+//!    holds an evidence-free item is evaluation-only: `held_out` or `test`,
+//!    never `train` or `validation` (P07-C01-F02). With
 //!    `heldOutPercent` 0 (only reachable through the API; the config
 //!    refuses it) there is no held-out partition and the outcome carries a
 //!    warning (F18).
@@ -1014,6 +1017,13 @@ pub(crate) mod tests {
                     !item.evidence_ids.is_empty()
                         || item.category == ReflectionCategory::InsufficientInformation,
                     "{}",
+                    item.reflection_id
+                );
+                // Evidence-free items are evaluation-only (P07-C01-F02).
+                assert!(
+                    !item.evidence_ids.is_empty()
+                        || matches!(partition, Partition::Test | Partition::HeldOut),
+                    "{} is in {partition:?}",
                     item.reflection_id
                 );
                 let expected_seed = if *partition == Partition::HeldOut {

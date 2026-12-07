@@ -708,6 +708,11 @@ async fn every_dataset_item_traces_to_existing_evidence_at_the_manifest_hashes()
                 "{id} cites no evidence"
             );
             assert_eq!(item.answer_kind, AnswerKind::Abstain, "{id}");
+            // It is evaluation-only (P07-C01-F02): never trained on.
+            assert!(
+                matches!(partition, Partition::Test | Partition::HeldOut),
+                "{id} is in {partition:?}"
+            );
         }
         assert_eq!(item.evidence_ids.len(), item.evidence_content_hashes.len());
         let mut evidence: Vec<(String, String)> = item

@@ -29,8 +29,19 @@
 //!   from `seeded_u64(seed, "dataset/split", group_id)` modulo the sum of
 //!   the three shares. A group is in one partition only, so the held-out
 //!   set shares no group with train, validation or test.
+//! - **Evaluation-only groups** ([`is_evaluation_only`],
+//!   [`assign_evaluation_partition`], P07-C01-F02): a training item needs
+//!   verified evidence (spec P07 acceptance, "verified evidence per training
+//!   item"). An item that cites no evidence at all (in practice the
+//!   unknown-subject `insufficient_information` abstentions, which are
+//!   unverified by construction) is evaluation-only, and so is every group
+//!   that holds one. Such a group takes the same held-out draw as any other
+//!   group; when the draw does not pick it, it goes to `test`, never to
+//!   `train` or `validation`, whatever the shares (also when `test_percent`
+//!   is 0). The whole group moves together, so the leakage check still sees
+//!   one partition per group.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::canonical::{identity_form, ID_HEX_LEN};
 use crate::config::DatasetLimits;
@@ -200,12 +211,10 @@ pub fn group_id(evidence_ids: &BTreeSet<&str>, reflection_ids: &BTreeSet<&str>) 
 
 /// The partition of the group `group_id` under `options`.
 pub fn assign_partition(group_id: &str, options: &PartitionOptions) -> Partition {
-    let limits = &options.limits;
-    let held_out = limits.held_out_percent.min(100);
-    if held_out > 0 && seeded_u64(options.held_out_seed, HELD_OUT_DOMAIN, group_id) % 100 < held_out
-    {
+    if drawn_held_out(group_id, options) {
         return Partition::HeldOut;
     }
+    let limits = &options.limits;
     let train = limits.train_percent;
     let validation = limits.validation_percent;
     let total = train
@@ -224,9 +233,39 @@ pub fn assign_partition(group_id: &str, options: &PartitionOptions) -> Partition
     }
 }
 
+/// Whether `reflection` may only be evaluated on, never trained on
+/// (P07-C01-F02): it cites no evidence. The validator accepts that only for
+/// the unknown-subject `insufficient_information` abstentions, whose
+/// verification is `unverified`; the check is on the evidence alone so any
+/// other evidence-free item is kept out of training too (fail closed).
+pub fn is_evaluation_only(reflection: &Reflection) -> bool {
+    reflection.evidence_ids.is_empty()
+}
+
+/// The partition of the evaluation-only group `group_id` under `options`:
+/// the held-out draw of [`assign_partition`], otherwise `test`. Never
+/// `train` or `validation`.
+pub fn assign_evaluation_partition(group_id: &str, options: &PartitionOptions) -> Partition {
+    if drawn_held_out(group_id, options) {
+        Partition::HeldOut
+    } else {
+        Partition::Test
+    }
+}
+
+/// The held-out draw: `seeded_u64(held_out_seed, "dataset/held_out",
+/// group_id) % 100 < held_out_percent`.
+fn drawn_held_out(group_id: &str, options: &PartitionOptions) -> bool {
+    let held_out = options.limits.held_out_percent.min(100);
+    held_out > 0 && seeded_u64(options.held_out_seed, HELD_OUT_DOMAIN, group_id) % 100 < held_out
+}
+
 /// Split accepted `reflections` into partitions (decision 6). Reflections
 /// are ordered by id (a repeated id keeps the first by content hash); each
-/// gets its `group_id` and a recomputed content hash. Only non-empty
+/// gets its `group_id` and a recomputed content hash. A group holding an
+/// evaluation-only item ([`is_evaluation_only`]) is placed by
+/// [`assign_evaluation_partition`], any other by [`assign_partition`]. Only
+/// non-empty
 /// partitions are in the map, each in reflection id order. Deterministic:
 /// the same reflections, view and options give the same map in any input
 /// order.
@@ -245,9 +284,19 @@ pub fn partition_reflections(
         let refs: Vec<&Reflection> = reflections.iter().collect();
         group_ids(&refs, view)
     };
+    let evaluation_groups: HashSet<String> = reflections
+        .iter()
+        .zip(groups.iter())
+        .filter(|(reflection, _)| is_evaluation_only(reflection))
+        .map(|(_, group)| group.clone())
+        .collect();
     let mut out: BTreeMap<Partition, Vec<Reflection>> = BTreeMap::new();
     for (mut reflection, group) in reflections.into_iter().zip(groups) {
-        let partition = assign_partition(&group, options);
+        let partition = if evaluation_groups.contains(&group) {
+            assign_evaluation_partition(&group, options)
+        } else {
+            assign_partition(&group, options)
+        };
         reflection.group_id = Some(group);
         reflection.content_hash = content_hash(&reflection);
         out.entry(partition).or_default().push(reflection);
@@ -425,6 +474,101 @@ pub(crate) mod tests {
             .map(|(partition, _)| partition)
             .collect();
         assert_eq!(holding.len(), 1);
+    }
+
+    pub(crate) fn evidence_free(question: &str) -> Reflection {
+        Reflection::candidate(CandidateParts {
+            project_key: KEY,
+            category: ReflectionCategory::InsufficientInformation,
+            answer_kind: AnswerKind::Abstain,
+            question,
+            answer: "No record in the project covers this.",
+            evidence: &[],
+            generator_revision: "templates/v1+blake3:00",
+            seed: 1,
+            created_at_ms: 1,
+        })
+    }
+
+    /// P07-C01-F02: evidence-free abstentions, and every group holding one,
+    /// land only in `test` or `held_out`, whatever the shares.
+    #[test]
+    fn evaluation_only_groups_never_enter_training() {
+        let (mut reflections, view) = many(40);
+        let free: Vec<Reflection> = (0..40)
+            .map(|i| evidence_free(&format!("What does the project record about topic {i}?")))
+            .collect();
+        assert!(free.iter().all(is_evaluation_only));
+        assert!(free
+            .iter()
+            .all(|r| r.verification_status == crate::model::VerificationStatus::Unverified));
+        reflections.extend(free.iter().cloned());
+        // An evidence-bearing item that asks the same question as an
+        // evidence-free one shares its group, so it moves with it.
+        let first = view.records().next().expect("a record").clone();
+        let joined = factual(&first, "What does the project record about topic 0?");
+        let joined_id = joined.reflection_id.clone();
+        reflections.push(joined);
+        let free_ids: BTreeSet<String> = free.iter().map(|r| r.reflection_id.clone()).collect();
+
+        for held_out in [0, 30] {
+            let split = partition_reflections(reflections.clone(), &view, &options(held_out));
+            for training in [Partition::Train, Partition::Validation] {
+                for item in split.get(&training).map(Vec::as_slice).unwrap_or(&[]) {
+                    assert!(!free_ids.contains(&item.reflection_id), "{held_out}");
+                    assert_ne!(item.reflection_id, joined_id, "{held_out}");
+                }
+            }
+            let in_test = split
+                .get(&Partition::Test)
+                .map(|list| {
+                    list.iter()
+                        .filter(|r| free_ids.contains(&r.reflection_id))
+                        .count()
+                })
+                .unwrap_or(0);
+            let in_held_out = split
+                .get(&Partition::HeldOut)
+                .map(|list| {
+                    list.iter()
+                        .filter(|r| free_ids.contains(&r.reflection_id))
+                        .count()
+                })
+                .unwrap_or(0);
+            assert_eq!(in_test + in_held_out, free_ids.len(), "{held_out}");
+            if held_out == 0 {
+                assert_eq!(in_held_out, 0);
+            } else {
+                assert!(in_held_out > 0 && in_test > 0, "{in_held_out} {in_test}");
+            }
+            // The training items still use every share.
+            assert!(split.contains_key(&Partition::Train));
+            let report = crate::dataset::leakage::check(&split, &view);
+            assert!(report.ok(), "{report:?}");
+        }
+
+        // Without a test share, evaluation-only groups still go to test.
+        let no_test = PartitionOptions {
+            seed: 3,
+            held_out_seed: 4,
+            limits: DatasetLimits {
+                train_percent: 90,
+                validation_percent: 10,
+                test_percent: 0,
+                held_out_percent: 0,
+                ..DatasetLimits::default()
+            },
+        };
+        for item in &free {
+            let group = group_id(
+                &BTreeSet::new(),
+                &BTreeSet::from([item.reflection_id.as_str()]),
+            );
+            assert_eq!(
+                assign_evaluation_partition(&group, &no_test),
+                Partition::Test
+            );
+        }
     }
 
     #[test]

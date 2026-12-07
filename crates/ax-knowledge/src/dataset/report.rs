@@ -12,6 +12,9 @@
 //!   unknown-subject abstention cites nothing by design (P07-C01-B F16): its
 //!   lineage is complete and empty, so it counts as covered, and it is also
 //!   counted in `evidence_free` so a reviewer sees how many there are;
+//! - evaluation-only items (`evaluation_only`, overall and per slice,
+//!   P07-C01-F02): items that cite no evidence and so are placed only in
+//!   `test` or `held_out` ([`super::partition::is_evaluation_only`]);
 //! - the same figures per category, per partition and per (category,
 //!   partition) cell (plan decision 9, P07-C01-B F11): items, evidence
 //!   coverage, evidence-free items, abstention and contradiction share,
@@ -26,8 +29,11 @@
 //!   `owner_only_access` and `classification_too_high` are reported together
 //!   as [`RESTRICTED_REASON`], never apart, so the report never shows how
 //!   many owner-only records a project has. The generator does not cite
-//!   owner-only or above-Internal records at all, so the bucket stays empty
-//!   in a normal build;
+//!   owner-only or above-Internal records in most categories, but a
+//!   temporal item names the superseded record of a supersession pair
+//!   whatever its access or classification, and the validator rejects such
+//!   an item; so the bucket is not always empty in a normal build
+//!   (P07-C01-F09). Only the aggregated count is reported;
 //! - the abstention and contradiction share, and the duplicate-question
 //!   rate (items whose normalised question another item also asks);
 //! - the leakage group count and the largest group (a very common source
@@ -47,6 +53,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::canonical::identity_form;
 use crate::dataset::leakage::LeakageReport;
+use crate::dataset::partition::is_evaluation_only;
 use crate::reflection::generate::robustness_evidence_count;
 use crate::reflection::model::{AnswerKind, Partition, Reflection};
 use crate::reflection::validate::{RejectReason, Rejection};
@@ -128,6 +135,9 @@ pub struct SliceReport {
     pub evidence_coverage: Ratio,
     /// Unknown-subject abstentions: items that cite no evidence by design.
     pub evidence_free: u64,
+    /// Evaluation-only items (no evidence; `test` or `held_out` only).
+    #[serde(default)]
+    pub evaluation_only: u64,
     pub abstention_share: Ratio,
     pub contradiction_share: Ratio,
     /// Items whose normalised question another item of the same slice also
@@ -225,6 +235,10 @@ pub struct QualityReport {
     /// Unknown-subject abstentions: items that cite no evidence by design.
     #[serde(default)]
     pub evidence_free: u64,
+    /// Evaluation-only items (P07-C01-F02): no evidence, so placed only in
+    /// `test` or `held_out`. `per_partition` gives them per partition.
+    #[serde(default)]
+    pub evaluation_only: u64,
     pub abstention_share: Ratio,
     pub contradiction_share: Ratio,
     pub duplicate_questions: Ratio,
@@ -299,6 +313,7 @@ struct SliceCounts {
     items: u64,
     full_lineage: u64,
     evidence_free: u64,
+    evaluation_only: u64,
     abstain: u64,
     contradiction: u64,
     questions: HashMap<String, u64>,
@@ -312,6 +327,9 @@ impl SliceCounts {
         }
         if is_evidence_free(reflection) {
             self.evidence_free += 1;
+        }
+        if is_evaluation_only(reflection) {
+            self.evaluation_only += 1;
         }
         match reflection.answer_kind {
             AnswerKind::Abstain => self.abstain += 1,
@@ -329,6 +347,7 @@ impl SliceCounts {
             items: self.items,
             evidence_coverage: Ratio::new(self.full_lineage, self.items),
             evidence_free: self.evidence_free,
+            evaluation_only: self.evaluation_only,
             abstention_share: Ratio::new(self.abstain, self.items),
             contradiction_share: Ratio::new(self.contradiction, self.items),
             duplicate_questions: Ratio::new(duplicated, self.items),
@@ -426,6 +445,7 @@ pub fn quality_report(inputs: ReportInputs<'_>) -> QualityReport {
     report.items = totals.items;
     report.evidence_coverage = totals.evidence_coverage;
     report.evidence_free = totals.evidence_free;
+    report.evaluation_only = totals.evaluation_only;
     report.abstention_share = totals.abstention_share;
     report.contradiction_share = totals.contradiction_share;
     report.duplicate_questions = totals.duplicate_questions;
@@ -580,6 +600,9 @@ mod tests {
         let held = &report.per_partition["held_out"];
         assert_eq!(held.items, 2);
         assert_eq!(held.evidence_free, 1);
+        assert_eq!(held.evaluation_only, 1);
+        assert_eq!(train.evaluation_only, 0);
+        assert_eq!(report.evaluation_only, 1);
         assert_eq!(held.evidence_coverage, Ratio::new(1, 2));
         assert_eq!(held.abstention_share, Ratio::new(1, 2));
 
