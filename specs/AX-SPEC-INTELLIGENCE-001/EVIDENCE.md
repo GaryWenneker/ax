@@ -366,3 +366,43 @@ Combined boundary evidence for P04 at the final code:
 **P04: VERIFIED** (same-model audits under OD-03).
 - Owner decisions: OD-14 (remote upload stays open to write clients), OD-15 (enforce and report now; automatic client-side fallback in P12), OD-17 (tools/list ceiling 24,500).
 - Carried to P05: R05-F05, F07, F08, F09; C01-F01 to F05; no override for a refused remote event; `ax_status` MCP transport reporting.
+
+## P05: selective seeding and vendor integration
+
+Rounds:
+- R01: selection model, integrations, mode and groups
+- R02: ownership core
+- R03: surfaces, removal, vendor table, Learned Memory
+- R04 and R04b: P04 carry-overs, and revocation at import
+- R05: scenario tests
+
+The R06 audit found **FAIL**: one P2 (submitter mismatch fell back to local authority) and three P3s. C01-A and C01-B fixed them. OD-18 decided that a broken project `ax.json` fails closed. The C01 re-audit found **PASS**, with one P3 and the P4 residuals fixed in C02.
+
+The boundary run at `66a32e0e` (OD-19) is in `evidence/P05-boundary-66a32e0`:
+- fmt shows only the existing drift;
+- the slim and default checks pass;
+- 3,120 tests passed and 5 failed, and clippy reported 3 lints.
+
+C03 fixed both. The recheck at `f6ed00a9` (OD-20) passed: clippy is clean on all seven crates, with and without intelligence, and 1,809 tests pass. The evidence is in `evidence/P05-C03-recheck-f6ed00a`.
+
+### P05 acceptance
+
+| Criterion | Decision | Basis |
+|---|---|---|
+| Optional groups independently toggleable at init and later | PASS | `--enable-group` and `--disable-group` on init and configure; `ax_seeding` apply; scenario tests |
+| Essential instructions retained for active integrations | PASS | The bootstrap is not a catalog item; clean install keeps bootstrap and AGENTS.md |
+| Clean install possible | PASS | `--clean` scenario |
+| Actual vendor discovery verified or limitation explicit | PASS (limitation explicit) | Vendor table with source and status; `ax doctor` vendor_discovery; docs/INSTRUCTIONS.md |
+| No duplicated files or lost user modifications | PASS | Stamp ownership, removal only of unmodified ax content, mode exclusivity, CRLF and idempotence scenarios |
+| Learned Memory only instructed when enabled/permitted | PASS | Section gated on `memoryProviders.providers.learned`; on and off tests |
+
+**P05: VERIFIED** (same-model audits under OD-03).
+
+Carried forward (P4/P5):
+- legacy submitter records without a hash;
+- `ensure_inactive` moves a user's sibling file;
+- the local key check pools every announced server;
+- `--force-ide` and the pack/MCP-tool CLI writes (documented);
+- the openat window (documented);
+- keyed stamps (P14.A);
+- the admin settings page (P12/P15).
