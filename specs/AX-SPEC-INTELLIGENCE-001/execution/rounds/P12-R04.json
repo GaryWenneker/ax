@@ -1,0 +1,6 @@
+{"round":"P12-R04","phase":"P12","step":"E, F (core)","base":"a5ae6219","agent_commits":["cff1fe8d"],"integrated":["f9fea5a5"],
+ "content":"ax-memory provider::route (Router, route, route_recall, route_prompt_memories; hybrid->lexical only; learned never routed); ax_recall and preflight wired, byte-identical when off, additive providers metadata when on; ResolvedProject::for_host; ax-offline resolve uses rest_route (REST for every remotely served tool; NO_REST_ROUTE); transport_scenarios updated",
+ "decided":{"switch":"memoryProviders.enabled true in the machine config; project may only restrict","scope":"free-text recall at hot depth only; id/cue/archive/backup take today's path"},
+ "open_for_integration":["remote engines must set args[__axHostProjectId]=project.id after public_args (R02 / integrator)","LEARNED_MEMORY_REST_EXCEPTION still named in ax-policy sections.rs doc comment; delete constant and stale doc after R05"],
+ "limitations":["routing reads two small config files on every recall and preflight even when off"],
+ "unverified":"no compiler run","builds_run":[]}
