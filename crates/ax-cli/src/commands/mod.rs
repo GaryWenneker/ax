@@ -9,6 +9,7 @@ pub mod budget_cmd;
 pub mod cache_cmd;
 pub mod callees;
 pub mod callers;
+pub mod capabilities_cmd;
 pub mod context;
 pub mod costs;
 pub mod cursor;

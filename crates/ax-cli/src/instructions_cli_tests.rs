@@ -361,3 +361,75 @@ fn the_instructions_command_takes_every_transport() {
         assert!(Cli::try_parse_from(["ax", "instructions", "--transport", "grpc"]).is_err());
     });
 }
+
+/// P12-R03: `ax capabilities` (the native mapping of `ax_capabilities`) and
+/// `ax instructions --parity` are in the clap tree with their flags.
+#[test]
+fn capabilities_and_the_parity_matrix_have_their_commands() {
+    use clap::Parser;
+    on_big_stack(|| {
+        let root = Cli::command();
+        for good in [
+            "ax capabilities",
+            "ax capabilities --json",
+            "ax capabilities --capability ax_status --operation health --json",
+            "ax instructions --parity",
+            "ax instructions --parity --json",
+        ] {
+            assert!(check(&root, good).is_ok(), "{good}");
+            assert!(
+                Cli::try_parse_from(good.split_whitespace()).is_ok(),
+                "{good}"
+            );
+        }
+        assert!(
+            Cli::try_parse_from(["ax", "instructions", "--parity", "--integration", "cursor"])
+                .is_err()
+        );
+    });
+}
+
+/// Every CLI mapping of the generated parity matrix names a command of this
+/// clap tree, and no deferred operation has one (P12 decision 3: no
+/// fabricated commands).
+#[test]
+fn every_cli_mapping_of_the_parity_matrix_is_in_the_clap_tree() {
+    on_big_stack(|| {
+        let root = Cli::command();
+        let mut failures = Vec::new();
+        let mut checked = 0;
+        for op in ax_mcp::capabilities::parity_matrix() {
+            let cli = &op["cli"];
+            let texts: Vec<String> = match cli["kind"].as_str() {
+                Some("mapping") => cli["mappings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m["mapping"].as_str().map(str::to_owned))
+                    .collect(),
+                Some("command") => cli["commands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c.as_str().map(str::to_owned))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for text in texts {
+                checked += 1;
+                if let Err(e) = check(&root, &text) {
+                    failures.push(format!("{}: {e}", op["id"]));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+        assert!(checked >= 15, "{checked}");
+        for deferred in ax_mcp::capabilities::deferred_operations() {
+            let words = deferred["proposedCli"].as_str().expect("proposed words");
+            assert!(
+                check(&root, &format!("ax {words}")).is_err(),
+                "deferred `ax {words}` must not be a command"
+            );
+        }
+    });
+}

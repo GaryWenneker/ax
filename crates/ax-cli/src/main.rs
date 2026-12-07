@@ -654,6 +654,25 @@ enum Commands {
         /// the project's recorded mode, else mcp)
         #[arg(long, requires = "integration")]
         mode: Option<String>,
+        /// Print the generated parity matrix instead: each parity operation
+        /// on MCP, the CLI and REST, as a mapping or a stated exception
+        #[arg(long, conflicts_with = "integration")]
+        parity: bool,
+    },
+    /// Discovery: every capability and action with its tier, scope,
+    /// idempotency, error codes, transport mappings and state in this build
+    /// and configuration, the parity operations and the deferred operations
+    Capabilities {
+        /// Only this capability (a tool id such as ax_learned_memory), in full
+        #[arg(long)]
+        capability: Option<String>,
+        /// A parity operation id (preflight, memory, graph, ...), an action
+        /// of --capability, or a deferred action
+        #[arg(long)]
+        operation: Option<String>,
+        /// Print JSON instead of a summary
+        #[arg(long)]
+        json: bool,
     },
     /// Self-update from GitHub Releases (getax fallback)
     #[command(long_about = help_text::UPGRADE_LONG)]
@@ -3386,12 +3405,19 @@ async fn async_main() {
             json,
             integration,
             mode,
+            parity,
         }) => match integration {
             Some(name) => {
                 commands::instructions_cmd::run_integration(&name, mode.as_deref(), json)
             }
+            None if parity => commands::instructions_cmd::run_parity(json),
             None => commands::instructions_cmd::run(&transport, json),
         },
+        Some(Commands::Capabilities {
+            capability,
+            operation,
+            json,
+        }) => commands::capabilities_cmd::run(capability, operation, json),
         Some(Commands::Version) => {
             let version = format!("{}{}", env!("CARGO_PKG_VERSION"), BUILD_SUFFIX);
             if !ui::print_banner(&version) {
@@ -4021,6 +4047,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Daemon { .. }) => Some("daemon".into()),
         Some(Commands::Version) => Some("version".into()),
         Some(Commands::Instructions { .. }) => Some("instructions".into()),
+        Some(Commands::Capabilities { .. }) => Some("capabilities".into()),
         Some(Commands::Upgrade { .. }) => Some("upgrade".into()),
         Some(Commands::Telemetry { .. }) => Some("telemetry".into()),
         Some(Commands::Savings { .. }) => Some("savings".into()),

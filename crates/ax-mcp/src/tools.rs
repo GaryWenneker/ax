@@ -115,6 +115,7 @@ impl ToolHandler {
                 Ok(json!({ "text": text, "results": results }))
             }
             "ax_status" => status(ax).await,
+            "ax_capabilities" => crate::capabilities::tool(ax.project_root(), &params),
             "ax_budget" => budget_tool(ax, params).await,
             "ax_offline" => crate::offline_tool::offline_tool(ax, params).await,
             "ax_logs" => logs_tool(ax, params).await,
@@ -482,7 +483,8 @@ const PROHIBITED_ERRORS: &[&str] = &["source cannot be set here"];
 const OPERATION_REUSED: &str = "was already used by";
 
 /// The ADR-002 code of a failed call to `tool` with error text `message`,
-/// when the cause is known: an unknown tool is `unsupported`, a switched-off
+/// when the cause is known: an unknown tool or a deferred `ax_learned_memory`
+/// operation is `unsupported`, a switched-off
 /// feature `disabled`, a policy refusal `prohibited`, a reused operation id
 /// `conflict` and bad arguments `invalid`. `ax_intelligence` failures carry
 /// their own code, mapped through [`ErrorCode::from_intelligence_code`].
@@ -504,6 +506,16 @@ pub fn error_code_for(tool: &str, message: &str) -> Option<ErrorCode> {
         }
     }
     if tool == "ax_learned_memory" {
+        // A deferred operation (P12 decision 3) reads
+        // `unsupported: <DeferredOperation::message>`.
+        if let Some(text) = message.strip_prefix("unsupported: ") {
+            if ax_remote_client::capability::DEFERRED_OPERATIONS
+                .iter()
+                .any(|deferred| text.starts_with(&deferred.message()))
+            {
+                return Some(ax_remote_client::capability::deferred::DEFERRED_ERROR);
+            }
+        }
         // `KnowledgeError` reads `<code>: <message>`.
         if let Some(code) = message
             .split_once(": ")
@@ -6466,7 +6478,13 @@ fn learned_memory_status_text(report: &ax_knowledge::StatusReport) -> String {
 /// the runner's project run lock refuses a second job (`busy`). It never
 /// takes the hardware override: `allowUnsupportedHardware` is refused, and
 /// the service runs with the default options. The trainer's own text is
-/// never returned.
+/// never returned. `train` with `dryRun: true` (P12 decision 6) returns the
+/// plan of `ax learned-memory train --dry-run` (`training::train_plan`: no
+/// job store, lock or process); a remote answer leaves out its local paths.
+///
+/// A deferred operation (`ax_remote_client::capability::DEFERRED_OPERATIONS`,
+/// P12 decision 3) is no action: naming one fails with
+/// `unsupported: <DeferredOperation::message>` before any gate.
 async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     use ax_knowledge::service::{self, ServiceCaller};
     use ax_knowledge::{ConflictState, KnowledgeError, Locations, RunOptions};
@@ -6512,7 +6530,10 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or("status");
-    let (text, mut value) = match action {
+    if let Some(deferred) = ax_remote_client::capability::deferred_learned_memory_action(action) {
+        return Err(format!("unsupported: {}", deferred.message()));
+    }
+    let (text, value) = match action {
         "status" => {
             let report = service::status(root, Some(pool), &caller)
                 .await
@@ -6777,6 +6798,31 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
                 hyperparameters,
                 seed,
             };
+            if flag("dryRun")? {
+                // The same plan as `ax learned-memory train --dry-run`,
+                // without the CLI-only hardware override.
+                let plan = training::train_plan(root, pool, &input, false, &caller)
+                    .await
+                    .map_err(trained)?;
+                let text = match &plan.refused {
+                    Some(reason) => format!(
+                        "Dry run: job {} would be refused: {reason}. Nothing was started.",
+                        plan.job_id
+                    ),
+                    None => format!(
+                        "Dry run: job {} would start (attempt {}) on {} with {}. Nothing was started.",
+                        plan.job_id,
+                        plan.request.attempt,
+                        plan.request.dataset.dataset_version,
+                        plan.request.base_model.id
+                    ),
+                };
+                return finish_learned_memory(
+                    remote,
+                    text,
+                    serde_json::to_value(plan).map_err(|e| e.to_string())?,
+                );
+            }
             let started =
                 training::start_train_in(&Locations::current(), root, pool, &input, &caller)
                     .await
@@ -6854,6 +6900,12 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
             ))
         }
     };
+    finish_learned_memory(remote, text, value)
+}
+
+/// The answer of an `ax_learned_memory` call: `value` with `text`, and for a
+/// remote caller without local paths or trainer pids.
+fn finish_learned_memory(remote: bool, text: String, mut value: Value) -> Result<Value, String> {
     if remote {
         if let Some(object) = value.as_object_mut() {
             object.remove("store_path");
@@ -6867,10 +6919,30 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
             // The service already leaves it out for a caller with a
             // principal; this also covers a remote call without one.
             strip_trainer_pids(object);
+            // P12: the local paths of a training dry run.
+            strip_train_plan_paths(object);
         }
     }
     value["text"] = json!(text);
     Ok(value)
+}
+
+/// Remove the local paths of a training dry run (`TrainPlan::request`): the
+/// base model's path, the staged dataset files and the job's output and
+/// checkpoint directories. `resume_from` is relative and stays.
+fn strip_train_plan_paths(object: &mut serde_json::Map<String, Value>) {
+    let Some(request) = object.get_mut("request").and_then(Value::as_object_mut) else {
+        return;
+    };
+    request.remove("output_dir");
+    request.remove("checkpoint_dir");
+    if let Some(model) = request.get_mut("base_model").and_then(Value::as_object_mut) {
+        model.remove("path");
+    }
+    if let Some(dataset) = request.get_mut("dataset").and_then(Value::as_object_mut) {
+        dataset.remove("train_items");
+        dataset.remove("validation_items");
+    }
 }
 
 /// Remove trainer pids from a training answer: `pid` of each job record
@@ -6909,6 +6981,53 @@ async fn intelligence_tool(ax: &mut Ax, params: Value) -> Result<Value, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P12: a remote training dry run names no local path.
+    #[test]
+    fn remote_train_plans_carry_no_local_path() {
+        let plan = serde_json::json!({
+            "job_id": "job_a",
+            "request": {
+                "job_id": "job_a",
+                "base_model": {"id": "m", "path": "/home/me/models/m"},
+                "dataset": {
+                    "dataset_version": "ds_a",
+                    "train_items": "/home/me/jobs/job_a/inputs/train/items.jsonl",
+                    "validation_items": "/home/me/jobs/job_a/inputs/validation/items.jsonl"
+                },
+                "output_dir": "/home/me/jobs/job_a/output",
+                "checkpoint_dir": "/home/me/jobs/job_a/checkpoints",
+                "resume_from": "step-1"
+            }
+        });
+        let local = finish_learned_memory(false, "t".into(), plan.clone()).unwrap();
+        assert!(local.to_string().contains("/home/me"), "{local}");
+        let remote = finish_learned_memory(true, "t".into(), plan).unwrap();
+        assert!(!remote.to_string().contains("/home/me"), "{remote}");
+        assert_eq!(remote["request"]["resume_from"], "step-1");
+        assert_eq!(remote["request"]["dataset"]["dataset_version"], "ds_a");
+        assert_eq!(remote["request"]["base_model"]["id"], "m");
+        assert_eq!(remote["text"], "t");
+    }
+
+    /// P12 decision 3: a deferred operation is `unsupported`, an unknown
+    /// action stays `invalid`.
+    #[test]
+    fn deferred_learned_memory_actions_are_unsupported() {
+        use ax_remote_client::capability::DEFERRED_OPERATIONS;
+        for deferred in DEFERRED_OPERATIONS {
+            let text = format!("unsupported: {}", deferred.message());
+            assert_eq!(
+                error_code_for("ax_learned_memory", &text),
+                Some(ErrorCode::Unsupported),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            error_code_for("ax_learned_memory", "unknown action nope: use status"),
+            Some(ErrorCode::Invalid)
+        );
+    }
 
     #[test]
     fn remote_training_answers_carry_no_trainer_pid() {

@@ -62,6 +62,30 @@ pub fn run(transport: &str, json: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// `ax instructions --parity [--json]` (P12 decision 6): the generated parity
+/// matrix, every operation of spec section 3 × MCP, CLI and REST as a
+/// mapping or a stated exception, plus the deferred operations. Pure
+/// registry data (`ax_mcp::capabilities::parity_matrix`): the same in every
+/// configuration. Markdown table, or JSON with `json`.
+pub fn run_parity(json: bool) -> Result<(), String> {
+    if !json {
+        print!("{}", ax_mcp::capabilities::parity_markdown());
+        return Ok(());
+    }
+    println!("{}", parity_json()?);
+    Ok(())
+}
+
+/// The JSON of [`run_parity`].
+fn parity_json() -> Result<String, String> {
+    let out = serde_json::json!({
+        "transports": ["mcp", "cli", "rest"],
+        "operations": ax_mcp::capabilities::parity_matrix(),
+        "deferred": ax_mcp::capabilities::deferred_operations(),
+    });
+    serde_json::to_string_pretty(&out).map_err(|e| e.to_string())
+}
+
 /// The surfaces and exact text one integration gets in `mode` (P05
 /// decision 6), for the project in the current directory (its Learned
 /// Memory setting; the audiences in MCP mode). `None` for an unknown

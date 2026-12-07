@@ -131,6 +131,99 @@ fn every_local_registry_entry_is_dispatched() {
     }
 }
 
+/// P12 decision 5: `ax_capabilities` has a schema and a dispatch arm, and
+/// stays out of the default `tools/list` (unlisted), so the default payload
+/// does not grow.
+#[test]
+fn ax_capabilities_is_served_but_unlisted() {
+    assert!(schema_names().iter().any(|n| n == "ax_capabilities"));
+    assert!(dispatch_arms().iter().any(|a| a == "ax_capabilities"));
+    let c = capability::get("ax_capabilities").expect("registered");
+    assert_eq!(c.discovery, capability::Discovery::Unlisted);
+    assert!(!crate::tool_filter::tool_allowed(
+        "ax_capabilities",
+        &crate::tool_filter::resolve_tool_allowlist_from(None)
+    ));
+}
+
+/// Every capability a parity operation maps (P12 decision 2) is one this
+/// crate serves: a schema and a dispatch arm. Actions it names are in the
+/// tool's schema enum. Deferred operations are in no schema.
+#[test]
+fn parity_mappings_are_served_and_deferred_actions_are_not() {
+    use capability::{ParityTransport, DEFERRED_OPERATIONS, PARITY_OPERATIONS};
+    let names = schema_names();
+    let arms = dispatch_arms();
+    let mut tools: Vec<Value> = vec![
+        explore_tool(),
+        preflight_tool(),
+        capture_tool(),
+        rules_tool(),
+        skill_tool(),
+        guard_tool(),
+    ];
+    tools.extend(extra_tools());
+    let action_enum = |tool: &str| -> Vec<String> {
+        tools
+            .iter()
+            .find(|t| t["name"] == tool)
+            .and_then(|t| t["inputSchema"]["properties"]["action"]["enum"].as_array())
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for op in PARITY_OPERATIONS {
+        for transport in ParityTransport::ALL {
+            for m in op.binding(transport).mappings() {
+                assert!(
+                    names.iter().any(|n| n == m.capability),
+                    "{}: {} has no schema",
+                    op.id,
+                    m.capability
+                );
+                assert!(
+                    arms.iter().any(|a| a == m.capability),
+                    "{}: {} has no dispatch arm",
+                    op.id,
+                    m.capability
+                );
+                if let Some(action) = m.action {
+                    assert!(
+                        action_enum(m.capability).iter().any(|a| a == action),
+                        "{}: {} has no action {action}",
+                        op.id,
+                        m.capability
+                    );
+                }
+            }
+        }
+    }
+    for d in DEFERRED_OPERATIONS {
+        assert!(
+            !action_enum(d.capability).iter().any(|a| a == d.action),
+            "deferred {} is in the {} schema",
+            d.action,
+            d.capability
+        );
+    }
+    // The tabled actions of a tool are exactly its schema enum.
+    for c in CAPABILITIES.iter().filter(|c| !c.actions.is_empty()) {
+        let listed = action_enum(c.id);
+        for a in c.actions.iter().filter(|a| a.mcp) {
+            assert!(
+                listed.iter().any(|l| l == a.name),
+                "{} {} is not in the schema",
+                c.id,
+                a.name
+            );
+        }
+    }
+}
+
 #[test]
 fn discovery_tiers_only_name_local_tools() {
     let names = schema_names();

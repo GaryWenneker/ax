@@ -4,6 +4,8 @@ pub mod access_tool;
 /// The orchestration service in a long-running ax process.
 /// `ax agent migrate`: stored agents into policy (agent-orchestration-overhaul SPEC-04).
 pub mod agent_migration;
+/// Discovery: `ax_capabilities`, `ax capabilities` and the parity matrix (P12).
+pub mod capabilities;
 #[cfg(test)]
 mod capability_coherence;
 pub mod chat_session;
