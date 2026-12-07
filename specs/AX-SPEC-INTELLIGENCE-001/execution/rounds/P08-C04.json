@@ -1,0 +1,4 @@
+{"round":"P08-C04","phase":"P08","step":"corrective (SV-F05, owner request)","base":"1f3c4012","agent_commits":["6e0cf835"],"integrated":["ae0a471f"],
+ "fixes":{"SV-F05":"training text moved to LEARNED_MEMORY_TRAINING_SECTION / _CLI_SECTION, seeded only when training_enabled_with (learned memory on, machine learnedMemory.training.enabled true with a usable trainer.command, project not false; fails closed); LearnedMemoryText {Off, On, WithTraining} threaded through ide_seed and the CLI-only installer"},
+ "tests":["sections training_text_follows_the_training_gate","ide_seed learned_memory_text_follows_the_provider_switch (extended)","cli_only training_text_follows_the_training_gate","p05_selective_seeding learned_memory_is_instructed_only_while_enabled (extended)","instructions_cli_tests covers both training constants"],
+ "unverified":"no compiler run yet","builds_run":[]}
