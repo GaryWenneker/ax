@@ -95,9 +95,11 @@ chmod +x "$WORK/bin/claude"
 export PATH="$WORK/bin:$PATH"
 [[ "$(command -v claude)" == "$WORK/bin/claude" ]] || { echo "the stand-in claude is not the one on PATH" >&2; exit 1; }
 
-CONTEXT_KEY="e2e-context-$(new_id)"
-ADMIN_KEY="e2e-admin-$(new_id)"
-BETA_KEY="e2e-beta-$(new_id)"
+# API keys are 32 hex characters from od, which every image has (no uuidgen needed).
+random_hex() { od -An -tx1 -N16 /dev/urandom | tr -d ' \n'; }
+CONTEXT_KEY="e2e-context-$(random_hex)"
+ADMIN_KEY="e2e-admin-$(random_hex)"
+BETA_KEY="e2e-beta-$(random_hex)"
 # sha256sum, or shasum where it is missing (macOS).
 if command -v sha256sum >/dev/null 2>&1; then
   sha() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
