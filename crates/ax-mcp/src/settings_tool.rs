@@ -106,6 +106,17 @@ const MACHINE_KEYS: &[(&str, &[&str])] = &[
     (LM_LEARNED, &["memoryProviders", "providers", "learned"]),
     (LM_TRAINING, &["learnedMemory", "training", "enabled"]),
 ];
+/// The machine-wide learned memory switches: they change recall and
+/// training for every project on the machine, so only `ax settings set` on
+/// that machine ([`Origin::Cli`]) changes them (OD-36). Every other origin
+/// sees them read-only with [`MACHINE_WIDE_REASON`].
+pub const MACHINE_WIDE_SWITCHES: [&str; 3] = [LM_LAYER, LM_LEARNED, LM_TRAINING];
+/// Why a [`MACHINE_WIDE_SWITCHES`] row is read-only outside the CLI.
+pub const MACHINE_WIDE_REASON: &str =
+    "machine-wide; change it with `ax settings set` on the server";
+/// The start of the remote server's 403 for a `set` of a machine-wide
+/// switch ([`remote_machine_wide_refusal`]).
+pub const REMOTE_MACHINE_WIDE_REFUSAL: &str = "Machine-wide settings are read-only remotely";
 const RUNTIME_OPTIONS: &[(&str, &str)] = &[
     ("", "None: each agent names its runtime"),
     ("claude", "Claude Code"),
@@ -121,10 +132,11 @@ const PROVIDERS: &[(&str, &str)] = &[("azure_devops", "Azure DevOps"), ("github"
 /// One `set` at a time: each reads both files, changes them and writes them back.
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Where an `ax_settings` call comes from. Only the CLI and the remote
-/// server (whose `ax_settings` needs the admin grant) may switch learned
-/// memory and training; the local stdio MCP server may not (OD-35 answer 1),
-/// so no agent call switches them (`ENABLE_DISABLE_REASON`).
+/// Where an `ax_settings` call comes from. Only the CLI changes the
+/// machine-wide learned memory and training switches (OD-36). The remote
+/// server (whose `ax_settings` needs the admin grant) may set the project
+/// restrictions only. The local stdio MCP server may set neither (OD-35
+/// answer 1), so no agent call switches them (`ENABLE_DISABLE_REASON`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     /// `ax settings` on this machine.
@@ -334,7 +346,51 @@ fn settings_with(root: &Path, params: &Value, machine: &Machine) -> Result<Value
     if machine.origin == Origin::Remote {
         hide_server_paths(&mut out);
     }
+    if machine.origin != Origin::Cli {
+        lock_machine_wide_switches(&mut out);
+    }
     Ok(out)
+}
+
+/// Marks each [`MACHINE_WIDE_SWITCHES`] row of the answer's schema as
+/// read-only with [`MACHINE_WIDE_REASON`]: outside the CLI nobody changes
+/// them (OD-36).
+fn lock_machine_wide_switches(out: &mut Value) {
+    let Some(schema) = out.get_mut("schema").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for entry in schema {
+        let wide = entry
+            .get("key")
+            .and_then(Value::as_str)
+            .is_some_and(|key| MACHINE_WIDE_SWITCHES.contains(&key));
+        if wide {
+            entry["readOnly"] = json!(true);
+            entry["readOnlyReason"] = json!(MACHINE_WIDE_REASON);
+        }
+    }
+}
+
+/// The first [`MACHINE_WIDE_SWITCHES`] key a `set` names, if any.
+fn machine_wide_key(params: &Value) -> Option<&str> {
+    if params.get("action").and_then(Value::as_str) != Some("set") {
+        return None;
+    }
+    params
+        .get("values")
+        .and_then(Value::as_object)?
+        .keys()
+        .map(String::as_str)
+        .find(|key| MACHINE_WIDE_SWITCHES.contains(key))
+}
+
+/// The remote server's refusal of an `ax_settings set` that names a
+/// machine-wide switch (OD-36), or `None` for any other call. The server
+/// answers it with 403 before the tool runs and logs a `denied` row; the
+/// tool refuses the same call on its own as well ([`learned_refusal`]).
+pub fn remote_machine_wide_refusal(params: &Value) -> Option<String> {
+    machine_wide_key(params)
+        .map(|key| format!("{REMOTE_MACHINE_WIDE_REFUSAL}: {key} is {MACHINE_WIDE_REASON}"))
 }
 
 /// The machine-file rows that name programs, folders or model files on the
@@ -508,10 +564,14 @@ fn learned_refusal(key: &str, machine: &Machine) -> Option<String> {
             "{key}: an agent run cannot change the learned memory settings; a person changes them with `ax settings set` or in AX Admin"
         ));
     }
+    // OD-36: the switches every project on the machine shares.
+    if machine.origin != Origin::Cli && MACHINE_WIDE_SWITCHES.contains(&key) {
+        return Some(format!("{key}: {MACHINE_WIDE_REASON}"));
+    }
     match machine.origin {
         Origin::Cli | Origin::Remote => None,
         Origin::LocalMcp => Some(format!(
-            "{key}: learned memory and training are switched only with `ax settings set` on this machine or in AX Admin (admin grant), not through the local MCP server"
+            "{key}: learned memory and training are switched only with `ax settings set` on this machine, or for this project in AX Admin (admin grant), not through the local MCP server"
         )),
     }
 }
@@ -3263,6 +3323,12 @@ mod tests {
                     machine,
                 )
                 .unwrap_err();
+                // OD-36: outside a run, a machine-wide switch names the CLI.
+                let why = if machine.in_run || LEARNED_PROJECT_ROWS.contains(key) {
+                    why
+                } else {
+                    MACHINE_WIDE_REASON
+                };
                 assert!(problem.contains(key) && problem.contains(why), "{problem}");
             }
             // Next to an allowed key: nothing is saved.
@@ -3290,30 +3356,135 @@ mod tests {
         assert_eq!(call_origin(), Origin::LocalMcp);
     }
 
+    /// The read-only flag and reason of `key` in an answer's schema.
+    fn lock_of(out: &Value, key: &str) -> (Value, Value) {
+        let def = out["schema"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["key"] == key)
+            .unwrap_or_else(|| panic!("{key}"));
+        (def["readOnly"].clone(), def["readOnlyReason"].clone())
+    }
+
+    /// OD-36: only `ax settings set` on the machine (the CLI) switches the
+    /// machine-wide rows; the remote admin and the local MCP server see them
+    /// read-only with the reason. The remote admin still sets the project
+    /// restrictions.
     #[tokio::test]
-    async fn m12_cli_origin_may_switch_learned_memory() {
+    async fn m12_only_the_cli_switches_the_machine_wide_rows() {
         let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        // The CLI, and the remote server behind its admin grant check.
-        for origin in [Origin::Cli, Origin::Remote] {
+        let cli = machine_at(home.path(), false);
+        let out = settings_with(
+            root.path(),
+            &json!({ "action": "set", "values": { LM_LAYER: true, LM_LEARNED: true } }),
+            &cli,
+        )
+        .unwrap();
+        assert_eq!(learned_status(&out)["enabled"], json!(true));
+        for key in LEARNED_SWITCHES {
+            assert_eq!(lock_of(&out, key), (Value::Null, Value::Null), "{key}");
+        }
+        let out = settings_with(
+            root.path(),
+            &json!({ "action": "set", "values": { LM_LEARNED: false } }),
+            &cli,
+        )
+        .unwrap();
+        assert_eq!(learned_status(&out)["enabled"], json!(false));
+
+        for origin in [Origin::Remote, Origin::LocalMcp] {
             let machine = Machine {
                 origin,
                 ..machine_at(home.path(), false)
             };
-            let out = settings_with(
-                root.path(),
-                &json!({ "action": "set", "values": { LM_LAYER: true, LM_LEARNED: true } }),
-                &machine,
-            )
-            .unwrap();
-            assert_eq!(learned_status(&out)["enabled"], json!(true), "{origin:?}");
-            let out = settings_with(
-                root.path(),
-                &json!({ "action": "set", "values": { LM_LEARNED: false } }),
-                &machine,
-            )
-            .unwrap();
-            assert_eq!(learned_status(&out)["enabled"], json!(false), "{origin:?}");
+            let out = settings_with(root.path(), &json!({}), &machine).unwrap();
+            for key in LEARNED_SWITCHES {
+                assert_eq!(
+                    lock_of(&out, key),
+                    (json!(true), json!(MACHINE_WIDE_REASON)),
+                    "{origin:?} {key}"
+                );
+            }
+            for key in LEARNED_PROJECT_ROWS {
+                assert_eq!(
+                    lock_of(&out, key),
+                    (Value::Null, Value::Null),
+                    "{origin:?} {key}"
+                );
+            }
+            // A set of each switch, on or off, is refused and writes nothing.
+            let before = machine_file(home.path());
+            for key in LEARNED_SWITCHES {
+                for value in [true, false] {
+                    let params = json!({ "action": "set", "values": { key: value } });
+                    let problem = settings_with(root.path(), &params, &machine).unwrap_err();
+                    assert_eq!(
+                        problem,
+                        format!("{key}: {MACHINE_WIDE_REASON}"),
+                        "{origin:?}"
+                    );
+                    let remote = remote_machine_wide_refusal(&params).unwrap();
+                    assert!(
+                        remote.starts_with(REMOTE_MACHINE_WIDE_REFUSAL)
+                            && remote.contains(key)
+                            && remote.contains(MACHINE_WIDE_REASON),
+                        "{remote}"
+                    );
+                }
+            }
+            assert_eq!(machine_file(home.path()), before, "{origin:?}");
         }
+
+        // The remote admin sets the project restrictions; the machine file
+        // stays as the CLI left it.
+        let remote = Machine {
+            origin: Origin::Remote,
+            ..machine_at(home.path(), false)
+        };
+        let before = machine_file(home.path());
+        let params = json!({ "action": "set", "values": {
+            LM_PROJECT_LEARNED: false, LM_PROJECT_TRAINING: false
+        }});
+        assert_eq!(remote_machine_wide_refusal(&params), None);
+        let out = settings_with(root.path(), &params, &remote).unwrap();
+        assert_eq!(out["changed"], json!(LEARNED_PROJECT_ROWS));
+        assert_eq!(
+            project_json(root.path()),
+            json!({
+                "memoryProviders": { "providers": { "learned": false } },
+                "learnedMemory": { "training": { "enabled": false } }
+            })
+        );
+        let out = settings_with(
+            root.path(),
+            &json!({ "action": "set", "values": {
+                LM_PROJECT_LEARNED: true, LM_PROJECT_TRAINING: true
+            }}),
+            &remote,
+        )
+        .unwrap();
+        assert_eq!(out["changed"], json!(LEARNED_PROJECT_ROWS));
+        assert_eq!(project_json(root.path()), json!({}));
+        assert_eq!(machine_file(home.path()), before);
+        // Next to a project row, a switch refuses the whole set.
+        let problem = settings_with(
+            root.path(),
+            &json!({ "action": "set", "values": {
+                LM_PROJECT_LEARNED: false, LM_TRAINING: true
+            }}),
+            &remote,
+        )
+        .unwrap_err();
+        assert!(problem.contains(MACHINE_WIDE_REASON), "{problem}");
+        assert_eq!(project_json(root.path()), json!({}));
+        // A get or a set without a switch is no remote refusal.
+        assert_eq!(remote_machine_wide_refusal(&json!({})), None);
+        assert_eq!(
+            remote_machine_wide_refusal(&json!({ "values": { LM_LAYER: true } })),
+            None
+        );
+
         // Inside the remote server's caller scope the dispatch is `Remote`.
         let submitter = crate::offline_tool::remote_submitter(true, true, None);
         let origin = crate::offline_tool::with_submitter(submitter, async { call_origin() }).await;

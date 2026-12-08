@@ -20,6 +20,11 @@ export interface SettingDef {
   nullable?: boolean;
   /** The server shows this value and refuses a change of it. */
   readOnly?: boolean;
+  /**
+   * Why the server refuses a change of this row from here, in its own words
+   * (a machine-wide switch remotely, OD-36). Only on a read-only row.
+   */
+  readOnlyReason?: string;
   /** The row is shown only while another setting has this value. */
   when?: { key: string; equals: SettingValue };
   /** What the number counts, shown next to it ("runs", "USD"). */
@@ -91,7 +96,7 @@ export const SECTIONS: readonly SectionDef[] = [
   { id: 'ship', label: 'Ship', icon: 'rocket', about: 'The quality gate that runs before work is shipped.' },
   { id: 'provider', label: 'PR provider', icon: 'git-pull-request', about: 'Where ship opens and updates pull requests.' },
   { id: 'policy', label: 'Policy', icon: 'law', about: 'How rules and skills are kept and shared for this project.' },
-  { id: 'learned', label: 'Learned memory', icon: 'library', about: 'Derived knowledge records and training on the server machine, advisory only. The machine decides; a project can only switch them off for itself. Limits and the trainer are set in the machine config file only.' },
+  { id: 'learned', label: 'Learned memory', icon: 'library', about: 'Derived knowledge records and training on the server machine, advisory only. The machine decides: its switches are changed only with `ax settings set` on the server. Here a project can only switch them off for itself. Limits and the trainer are set in the machine config file only.' },
   { id: 'modules', label: 'Optional modules', icon: 'extensions', about: 'Parts of Ax that are off until you switch them on. A machine setting applies to every project on that machine; a project can only restrict it.' },
   // Sent by a full Ax only; a headless Ax keeps these two rows under Ship.
   { id: 'command-center', label: 'Dashboard (full Ax)', icon: 'dashboard', about: 'Settings of the dashboard that a full Ax runs on its machine. A headless Ax has none.' },
@@ -125,6 +130,7 @@ function parseDef(raw: unknown): SettingDef | null {
   if (typeof raw.max === 'number') def.max = raw.max;
   if (raw.nullable === true) def.nullable = true;
   if (raw.readOnly === true) def.readOnly = true;
+  if (def.readOnly && text(raw.readOnlyReason).trim()) def.readOnlyReason = text(raw.readOnlyReason).trim();
   if (isRecord(raw.when) && text(raw.when.key) && isValue(raw.when.equals)) {
     def.when = { key: text(raw.when.key), equals: raw.when.equals };
   }
@@ -230,6 +236,12 @@ export interface LearnedBanner {
   lines: string[];
 }
 
+/**
+ * How the machine-wide switches are turned on (OD-36): only on the server
+ * itself. From here a project can only switch learned memory and training off.
+ */
+export const SWITCH_ON_HINT = 'Learned memory and training are switched on for the whole machine on the server only: `ax settings set memoryProviders.enabled=true memoryProviders.providers.learned=true`, and `learnedMemory.training.enabled=true` for training. From here this project can only switch them off for itself.';
+
 /** The banner for `status.modules.learnedMemory`; `null` when the server does not report it. */
 export function learnedBanner(facts: LearnedMemoryFacts | null): LearnedBanner | null {
   if (!facts) return null;
@@ -247,6 +259,7 @@ export function learnedBanner(facts: LearnedMemoryFacts | null): LearnedBanner |
   } else {
     lines.push('The memory provider layer is off: recall is not routed through providers, and learned memory cannot be on.');
   }
+  if (!facts.enabled || !facts.training.enabled) lines.push(SWITCH_ON_HINT);
   for (const warning of facts.warnings) lines.push(`Warning: ${warning}`);
   return {
     tone: facts.enabled ? 'ok' : 'info',
@@ -272,14 +285,23 @@ export function isEditable(def: SettingDef): boolean {
  */
 export function readOnlyReason(def: SettingDef): string | null {
   if (isEditable(def)) return null;
+  // The server's own reason first (a machine-wide switch remotely, OD-36).
+  if (def.readOnlyReason) return sentence(def.readOnlyReason);
   if (def.key === EXTERNAL_TRAINING) return 'Not permitted in this release: training runs on the server machine only, whatever its config file says.';
   if (TRAINER_PROCESS.includes(def.key)) {
     return 'Set only in ~/.ax/config.json on the server machine. It is never changed from here: a trainer command or folder written remotely would run programs on that machine.';
   }
   if (def.group === 'learned') {
-    return 'Set only in ~/.ax/config.json on the server machine; only the on/off switches are changed from here. A project may lower a limit in its ax.json.';
+    return 'Set only in ~/.ax/config.json on the server machine. A project may lower a limit in its ax.json.';
   }
   return 'The server reports this value and does not let it be changed here.';
+}
+
+/** `text` as a sentence: a capital first letter and a closing full stop. */
+function sentence(value: string): string {
+  const trimmed = value.trim();
+  const capital = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  return /[.!?]$/.test(capital) ? capital : `${capital}.`;
 }
 
 /**

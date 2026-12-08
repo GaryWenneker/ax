@@ -99,11 +99,13 @@ const UNKNOWN_HANDLE_PREFIXES: [&str; 2] = ["Unknown chat id", "Unknown cache id
 
 /// 403 refusals of `post_request` that are policy, whoever asks
 /// (`prohibited`), not a missing grant (`unauthorised`).
-const PROHIBITED_REFUSALS: [&str; 4] = [
+const PROHIBITED_REFUSALS: [&str; 5] = [
     "Remote policy writes must remain project-local",
     "Remote seeding changes must remain project-local",
     "Only action=index, history and restore are available remotely",
     REST_FORBIDDEN,
+    // OD-36: a machine-wide setting, whatever grant the caller holds.
+    crate::settings_tool::REMOTE_MACHINE_WIDE_REFUSAL,
 ];
 
 /// A refusal this adapter answers itself, before the MCP pipeline runs.
@@ -1438,6 +1440,13 @@ mod tests {
             (
                 403,
                 json!({"error":"Remote policy writes must remain project-local"}),
+                "prohibited",
+            ),
+            (
+                403,
+                json!({"error": crate::settings_tool::remote_machine_wide_refusal(
+                    &json!({"action": "set", "values": {"memoryProviders.enabled": true}})
+                )}),
                 "prohibited",
             ),
             (404, json!({"error":"Unknown project"}), "invalid"),

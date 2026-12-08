@@ -77,27 +77,58 @@ test('off: only the Overview of learned memory is offered, and it says why', asy
   await expect(page.getByTestId('module-learned-memory')).toContainText('Learned memory is off');
 });
 
-test('switched on under Settings > Learned memory, the pages appear', async ({ page }) => {
+const openLearnedSettings = async (page: Page) => {
   await page.goto('/#/system/settings');
   await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Learned memory' }).click();
+};
+
+// OD-36 (P13-C02): the machine-wide switches are read-only in AX Admin; they
+// are switched on with `ax settings set` on the server.
+test('switched on with ax settings set on the server, the pages appear', async ({ page }) => {
+  await openLearnedSettings(page);
   for (const [key, name] of [
     ['memoryProviders.enabled', 'Memory provider layer'],
     ['memoryProviders.providers.learned', 'Learned memory'],
+    ['learnedMemory.training.enabled', 'Training'],
   ] as const) {
     const row = page.locator(`[data-setting="${key}"]`);
     await expect(row).toContainText('whole machine');
-    await row.getByRole('switch', { name }).click();
+    await expect(row).toContainText('read-only');
+    await expect(row).toContainText('Machine-wide; change it with `ax settings set` on the server.');
+    await expect(row.getByRole('switch', { name })).toBeDisabled();
   }
-  const bar = page.getByRole('region', { name: 'Unsaved changes' });
-  await expect(bar).toContainText('2 unsaved changes');
-  await bar.getByRole('button', { name: 'Save changes' }).click();
-  await expect(page.getByTestId('module-learned-memory')).toContainText('Learned memory is on');
+  await expect(page.getByTestId('module-learned-memory')).toContainText('ax settings set');
+
+  ax(['settings', 'set', 'memoryProviders.enabled=true', 'memoryProviders.providers.learned=true', '--json']);
   const saved = JSON.parse(readFileSync(machineConfig(), 'utf8'));
   expect(saved.memoryProviders.enabled).toBe(true);
   expect(saved.memoryProviders.providers.learned).toBe(true);
+
+  await page.reload();
+  await openLearnedSettings(page);
+  await expect(page.getByTestId('module-learned-memory')).toContainText('Learned memory is on');
+  await expect(page.locator('[data-setting="memoryProviders.providers.learned"]').getByRole('switch', { name: 'Learned memory' })).toBeDisabled();
   for (const name of LEARNED_PAGES) {
     await expect(nav(page).locator(`a[href$="#/learned/${name.toLowerCase()}"]`)).toHaveCount(1);
   }
+});
+
+test('the project restriction is changed from AX Admin', async ({ page }) => {
+  await openLearnedSettings(page);
+  const row = page.locator('[data-setting="learnedMemory.training.project.enabled"]');
+  const allow = row.getByRole('switch', { name: 'Allow training in this project' });
+  await expect(allow).toBeEnabled();
+  const bar = page.getByRole('region', { name: 'Unsaved changes' });
+  // Off for this project, then back on: the machine file is not touched.
+  const machineBefore = readFileSync(machineConfig(), 'utf8');
+  for (let round = 0; round < 2; round += 1) {
+    await allow.click();
+    await expect(bar).toContainText('1 unsaved change');
+    await bar.getByRole('button', { name: 'Save changes' }).click();
+    await expect(bar).toHaveCount(0);
+  }
+  await expect(allow).toHaveAttribute('aria-checked', 'true');
+  expect(readFileSync(machineConfig(), 'utf8')).toBe(machineBefore);
 });
 
 test('a derived record opens with its lineage and is marked advisory', async ({ page }) => {
@@ -124,7 +155,7 @@ test('the Overview lists the deferred parts from discovery', async ({ page }) =>
   await expect(components.getByRole('rowgroup', { name: 'Deferred parts' }).getByRole('row')).toHaveCount(5);
 });
 
-test('the Admin log shows the switch as a done settings set, with keys and no values', async ({ page }) => {
+test('the Admin log shows the project change as a done settings set, with keys and no values', async ({ page }) => {
   await page.goto('/#/activity/admin-log');
   const table = page.getByRole('table', { name: 'Admin log' });
   await expect(table).toBeVisible();

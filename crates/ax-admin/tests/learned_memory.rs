@@ -4,13 +4,15 @@
 //! - Discovery (`ax_capabilities`) goes through the proxy for any project
 //!   grant, although the server keeps it out of `tools/list` (P12 decision 5,
 //!   P13 plan decision 3: the Components table reads `deferredSections`).
-//! - Learned memory starts off; the admin connection switches it on with
-//!   `ax_settings` and the reader connection is then offered the read
-//!   actions, while an admin action stays refused with the server's own
-//!   message, passed through unchanged.
+//! - Learned memory starts off; the admin connection sees its machine-wide
+//!   switches read-only and its `ax_settings set` of them is refused (OD-36,
+//!   P13-C02). The test then switches it on in the machine file, as `ax
+//!   settings set` on the server would, and the reader connection is offered
+//!   the read actions, while an admin action stays refused with the server's
+//!   own message, passed through unchanged.
 //!
 //! The machine file (`<AX_HOME_DIR>/.ax/config.json`) is shared by the tests of
-//! this binary: only one test switches anything.
+//! this binary: only one test writes it.
 use ax_admin::{
     login::BrowserLogin,
     secrets::MemoryStore,
@@ -325,20 +327,48 @@ async fn the_admin_switches_learned_memory_on_and_the_reader_pages_its_records()
         "{body}"
     );
 
-    // The Settings page: both switches, by the admin connection.
-    let set = admin
-        .answer(
+    // OD-36: the Settings page shows both switches read-only, and the
+    // admin connection cannot set them; the server's refusal is passed
+    // through unchanged.
+    for key in [LAYER, LEARNED] {
+        let row = settings["schema"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["key"] == key)
+            .unwrap_or_else(|| panic!("{key}: {settings}"));
+        assert_eq!(row["readOnly"], json!(true), "{row}");
+        assert_eq!(
+            row["readOnlyReason"],
+            json!(ax_mcp::settings_tool::MACHINE_WIDE_REASON),
+            "{row}"
+        );
+    }
+    let (status, body) = admin
+        .tool(
             "ax_settings",
             json!({"action": "set", "values": {LAYER: true, LEARNED: true}}),
         )
         .await;
-    assert_eq!(set["changed"], json!([LAYER, LEARNED]), "{set}");
-    let machine = machine_config();
-    assert_eq!(
-        machine["memoryProviders"]["providers"]["learned"],
-        json!(true),
-        "{machine}"
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["code"], "forbidden", "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("`ax settings set` on the server")),
+        "{body}"
     );
+    assert_eq!(machine_config(), json!({}), "nothing was written");
+
+    // Switched on on the server itself: the machine file as `ax settings
+    // set` there writes it.
+    let path = isolate().join("home").join(".ax").join("config.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        json!({"memoryProviders": {"enabled": true, "providers": {"learned": true}}}).to_string(),
+    )
+    .unwrap();
     let settings = admin.answer("ax_settings", json!({})).await;
     assert_eq!(
         settings["status"]["modules"]["learnedMemory"]["enabled"],

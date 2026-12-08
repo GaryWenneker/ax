@@ -2943,6 +2943,20 @@ pub(super) async fn post_request(
                     "Only action=index, history and restore are available remotely",
                 );
             }
+            // OD-36: the machine-wide learned memory switches change every
+            // project on this host, so only `ax settings set` on the server
+            // changes them; the admin grant of one project sets the project
+            // restrictions only. The same 403 over MCP and REST, and a
+            // `denied` row in the admin log.
+            let machine_wide = if name == "ax_settings" {
+                crate::settings_tool::remote_machine_wide_refusal(&args)
+            } else {
+                None
+            };
+            if let Some(refusal) = machine_wide {
+                audit_denied_admin_write(&principal, client.as_ref(), &project, &name, &args).await;
+                return error(StatusCode::FORBIDDEN, &refusal);
+            }
             if audited_admin_write(&name, &args) {
                 audited = Some((name.clone(), args.clone()));
             }

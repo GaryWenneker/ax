@@ -27,8 +27,8 @@ Deferred operations (not built; a call answers `unsupported`):
 - `ax_learned_memory` action `models_rollback` (proposed CLI words after ax: learned-memory models rollback): P09, feasibility not measured (OD-26)
 - `ax_learned_memory` action `query` (proposed CLI words after ax: learned-memory query): P10, feasibility not measured (OD-26)
 - `ax_learned_memory` action `benchmark` (proposed CLI words after ax: learned-memory benchmark): P15, feasibility not measured (OD-26)
-- `ax_learned_memory` action `enable` (proposed CLI words after ax: learned-memory enable): P13.A, machine decides, project restricts (ADR-007): learned memory is switched on in the machine configuration and AX Admin (P13.A), not by an agent call
-- `ax_learned_memory` action `disable` (proposed CLI words after ax: learned-memory disable): P13.A, machine decides, project restricts (ADR-007): learned memory is switched on in the machine configuration and AX Admin (P13.A), not by an agent call
+- `ax_learned_memory` action `enable` (proposed CLI words after ax: learned-memory enable): P13.A, machine decides, project restricts (ADR-007): learned memory is switched on with `ax settings set` on the machine (OD-36), and AX Admin can switch it off for a project (P13.A), not by an agent call
+- `ax_learned_memory` action `disable` (proposed CLI words after ax: learned-memory disable): P13.A, machine decides, project restricts (ADR-007): learned memory is switched on with `ax settings set` on the machine (OD-36), and AX Admin can switch it off for a project (P13.A), not by an agent call
 
 Unsupported operations (not built and not planned; a call answers `unsupported`):
 

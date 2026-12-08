@@ -74,7 +74,7 @@ const fn learned(
 }
 
 /// Why `enable` and `disable` are no agent operation.
-pub const ENABLE_DISABLE_REASON: &str = "machine decides, project restricts (ADR-007): learned memory is switched on in the machine configuration and AX Admin (P13.A), not by an agent call";
+pub const ENABLE_DISABLE_REASON: &str = "machine decides, project restricts (ADR-007): learned memory is switched on with `ax settings set` on the machine (OD-36), and AX Admin can switch it off for a project (P13.A), not by an agent call";
 
 /// Why there is no `doctor`.
 pub const DOCTOR_REASON: &str =

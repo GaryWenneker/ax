@@ -17,7 +17,9 @@ code graph work exactly the same with learned memory on or off.
 ## Turning it on
 
 Learned memory is **off by default**. The machine decides; a project may only
-switch it off.
+switch it off. The machine switches are changed only on the machine itself,
+with `ax settings set` or by editing the file (OD-36; see
+[Switching it on and off](#switching-it-on-and-off)).
 
 Machine (`~/.ax/config.json`):
 
@@ -266,7 +268,7 @@ words are not commands yet.
 | `models_rollback` | `ax learned-memory models rollback` | P09 | feasibility not measured (OD-26) |
 | `query` | `ax learned-memory query` | P10 | feasibility not measured (OD-26) |
 | `benchmark` | `ax learned-memory benchmark` | P15 | feasibility not measured (OD-26) |
-| `enable` | `ax learned-memory enable` | P13.A | the machine configuration and AX Admin switch learned memory on, not an agent call (ADR-007) |
+| `enable` | `ax learned-memory enable` | P13.A | `ax settings set` on the machine switches learned memory on (OD-36), not an agent call (ADR-007) |
 | `disable` | `ax learned-memory disable` | P13.A | as `enable` |
 
 `doctor` (`ax learned-memory doctor`) is unsupported rather than deferred:
@@ -314,20 +316,40 @@ reload. A connection without the admin grant sees the read pages only; an
 admin action it tries is refused by the server and the page shows that
 refusal unchanged.
 
-### Switching it on in AX Admin
+### Switching it on and off
 
-The switches are rows of **Settings > Learned memory**, written by
-`ax_settings` (`action: "set"`) with the admin grant only; a context or write
-credential is refused with the same 403 over remote MCP and REST. The
-machine decides, so the switches are written to the server machine's
-`~/.ax/config.json`; the project rows can only switch learned memory or
-training off for one project.
+The machine decides. The three machine-wide switches change recall and
+training for every project on the server, so they are changed only with
+`ax settings set` on the server itself (owner decision OD-36):
+
+```sh
+ax settings set memoryProviders.enabled=true memoryProviders.providers.learned=true
+ax settings set learnedMemory.training.enabled=true
+```
+
+`ax settings set` writes them to the server machine's `~/.ax/config.json`.
+AX Admin, remote MCP, REST and the local MCP server show them in
+**Settings > Learned memory** as read-only, with the reason
+"machine-wide; change it with `ax settings set` on the server" (the schema
+row has `readOnly: true` and `readOnlyReason`). A remote `ax_settings set`
+that names one of them is refused, even with the admin grant: 403 with a
+message that starts with `Machine-wide settings are read-only remotely` and
+names the key and that reason, the same over remote MCP and REST (REST error
+code `prohibited`). It writes nothing, and the project's
+admin log gets a `settings.denied` row. The local MCP server's call is
+refused by the tool with the same reason. An agent run is refused whatever
+it comes through.
+
+The project rows stay writable in AX Admin with the admin grant
+(`ax_settings` `action: "set"`); they can only switch learned memory or
+training off for this project, never on. A context or write credential is
+refused with the same 403 over remote MCP and REST.
 
 | Key | Label | Where | In AX Admin |
 |---|---|---|---|
-| `memoryProviders.enabled` | Memory provider layer | machine | switch |
-| `memoryProviders.providers.learned` | Learned memory | machine | switch |
-| `learnedMemory.training.enabled` | Training | machine | switch |
+| `memoryProviders.enabled` | Memory provider layer | machine | read only (`ax settings set` on the server) |
+| `memoryProviders.providers.learned` | Learned memory | machine | read only (`ax settings set` on the server) |
+| `learnedMemory.training.enabled` | Training | machine | read only (`ax settings set` on the server) |
 | `memoryProviders.project.learned` | Allow learned memory in this project | project (off only) | switch |
 | `learnedMemory.training.project.enabled` | Allow training in this project | project (off only) | switch |
 | `learnedMemory.training.trainer.command`, `learnedMemory.training.trainer.workingDir`, `learnedMemory.training.baseModels` | Trainer command, Trainer working folder, Base models | machine | read only |
@@ -346,7 +368,7 @@ and the reason), the same gate the knowledge code reads.
 
 ### Admin log
 
-Every switch and every refused attempt leaves one row in the project's
+Every remote settings change and every refused attempt leaves one row in the project's
 **admin log** (`ax_admin` `action: "log"`, CLI `ax admin log`, AX Admin
 **Activity > Admin log**; P13 plan decision 5). A row names the action, the
 setting keys and the caller, never a value: `settings.set` with

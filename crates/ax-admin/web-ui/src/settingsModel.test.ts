@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   renameAsk, moduleOffAsk, parseModule, touchesModules,
-  isEditable, learnedBanner, parseLearnedMemory, readOnlyReason, readOnlyText, rowNotes, PROVIDER_LAYER,
+  isEditable, learnedBanner, parseLearnedMemory, readOnlyReason, readOnlyText, rowNotes, PROVIDER_LAYER, SWITCH_ON_HINT,
   changedKeys, check, errorDetail, errorKey, isVisible, matches, parseSettings, payload, problems, sectionsOf, unsavedLabel,
   type SettingDef,
 } from './settingsModel.ts';
@@ -391,8 +391,12 @@ test('learned banner reads status.modules.learnedMemory', () => {
     'Off: learned memory is off on this machine: switch on memoryProviders.providers.learned. Its pages, except the overview, are hidden. Stored records are kept.',
     'Training is off: learned memory is off, so training is off too.',
     'The memory provider layer is on, so recall is routed through the providers (vector, lexical), not only learned memory.',
+    SWITCH_ON_HINT,
     'Warning: ax.json: memoryProviders.timeoutMs is not a number; the default is used',
   ]);
+  // OD-36: the banner says the switches are turned on on the server only.
+  assert.match(SWITCH_ON_HINT, /`ax settings set memoryProviders\.enabled=true memoryProviders\.providers\.learned=true`/);
+  assert.match(SWITCH_ON_HINT, /on the server only/);
   const on = learnedBanner(parseLearnedMemory({
     enabled: true, reason: null,
     training: { enabled: true, reason: null },
@@ -428,9 +432,9 @@ test('read-only machine rows are not editable', () => {
   }
   assert.match(readOnlyReason(command) ?? '', /~\/\.ax\/config\.json on the server machine/);
   assert.match(readOnlyReason(command) ?? '', /would run programs/);
-  assert.match(readOnlyReason(memory) ?? '', /only the on\/off switches are changed from here/);
+  assert.match(readOnlyReason(memory) ?? '', /A project may lower a limit in its ax\.json/);
   assert.match(readOnlyReason(external) ?? '', /Not permitted in this release/);
-  // The switches are editable and carry no lock reason.
+  // Rows the server does not lock are editable and carry no lock reason.
   for (const key of ['memoryProviders.providers.learned', 'learnedMemory.training.enabled', 'memoryProviders.project.learned']) {
     assert.equal(isEditable(learnedDef(key)), true, key);
     assert.equal(readOnlyReason(learnedDef(key)), null, key);
@@ -466,4 +470,54 @@ test('layer row explains recall routing', () => {
   assert.deepEqual(rowNotes({ ...layer, description: '' }), notes);
   assert.deepEqual(rowNotes(learnedDef('memoryProviders.providers.learned')), []);
   assert.equal(rowNotes(learnedDef('learnedMemory.training.trainer.command')).length, 1);
+});
+
+// OD-36 (P13-C02): a remote answer locks the machine-wide switches with the server's reason.
+const MACHINE_WIDE = 'machine-wide; change it with `ax settings set` on the server';
+const SWITCHES = ['memoryProviders.enabled', 'memoryProviders.providers.learned', 'learnedMemory.training.enabled'];
+const REMOTE_LEARNED_ANSWER = {
+  ...LEARNED_ANSWER,
+  schema: LEARNED_ANSWER.schema.map((d) => (SWITCHES.includes(d.key) ? { ...d, readOnly: true, readOnlyReason: MACHINE_WIDE } : d)),
+};
+
+test('machine-wide switches are read-only remotely with the server reason', () => {
+  const parsed = parseSettings(REMOTE_LEARNED_ANSWER);
+  assert.ok(parsed);
+  const def = (key: string): SettingDef => {
+    const found = parsed.schema.find((d) => d.key === key);
+    assert.ok(found, key);
+    return found;
+  };
+  for (const key of SWITCHES) {
+    assert.equal(def(key).readOnly, true, key);
+    assert.equal(def(key).readOnlyReason, MACHINE_WIDE, key);
+    assert.equal(isEditable(def(key)), false, key);
+    assert.equal(readOnlyReason(def(key)), 'Machine-wide; change it with `ax settings set` on the server.', key);
+  }
+  // The layer row keeps its recall note next to the reason.
+  const notes = rowNotes(def(PROVIDER_LAYER));
+  assert.equal(notes.length, 2);
+  assert.match(notes[0] ?? '', /^Machine-wide; change it with `ax settings set` on the server\.$/);
+  assert.match(notes[1] ?? '', /recall routing/);
+  // The project restriction stays editable.
+  const project = def('memoryProviders.project.learned');
+  assert.equal(isEditable(project), true);
+  assert.equal(project.readOnlyReason, undefined);
+  assert.equal(readOnlyReason(project), null);
+  // A draft that flips a switch is never sent; the project row is.
+  const draft = {
+    ...parsed.settings,
+    'memoryProviders.providers.learned': true,
+    'learnedMemory.training.enabled': true,
+    'memoryProviders.project.learned': false,
+  };
+  assert.deepEqual(changedKeys(parsed.schema, parsed.settings, draft), ['memoryProviders.project.learned']);
+  assert.deepEqual(payload(parsed.schema, parsed.settings, draft), { 'memoryProviders.project.learned': false });
+  // A reason on a row that is not read-only, or an empty one, is not kept.
+  const loose = parseSettings({
+    ...LEARNED_ANSWER,
+    schema: LEARNED_ANSWER.schema.map((d) => (d.key === 'memoryProviders.project.learned' ? { ...d, readOnlyReason: MACHINE_WIDE } : d.key === PROVIDER_LAYER ? { ...d, readOnly: true, readOnlyReason: '  ' } : d)),
+  });
+  assert.equal(loose?.schema.find((d) => d.key === 'memoryProviders.project.learned')?.readOnlyReason, undefined);
+  assert.equal(loose?.schema.find((d) => d.key === PROVIDER_LAYER)?.readOnlyReason, undefined);
 });

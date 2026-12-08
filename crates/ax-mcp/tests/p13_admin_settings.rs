@@ -1,13 +1,16 @@
 //! P13-R09 (AX-SPEC-INTELLIGENCE-001 P13.A and P13.G, plan decisions 1 and
-//! 5): learned memory is switched with `ax_settings` by the admin grant over
-//! remote MCP; the context and write grants are refused with the same 403
-//! over remote MCP and the generic REST route (threat T7); every switch and
-//! every refusal leaves one row in the admin log that names the setting
-//! keys or the action only, never a value.
+//! 5), narrowed by OD-36 (P13-C02): the machine-wide learned memory switches
+//! are read-only remotely; the admin grant's `set` of one is refused with
+//! the same 403 `prohibited` over remote MCP and the generic REST route and
+//! changes nothing. The admin grant sets the project restrictions. The
+//! context and write grants are refused with the same 403 over both (threat
+//! T7). Every change and every refusal leaves one row in the admin log that
+//! names the setting keys or the action only, never a value.
 //!
 //! The machine file (`<isolated home>/.ax/config.json`) is shared by the
-//! tests of this binary: only the first test switches anything, and the
-//! second checks a key the first never sets.
+//! tests of this binary: only the first test writes it (as `ax settings
+//! set` on the server would), and the second checks a key the first never
+//! sets.
 mod common;
 
 use ax_mcp::remote::{
@@ -32,6 +35,7 @@ const ADMIN_KEY: &str = "p13-settings-admin-key";
 const LAYER: &str = "memoryProviders.enabled";
 const LEARNED: &str = "memoryProviders.providers.learned";
 const TRAINING: &str = "learnedMemory.training.enabled";
+const PROJECT_LEARNED: &str = "memoryProviders.project.learned";
 
 fn isolate() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -45,13 +49,16 @@ fn key(id: &str, secret: &str, write: bool, admin: bool) -> ApiKey {
     common::api_key(id, secret, "alpha", write, admin)
 }
 
-/// The machine file `ax_settings` writes in this process.
-fn machine_config() -> Value {
-    let path = common::isolate_process()
+/// The machine file the learned memory gate reads in this process.
+fn machine_config_path() -> std::path::PathBuf {
+    common::isolate_process()
         .join("home")
         .join(".ax")
-        .join("config.json");
-    std::fs::read_to_string(path)
+        .join("config.json")
+}
+
+fn machine_config() -> Value {
+    std::fs::read_to_string(machine_config_path())
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_else(|| json!({}))
@@ -153,8 +160,18 @@ async fn log_rows(app: &Router, event: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// The schema row of `key` in an `ax_settings` answer.
+fn schema_row<'a>(answer: &'a Value, key: &str) -> &'a Value {
+    answer["schema"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == key)
+        .unwrap_or_else(|| panic!("{key} row: {answer}"))
+}
+
 #[tokio::test]
-async fn the_admin_grant_switches_learned_memory_on_and_the_log_names_the_keys_only() {
+async fn the_admin_grant_sets_only_the_project_restrictions_and_the_log_names_the_keys_only() {
     let (_dir, app) = fixture().await;
     let (status, body) = mcp_call(&app, ADMIN_KEY, "ax_settings", json!({})).await;
     let before = answer("get", status, &body);
@@ -163,37 +180,69 @@ async fn the_admin_grant_switches_learned_memory_on_and_the_log_names_the_keys_o
         json!(false),
         "{before}"
     );
-    for key in [LAYER, LEARNED] {
-        let row = before["schema"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["key"] == key)
-            .unwrap_or_else(|| panic!("{key} row: {before}"));
+    // OD-36: the machine-wide switches are read-only remotely, with the reason.
+    for key in [LAYER, LEARNED, TRAINING] {
+        let row = schema_row(&before, key);
         assert_eq!(row["scope"], "machine", "{row}");
         assert_eq!(row["group"], "learned", "{row}");
+        assert_eq!(row["readOnly"], json!(true), "{row}");
+        assert_eq!(
+            row["readOnlyReason"],
+            json!(ax_mcp::settings_tool::MACHINE_WIDE_REASON),
+            "{row}"
+        );
+    }
+    let project_row = schema_row(&before, PROJECT_LEARNED);
+    assert_eq!(project_row["scope"], "project", "{project_row}");
+    assert!(project_row.get("readOnly").is_none(), "{project_row}");
+
+    // The admin grant's set of a machine-wide switch: the same 403 over MCP
+    // and REST, nothing written, one `denied` row per refusal.
+    let denied_before = log_rows(&app, "settings.denied").await.len();
+    let switch_on = json!({"action": "set", "values": {LAYER: true, LEARNED: true}});
+    let refusal = ax_mcp::settings_tool::remote_machine_wide_refusal(&switch_on).unwrap();
+    let (status, mcp) = mcp_call(&app, ADMIN_KEY, "ax_settings", switch_on.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{mcp}");
+    assert_eq!(mcp["error"], json!(refusal), "{mcp}");
+    assert!(
+        refusal.contains("`ax settings set` on the server"),
+        "{refusal}"
+    );
+    for change in [
+        switch_on.clone(),
+        json!({"action": "set", "values": {TRAINING: false}}),
+    ] {
+        let expected = ax_mcp::settings_tool::remote_machine_wide_refusal(&change).unwrap();
+        let (status, body) = rest(
+            &app,
+            "/v1/projects/alpha/tools/ax_settings",
+            ADMIN_KEY,
+            Some(change),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "prohibited", "{body}");
+        assert_eq!(body["error"]["message"], json!(expected), "{body}");
+    }
+    let machine = machine_config();
+    assert_ne!(
+        machine.pointer("/memoryProviders/enabled"),
+        Some(&json!(true)),
+        "a refused change wrote nothing: {machine}"
+    );
+    let denied = log_rows(&app, "settings.denied").await;
+    // The other test of this binary may add rows of its own meanwhile.
+    assert!(denied.len() >= denied_before + 3, "{denied:?}");
+    for row in &denied {
+        assert_eq!(row["details"]["action"], "set", "{row}");
+        assert!(row["details"].get("keys").is_none(), "{row}");
     }
 
-    let (status, body) = mcp_call(
-        &app,
-        ADMIN_KEY,
-        "ax_settings",
-        json!({"action": "set", "values": {LAYER: true, LEARNED: true}}),
-    )
-    .await;
-    let set = answer("set", status, &body);
-    assert_eq!(set["changed"], json!([LAYER, LEARNED]), "{set}");
-    let machine = machine_config();
-    assert_eq!(
-        machine["memoryProviders"]["enabled"],
-        json!(true),
-        "{machine}"
-    );
-    assert_eq!(
-        machine["memoryProviders"]["providers"]["learned"],
-        json!(true),
-        "{machine}"
-    );
+    // Switched on on the server itself, as `ax settings set` there writes it.
+    std::fs::create_dir_all(machine_config_path().parent().unwrap()).unwrap();
+    let mut machine = machine_config();
+    machine["memoryProviders"] = json!({"enabled": true, "providers": {"learned": true}});
+    std::fs::write(machine_config_path(), machine.to_string()).unwrap();
 
     // The gate the knowledge code reads is open now, and the settings
     // answer reports it from that gate.
@@ -201,6 +250,12 @@ async fn the_admin_grant_switches_learned_memory_on_and_the_log_names_the_keys_o
     let after = answer("get", status, &body);
     assert_eq!(
         after["status"]["modules"]["learnedMemory"]["enabled"],
+        json!(true),
+        "{after}"
+    );
+    assert_eq!(after["settings"][LAYER], json!(true), "{after}");
+    assert_eq!(
+        schema_row(&after, LAYER)["readOnly"],
         json!(true),
         "{after}"
     );
@@ -217,18 +272,60 @@ async fn the_admin_grant_switches_learned_memory_on_and_the_log_names_the_keys_o
         "{body}"
     );
 
+    // The admin grant switches learned memory off for this project only.
+    let (status, body) = mcp_call(
+        &app,
+        ADMIN_KEY,
+        "ax_settings",
+        json!({"action": "set", "values": {PROJECT_LEARNED: false}}),
+    )
+    .await;
+    let set = answer("set", status, &body);
+    assert_eq!(set["changed"], json!([PROJECT_LEARNED]), "{set}");
+    assert_eq!(
+        set["status"]["modules"]["learnedMemory"]["enabled"],
+        json!(false),
+        "{set}"
+    );
+    assert_eq!(
+        set["status"]["modules"]["learnedMemory"]["reason"],
+        json!("learned memory is off for this project"),
+        "{set}"
+    );
+    assert_eq!(machine_config(), machine, "the machine file is not touched");
+
     // One admin-log row: the keys, never the values.
     let rows = log_rows(&app, "settings.set").await;
     let row = rows
         .iter()
-        .find(|row| row["details"]["keys"] == json!([LAYER, LEARNED]))
-        .unwrap_or_else(|| panic!("a settings.set row with the keys: {rows:?}"));
+        .find(|row| row["details"]["keys"] == json!([PROJECT_LEARNED]))
+        .unwrap_or_else(|| panic!("a settings.set row with the key: {rows:?}"));
     assert_eq!(row["subjectType"], "settings", "{row}");
     assert_eq!(row["subject"], "alpha", "{row}");
     assert_eq!(row["details"]["project"], "alpha", "{row}");
     assert_eq!(row["details"]["action"], "set", "{row}");
     assert_eq!(row["details"]["via"], "remote-mcp", "{row}");
-    assert!(!row["details"].to_string().contains("true"), "{row}");
+    assert!(!row["details"].to_string().contains("false"), "{row}");
+    assert!(
+        rows.iter()
+            .all(|row| !row["details"].to_string().contains(LAYER)),
+        "no machine-wide switch was set: {rows:?}"
+    );
+
+    // Lifting the restriction gives the machine's decision back.
+    let (status, body) = mcp_call(
+        &app,
+        ADMIN_KEY,
+        "ax_settings",
+        json!({"action": "set", "values": {PROJECT_LEARNED: true}}),
+    )
+    .await;
+    let set = answer("set", status, &body);
+    assert_eq!(
+        set["status"]["modules"]["learnedMemory"]["enabled"],
+        json!(true),
+        "{set}"
+    );
 
     // REST reads the same log as MCP (the generic route, admin grant).
     let (status, body) = mcp_call(
