@@ -4,7 +4,11 @@
 //! The settings live where the Command Center already keeps them:
 //! `.ax/ship.toml` and the project's `ax.json`. The optional modules (agent
 //! orchestration) keep their machine settings in `~/.ax/config.json`, which
-//! decides; a project can only restrict them in its `ax.json`. A `set`
+//! decides; a project can only restrict them in its `ax.json`. Learned memory
+//! and training (P13 decision 1) follow the same rule: three machine
+//! switches, two project restrictions, and the trainer command, paths and
+//! limits shown read-only; only the CLI and the remote server (admin grant)
+//! may switch them, never the local stdio MCP server or an agent run. A `set`
 //! validates every value first and writes nothing when one of them is wrong.
 //! Each file is replaced atomically under the lock its other writers use.
 
@@ -47,16 +51,60 @@ const ORCH_MONTHLY: &str = "orchestration.monthlyLimitUsd";
 // What a project may restrict, in its ax.json.
 const ORCH_PROJECT: &str = "orchestration.project.enabled";
 const ORCH_PROJECT_MAX: &str = "orchestration.project.maxConcurrency";
-/// The machine keys, each with its field in the `orchestration` object.
-const MACHINE_KEYS: &[(&str, &str)] = &[
-    (ORCH_ENABLED, "enabled"),
-    (ORCH_AUTO_START, "autoStart"),
-    (ORCH_MAX, "maxConcurrency"),
-    (ORCH_RUNTIME, "defaultRuntime"),
-    (ORCH_TIMEOUT, "defaultTimeoutSecs"),
-    (ORCH_TURNS, "defaultMaxTurns"),
-    (ORCH_COST, "defaultMaxCostUsd"),
-    (ORCH_MONTHLY, "monthlyLimitUsd"),
+// Learned memory and training (P13 decision 1). The machine switches live in
+// ~/.ax/config.json at the paths the gate code reads; a project may only
+// restrict them in its ax.json.
+const LM_LAYER: &str = "memoryProviders.enabled";
+const LM_LEARNED: &str = "memoryProviders.providers.learned";
+const LM_TRAINING: &str = "learnedMemory.training.enabled";
+const LM_PROJECT_LEARNED: &str = "memoryProviders.project.learned";
+const LM_PROJECT_TRAINING: &str = "learnedMemory.training.project.enabled";
+// Machine-file only: shown with their effective values, never written here.
+// A remote write of a process argv would be remote code execution.
+const LM_TRAINER_COMMAND: &str = "learnedMemory.training.trainer.command";
+const LM_TRAINER_DIR: &str = "learnedMemory.training.trainer.workingDir";
+const LM_BASE_MODELS: &str = "learnedMemory.training.baseModels";
+const LM_EXTERNAL: &str = "learnedMemory.training.allowExternalTraining";
+const LM_MAX_MEMORY: &str = "learnedMemory.training.maxMemoryMb";
+const LM_MAX_JOBS: &str = "learnedMemory.training.maxParallelJobs";
+const LM_MAX_WALL: &str = "learnedMemory.training.maxWallSeconds";
+const LM_MAX_OUTPUT: &str = "learnedMemory.training.maxOutputBytes";
+const LM_CANCEL_GRACE: &str = "learnedMemory.training.cancelGraceSeconds";
+const LM_MAX_RECORDS: &str = "learnedMemory.knowledge.maxRecords";
+const LM_MAX_DB: &str = "learnedMemory.knowledge.maxDatabaseBytes";
+const LM_RETENTION: &str = "learnedMemory.knowledge.invalidatedRetentionDays";
+const LM_BATCH: &str = "learnedMemory.knowledge.batchSize";
+const LM_MAX_REFLECTIONS: &str = "learnedMemory.dataset.maxReflectionsPerBuild";
+/// The learned rows that are read-only: machine-file only.
+const LEARNED_READ_ONLY: &[&str] = &[
+    LM_TRAINER_COMMAND,
+    LM_TRAINER_DIR,
+    LM_BASE_MODELS,
+    LM_EXTERNAL,
+    LM_MAX_MEMORY,
+    LM_MAX_JOBS,
+    LM_MAX_WALL,
+    LM_MAX_OUTPUT,
+    LM_CANCEL_GRACE,
+    LM_MAX_RECORDS,
+    LM_MAX_DB,
+    LM_RETENTION,
+    LM_BATCH,
+    LM_MAX_REFLECTIONS,
+];
+/// The machine keys, each with its path in `~/.ax/config.json`.
+const MACHINE_KEYS: &[(&str, &[&str])] = &[
+    (ORCH_ENABLED, &["orchestration", "enabled"]),
+    (ORCH_AUTO_START, &["orchestration", "autoStart"]),
+    (ORCH_MAX, &["orchestration", "maxConcurrency"]),
+    (ORCH_RUNTIME, &["orchestration", "defaultRuntime"]),
+    (ORCH_TIMEOUT, &["orchestration", "defaultTimeoutSecs"]),
+    (ORCH_TURNS, &["orchestration", "defaultMaxTurns"]),
+    (ORCH_COST, &["orchestration", "defaultMaxCostUsd"]),
+    (ORCH_MONTHLY, &["orchestration", "monthlyLimitUsd"]),
+    (LM_LAYER, &["memoryProviders", "enabled"]),
+    (LM_LEARNED, &["memoryProviders", "providers", "learned"]),
+    (LM_TRAINING, &["learnedMemory", "training", "enabled"]),
 ];
 const RUNTIME_OPTIONS: &[(&str, &str)] = &[
     ("", "None: each agent names its runtime"),
@@ -73,22 +121,63 @@ const PROVIDERS: &[(&str, &str)] = &[("azure_devops", "Azure DevOps"), ("github"
 /// One `set` at a time: each reads both files, changes them and writes them back.
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Where an `ax_settings` call comes from. Only the CLI and the remote
+/// server (whose `ax_settings` needs the admin grant) may switch learned
+/// memory and training; the local stdio MCP server may not (OD-35 answer 1),
+/// so no agent call switches them (`ENABLE_DISABLE_REASON`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// `ax settings` on this machine.
+    Cli,
+    /// The local stdio MCP server.
+    LocalMcp,
+    /// The remote server (MCP or the generic REST route), behind its grant check.
+    Remote,
+}
+
+/// The origin of an `ax_settings` call that came through the MCP tool
+/// dispatch: the remote server runs every request inside its caller scope
+/// (`offline_tool::with_remote_caller`); outside one it is the local stdio
+/// MCP server.
+fn call_origin() -> Origin {
+    if crate::offline_tool::is_remote_call() {
+        Origin::Remote
+    } else {
+        Origin::LocalMcp
+    }
+}
+
+/// Whether `key` is a learned memory or training setting.
+fn is_learned(key: &str) -> bool {
+    key.starts_with("memoryProviders.") || key.starts_with("learnedMemory.")
+}
+
 /// Runs `ax_settings` for the project at `root`, for a caller with no
-/// project store open (`ax settings`). Who asks matters only for a change of
-/// an `orchestration.*` setting; for that, the store is opened read-only (no
-/// migration, no new file, a short wait for a lock), so a run is found the
-/// same way as on every other interface: its token, its process group (Unix)
-/// or its job (Windows). A store that exists but cannot be read refuses the
-/// change, never takes the caller for the owner.
+/// project store open (`ax settings`, which passes [`Origin::Cli`]). Who asks
+/// matters only for a change of an `orchestration.*` or a learned memory
+/// setting; for that, the store is opened read-only (no migration, no new
+/// file, a short wait for a lock), so a run is found the same way as on
+/// every other interface: its token, its process group (Unix) or its job
+/// (Windows). A store that exists but cannot be read refuses the change,
+/// never takes the caller for the owner.
 #[cfg(feature = "orchestration")]
-pub async fn settings_tool(root: &Path, params: &Value) -> Result<Value, String> {
-    let changes_orchestration = params.get("action").and_then(Value::as_str) == Some("set")
+pub async fn settings_tool(root: &Path, params: &Value, origin: Origin) -> Result<Value, String> {
+    let guarded = params.get("action").and_then(Value::as_str) == Some("set")
         && params
             .get("values")
             .and_then(Value::as_object)
-            .is_some_and(|values| values.keys().any(|key| key.starts_with("orchestration.")));
-    if !changes_orchestration {
-        return settings_tool_as(root, params, &ax_orchestrator::gate::Identity::Owner);
+            .is_some_and(|values| {
+                values
+                    .keys()
+                    .any(|key| key.starts_with("orchestration.") || is_learned(key))
+            });
+    if !guarded {
+        return settings_from(
+            root,
+            params,
+            &ax_orchestrator::gate::Identity::Owner,
+            origin,
+        );
     }
     let database = root.join(".ax").join("ax.db");
     let identity = if database.is_file() {
@@ -114,25 +203,34 @@ pub async fn settings_tool(root: &Path, params: &Value) -> Result<Value, String>
     } else {
         ax_orchestrator::gate::detect_local(None).await
     };
-    settings_tool_as(root, params, &identity)
+    settings_from(root, params, &identity, origin)
 }
 
 /// Runs `ax_settings` for the project at `root`. Built without the
-/// `orchestration` feature there are no agent runs, so the caller is the
-/// person at this machine; every `orchestration.*` change is refused.
+/// `orchestration` feature there are no agent runs of this build, so the
+/// caller is the person at this machine unless `AX_RUN_ID` says otherwise;
+/// every `orchestration.*` change is refused.
 #[cfg(not(feature = "orchestration"))]
-pub async fn settings_tool(root: &Path, params: &Value) -> Result<Value, String> {
-    settings_tool_local(root, params)
+pub async fn settings_tool(root: &Path, params: &Value, origin: Origin) -> Result<Value, String> {
+    settings_local_from(root, params, origin)
 }
 
-/// `ax_settings` for the person at this machine, in a build without the
-/// `orchestration` feature (SPEC-12 V8).
+/// `ax_settings` through the MCP tool dispatch, in a build without the
+/// `orchestration` feature (SPEC-12 V8). The origin is the local stdio MCP
+/// server, or the remote server when the call runs in its caller scope.
 #[cfg(not(feature = "orchestration"))]
 pub fn settings_tool_local(root: &Path, params: &Value) -> Result<Value, String> {
+    settings_local_from(root, params, call_origin())
+}
+
+#[cfg(not(feature = "orchestration"))]
+fn settings_local_from(root: &Path, params: &Value, origin: Origin) -> Result<Value, String> {
     let machine = Machine {
         path: ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json")),
         text: None,
-        in_run: false,
+        // No orchestration here; a process that names a run is still one.
+        in_run: std::env::var_os("AX_RUN_ID").is_some(),
+        origin,
     };
     settings_with(root, params, &machine)
 }
@@ -150,17 +248,30 @@ use crate::ORCHESTRATION_NOT_BUILT_IN as NOT_BUILT_IN;
 fn store_unreadable(error: &str) -> String {
     format!(
         "the project store cannot be read ({error}), so it cannot be told whether an agent run \
-         asks; the orchestration settings are not changed. Try again."
+         asks; the orchestration and learned memory settings are not changed. Try again."
     )
 }
 
-/// Runs `ax_settings` for `identity`. A run may read the settings but not
-/// change the orchestration module (SPEC-05 X13: an operator operation).
+/// Runs `ax_settings` for `identity` through the MCP tool dispatch. A run
+/// may read the settings but not change the orchestration module (SPEC-05
+/// X13: an operator operation) or learned memory. The origin is the local
+/// stdio MCP server, or the remote server when the call runs in its caller
+/// scope.
 #[cfg(feature = "orchestration")]
 pub fn settings_tool_as(
     root: &Path,
     params: &Value,
     identity: &ax_orchestrator::gate::Identity,
+) -> Result<Value, String> {
+    settings_from(root, params, identity, call_origin())
+}
+
+#[cfg(feature = "orchestration")]
+fn settings_from(
+    root: &Path,
+    params: &Value,
+    identity: &ax_orchestrator::gate::Identity,
+    origin: Origin,
 ) -> Result<Value, String> {
     // The same home the enforcing code reads (`AX_HOME_DIR` first), so the
     // page shows and changes the config that actually applies.
@@ -168,6 +279,7 @@ pub fn settings_tool_as(
         path: ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json")),
         text: None,
         in_run: !identity.allows(ax_orchestrator::gate::Operation::ChangeModule.class()),
+        origin,
     };
     settings_with(root, params, &machine)
 }
@@ -178,6 +290,8 @@ struct Machine {
     text: Option<String>,
     /// The caller is an agent run: it may read but not change the module.
     in_run: bool,
+    /// Where the call comes from; decides who may switch learned memory.
+    origin: Origin,
 }
 
 impl Machine {
@@ -201,6 +315,7 @@ fn settings_with_global(
         path: None,
         text: global.map(str::to_string),
         in_run: false,
+        origin: Origin::Cli,
     };
     settings_with(root, params, &machine)
 }
@@ -212,13 +327,13 @@ fn settings_with(root: &Path, params: &Value, machine: &Machine) -> Result<Value
         .and_then(Value::as_str)
         .unwrap_or("get")
     {
-        "get" => get(root, global.as_deref()),
+        "get" => get(root, global.as_deref(), machine.path.as_deref()),
         "set" => set(root, params, machine),
         other => Err(format!("unknown action {other:?}: use get or set")),
     }
 }
 
-fn get(root: &Path, global: Option<&str>) -> Result<Value, String> {
+fn get(root: &Path, global: Option<&str>, machine_path: Option<&Path>) -> Result<Value, String> {
     let mut warnings = Vec::new();
     let ship = read_ship(root).unwrap_or_else(|err| {
         warnings.push(err);
@@ -231,6 +346,7 @@ fn get(root: &Path, global: Option<&str>) -> Result<Value, String> {
     let settings = current(&ship, &ax_json, global);
     let mut out = respond(format!("{} settings", settings.len()), settings);
     add_module_status(&mut out, &ax_json, global);
+    add_learned_status(&mut out, root, machine_path, &ax_json);
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
     }
@@ -269,6 +385,72 @@ fn add_module_status(out: &mut Value, _ax_json: &Value, _global: Option<&str>) {
     });
 }
 
+/// `status.modules.learnedMemory`: learned memory and training as their own
+/// gate code reads them (`ax_knowledge::config::gate_with`,
+/// `ax_training::training_gate`, `ax_memory::provider::load_config`) from
+/// the machine file at `machine` and the project's `ax.json`. Reads only.
+/// The admin shows or hides the Learned Memory pages from this.
+fn add_learned_status(out: &mut Value, root: &Path, machine: Option<&Path>, ax_json: &Value) {
+    use ax_memory::provider::ProviderKind;
+    let providers = ax_memory::provider::load_config(machine, root).config;
+    let learned = ax_knowledge::config::gate_with(machine, root);
+    let training = ax_training::training_gate(machine, root);
+    // The machine's own switches, as the settings rows show them.
+    let (layer_on, learned_on, training_on) = {
+        let on = |key: &str| out["settings"][key] == json!(true);
+        (on(LM_LAYER), on(LM_LEARNED), on(LM_TRAINING))
+    };
+    let project_off = |pointer: &str| ax_json.pointer(pointer) == Some(&json!(false));
+    let reason = if learned.enabled {
+        None
+    } else if !layer_on {
+        Some("the memory provider layer is off on this machine: switch on memoryProviders.enabled")
+    } else if !learned_on {
+        Some("learned memory is off on this machine: switch on memoryProviders.providers.learned")
+    } else if project_off("/memoryProviders/enabled") {
+        Some("this project switches the memory provider layer off in its ax.json")
+    } else if project_off("/memoryProviders/providers/learned") {
+        Some("learned memory is off for this project")
+    } else {
+        Some("a settings file cannot be used, so learned memory stays off; see the warnings")
+    };
+    let training_reason = if training.enabled {
+        None
+    } else if !learned.enabled {
+        Some("learned memory is off, so training is off too")
+    } else if !training_on {
+        Some("training is off on this machine: switch on learnedMemory.training.enabled")
+    } else if !training.training_enabled {
+        Some("training is off for this project")
+    } else {
+        training.reason()
+    };
+    let mut warnings: Vec<String> = Vec::new();
+    for warning in learned.warnings.into_iter().chain(training.warnings) {
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
+    let kinds: Vec<&str> = ProviderKind::ALL
+        .into_iter()
+        .filter(|kind| providers.kind_enabled(*kind))
+        .map(ProviderKind::as_str)
+        .collect();
+    let order: Vec<&str> = providers.order.iter().map(|kind| kind.as_str()).collect();
+    out["status"]["modules"]["learnedMemory"] = json!({
+        "enabled": learned.enabled,
+        "reason": reason,
+        "training": { "enabled": training.enabled, "reason": training_reason },
+        "providers": {
+            "enabled": providers.enabled,
+            "kinds": kinds,
+            "order": order,
+            "timeoutMs": providers.timeout_ms,
+        },
+        "warnings": warnings,
+    });
+}
+
 /// The machine config as a JSON object. A file that does not parse is never
 /// replaced: saving would drop its other settings.
 fn machine_root(text: Option<&str>) -> Result<Value, String> {
@@ -285,11 +467,27 @@ fn machine_root(text: Option<&str>) -> Result<Value, String> {
     }
 }
 
-fn machine_field(key: &str) -> Option<&'static str> {
+/// The path of a writable machine key in `~/.ax/config.json`.
+fn machine_field(key: &str) -> Option<&'static [&'static str]> {
     MACHINE_KEYS
         .iter()
         .find(|(name, _)| *name == key)
-        .map(|(_, field)| *field)
+        .map(|(_, path)| *path)
+}
+
+/// Why a learned memory or training key cannot be changed by this caller.
+fn learned_refusal(key: &str, machine: &Machine) -> Option<String> {
+    if machine.in_run {
+        return Some(format!(
+            "{key}: an agent run cannot change the learned memory settings; a person changes them with `ax settings set` or in AX Admin"
+        ));
+    }
+    match machine.origin {
+        Origin::Cli | Origin::Remote => None,
+        Origin::LocalMcp => Some(format!(
+            "{key}: learned memory and training are switched only with `ax settings set` on this machine or in AX Admin (admin grant), not through the local MCP server"
+        )),
+    }
 }
 
 fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> {
@@ -304,6 +502,13 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
     }
     if machine.in_run && values.keys().any(|key| key.starts_with("orchestration.")) {
         return Err("an agent run cannot change the orchestration settings; a person changes them under Settings > Optional modules".into());
+    }
+    if let Some(problem) = values
+        .keys()
+        .filter(|key| is_learned(key))
+        .find_map(|key| learned_refusal(key, machine))
+    {
+        return Err(problem);
     }
     let _one_writer = WRITE
         .lock()
@@ -374,9 +579,9 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
         ax_policy::set_agents_dir(root, name)
             .map_err(|problem| format!("{POLICY_DIR} {problem}"))?;
     }
-    let machine_changed: Vec<(&str, &str)> = changed
+    let machine_changed: Vec<(&str, &[&str])> = changed
         .iter()
-        .filter_map(|key| machine_field(key).map(|field| (*key, field)))
+        .filter_map(|key| machine_field(key).map(|path| (*key, path)))
         .collect();
     if !machine_changed.is_empty() {
         let path = machine.path.as_deref().ok_or("no machine config file")?;
@@ -399,9 +604,7 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
             // ship.toml, written above, are not rolled back.)
             if !machine_changed.is_empty() {
                 if let Some(path) = machine.path.as_deref() {
-                    let prior = machine_root(global_before.as_deref())
-                        .ok()
-                        .and_then(|root| root.get("orchestration").cloned());
+                    let prior = machine_root(global_before.as_deref()).ok();
                     if let Err(undo) = restore_machine(path, &machine_changed, prior.as_ref()) {
                         return Err(format!(
                             "{problem}; the machine settings could not be restored: {undo}"
@@ -420,15 +623,20 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
     let mut out = respond(text, after);
     out["changed"] = json!(changed);
     add_module_status(&mut out, &ax_json, global);
+    add_learned_status(&mut out, root, machine.path.as_deref(), &ax_json);
     Ok(out)
 }
 
+/// How errors name the machine config.
+const MACHINE_LABEL: &str = "~/.ax/config.json";
+
 /// Writes the changed machine keys into `~/.ax/config.json` under its lock,
 /// on the file as it is now: every other key, and a change another writer
-/// made meanwhile, stays. Switching the module on records `enabledAt`.
+/// made meanwhile, stays. Switching the orchestration module on records
+/// `enabledAt`.
 fn save_machine(
     path: &Path,
-    changed: &[(&str, &str)],
+    changed: &[(&str, &[&str])],
     after: &Map<String, Value>,
 ) -> Result<(), String> {
     let mut refusal: Option<String> = None;
@@ -441,19 +649,19 @@ fn save_machine(
                 return Err(std::io::Error::other(problem));
             }
         };
-        let Some(section) = root
-            .as_object_mut()
-            .map(|root| root.entry("orchestration").or_insert_with(|| json!({})))
-            .and_then(Value::as_object_mut)
-        else {
-            let problem =
-                "~/.ax/config.json: orchestration is not a JSON object; fix it first".to_string();
-            refusal = Some(problem.clone());
-            return Err(std::io::Error::other(problem));
-        };
         #[cfg(feature = "orchestration")]
-        let was_on = section.get("enabled") == Some(&json!(true));
-        for (key, field) in changed {
+        let was_on = root.pointer("/orchestration/enabled") == Some(&json!(true));
+        for (key, fields) in changed {
+            let Some((field, parents)) = fields.split_last() else {
+                continue;
+            };
+            let section = match object_path(&mut root, parents, MACHINE_LABEL) {
+                Ok(section) => section,
+                Err(problem) => {
+                    refusal = Some(problem.clone());
+                    return Err(std::io::Error::other(problem));
+                }
+            };
             match after.get(*key).cloned().unwrap_or(Value::Null) {
                 Value::Null => {
                     section.remove(*field);
@@ -467,8 +675,13 @@ fn save_machine(
             }
         }
         #[cfg(feature = "orchestration")]
-        if !was_on && section.get("enabled") == Some(&json!(true)) {
-            section.insert("enabledAt".into(), json!(ax_orchestrator::runs::now_ms()));
+        if !was_on && root.pointer("/orchestration/enabled") == Some(&json!(true)) {
+            if let Some(section) = root
+                .pointer_mut("/orchestration")
+                .and_then(Value::as_object_mut)
+            {
+                section.insert("enabledAt".into(), json!(ax_orchestrator::runs::now_ms()));
+            }
         }
         let body = serde_json::to_string_pretty(&root).map_err(std::io::Error::other)? + "\n";
         Ok(Some(body.into_bytes()))
@@ -478,55 +691,106 @@ fn save_machine(
     }
     result
         .map(|_| ())
-        .map_err(|e| format!("~/.ax/config.json: {e}"))
+        .map_err(|e| format!("{MACHINE_LABEL}: {e}"))
 }
 
-/// Puts the changed machine fields, and `enabledAt`, back to their raw
-/// stored values in `prior` (the `orchestration` object before the set); a
-/// field that was absent is removed again.
+/// Puts the changed machine keys, and `orchestration.enabledAt` when the
+/// orchestration switch is among them, back to their raw stored values in
+/// `prior` (the whole machine config before the set); a field that was
+/// absent is removed again, and an object the set made for it goes again
+/// once it is empty.
 fn restore_machine(
     path: &Path,
-    changed: &[(&str, &str)],
+    changed: &[(&str, &[&str])],
     prior: Option<&Value>,
 ) -> Result<(), String> {
     let result = ax_utils::update_locked(path, |current| {
         let text = current.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
         let mut root = machine_root(text.as_deref()).map_err(std::io::Error::other)?;
-        let Some(section) = root
-            .as_object_mut()
-            .map(|root| root.entry("orchestration").or_insert_with(|| json!({})))
-            .and_then(Value::as_object_mut)
-        else {
-            return Err(std::io::Error::other("orchestration is not a JSON object"));
-        };
         // `enabledAt` is only stamped by a set that switches the module on.
         let stamped = changed.iter().any(|(key, _)| *key == ORCH_ENABLED);
-        let fields = changed
+        let enabled_at: &[&str] = &["orchestration", "enabledAt"];
+        let paths = changed
             .iter()
-            .map(|(_, field)| *field)
-            .chain(stamped.then_some("enabledAt"));
-        for field in fields {
-            match prior.and_then(|p| p.get(field)) {
+            .map(|(_, path)| *path)
+            .chain(stamped.then_some(enabled_at));
+        for fields in paths {
+            let Some((field, parents)) = fields.split_last() else {
+                continue;
+            };
+            let stored = prior.and_then(|prior| prior.pointer(&pointer_of(fields)));
+            let section =
+                object_path(&mut root, parents, MACHINE_LABEL).map_err(std::io::Error::other)?;
+            match stored {
                 Some(value) => {
-                    section.insert(field.to_string(), value.clone());
+                    section.insert((*field).to_string(), value.clone());
                 }
                 None => {
-                    section.remove(field);
+                    section.remove(*field);
                 }
             }
-        }
-        // The set made the section: without a prior one it goes again.
-        if prior.is_none() && section.is_empty() {
-            if let Some(root) = root.as_object_mut() {
-                root.remove("orchestration");
-            }
+            prune_made(&mut root, parents, prior);
         }
         let body = serde_json::to_string_pretty(&root).map_err(std::io::Error::other)? + "\n";
         Ok(Some(body.into_bytes()))
     });
     result
         .map(|_| ())
-        .map_err(|e| format!("~/.ax/config.json: {e}"))
+        .map_err(|e| format!("{MACHINE_LABEL}: {e}"))
+}
+
+/// The JSON pointer of a path of object keys.
+fn pointer_of(path: &[&str]) -> String {
+    path.iter().map(|name| format!("/{name}")).collect()
+}
+
+/// The object at `parents` in `doc`, made where it is missing. `label`
+/// names the file in an error.
+fn object_path<'a>(
+    doc: &'a mut Value,
+    parents: &[&str],
+    label: &str,
+) -> Result<&'a mut Map<String, Value>, String> {
+    let mut walked: Vec<&str> = Vec::with_capacity(parents.len());
+    let mut current = doc
+        .as_object_mut()
+        .ok_or_else(|| format!("{label} is not a JSON object"))?;
+    for name in parents {
+        walked.push(*name);
+        current = current
+            .entry(*name)
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| {
+                format!(
+                    "{label}: {} is not a JSON object; fix it first",
+                    walked.join(".")
+                )
+            })?;
+    }
+    Ok(current)
+}
+
+/// Removes the objects at `parents`, innermost first, that are empty now
+/// and did not exist in `prior`: a restore leaves no object the set made.
+fn prune_made(root: &mut Value, parents: &[&str], prior: Option<&Value>) {
+    for depth in (1..=parents.len()).rev() {
+        let pointer = pointer_of(&parents[..depth]);
+        let existed = prior.is_some_and(|prior| prior.pointer(&pointer).is_some());
+        let empty = root
+            .pointer(&pointer)
+            .and_then(Value::as_object)
+            .is_some_and(Map::is_empty);
+        if existed || !empty {
+            return;
+        }
+        if let Some(holder) = root
+            .pointer_mut(&pointer_of(&parents[..depth - 1]))
+            .and_then(Value::as_object_mut)
+        {
+            holder.remove(parents[depth - 1]);
+        }
+    }
 }
 
 /// Replaces `ax.json` atomically under the lock its other writers use, and
@@ -557,12 +821,26 @@ fn save_ax_json(root: &Path, read: &str, text: String) -> Result<(), String> {
     result.map(|_| ()).map_err(|e| format!("ax.json: {e}"))
 }
 
-/// Validates one machine key and sets it in the `orchestration` object of `root`.
-#[cfg(feature = "orchestration")]
+/// Validates one machine key and sets it at its path in `root`.
 fn apply_machine(key: &str, value: &Value, root: &mut Value) -> Result<(), String> {
+    let path = machine_field(key).ok_or_else(|| format!("unknown setting {key:?}"))?;
+    let stored = if is_learned(key) {
+        json!(boolean(key, value)?)
+    } else {
+        orchestration_value(key, value)?
+    };
+    let Some((field, parents)) = path.split_last() else {
+        return Err(format!("unknown setting {key:?}"));
+    };
+    object_path(root, parents, MACHINE_LABEL)?.insert((*field).to_string(), stored);
+    Ok(())
+}
+
+/// Validates one machine key of the orchestration module.
+#[cfg(feature = "orchestration")]
+fn orchestration_value(key: &str, value: &Value) -> Result<Value, String> {
     use ax_orchestrator::settings::{MAX_CONCURRENCY, MAX_COST_USD, MAX_TURNS, TIMEOUT_RANGE};
-    let field = machine_field(key).ok_or_else(|| format!("unknown setting {key:?}"))?;
-    let stored = match key {
+    Ok(match key {
         ORCH_ENABLED | ORCH_AUTO_START => json!(boolean(key, value)?),
         ORCH_MAX => json!(whole(key, value, 1, u64::from(MAX_CONCURRENCY))?),
         ORCH_RUNTIME => json!(one_of(key, value, RUNTIME_OPTIONS)?),
@@ -572,15 +850,13 @@ fn apply_machine(key: &str, value: &Value, root: &mut Value) -> Result<(), Strin
         ORCH_COST | ORCH_MONTHLY if value.is_null() => Value::Null,
         ORCH_COST | ORCH_MONTHLY => json!(money(key, value, MAX_COST_USD)?),
         _ => return Err(format!("unknown setting {key:?}")),
-    };
-    object_at(root, "orchestration")?.insert(field.into(), stored);
-    Ok(())
+    })
 }
 
-/// Built without the `orchestration` feature every machine key is refused
-/// (they are all `orchestration.*`); `set` refuses them before this.
+/// Built without the `orchestration` feature every `orchestration.*` key is
+/// refused; `set` refuses them before this.
 #[cfg(not(feature = "orchestration"))]
-fn apply_machine(key: &str, _value: &Value, _root: &mut Value) -> Result<(), String> {
+fn orchestration_value(key: &str, _value: &Value) -> Result<Value, String> {
     Err(not_built_in(key))
 }
 
@@ -626,6 +902,7 @@ fn in_ship_toml(key: &str) -> bool {
         && key != LANGUAGE
         && !key.starts_with("policy.")
         && !key.starts_with("orchestration.")
+        && !is_learned(key)
 }
 
 fn in_ax_json(key: &str) -> bool {
@@ -739,7 +1016,80 @@ fn current(ship: &ShipConfig, ax_json: &Value, global: Option<&str>) -> Map<Stri
     // build without it has no `orchestration.*` setting (SPEC-12 V8).
     #[cfg(feature = "orchestration")]
     current_orchestration(&mut map, global, project.as_deref());
+    current_learned(&mut map, global, ax_json);
     map
+}
+
+/// The learned memory and training rows. The machine switches show the
+/// machine file alone, read by the same resolvers the gate code uses; the
+/// project rows show whether `ax.json` restricts; the read-only rows show
+/// the effective values (machine, lowered by the project).
+fn current_learned(map: &mut Map<String, Value>, global: Option<&str>, ax_json: &Value) {
+    let machine = global
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .filter(Value::is_object);
+    let machine = machine.as_ref();
+    let layer = ax_memory::provider::resolve_config(
+        machine.and_then(|doc| doc.get(ax_memory::provider::CONFIG_KEY)),
+        None,
+    )
+    .config;
+    map.insert(LM_LAYER.into(), json!(layer.enabled));
+    map.insert(LM_LEARNED.into(), json!(layer.providers.learned));
+    map.insert(
+        LM_TRAINING.into(),
+        json!(
+            ax_training::resolve_training_config(machine, None)
+                .config
+                .enabled
+        ),
+    );
+    // A project only restricts: anything but `true` or nothing is off.
+    let allows = |pointer: &str| matches!(ax_json.pointer(pointer), None | Some(Value::Bool(true)));
+    map.insert(
+        LM_PROJECT_LEARNED.into(),
+        json!(allows("/memoryProviders/providers/learned")),
+    );
+    map.insert(
+        LM_PROJECT_TRAINING.into(),
+        json!(allows("/learnedMemory/training/enabled")),
+    );
+    let training = ax_training::resolve_training_config(machine, Some(ax_json)).config;
+    let trainer = training.trainer.as_ref();
+    map.insert(
+        LM_TRAINER_COMMAND.into(),
+        json!(trainer.map(|t| t.command.join("\n")).unwrap_or_default()),
+    );
+    map.insert(
+        LM_TRAINER_DIR.into(),
+        json!(trainer
+            .and_then(|t| t.working_dir.as_ref())
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_default()),
+    );
+    let models: Vec<String> = training
+        .base_models
+        .iter()
+        .map(|model| format!("{}@{}", model.id, model.revision))
+        .collect();
+    map.insert(LM_BASE_MODELS.into(), json!(models.join("\n")));
+    map.insert(LM_EXTERNAL.into(), json!(training.allow_external_training));
+    let limits = training.limits;
+    map.insert(LM_MAX_MEMORY.into(), json!(limits.max_memory_mb));
+    map.insert(LM_MAX_JOBS.into(), json!(limits.max_parallel_jobs));
+    map.insert(LM_MAX_WALL.into(), json!(limits.max_wall_seconds));
+    map.insert(LM_MAX_OUTPUT.into(), json!(limits.max_output_bytes));
+    map.insert(LM_CANCEL_GRACE.into(), json!(limits.cancel_grace_seconds));
+    let store = ax_knowledge::config::resolve_limits(machine, Some(ax_json)).limits;
+    map.insert(LM_MAX_RECORDS.into(), json!(store.max_records));
+    map.insert(LM_MAX_DB.into(), json!(store.max_database_bytes));
+    map.insert(LM_RETENTION.into(), json!(store.invalidated_retention_days));
+    map.insert(LM_BATCH.into(), json!(store.batch_size));
+    let dataset = ax_knowledge::config::resolve_dataset_limits(machine, Some(ax_json)).limits;
+    map.insert(
+        LM_MAX_REFLECTIONS.into(),
+        json!(dataset.max_reflections_per_build),
+    );
 }
 
 #[cfg(feature = "orchestration")]
@@ -845,6 +1195,21 @@ fn apply(
                 section.insert("maxConcurrency".into(), limit);
             }
         }
+        LM_PROJECT_LEARNED => restrict(
+            ax_json,
+            &["memoryProviders", "providers", "learned"],
+            boolean(key, value)?,
+        )?,
+        LM_PROJECT_TRAINING => restrict(
+            ax_json,
+            &["learnedMemory", "training", "enabled"],
+            boolean(key, value)?,
+        )?,
+        other if LEARNED_READ_ONLY.contains(&other) => {
+            return Err(format!(
+                "{other} is read-only: it is set only in ~/.ax/config.json on the server machine"
+            ));
+        }
         other => return Err(format!("unknown setting {other:?}")),
     }
     Ok(())
@@ -869,6 +1234,28 @@ fn object_at<'a>(ax_json: &'a mut Value, name: &str) -> Result<&'a mut Map<Strin
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or_else(|| format!("ax.json {name} is not a JSON object"))
+}
+
+/// A project restriction at `path` in `ax.json`: off writes `false`; on
+/// removes the restriction (a project never switches on what the machine
+/// has off), and the objects that held only it.
+fn restrict(ax_json: &mut Value, path: &[&str], allow: bool) -> Result<(), String> {
+    let Some((field, parents)) = path.split_last() else {
+        return Ok(());
+    };
+    if !allow {
+        object_path(ax_json, parents, "ax.json")?.insert((*field).to_string(), json!(false));
+        return Ok(());
+    }
+    let Some(section) = ax_json
+        .pointer_mut(&pointer_of(parents))
+        .and_then(Value::as_object_mut)
+    else {
+        return Ok(());
+    };
+    section.remove(*field);
+    prune_made(ax_json, parents, None);
+    Ok(())
 }
 
 fn set_budget(key: &str, value: &Value, ax_json: &mut Value) -> Result<(), String> {
@@ -1028,6 +1415,25 @@ const SCHEMA: &[Def] = &[
     Def { key: ORCH_MONTHLY, group: "modules", label: "Default 30-day cost limit", description: "The cost limit over 30 days for a project that has set no period limits of its own.", kind: "number", default: || Value::Null, options: NO_OPTIONS },
     Def { key: ORCH_PROJECT, group: "modules", label: "Allow in this project", description: "Switch Agent orchestration off for this project only. It cannot switch it on where the machine has it off.", kind: "boolean", default: || json!(true), options: NO_OPTIONS },
     Def { key: ORCH_PROJECT_MAX, group: "modules", label: "Project concurrency limit", description: "Lower the machine's maximum of concurrent runs for this project. It never raises it.", kind: "integer", default: || Value::Null, options: NO_OPTIONS },
+    Def { key: LM_LAYER, group: "learned", label: "Memory provider layer", description: "The memory provider layer on this machine. Switching it on also routes recall through the providers, not only learned memory. Learned memory needs it. Off by default. A project can switch it off for itself, never on.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: LM_LEARNED, group: "learned", label: "Learned memory", description: "Derived knowledge records built from this machine's memories, advisory only. Needs the memory provider layer. Off by default; switching it off keeps the stored records. A project can switch it off for itself, never on.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: LM_TRAINING, group: "learned", label: "Training", description: "Training jobs may run on this machine. Needs learned memory and a trainer command set in the machine config file. A project can switch it off for itself, never on.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: LM_PROJECT_LEARNED, group: "learned", label: "Allow learned memory in this project", description: "Switch learned memory off for this project only. It cannot switch it on where the machine has it off.", kind: "boolean", default: || json!(true), options: NO_OPTIONS },
+    Def { key: LM_PROJECT_TRAINING, group: "learned", label: "Allow training in this project", description: "Switch training off for this project only. It cannot switch it on where the machine has it off.", kind: "boolean", default: || json!(true), options: NO_OPTIONS },
+    Def { key: LM_TRAINER_COMMAND, group: "learned", label: "Trainer command", description: "The trainer program and its arguments, one per line. Set only in ~/.ax/config.json on the server machine.", kind: "text", default: || json!(""), options: NO_OPTIONS },
+    Def { key: LM_TRAINER_DIR, group: "learned", label: "Trainer working folder", description: "The folder the trainer runs in. Set only in ~/.ax/config.json on the server machine.", kind: "string", default: || json!(""), options: NO_OPTIONS },
+    Def { key: LM_BASE_MODELS, group: "learned", label: "Base models", description: "The base models training may use, one id@revision per line. Set only in ~/.ax/config.json on the server machine.", kind: "text", default: || json!(""), options: NO_OPTIONS },
+    Def { key: LM_EXTERNAL, group: "learned", label: "External training", description: "Training outside this machine. Not permitted in this release, whatever the machine config says.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: LM_MAX_MEMORY, group: "learned", label: "Memory per training job", description: "Most memory one training job may use, in MB. The project may lower it in ax.json.", kind: "integer", default: || json!(ax_training::config::DEFAULT_MAX_MEMORY_MB), options: NO_OPTIONS },
+    Def { key: LM_MAX_JOBS, group: "learned", label: "Parallel training jobs", description: "Most training jobs at once. This release runs one.", kind: "integer", default: || json!(ax_training::config::DEFAULT_MAX_PARALLEL_JOBS), options: NO_OPTIONS },
+    Def { key: LM_MAX_WALL, group: "learned", label: "Training time limit", description: "Wall time before a training job is stopped. The project may lower it in ax.json.", kind: "integer", default: || json!(ax_training::config::DEFAULT_MAX_WALL_SECONDS), options: NO_OPTIONS },
+    Def { key: LM_MAX_OUTPUT, group: "learned", label: "Training output limit", description: "Size of a training job's output folder before the job is stopped. The project may lower it in ax.json.", kind: "integer", default: || json!(ax_training::config::DEFAULT_MAX_OUTPUT_BYTES), options: NO_OPTIONS },
+    Def { key: LM_CANCEL_GRACE, group: "learned", label: "Cancel grace time", description: "Time between asking a training job to stop and stopping it. The project may lower it in ax.json.", kind: "integer", default: || json!(ax_training::config::DEFAULT_CANCEL_GRACE_SECONDS), options: NO_OPTIONS },
+    Def { key: LM_MAX_RECORDS, group: "learned", label: "Knowledge records", description: "Most live knowledge records in this project's store. The project may lower it in ax.json.", kind: "integer", default: || json!(ax_knowledge::config::DEFAULT_MAX_RECORDS), options: NO_OPTIONS },
+    Def { key: LM_MAX_DB, group: "learned", label: "Knowledge store size", description: "Largest size of this project's knowledge store. The project may lower it in ax.json.", kind: "integer", default: || json!(ax_knowledge::config::DEFAULT_MAX_DATABASE_BYTES), options: NO_OPTIONS },
+    Def { key: LM_RETENTION, group: "learned", label: "Invalidated record retention", description: "Days an invalidated record is kept, without its text, before it is purged. The project may lower it in ax.json.", kind: "integer", default: || json!(ax_knowledge::config::DEFAULT_INVALIDATED_RETENTION_DAYS), options: NO_OPTIONS },
+    Def { key: LM_BATCH, group: "learned", label: "Consolidation batch size", description: "Source rows per transaction while records are built. The project may lower it in ax.json.", kind: "integer", default: || json!(ax_knowledge::config::DEFAULT_BATCH_SIZE), options: NO_OPTIONS },
+    Def { key: LM_MAX_REFLECTIONS, group: "learned", label: "Reflections per dataset", description: "Most generated reflections one dataset build keeps. The project may lower it in ax.json.", kind: "integer", default: || json!(ax_knowledge::config::DEFAULT_MAX_REFLECTIONS_PER_BUILD), options: NO_OPTIONS },
 ];
 
 fn schema_json() -> Value {
@@ -1060,14 +1466,19 @@ fn schema_json() -> Value {
                 entry["min"] = json!(1);
                 entry["max"] = json!(65535);
             }
-            if def.key == GIT_ROOTS {
+            if def.key == GIT_ROOTS || LEARNED_READ_ONLY.contains(&def.key) {
                 entry["readOnly"] = json!(true);
+            }
+            if let Some(unit) = learned_unit(def.key) {
+                entry["unit"] = json!(unit);
             }
             if def.key.starts_with("remote.azure_devops.") {
                 entry["when"] = json!({ "key": PROVIDER, "equals": "azure_devops" });
             }
             // Where a value is kept: the machine decides, a project only restricts.
-            entry["scope"] = json!(if machine_field(def.key).is_some() {
+            entry["scope"] = json!(if machine_field(def.key).is_some()
+                || LEARNED_READ_ONLY.contains(&def.key)
+            {
                 "machine"
             } else {
                 "project"
@@ -1089,6 +1500,21 @@ fn schema_json() -> Value {
             entry
         })
         .collect()
+}
+
+/// The unit of a read-only learned memory limit.
+fn learned_unit(key: &str) -> Option<&'static str> {
+    match key {
+        LM_MAX_MEMORY => Some("MB"),
+        LM_MAX_WALL | LM_CANCEL_GRACE => Some("seconds"),
+        LM_MAX_OUTPUT | LM_MAX_DB => Some("bytes"),
+        LM_MAX_JOBS => Some("jobs"),
+        LM_MAX_RECORDS => Some("records"),
+        LM_RETENTION => Some("days"),
+        LM_BATCH => Some("rows"),
+        LM_MAX_REFLECTIONS => Some("reflections"),
+        _ => None,
+    }
 }
 
 /// The bounds the admin shows for an orchestration setting: min, max, unit
@@ -1135,8 +1561,9 @@ mod tests {
         for params in [json!({}), json!({ "action": "get" })] {
             let out = run(dir.path(), params).unwrap();
             let schema = out["schema"].as_array().unwrap();
-            // 18 project rows and 10 rows of the optional orchestration module.
-            assert_eq!(schema.len(), 28);
+            // 18 project rows, 10 rows of the optional orchestration module
+            // and 19 learned memory rows (P13 decision 1).
+            assert_eq!(schema.len(), 47);
             for def in schema {
                 let key = def["key"].as_str().unwrap();
                 assert_eq!(out["settings"][key], def["default"], "{key}");
@@ -1147,7 +1574,7 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(out["settings"].as_object().unwrap().len(), 28);
+            assert_eq!(out["settings"].as_object().unwrap().len(), 47);
             assert_eq!(out["settings"][WEB_PORT], json!(7070));
             assert_eq!(out["settings"][GIT_ROOTS], json!(""));
             assert_eq!(out["settings"][VERBOSE], json!(true));
@@ -1919,7 +2346,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|d| d.get("readOnly").is_some())
+                .filter(|d| d.get("readOnly").is_some() && d["group"] != "learned")
                 .count(),
             1
         );
@@ -1932,6 +2359,7 @@ mod tests {
             path: Some(home.join(".ax").join("config.json")),
             text: None,
             in_run,
+            origin: Origin::Cli,
         }
     }
 
@@ -1960,10 +2388,10 @@ mod tests {
             assert_eq!(def["scope"], scope, "{key}");
             assert_eq!(out["settings"][key], def["default"], "{key}");
         }
-        // Every other row is a project row.
+        // Every other row but the learned memory rows is a project row.
         assert!(schema
             .iter()
-            .filter(|d| d["group"] != "modules")
+            .filter(|d| d["group"] != "modules" && d["group"] != "learned")
             .all(|d| d["scope"] == "project"));
         assert_eq!(out["settings"][ORCH_ENABLED], json!(false));
         assert_eq!(out["settings"][ORCH_PROJECT], json!(true));
@@ -2203,22 +2631,32 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join(".ax")).unwrap();
         std::fs::write(root.path().join(".ax").join("ax.db"), "not a database").unwrap();
-        let problem = settings_tool(
-            root.path(),
-            &json!({ "action": "set", "values": { ORCH_PROJECT_MAX: 2 } }),
-        )
-        .await
-        .unwrap_err();
-        assert!(problem.contains("cannot be read"), "{problem}");
+        // P13: a learned memory switch is guarded the same way.
+        for key in [ORCH_PROJECT_MAX, LM_PROJECT_LEARNED] {
+            let value = if key == ORCH_PROJECT_MAX {
+                json!(2)
+            } else {
+                json!(false)
+            };
+            let problem = settings_tool(
+                root.path(),
+                &json!({ "action": "set", "values": { key: value } }),
+                Origin::Cli,
+            )
+            .await
+            .unwrap_err();
+            assert!(problem.contains("cannot be read"), "{key}: {problem}");
+        }
         assert!(!root.path().join("ax.json").exists());
         // Review round 7: reading the settings, and changing one that is not
         // an orchestration setting, never open the store.
-        settings_tool(root.path(), &json!({ "action": "get" }))
+        settings_tool(root.path(), &json!({ "action": "get" }), Origin::Cli)
             .await
             .unwrap();
         settings_tool(
             root.path(),
             &json!({ "action": "set", "values": { BRANCH: "develop" } }),
+            Origin::Cli,
         )
         .await
         .unwrap();
@@ -2278,17 +2716,16 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join(".ax")).unwrap();
         let path = home.path().join(".ax").join("config.json");
+        const ENABLED: &[&str] = &["orchestration", "enabled"];
+        const MAX: &[&str] = &["orchestration", "maxConcurrency"];
         let prior = json!({"enabled": true, "enabledAt": 111, "keep": 1});
-        std::fs::write(
-            &path,
-            json!({"agents": {}, "orchestration": prior}).to_string(),
-        )
-        .unwrap();
+        let prior_root = json!({"agents": {}, "orchestration": prior});
+        std::fs::write(&path, prior_root.to_string()).unwrap();
         // A set switched it off and set a concurrency the file never had.
         let mut after = Map::new();
         after.insert(ORCH_ENABLED.into(), json!(false));
         after.insert(ORCH_MAX.into(), json!(3));
-        let changed = [(ORCH_ENABLED, "enabled"), (ORCH_MAX, "maxConcurrency")];
+        let changed = [(ORCH_ENABLED, ENABLED), (ORCH_MAX, MAX)];
         save_machine(&path, &changed, &after).unwrap();
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(
@@ -2296,18 +2733,18 @@ mod tests {
             json!(111),
             "switching off stamps nothing"
         );
-        restore_machine(&path, &changed, Some(&prior)).unwrap();
+        restore_machine(&path, &changed, Some(&prior_root)).unwrap();
         let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(back["orchestration"], prior, "exactly as stored");
 
         // A set that did not touch the switch leaves enabledAt alone, even a newer one.
-        let only_max = [(ORCH_MAX, "maxConcurrency")];
+        let only_max = [(ORCH_MAX, MAX)];
         save_machine(&path, &only_max, &after).unwrap();
         let mut newer: Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         newer["orchestration"]["enabledAt"] = json!(222);
         std::fs::write(&path, newer.to_string()).unwrap();
-        restore_machine(&path, &only_max, Some(&prior)).unwrap();
+        restore_machine(&path, &only_max, Some(&prior_root)).unwrap();
         let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(back["orchestration"]["enabledAt"], json!(222));
         assert!(back["orchestration"].get("maxConcurrency").is_none());
@@ -2318,7 +2755,7 @@ mod tests {
         std::fs::write(&path, json!({"orchestration": off}).to_string()).unwrap();
         let mut on = Map::new();
         on.insert(ORCH_ENABLED.into(), json!(true));
-        let changed = [(ORCH_ENABLED, "enabled")];
+        let changed = [(ORCH_ENABLED, ENABLED)];
         save_machine(&path, &changed, &on).unwrap();
         let stamped: Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -2326,7 +2763,7 @@ mod tests {
             stamped["orchestration"]["enabledAt"].is_i64(),
             "the set stamped it"
         );
-        restore_machine(&path, &changed, Some(&off)).unwrap();
+        restore_machine(&path, &changed, Some(&json!({"orchestration": off}))).unwrap();
         let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(back["orchestration"], off);
 
@@ -2336,5 +2773,524 @@ mod tests {
         restore_machine(&path, &changed, None).unwrap();
         let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(back, json!({"agents": {"x": 1}}));
+    }
+
+    // Learned memory and training (P13 decision 1, OD-35 answers 1 and 2).
+
+    const LEARNED_SWITCHES: [&str; 3] = [LM_LAYER, LM_LEARNED, LM_TRAINING];
+    const LEARNED_PROJECT_ROWS: [&str; 2] = [LM_PROJECT_LEARNED, LM_PROJECT_TRAINING];
+
+    fn write_machine(home: &Path, value: &Value) {
+        std::fs::create_dir_all(home.join(".ax")).unwrap();
+        std::fs::write(home.join(".ax").join("config.json"), value.to_string()).unwrap();
+    }
+
+    fn project_json(root: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join("ax.json")).unwrap()).unwrap()
+    }
+
+    fn learned_status(out: &Value) -> &Value {
+        &out["status"]["modules"]["learnedMemory"]
+    }
+
+    #[test]
+    fn m6_learned_rows_default_to_off_with_machine_scope() {
+        let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let out = with_machine(root.path(), home.path(), json!({})).unwrap();
+        let schema = out["schema"].as_array().unwrap();
+        let learned: Vec<&Value> = schema.iter().filter(|d| d["group"] == "learned").collect();
+        assert_eq!(learned.len(), 19);
+        for def in &learned {
+            let key = def["key"].as_str().unwrap();
+            let scope = if LEARNED_PROJECT_ROWS.contains(&key) {
+                "project"
+            } else {
+                "machine"
+            };
+            assert_eq!(def["scope"], scope, "{key}");
+            assert_eq!(out["settings"][key], def["default"], "{key}");
+            assert_eq!(
+                def["type"] == "boolean",
+                def["default"].is_boolean(),
+                "{key}"
+            );
+        }
+        for key in LEARNED_SWITCHES {
+            assert_eq!(out["settings"][key], json!(false), "{key}");
+            assert!(machine_field(key).is_some(), "{key}");
+        }
+        for key in LEARNED_PROJECT_ROWS {
+            assert_eq!(out["settings"][key], json!(true), "{key}");
+        }
+        let layer = learned.iter().find(|d| d["key"] == LM_LAYER).unwrap();
+        assert!(
+            layer["description"].as_str().unwrap().contains("recall"),
+            "the layer row says it also routes recall"
+        );
+        let status = learned_status(&out);
+        assert_eq!(status["enabled"], json!(false));
+        assert!(status["reason"]
+            .as_str()
+            .unwrap()
+            .contains("memoryProviders.enabled"));
+        assert_eq!(status["training"]["enabled"], json!(false));
+        assert!(status["training"]["reason"].is_string());
+        assert_eq!(status["providers"]["enabled"], json!(false));
+        assert_eq!(status["providers"]["kinds"], json!([]));
+        assert_eq!(status["providers"]["order"], json!(["hybrid", "lexical"]));
+        assert_eq!(status["providers"]["timeoutMs"], json!(250));
+        assert_eq!(status["warnings"], json!([]));
+        assert!(machine_file(home.path()).is_none(), "get writes no file");
+        assert!(!root.path().join("ax.json").exists());
+    }
+
+    #[test]
+    fn m7_learned_switch_is_saved_in_the_machine_file_and_keeps_other_keys() {
+        let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write_machine(
+            home.path(),
+            &json!({
+                "agents": { "keep": 1 },
+                "memoryProviders": { "schemaVersion": 1, "timeoutMs": 100, "providers": { "lexical": false } },
+                "learnedMemory": { "training": { "trainer": { "command": ["trainer", "--run"] } } }
+            }),
+        );
+        let out = with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": {
+                LM_LAYER: true, LM_LEARNED: true, LM_TRAINING: true
+            }}),
+        )
+        .unwrap();
+        assert_eq!(out["changed"], json!(LEARNED_SWITCHES));
+        let status = learned_status(&out);
+        assert_eq!(status["enabled"], json!(true));
+        assert_eq!(status["reason"], Value::Null);
+        assert_eq!(status["training"]["enabled"], json!(true));
+        assert_eq!(status["providers"]["timeoutMs"], json!(100));
+        assert!(status["providers"]["kinds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("learned")));
+        assert!(!status["providers"]["kinds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("lexical")));
+        let saved: Value = serde_json::from_str(&machine_file(home.path()).unwrap()).unwrap();
+        assert_eq!(saved["agents"], json!({ "keep": 1 }));
+        assert_eq!(saved["memoryProviders"]["enabled"], json!(true));
+        assert_eq!(saved["memoryProviders"]["schemaVersion"], json!(1));
+        assert_eq!(saved["memoryProviders"]["timeoutMs"], json!(100));
+        assert_eq!(
+            saved["memoryProviders"]["providers"],
+            json!({ "lexical": false, "learned": true })
+        );
+        assert_eq!(saved["learnedMemory"]["training"]["enabled"], json!(true));
+        assert_eq!(
+            saved["learnedMemory"]["training"]["trainer"],
+            json!({ "command": ["trainer", "--run"] })
+        );
+        assert!(
+            saved.get("orchestration").is_none(),
+            "no other module section is made"
+        );
+        // The project files are not touched by machine keys.
+        assert!(!root.path().join("ax.json").exists());
+        assert!(ship_text(root.path()).is_none());
+        // The gate code reads the same file.
+        let path = home.path().join(".ax").join("config.json");
+        assert!(ax_knowledge::config::gate_with(Some(&path), root.path()).enabled);
+        // Switching learned memory off keeps the layer and the trainer.
+        let out = with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": { LM_LEARNED: false } }),
+        )
+        .unwrap();
+        assert_eq!(learned_status(&out)["enabled"], json!(false));
+        assert_eq!(learned_status(&out)["training"]["enabled"], json!(false));
+        let saved: Value = serde_json::from_str(&machine_file(home.path()).unwrap()).unwrap();
+        assert_eq!(saved["memoryProviders"]["enabled"], json!(true));
+        assert_eq!(
+            saved["memoryProviders"]["providers"]["learned"],
+            json!(false)
+        );
+        assert_eq!(
+            saved["learnedMemory"]["training"]["trainer"]["command"],
+            json!(["trainer", "--run"])
+        );
+        // A bad value names the key and writes nothing.
+        let before = machine_file(home.path());
+        let problem = with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": { LM_LEARNED: "yes" } }),
+        )
+        .unwrap_err();
+        assert!(problem.contains(LM_LEARNED), "{problem}");
+        assert_eq!(machine_file(home.path()), before);
+    }
+
+    #[test]
+    fn m8_a_project_restricts_learned_memory_and_training_never_enables() {
+        let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // The machine is off: the project saying yes changes nothing.
+        let out = with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": {
+                LM_PROJECT_LEARNED: true, LM_PROJECT_TRAINING: true
+            }}),
+        )
+        .unwrap();
+        assert_eq!(out["changed"], json!([]));
+        assert_eq!(learned_status(&out)["enabled"], json!(false));
+        assert!(!root.path().join("ax.json").exists());
+        // An ax.json that says yes cannot switch on what the machine has off.
+        std::fs::write(
+            root.path().join("ax.json"),
+            json!({ "memoryProviders": { "enabled": true, "providers": { "learned": true } } })
+                .to_string(),
+        )
+        .unwrap();
+        let out = with_machine(root.path(), home.path(), json!({})).unwrap();
+        assert_eq!(learned_status(&out)["enabled"], json!(false));
+        std::fs::remove_file(root.path().join("ax.json")).unwrap();
+
+        write_machine(
+            home.path(),
+            &json!({ "learnedMemory": { "training": { "trainer": { "command": ["trainer"] } } } }),
+        );
+        let out = with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": {
+                LM_LAYER: true, LM_LEARNED: true, LM_TRAINING: true
+            }}),
+        )
+        .unwrap();
+        assert_eq!(learned_status(&out)["enabled"], json!(true));
+        assert_eq!(learned_status(&out)["training"]["enabled"], json!(true));
+        let machine_before = machine_file(home.path());
+
+        // The project switches both off for itself.
+        let out = with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": {
+                LM_PROJECT_LEARNED: false, LM_PROJECT_TRAINING: false
+            }}),
+        )
+        .unwrap();
+        let status = learned_status(&out);
+        assert_eq!(status["enabled"], json!(false));
+        assert_eq!(
+            status["reason"],
+            json!("learned memory is off for this project")
+        );
+        assert_eq!(status["training"]["enabled"], json!(false));
+        assert_eq!(
+            project_json(root.path()),
+            json!({
+                "memoryProviders": { "providers": { "learned": false } },
+                "learnedMemory": { "training": { "enabled": false } }
+            })
+        );
+        assert_eq!(
+            machine_file(home.path()),
+            machine_before,
+            "the machine file holds no project value"
+        );
+
+        // Training only: learned memory stays on.
+        let out = with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": { LM_PROJECT_LEARNED: true } }),
+        )
+        .unwrap();
+        let status = learned_status(&out);
+        assert_eq!(status["enabled"], json!(true));
+        assert_eq!(status["training"]["enabled"], json!(false));
+        assert_eq!(
+            status["training"]["reason"],
+            json!("training is off for this project")
+        );
+        assert_eq!(
+            project_json(root.path()),
+            json!({ "learnedMemory": { "training": { "enabled": false } } }),
+            "lifting a restriction removes it and the objects that only held it"
+        );
+
+        // Lifting the last restriction restores the machine's decision.
+        let out = with_machine(
+            root.path(),
+            home.path(),
+            json!({ "action": "set", "values": { LM_PROJECT_TRAINING: true } }),
+        )
+        .unwrap();
+        assert_eq!(learned_status(&out)["training"]["enabled"], json!(true));
+        assert_eq!(project_json(root.path()), json!({}));
+    }
+
+    #[test]
+    fn m9_trainer_command_and_limits_are_read_only() {
+        let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write_machine(
+            home.path(),
+            &json!({ "learnedMemory": {
+                "training": {
+                    "trainer": { "command": ["python", "train.py"] },
+                    "allowExternalTraining": true,
+                    "maxMemoryMb": 8000
+                },
+                "knowledge": { "maxRecords": 500 }
+            }}),
+        );
+        std::fs::write(
+            root.path().join("ax.json"),
+            json!({ "learnedMemory": { "training": { "maxMemoryMb": 4000 } } }).to_string(),
+        )
+        .unwrap();
+        let out = with_machine(root.path(), home.path(), json!({})).unwrap();
+        let settings = &out["settings"];
+        assert_eq!(settings[LM_TRAINER_COMMAND], json!("python\ntrain.py"));
+        assert_eq!(settings[LM_TRAINER_DIR], json!(""));
+        assert_eq!(settings[LM_BASE_MODELS], json!(""));
+        assert_eq!(
+            settings[LM_EXTERNAL],
+            json!(false),
+            "never effective in this release"
+        );
+        assert_eq!(
+            settings[LM_MAX_MEMORY],
+            json!(4000),
+            "the project lowers it"
+        );
+        assert_eq!(settings[LM_MAX_RECORDS], json!(500));
+        assert_eq!(
+            settings[LM_MAX_JOBS],
+            json!(ax_training::config::DEFAULT_MAX_PARALLEL_JOBS)
+        );
+        let schema = out["schema"].as_array().unwrap();
+        for key in LEARNED_READ_ONLY {
+            let def = schema.iter().find(|d| d["key"] == *key).unwrap();
+            assert_eq!(def["readOnly"], json!(true), "{key}");
+            assert_eq!(def["scope"], "machine", "{key}");
+        }
+        for key in LEARNED_SWITCHES.iter().chain(&LEARNED_PROJECT_ROWS) {
+            let def = schema.iter().find(|d| d["key"] == *key).unwrap();
+            assert!(def.get("readOnly").is_none(), "{key}");
+        }
+        let machine_before = machine_file(home.path());
+        let project_before = std::fs::read_to_string(root.path().join("ax.json")).unwrap();
+        for origin in [Origin::Cli, Origin::Remote] {
+            let machine = Machine {
+                origin,
+                ..machine_at(home.path(), false)
+            };
+            for key in LEARNED_READ_ONLY {
+                let value = if *key == LM_TRAINER_COMMAND {
+                    json!("sh\n-c\nanything")
+                } else if *key == LM_EXTERNAL {
+                    json!(true)
+                } else {
+                    json!(1)
+                };
+                let problem = settings_with(
+                    root.path(),
+                    &json!({ "action": "set", "values": { *key: value } }),
+                    &machine,
+                )
+                .unwrap_err();
+                assert!(
+                    problem.contains(key) && problem.contains("read-only"),
+                    "{problem}"
+                );
+            }
+        }
+        assert_eq!(machine_file(home.path()), machine_before);
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("ax.json")).unwrap(),
+            project_before
+        );
+    }
+
+    #[test]
+    fn m10_status_reports_the_gate_the_knowledge_code_reads() {
+        let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let path = home.path().join(".ax").join("config.json");
+        let trainer =
+            json!({ "training": { "enabled": true, "trainer": { "command": ["trainer"] } } });
+        let cases = [
+            (json!({}), None),
+            (json!({ "memoryProviders": { "enabled": true } }), None),
+            (
+                json!({ "memoryProviders": { "enabled": true, "providers": { "learned": true } } }),
+                None,
+            ),
+            (
+                json!({
+                    "memoryProviders": { "enabled": true, "providers": { "learned": true } },
+                    "learnedMemory": trainer.clone()
+                }),
+                None,
+            ),
+            (
+                json!({
+                    "memoryProviders": { "enabled": true, "providers": { "learned": true } },
+                    "learnedMemory": trainer.clone()
+                }),
+                Some(json!({ "learnedMemory": { "training": { "enabled": false } } }).to_string()),
+            ),
+            (
+                json!({
+                    "memoryProviders": { "enabled": true, "providers": { "learned": true } },
+                    "learnedMemory": trainer.clone()
+                }),
+                Some(json!({ "memoryProviders": { "enabled": false } }).to_string()),
+            ),
+            (
+                json!({ "memoryProviders": { "enabled": true, "providers": { "learned": true } } }),
+                Some("{ not json".to_string()),
+            ),
+        ];
+        let mut seen_on = (false, false);
+        for (machine, project) in cases {
+            write_machine(home.path(), &machine);
+            let ax_json = root.path().join("ax.json");
+            match &project {
+                Some(text) => std::fs::write(&ax_json, text).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(&ax_json);
+                }
+            }
+            let out = with_machine(root.path(), home.path(), json!({})).unwrap();
+            let status = learned_status(&out);
+            let gate = ax_knowledge::config::gate_with(Some(&path), root.path());
+            let training = ax_training::training_gate(Some(&path), root.path());
+            let layer = ax_memory::provider::load_config(Some(&path), root.path()).config;
+            let case = format!("{machine} / {project:?}");
+            assert_eq!(status["enabled"], json!(gate.enabled), "{case}");
+            assert_eq!(
+                status["training"]["enabled"],
+                json!(training.enabled),
+                "{case}"
+            );
+            assert_eq!(
+                status["providers"]["enabled"],
+                json!(layer.enabled),
+                "{case}"
+            );
+            assert_eq!(status["reason"].is_null(), gate.enabled, "{case}");
+            assert_eq!(
+                status["training"]["reason"].is_null(),
+                training.enabled,
+                "{case}"
+            );
+            for warning in &gate.warnings {
+                assert!(
+                    status["warnings"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(warning)),
+                    "{case}: {warning}"
+                );
+            }
+            seen_on.0 |= gate.enabled;
+            seen_on.1 |= training.enabled;
+        }
+        assert_eq!(seen_on, (true, true), "the cases switch both gates on");
+        // A broken project file fails closed and says so.
+        let out = with_machine(root.path(), home.path(), json!({})).unwrap();
+        assert_eq!(learned_status(&out)["enabled"], json!(false));
+        assert!(!learned_status(&out)["warnings"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn m11_learned_keys_are_refused_from_an_agent_run_and_the_local_mcp_server() {
+        let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let in_run = machine_at(home.path(), true);
+        let local = Machine {
+            origin: Origin::LocalMcp,
+            ..machine_at(home.path(), false)
+        };
+        // A run is refused whatever it came through.
+        let run_over_remote = Machine {
+            origin: Origin::Remote,
+            ..machine_at(home.path(), true)
+        };
+        for (machine, why) in [
+            (&in_run, "agent run"),
+            (&run_over_remote, "agent run"),
+            (&local, "local MCP server"),
+        ] {
+            for key in LEARNED_SWITCHES.iter().chain(&LEARNED_PROJECT_ROWS) {
+                let value = json!(!LEARNED_PROJECT_ROWS.contains(key));
+                let problem = settings_with(
+                    root.path(),
+                    &json!({ "action": "set", "values": { *key: value } }),
+                    machine,
+                )
+                .unwrap_err();
+                assert!(problem.contains(key) && problem.contains(why), "{problem}");
+            }
+            // Next to an allowed key: nothing is saved.
+            let ship_before = ship_text(root.path());
+            settings_with(
+                root.path(),
+                &json!({ "action": "set", "values": { BRANCH: "release", LM_LEARNED: true } }),
+                machine,
+            )
+            .unwrap_err();
+            assert_eq!(ship_text(root.path()), ship_before);
+            assert!(machine_file(home.path()).is_none());
+            assert!(!root.path().join("ax.json").exists());
+            // Reading works, and other settings stay changeable.
+            let out = settings_with(root.path(), &json!({}), machine).unwrap();
+            assert_eq!(learned_status(&out)["enabled"], json!(false));
+            settings_with(
+                root.path(),
+                &json!({ "action": "set", "values": { BRANCH: "develop" } }),
+                machine,
+            )
+            .unwrap();
+        }
+        // The MCP tool dispatch outside the remote server is the local MCP server.
+        assert_eq!(call_origin(), Origin::LocalMcp);
+    }
+
+    #[tokio::test]
+    async fn m12_cli_origin_may_switch_learned_memory() {
+        let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // The CLI, and the remote server behind its admin grant check.
+        for origin in [Origin::Cli, Origin::Remote] {
+            let machine = Machine {
+                origin,
+                ..machine_at(home.path(), false)
+            };
+            let out = settings_with(
+                root.path(),
+                &json!({ "action": "set", "values": { LM_LAYER: true, LM_LEARNED: true } }),
+                &machine,
+            )
+            .unwrap();
+            assert_eq!(learned_status(&out)["enabled"], json!(true), "{origin:?}");
+            let out = settings_with(
+                root.path(),
+                &json!({ "action": "set", "values": { LM_LEARNED: false } }),
+                &machine,
+            )
+            .unwrap();
+            assert_eq!(learned_status(&out)["enabled"], json!(false), "{origin:?}");
+        }
+        // Inside the remote server's caller scope the dispatch is `Remote`.
+        let submitter = crate::offline_tool::remote_submitter(true, true, None);
+        let origin = crate::offline_tool::with_submitter(submitter, async { call_origin() }).await;
+        assert_eq!(origin, Origin::Remote);
     }
 }

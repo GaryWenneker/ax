@@ -1,14 +1,18 @@
 //! `ax settings`: the project and machine settings, the optional modules
 //! included. The same engine as the `ax_settings` MCP tool, so a project
-//! without MCP can switch Agent orchestration on and off.
+//! without MCP can switch Agent orchestration on and off. It calls the
+//! engine as the CLI ([`Origin::Cli`]); the CLI and the remote admin grant
+//! are the only origins that may switch learned memory and training (P13).
 
 use crate::commands::resolve_project_root;
+use ax_mcp::settings_tool::Origin;
 use serde_json::{json, Map, Value};
 
 /// `ax settings get`: every setting with its value, scope and group.
 pub async fn run_get(json_out: bool) -> Result<(), String> {
     let root = resolve_project_root(None);
-    let out = ax_mcp::settings_tool::settings_tool(&root, &json!({ "action": "get" })).await?;
+    let out = ax_mcp::settings_tool::settings_tool(&root, &json!({ "action": "get" }), Origin::Cli)
+        .await?;
     if json_out {
         println!(
             "{}",
@@ -39,6 +43,7 @@ pub async fn run_set(pairs: &[String], json_out: bool) -> Result<(), String> {
     let out = ax_mcp::settings_tool::settings_tool(
         &root,
         &json!({ "action": "set", "values": Value::Object(values) }),
+        Origin::Cli,
     )
     .await?;
     if json_out {
@@ -75,6 +80,7 @@ fn print_settings(out: &Value) {
 }
 
 fn print_module(out: &Value) {
+    print_learned(out);
     let module = &out["status"]["modules"]["orchestration"];
     if module.is_null() {
         return;
@@ -88,5 +94,32 @@ fn print_module(out: &Value) {
     }
     for note in module["notes"].as_array().into_iter().flatten() {
         println!("  ignored: {}", note.as_str().unwrap_or_default());
+    }
+}
+
+/// Learned memory and training as their gate code reads them.
+fn print_learned(out: &Value) {
+    let module = &out["status"]["modules"]["learnedMemory"];
+    if module.is_null() {
+        return;
+    }
+    match module["enabled"].as_bool() {
+        Some(true) => println!("Learned memory is on for this project."),
+        _ => println!(
+            "Learned memory is off: {}.",
+            module["reason"].as_str().unwrap_or("switched off")
+        ),
+    }
+    match module["training"]["enabled"].as_bool() {
+        Some(true) => println!("Training is on for this project."),
+        _ => println!(
+            "Training is off: {}.",
+            module["training"]["reason"]
+                .as_str()
+                .unwrap_or("switched off")
+        ),
+    }
+    for warning in module["warnings"].as_array().into_iter().flatten() {
+        println!("  warning: {}", warning.as_str().unwrap_or_default());
     }
 }
