@@ -16,6 +16,12 @@
 //! parity set of spec section 3 ([`parity`]), the deferred Learned Memory
 //! operations ([`deferred`](mod@deferred)) and the REST route of every remotely served
 //! tool ([`rest_route`]).
+//!
+//! P13 (plan `P13-plan.md` round R01) adds the names AX Admin uses: the
+//! read-only `ax_admin` capability (actions `log` and `governance`, not on
+//! the local stdio MCP server), the `ax_learned_memory` action `list`, the
+//! `ax_seeding` action table with `instructions` and `repair`, and the
+//! deferred admin sections ([`DEFERRED_SECTIONS`]).
 
 use serde_json::{json, Value};
 
@@ -23,12 +29,13 @@ pub mod actions;
 pub mod deferred;
 pub mod parity;
 
-pub use actions::{ActionSpec, RemoteGrant};
+pub use actions::{ActionSpec, RemoteGrant, ADMIN_LOCAL_MCP_EXCEPTION};
 pub use deferred::{
-    deferred, deferred_by_cli, deferred_learned_memory_action, is_deferred_learned_memory_action,
-    is_refused_learned_memory_action, refused_by_cli, refused_learned_memory_action,
-    refused_operation, unsupported_operation, DeferredOperation, UnsupportedOperation,
-    DEFERRED_OPERATIONS, UNSUPPORTED_OPERATIONS,
+    deferred, deferred_by_cli, deferred_learned_memory_action, deferred_section,
+    is_deferred_learned_memory_action, is_refused_learned_memory_action, refused_by_cli,
+    refused_learned_memory_action, refused_operation, unsupported_operation, DeferredOperation,
+    DeferredSection, UnsupportedOperation, DEFERRED_OPERATIONS, DEFERRED_SECTIONS,
+    UNSUPPORTED_OPERATIONS,
 };
 pub use parity::{
     parity_operation, ParityBinding, ParityMapping, ParityOperation, ParityTransport,
@@ -155,7 +162,11 @@ pub enum ActionWrites {
 /// How the CLI reaches a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CliMapping {
-    /// `ax tool <id>` calls it (every tool of the local MCP pipeline).
+    /// `ax tool <id>` calls it (every tool of the local MCP pipeline). False
+    /// for a remote-only tool ([`RemoteTier::RemoteOnly`]) and for a tool
+    /// that the local stdio MCP server does not serve by a stated exception
+    /// (`ax_admin`, [`ADMIN_LOCAL_MCP_EXCEPTION`]); the CLI then reaches it
+    /// only through its native subcommand.
     pub tool: bool,
     /// A native subcommand of the same purpose, where one is known.
     pub native: Option<&'static str>,
@@ -267,6 +278,18 @@ impl Capability {
 
     const fn with_actions(self, actions: &'static [ActionSpec]) -> Self {
         Capability { actions, ..self }
+    }
+
+    /// Not on the local stdio MCP pipeline, so `ax tool <id>` does not reach
+    /// it; every action states why ([`ActionSpec::exception`]).
+    const fn without_local_mcp(self) -> Self {
+        Capability {
+            cli: CliMapping {
+                tool: false,
+                native: self.cli.native,
+            },
+            ..self
+        }
     }
 
     const fn with_errors(self, errors: &'static [ErrorCode]) -> Self {
@@ -605,13 +628,16 @@ pub static CAPABILITIES: &[Capability] = &[
         SHARE_RW,
         PerAction("policy_manage_not_get"),
     ),
+    // P13 plan decision 2: `instructions` (read) and `repair` (write) join
+    // the schema's actions; `seeding_writes` counts `repair` as a write.
     cap(
         "ax_seeding",
         Unlisted,
         AdminMutating,
         SHARE_RW,
         PerAction("seeding_writes"),
-    ),
+    )
+    .with_actions(actions::SEEDING_ACTIONS),
     cap(
         "ax_sessions",
         Unlisted,
@@ -669,6 +695,15 @@ pub static CAPABILITIES: &[Capability] = &[
     .with_native("learned-memory")
     .with_actions(actions::LEARNED_MEMORY_ACTIONS)
     .with_errors(&[ErrorCode::Conflict]),
+    // AX Admin's log and governance view (P13 plan decisions 5 and 6, OD-35
+    // answer 3): read-only, the admin grant for every action, last of the
+    // admin tier so the remote `tools/list` order of the others is kept.
+    // Remote MCP, `ax admin` and REST by the generic route; not on the local
+    // stdio MCP server (`ADMIN_LOCAL_MCP_EXCEPTION`), so not `ax tool`.
+    cap("ax_admin", Unlisted, RemoteTier::Admin, ADMIN, Never)
+        .with_native("admin")
+        .with_actions(actions::ADMIN_ACTIONS)
+        .without_local_mcp(),
     // Remote-only tools with their own `definition()`.
     cap(
         "ax_access",
@@ -1070,7 +1105,9 @@ mod tests {
                 "{}",
                 c.id
             );
-            assert_eq!(remote_only, !c.cli.tool, "{}", c.id);
+            if remote_only {
+                assert!(!c.cli.tool, "{}", c.id);
+            }
             assert_eq!(
                 c.remote == RemoteTier::NotRemote,
                 c.client_scope == ClientScope::NotRemote,
@@ -1080,7 +1117,29 @@ mod tests {
             if remote_only {
                 assert_eq!(c.discovery, Discovery::Unlisted, "{}", c.id);
             }
+            // Off the local pipeline without being remote-only: a stated
+            // local-MCP exception on every action, and a native command.
+            if !c.cli.tool && !remote_only {
+                assert!(c.served_remotely(), "{}", c.id);
+                assert!(c.cli.native.is_some(), "{}", c.id);
+                assert!(!c.actions.is_empty(), "{}", c.id);
+                for a in c.actions {
+                    assert_eq!(
+                        a.exception,
+                        Some(ADMIN_LOCAL_MCP_EXCEPTION),
+                        "{}.{}",
+                        c.id,
+                        a.name
+                    );
+                }
+            }
         }
+        let off_local: Vec<&str> = CAPABILITIES
+            .iter()
+            .filter(|c| !c.cli.tool && !matches!(c.remote, RemoteTier::RemoteOnly(_)))
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(off_local, ["ax_admin"]);
     }
 
     #[test]
@@ -1218,8 +1277,9 @@ mod tests {
         );
     }
 
-    /// The 15 actions of the `ax_learned_memory` schema, in schema order; the
-    /// read actions are those of `ax_mcp::tools::LEARNED_MEMORY_READ_ACTIONS`.
+    /// The 16 actions of the `ax_learned_memory` schema, in schema order; the
+    /// read actions are those of `ax_mcp::tools::LEARNED_MEMORY_READ_ACTIONS`
+    /// (`list` from P13-R03 on).
     #[test]
     fn learned_memory_actions_match_the_schema_and_the_read_list() {
         let c = get("ax_learned_memory").expect("registered");
@@ -1242,6 +1302,7 @@ mod tests {
                 "train_cancel",
                 "evaluate",
                 "feasibility",
+                "list",
             ]
         );
         let reads = [
@@ -1254,6 +1315,7 @@ mod tests {
             "hardware",
             "train_status",
             "feasibility",
+            "list",
         ];
         for a in c.actions {
             let read = reads.contains(&a.name);
@@ -1296,16 +1358,24 @@ mod tests {
                 }
                 assert_eq!(a.writes_state(), a.writes != ActionWrites::Never);
                 // A per-action CLI path is under the tool's native command.
+                // A tool without one maps an action to another command
+                // (`ax_seeding` `instructions`: `policy sync`): command words,
+                // then flags.
                 if let Some(path) = a.cli {
-                    let native = c.cli.native.unwrap_or_else(|| {
-                        panic!("{}.{}: a CLI path without a native", c.id, a.name)
-                    });
-                    assert!(
-                        path == native || path.starts_with(&format!("{native} ")),
-                        "{}.{}: `{path}` is not under `{native}`",
-                        c.id,
-                        a.name
-                    );
+                    match c.cli.native {
+                        Some(native) => assert!(
+                            path == native || path.starts_with(&format!("{native} ")),
+                            "{}.{}: `{path}` is not under `{native}`",
+                            c.id,
+                            a.name
+                        ),
+                        None => assert!(
+                            command_words_then_flags(path),
+                            "{}.{}: `{path}` is not command words and flags",
+                            c.id,
+                            a.name
+                        ),
+                    }
                 }
                 if let Some(reason) = a.exception {
                     assert!(!reason.trim().is_empty(), "{}.{}", c.id, a.name);
@@ -1327,13 +1397,17 @@ mod tests {
                     assert_eq!(a.remote, RemoteGrant::Admin, "{}.{}", c.id, a.name);
                 }
             }
+            // Actions are tabled for a tool whose writes depend on the
+            // action, or for a read-only tool whose actions all read
+            // (`ax_admin`).
             if !c.actions.is_empty() {
+                let all_read = c.actions.iter().all(|a| a.writes == ActionWrites::Never);
                 assert!(
                     matches!(
                         c.action_writes,
                         ActionWrites::PerAction(_) | ActionWrites::ChatState
-                    ),
-                    "{}: actions are tabled for a tool whose writes depend on the action",
+                    ) || (c.action_writes == ActionWrites::Never && all_read),
+                    "{}: the tool's writes do not fit its action table",
                     c.id
                 );
             }
@@ -1344,6 +1418,8 @@ mod tests {
             "ax_specs",
             "ax_session",
             "ax_sessions",
+            "ax_seeding",
+            "ax_admin",
         ] {
             assert!(
                 !get(id).expect("registered").actions.is_empty(),
@@ -1354,6 +1430,24 @@ mod tests {
         assert_eq!(get("ax_specs").unwrap().actions.len(), 6);
         assert_eq!(get("ax_session").unwrap().actions.len(), 9);
         assert_eq!(get("ax_sessions").unwrap().actions.len(), 7);
+        assert_eq!(get("ax_learned_memory").unwrap().actions.len(), 16);
+        assert_eq!(get("ax_seeding").unwrap().actions.len(), 9);
+        assert_eq!(get("ax_admin").unwrap().actions.len(), 2);
+    }
+
+    /// `policy sync --fix`: at least one command word (lowercase letters and
+    /// `-`), then only flags.
+    fn command_words_then_flags(path: &str) -> bool {
+        let words: Vec<&str> = path.split(' ').collect();
+        let commands = words.iter().take_while(|w| !w.starts_with('-')).count();
+        commands > 0
+            && words[..commands].iter().all(|word| {
+                word.starts_with(|ch: char| ch.is_ascii_lowercase())
+                    && word.chars().all(|ch| ch.is_ascii_lowercase() || ch == '-')
+            })
+            && words[commands..]
+                .iter()
+                .all(|flag| flag.starts_with("--") && flag.len() > 2)
     }
 
     #[test]
@@ -1402,6 +1496,7 @@ mod tests {
             ("ax_neural_model_list", "neural models"),
             ("ax_neural_model_status", "neural model-status"),
             ("ax_capabilities", "capabilities"),
+            ("ax_admin", "admin"),
         ] {
             assert_eq!(get(id).and_then(|c| c.cli.native), Some(native), "{id}");
         }
@@ -1646,6 +1741,64 @@ mod tests {
         }
         assert_eq!(refused_learned_memory_action("status"), None);
         assert_eq!(refused_by_cli("learned-memory status"), None);
+    }
+
+    /// P13 plan decision 5 (OD-35 answer 3): `ax_admin` is unlisted, in the
+    /// admin tier, read-only for every action, served remotely (remote MCP
+    /// and REST by the generic route), and reached on the CLI by `ax admin`
+    /// only: the local stdio MCP server does not serve it, a stated
+    /// exception on each action.
+    #[test]
+    fn ax_admin_is_admin_tier_read_only_and_remote_served() {
+        let c = get("ax_admin").expect("registered");
+        assert_eq!(c.discovery, Discovery::Unlisted);
+        assert!(!c.policy_referenced);
+        assert_eq!(c.remote, RemoteTier::Admin);
+        assert!(is_remote_admin("ax_admin"));
+        assert!(!is_remote_admin_mutating("ax_admin"));
+        assert_eq!(c.client_scope, ClientScope::AdminGrant);
+        assert_eq!(c.client_scope_for(false), Some(ADMIN_GRANT_CLIENT_PRECHECK));
+        assert_eq!(c.action_writes, ActionWrites::Never);
+        assert!(c.idempotent);
+        assert_eq!(c.feature, None);
+        assert!(c.errors.is_empty());
+        // Remote MCP, and REST by the generic route.
+        assert!(c.served_remotely());
+        assert_eq!(c.rest, None);
+        assert_eq!(c.rest_exception, None);
+        assert_eq!(
+            rest_route(c).as_deref(),
+            Some("/v1/projects/{project}/tools/ax_admin")
+        );
+        // The CLI: `ax admin`, not `ax tool ax_admin`.
+        assert!(!c.cli.tool);
+        assert_eq!(c.cli.native, Some("admin"));
+        let names: Vec<&str> = c.actions.iter().map(|a| a.name).collect();
+        assert_eq!(names, ["log", "governance"]);
+        for a in c.actions {
+            assert_eq!(a.writes, ActionWrites::Never, "{}", a.name);
+            assert!(!a.writes_state(), "{}", a.name);
+            assert!(a.idempotent, "{}", a.name);
+            assert_eq!(a.remote, RemoteGrant::Admin, "{}", a.name);
+            assert!(a.mcp, "{}: the remote MCP schema lists it", a.name);
+            assert_eq!(a.exception, Some(ADMIN_LOCAL_MCP_EXCEPTION), "{}", a.name);
+        }
+        assert_eq!(c.action("log").and_then(|a| a.cli), Some("admin log"));
+        assert_eq!(
+            c.action("governance").and_then(|a| a.cli),
+            Some("admin governance")
+        );
+        // Not in the section 3 parity set, and no deferred operation.
+        assert!(!parity::in_parity_set("ax_admin"));
+        assert!(!DEFERRED_OPERATIONS
+            .iter()
+            .any(|d| d.capability == "ax_admin"));
+        // Last of the admin tier: the remote `tools/list` keeps the order of
+        // the others.
+        assert_eq!(
+            ids_in_remote_tier(RemoteTier::is_admin).last(),
+            Some("ax_admin")
+        );
     }
 
     #[test]

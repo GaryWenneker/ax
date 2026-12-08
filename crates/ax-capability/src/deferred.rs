@@ -15,6 +15,11 @@
 //! `unsupported`, not `deferred` (P12-SV-F02). [`refused_operation`] and
 //! [`refused_by_cli`] find either kind.
 //!
+//! The sections of AX Admin that a learned model would need
+//! ([`DEFERRED_SECTIONS`], P13 plan decision 3) are records of the same
+//! kind: discovery reports them, and the admin draws its deferred rows from
+//! that answer only. None of them is an action, a CLI word or a route.
+//!
 //! Pure data: no I/O, no dependency.
 
 use crate::ErrorCode;
@@ -230,4 +235,168 @@ pub fn is_refused_message(message: &str) -> bool {
         || UNSUPPORTED_OPERATIONS
             .iter()
             .any(|u| message.starts_with(&u.message()))
+}
+
+/// A section of AX Admin that is not built because it needs a learned model
+/// (P13 plan decision 3, owner decision OD-35 answer 9). Discovery reports
+/// it under `deferredSections`; AX Admin shows it as a deferred row on the
+/// Learned Memory overview and draws no page for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeferredSection {
+    /// A stable id, snake case. Never an action, a capability id or a CLI
+    /// word.
+    pub id: &'static str,
+    /// What the admin row says.
+    pub title: &'static str,
+    /// The spec step that would build it.
+    pub step: &'static str,
+    /// Why it is not built now.
+    pub reason: &'static str,
+    /// The deferred operations of [`DEFERRED_OPERATIONS`] the section would
+    /// drive, by action name; empty when none is proposed.
+    pub operations: &'static [&'static str],
+}
+
+impl DeferredSection {
+    /// The text of the deferred row.
+    pub fn message(&self) -> String {
+        format!(
+            "{} is deferred to {} and has no page: {}",
+            self.title, self.step, self.reason
+        )
+    }
+}
+
+/// Every deferred section of AX Admin, in the order the admin lists them.
+pub static DEFERRED_SECTIONS: &[DeferredSection] = &[
+    DeferredSection {
+        id: "models_and_approval",
+        title: "Models and approval",
+        step: "P09",
+        reason: FEASIBILITY_NOT_MEASURED,
+        operations: &["models_list", "models_activate", "models_rollback"],
+    },
+    DeferredSection {
+        id: "evaluation_comparison",
+        title: "Evaluation comparison against a learned model",
+        step: "P09/P15",
+        reason: FEASIBILITY_NOT_MEASURED,
+        operations: &[],
+    },
+    DeferredSection {
+        id: "scheduling",
+        title: "Training scheduler",
+        step: "P11",
+        reason: FEASIBILITY_NOT_MEASURED,
+        operations: &[],
+    },
+    DeferredSection {
+        id: "learned_routing",
+        title: "Learned routing and claim verification",
+        step: "P10",
+        reason: FEASIBILITY_NOT_MEASURED,
+        operations: &["query"],
+    },
+    DeferredSection {
+        id: "benchmarks",
+        title: "Benchmarks",
+        step: "P15",
+        reason: FEASIBILITY_NOT_MEASURED,
+        operations: &["benchmark"],
+    },
+];
+
+/// The deferred section of this id, if it is one.
+pub fn deferred_section(id: &str) -> Option<&'static DeferredSection> {
+    DEFERRED_SECTIONS.iter().find(|s| s.id == id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    /// P13 plan decision 3: every deferred section names its step and
+    /// reason, and the operations it lists are deferred operations of the
+    /// same step, not actions.
+    #[test]
+    fn deferred_sections_name_a_step_and_reason_and_no_action() {
+        let mut ids = HashSet::new();
+        for s in DEFERRED_SECTIONS {
+            assert!(ids.insert(s.id), "{} twice", s.id);
+            assert!(
+                !s.id.is_empty() && s.id.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'),
+                "{}: not snake case",
+                s.id
+            );
+            assert!(!s.title.trim().is_empty(), "{}", s.id);
+            assert!(s.step.starts_with('P'), "{}: {}", s.id, s.step);
+            assert_eq!(s.reason, FEASIBILITY_NOT_MEASURED, "{}", s.id);
+            assert!(s.message().contains(s.step), "{}", s.id);
+            assert!(s.message().contains(s.reason), "{}", s.id);
+            assert_eq!(deferred_section(s.id), Some(s));
+            for op in s.operations {
+                let d = deferred(LEARNED, op)
+                    .unwrap_or_else(|| panic!("{}: {op} is not a deferred operation", s.id));
+                assert!(
+                    s.step.split('/').any(|step| step == d.step),
+                    "{}: {op} is deferred to {}, the section to {}",
+                    s.id,
+                    d.step,
+                    s.step
+                );
+            }
+        }
+        let steps: Vec<(&str, &str)> = DEFERRED_SECTIONS.iter().map(|s| (s.id, s.step)).collect();
+        assert_eq!(
+            steps,
+            [
+                ("models_and_approval", "P09"),
+                ("evaluation_comparison", "P09/P15"),
+                ("scheduling", "P11"),
+                ("learned_routing", "P10"),
+                ("benchmarks", "P15"),
+            ]
+        );
+        assert_eq!(deferred_section("no_such_section"), None);
+    }
+
+    /// No deferred section is a capability, an action, a native command
+    /// word or an action's CLI word of any tool, and none is a deferred or
+    /// unsupported operation either: nothing can be called by its id.
+    #[test]
+    fn no_deferred_section_is_an_action_of_any_tool() {
+        for s in DEFERRED_SECTIONS {
+            assert!(crate::get(s.id).is_none(), "{}", s.id);
+            assert!(crate::get(&format!("ax_{}", s.id)).is_none(), "{}", s.id);
+            for c in crate::CAPABILITIES {
+                assert!(c.action(s.id).is_none(), "{}.{}", c.id, s.id);
+                if let Some(native) = c.cli.native {
+                    assert!(
+                        !native.split(' ').any(|word| word == s.id),
+                        "{}: `ax {native}`",
+                        s.id
+                    );
+                }
+                for words in c.actions.iter().filter_map(|a| a.cli) {
+                    assert!(
+                        !words.split(' ').any(|word| word == s.id),
+                        "{}: `ax {words}`",
+                        s.id
+                    );
+                }
+            }
+            assert!(
+                !DEFERRED_OPERATIONS.iter().any(|d| d.action == s.id),
+                "{}",
+                s.id
+            );
+            assert!(
+                !UNSUPPORTED_OPERATIONS.iter().any(|u| u.action == s.id),
+                "{}",
+                s.id
+            );
+            assert!(refused_by_cli(s.id).is_none(), "{}", s.id);
+        }
+    }
 }
