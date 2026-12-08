@@ -1,0 +1,12 @@
+disk guard ok: 49G free
+disk guard ok: 49G free
+== r_fmt exit=1 secs=0 disk=49G
+disk guard ok: 49G free
+== r_policy exit=0 secs=33 disk=49G
+disk guard ok: 49G free
+== r_mcp exit=0 secs=112 disk=46G
+disk guard ok: 49G free
+== r_mcp_plain exit=0 secs=113 disk=47G
+disk guard ok: 49G free
+== r_cli exit=0 secs=92 disk=48G
+DONE

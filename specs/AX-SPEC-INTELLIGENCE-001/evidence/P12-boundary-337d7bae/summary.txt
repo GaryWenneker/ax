@@ -1,0 +1,27 @@
+head 51b71204
+disk guard ok: 49G free
+disk guard ok: 49G free
+== f_fmt exit=1 secs=5 disk=49G
+disk guard ok: 49G free
+== f_clippy_plain exit=0 secs=77 disk=49G
+disk guard ok: 49G free
+== f_clippy_intel exit=0 secs=25 disk=49G
+disk guard ok: 49G free
+== f_libs exit=0 secs=132 disk=43G
+disk guard ok: 49G free
+== f_mcp exit=0 secs=232 disk=30G
+disk guard ok: 49G free
+== f_mcp_plain exit=0 secs=182 disk=32G
+disk guard ok: 49G free
+== f_cli exit=0 secs=219 disk=45G
+disk guard ok: 49G free
+== f_slim exit=0 secs=60 disk=49G
+disk guard ok: 49G free
+== f_slim_plain exit=0 secs=22 disk=49G
+disk guard ok: 49G free
+== f_default exit=0 secs=110 disk=48G
+disk guard ok: 48G free
+== f_bin exit=0 secs=84 disk=47G
+disk guard ok: 47G free
+== f_e2e exit=1 secs=5 disk=47G
+DONE

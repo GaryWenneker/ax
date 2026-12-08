@@ -1,0 +1,9 @@
+== t_libs start 05:53:58
+== t_libs exit=101 secs=153 disk=48G
+== t_mcp start 05:56:31
+== t_mcp exit=101 secs=253 disk=27G
+== t_mcp_plain start 06:00:44
+== t_mcp_plain exit=101 secs=165 disk=9.0G
+== t_cli start 06:03:29
+== t_cli exit=101 secs=216 disk=2.0G
+DONE

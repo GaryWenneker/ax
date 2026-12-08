@@ -725,6 +725,61 @@
     },
     "P12": {
       "title": "Complete MCP, CLI and REST integration",
+      "status": "VERIFIED",
+      "steps": {
+        "A": "VERIFIED (model registry, query and benchmark recorded as deferred, OD-26)",
+        "B": "VERIFIED",
+        "C": "VERIFIED (learned query and model operations deferred, OD-26)",
+        "D": "VERIFIED",
+        "E": "VERIFIED (non-learned providers, opt-in and off by default; learned provider never routed)",
+        "F": "VERIFIED",
+        "G": "VERIFIED",
+        "H": "VERIFIED (learned query and model operations deferred, OD-26)"
+      },
+      "plan": "plans/P12-plan.md",
+      "owner_decisions": [
+        "OD-30",
+        "OD-31",
+        "OD-32",
+        "OD-34"
+      ],
+      "rounds": [
+        "P12-R01",
+        "P12-R02",
+        "P12-R03",
+        "P12-R04",
+        "P12-R05",
+        "P12-R06",
+        "P12-C01",
+        "P12-C02",
+        "P12-C03",
+        "P12-C04"
+      ],
+      "audits": [
+        "execution/audits/P12-R07-audit.md",
+        "execution/audits/P12-R07-spec-validation.md",
+        "execution/audits/P12-C01-reaudit.md"
+      ],
+      "boundary": {
+        "sha": "f6c4ef02",
+        "result": "no compile errors; clippy clean after C02; 9 test failures in P12 code or tests and 3 disk-full daemon failures; fixed in C03",
+        "evidence": "evidence/P12-boundary-337d7bae"
+      },
+      "recheck": {
+        "sha": "51b71204",
+        "result": "PASS: clippy clean with and without intelligence, 3,753 tests, slim and default checks; e2e 48/48 after C04 (script-only fix, 337d7bae)",
+        "evidence": "evidence/P12-boundary-337d7bae"
+      },
+      "carried": [
+        "N07 (P4): REST calls without a chat id register a chat; heavy traffic can evict an MCP chat (cap 4096)",
+        "F10 (by design)",
+        "SV-F05a remainder",
+        "F03 test gap",
+        "P5 N02-N05"
+      ]
+    },
+    "P13": {
+      "title": "AX Admin, settings and management interface",
       "status": "IN_PROGRESS",
       "steps": {
         "A": "NOT_STARTED",
@@ -736,24 +791,13 @@
         "G": "NOT_STARTED",
         "H": "NOT_STARTED"
       },
-      "plan": "plans/P12-plan.md",
+      "plan": "plans/P13-plan.md",
       "owner_decisions": [
-        "OD-30"
-      ]
-    },
-    "P13": {
-      "title": "AX Admin, settings and management interface",
-      "status": "NOT_STARTED",
-      "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
-      }
+        "OD-33",
+        "OD-34",
+        "OD-35"
+      ],
+      "build": "not built; combined boundary build at the end of P15 baseline (OD-33)"
     },
     "P14": {
       "title": "Security, replication and model revocation",

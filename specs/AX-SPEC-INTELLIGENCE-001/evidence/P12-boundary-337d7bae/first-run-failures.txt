@@ -1,0 +1,40 @@
+test instructions::reference::rest::tests::the_generic_status_table_follows_the_taxonomy ... FAILED
+test instructions::remote_note::tests::an_unbuilt_feature_is_named_as_not_built ... FAILED
+thread 'instructions::reference::rest::tests::the_generic_status_table_follows_the_taxonomy' (27324) panicked at crates/ax-policy/src/instructions/reference/rest.rs:620:9:
+thread 'instructions::remote_note::tests::an_unbuilt_feature_is_named_as_not_built' (27346) panicked at crates/ax-policy/src/instructions/remote_note.rs:421:9:
+test result: FAILED. 657 passed; 2 failed; 0 ignored; 0 measured; 1 filtered out; finished in 12.04s
+test tools::provider_routing_tests::preflight_memories_with_routing_off_are_byte_identical ... FAILED
+thread 'tools::provider_routing_tests::preflight_memories_with_routing_off_are_byte_identical' (3451) panicked at crates/ax-mcp/src/tools.rs:3257:9:
+test result: FAILED. 570 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.64s
+test intelligence::the_status_table_is_what_the_route_answers ... FAILED
+thread 'intelligence::the_status_table_is_what_the_route_answers' (4187) panicked at crates/ax-mcp/tests/instructions_transports.rs:702:13:
+test result: FAILED. 9 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+test routing_off_leaves_recall_and_preflight_byte_identical ... FAILED
+thread 'routing_off_leaves_recall_and_preflight_byte_identical' (4723) panicked at crates/ax-mcp/tests/parity_matrix.rs:458:5:
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.11s
+test an_idempotency_key_replays_a_write_once_and_a_conflicting_key_is_invalid ... FAILED
+test rest_answers_the_full_result_an_mcp_client_reads ... FAILED
+thread 'an_idempotency_key_replays_a_write_once_and_a_conflicting_key_is_invalid' (10271) panicked at crates/ax-mcp/tests/rest_tools.rs:643:5:
+thread 'rest_answers_the_full_result_an_mcp_client_reads' (10343) panicked at crates/ax-mcp/tests/rest_tools.rs:1006:5:
+test result: FAILED. 18 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.73s
+test tools::provider_routing_tests::preflight_memories_with_routing_off_are_byte_identical ... FAILED
+thread 'tools::provider_routing_tests::preflight_memories_with_routing_off_are_byte_identical' (14594) panicked at crates/ax-mcp/src/tools.rs:3257:9:
+test result: FAILED. 564 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 25.42s
+test routing_off_leaves_recall_and_preflight_byte_identical ... FAILED
+thread 'routing_off_leaves_recall_and_preflight_byte_identical' (15861) panicked at crates/ax-mcp/tests/parity_matrix.rs:458:5:
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.73s
+test an_idempotency_key_replays_a_write_once_and_a_conflicting_key_is_invalid ... FAILED
+test rest_answers_the_full_result_an_mcp_client_reads ... FAILED
+thread 'an_idempotency_key_replays_a_write_once_and_a_conflicting_key_is_invalid' (21101) panicked at crates/ax-mcp/tests/rest_tools.rs:643:5:
+thread 'rest_answers_the_full_result_an_mcp_client_reads' (21170) panicked at crates/ax-mcp/tests/rest_tools.rs:1006:5:
+test result: FAILED. 18 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.86s
+test d7_a_proxy_keeps_serving_after_its_daemon_is_killed ... FAILED
+test e3_a_newer_proxy_restarts_an_older_daemon_on_its_own_binary ... FAILED
+test e4_an_older_proxy_attaches_to_a_newer_daemon_without_restarting_it ... FAILED
+thread 'd7_a_proxy_keeps_serving_after_its_daemon_is_killed' (29155) panicked at crates/ax-cli/tests/daemon_lifecycle.rs:198:18:
+thread 'e3_a_newer_proxy_restarts_an_older_daemon_on_its_own_binary' (29156) panicked at crates/ax-cli/tests/daemon_lifecycle.rs:267:54:
+thread 'e4_an_older_proxy_attaches_to_a_newer_daemon_without_restarting_it' (29157) panicked at crates/ax-cli/tests/daemon_lifecycle.rs:267:54:
+test result: FAILED. 1 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.21s
+test every_test_that_starts_ax_uses_a_temporary_home ... FAILED
+thread 'every_test_that_starts_ax_uses_a_temporary_home' (13470) panicked at crates/ax-cli/tests/test_isolation.rs:51:5:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s

@@ -527,3 +527,22 @@ Carried forward:
 - the macOS window between spawn and recording the process group;
 - the seeded sections mention training unconditionally: resolved in P08-C04 (OD-29);
 - the graph and hybrid baselines.
+
+## P12: complete MCP, CLI and REST integration (core parity under OD-26)
+
+Plan: `plans/P12-plan.md` (owner answers OD-30, OD-31).
+
+Rounds:
+- R01–R06: the capability registry, discovery, the generic REST route, idempotency, provider routing (opt-in, off by default), instructions and the parity matrix.
+- R07 audit: FAIL with one P2 (REST answered Lean content). Fixed in C01; the re-audit passed.
+- C02: boundary lints and formatting.
+- C03: nine boundary test failures fixed. This included the confirmed F11: REST calls shared the MCP chat state.
+- C04: a duplicate call in the end-to-end check script.
+
+Boundary (OD-32, OD-34): the first run found no compile errors, and both clippy runs were clean. The full recheck at `51b71204` passed:
+- clippy with and without intelligence;
+- 3,753 tests;
+- the slim and default checks;
+- `tools/ax_agent_e2e.py` 48 of 48 after C04.
+
+Evidence: `evidence/P12-boundary-337d7bae/`. Learned query and model operations are recorded as deferred (OD-26). Carried: N07 (P4), F10, the SV-F05a remainder, the F03 test gap, and P5 N02–N05.

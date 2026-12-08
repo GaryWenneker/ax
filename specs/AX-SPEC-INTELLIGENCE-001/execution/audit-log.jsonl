@@ -161,3 +161,8 @@
 {"ts":"2026-12-08T00:50:00Z","event":"audit.completed","round":"P12-R07","verdict":"FAIL","verified":{"P2":1,"P3":1,"P4":1,"P5":8},"spec_validation":"PASS (limited coverage)"}
 {"ts":"2026-12-08T01:40:00Z","event":"round.integrated","round":"P12-C01","commits":["6e5b0ea8"]}
 {"ts":"2026-12-08T02:30:00Z","event":"audit.completed","round":"P12-C01-reaudit","verdict":"PASS","new":{"P5":6}}
+{"ts":"2026-12-08T07:00:00Z","event":"round.integrated","round":"P12-C03","commits":["d1a94ba0"]}
+{"ts":"2026-12-08T08:10:00Z","event":"boundary.recheck","phase":"P12","sha":"51b71204","verdict":"PASS","tests":3753}
+{"ts":"2026-12-08T08:15:00Z","event":"round.integrated","round":"P12-C04","commits":["337d7bae"]}
+{"ts":"2026-12-08T08:20:00Z","event":"phase.verified","phase":"P12","evidence":"evidence/P12-boundary-337d7bae"}
+{"ts":"2026-12-08T08:20:00Z","event":"plan.approved","phase":"P13","owner_decisions":["OD-35"]}

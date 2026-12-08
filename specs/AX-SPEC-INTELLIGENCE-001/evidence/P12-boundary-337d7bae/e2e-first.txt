@@ -1,0 +1,53 @@
+ax 2026.3.0 as client claude-code: 39 tools listed
+PASS  ax_preflight                 2248c  preflight (first turn)
+PASS  ax_status                    1449c  status
+PASS  ax_sync                       205c  sync
+PASS  ax_search                     793c  search symbol
+PASS  ax_node                      1666c  node source
+PASS  ax_explore                   2430c  explore question
+PASS  ax_context                   1082c  context for a task
+PASS  ax_callers                    882c  callers
+FAIL  ax_callers                    254c  callers through a macro argument
+        - missing 'print_invoice'
+        > [ax cache hit] tool=ax_callers id=cc_41d69b0d4a2de9a3 turn=0 original_tokens=249 Same call already answered in this conversation; cited files unchanged. Use the
+PASS  ax_callees                    706c  callees
+PASS  ax_impact                    1150c  impact
+PASS  ax_path                       613c  path between symbols
+PASS  ax_api                        642c  module api
+PASS  ax_cycles                     256c  cycles
+PASS  ax_insights                  2301c  insights
+PASS  ax_report                    3179c  report
+PASS  ax_affected                    38c  affected tests
+PASS  ax_rules                      198c  rules for a prompt
+PASS  ax_skill                      302c  skill body
+PASS  ax_guard                       46c  guard before write
+PASS  ax_policy_capture             555c  capture proposal
+PASS  ax_remember                   367c  remember
+PASS  ax_recall                     736c  recall by cue
+PASS  ax_recall                     756c  recall by text
+PASS  ax_history                    605c  history of a file
+PASS  ax_history                   1159c  history by topic word
+PASS  ax_session                    300c  session note
+PASS  ax_preflight                 2789c  preflight (second turn) shows the note and skips delivered bodies
+PASS  ax_stash                      103c  stash
+PASS  ax_expand                    8059c  expand a stashed reply
+PASS  ax_cache_status               482c  cache status
+PASS  ax_durable                    253c  durable document put
+PASS  ax_durable                     41c  durable document get
+PASS  ax_tool_economics             511c  tool economics
+PASS  ax_optimization_advice        335c  optimization advice
+PASS  ax_cost                       461c  cost
+PASS  ax_neural_status             2740c  neural status
+PASS  ax_neural_search              123c  neural search
+PASS  ax_neural_rank                208c  neural rank
+PASS  ax_neural_predict              34c  neural predict
+PASS  ax_neural_explain             182c  neural explain
+PASS  ax_neural_model_list          150c  neural model list
+PASS  ax_neural_model_status         62c  neural model status
+PASS  ax_neural_benchmark          2798c  neural benchmark
+PASS  ax_preflight                 2222c  lean client keeps structuredContent
+PASS  prompt-hook                  1588c  hook: a structural question gets context
+PASS  prompt-hook                   226c  hook: harness reminder text is not explored
+PASS  prompt-hook                     0c  hook: a task notification prints nothing
+PASS  prompt-hook                   226c  hook: a plain word is not a symbol
+48 passed, 1 failed, 0 known gaps
