@@ -336,7 +336,7 @@ const WORKS_WHILE_OFF: [&str; 2] = ["status", "hardware"];
 /// the clap tree's, checked by `ax-cli`'s `instructions_cli_tests` through
 /// the CLI reference, which renders the same commands
 /// ([`learned_memory_cli_command`]).
-const CLI_EXAMPLE_ARGS: [(&str, &str); 10] = [
+const CLI_EXAMPLE_ARGS: [(&str, &str); 12] = [
     ("consolidate", "--dry-run"),
     ("show", "<id>"),
     ("conflicts", "--state open"),
@@ -347,15 +347,18 @@ const CLI_EXAMPLE_ARGS: [(&str, &str); 10] = [
     ("train", "--dry-run"),
     ("train_cancel", "<job_id>"),
     ("evaluate", "--dataset <dataset_version>"),
+    ("affected", "<source-id>"),
+    ("sweep", "--dry-run"),
 ];
 
 /// The actions whose MCP call takes `dryRun` to report without writing
-/// (the MCP schema of `ax_learned_memory`; `train` from P12-R03 on).
-const MCP_DRY_RUN: [&str; 3] = ["consolidate", "dataset_build", "train"];
+/// (the MCP schema of `ax_learned_memory`; `train` from P12-R03 on, `sweep`
+/// from P14 on).
+const MCP_DRY_RUN: [&str; 4] = ["consolidate", "dataset_build", "train", "sweep"];
 
 /// What an action does beyond reading or writing, where an agent needs to
 /// know it. Transport-neutral: no action, tool or route is named here.
-const ACTION_NOTES: [(&str, &str); 4] = [
+const ACTION_NOTES: [(&str, &str); 6] = [
     ("resolve", "records a decision a person made"),
     (
         "train",
@@ -368,6 +371,14 @@ const ACTION_NOTES: [(&str, &str); 4] = [
     (
         "hardware",
         "reports this machine and why training would be off",
+    ),
+    (
+        "affected",
+        "lists the ids of what was derived from one source, never its text",
+    ),
+    (
+        "sweep",
+        "invalidates what depends on deleted or revoked sources, revokes those datasets and their draft adapters, and purges past retention; no model exists yet, so none is retrained",
     ),
 ];
 

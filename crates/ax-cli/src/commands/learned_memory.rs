@@ -28,6 +28,11 @@
 //! text is never printed. `--allow-unsupported-hardware` is an operator
 //! override of this local CLI only; no MCP action accepts it.
 //!
+//! `affected <source-id>` and `sweep [--dry-run]` (P14 decision 4) are the
+//! deletion contract's lineage read (ids only) and run (counts; the model
+//! step is deferred). `train` and its dry run are refused on a Replica and
+//! while the replication role cannot be read (P14 decision 10).
+//!
 //! The local CLI calls as [`ServiceCaller::local`], without a principal:
 //! ax records no memory author, so there is no local identity to carry, and
 //! a record derived from a private memory is shown to nobody until per-user
@@ -37,7 +42,7 @@ use std::path::Path;
 
 use ax_knowledge::service::{self, ServiceCaller};
 use ax_knowledge::{ConflictState, KnowledgeError, KnowledgeStatus, KnowledgeType, RunOptions};
-use ax_mcp::tools::ErrorCode;
+use ax_mcp::tools::{refuse_training_on_replica, ErrorCode, TrainingAdapterStep};
 use ax_training::service as training;
 use ax_training::{CancelToken, RunHooks, RunObserver, RunUpdate, TrainingError};
 use clap::Subcommand;
@@ -196,6 +201,21 @@ pub enum LearnedMemoryCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
+    /// The ids of the records, reflections, datasets and draft adapters that depend on one source (never text)
+    Affected {
+        /// The source as <kind>:<id> (memory, spec_revision, plan_revision, code_relationship or session_outcome)
+        source_id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Apply the deletion contract: consolidate, revoke datasets and mark their draft adapters, purge past retention, VACUUM
+    Sweep {
+        /// Report what would change without writing anything
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -267,9 +287,10 @@ pub enum ConflictsAction {
 }
 
 /// A training error as a coded CLI error: the training layer uses the
-/// knowledge layer's codes.
+/// knowledge layer's codes (`revoked` is `prohibited`,
+/// `TrainingError::surface_code`).
 fn training_error(error: TrainingError) -> String {
-    match ErrorCode::from_knowledge_code(error.code()) {
+    match ErrorCode::from_knowledge_code(error.surface_code()) {
         Some(code) => crate::coded_error(code, error),
         None => error.to_string(),
     }
@@ -464,7 +485,99 @@ pub async fn run(command: LearnedMemoryCommand) -> Result<(), String> {
                 .map_err(training_error)?;
             print(json, &result, || feasibility_text(&result))
         }
+        LearnedMemoryCommand::Affected { source_id, json } => {
+            let ax = open_project(&root).await?;
+            let step = TrainingAdapterStep::current();
+            let found = service::affected(&root, ax.db_pool(), &source_id, Some(&step), &caller)
+                .await
+                .map_err(knowledge_error)?;
+            print(json, &found, || affected_text(&found))
+        }
+        LearnedMemoryCommand::Sweep { dry_run, json } => {
+            let ax = open_project(&root).await?;
+            let step = TrainingAdapterStep::current();
+            let swept = service::sweep(&root, ax.db_pool(), dry_run, Some(&step), &caller)
+                .await
+                .map_err(knowledge_error)?;
+            print(json, &swept, || sweep_text(&swept))
+        }
     }
+}
+
+/// `affected`: per kind the count and the ids (ids only, never text).
+fn affected_text(found: &service::AffectedResult) -> String {
+    let mut out = format!("{} depends on:", found.source_id);
+    for (kind, ids) in [
+        ("records", found.records.as_slice()),
+        ("reflections", found.reflections.as_slice()),
+        ("datasets", found.datasets.as_slice()),
+        ("draft adapters", found.adapters.as_slice()),
+    ] {
+        out.push_str(&format!("\n  {kind}: {}", ids.len()));
+        for id in ids {
+            out.push_str(&format!("\n    {id}"));
+        }
+    }
+    if !found.adapters_checked {
+        out.push_str("\n  draft adapters were not checked");
+    }
+    out
+}
+
+/// `sweep`: the counts of each step and the deferred model step.
+fn sweep_text(swept: &service::SweepResult) -> String {
+    let mut out = String::from(if swept.dry_run {
+        "dry run: nothing was written"
+    } else {
+        "swept"
+    });
+    if let Some(note) = &swept.note {
+        out.push_str(&format!("\n  {note}"));
+    }
+    if let Some(run) = &swept.consolidate {
+        out.push_str(&format!(
+            "\n  consolidate: {} invalidated, {} quarantined, {} purged after retention",
+            run.invalidated, run.quarantined, run.purged
+        ));
+    }
+    if let Some(regeneration) = &swept.regeneration {
+        out.push_str(&format!(
+            "\n  datasets: {} reflections invalidated, {} datasets revoked, {} item folders deleted, {} reflections purged",
+            regeneration.reflections_invalidated,
+            regeneration.datasets_revoked.len(),
+            swept.revoked_items_deleted,
+            swept.reflections_purged
+        ));
+        for version in &regeneration.datasets_revoked {
+            out.push_str(&format!("\n    revoked {version}"));
+        }
+    }
+    if let Some(adapters) = &swept.adapters {
+        out.push_str(&format!(
+            "\n  adapters: {} marked revoked, {} already revoked, {} unreadable",
+            adapters.revoked.len(),
+            adapters.already_revoked,
+            adapters.unreadable
+        ));
+    }
+    out.push_str(&format!(
+        "\n  records purged after retention: {}",
+        swept.records_purged
+    ));
+    if let Some(vacuum) = &swept.vacuum {
+        out.push_str(&format!(
+            "\n  vacuum: knowledge store {} -> {} bytes",
+            vacuum.knowledge.bytes_before, vacuum.knowledge.bytes_after
+        ));
+        if let Some(reflections) = &vacuum.reflections {
+            out.push_str(&format!(
+                ", reflections store {} -> {} bytes",
+                reflections.bytes_before, reflections.bytes_after
+            ));
+        }
+    }
+    out.push_str(&format!("\n  model: {}", swept.model));
+    out
 }
 
 /// `train` without a subcommand: a dry run, or a job run to its end in
@@ -478,6 +591,9 @@ async fn run_train(
     allow_unsupported_hardware: bool,
     json: bool,
 ) -> Result<(), String> {
+    // P14 decision 10: no training on a Replica, nor while the role cannot
+    // be read; the dry run included.
+    refuse_training_on_replica().await.map_err(training_error)?;
     let ax = open_project(root).await?;
     if dry_run {
         let plan = training::train_plan(
@@ -1194,6 +1310,9 @@ fn status_text(report: &ax_knowledge::StatusReport) -> String {
             }
         }
     }
+    if let Some(replication) = &report.replication {
+        out.push_str(&replication_text(replication));
+    }
     let limits = &report.limits;
     out.push_str(&format!(
         "\nlimits: {} records, {} bytes, invalidated kept {} days, batches of {}",
@@ -1205,6 +1324,24 @@ fn status_text(report: &ax_knowledge::StatusReport) -> String {
     for warning in &report.warnings {
         out.push_str(&format!("\nwarning: {warning}"));
     }
+    out
+}
+
+/// The binding and the replica lease (P14 decisions 5 and 6): ids and
+/// states only.
+fn replication_text(replication: &service::ReplicationView) -> String {
+    let mut out = match (&replication.cluster, &replication.project) {
+        (Some(cluster), Some(project)) => format!(
+            "\nreplication: {} of {project} in {cluster}",
+            replication.role.as_deref().unwrap_or("node")
+        ),
+        _ => "\nreplication: not bound".to_string(),
+    };
+    out.push_str(&format!(
+        "\n  replica lease: {} ({} days)",
+        replication.lease.as_str(),
+        replication.lease_days
+    ));
     out
 }
 
@@ -1307,6 +1444,13 @@ fn list_text(page: &service::ListResult) -> String {
             "
 hidden from you: {} (readable by their owner only)",
             page.hidden
+        ));
+    }
+    if page.stale_sources > 0 {
+        out.push_str(&format!(
+            "
+without text because a source is gone: {} (`ax learned-memory sweep` invalidates them)",
+            page.stale_sources
         ));
     }
     if let Some(next) = &page.next {
@@ -1507,6 +1651,173 @@ mod tests {
             parse(&["feasibility"]).expect("feasibility"),
             LearnedMemoryCommand::Feasibility { json: false }
         ));
+    }
+
+    /// P14 decision 4: `affected <source-id>` and `sweep [--dry-run]` parse,
+    /// print the service's answers as they are with `--json` (ids and
+    /// counts, the model step deferred), and their texts hold no statement.
+    #[test]
+    fn affected_and_sweep_json_shape() {
+        match parse(&["affected", "memory:m1", "--json"]).expect("affected") {
+            LearnedMemoryCommand::Affected { source_id, json } => {
+                assert_eq!(source_id, "memory:m1");
+                assert!(json);
+            }
+            _ => panic!("not affected"),
+        }
+        assert!(parse(&["affected"]).is_err(), "the source id is required");
+        match parse(&["sweep", "--dry-run"]).expect("sweep") {
+            LearnedMemoryCommand::Sweep { dry_run, json } => assert!(dry_run && !json),
+            _ => panic!("not sweep"),
+        }
+        assert!(matches!(
+            parse(&["sweep", "--json"]).expect("sweep"),
+            LearnedMemoryCommand::Sweep {
+                dry_run: false,
+                json: true
+            }
+        ));
+        assert_eq!(
+            deferred_message(&line("ax learned-memory affected x")),
+            None
+        );
+        assert_eq!(deferred_message(&line("ax learned-memory sweep")), None);
+
+        let found = service::AffectedResult {
+            source_id: "memory:m1".into(),
+            project_key: Some("p".into()),
+            records: vec!["knw_a".into()],
+            reflections: vec!["rfl_a".into()],
+            datasets: vec!["ds_a".into()],
+            adapters: vec!["adp_a".into()],
+            adapters_checked: true,
+        };
+        let value = serde_json::to_value(&found).expect("json");
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "adapters",
+                "adapters_checked",
+                "datasets",
+                "project_key",
+                "records",
+                "reflections",
+                "source_id"
+            ]
+        );
+        let text = affected_text(&found);
+        for id in ["knw_a", "rfl_a", "ds_a", "adp_a"] {
+            assert!(text.contains(id), "{text}");
+        }
+        assert!(text.contains("draft adapters: 1"), "{text}");
+
+        let swept = service::SweepResult {
+            dry_run: true,
+            project_key: Some("p".into()),
+            consolidate: None,
+            regeneration: Some(ax_knowledge::RegenerationReport {
+                reflections_invalidated: 2,
+                datasets_revoked: vec!["ds_a".into()],
+                ..ax_knowledge::RegenerationReport::default()
+            }),
+            revoked_items_deleted: 1,
+            reflections_purged: 0,
+            adapters: Some(service::AdapterSweep {
+                revoked: vec!["adp_a".into()],
+                already_revoked: 1,
+                unreadable: 0,
+            }),
+            records_purged: 3,
+            vacuum: None,
+            model: service::SWEEP_MODEL_STEP.into(),
+            note: None,
+        };
+        let value = serde_json::to_value(&swept).expect("json");
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "adapters",
+                "consolidate",
+                "dry_run",
+                "model",
+                "note",
+                "project_key",
+                "records_purged",
+                "reflections_purged",
+                "regeneration",
+                "revoked_items_deleted",
+                "vacuum"
+            ]
+        );
+        assert_eq!(value["model"], "deferred (OD-26)");
+        let text = sweep_text(&swept);
+        assert!(text.starts_with("dry run"), "{text}");
+        assert!(text.contains("1 datasets revoked"), "{text}");
+        assert!(
+            text.contains("1 marked revoked, 1 already revoked"),
+            "{text}"
+        );
+        assert!(text.contains("records purged after retention: 3"), "{text}");
+        assert!(text.contains("model: deferred (OD-26)"), "{text}");
+    }
+
+    /// P14 decision 4 and 10: the exit status of `sweep` (and `affected`)
+    /// follows the knowledge code (off: prohibited; another run: conflict;
+    /// a bad source id: invalid; storage: internal), and the training
+    /// refusals (a Replica, a revoked adapter) exit as prohibited.
+    #[test]
+    fn sweep_exit_codes() {
+        let status = |error: String| crate::error_exit(&error).0;
+        for (error, code) in [
+            (
+                KnowledgeError::Prohibited("off".into()),
+                ErrorCode::Prohibited,
+            ),
+            (KnowledgeError::Busy("a run".into()), ErrorCode::Conflict),
+            (
+                KnowledgeError::Invalid("sourceId".into()),
+                ErrorCode::Invalid,
+            ),
+            (KnowledgeError::Storage("disk".into()), ErrorCode::Internal),
+            (KnowledgeError::Io("disk".into()), ErrorCode::Internal),
+        ] {
+            let what = error.to_string();
+            assert_eq!(
+                status(knowledge_error(error)),
+                code.cli_exit_code(),
+                "{what}"
+            );
+        }
+        for error in [
+            TrainingError::Prohibited(training::REPLICA_REFUSAL_TEXT.into()),
+            TrainingError::Prohibited(training::ROLE_UNKNOWN_TEXT.into()),
+            TrainingError::Revoked("adapter revoked".into()),
+        ] {
+            let what = error.to_string();
+            assert_eq!(
+                status(training_error(error)),
+                ErrorCode::Prohibited.cli_exit_code(),
+                "{what}"
+            );
+        }
+        assert_ne!(
+            ErrorCode::Prohibited.cli_exit_code(),
+            ErrorCode::Conflict.cli_exit_code()
+        );
     }
 
     #[test]

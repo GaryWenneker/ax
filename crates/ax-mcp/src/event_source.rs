@@ -134,8 +134,9 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
                         | "train_status"
                         | "feasibility"
                         | "list"
+                        | "affected"
                 )
-            ) || (action == Some("dataset_build")
+            ) || (matches!(action, Some("dataset_build" | "sweep"))
                 && args.get("dryRun").and_then(Value::as_bool) == Some(true))
         }
         _ => false,
@@ -223,6 +224,15 @@ mod tests {
             // P13: the paged record list and the instruction check read.
             ("ax_learned_memory", json!({"action": "list", "limit": 10})),
             ("ax_seeding", json!({"action": "instructions"})),
+            // P14: the lineage read and a sweep preview.
+            (
+                "ax_learned_memory",
+                json!({"action": "affected", "sourceId": "memory:m1"}),
+            ),
+            (
+                "ax_learned_memory",
+                json!({"action": "sweep", "dryRun": true}),
+            ),
         ] {
             assert!(read_only_call(name, &args), "{name} {args}");
         }
@@ -263,6 +273,7 @@ mod tests {
                 json!({"action": "train_cancel", "job": "job_1"}),
             ),
             ("ax_learned_memory", json!({"action": "evaluate"})),
+            ("ax_learned_memory", json!({"action": "sweep"})),
             ("ax_preflight", json!({})),
             ("ax_stash", json!({})),
             ("ax_future_tool", json!({})),

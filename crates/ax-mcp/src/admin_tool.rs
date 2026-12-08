@@ -54,15 +54,49 @@ pub const ADMIN_SUBJECT: &str = "admin";
 const SEEDING_DRY_RUN_ACTIONS: [&str; 3] = ["import", "remove_internal", "repair"];
 
 /// The `ax_learned_memory` actions whose successful call writes an audit row
-/// (P13 plan decision 5, OD-35 answer 4).
-pub const LEARNED_MEMORY_AUDITED: [&str; 6] = [
+/// (P13 plan decision 5, OD-35 answer 4), and `sweep` (P14 decision 4).
+/// `affected` reads, so it has none.
+pub const LEARNED_MEMORY_AUDITED: [&str; 7] = [
     "consolidate",
     "resolve",
     "dataset_build",
     "train",
     "train_cancel",
     "evaluate",
+    "sweep",
 ];
+
+/// The counts of a `sweep` answer its audit row keeps (P14 decision 4):
+/// `(row key, path in the answer)`. A number, or the length of an id list;
+/// never an id or a text.
+const SWEEP_COUNTS: [(&str, &str); 7] = [
+    ("records_invalidated", "/consolidate/invalidated"),
+    (
+        "reflections_invalidated",
+        "/regeneration/reflections_invalidated",
+    ),
+    ("datasets_revoked", "/regeneration/datasets_revoked"),
+    ("item_dirs_deleted", "/revoked_items_deleted"),
+    ("reflections_purged", "/reflections_purged"),
+    ("adapters_revoked", "/adapters/revoked"),
+    ("records_purged", "/records_purged"),
+];
+
+/// The counts of a `sweep` answer: [`SWEEP_COUNTS`], each a whole number
+/// (0 when the answer has none).
+fn sweep_counts(answer: Option<&Value>) -> Map<String, Value> {
+    SWEEP_COUNTS
+        .iter()
+        .map(|(key, pointer)| {
+            let count = match answer.and_then(|a| a.pointer(pointer)) {
+                Some(Value::Array(ids)) => ids.len() as u64,
+                Some(value) => value.as_u64().unwrap_or(0),
+                None => 0,
+            };
+            ((*key).to_owned(), json!(count))
+        })
+        .collect()
+}
 
 /// Most setting keys one row names.
 const MAX_KEYS: usize = 64;
@@ -285,11 +319,12 @@ fn known_action(name: &str, args: &Value) -> &'static str {
 /// - `ax_settings set`: the changed keys, never the values;
 /// - `ax_seeding` writes: the action;
 /// - the six `ax_learned_memory` admin actions: the action and the job,
-///   dataset or conflict id (an id-shaped value only), never a dry run.
+///   dataset or conflict id (an id-shaped value only), never a dry run;
+/// - `ax_learned_memory` `sweep` (P14): the action and its counts only.
 ///
 /// `answer` is the tool's `structuredContent`, read only for the id of a
-/// job `train` started. The caller decides which calls write
-/// (`remote::server`); this function only shapes the row.
+/// job `train` started and the counts of a `sweep`. The caller decides
+/// which calls write (`remote::server`); this function only shapes the row.
 pub fn write_entry(
     name: &str,
     args: &Value,
@@ -342,6 +377,15 @@ pub fn write_entry(
                     .filter(|text| is_id(text))
                     .map(str::to_owned)
             };
+            if action == "sweep" {
+                // Counts only: no argument and no id of the answer.
+                details.insert("counts".into(), Value::Object(sweep_counts(answer)));
+                return Some(AuditEntry {
+                    subject_type,
+                    event: format!("{subject_type}.{action}"),
+                    details: Value::Object(details),
+                });
+            }
             if let Some(job) = id(args.get("job"))
                 .or_else(|| answer.and_then(|a| id(a.get("job_id")).or_else(|| id(a.get("jobId")))))
             {
@@ -851,6 +895,102 @@ mod tests {
             write_entry("ax_learned_memory", &json!({"action": "status"}), None, "p").is_none()
         );
         assert!(write_entry("ax_remember", &json!({"action": "save"}), None, "p").is_none());
+    }
+
+    /// P14 decision 4 (T14): a `sweep` leaves one row with the action and
+    /// its counts, never an argument, an id or a text of the answer; a dry
+    /// run and `affected` (a read) leave none, and a refused `affected` is
+    /// still named in a `denied` row by its known action only.
+    #[test]
+    fn sweep_writes_an_audit_row_with_counts_only() {
+        let secret = "Invoices are issued monthly in euros.";
+        assert!(LEARNED_MEMORY_AUDITED.contains(&"sweep"));
+        assert!(!LEARNED_MEMORY_AUDITED.contains(&"affected"));
+        let answer = json!({
+            "dry_run": false,
+            "project_key": "key_secret_project",
+            "consolidate": {"run_id": "run_1", "invalidated": 3},
+            "regeneration": {
+                "reflections_invalidated": 2,
+                "datasets_revoked": ["ds_a", "ds_b"]
+            },
+            "revoked_items_deleted": 4,
+            "reflections_purged": 1,
+            "adapters": {"revoked": ["adp_1"], "already_revoked": 5, "unreadable": 0},
+            "records_purged": 6,
+            "model": "deferred (OD-26)",
+            "note": secret,
+            "text": secret
+        });
+        let args =
+            json!({"action": "sweep", "sourceId": "memory:m1", "version": "ds_a", "note": secret});
+        let row = write_entry("ax_learned_memory", &args, Some(&answer), "p").unwrap();
+        assert_eq!(row.event, "learned_memory.sweep");
+        assert_eq!(
+            row.details,
+            json!({
+                "project": "p",
+                "action": "sweep",
+                "counts": {
+                    "records_invalidated": 3,
+                    "reflections_invalidated": 2,
+                    "datasets_revoked": 2,
+                    "item_dirs_deleted": 4,
+                    "reflections_purged": 1,
+                    "adapters_revoked": 1,
+                    "records_purged": 6
+                }
+            })
+        );
+        let text = row.details.to_string();
+        for leaked in [
+            secret,
+            "ds_a",
+            "adp_1",
+            "memory:m1",
+            "key_secret_project",
+            "run_1",
+        ] {
+            assert!(!text.contains(leaked), "{leaked}: {text}");
+        }
+        // A sweep without a store answers no counts: zeros.
+        let empty = write_entry(
+            "ax_learned_memory",
+            &json!({"action": "sweep"}),
+            Some(&json!({"dry_run": false, "consolidate": null, "adapters": null})),
+            "p",
+        )
+        .unwrap();
+        assert!(empty.details["counts"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|count| count == &json!(0)));
+        // No row for a dry run or for `affected`.
+        assert!(write_entry(
+            "ax_learned_memory",
+            &json!({"action": "sweep", "dryRun": true}),
+            Some(&answer),
+            "p"
+        )
+        .is_none());
+        assert!(write_entry(
+            "ax_learned_memory",
+            &json!({"action": "affected", "sourceId": "memory:m1"}),
+            None,
+            "p"
+        )
+        .is_none());
+        let denied = denied_entry(
+            "ax_learned_memory",
+            &json!({"action": "affected", "sourceId": secret}),
+            "p",
+        )
+        .unwrap();
+        assert_eq!(
+            denied.details,
+            json!({"project": "p", "action": "affected"})
+        );
     }
 
     /// P13-C01 (SV-F01): a seeding dry run that wrote nothing has no row,

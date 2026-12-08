@@ -1941,7 +1941,10 @@ mod tests {
         // A read-only tool has GET and POST; a writing one POST only.
         assert!(paths[&generic("ax_status")].get("get").is_some());
         assert!(paths[&generic("ax_remember")].get("get").is_none());
-        // The learned-memory GET lists the read actions only.
+        // The learned-memory GET lists the registry's reads only: those
+        // with any project grant, then `affected` (P14 decision 4: a read
+        // the admin grant decides, so it stays out of
+        // `LEARNED_MEMORY_READ_ACTIONS`).
         let get = &paths[&generic("ax_learned_memory")]["get"];
         let action = get["parameters"]
             .as_array()
@@ -1955,7 +1958,10 @@ mod tests {
             .iter()
             .filter_map(Value::as_str)
             .collect();
-        assert_eq!(actions, crate::tools::LEARNED_MEMORY_READ_ACTIONS);
+        let mut expected = crate::tools::LEARNED_MEMORY_READ_ACTIONS.to_vec();
+        expected.push("affected");
+        assert_eq!(actions, expected);
+        assert!(!actions.contains(&"sweep"), "{actions:?}");
         // ax_remember takes the Idempotency-Key header.
         let post = &paths[&generic("ax_remember")]["post"];
         assert!(post["parameters"]

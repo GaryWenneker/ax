@@ -86,7 +86,12 @@ use std::path::{Component, Path, PathBuf};
 ///   view; CLI `ax admin`, REST by the generic route), and the remote note
 ///   counts one more admin tool. An unmodified v2 block or file is
 ///   refreshed; an edited one is kept.
-pub const INSTRUCTIONS_VERSION: u32 = 3;
+/// - 4: P14 (plan decision 4): the generated Learned Memory texts name the
+///   admin actions `affected` and `sweep` (CLI `ax learned-memory affected
+///   <source-id>` and `ax learned-memory sweep --dry-run`), with `sweep`
+///   among the dry-run actions. An unmodified v3 block or file is
+///   refreshed; an edited one is kept.
+pub const INSTRUCTIONS_VERSION: u32 = 4;
 
 const STAMP_PREFIX: &str = "<!-- ax:instructions v=";
 const STAMP_SHA: &str = " sha=";

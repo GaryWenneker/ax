@@ -367,6 +367,115 @@ async fn learned_memory_reads_need_a_grant_and_consolidate_needs_admin() {
     );
 }
 
+/// One request on the generic REST route of `ax_learned_memory`: a GET with
+/// `query`, or a POST with `args` as its body.
+async fn rest_learned_memory(
+    app: &Router,
+    secret: &str,
+    query: Option<&str>,
+    args: Option<Value>,
+) -> (StatusCode, Value) {
+    let path = "/v1/projects/alpha/tools/ax_learned_memory";
+    let request = match (query, args) {
+        (Some(query), _) => axum::http::Request::get(format!("{path}?{query}"))
+            .header("authorization", format!("Bearer {secret}"))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+        (None, args) => axum::http::Request::post(path)
+            .header("authorization", format!("Bearer {secret}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                args.unwrap_or_else(|| json!({})).to_string(),
+            ))
+            .unwrap(),
+    };
+    let response = tower::ServiceExt::oneshot(app.clone(), request)
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// P14-R07 (plan decision 4, OD-37 answer 13): `affected` (a read) and
+/// `sweep` (a write, also as a dry run) need the admin grant over remote
+/// MCP and the generic REST route alike. Without it the gate refuses
+/// (`unauthorised` over REST); with it the call reaches the service, which
+/// answers `prohibited` while learned memory is off.
+#[tokio::test]
+async fn affected_needs_admin_over_mcp_and_rest() {
+    let (_dir, app) = fixture().await;
+    let calls = [
+        json!({"action": "affected", "sourceId": "memory:m1"}),
+        json!({"action": "sweep"}),
+        json!({"action": "sweep", "dryRun": true}),
+    ];
+    for args in &calls {
+        for secret in [CONTEXT_KEY, WRITE_KEY] {
+            let session = open(&app, "alpha", secret).await;
+            let (status, body) = call(
+                &app,
+                "alpha",
+                secret,
+                &session,
+                "ax_learned_memory",
+                args.clone(),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{args} with the {}",
+                grant(secret)
+            );
+            assert_eq!(body["error"], "Tool is unavailable remotely", "{args}");
+            let (status, rest) = rest_learned_memory(&app, secret, None, Some(args.clone())).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "REST {args} with the {}: {rest}",
+                grant(secret)
+            );
+            assert_eq!(rest["error"]["code"], "unauthorised", "{args}: {rest}");
+        }
+        let session = open(&app, "alpha", ADMIN_KEY).await;
+        let (status, body) = call(
+            &app,
+            "alpha",
+            ADMIN_KEY,
+            &session,
+            "ax_learned_memory",
+            args.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{args}: {body}");
+        assert_eq!(
+            ax_mcp::tools::reply_error_code("ax_learned_memory", &body["result"]),
+            Some(ax_mcp::tools::ErrorCode::Prohibited),
+            "{args}: {body}"
+        );
+        let (status, rest) = rest_learned_memory(&app, ADMIN_KEY, None, Some(args.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "REST {args}: {rest}");
+        assert_eq!(rest["error"]["code"], "prohibited", "{args}: {rest}");
+    }
+    // `affected` reads, so the GET of the generic route offers it; the
+    // grant still decides.
+    let query = "action=affected&sourceId=memory:m1";
+    for secret in [CONTEXT_KEY, WRITE_KEY] {
+        let (status, rest) = rest_learned_memory(&app, secret, Some(query), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{rest}");
+        assert_eq!(rest["error"]["code"], "unauthorised", "{rest}");
+    }
+    let (status, rest) = rest_learned_memory(&app, ADMIN_KEY, Some(query), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{rest}");
+    assert_eq!(rest["error"]["code"], "prohibited", "{rest}");
+}
+
 /// P08-R06/SV-F14: the training reads a read grant reaches remotely
 /// (`hardware`, `train_status`, `feasibility`) answer without a local path
 /// (the projects' directory, the isolated ax home) and without a trainer

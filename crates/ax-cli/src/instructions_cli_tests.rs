@@ -244,6 +244,9 @@ fn every_command_the_instructions_name_is_in_the_clap_tree() {
             "ax learned-memory train cancel <job_id>",
             "ax learned-memory evaluate --dataset <dataset_version>",
             "ax learned-memory feasibility",
+            // P14-R07: and the deletion contract's lineage read and run.
+            "ax learned-memory affected <source-id>",
+            "ax learned-memory sweep --dry-run",
         ] {
             assert!(
                 checked.contains(expected),

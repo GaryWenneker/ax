@@ -2162,7 +2162,10 @@ fn admin_call_mutates(name: &str, args: &Value) -> bool {
 fn learned_memory_mutates(args: &Value) -> bool {
     match args.get("action").and_then(Value::as_str) {
         Some("consolidate" | "resolve" | "train" | "train_cancel" | "evaluate") => true,
-        Some("dataset_build") => args.get("dryRun").and_then(Value::as_bool) != Some(true),
+        // P14 decision 4: a sweep consolidates, revokes and vacuums.
+        Some("dataset_build" | "sweep") => {
+            args.get("dryRun").and_then(Value::as_bool) != Some(true)
+        }
         _ => false,
     }
 }
@@ -2189,8 +2192,11 @@ fn audited_admin_write(name: &str, args: &Value) -> bool {
     match name {
         "ax_settings" => args.get("action").and_then(Value::as_str) == Some("set"),
         "ax_seeding" => seeding_writes(args),
+        // An admin action that writes: `affected` reads (P14 decision 4), so
+        // neither it nor its refusal is an admin write.
         LEARNED_MEMORY => {
             crate::tools::learned_memory_admin(args)
+                && crate::tools::learned_memory_writes(args)
                 && args.get("dryRun").and_then(Value::as_bool) != Some(true)
         }
         _ => false,
@@ -2292,8 +2298,11 @@ fn client_tool_permitted(
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
         "ax_memory_manage" => "memory:read",
         // The admin grant decides consolidate, resolve, dataset_build, train,
-        // train_cancel and evaluate afterwards; a client token never holds it.
-        "ax_learned_memory" if crate::tools::learned_memory_admin(args) => "memory:write",
+        // train_cancel, evaluate, affected and sweep afterwards; a client
+        // token never holds it. The scope follows the registry's write
+        // (`memory:read` for `affected`, P14-R01); an unknown action needs
+        // `memory:write` (fail closed).
+        "ax_learned_memory" if crate::tools::learned_memory_writes(args) => "memory:write",
         "ax_learned_memory" => "memory:read",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
             "share:write"
@@ -5054,6 +5063,35 @@ mod registry_tier_tests {
                 "{action}"
             );
         }
+        // P14 decision 4: `affected` reads but needs the admin grant (client
+        // scope `memory:read`, as the registry derives it); `sweep` writes,
+        // runs alone on the project unless it is a dry run, and is the
+        // audited one.
+        for action in ["affected", "sweep"] {
+            let args = json!({ "action": action });
+            for write in [false, true] {
+                assert!(!tool_permitted(name, &args, write), "{action}");
+            }
+            assert!(
+                !crate::tools::LEARNED_MEMORY_READ_ACTIONS.contains(&action),
+                "{action}"
+            );
+        }
+        let reader = client(&["memory:read"]);
+        let writer = client(&["memory:write"]);
+        let affected = json!({"action": "affected", "sourceId": "memory:m1"});
+        assert!(client_tool_permitted(Some(&reader), name, &affected));
+        assert!(!client_tool_permitted(Some(&client(&[])), name, &affected));
+        assert!(!admin_call_mutates(name, &affected));
+        assert!(!audited_admin_write(name, &affected));
+        let sweep = json!({"action": "sweep"});
+        let dry_sweep = json!({"action": "sweep", "dryRun": true});
+        assert!(!client_tool_permitted(Some(&reader), name, &sweep));
+        assert!(client_tool_permitted(Some(&writer), name, &sweep));
+        assert!(admin_call_mutates(name, &sweep));
+        assert!(!admin_call_mutates(name, &dry_sweep));
+        assert!(audited_admin_write(name, &sweep));
+        assert!(!audited_admin_write(name, &dry_sweep));
     }
 
     /// P02-I-F003: the client scope of `ax_intelligence` is explicit, and a

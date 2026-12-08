@@ -1063,11 +1063,12 @@ impl ErrorCode {
     /// (`ax_knowledge::KnowledgeError::code()`). There is no `not_found`
     /// code: an unknown record or conflict id is a wrong argument
     /// (`invalid`). Another run holding the project lock is `conflict`; a
-    /// quota is a refusal by configuration (`prohibited`). `None` for a
-    /// string it does not know.
+    /// quota is a refusal by configuration (`prohibited`), and so is a
+    /// revoked draft adapter (`revoked`, `ax_training::TrainingError`, P14
+    /// decision 9). `None` for a string it does not know.
     pub fn from_knowledge_code(code: &str) -> Option<ErrorCode> {
         Some(match code {
-            "prohibited" | "quota" => Self::Prohibited,
+            "prohibited" | "quota" | "revoked" => Self::Prohibited,
             "unauthorised" => Self::Unauthorised,
             "invalid" | "not_found" => Self::Invalid,
             "busy" => Self::Conflict,
@@ -1253,6 +1254,7 @@ mod tests {
             ("not_found", ErrorCode::Invalid),
             ("busy", ErrorCode::Conflict),
             ("quota", ErrorCode::Prohibited),
+            ("revoked", ErrorCode::Prohibited),
             ("storage", ErrorCode::Internal),
             ("io", ErrorCode::Internal),
         ] {

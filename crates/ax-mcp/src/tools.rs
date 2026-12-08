@@ -7112,6 +7112,187 @@ pub fn learned_memory_admin(args: &Value) -> bool {
         .is_some_and(|action| LEARNED_MEMORY_READ_ACTIONS.contains(&action))
 }
 
+/// Whether an `ax_learned_memory` call may change state, from the registry
+/// action table (`ActionSpec::writes_state`): `sweep` and the other writes
+/// do, `affected` and the other reads do not. A call without a known action
+/// counts as a write (fail closed). The remote client scope and the admin
+/// log follow it; who may call is decided apart ([`learned_memory_admin`]:
+/// `affected` reads but needs the admin grant, P14 decision 4).
+pub fn learned_memory_writes(args: &Value) -> bool {
+    let spec = args
+        .get("action")
+        .and_then(Value::as_str)
+        .and_then(|action| {
+            ax_remote_client::capability::actions::LEARNED_MEMORY_ACTIONS
+                .iter()
+                .find(|spec| spec.name == action)
+        });
+    match spec {
+        Some(spec) => spec.writes_state(),
+        None => true,
+    }
+}
+
+/// The adapter step of `affected` and `sweep` (P14 decisions 4 and 9) over
+/// `ax_training::service`, shared by the MCP tool and `ax learned-memory`:
+/// `adapters_for` lists the draft adapters of the datasets that carry no
+/// revocation marker yet (a dry run of the marking), and `revoke` marks
+/// them. Ids and counts only. ax-knowledge keeps no ax-training dependency,
+/// so the surface passes this step in.
+pub struct TrainingAdapterStep {
+    locations: ax_knowledge::Locations,
+}
+
+impl TrainingAdapterStep {
+    /// The step over the machine's own learned-memory root.
+    pub fn current() -> Self {
+        Self::at(ax_knowledge::Locations::current())
+    }
+
+    /// The step over `locations` (tests pass their own).
+    pub fn at(locations: ax_knowledge::Locations) -> Self {
+        Self { locations }
+    }
+}
+
+impl ax_knowledge::service::AdapterStep for TrainingAdapterStep {
+    fn adapters_for(
+        &self,
+        project: &ax_knowledge::ProjectKey,
+        datasets: &std::collections::BTreeSet<String>,
+    ) -> ax_knowledge::Result<Vec<String>> {
+        ax_training::service::revoke_adapters_in(&self.locations, project, datasets, true)
+            .map(|report| report.revoked)
+            .map_err(training_to_knowledge)
+    }
+
+    fn revoke(
+        &self,
+        project: &ax_knowledge::ProjectKey,
+        datasets: &std::collections::BTreeSet<String>,
+        dry_run: bool,
+    ) -> ax_knowledge::Result<ax_knowledge::service::AdapterSweep> {
+        let report =
+            ax_training::service::revoke_adapters_in(&self.locations, project, datasets, dry_run)
+                .map_err(training_to_knowledge)?;
+        Ok(ax_knowledge::service::AdapterSweep {
+            revoked: report.revoked,
+            already_revoked: u64::try_from(report.already_revoked).unwrap_or(u64::MAX),
+            unreadable: u64::try_from(report.unreadable).unwrap_or(u64::MAX),
+        })
+    }
+}
+
+/// A training error in the knowledge layer's codes: `revoked` is
+/// `prohibited` (`TrainingError::surface_code`), every other code is
+/// itself. The message carries no statement.
+pub fn training_to_knowledge(error: ax_training::TrainingError) -> ax_knowledge::KnowledgeError {
+    use ax_knowledge::KnowledgeError;
+    use ax_training::TrainingError;
+    match error {
+        TrainingError::Prohibited(m) | TrainingError::Revoked(m) => KnowledgeError::Prohibited(m),
+        TrainingError::Unauthorised(m) => KnowledgeError::Unauthorised(m),
+        TrainingError::Invalid(m) => KnowledgeError::Invalid(m),
+        TrainingError::NotFound(m) => KnowledgeError::NotFound(m),
+        TrainingError::Busy(m) => KnowledgeError::Busy(m),
+        TrainingError::Quota(m) => KnowledgeError::Quota(m),
+        TrainingError::Storage(m) => KnowledgeError::Storage(m),
+        TrainingError::Io(m) => KnowledgeError::Io(m),
+    }
+}
+
+/// This machine's replication role as plan decision 10 needs it
+/// (`ax_training::service::role_for_refusal`): the role of the
+/// `local_replication_status` row of the global database; `standalone` when
+/// there is no global database, no such table or no row (no replication
+/// set up, as ax-orchestrator's `replication_role` reads it); `None` when it
+/// cannot be read (refused, fail closed). Opens the database without
+/// creating it.
+pub async fn replication_role_for_training() -> Option<String> {
+    ax_training::service::role_for_refusal(read_replication_role().await)
+}
+
+/// The recorded role, `Ok(None)` without a global database, a
+/// `local_replication_status` table or a row.
+async fn read_replication_role() -> anyhow::Result<Option<String>> {
+    let path = ax_global_db::global_db_path()?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let pool = ax_global_db::open_pool(&path, false).await?;
+    let found = ax_global_db::access::local_replication_status(&pool).await;
+    pool.close().await;
+    match found {
+        Ok(row) => Ok(row.map(|row| row.role)),
+        Err(error) if format!("{error:#}").contains("no such table") => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Plan decision 10 (owner question 7): `train`, and `train` with a dry
+/// run, are `prohibited` on a Replica and while the role cannot be read.
+/// MCP (local and remote, so REST too) and `ax learned-memory train` ask it
+/// before anything else.
+pub async fn refuse_training_on_replica() -> Result<(), ax_training::TrainingError> {
+    let role = replication_role_for_training().await;
+    ax_training::service::refuse_on_replica(role.as_deref())
+}
+
+/// The warning of owner question 6: the remote host serves this project
+/// under another id than the replication project its checkout is bound to.
+/// `None` without a host id (a local call) or without a binding.
+fn host_binding_warning(report: &ax_knowledge::StatusReport, host: Option<&str>) -> Option<String> {
+    let host = host?;
+    let bound = report.replication.as_ref()?.project.as_deref()?;
+    (bound != host).then(|| {
+        format!(
+            "this host serves the project as {host}, but its checkout is bound to replication project {bound}"
+        )
+    })
+}
+
+/// The text of `affected`: counts per kind, never an id list or a text.
+fn affected_text(found: &ax_knowledge::service::AffectedResult) -> String {
+    format!(
+        "{} depends on: {} records, {} reflections, {} datasets, {}.",
+        found.source_id,
+        found.records.len(),
+        found.reflections.len(),
+        found.datasets.len(),
+        if found.adapters_checked {
+            format!("{} draft adapters", found.adapters.len())
+        } else {
+            "draft adapters not checked".to_string()
+        }
+    )
+}
+
+/// The text of `sweep`: counts per step and the deferred model step.
+fn sweep_text(swept: &ax_knowledge::service::SweepResult) -> String {
+    let mut text = format!(
+        "{}: {} records invalidated, {} reflections invalidated, {} datasets revoked, {} item folders deleted, {} reflections and {} records purged, {} adapters marked revoked; model step {}.",
+        if swept.dry_run { "Sweep dry run" } else { "Swept" },
+        swept.consolidate.as_ref().map_or(0, |run| run.invalidated),
+        swept
+            .regeneration
+            .as_ref()
+            .map_or(0, |regeneration| regeneration.reflections_invalidated),
+        swept
+            .regeneration
+            .as_ref()
+            .map_or(0, |regeneration| regeneration.datasets_revoked.len()),
+        swept.revoked_items_deleted,
+        swept.reflections_purged,
+        swept.records_purged,
+        swept.adapters.as_ref().map_or(0, |adapters| adapters.revoked.len()),
+        swept.model
+    );
+    if let Some(note) = &swept.note {
+        text.push_str(&format!(" {note}."));
+    }
+    text
+}
+
 /// A short line for a learned-memory status report. Counts only.
 fn learned_memory_status_text(report: &ax_knowledge::StatusReport) -> String {
     let state = if report.enabled { "on" } else { "off" };
@@ -7146,6 +7327,22 @@ fn learned_memory_status_text(report: &ax_knowledge::StatusReport) -> String {
             }
         }
     }
+    // P14 decisions 5 and 6: the binding and the replica lease, ids and
+    // states only.
+    if let Some(replication) = &report.replication {
+        match (&replication.cluster, &replication.project) {
+            (Some(cluster), Some(project)) => text.push_str(&format!(
+                " Replication: {} of {project} in {cluster}; replica lease {} ({} days).",
+                replication.role.as_deref().unwrap_or("node"),
+                replication.lease.as_str(),
+                replication.lease_days
+            )),
+            _ => text.push_str(&format!(
+                " Replication: replica lease {}.",
+                replication.lease.as_str()
+            )),
+        }
+    }
     for warning in &report.warnings {
         text.push_str(&format!("\nWarning: {warning}"));
     }
@@ -7171,6 +7368,12 @@ fn learned_memory_status_text(report: &ax_knowledge::StatusReport) -> String {
 /// never returned. `train` with `dryRun: true` (P12 decision 6) returns the
 /// plan of `ax learned-memory train --dry-run` (`training::train_plan`: no
 /// job store, lock or process); a remote answer leaves out its local paths.
+/// Both are `prohibited` on a Replica (P14 decision 10).
+///
+/// `affected` and `sweep` (P14 decision 4) run the deletion contract's
+/// lineage read and run with [`TrainingAdapterStep`]; both answer ids and
+/// counts only, and `status` names the replication binding and the replica
+/// lease.
 ///
 /// An operation that is not built (`ax_remote_client::capability::
 /// DEFERRED_OPERATIONS` and `UNSUPPORTED_OPERATIONS`, P12 decision 3) is no
@@ -7227,9 +7430,13 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
     }
     let (text, value) = match action {
         "status" => {
-            let report = service::status(root, Some(pool), &caller)
+            let mut report = service::status(root, Some(pool), &caller)
                 .await
                 .map_err(failed)?;
+            let host = params.get(HOST_PROJECT_ID_ARG).and_then(Value::as_str);
+            if let Some(warning) = host_binding_warning(&report, host) {
+                report.warnings.push(warning);
+            }
             let text = learned_memory_status_text(&report);
             (
                 text,
@@ -7466,6 +7673,9 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
             )
         }
         "train" => {
+            // P14 decision 10: no training on a Replica, nor while the role
+            // cannot be read; the dry run included.
+            refuse_training_on_replica().await.map_err(trained)?;
             // The hardware override is a local CLI flag only (P08-R02).
             for key in ["allowUnsupportedHardware", "allow_unsupported_hardware"] {
                 if params.get(key).is_some() {
@@ -7619,10 +7829,18 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
                 .await
                 .map_err(failed)?;
             let text = format!(
-                "{} records{}{}.",
+                "{} records{}{}{}.",
                 page.records.len(),
                 if page.hidden > 0 {
                     format!(", {} hidden from this caller", page.hidden)
+                } else {
+                    String::new()
+                },
+                if page.stale_sources > 0 {
+                    format!(
+                        ", {} without text because a source is gone (the next sweep invalidates them)",
+                        page.stale_sources
+                    )
                 } else {
                     String::new()
                 },
@@ -7636,9 +7854,35 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
                 serde_json::to_value(page).map_err(|e| e.to_string())?,
             )
         }
+        // P14 decision 4. Both are admin remotely (`learned_memory_admin`:
+        // neither is in `LEARNED_MEMORY_READ_ACTIONS`); the answers hold ids
+        // and counts only.
+        "affected" => {
+            let source_id = required("sourceId")?;
+            let step = TrainingAdapterStep::current();
+            let found = service::affected(root, pool, &source_id, Some(&step), &caller)
+                .await
+                .map_err(failed)?;
+            let text = affected_text(&found);
+            (
+                text,
+                serde_json::to_value(found).map_err(|e| e.to_string())?,
+            )
+        }
+        "sweep" => {
+            let step = TrainingAdapterStep::current();
+            let swept = service::sweep(root, pool, flag("dryRun")?, Some(&step), &caller)
+                .await
+                .map_err(failed)?;
+            let text = sweep_text(&swept);
+            (
+                text,
+                serde_json::to_value(swept).map_err(|e| e.to_string())?,
+            )
+        }
         other => {
             return Err(format!(
-                "unknown action {other}: use status, consolidate, show, conflicts, resolve, dataset_list, dataset_show, dataset_validate, dataset_build, hardware, train, train_status, train_cancel, evaluate, feasibility or list"
+                "unknown action {other}: use status, consolidate, show, conflicts, resolve, dataset_list, dataset_show, dataset_validate, dataset_build, hardware, train, train_status, train_cancel, evaluate, feasibility, list, affected or sweep"
             ))
         }
     };
@@ -10228,6 +10472,228 @@ mod tests {
                 "{args}: {error}"
             );
         }
+    }
+
+    /// P14 decision 10 (owner question 7): `train` and its dry run are
+    /// `prohibited` on a Replica over the local stdio server and for a remote
+    /// caller (remote MCP and REST run the same tool), and while the role
+    /// cannot be read (fail closed). No global database, no table or no row
+    /// is no replication. `ax learned-memory train` asks the same function.
+    #[tokio::test]
+    async fn train_is_prohibited_on_a_replica_over_every_transport() {
+        use ax_training::service::{REPLICA_REFUSAL_TEXT, ROLE_UNKNOWN_TEXT};
+
+        let _env = crate::test_env::exclusive().await;
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".ax")).unwrap();
+        let _home = crate::test_env::EnvVar::set("AX_HOME_DIR", home.path());
+        let global = home.path().join(".ax").join("global.db");
+        let _global = crate::test_env::EnvVar::set("AX_GLOBAL_DB", &global);
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+
+        assert_eq!(
+            replication_role_for_training().await.as_deref(),
+            Some(ax_training::service::STANDALONE_ROLE),
+            "no global database: no replication"
+        );
+        let pool = ax_global_db::open_and_init(&global).await.unwrap();
+        assert_eq!(
+            replication_role_for_training().await.as_deref(),
+            Some(ax_training::service::STANDALONE_ROLE),
+            "no row: no replication"
+        );
+        ax_global_db::access::record_local_node(
+            &pool,
+            "node-r",
+            "replica",
+            Some("https://primary.example"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            replication_role_for_training().await.as_deref(),
+            Some("replica")
+        );
+
+        let calls = [
+            json!({"action": "train"}),
+            json!({"action": "train", "dryRun": true}),
+            json!({"action": "train", "dryRun": true, "version": "ds_x", "seed": 2}),
+        ];
+        for args in &calls {
+            let local = ToolHandler::call_tool(&mut ax, "ax_learned_memory", args.clone())
+                .await
+                .expect_err("refused on a replica");
+            let remote = crate::offline_tool::with_remote_caller(
+                crate::offline_tool::remote_submitter(true, true, None),
+                "admin-principal".to_string(),
+                ToolHandler::call_tool(&mut ax, "ax_learned_memory", args.clone()),
+            )
+            .await
+            .expect_err("refused on a replica, remotely");
+            for error in [&local, &remote] {
+                assert_eq!(
+                    error_code_for("ax_learned_memory", error),
+                    Some(ErrorCode::Prohibited),
+                    "{args}: {error}"
+                );
+                assert!(error.contains(REPLICA_REFUSAL_TEXT), "{args}: {error}");
+            }
+        }
+        // Reads and the other actions stay allowed on a Replica (they are
+        // refused here only because learned memory is off).
+        let status = ToolHandler::call_tool(&mut ax, "ax_learned_memory", json!({}))
+            .await
+            .expect("status");
+        assert!(!status.to_string().contains(REPLICA_REFUSAL_TEXT));
+
+        // The Primary passes the rule: training is then refused for being
+        // off, with another text.
+        ax_global_db::access::record_local_node(&pool, "node-p", "primary", None)
+            .await
+            .unwrap();
+        pool.close().await;
+        let error = ToolHandler::call_tool(
+            &mut ax,
+            "ax_learned_memory",
+            json!({"action": "train", "dryRun": true}),
+        )
+        .await
+        .expect_err("learned memory is off");
+        assert!(!error.contains(REPLICA_REFUSAL_TEXT), "{error}");
+        assert!(!error.contains(ROLE_UNKNOWN_TEXT), "{error}");
+
+        // A role that cannot be read refuses (fail closed).
+        for suffix in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", global.display()));
+        }
+        std::fs::write(&global, b"this is not a database file at all").unwrap();
+        assert_eq!(replication_role_for_training().await, None);
+        let error = ToolHandler::call_tool(
+            &mut ax,
+            "ax_learned_memory",
+            json!({"action": "train", "dryRun": true}),
+        )
+        .await
+        .expect_err("unreadable role");
+        assert!(error.contains(ROLE_UNKNOWN_TEXT), "{error}");
+        assert_eq!(
+            error_code_for("ax_learned_memory", &error),
+            Some(ErrorCode::Prohibited)
+        );
+
+        // A database without the table is no replication.
+        std::fs::remove_file(&global).unwrap();
+        let empty = ax_global_db::open_pool(&global, true).await.unwrap();
+        empty.close().await;
+        assert_eq!(
+            replication_role_for_training().await.as_deref(),
+            Some(ax_training::service::STANDALONE_ROLE)
+        );
+    }
+
+    /// P14 (AC02): the `text` of every `ax_learned_memory` action, and every
+    /// error, holds ids and counts only: a statement of a fixture memory
+    /// never appears in it, while the structured answer of an authorised
+    /// read may carry it. The call log, the verbose log and the reply cache
+    /// keep only that text.
+    #[tokio::test]
+    async fn learned_memory_text_never_holds_a_statement() {
+        const MARK: &str = "zebra-ledger-quarterly";
+        let _env = crate::test_env::exclusive().await;
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".ax")).unwrap();
+        let _home = crate::test_env::EnvVar::set("AX_HOME_DIR", home.path());
+        let _global =
+            crate::test_env::EnvVar::set("AX_GLOBAL_DB", home.path().join(".ax").join("global.db"));
+        std::fs::write(
+            home.path().join(".ax").join("config.json"),
+            r#"{"memoryProviders":{"enabled":true,"providers":{"learned":true}}}"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        sqlx::query(
+            "INSERT INTO memories
+               (id, kind, title, body, tags, source, created_at, updated_at,
+                status, enabled, trust_level, instruction_like, author)
+             VALUES ('m1', 'decision', ?1, ?2, '[]', 'manual', 10, 10,
+                     'active', 1, 'trusted', 0, '')",
+        )
+        .bind(format!("Billing {MARK}"))
+        .bind(format!(
+            "Invoices follow the {MARK} rule and are issued monthly."
+        ))
+        .execute(ax.db_pool())
+        .await
+        .unwrap();
+        async fn call(ax: &mut Ax, args: Value) -> Result<Value, String> {
+            ToolHandler::call_tool(ax, "ax_learned_memory", args).await
+        }
+        call(&mut ax, json!({"action": "consolidate"}))
+            .await
+            .expect("consolidate");
+        let page = call(&mut ax, json!({"action": "list"}))
+            .await
+            .expect("list");
+        assert!(
+            page.to_string().contains(MARK),
+            "the fixture statement is readable in the structured answer: {page}"
+        );
+        let id = page["records"][0]["knowledge_id"]
+            .as_str()
+            .expect("a record")
+            .to_string();
+        call(&mut ax, json!({"action": "dataset_build"}))
+            .await
+            .expect("dataset_build");
+        let datasets = call(&mut ax, json!({"action": "dataset_list"}))
+            .await
+            .expect("dataset_list");
+        let version = datasets["datasets"][0]["dataset_version"]
+            .as_str()
+            .unwrap_or("ds_none")
+            .to_string();
+
+        let args_for = |action: &str| -> Value {
+            match action {
+                "show" => json!({"action": action, "id": id}),
+                "resolve" => {
+                    json!({"action": action, "conflictId": "cfl_none", "resolution": "kept"})
+                }
+                "dataset_show" => json!({"action": action, "version": version, "items": 5}),
+                "dataset_validate" | "evaluate" => json!({"action": action, "version": version}),
+                "train" => json!({"action": action, "dryRun": true}),
+                "train_cancel" => json!({"action": action, "job": "job_none"}),
+                "affected" => json!({"action": action, "sourceId": "memory:m1"}),
+                other => json!({ "action": other }),
+            }
+        };
+        let mut checked = Vec::new();
+        for spec in ax_remote_client::capability::actions::LEARNED_MEMORY_ACTIONS {
+            let mut calls = vec![args_for(spec.name)];
+            if spec.name == "sweep" {
+                calls.insert(0, json!({"action": "sweep", "dryRun": true}));
+            }
+            for args in calls {
+                let text = match call(&mut ax, args.clone()).await {
+                    Ok(answer) => answer["text"].as_str().unwrap_or_default().to_string(),
+                    Err(error) => error,
+                };
+                assert!(!text.contains(MARK), "{args}: {text}");
+                assert!(!text.contains("Invoices follow"), "{args}: {text}");
+            }
+            checked.push(spec.name);
+        }
+        assert!(checked.contains(&"affected") && checked.contains(&"sweep"));
+        let affected = call(
+            &mut ax,
+            json!({"action": "affected", "sourceId": "memory:m1"}),
+        )
+        .await
+        .expect("affected");
+        assert!(!affected.to_string().contains(MARK), "ids only: {affected}");
     }
 
     /// P13 plan decision 2: `instructions` checks every surface the project
