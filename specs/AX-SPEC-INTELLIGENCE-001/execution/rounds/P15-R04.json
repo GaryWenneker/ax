@@ -1,0 +1,23 @@
+{
+  "round": "P15-R04",
+  "phase": "P15",
+  "steps": ["A"],
+  "performed_by": "orchestrator, with two blind labeller agents (C, one per half) and one adjudicator agent",
+  "builds_run": [],
+  "files": [
+    "benchmarks/intelligence/cases-heldout-v1.json (adjudicated, 407 cases)",
+    "benchmarks/intelligence/cases-heldout-v1.verify.json (blind labels of C)",
+    "benchmarks/intelligence/cases-heldout-v1.adjudication.json",
+    "benchmarks/intelligence/cases-heldout-v1.adjudication.md",
+    "benchmarks/intelligence/fixture-v1/MANIFEST.json (blake3 hashes filled)",
+    "specs/AX-SPEC-INTELLIGENCE-001/execution/state.json (P15.dataset_freeze)"
+  ],
+  "agreement": {"cases": 408, "abstention": 0.995, "exact_relevant": 0.62, "mean_jaccard": 0.82, "conflicts": 1, "disputed": 28},
+  "adjudication": {"merged": 18, "keep_B": 8, "keep_C": 1, "drop": 1, "dropped": ["h-mi-003"]},
+  "decision": "B labels stand for the 380 agreed cases (same abstention, no relevant/forbidden conflict); the four historical_decision cases with whole chains relevant were checked and kept (evolution questions).",
+  "hash_note": "blake3 computed with a pure-Python port of the reference implementation (scratchpad); verified against the published outputs for the empty input, 'abc' and multi-chunk inputs. ax-bench verify_manifest re-checks at run time.",
+  "findings": [
+    {"id": "P15-R04-F01", "sev": "P4", "status": "VERIFIED", "statement": "Relevant-set granularity differs between labellers (B: answering records only; C: also code symbols and files). Recall denominators follow B's convention; the report must state it."},
+    {"id": "P15-R04-F02", "sev": "P4", "status": "VERIFIED", "statement": "FORMAT.md does not say whether code cases between a code change and the next index follow disk or index; labels follow disk. A system that answers from the stale index scores lower on those fresh_code cases (2 cut points)."}
+  ]
+}

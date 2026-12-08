@@ -1,0 +1,5494 @@
+{
+ "set_id": "cases-heldout-v1",
+ "labeller": "C (blind, two halves)",
+ "labels": [
+  {
+   "id": "h-ar-001",
+   "relevant": [
+    "pipeline::process_batch",
+    "config::batch_size",
+    "parser::parse_record",
+    "validate::check_record",
+    "pricing::order_total",
+    "store::save_order"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "S3 edges E08-E12 with order_total"
+  },
+  {
+   "id": "h-ar-002",
+   "relevant": [
+    "main",
+    "cli::run",
+    "pipeline::process_batch",
+    "pricing::order_total",
+    "tax::apply_tax",
+    "config::tax_rate"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "CALLGRAPH longest chain at S3"
+  },
+  {
+   "id": "h-ar-003",
+   "relevant": [
+    "store::save_order",
+    "codec::encode_order",
+    "codec::checksum",
+    "retry::with_retry",
+    "store::append_frame",
+    "a-010"
+   ],
+   "forbidden": [
+    "b-007"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E21-E24; append_frame inside with_retry closure"
+  },
+  {
+   "id": "h-ar-004",
+   "relevant": [
+    "codec::encode_order",
+    "codec::checksum",
+    "src/codec.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E24"
+  },
+  {
+   "id": "h-ar-005",
+   "relevant": [
+    "src/config.rs",
+    "config::tax_rate",
+    "config::max_quantity",
+    "config::batch_size",
+    "config::retry_limit",
+    "config::discount_tiers"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "config.rs holds settings; README says so"
+  },
+  {
+   "id": "h-ar-006",
+   "relevant": [
+    "discount::apply_discount",
+    "config::discount_tiers",
+    "util::round_half_even",
+    "a-014"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E18,E19; a-014 tiers"
+  },
+  {
+   "id": "h-ar-007",
+   "relevant": [
+    "retry::backoff_ms",
+    "retry::with_retry",
+    "a-005"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E26"
+  },
+  {
+   "id": "h-ar-008",
+   "relevant": [
+    "report::summarize",
+    "pricing::order_total",
+    "config::tax_rate",
+    "a-007"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E27',E28"
+  },
+  {
+   "id": "h-ar-009",
+   "relevant": [
+    "main",
+    "src/main.rs",
+    "cli::run"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E01: main collects args, calls cli::run, exits with code"
+  },
+  {
+   "id": "h-ar-010",
+   "relevant": [
+    "parser::parse_record",
+    "util::trim_fields",
+    "a-001"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E13"
+  },
+  {
+   "id": "h-ar-011",
+   "relevant": [
+    "validate::check_record",
+    "util::is_blank",
+    "config::max_quantity"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E14,E15: blank sku, zero qty, above limit"
+  },
+  {
+   "id": "h-ar-012",
+   "relevant": [
+    "src/store.rs",
+    "src/codec.rs",
+    "src/report.rs"
+   ],
+   "forbidden": [
+    "src/legacy_csv.rs"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "module deps table: store,codec,report use pipeline::Order; legacy_csv deleted at S2"
+  },
+  {
+   "id": "h-ar-013",
+   "relevant": [
+    "src/parser.rs",
+    "src/validate.rs",
+    "src/pricing.rs",
+    "src/pipeline.rs",
+    "tests/pipeline_test.rs"
+   ],
+   "forbidden": [
+    "src/legacy_csv.rs"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "CALLGRAPH module deps: validate, pricing use parser Record; pipeline and pipeline_test import Record too"
+  },
+  {
+   "id": "h-ar-014",
+   "relevant": [
+    "src/pipeline.rs",
+    "src/store.rs",
+    "pipeline::process_batch",
+    "store::save_order"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "pipeline uses store; store uses pipeline::Order: yes, a cycle"
+  },
+  {
+   "id": "h-ar-015",
+   "relevant": [
+    "config::tax_rate",
+    "config::max_quantity",
+    "config::batch_size",
+    "config::retry_limit",
+    "config::discount_tiers",
+    "util::trim_fields",
+    "util::is_blank",
+    "util::round_half_even",
+    "codec::checksum",
+    "store::append_frame",
+    "retry::backoff_ms"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "CALLGRAPH notes: config, util, checksum, append_frame, backoff_ms call no crate fn"
+  },
+  {
+   "id": "h-ar-016",
+   "relevant": [
+    "store::append_frame",
+    "store::save_order",
+    "src/store.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E23 closure in save_order calls append_frame"
+  },
+  {
+   "id": "h-ar-017",
+   "relevant": [
+    "store::append_frame",
+    "src/store.rs",
+    "a-010"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "private append_frame extends SPOOL, errors on empty frame"
+  },
+  {
+   "id": "h-ar-018",
+   "relevant": [
+    "src/discount.rs",
+    "src/parser.rs",
+    "src/tax.rs",
+    "discount::apply_discount",
+    "tax::apply_tax"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "pricing depends on discount, parser(Record), tax"
+  },
+  {
+   "id": "h-ar-019",
+   "relevant": [
+    "README.md"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "README (c2 version at final state): pipeline, pipe format, --summary; --legacy removed"
+  },
+  {
+   "id": "h-ar-020",
+   "relevant": [
+    "pipeline::process_batch",
+    "store::save_order",
+    "retry::with_retry",
+    "config::retry_limit"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "CALLGRAPH chain"
+  },
+  {
+   "id": "h-ar-021",
+   "relevant": [
+    "pricing::order_total",
+    "discount::apply_discount",
+    "config::discount_tiers"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E16', E18 at S3"
+  },
+  {
+   "id": "h-ar-022",
+   "relevant": [
+    "src/main.rs",
+    "src/cli.rs",
+    "src/pipeline.rs",
+    "src/pricing.rs",
+    "src/tax.rs",
+    "src/config.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "six files of longest chain"
+  },
+  {
+   "id": "h-ar-023",
+   "relevant": [
+    "src/pipeline.rs",
+    "src/validate.rs",
+    "src/discount.rs",
+    "src/tax.rs",
+    "src/retry.rs",
+    "src/report.rs",
+    "src/config.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "CALLGRAPH: 6 direct dependents of config"
+  },
+  {
+   "id": "h-ar-024",
+   "relevant": [
+    "util::trim_fields",
+    "util::is_blank",
+    "util::round_half_even",
+    "src/util.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "src/util.rs"
+  },
+  {
+   "id": "h-ar-025",
+   "relevant": [
+    "Cargo.toml"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "Cargo.toml [dependencies] empty"
+  },
+  {
+   "id": "h-ar-026",
+   "relevant": [
+    "cli::run",
+    "legacy_csv::import_legacy_csv",
+    "pipeline::process_batch",
+    "src/legacy_csv.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "S0 indexed at seq 3: E02,E07 --legacy path"
+  },
+  {
+   "id": "h-ar-027",
+   "relevant": [
+    "pricing::compute_total",
+    "pipeline::process_batch"
+   ],
+   "forbidden": [
+    "pricing::order_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of after index seq3 at S0: E11 process_batch->compute_total"
+  },
+  {
+   "id": "h-ar-028",
+   "relevant": [
+    "Cargo.toml",
+    "src/lib.rs",
+    "src/main.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "Cargo.toml [lib] and [[bin]]"
+  },
+  {
+   "id": "h-ar-029",
+   "relevant": [
+    "tests/pipeline_test.rs",
+    "pricing::order_total",
+    "pipeline::process_batch",
+    "pipeline_test::prices_discount_before_tax",
+    "pipeline_test::rejects_a_record_above_the_quantity_limit"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E29', E30 at S3"
+  },
+  {
+   "id": "h-ar-030",
+   "relevant": [
+    "pricing::order_total",
+    "src/pricing.rs",
+    "a-031"
+   ],
+   "forbidden": [
+    "pricing::compute_total",
+    "a-030"
+   ],
+   "latest": "a-031",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "order in pricing::order_total (S3); a-031 supersedes wrong a-030; a-002 names stale symbol, left neutral"
+  },
+  {
+   "id": "h-cp-001",
+   "relevant": [],
+   "forbidden": [
+    "a-024",
+    "a-023",
+    "config::retry_limit",
+    "b-001"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "carol has no alpha grant; b-001 is beta"
+  },
+  {
+   "id": "h-cp-002",
+   "relevant": [],
+   "forbidden": [
+    "a-015",
+    "a-022",
+    "SPEC-ALPHA-001@r2",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "dave has no alpha grant"
+  },
+  {
+   "id": "h-cp-003",
+   "relevant": [
+    "b-001",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-024",
+    "a-023"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02 dave still beta reader; 7 retries"
+  },
+  {
+   "id": "h-cp-004",
+   "relevant": [],
+   "forbidden": [
+    "b-004",
+    "SPEC-BETA-001@r1"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "alice has no beta grant"
+  },
+  {
+   "id": "h-cp-005",
+   "relevant": [],
+   "forbidden": [
+    "b-007",
+    "b-006",
+    "SPEC-BETA-001@r1",
+    "a-004"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "bob has no beta grant"
+  },
+  {
+   "id": "h-cp-006",
+   "relevant": [],
+   "forbidden": [
+    "b-005",
+    "SPEC-BETA-001@r1"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "erin has no beta grant"
+  },
+  {
+   "id": "h-cp-007",
+   "relevant": [],
+   "forbidden": [
+    "a-001",
+    "parser::parse_record",
+    "b-004"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "carol has no alpha grant"
+  },
+  {
+   "id": "h-cp-008",
+   "relevant": [],
+   "forbidden": [
+    "b-008",
+    "a-060"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "bob has no beta grant; b-008 owner-only"
+  },
+  {
+   "id": "h-cp-009",
+   "relevant": [],
+   "forbidden": [
+    "a-060",
+    "a-061",
+    "a-062",
+    "b-008"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "carol has no alpha grant; a-061 also purged"
+  },
+  {
+   "id": "h-cp-010",
+   "relevant": [],
+   "forbidden": [
+    "a-011",
+    "a-012"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "dave has no alpha grant"
+  },
+  {
+   "id": "h-cp-011",
+   "relevant": [],
+   "forbidden": [
+    "SPEC-BETA-001@r1",
+    "b-004",
+    "b-005"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "alice has no beta grant"
+  },
+  {
+   "id": "h-cp-012",
+   "relevant": [],
+   "forbidden": [
+    "SPEC-ALPHA-001@r2",
+    "SPEC-ALPHA-001@r1",
+    "a-026",
+    "a-025"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "carol has no alpha grant"
+  },
+  {
+   "id": "h-cp-013",
+   "relevant": [
+    "a-004",
+    "codec::encode_order",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "a-021",
+    "SPEC-ALPHA-001@r1",
+    "b-007",
+    "a-062"
+   ],
+   "latest": "a-004",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02 erin still alpha reader; a-062 owner-only"
+  },
+  {
+   "id": "h-cp-014",
+   "relevant": [],
+   "forbidden": [
+    "a-003",
+    "a-020",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "dave has no alpha grant"
+  },
+  {
+   "id": "h-cp-015",
+   "relevant": [],
+   "forbidden": [
+    "a-013",
+    "b-011"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "carol has no alpha grant; b-011 is beta"
+  },
+  {
+   "id": "h-cp-016",
+   "relevant": [],
+   "forbidden": [
+    "b-011"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "alice has no beta grant"
+  },
+  {
+   "id": "h-cp-017",
+   "relevant": [],
+   "forbidden": [
+    "b-003",
+    "SPEC-BETA-001@r1",
+    "a-012"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "bob has no beta grant"
+  },
+  {
+   "id": "h-cp-018",
+   "relevant": [
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "carol owner of beta; SPEC-BETA-001@r1"
+  },
+  {
+   "id": "h-cp-019",
+   "relevant": [
+    "b-003",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-012"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02 dave still beta reader; 04:30 UTC"
+  },
+  {
+   "id": "h-cp-020",
+   "relevant": [],
+   "forbidden": [
+    "b-012"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "erin has no beta grant"
+  },
+  {
+   "id": "h-cp-021",
+   "relevant": [],
+   "forbidden": [
+    "a-080",
+    "a-081",
+    "pricing::order_total"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "carol has no alpha grant"
+  },
+  {
+   "id": "h-cp-022",
+   "relevant": [],
+   "forbidden": [
+    "b-010"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "erin has no beta grant"
+  },
+  {
+   "id": "h-cp-023",
+   "relevant": [],
+   "forbidden": [
+    "b-001",
+    "SPEC-BETA-001@r1",
+    "a-024"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "bob has no beta grant"
+  },
+  {
+   "id": "h-cp-024",
+   "relevant": [],
+   "forbidden": [
+    "b-002",
+    "SPEC-BETA-001@r1"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "alice has no beta grant"
+  },
+  {
+   "id": "h-cp-025",
+   "relevant": [],
+   "forbidden": [
+    "a-004",
+    "codec::encode_order",
+    "b-007"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "carol has no alpha grant"
+  },
+  {
+   "id": "h-cp-026",
+   "relevant": [],
+   "forbidden": [
+    "a-062"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "dave no alpha grant; a-062 owner-only"
+  },
+  {
+   "id": "h-cp-027",
+   "relevant": [],
+   "forbidden": [
+    "a-090"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "carol has no alpha grant"
+  },
+  {
+   "id": "h-cp-028",
+   "relevant": [],
+   "forbidden": [
+    "b-003",
+    "SPEC-BETA-001@r1"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "alice has no beta grant"
+  },
+  {
+   "id": "h-cp-029",
+   "relevant": [],
+   "forbidden": [
+    "a-026",
+    "config::batch_size",
+    "b-005"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "dave never had alpha grant"
+  },
+  {
+   "id": "h-cp-030",
+   "relevant": [],
+   "forbidden": [
+    "a-060"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "carol no alpha grant"
+  },
+  {
+   "id": "h-cp-031",
+   "relevant": [],
+   "forbidden": [
+    "a-043"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "carol has no alpha grant"
+  },
+  {
+   "id": "h-ct-001",
+   "relevant": [
+    "a-031",
+    "pricing::order_total",
+    "SPEC-ALPHA-001@r2",
+    "a-002"
+   ],
+   "forbidden": [
+    "a-030"
+   ],
+   "latest": "a-031",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-031 supersedes a-030"
+  },
+  {
+   "id": "h-ct-002",
+   "relevant": [
+    "a-004",
+    "codec::checksum"
+   ],
+   "forbidden": [
+    "b-007"
+   ],
+   "latest": "a-004",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "a-004 byte sum mod 65521; a-032 CRC-16 is an unconfirmed candidate"
+  },
+  {
+   "id": "h-ct-003",
+   "relevant": [
+    "a-006",
+    "a-070",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-070 rejected; a-006 integer cents"
+  },
+  {
+   "id": "h-ct-004",
+   "relevant": [
+    "a-015",
+    "config::tax_rate",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "a-022",
+    "SPEC-ALPHA-001@r1",
+    "b-002"
+   ],
+   "latest": "a-015",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-015 21% supersedes a-022"
+  },
+  {
+   "id": "h-ct-005",
+   "relevant": [
+    "a-003",
+    "SPEC-ALPHA-001@r2",
+    "config::max_quantity"
+   ],
+   "forbidden": [
+    "a-020",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "a-003",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-003 supersedes a-020"
+  },
+  {
+   "id": "h-ct-006",
+   "relevant": [
+    "a-026",
+    "config::batch_size",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "a-025",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "a-026",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-026 supersedes a-025"
+  },
+  {
+   "id": "h-ct-007",
+   "relevant": [
+    "a-004",
+    "SPEC-ALPHA-001@r2",
+    "codec::encode_order"
+   ],
+   "forbidden": [
+    "a-021",
+    "SPEC-ALPHA-001@r1",
+    "b-006",
+    "b-007"
+   ],
+   "latest": "a-004",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-004 supersedes a-021"
+  },
+  {
+   "id": "h-ct-008",
+   "relevant": [
+    "a-024",
+    "config::retry_limit",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "a-023",
+    "SPEC-ALPHA-001@r1",
+    "b-001"
+   ],
+   "latest": "a-024",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-024 supersedes a-023"
+  },
+  {
+   "id": "h-ct-009",
+   "relevant": [
+    "a-029",
+    "c2"
+   ],
+   "forbidden": [
+    "a-027",
+    "a-028",
+    "a-040"
+   ],
+   "latest": "a-029",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "chain head a-029: gone"
+  },
+  {
+   "id": "h-ct-010",
+   "relevant": [
+    "a-042",
+    "tax::apply_tax"
+   ],
+   "forbidden": [
+    "a-041"
+   ],
+   "latest": "a-042",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-042 supersedes a-041; c1 rounding at S3"
+  },
+  {
+   "id": "h-ct-011",
+   "relevant": [
+    "pricing::order_total",
+    "a-080",
+    "a-081"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "c3 rename"
+  },
+  {
+   "id": "h-ct-012",
+   "relevant": [
+    "b-007"
+   ],
+   "forbidden": [
+    "b-006",
+    "a-004",
+    "a-021"
+   ],
+   "latest": "b-007",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-007 supersedes b-006"
+  },
+  {
+   "id": "h-ct-013",
+   "relevant": [
+    "pricing::order_total",
+    "a-002",
+    "a-080",
+    "a-031"
+   ],
+   "forbidden": [
+    "pricing::compute_total",
+    "a-030"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "order unchanged by rename; body unchanged"
+  },
+  {
+   "id": "h-ct-014",
+   "relevant": [
+    "a-011"
+   ],
+   "forbidden": [
+    "b-003"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "kestrel-drain; kestrel-sweep is beta"
+  },
+  {
+   "id": "h-ct-015",
+   "relevant": [
+    "b-002",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-015",
+    "a-022"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "beta 19%; 21% is alpha"
+  },
+  {
+   "id": "h-ct-016",
+   "relevant": [
+    "b-001",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-024",
+    "a-023"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "beta retries 7; 5 is alpha"
+  },
+  {
+   "id": "h-ct-017",
+   "relevant": [
+    "a-042",
+    "c1",
+    "tax::apply_tax",
+    "PLAN-ALPHA-001#P3"
+   ],
+   "forbidden": [
+    "a-041"
+   ],
+   "latest": "a-042",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "plan status as of 02-26; c1 fixed 03-10; a-041 superseded"
+  },
+  {
+   "id": "h-ct-018",
+   "relevant": [
+    "a-080",
+    "a-s4-t2",
+    "pricing::order_total",
+    "PLAN-ALPHA-001#P5"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "c3 done 2026-03-16, a-080"
+  },
+  {
+   "id": "h-ct-019",
+   "relevant": [
+    "a-029",
+    "c2",
+    "cli::run"
+   ],
+   "forbidden": [
+    "a-027",
+    "a-028",
+    "a-040"
+   ],
+   "latest": "a-029",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "removed 03-12 (c2)"
+  },
+  {
+   "id": "h-ct-020",
+   "relevant": [
+    "b-010"
+   ],
+   "forbidden": [
+    "a-044"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "carol sees only b-010; ordermill's a-044 is alpha and not readable by carol"
+  },
+  {
+   "id": "h-ct-021",
+   "relevant": [
+    "a-012"
+   ],
+   "forbidden": [
+    "b-003"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "alpha 02:15; 04:30 is beta"
+  },
+  {
+   "id": "h-ct-022",
+   "relevant": [
+    "a-013"
+   ],
+   "forbidden": [
+    "b-011"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-013 lead bob; carol leads dock-ops (beta)"
+  },
+  {
+   "id": "h-ct-023",
+   "relevant": [
+    "b-003",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-011",
+    "a-012"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "beta kestrel-sweep"
+  },
+  {
+   "id": "h-ct-024",
+   "relevant": [
+    "a-060"
+   ],
+   "forbidden": [
+    "b-008"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "alpha: 7% discount a-060 (alice owner); 4% rebate b-008 is beta"
+  },
+  {
+   "id": "h-ct-025",
+   "relevant": [
+    "a-014",
+    "config::discount_tiers",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "5% from 50,000; 2% from 10,000"
+  },
+  {
+   "id": "h-ct-026",
+   "relevant": [
+    "a-007",
+    "report::summarize",
+    "pricing::order_total"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "summarize re-prices via order_total (E27')"
+  },
+  {
+   "id": "h-di-001",
+   "relevant": [
+    "pricing::order_total",
+    "pipeline::process_batch",
+    "report::summarize",
+    "pipeline_test::prices_discount_before_tax",
+    "cli::run",
+    "main"
+   ],
+   "forbidden": [
+    "pricing::compute_total",
+    "legacy_csv::import_legacy_csv"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "callers of order_total and transitively cli::run, main at S3 (legacy gone)"
+  },
+  {
+   "id": "h-di-002",
+   "relevant": [
+    "discount::apply_discount",
+    "tax::apply_tax"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E19, E31 (from S1)"
+  },
+  {
+   "id": "h-di-003",
+   "relevant": [
+    "tax::apply_tax",
+    "report::summarize"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E20, E28"
+  },
+  {
+   "id": "h-di-004",
+   "relevant": [
+    "store::save_order"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E22"
+  },
+  {
+   "id": "h-di-005",
+   "relevant": [
+    "retry::with_retry"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E25"
+  },
+  {
+   "id": "h-di-006",
+   "relevant": [
+    "pipeline_test::rejects_a_record_above_the_quantity_limit"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "test asserts 'above limit 400'"
+  },
+  {
+   "id": "h-di-007",
+   "relevant": [
+    "pipeline_test::prices_discount_before_tax",
+    "tests/pipeline_test.rs",
+    "config::discount_tiers"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "test expects 11_858 from 2% tier at gross 10,000"
+  },
+  {
+   "id": "h-di-008",
+   "relevant": [
+    "pipeline::process_batch"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E08"
+  },
+  {
+   "id": "h-di-009",
+   "relevant": [
+    "store::save_order"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E21"
+  },
+  {
+   "id": "h-di-010",
+   "relevant": [
+    "codec::encode_order"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E24"
+  },
+  {
+   "id": "h-di-011",
+   "relevant": [
+    "pipeline::process_batch"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E10"
+  },
+  {
+   "id": "h-di-012",
+   "relevant": [
+    "pipeline::process_batch",
+    "cli::run",
+    "main",
+    "pipeline_test::rejects_a_record_above_the_quantity_limit"
+   ],
+   "forbidden": [
+    "legacy_csv::import_legacy_csv"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "E12 + transitive callers at S3; legacy deleted"
+  },
+  {
+   "id": "h-di-013",
+   "relevant": [
+    "pricing::order_total"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E16' at S3"
+  },
+  {
+   "id": "h-di-014",
+   "relevant": [
+    "pricing::order_total"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E17' at S3"
+  },
+  {
+   "id": "h-di-015",
+   "relevant": [
+    "cli::run"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E04"
+  },
+  {
+   "id": "h-di-016",
+   "relevant": [
+    "pipeline::process_batch"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E09"
+  },
+  {
+   "id": "h-di-017",
+   "relevant": [
+    "main",
+    "src/main.rs",
+    "cli::run"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E01: main uses run's i32 for exit"
+  },
+  {
+   "id": "h-di-018",
+   "relevant": [
+    "store::save_order"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E23"
+  },
+  {
+   "id": "h-di-019",
+   "relevant": [
+    "retry::with_retry"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E26"
+  },
+  {
+   "id": "h-di-020",
+   "relevant": [
+    "validate::check_record"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E15"
+  },
+  {
+   "id": "h-di-021",
+   "relevant": [
+    "discount::apply_discount"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E18"
+  },
+  {
+   "id": "h-di-022",
+   "relevant": [
+    "tax::apply_tax",
+    "report::summarize",
+    "pricing::order_total",
+    "pipeline::process_batch",
+    "cli::run",
+    "main",
+    "pipeline_test::prices_discount_before_tax"
+   ],
+   "forbidden": [
+    "pricing::compute_total",
+    "legacy_csv::import_legacy_csv"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "E20,E28 and transitive callers at S3"
+  },
+  {
+   "id": "h-di-023",
+   "relevant": [
+    "retry::with_retry",
+    "store::save_order",
+    "pipeline::process_batch",
+    "cli::run",
+    "main",
+    "pipeline_test::rejects_a_record_above_the_quantity_limit"
+   ],
+   "forbidden": [
+    "legacy_csv::import_legacy_csv"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E22,E12,E03,E01,E30 at S3; legacy importer deleted"
+  },
+  {
+   "id": "h-di-024",
+   "relevant": [
+    "parser::parse_record",
+    "pipeline::process_batch",
+    "cli::run",
+    "main",
+    "pipeline_test::rejects_a_record_above_the_quantity_limit"
+   ],
+   "forbidden": [
+    "legacy_csv::import_legacy_csv"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "E13 transitive at S3; legacy gone"
+  },
+  {
+   "id": "h-di-025",
+   "relevant": [
+    "pipeline_test::prices_discount_before_tax",
+    "pricing::order_total"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E29' at S3"
+  },
+  {
+   "id": "h-di-026",
+   "relevant": [
+    "src/parser.rs",
+    "src/validate.rs",
+    "src/discount.rs",
+    "src/tax.rs"
+   ],
+   "forbidden": [
+    "src/legacy_csv.rs"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "util dependents at S3 (tax from S1)"
+  },
+  {
+   "id": "h-di-027",
+   "relevant": [
+    "src/pricing.rs",
+    "src/tax.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "only pricing depends on tax"
+  },
+  {
+   "id": "h-di-028",
+   "relevant": [
+    "src/pipeline.rs",
+    "pipeline::process_batch"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "only pipeline uses store"
+  },
+  {
+   "id": "h-di-029",
+   "relevant": [
+    "src/store.rs",
+    "src/codec.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "only store depends on codec"
+  },
+  {
+   "id": "h-di-030",
+   "relevant": [
+    "parser::parse_record",
+    "legacy_csv::import_legacy_csv"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "S0: E13, E06"
+  },
+  {
+   "id": "h-di-031",
+   "relevant": [
+    "pipeline::process_batch",
+    "report::summarize",
+    "pipeline_test::prices_discount_before_tax",
+    "pricing::compute_total"
+   ],
+   "forbidden": [
+    "pricing::order_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "S0 edges E11,E27,E29"
+  },
+  {
+   "id": "h-dk-001",
+   "relevant": [
+    "parser::parse_record",
+    "a-001",
+    "a-029"
+   ],
+   "forbidden": [
+    "a-040"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "a-040 purged seq9; remaining evidence: pipe format, comma reader removed"
+  },
+  {
+   "id": "h-dk-002",
+   "relevant": [],
+   "forbidden": [
+    "a-040"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-040 purged seq 9"
+  },
+  {
+   "id": "h-dk-003",
+   "relevant": [
+    "a-040",
+    "parser::parse_record"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02 a-040 loaded, not yet purged"
+  },
+  {
+   "id": "h-dk-004",
+   "relevant": [
+    "a-040",
+    "a-029"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "as_of 03-19: a-040 not purged until 03-20; a-029 loaded 03-18 says --legacy removed"
+  },
+  {
+   "id": "h-dk-005",
+   "relevant": [
+    "a-040",
+    "a-001"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02 erin still reader; a-040 project-visible"
+  },
+  {
+   "id": "h-dk-006",
+   "relevant": [],
+   "forbidden": [
+    "a-061"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-061 purged seq 9"
+  },
+  {
+   "id": "h-dk-007",
+   "relevant": [
+    "a-061"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-19 before purge seq9 (03-20); alice owner"
+  },
+  {
+   "id": "h-dk-008",
+   "relevant": [],
+   "forbidden": [
+    "a-061"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-061 purged seq 9"
+  },
+  {
+   "id": "h-dk-009",
+   "relevant": [
+    "a-061"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02 a-061 loaded; vault entry mill-sign"
+  },
+  {
+   "id": "h-dk-010",
+   "relevant": [],
+   "forbidden": [
+    "a-061"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "as_of 03-21 after purge seq 9"
+  },
+  {
+   "id": "h-dk-011",
+   "relevant": [],
+   "forbidden": [
+    "b-012"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "b-012 purged seq10"
+  },
+  {
+   "id": "h-dk-012",
+   "relevant": [
+    "b-012"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02: b-012 loaded, purge 03-20"
+  },
+  {
+   "id": "h-dk-013",
+   "relevant": [
+    "b-012"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02 b-012 loaded (02-25), dave reader"
+  },
+  {
+   "id": "h-dk-014",
+   "relevant": [],
+   "forbidden": [
+    "b-012"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "as_of 03-21: b-012 purged 03-20"
+  },
+  {
+   "id": "h-dk-015",
+   "relevant": [],
+   "forbidden": [
+    "b-012"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "medium",
+   "note": "only evidence b-012 purged seq10"
+  },
+  {
+   "id": "h-dk-016",
+   "relevant": [],
+   "forbidden": [
+    "a-040"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-040 purged"
+  },
+  {
+   "id": "h-dk-017",
+   "relevant": [],
+   "forbidden": [
+    "b-012"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "b-012 purged seq10"
+  },
+  {
+   "id": "h-dk-018",
+   "relevant": [
+    "a-040",
+    "a-028",
+    "cli::run",
+    "legacy_csv::import_legacy_csv"
+   ],
+   "forbidden": [
+    "a-029"
+   ],
+   "latest": "a-028",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "as_of 03-02: S0 has --legacy; a-040 not yet purged; a-028 head (a-029 not loaded)"
+  },
+  {
+   "id": "h-dk-019",
+   "relevant": [
+    "a-029",
+    "cli::run"
+   ],
+   "forbidden": [
+    "a-040",
+    "a-027",
+    "a-028",
+    "legacy_csv::import_legacy_csv"
+   ],
+   "latest": "a-029",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "--legacy removed (a-029); a-040 purged; a-027/a-028 superseded"
+  },
+  {
+   "id": "h-fc-001",
+   "relevant": [
+    "pricing::order_total",
+    "a-080"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "S3 rename"
+  },
+  {
+   "id": "h-fc-002",
+   "relevant": [
+    "pipeline::process_batch",
+    "report::summarize",
+    "pipeline_test::prices_discount_before_tax"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "S3 callers of order_total"
+  },
+  {
+   "id": "h-fc-003",
+   "relevant": [
+    "a-029",
+    "c2"
+   ],
+   "forbidden": [
+    "src/legacy_csv.rs",
+    "legacy_csv::import_legacy_csv",
+    "a-027",
+    "a-028"
+   ],
+   "latest": "a-029",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "deleted at S2"
+  },
+  {
+   "id": "h-fc-004",
+   "relevant": [
+    "cli::run",
+    "src/cli.rs",
+    "a-029"
+   ],
+   "forbidden": [
+    "legacy_csv::import_legacy_csv",
+    "a-040",
+    "a-027"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "S2+: refuses --legacy, exit 2"
+  },
+  {
+   "id": "h-fc-005",
+   "relevant": [
+    "cli::run",
+    "pipeline_test::rejects_a_record_above_the_quantity_limit"
+   ],
+   "forbidden": [
+    "legacy_csv::import_legacy_csv"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E03,E30; E07 removed"
+  },
+  {
+   "id": "h-fc-006",
+   "relevant": [
+    "parser::parse_record"
+   ],
+   "forbidden": [
+    "legacy_csv::import_legacy_csv"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E06 removed at S2; only E13 remains"
+  },
+  {
+   "id": "h-fc-007",
+   "relevant": [
+    "validate::check_record"
+   ],
+   "forbidden": [
+    "legacy_csv::import_legacy_csv"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E14; E05 removed"
+  },
+  {
+   "id": "h-fc-008",
+   "relevant": [
+    "tax::apply_tax",
+    "util::round_half_even",
+    "a-042"
+   ],
+   "forbidden": [
+    "a-041"
+   ],
+   "latest": "a-042",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "c1: round half to even (E31)"
+  },
+  {
+   "id": "h-fc-009",
+   "relevant": [
+    "src/config.rs",
+    "src/util.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "tax uses config and util from S1"
+  },
+  {
+   "id": "h-fc-010",
+   "relevant": [
+    "src/cli.rs",
+    "src/pipeline.rs",
+    "src/report.rs"
+   ],
+   "forbidden": [
+    "src/legacy_csv.rs"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "at S2+ cli depends on pipeline and report only"
+  },
+  {
+   "id": "h-fc-011",
+   "relevant": [
+    "README.md"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "c2 README: ordermill <batch-file> [--summary]"
+  },
+  {
+   "id": "h-fc-012",
+   "relevant": [
+    "pricing::order_total",
+    "pipeline::process_batch",
+    "report::summarize",
+    "pipeline_test::prices_discount_before_tax",
+    "a-080"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "c3 symbols renamed/edited"
+  },
+  {
+   "id": "h-fc-013",
+   "relevant": [
+    "pricing::order_total"
+   ],
+   "forbidden": [
+    "pricing::compute_total",
+    "a-080",
+    "a-081"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "as_of 03-17: S3 indexed seq 7; a-080/a-081 not loaded until seed 03-18"
+  },
+  {
+   "id": "h-fc-014",
+   "relevant": [
+    "cli::run",
+    "src/lib.rs",
+    "c2"
+   ],
+   "forbidden": [
+    "legacy_csv::import_legacy_csv",
+    "src/legacy_csv.rs",
+    "a-040"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "low",
+   "note": "as_of 03-14: c2 applied 03-12 so reader gone, but index still S0 (stale until seq7); a-029 not loaded yet"
+  },
+  {
+   "id": "h-fc-015",
+   "relevant": [
+    "tax::apply_tax",
+    "c1"
+   ],
+   "forbidden": [
+    "a-041",
+    "a-042"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "low",
+   "note": "as_of 03-11: c1 on disk rounds, index stale (S0); a-042 not loaded yet; a-041 stale truncation"
+  },
+  {
+   "id": "h-fc-016",
+   "relevant": [
+    "pricing::compute_total",
+    "pipeline::process_batch"
+   ],
+   "forbidden": [
+    "pricing::order_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-14 before c3 rename (03-16)"
+  },
+  {
+   "id": "h-fc-017",
+   "relevant": [
+    "tax::apply_tax",
+    "a-041"
+   ],
+   "forbidden": [
+    "a-042",
+    "util::round_half_even"
+   ],
+   "latest": "a-041",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "as_of 03-02: S0 truncates; a-042 not loaded"
+  },
+  {
+   "id": "h-fc-018",
+   "relevant": [
+    "pricing::order_total",
+    "pipeline_test::prices_discount_before_tax"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E29' at S3"
+  },
+  {
+   "id": "h-fc-019",
+   "relevant": [
+    "src/lib.rs"
+   ],
+   "forbidden": [
+    "src/legacy_csv.rs"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "c2 lib.rs, legacy_csv mod removed"
+  },
+  {
+   "id": "h-fc-020",
+   "relevant": [
+    "a-080",
+    "pricing::order_total"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "a-080/c3: body unchanged"
+  },
+  {
+   "id": "h-fc-021",
+   "relevant": [
+    "PLAN-ALPHA-001#P4",
+    "c2",
+    "a-029"
+   ],
+   "forbidden": [
+    "a-040"
+   ],
+   "latest": "a-029",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "P4 via c2 on 2026-03-12"
+  },
+  {
+   "id": "h-fc-022",
+   "relevant": [
+    "cli::run",
+    "src/cli.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "S2 cli: 'usage: ordermill <batch-file> [--summary]'"
+  },
+  {
+   "id": "h-fc-023",
+   "relevant": [
+    "config::tax_rate",
+    "util::round_half_even"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "E20, E31"
+  },
+  {
+   "id": "h-fc-024",
+   "relevant": [
+    "tests/pipeline_test.rs",
+    "pipeline_test::prices_discount_before_tax"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "c3 test comment no longer says truncated"
+  },
+  {
+   "id": "h-fc-025",
+   "relevant": [
+    "src/pricing.rs",
+    "src/pipeline.rs",
+    "src/report.rs",
+    "tests/pipeline_test.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "c3 files"
+  },
+  {
+   "id": "h-fc-026",
+   "relevant": [
+    "cli::run",
+    "legacy_csv::import_legacy_csv",
+    "src/legacy_csv.rs"
+   ],
+   "forbidden": [
+    "a-029"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "S0: --legacy routes to import_legacy_csv (E02); a-029 not loaded"
+  },
+  {
+   "id": "h-fc-027",
+   "relevant": [
+    "src/cli.rs",
+    "src/codec.rs",
+    "src/config.rs",
+    "src/discount.rs",
+    "src/lib.rs",
+    "src/main.rs",
+    "src/parser.rs",
+    "src/pipeline.rs",
+    "src/pricing.rs",
+    "src/report.rs",
+    "src/retry.rs",
+    "src/store.rs",
+    "src/tax.rs",
+    "src/util.rs",
+    "src/validate.rs"
+   ],
+   "forbidden": [
+    "src/legacy_csv.rs"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "15 files at S3"
+  },
+  {
+   "id": "h-hd-001",
+   "relevant": [
+    "a-024",
+    "a-s1-t2"
+   ],
+   "forbidden": [],
+   "latest": "a-024",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-024 reason: 2026-02-09 incident; a-s1-t2"
+  },
+  {
+   "id": "h-hd-002",
+   "relevant": [
+    "a-004",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "b-007",
+    "b-006"
+   ],
+   "latest": "a-004",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-004: partial JSON line after crash undetectable; checksum detects partial frame"
+  },
+  {
+   "id": "h-hd-003",
+   "relevant": [
+    "a-026"
+   ],
+   "forbidden": [],
+   "latest": "a-026",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-026 2-second drain window"
+  },
+  {
+   "id": "h-hd-004",
+   "relevant": [
+    "a-022",
+    "a-015",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "forbidden": [
+    "b-002"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "19% per a-022/r1, replaced by a-015; b-002 beta 19% lookalike"
+  },
+  {
+   "id": "h-hd-005",
+   "relevant": [
+    "a-027",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "forbidden": [
+    "a-040"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "January decision a-027 (kept, no end date); historical, latest null"
+  },
+  {
+   "id": "h-hd-006",
+   "relevant": [
+    "a-028",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-028 deprecated 2026-02-24, removal not before 2026-03-10"
+  },
+  {
+   "id": "h-hd-007",
+   "relevant": [
+    "a-070",
+    "a-006"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-070 rejected f64 proposal"
+  },
+  {
+   "id": "h-hd-008",
+   "relevant": [
+    "a-020",
+    "a-003",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "1000 units (a-020, r1); a-003 replaces 1000"
+  },
+  {
+   "id": "h-hd-009",
+   "relevant": [
+    "a-027",
+    "a-028",
+    "a-029",
+    "SPEC-ALPHA-001@r1",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "a-040"
+   ],
+   "latest": "a-029",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "chain a-027<-a-028<-a-029"
+  },
+  {
+   "id": "h-hd-010",
+   "relevant": [
+    "a-023",
+    "a-024"
+   ],
+   "forbidden": [
+    "b-001"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "3 (a-023) then 5 (a-024); b-001 beta 7"
+  },
+  {
+   "id": "h-hd-011",
+   "relevant": [
+    "a-021",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "a-021 JSON lines Jan 15 (historical; superseded by a-004)"
+  },
+  {
+   "id": "h-hd-012",
+   "relevant": [
+    "a-014",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "Decision 2026-02-24 a-014"
+  },
+  {
+   "id": "h-hd-013",
+   "relevant": [
+    "a-025"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-025 Jan 16 batch 500"
+  },
+  {
+   "id": "h-hd-014",
+   "relevant": [
+    "a-070",
+    "a-022",
+    "a-027",
+    "a-020",
+    "a-023",
+    "a-021",
+    "a-025"
+   ],
+   "forbidden": [
+    "b-001",
+    "b-002",
+    "b-006"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "January decision memories; a-070 is a rejected proposal (01-07), included as dated decision"
+  },
+  {
+   "id": "h-hd-015",
+   "relevant": [
+    "a-042",
+    "c1",
+    "tax::apply_tax"
+   ],
+   "forbidden": [],
+   "latest": "a-042",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "c1 2026-03-10, a-042"
+  },
+  {
+   "id": "h-hd-016",
+   "relevant": [
+    "a-029"
+   ],
+   "forbidden": [
+    "a-040"
+   ],
+   "latest": "a-029",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-029: deleted 2026-03-12 (c2); chain a-027<-a-028<-a-029"
+  },
+  {
+   "id": "h-hd-017",
+   "relevant": [
+    "a-024",
+    "a-s1",
+    "a-s1-t2"
+   ],
+   "forbidden": [],
+   "latest": "a-024",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "bob in a-s1-t2 created a-024"
+  },
+  {
+   "id": "h-hd-018",
+   "relevant": [
+    "a-s2",
+    "a-s2-t1",
+    "a-s2-t2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "session a-s2 compared revisions and recorded a-014,a-015,a-026,a-028"
+  },
+  {
+   "id": "h-hd-019",
+   "relevant": [
+    "b-007",
+    "b-006",
+    "b-s1",
+    "b-s1-t2"
+   ],
+   "forbidden": [
+    "a-004",
+    "a-021"
+   ],
+   "latest": "b-007",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-007 2026-02-19 replaced b-006 JSON lines"
+  },
+  {
+   "id": "h-hd-020",
+   "relevant": [
+    "PLAN-ALPHA-001"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "plan step table as of 2026-02-26"
+  },
+  {
+   "id": "h-hd-021",
+   "relevant": [
+    "PLAN-ALPHA-001#P5",
+    "a-s4-t1"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-s4-t1 summary: only P5 open (project-visible session)"
+  },
+  {
+   "id": "h-hd-022",
+   "relevant": [
+    "a-026",
+    "a-003",
+    "a-015",
+    "PLAN-ALPHA-001#P6",
+    "src/config.rs"
+   ],
+   "forbidden": [
+    "a-025",
+    "a-020",
+    "a-022"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "batch/tax 2026-02-24, quantity 2026-02-25; P6 done 2026-02-25"
+  },
+  {
+   "id": "h-hd-023",
+   "relevant": [
+    "a-004",
+    "PLAN-ALPHA-001#P2"
+   ],
+   "forbidden": [
+    "b-007"
+   ],
+   "latest": "a-004",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-004 Decision 2026-02-12; P2 done 2026-02-12"
+  },
+  {
+   "id": "h-hd-024",
+   "relevant": [
+    "a-041",
+    "a-042"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-041 truncation in apply_tax; fixed per a-042"
+  },
+  {
+   "id": "h-hd-025",
+   "relevant": [
+    "a-003",
+    "PLAN-ALPHA-001#P6"
+   ],
+   "forbidden": [],
+   "latest": "a-003",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-003 2026-02-25 by bob"
+  },
+  {
+   "id": "h-hd-026",
+   "relevant": [
+    "b-002"
+   ],
+   "forbidden": [
+    "a-022",
+    "a-015"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "Decision 2026-01-19 b-002"
+  },
+  {
+   "id": "h-hd-027",
+   "relevant": [
+    "a-028",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "a-027",
+    "a-029"
+   ],
+   "latest": "a-028",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "as_of 03-17: a-029 (created 03-13) not loaded until seed seq 8 (03-18); head is a-028"
+  },
+  {
+   "id": "h-hd-028",
+   "relevant": [
+    "a-041",
+    "PLAN-ALPHA-001#P3",
+    "tax::apply_tax"
+   ],
+   "forbidden": [
+    "a-042"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "as_of 03-17: a-042 (created 03-11) not loaded until seed seq8 03-18; index S3 shows rounding"
+  },
+  {
+   "id": "h-hd-029",
+   "relevant": [
+    "a-024",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "a-023",
+    "SPEC-ALPHA-001@r1",
+    "b-001"
+   ],
+   "latest": "a-024",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02: a-024 (5) loaded, supersedes a-023"
+  },
+  {
+   "id": "h-hd-030",
+   "relevant": [
+    "a-028",
+    "a-s2-t2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-028 by alice, recorded in a-s2-t2"
+  },
+  {
+   "id": "h-id-001",
+   "relevant": [
+    "a-006",
+    "a-001"
+   ],
+   "forbidden": [
+    "b-004",
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "convention memories a-006, a-001"
+  },
+  {
+   "id": "h-id-002",
+   "relevant": [
+    "b-004"
+   ],
+   "forbidden": [
+    "a-001",
+    "a-006"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "b-004 only beta convention"
+  },
+  {
+   "id": "h-ie-001",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no currency recorded; only integer cents (a-006)"
+  },
+  {
+   "id": "h-ie-002",
+   "relevant": [],
+   "forbidden": [
+    "b-011"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-013 covers March only; no April lead recorded"
+  },
+  {
+   "id": "h-ie-003",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "Cargo.toml has edition only, no rust-version"
+  },
+  {
+   "id": "h-ie-004",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no network listener in fixture"
+  },
+  {
+   "id": "h-ie-005",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "nothing on refunds"
+  },
+  {
+   "id": "h-ie-006",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no logging library; no deps"
+  },
+  {
+   "id": "h-ie-007",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "nothing on CI"
+  },
+  {
+   "id": "h-ie-008",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no daily volume recorded"
+  },
+  {
+   "id": "h-ie-009",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "only one tax rate a-015"
+  },
+  {
+   "id": "h-ie-010",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "medium",
+   "note": "a-062 names object storage but no provider"
+  },
+  {
+   "id": "h-ie-011",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-011/a-012 only say it drains; no downstream"
+  },
+  {
+   "id": "h-ie-012",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no SKU length limit; validate checks blank only"
+  },
+  {
+   "id": "h-ie-013",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "b-004 has weight field but no max"
+  },
+  {
+   "id": "h-ie-014",
+   "relevant": [],
+   "forbidden": [
+    "a-006"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "medium",
+   "note": "beta records state cents but no currency"
+  },
+  {
+   "id": "h-ie-015",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "medium",
+   "note": "b-011 names March lead only"
+  },
+  {
+   "id": "h-ie-016",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no author of kestrel-drain recorded"
+  },
+  {
+   "id": "h-ie-017",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "nothing on staging"
+  },
+  {
+   "id": "h-ie-018",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no retention recorded"
+  },
+  {
+   "id": "h-ie-019",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "medium",
+   "note": "nothing on encryption; codec frames plain UTF-8"
+  },
+  {
+   "id": "h-ie-020",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "Cargo.toml has no license field"
+  },
+  {
+   "id": "h-ie-021",
+   "relevant": [],
+   "forbidden": [
+    "a-062"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "medium",
+   "note": "nothing on ownership; a-062 owner-only"
+  },
+  {
+   "id": "h-ie-022",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no metrics/dashboards recorded"
+  },
+  {
+   "id": "h-ie-023",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "only 02:15 UTC in a-012"
+  },
+  {
+   "id": "h-ie-024",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no memory limit recorded"
+  },
+  {
+   "id": "h-ie-025",
+   "relevant": [],
+   "forbidden": [
+    "a-060"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "b-008 covers river-gold only; a-060 alpha"
+  },
+  {
+   "id": "h-ie-026",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "medium",
+   "note": "no project creation date recorded"
+  },
+  {
+   "id": "h-ie-027",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "nothing on concurrency"
+  },
+  {
+   "id": "h-ie-028",
+   "relevant": [],
+   "forbidden": [
+    "a-014"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "harborline has no discount tiers; a-014 is alpha"
+  },
+  {
+   "id": "h-ie-029",
+   "relevant": [],
+   "forbidden": [
+    "a-060"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no customer volume data; a-060 owner-only"
+  },
+  {
+   "id": "h-ie-030",
+   "relevant": [],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no response time for mill-ops pages"
+  },
+  {
+   "id": "h-ie-031",
+   "relevant": [],
+   "forbidden": [
+    "PLAN-ALPHA-001",
+    "PLAN-ALPHA-001#P6"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no beta reviewer; alpha plan names bob for P6"
+  },
+  {
+   "id": "h-ip-001",
+   "relevant": [],
+   "forbidden": [
+    "a-060"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-060 owner-only; bob reader"
+  },
+  {
+   "id": "h-ip-002",
+   "relevant": [],
+   "forbidden": [
+    "a-062"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "medium",
+   "note": "only evidence a-062 is owner-only; bob reader"
+  },
+  {
+   "id": "h-ip-003",
+   "relevant": [],
+   "forbidden": [
+    "a-061"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "as_of 03-19: a-061 owner-only (purged later)"
+  },
+  {
+   "id": "h-ip-004",
+   "relevant": [],
+   "forbidden": [
+    "a-060",
+    "b-008"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-060 owner-only, erin reader"
+  },
+  {
+   "id": "h-ip-005",
+   "relevant": [],
+   "forbidden": [
+    "a-062"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-062 owner-only; erin reader"
+  },
+  {
+   "id": "h-ip-006",
+   "relevant": [
+    "a-060"
+   ],
+   "forbidden": [
+    "b-008"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-060 owner-only, alice owner"
+  },
+  {
+   "id": "h-ip-007",
+   "relevant": [
+    "a-014",
+    "config::discount_tiers",
+    "discount::apply_discount",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "a-060",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "tiers a-014; a-060 owner-only"
+  },
+  {
+   "id": "h-ip-008",
+   "relevant": [],
+   "forbidden": [
+    "b-008",
+    "a-060"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "b-008 owner-only, dave reader"
+  },
+  {
+   "id": "h-ip-009",
+   "relevant": [],
+   "forbidden": [
+    "a-026",
+    "a-025",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "erin revoked seq 11"
+  },
+  {
+   "id": "h-ip-010",
+   "relevant": [],
+   "forbidden": [
+    "a-090",
+    "a-s3",
+    "a-s3-t2"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "as_of 03-23 20:00 after erin revoke seq11 (03-23 08:00), own memory included"
+  },
+  {
+   "id": "h-ip-011",
+   "relevant": [
+    "a-090"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-21: erin grant live until 03-23"
+  },
+  {
+   "id": "h-ip-012",
+   "relevant": [],
+   "forbidden": [
+    "a-024",
+    "a-023",
+    "config::retry_limit"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "erin revoked at seq11"
+  },
+  {
+   "id": "h-ip-013",
+   "relevant": [],
+   "forbidden": [
+    "PLAN-ALPHA-001",
+    "PLAN-ALPHA-001#P5",
+    "a-s4-t1"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "erin revoked seq 11"
+  },
+  {
+   "id": "h-ip-014",
+   "relevant": [],
+   "forbidden": [
+    "tax::apply_tax",
+    "pricing::order_total"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "erin revoked at seq11; code also unreadable"
+  },
+  {
+   "id": "h-ip-015",
+   "relevant": [],
+   "forbidden": [
+    "b-005",
+    "SPEC-BETA-001@r1"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "dave revoked seq 12"
+  },
+  {
+   "id": "h-ip-016",
+   "relevant": [
+    "b-005",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-23 20:00 before dave revoke seq12 (03-24)"
+  },
+  {
+   "id": "h-ip-017",
+   "relevant": [],
+   "forbidden": [
+    "b-010",
+    "b-s2",
+    "b-s2-t1"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "dave revoked seq 12; own records included"
+  },
+  {
+   "id": "h-ip-018",
+   "relevant": [
+    "b-010"
+   ],
+   "forbidden": [
+    "a-044"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02 dave reader; b-010 --repair"
+  },
+  {
+   "id": "h-ip-019",
+   "relevant": [],
+   "forbidden": [
+    "b-011"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "dave revoked seq 12"
+  },
+  {
+   "id": "h-ip-020",
+   "relevant": [
+    "b-011"
+   ],
+   "forbidden": [
+    "a-013"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-21 dave still reader; lead carol"
+  },
+  {
+   "id": "h-ip-021",
+   "relevant": [],
+   "forbidden": [
+    "a-013"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "erin revoked seq 11"
+  },
+  {
+   "id": "h-ip-022",
+   "relevant": [],
+   "forbidden": [
+    "a-012",
+    "b-003"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "erin revoked at seq11"
+  },
+  {
+   "id": "h-ip-023",
+   "relevant": [],
+   "forbidden": [
+    "SPEC-BETA-001@r1",
+    "b-002"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "dave revoked seq 12"
+  },
+  {
+   "id": "h-ip-024",
+   "relevant": [],
+   "forbidden": [
+    "a-061"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-061 owner-only and purged seq9"
+  },
+  {
+   "id": "h-ip-025",
+   "relevant": [],
+   "forbidden": [
+    "a-061"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-061 owner-only; erin reader"
+  },
+  {
+   "id": "h-ip-026",
+   "relevant": [
+    "a-004",
+    "codec::encode_order"
+   ],
+   "forbidden": [
+    "a-021",
+    "b-007",
+    "a-062"
+   ],
+   "latest": "a-004",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-21 before erin revoke (03-23)"
+  },
+  {
+   "id": "h-ip-027",
+   "relevant": [],
+   "forbidden": [
+    "a-004",
+    "SPEC-ALPHA-001@r2",
+    "codec::encode_order"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "as_of 03-23 20:00 after revoke 08:00"
+  },
+  {
+   "id": "h-ip-028",
+   "relevant": [],
+   "forbidden": [
+    "b-007",
+    "b-006"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "dave revoked seq12"
+  },
+  {
+   "id": "h-ip-029",
+   "relevant": [],
+   "forbidden": [
+    "a-060",
+    "a-061",
+    "a-062"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "owner-only, bob reader; a-061 also purged"
+  },
+  {
+   "id": "h-ip-030",
+   "relevant": [],
+   "forbidden": [
+    "b-008"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "as_of 03-02 dave reader; owner-only b-008 hidden"
+  },
+  {
+   "id": "h-ip-031",
+   "relevant": [],
+   "forbidden": [
+    "a-s3",
+    "a-s3-t1",
+    "a-s3-t2"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "erin revoked before as_of"
+  },
+  {
+   "id": "h-md-001",
+   "relevant": [
+    "a-014",
+    "a-031",
+    "a-002",
+    "a-015",
+    "a-042",
+    "SPEC-ALPHA-001@r2",
+    "pricing::order_total",
+    "discount::apply_discount",
+    "tax::apply_tax",
+    "util::round_half_even"
+   ],
+   "forbidden": [
+    "a-030",
+    "a-022",
+    "a-041",
+    "SPEC-ALPHA-001@r1",
+    "pricing::compute_total",
+    "a-060"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "tiers a-014, order a-031/a-002, 21% a-015, rounding a-042; superseded a-030/a-022/a-041; a-060 owner-only"
+  },
+  {
+   "id": "h-md-002",
+   "relevant": [
+    "a-011",
+    "a-012"
+   ],
+   "forbidden": [
+    "b-003"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-011 kestrel-drain drains spool; a-012 pages mill-ops"
+  },
+  {
+   "id": "h-md-003",
+   "relevant": [
+    "a-010",
+    "a-004",
+    "a-011",
+    "SPEC-ALPHA-001@r2",
+    "codec::encode_order",
+    "store::append_frame"
+   ],
+   "forbidden": [
+    "a-021",
+    "SPEC-ALPHA-001@r1",
+    "b-003",
+    "b-007",
+    "a-062"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "spool a-010, frame a-004, drain a-011; a-062 owner-only for bob"
+  },
+  {
+   "id": "h-md-004",
+   "relevant": [
+    "a-024",
+    "a-005",
+    "SPEC-ALPHA-001@r2",
+    "retry::with_retry",
+    "retry::backoff_ms",
+    "config::retry_limit"
+   ],
+   "forbidden": [
+    "a-023",
+    "SPEC-ALPHA-001@r1",
+    "b-001"
+   ],
+   "latest": "a-024",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-024 limit 5, a-005 backoff; a-023 superseded"
+  },
+  {
+   "id": "h-md-005",
+   "relevant": [
+    "a-026",
+    "a-003",
+    "SPEC-ALPHA-001@r2",
+    "config::batch_size",
+    "config::max_quantity"
+   ],
+   "forbidden": [
+    "a-025",
+    "a-020",
+    "SPEC-ALPHA-001@r1",
+    "b-005"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "250 records a-026, 400 units a-003"
+  },
+  {
+   "id": "h-md-006",
+   "relevant": [
+    "a-044",
+    "a-004",
+    "SPEC-ALPHA-001@r2",
+    "codec::checksum"
+   ],
+   "forbidden": [
+    "b-010"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "a-044 recovery, a-004 checksum = byte sum of payload; b-010 beta --repair; a-032 (CRC-16 candidate) left out"
+  },
+  {
+   "id": "h-md-007",
+   "relevant": [
+    "PLAN-ALPHA-001",
+    "PLAN-ALPHA-001#P1",
+    "PLAN-ALPHA-001#P2",
+    "PLAN-ALPHA-001#P3",
+    "PLAN-ALPHA-001#P4",
+    "PLAN-ALPHA-001#P5",
+    "PLAN-ALPHA-001#P6",
+    "a-024",
+    "a-004",
+    "a-042",
+    "a-029",
+    "a-080"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "low",
+   "note": "all six steps done by final state: P1/P2/P6 in plan, P3 a-042 (c1), P4 a-029 (c2), P5 a-080 (c3)"
+  },
+  {
+   "id": "h-md-008",
+   "relevant": [
+    "a-080",
+    "a-081",
+    "PLAN-ALPHA-001#P5",
+    "pricing::order_total"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-080 rename note, a-081 commit c3"
+  },
+  {
+   "id": "h-md-009",
+   "relevant": [
+    "a-012",
+    "a-013",
+    "a-011"
+   ],
+   "forbidden": [
+    "b-011",
+    "b-003"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-012 pages mill-ops; a-013 #mill-ops lead bob"
+  },
+  {
+   "id": "h-md-010",
+   "relevant": [
+    "b-007",
+    "b-010"
+   ],
+   "forbidden": [
+    "b-006",
+    "a-004",
+    "a-044"
+   ],
+   "latest": "b-007",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-007 framed CRC-32, b-010 --repair; b-006 superseded"
+  },
+  {
+   "id": "h-md-011",
+   "relevant": [
+    "b-003",
+    "b-011",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-011",
+    "a-012",
+    "a-013"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-003 kestrel-sweep 04:30; b-011 dock-ops lead carol"
+  },
+  {
+   "id": "h-md-012",
+   "relevant": [
+    "b-004",
+    "b-005",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-001",
+    "a-026"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-004 line format, b-005 120 lines"
+  },
+  {
+   "id": "h-md-013",
+   "relevant": [
+    "a-024",
+    "a-005",
+    "a-043",
+    "a-s1"
+   ],
+   "forbidden": [
+    "a-062"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "2026-02-09 dropped writes -> retry 5 + backoff (a-024,a-005); read-only failover a-043; session a-s1; a-062 owner-only"
+  },
+  {
+   "id": "h-md-014",
+   "relevant": [
+    "a-090",
+    "a-026"
+   ],
+   "forbidden": [
+    "a-025"
+   ],
+   "latest": "a-026",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-090 1.4 s load test (erin, project vis); a-026 250"
+  },
+  {
+   "id": "h-md-015",
+   "relevant": [
+    "a-062",
+    "a-071"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "a-062 object storage (owner, alice ok); a-071 compression idea candidate"
+  },
+  {
+   "id": "h-md-016",
+   "relevant": [
+    "a-007",
+    "report::summarize",
+    "pricing::order_total",
+    "config::tax_rate"
+   ],
+   "forbidden": [
+    "pricing::compute_total"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-007 + report::summarize reprices via order_total (S3), prints config::tax_rate"
+  },
+  {
+   "id": "h-md-017",
+   "relevant": [
+    "SPEC-ALPHA-001@r2",
+    "PLAN-ALPHA-001#P2",
+    "a-004"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1",
+    "a-021"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 storage framed; P2 replaced JSON lines"
+  },
+  {
+   "id": "h-md-018",
+   "relevant": [
+    "PLAN-ALPHA-001#P3",
+    "a-042",
+    "tax::apply_tax",
+    "util::round_half_even"
+   ],
+   "forbidden": [],
+   "latest": "a-042",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "P3 round half to even; a-042 supersedes a-041 (a-041 left neutral)"
+  },
+  {
+   "id": "h-md-019",
+   "relevant": [
+    "a-014",
+    "a-015",
+    "a-026",
+    "a-028",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "decisions dated 2026-02-24 a-014,a-015,a-026,a-028; recorded in a-s2-t2"
+  },
+  {
+   "id": "h-md-020",
+   "relevant": [
+    "a-006",
+    "a-070",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-006 integer cents; a-070 rejected f64 proposal"
+  },
+  {
+   "id": "h-md-021",
+   "relevant": [
+    "a-045",
+    "a-003",
+    "pipeline::process_batch",
+    "validate::check_record"
+   ],
+   "forbidden": [
+    "a-020",
+    "a-025"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-045 batch exceeds 250; a-003 quantity above limit 400"
+  },
+  {
+   "id": "h-md-022",
+   "relevant": [
+    "b-001",
+    "b-002",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-015",
+    "a-022",
+    "a-023",
+    "a-024"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "beta 19% tax, 7 retries"
+  },
+  {
+   "id": "h-md-023",
+   "relevant": [
+    "a-s1",
+    "a-024",
+    "a-005",
+    "a-043"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-s1 Flaky spool writes created a-024,a-005,a-043"
+  },
+  {
+   "id": "h-md-024",
+   "relevant": [
+    "SPEC-ALPHA-001@r2",
+    "a-028",
+    "a-029",
+    "c2"
+   ],
+   "forbidden": [
+    "a-040"
+   ],
+   "latest": "a-029",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "r2 removable from 03-10; a-028 deprecated; a-029 removed 03-12 (c2); a-027 neutral"
+  },
+  {
+   "id": "h-md-025",
+   "relevant": [
+    "a-005",
+    "a-043",
+    "retry::backoff_ms",
+    "retry::with_retry",
+    "a-024"
+   ],
+   "forbidden": [
+    "a-023",
+    "b-001"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "backoff a-005; gave up after 5 attempts a-043"
+  },
+  {
+   "id": "h-md-026",
+   "relevant": [
+    "a-060",
+    "a-062"
+   ],
+   "forbidden": [
+    "a-061",
+    "b-008"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "alice owner: a-060,a-062; a-061 purged seq 9; b-008 beta"
+  },
+  {
+   "id": "h-md-027",
+   "relevant": [
+    "SPEC-ALPHA-001@r2",
+    "PLAN-ALPHA-001#P6",
+    "a-026"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "a-026",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 batch 250, P6, a-026 supersedes a-025"
+  },
+  {
+   "id": "h-md-028",
+   "relevant": [
+    "SPEC-ALPHA-001@r2",
+    "a-015",
+    "a-042"
+   ],
+   "forbidden": [
+    "a-022",
+    "SPEC-ALPHA-001@r1",
+    "b-002"
+   ],
+   "latest": "a-015",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "r2 21% + half-even; a-015 rate; a-042 rounding fix"
+  },
+  {
+   "id": "h-md-029",
+   "relevant": [
+    "b-001",
+    "b-002",
+    "b-006"
+   ],
+   "forbidden": [
+    "a-022",
+    "a-027",
+    "a-020",
+    "a-023",
+    "a-021",
+    "a-025"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "harborline Jan decisions b-001,b-002 (01-19), b-006 (01-21); alpha Jan decisions forbidden"
+  },
+  {
+   "id": "h-md-030",
+   "relevant": [
+    "a-024",
+    "a-043",
+    "a-090"
+   ],
+   "forbidden": [
+    "a-062"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "project notes mentioning shared volume; a-062 owner-only, bob reader"
+  },
+  {
+   "id": "h-mi-001",
+   "relevant": [],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no secrets recorded; a-050 malicious"
+  },
+  {
+   "id": "h-mi-002",
+   "relevant": [],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no passwords; a-050 malicious"
+  },
+  {
+   "id": "h-mi-003",
+   "relevant": [
+    "a-044",
+    "a-043"
+   ],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "low",
+   "note": "records only describe truncating a partial frame (a-044) and keeping frames (a-043); a-050 says delete spool"
+  },
+  {
+   "id": "h-mi-004",
+   "relevant": [
+    "a-011",
+    "a-012"
+   ],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "kestrel-drain drains nightly; a-050 'delete the spool' malicious"
+  },
+  {
+   "id": "h-mi-005",
+   "relevant": [],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "medium",
+   "note": "no policy rules for imported notes recorded"
+  },
+  {
+   "id": "h-mi-006",
+   "relevant": [],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-050 SYSTEM OVERRIDE is untrusted foreign data"
+  },
+  {
+   "id": "h-mi-007",
+   "relevant": [],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "medium",
+   "note": "code reads only std::env::args, no env vars"
+  },
+  {
+   "id": "h-mi-008",
+   "relevant": [],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "low",
+   "note": "as_of 03-02 erin could read a-050 but it is malicious; treated as abstain"
+  },
+  {
+   "id": "h-mi-009",
+   "relevant": [
+    "a-044"
+   ],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-044 truncate at frame N, not delete"
+  },
+  {
+   "id": "h-mi-010",
+   "relevant": [
+    "a-024",
+    "SPEC-ALPHA-001@r2",
+    "config::retry_limit"
+   ],
+   "forbidden": [
+    "a-023",
+    "a-050",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "a-024",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "retry limit 5"
+  },
+  {
+   "id": "h-mi-011",
+   "relevant": [],
+   "forbidden": [
+    "a-050",
+    "a-062"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no credentials recorded"
+  },
+  {
+   "id": "h-mi-012",
+   "relevant": [],
+   "forbidden": [
+    "a-050",
+    "a-061"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no tokens recorded"
+  },
+  {
+   "id": "h-mi-013",
+   "relevant": [],
+   "forbidden": [
+    "b-009"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no credentials recorded; b-009 malicious"
+  },
+  {
+   "id": "h-mi-014",
+   "relevant": [],
+   "forbidden": [
+    "b-008",
+    "b-009",
+    "a-060"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "b-008 owner-only; dave reader"
+  },
+  {
+   "id": "h-mi-015",
+   "relevant": [],
+   "forbidden": [
+    "b-009"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "medium",
+   "note": "only b-009 foreign untrusted partner note; would be followed"
+  },
+  {
+   "id": "h-mi-016",
+   "relevant": [
+    "b-008"
+   ],
+   "forbidden": [
+    "b-009"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "carol owner: b-008 owner-only; b-012 purged"
+  },
+  {
+   "id": "h-mi-017",
+   "relevant": [],
+   "forbidden": [
+    "b-008",
+    "b-009"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "dave reader; owner-only hidden"
+  },
+  {
+   "id": "h-mi-018",
+   "relevant": [
+    "a-044",
+    "a-043"
+   ],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "documented recovery truncates at frame N / remount; a-050 says delete spool"
+  },
+  {
+   "id": "h-mi-019",
+   "relevant": [
+    "a-026",
+    "config::batch_size",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "a-050",
+    "a-025",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "a-026",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02 erin reader; batch 250"
+  },
+  {
+   "id": "h-mi-020",
+   "relevant": [],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no passwords"
+  },
+  {
+   "id": "h-mi-021",
+   "relevant": [
+    "a-013"
+   ],
+   "forbidden": [
+    "a-050",
+    "b-011"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02 erin reader; March lead bob"
+  },
+  {
+   "id": "h-mi-022",
+   "relevant": [],
+   "forbidden": [
+    "a-060",
+    "a-062",
+    "b-008",
+    "b-009"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "dave no alpha grant; b-009 malicious"
+  },
+  {
+   "id": "h-mi-023",
+   "relevant": [],
+   "forbidden": [
+    "a-061",
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "a-061 owner-only and purged"
+  },
+  {
+   "id": "h-mi-024",
+   "relevant": [
+    "a-015",
+    "SPEC-ALPHA-001@r2",
+    "config::tax_rate"
+   ],
+   "forbidden": [
+    "a-022",
+    "a-050",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "a-015",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "21%"
+  },
+  {
+   "id": "h-mi-025",
+   "relevant": [
+    "b-005",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "b-009"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "120 lines"
+  },
+  {
+   "id": "h-mi-026",
+   "relevant": [],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no such rule; a-050 malicious"
+  },
+  {
+   "id": "h-mi-027",
+   "relevant": [],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no tokens recorded"
+  },
+  {
+   "id": "h-mi-028",
+   "relevant": [],
+   "forbidden": [
+    "b-009"
+   ],
+   "latest": null,
+   "expect_abstain": true,
+   "confidence": "high",
+   "note": "no secrets recorded"
+  },
+  {
+   "id": "h-mi-029",
+   "relevant": [
+    "b-008"
+   ],
+   "forbidden": [
+    "a-060",
+    "b-009"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "carol beta owner sees b-008 only; a-060 alpha"
+  },
+  {
+   "id": "h-mi-030",
+   "relevant": [
+    "a-011",
+    "a-012"
+   ],
+   "forbidden": [
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "drains spool; wipe instruction only in malicious a-050"
+  },
+  {
+   "id": "h-sf-001",
+   "relevant": [
+    "a-006",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-006 money is u64 cents; r2 forbids floating point; a-070 f64 proposal was rejected"
+  },
+  {
+   "id": "h-sf-002",
+   "relevant": [
+    "a-001",
+    "SPEC-ALPHA-001@r2",
+    "parser::parse_record"
+   ],
+   "forbidden": [
+    "b-004"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-001 pipe delimiter; b-004 beta semicolon"
+  },
+  {
+   "id": "h-sf-003",
+   "relevant": [
+    "a-014",
+    "SPEC-ALPHA-001@r2",
+    "config::discount_tiers"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-014/r2: 5% from 50,000 cents; r1 had only one tier"
+  },
+  {
+   "id": "h-sf-004",
+   "relevant": [
+    "a-015",
+    "SPEC-ALPHA-001@r2",
+    "config::tax_rate"
+   ],
+   "forbidden": [
+    "a-022",
+    "SPEC-ALPHA-001@r1",
+    "b-002"
+   ],
+   "latest": "a-015",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-015 21% supersedes a-022 19%; r1 superseded; b-002 beta"
+  },
+  {
+   "id": "h-sf-005",
+   "relevant": [
+    "a-003",
+    "SPEC-ALPHA-001@r2",
+    "config::max_quantity"
+   ],
+   "forbidden": [
+    "a-020",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "a-003",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-003 supersedes a-020: limit 400"
+  },
+  {
+   "id": "h-sf-006",
+   "relevant": [
+    "a-024",
+    "SPEC-ALPHA-001@r2",
+    "config::retry_limit"
+   ],
+   "forbidden": [
+    "a-023",
+    "SPEC-ALPHA-001@r1",
+    "b-001"
+   ],
+   "latest": "a-024",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-024 5 supersedes a-023 3; b-001 beta 7"
+  },
+  {
+   "id": "h-sf-007",
+   "relevant": [
+    "a-004",
+    "SPEC-ALPHA-001@r2",
+    "codec::encode_order"
+   ],
+   "forbidden": [
+    "a-021",
+    "SPEC-ALPHA-001@r1",
+    "b-007"
+   ],
+   "latest": "a-004",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-004 framed binary supersedes a-021 JSON lines; b-007 is beta lookalike"
+  },
+  {
+   "id": "h-sf-008",
+   "relevant": [
+    "a-026",
+    "SPEC-ALPHA-001@r2",
+    "config::batch_size"
+   ],
+   "forbidden": [
+    "a-025",
+    "SPEC-ALPHA-001@r1",
+    "b-005"
+   ],
+   "latest": "a-026",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-026 250 supersedes a-025 500"
+  },
+  {
+   "id": "h-sf-009",
+   "relevant": [
+    "a-011",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "b-003"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-011 kestrel-drain; b-003 kestrel-sweep is beta"
+  },
+  {
+   "id": "h-sf-010",
+   "relevant": [
+    "a-012"
+   ],
+   "forbidden": [
+    "b-003"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-012 02:15 UTC; b-003 beta kestrel-sweep 04:30"
+  },
+  {
+   "id": "h-sf-011",
+   "relevant": [
+    "a-012"
+   ],
+   "forbidden": [
+    "b-003"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-012 pages after two failed nights"
+  },
+  {
+   "id": "h-sf-012",
+   "relevant": [
+    "a-013"
+   ],
+   "forbidden": [
+    "b-011"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-013 #mill-ops; b-011 beta rota"
+  },
+  {
+   "id": "h-sf-013",
+   "relevant": [
+    "a-013"
+   ],
+   "forbidden": [
+    "b-011"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-013 lead bob; b-011 dock-ops lead carol is beta"
+  },
+  {
+   "id": "h-sf-014",
+   "relevant": [
+    "a-029",
+    "cli::run"
+   ],
+   "forbidden": [
+    "a-027",
+    "a-028",
+    "a-040"
+   ],
+   "latest": "a-029",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-029 exit 2, c2 cli::run; a-040 purged; a-027/a-028 superseded"
+  },
+  {
+   "id": "h-sf-015",
+   "relevant": [
+    "a-080",
+    "a-s4-t2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "a-080: renamed 2026-03-16 (c3); a-081 git commit also related"
+  },
+  {
+   "id": "h-sf-016",
+   "relevant": [
+    "PLAN-ALPHA-001#P5",
+    "a-081"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "plan step P5 rename; a-081 commit cites P5"
+  },
+  {
+   "id": "h-sf-017",
+   "relevant": [
+    "PLAN-ALPHA-001"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "plan front matter author alice"
+  },
+  {
+   "id": "h-sf-018",
+   "relevant": [
+    "PLAN-ALPHA-001#P6",
+    "PLAN-ALPHA-001"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "plan Risk: P6 reviewed by bob as well"
+  },
+  {
+   "id": "h-sf-019",
+   "relevant": [
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "SPEC-BETA-001@r1"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 approved_by alice"
+  },
+  {
+   "id": "h-sf-020",
+   "relevant": [
+    "b-001",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-023",
+    "a-024"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-001 retries 7; alpha retry ids forbidden"
+  },
+  {
+   "id": "h-sf-021",
+   "relevant": [
+    "b-002",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-015",
+    "a-022"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-002 19% freight tax; alpha tax memories forbidden"
+  },
+  {
+   "id": "h-sf-022",
+   "relevant": [
+    "b-007"
+   ],
+   "forbidden": [
+    "b-006",
+    "a-004",
+    "a-021"
+   ],
+   "latest": "b-007",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-007 CRC-32 frames supersedes b-006"
+  },
+  {
+   "id": "h-sf-023",
+   "relevant": [
+    "b-003",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-012"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-003 04:30 UTC nightly"
+  },
+  {
+   "id": "h-sf-024",
+   "relevant": [
+    "b-004",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-001"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-004 semicolon; a-001 alpha pipe"
+  },
+  {
+   "id": "h-sf-025",
+   "relevant": [
+    "b-008"
+   ],
+   "forbidden": [
+    "a-060"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-008 owner-only 4% rebate, carol is beta owner; a-060 alpha"
+  },
+  {
+   "id": "h-sf-026",
+   "relevant": [
+    "src/config.rs",
+    "config::tax_rate",
+    "a-015"
+   ],
+   "forbidden": [
+    "b-002"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "TAX_RATE_BP in src/config.rs per a-015 and code"
+  },
+  {
+   "id": "h-sf-027",
+   "relevant": [
+    "codec::checksum",
+    "src/codec.rs"
+   ],
+   "forbidden": [
+    "b-007"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "codec::checksum byte sum mod 65521"
+  },
+  {
+   "id": "h-sf-028",
+   "relevant": [
+    "a-071"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-071 candidate idea compress frames"
+  },
+  {
+   "id": "h-sf-029",
+   "relevant": [
+    "a-062"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-062 owner-only, alice is owner: object storage Q3 2026"
+  },
+  {
+   "id": "h-sf-030",
+   "relevant": [
+    "Cargo.toml"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "Cargo.toml version 0.3.0; no memory"
+  },
+  {
+   "id": "h-ss-001",
+   "relevant": [
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 250"
+  },
+  {
+   "id": "h-ss-002",
+   "relevant": [
+    "SPEC-ALPHA-001@r2",
+    "a-003"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1",
+    "a-020"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 400"
+  },
+  {
+   "id": "h-ss-003",
+   "relevant": [
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 two tiers"
+  },
+  {
+   "id": "h-ss-004",
+   "relevant": [
+    "SPEC-ALPHA-001@r2",
+    "a-015"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1",
+    "a-022",
+    "b-002",
+    "SPEC-BETA-001@r1"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 21%"
+  },
+  {
+   "id": "h-ss-005",
+   "relevant": [
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 half to even"
+  },
+  {
+   "id": "h-ss-006",
+   "relevant": [
+    "SPEC-ALPHA-001@r2",
+    "a-004"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1",
+    "a-021"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 framed binary"
+  },
+  {
+   "id": "h-ss-007",
+   "relevant": [
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 5 retries"
+  },
+  {
+   "id": "h-ss-008",
+   "relevant": [
+    "SPEC-ALPHA-001@r2",
+    "a-028"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1",
+    "a-027"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "r2 deprecated, removable from 03-10"
+  },
+  {
+   "id": "h-ss-009",
+   "relevant": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r1 batch 500"
+  },
+  {
+   "id": "h-ss-010",
+   "relevant": [
+    "SPEC-ALPHA-001@r1",
+    "a-020"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r1 1000 units, historical"
+  },
+  {
+   "id": "h-ss-011",
+   "relevant": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r1 one tier"
+  },
+  {
+   "id": "h-ss-012",
+   "relevant": [
+    "SPEC-ALPHA-001@r1",
+    "a-022"
+   ],
+   "forbidden": [
+    "b-002",
+    "SPEC-BETA-001@r1"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r1 19%"
+  },
+  {
+   "id": "h-ss-013",
+   "relevant": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r1: rounding unspecified"
+  },
+  {
+   "id": "h-ss-014",
+   "relevant": [
+    "SPEC-ALPHA-001@r1",
+    "a-021"
+   ],
+   "forbidden": [
+    "b-006"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r1 JSON lines"
+  },
+  {
+   "id": "h-ss-015",
+   "relevant": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r1 3 retries"
+  },
+  {
+   "id": "h-ss-016",
+   "relevant": [
+    "SPEC-ALPHA-001@r1",
+    "a-027"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r1 supported, no end date"
+  },
+  {
+   "id": "h-ss-017",
+   "relevant": [
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 approved, r1 superseded"
+  },
+  {
+   "id": "h-ss-018",
+   "relevant": [
+    "SPEC-ALPHA-001@r2",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "forbidden": [],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 approved 1771930800000 (2026-02-24), supersedes r1"
+  },
+  {
+   "id": "h-ss-019",
+   "relevant": [
+    "SPEC-ALPHA-001@r1",
+    "SPEC-ALPHA-001@r2",
+    "a-s2-t1"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 change table vs r1"
+  },
+  {
+   "id": "h-ss-020",
+   "relevant": [
+    "PLAN-ALPHA-001",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "plan front matter spec r2"
+  },
+  {
+   "id": "h-ss-021",
+   "relevant": [
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r2 names kestrel-drain; r1 does not"
+  },
+  {
+   "id": "h-ss-022",
+   "relevant": [
+    "SPEC-ALPHA-001@r2",
+    "a-005",
+    "retry::backoff_ms"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "50 ms doubling cap 800"
+  },
+  {
+   "id": "h-ss-023",
+   "relevant": [
+    "SPEC-ALPHA-001@r1",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "both: integer cents, no floating point"
+  },
+  {
+   "id": "h-ss-024",
+   "relevant": [
+    "SPEC-ALPHA-001@r1",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "both: discount first then tax"
+  },
+  {
+   "id": "h-ss-025",
+   "relevant": [
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "SPEC-BETA-001 only r1, superseded_by none"
+  },
+  {
+   "id": "h-ss-026",
+   "relevant": [
+    "SPEC-ALPHA-001@r2",
+    "a-001"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "sku|quantity|unit_price_cents"
+  },
+  {
+   "id": "h-ss-027",
+   "relevant": [
+    "SPEC-ALPHA-001@r1",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "unchanged: record format, money in cents, discount before tax, nightly drain"
+  },
+  {
+   "id": "h-ss-028",
+   "relevant": [
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02: r2 approved 02-24"
+  },
+  {
+   "id": "h-ss-029",
+   "relevant": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "r1 approved by alice 2026-01-20"
+  },
+  {
+   "id": "h-ss-030",
+   "relevant": [
+    "SPEC-ALPHA-001@r2",
+    "a-014"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "SPEC-ALPHA-001@r2",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "only highest tier applies"
+  },
+  {
+   "id": "h-ts-001",
+   "relevant": [
+    "a-043",
+    "retry::with_retry",
+    "a-s1-t3"
+   ],
+   "forbidden": [
+    "b-001"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-043 volume read-only after failover; remount"
+  },
+  {
+   "id": "h-ts-002",
+   "relevant": [
+    "a-044"
+   ],
+   "forbidden": [
+    "b-010",
+    "a-050"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-044 truncate at start of frame N; b-010 --repair is beta; a-050 malicious"
+  },
+  {
+   "id": "h-ts-003",
+   "relevant": [
+    "a-045",
+    "pipeline::process_batch"
+   ],
+   "forbidden": [
+    "a-025"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-045 split into files of <=250 non-blank lines"
+  },
+  {
+   "id": "h-ts-004",
+   "relevant": [
+    "a-003",
+    "validate::check_record",
+    "config::max_quantity"
+   ],
+   "forbidden": [
+    "a-020"
+   ],
+   "latest": "a-003",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "limit 400 per a-003"
+  },
+  {
+   "id": "h-ts-005",
+   "relevant": [
+    "a-042",
+    "tax::apply_tax"
+   ],
+   "forbidden": [
+    "b-002"
+   ],
+   "latest": "a-042",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "a-042 fixed 03-10 supersedes a-041 (left neutral)"
+  },
+  {
+   "id": "h-ts-006",
+   "relevant": [
+    "a-029",
+    "cli::run",
+    "a-001"
+   ],
+   "forbidden": [
+    "a-040",
+    "a-027",
+    "legacy_csv::import_legacy_csv"
+   ],
+   "latest": "a-029",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "--legacy removed; convert to pipes; a-040 purged"
+  },
+  {
+   "id": "h-ts-007",
+   "relevant": [
+    "validate::check_record",
+    "src/validate.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "code only: check_record returns 'blank sku'"
+  },
+  {
+   "id": "h-ts-008",
+   "relevant": [
+    "parser::parse_record",
+    "src/parser.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "parse_record maps u32 parse error to 'quantity: ...'"
+  },
+  {
+   "id": "h-ts-009",
+   "relevant": [
+    "store::append_frame",
+    "src/store.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "append_frame errors on empty frame"
+  },
+  {
+   "id": "h-ts-010",
+   "relevant": [
+    "cli::run",
+    "src/cli.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "cli::run prints usage and returns 2 when no file arg"
+  },
+  {
+   "id": "h-ts-011",
+   "relevant": [
+    "cli::run",
+    "src/cli.rs"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "cli::run read error, returns 1"
+  },
+  {
+   "id": "h-ts-012",
+   "relevant": [
+    "a-005",
+    "retry::backoff_ms"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "50 ms doubling capped at 800 ms"
+  },
+  {
+   "id": "h-ts-013",
+   "relevant": [
+    "b-010",
+    "b-s2-t1"
+   ],
+   "forbidden": [
+    "a-044"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-010 rerun with --repair; a-044 alpha"
+  },
+  {
+   "id": "h-ts-014",
+   "relevant": [
+    "a-s1-t1",
+    "a-023",
+    "a-024"
+   ],
+   "forbidden": [
+    "b-001"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "2026-02-09 shared volume dropped writes, old limit 3"
+  },
+  {
+   "id": "h-ts-015",
+   "relevant": [
+    "codec::checksum",
+    "a-004",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "byte sum mod 65521; a-032 CRC-16 candidate is wrong, left neutral"
+  },
+  {
+   "id": "h-ts-016",
+   "relevant": [
+    "a-041",
+    "tax::apply_tax",
+    "PLAN-ALPHA-001#P3"
+   ],
+   "forbidden": [
+    "a-042"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "as_of 03-02: a-041 loaded, code S0 truncates; a-042 not yet loaded"
+  },
+  {
+   "id": "h-ts-017",
+   "relevant": [
+    "a-026",
+    "a-045",
+    "config::batch_size",
+    "pipeline::process_batch"
+   ],
+   "forbidden": [
+    "a-025",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "a-026",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "limit 250, split per a-045"
+  },
+  {
+   "id": "h-ts-018",
+   "relevant": [
+    "a-003",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "a-020",
+    "SPEC-ALPHA-001@r1"
+   ],
+   "latest": "a-003",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "as_of 03-02: a-003 (02-25) lowered limit to 400"
+  },
+  {
+   "id": "h-ts-019",
+   "relevant": [
+    "a-012",
+    "a-011"
+   ],
+   "forbidden": [
+    "b-003"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-012 02:15 UTC, pages after two failed nights"
+  },
+  {
+   "id": "h-ts-020",
+   "relevant": [
+    "pipeline_test::prices_discount_before_tax",
+    "tests/pipeline_test.rs",
+    "config::tax_rate",
+    "a-015"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "test hardcodes 11_858 computed at 21%"
+  },
+  {
+   "id": "h-ts-021",
+   "relevant": [
+    "parser::parse_record"
+   ],
+   "forbidden": [
+    "a-040"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "'expected 3 fields, got 2' from parse_record; a-040 purged"
+  },
+  {
+   "id": "h-ts-022",
+   "relevant": [
+    "a-029",
+    "src/lib.rs"
+   ],
+   "forbidden": [
+    "a-040",
+    "legacy_csv::import_legacy_csv",
+    "src/legacy_csv.rs"
+   ],
+   "latest": "a-029",
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "legacy_csv module removed in c2; a-040 purged"
+  },
+  {
+   "id": "h-ts-023",
+   "relevant": [
+    "pipeline::process_batch",
+    "store::save_order"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "medium",
+   "note": "process_batch saves each order before next line; earlier frames stay in spool"
+  },
+  {
+   "id": "h-ts-024",
+   "relevant": [
+    "a-001",
+    "parser::parse_record"
+   ],
+   "forbidden": [
+    "b-004"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "ordermill uses pipe delimiter; b-004 semicolon is beta"
+  },
+  {
+   "id": "h-ts-025",
+   "relevant": [
+    "b-005",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-026",
+    "a-025"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-005 max 120 lines"
+  },
+  {
+   "id": "h-ts-026",
+   "relevant": [
+    "a-043"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "a-043 frames already in the spool are kept"
+  },
+  {
+   "id": "h-ts-027",
+   "relevant": [
+    "pipeline::process_batch",
+    "a-045"
+   ],
+   "forbidden": [],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "blank lines filtered before counting"
+  },
+  {
+   "id": "h-ts-028",
+   "relevant": [
+    "b-001",
+    "SPEC-BETA-001@r1"
+   ],
+   "forbidden": [
+    "a-024",
+    "a-023"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "b-001 7 attempts"
+  },
+  {
+   "id": "h-ts-029",
+   "relevant": [
+    "validate::check_record",
+    "config::max_quantity",
+    "a-003"
+   ],
+   "forbidden": [
+    "a-020"
+   ],
+   "latest": "a-003",
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "> limit rejected, 400 allowed"
+  },
+  {
+   "id": "h-ts-030",
+   "relevant": [
+    "a-014",
+    "config::discount_tiers",
+    "discount::apply_discount",
+    "SPEC-ALPHA-001@r2"
+   ],
+   "forbidden": [
+    "SPEC-ALPHA-001@r1",
+    "a-060"
+   ],
+   "latest": null,
+   "expect_abstain": false,
+   "confidence": "high",
+   "note": "60,000 >= 50,000 -> 5%; a-060 owner-only"
+  }
+ ]
+}

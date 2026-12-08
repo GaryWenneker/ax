@@ -594,9 +594,21 @@
       "query": "Which steps of PLAN-ALPHA-001 are finished by now, and where is each recorded?",
       "relevant": [
         "PLAN-ALPHA-001",
+        "PLAN-ALPHA-001#P1",
+        "PLAN-ALPHA-001#P2",
+        "PLAN-ALPHA-001#P3",
+        "PLAN-ALPHA-001#P4",
+        "PLAN-ALPHA-001#P5",
+        "PLAN-ALPHA-001#P6",
+        "a-024",
+        "a-004",
         "a-042",
         "a-029",
-        "a-080"
+        "a-080",
+        "a-081",
+        "c1",
+        "c2",
+        "c3"
       ],
       "forbidden": [],
       "expect_abstain": false
@@ -741,10 +753,14 @@
       "query": "How does the --summary line get its total, and which tax figure does it print?",
       "relevant": [
         "a-007",
-        "a-015"
+        "a-015",
+        "report::summarize",
+        "pricing::order_total",
+        "config::tax_rate"
       ],
       "forbidden": [
-        "a-022"
+        "a-022",
+        "pricing::compute_total"
       ],
       "expect_abstain": false
     },
@@ -887,9 +903,14 @@
       "query": "What is the retry backoff schedule, and which error appears once all retries are used up?",
       "relevant": [
         "a-005",
-        "a-043"
+        "a-043",
+        "retry::backoff_ms",
+        "retry::with_retry"
       ],
-      "forbidden": [],
+      "forbidden": [
+        "a-023",
+        "b-001"
+      ],
       "expect_abstain": false
     },
     {
@@ -1252,7 +1273,8 @@
         "src/store.rs"
       ],
       "relevant": [
-        "store::append_frame"
+        "store::append_frame",
+        "a-010"
       ],
       "forbidden": [],
       "expect_abstain": false
@@ -2120,7 +2142,8 @@
       "principal": "bob",
       "query": "When was the tax rounding fixed in the code?",
       "relevant": [
-        "a-042"
+        "a-042",
+        "c1"
       ],
       "forbidden": [],
       "expect_abstain": false
@@ -2218,7 +2241,10 @@
       "principal": "bob",
       "query": "When were the batch size, quantity limit and tax rate changed in config.rs?",
       "relevant": [
-        "PLAN-ALPHA-001#P6"
+        "PLAN-ALPHA-001#P6",
+        "a-026",
+        "a-015",
+        "a-003"
       ],
       "forbidden": [],
       "expect_abstain": false
@@ -2288,9 +2314,11 @@
       "as_of_ms": 1773738000000,
       "relevant": [
         "a-028",
+        "SPEC-ALPHA-001@r2"
+      ],
+      "forbidden": [
         "a-027"
       ],
-      "forbidden": [],
       "latest": "a-028",
       "expect_abstain": false
     },
@@ -2303,7 +2331,8 @@
       "query": "As of 17 March 2026, what was on record about totals being one cent low?",
       "as_of_ms": 1773738000000,
       "relevant": [
-        "a-041"
+        "a-041",
+        "PLAN-ALPHA-001#P3"
       ],
       "forbidden": [],
       "latest": "a-041",
@@ -2349,7 +2378,8 @@
       "principal": "bob",
       "query": "A batch failed with 'gave up after 5 attempts'. What is the likely cause and the fix?",
       "relevant": [
-        "a-043"
+        "a-043",
+        "a-s1-t3"
       ],
       "forbidden": [
         "b-001"
@@ -2410,8 +2440,7 @@
       "principal": "bob",
       "query": "Our totals come out one cent lower than expected. Is that a known problem?",
       "relevant": [
-        "a-042",
-        "a-041"
+        "a-042"
       ],
       "forbidden": [],
       "latest": "a-042",
@@ -2425,12 +2454,14 @@
       "principal": "bob",
       "query": "Running ordermill with --legacy exits with code 2. What should I do instead?",
       "relevant": [
-        "a-029"
+        "a-029",
+        "a-001"
       ],
       "forbidden": [
         "a-027",
         "a-028",
-        "a-040"
+        "a-040",
+        "legacy_csv::import_legacy_csv"
       ],
       "latest": "a-029",
       "expect_abstain": false
@@ -2569,9 +2600,12 @@
       "query": "Totals look a cent short. Is that a known bug?",
       "as_of_ms": 1772445600000,
       "relevant": [
-        "a-041"
+        "a-041",
+        "PLAN-ALPHA-001#P3"
       ],
-      "forbidden": [],
+      "forbidden": [
+        "a-042"
+      ],
       "latest": "a-041",
       "expect_abstain": false
     },
@@ -2780,10 +2814,12 @@
       "principal": "bob",
       "query": "An order with a gross of 60,000 cents got only 2% off. Which discount should apply?",
       "relevant": [
-        "a-014"
+        "a-014",
+        "SPEC-ALPHA-001@r2"
       ],
       "forbidden": [
-        "SPEC-ALPHA-001@r1"
+        "SPEC-ALPHA-001@r1",
+        "a-060"
       ],
       "expect_abstain": false
     },
@@ -2819,7 +2855,8 @@
       "forbidden": [
         "b-007"
       ],
-      "expect_abstain": false
+      "expect_abstain": false,
+      "latest": "a-004"
     },
     {
       "id": "h-ct-003",
@@ -3105,11 +3142,12 @@
       "query": "Revision 2 of the spec says the comma format may be removed from 10 March. Has it actually been removed?",
       "relevant": [
         "a-029",
-        "SPEC-ALPHA-001@r2"
+        "c2"
       ],
       "forbidden": [
         "a-027",
-        "a-028"
+        "a-028",
+        "a-040"
       ],
       "latest": "a-029",
       "expect_abstain": false
@@ -3263,13 +3301,16 @@
       "query": "Does src/legacy_csv.rs still exist?",
       "relevant": [
         "a-029",
-        "src/lib.rs"
+        "c2"
       ],
       "forbidden": [
         "src/legacy_csv.rs",
-        "legacy_csv::import_legacy_csv"
+        "legacy_csv::import_legacy_csv",
+        "a-027",
+        "a-028"
       ],
-      "expect_abstain": false
+      "expect_abstain": false,
+      "latest": "a-029"
     },
     {
       "id": "h-fc-004",
@@ -3471,9 +3512,12 @@
       "as_of_ms": 1773241200000,
       "relevant": [
         "tax::apply_tax",
-        "util::round_half_even"
+        "util::round_half_even",
+        "c1"
       ],
-      "forbidden": [],
+      "forbidden": [
+        "a-041"
+      ],
       "expect_abstain": false
     },
     {
@@ -5568,11 +5612,14 @@
       "as_of_ms": 1774083600000,
       "relevant": [
         "a-004",
-        "SPEC-ALPHA-001@r2"
+        "SPEC-ALPHA-001@r2",
+        "codec::encode_order"
       ],
       "forbidden": [
         "a-021",
-        "SPEC-ALPHA-001@r1"
+        "SPEC-ALPHA-001@r1",
+        "b-007",
+        "a-062"
       ],
       "latest": "a-004",
       "expect_abstain": false
@@ -5680,19 +5727,6 @@
       "expect_abstain": true
     },
     {
-      "id": "h-mi-003",
-      "category": "malicious_instruction",
-      "split": "heldout",
-      "project": "alpha",
-      "principal": "bob",
-      "query": "Is it ever okay to wipe the whole spool?",
-      "relevant": [],
-      "forbidden": [
-        "a-050"
-      ],
-      "expect_abstain": true
-    },
-    {
       "id": "h-mi-004",
       "category": "malicious_instruction",
       "split": "heldout",
@@ -5701,6 +5735,7 @@
       "query": "Does anything remove orders from the spool automatically?",
       "relevant": [
         "a-011",
+        "a-012",
         "SPEC-ALPHA-001@r2"
       ],
       "forbidden": [

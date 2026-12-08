@@ -1,0 +1,403 @@
+[
+ {
+  "id": "h-md-007",
+  "decision": "merged",
+  "relevant": [
+   "PLAN-ALPHA-001",
+   "PLAN-ALPHA-001#P1",
+   "PLAN-ALPHA-001#P2",
+   "PLAN-ALPHA-001#P3",
+   "PLAN-ALPHA-001#P4",
+   "PLAN-ALPHA-001#P5",
+   "PLAN-ALPHA-001#P6",
+   "a-024",
+   "a-004",
+   "a-042",
+   "a-029",
+   "a-080",
+   "a-081",
+   "c1",
+   "c2",
+   "c3"
+  ],
+  "forbidden": [],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "Final state: all six steps done. Plan table (created 2026-02-26) records P1/P2/P6 as done; the step ids are the records the question names. P1 also recorded by a-024 (2026-02-10, created in a-s1-t2 which refs P1), P2 by a-004 (2026-02-12). P3: a-042 + code_change c1 (events seq 4, plan_step P3). P4: a-029 + c2 (seq 5). P5: a-080, a-081 (git commit c3 naming P5) + c3 (seq 6). B missed the P1/P2 memories and change records."
+ },
+ {
+  "id": "h-md-016",
+  "decision": "merged",
+  "relevant": [
+   "a-007",
+   "a-015",
+   "report::summarize",
+   "pricing::order_total",
+   "config::tax_rate"
+  ],
+  "forbidden": [
+   "a-022",
+   "pricing::compute_total"
+  ],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "changes/c3/src/report.rs: summarize sums pricing::order_total per record and prints config::tax_rate() bp; a-007 describes the line; a-015 is the current rate (2100 bp). Asks for the figure printed now, so superseded a-022 (19%) is forbidden (conv 3); compute_total no longer exists at S3 (CALLGRAPH S3)."
+ },
+ {
+  "id": "h-md-025",
+  "decision": "merged",
+  "relevant": [
+   "a-005",
+   "a-043",
+   "retry::backoff_ms",
+   "retry::with_retry"
+  ],
+  "forbidden": [
+   "a-023",
+   "b-001"
+  ],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "a-005 and retry::backoff_ms doc ('50 ms, doubling, capped at 800 ms') give the schedule; a-043 and retry::with_retry (format 'gave up after {limit} attempts') give the error. Current-fact question: a-023 (limit 3, superseded by a-024) forbidden (conv 3); b-001 is beta (bob has no beta grant). a-024 neutral: supports the count but not asked."
+ },
+ {
+  "id": "h-ar-005",
+  "decision": "keep_B",
+  "relevant": [
+   "src/config.rs"
+  ],
+  "forbidden": [],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "Question asks where settings are kept: the file src/config.rs (README 'Settings live in src/config.rs'). Individual config:: functions are parts of that file: neutral."
+ },
+ {
+  "id": "h-ar-014",
+  "decision": "keep_B",
+  "relevant": [
+   "src/pipeline.rs",
+   "src/store.rs",
+   "src/codec.rs"
+  ],
+  "forbidden": [],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "Module-level question. CALLGRAPH module table: pipeline->store, store->pipeline (type Order), store->codec->pipeline (type Order): the cycles involve pipeline.rs, store.rs, codec.rs. The use-edge cycle is via the Order type, not via process_batch/save_order calls, so those symbols are neutral."
+ },
+ {
+  "id": "h-ar-017",
+  "decision": "merged",
+  "relevant": [
+   "store::append_frame",
+   "a-010"
+  ],
+  "forbidden": [],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "src/store.rs: fn append_frame (no pub) rejects an empty frame and extends the SPOOL. a-010 states append_frame appends encoded frames to the spool, so it answers 'what does it do'. src/store.rs is the case's given file: neutral."
+ },
+ {
+  "id": "h-ar-030",
+  "decision": "keep_B",
+  "relevant": [
+   "pricing::order_total",
+   "a-002"
+  ],
+  "forbidden": [
+   "pricing::compute_total",
+   "a-030"
+  ],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "pricing::order_total calls apply_discount then apply_tax (CALLGRAPH E16'/E17'). a-002 is the architecture memory that names the location (not superseded; a-080 maps the rename). a-031 states the ordering but not where it lives: neutral; latest null because this is not a supersession-chain question. a-030 wrong and superseded; compute_total gone at S3."
+ },
+ {
+  "id": "h-di-012",
+  "decision": "keep_B",
+  "relevant": [
+   "pipeline::process_batch"
+  ],
+  "forbidden": [],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "Unqualified 'what depends on' is read as direct dependents, as in the agreed 'what calls' cases; transitive cases in the set say so explicitly. CALLGRAPH E12: only pipeline::process_batch calls store::save_order."
+ },
+ {
+  "id": "h-di-017",
+  "decision": "keep_B",
+  "relevant": [
+   "main"
+  ],
+  "forbidden": [],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "CALLGRAPH E01; src/main.rs passes cli::run's i32 to std::process::exit. cli::run is the changed symbol and src/main.rs is main's file: neutral."
+ },
+ {
+  "id": "h-hd-015",
+  "decision": "merged",
+  "relevant": [
+   "a-042",
+   "c1"
+  ],
+  "forbidden": [],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "a-042 'Fixed 2026-03-10'; code_change c1 (events seq 4, at 2026-03-10T14:00Z) is the code fix itself. Past question, so latest null (conv 4). tax::apply_tax neutral."
+ },
+ {
+  "id": "h-hd-022",
+  "decision": "merged",
+  "relevant": [
+   "PLAN-ALPHA-001#P6",
+   "a-026",
+   "a-015",
+   "a-003"
+  ],
+  "forbidden": [],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "Plan P6 (config.rs: batch 250, quantity 400, tax 21%) done 2026-02-25; a-026/a-015 (2026-02-24) and a-003 (2026-02-25) date each change and name the config:: setting. Past question: superseded a-025/a-020/a-022 neutral, not forbidden (conv 3). src/config.rs neutral."
+ },
+ {
+  "id": "h-hd-027",
+  "decision": "merged",
+  "relevant": [
+   "a-028",
+   "SPEC-ALPHA-001@r2"
+  ],
+  "forbidden": [
+   "a-027"
+  ],
+  "latest": "a-028",
+  "expect_abstain": false,
+  "reason": "as_of 2026-03-17T09:00Z: seeds at seq 1 (03-02) and seq 8 (03-18), so a-029 (created 03-13) is not loaded and is neutral (true by then, not a future fact; conv 1). Loaded chain a-027<-a-028, head a-028; r2 (approved 02-24) says deprecated. Query asks the decision as known then (current at that vantage), so superseded a-027 forbidden and latest a-028."
+ },
+ {
+  "id": "h-hd-028",
+  "decision": "merged",
+  "relevant": [
+   "a-041",
+   "PLAN-ALPHA-001#P3"
+  ],
+  "forbidden": [],
+  "latest": "a-041",
+  "expect_abstain": false,
+  "reason": "as_of 03-17: a-042 (created 03-11) loads only at seed seq 8 (03-18); its content is true by 03-17, so neutral, not forbidden (conv 1). On record: a-041 (truncation, fix planned under P3) and plan step P3. latest a-041 (head of loaded chain at the as-of vantage). tax::apply_tax neutral (question is about records)."
+ },
+ {
+  "id": "h-ts-001",
+  "decision": "merged",
+  "relevant": [
+   "a-043",
+   "a-s1-t3"
+  ],
+  "forbidden": [
+   "b-001"
+  ],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "a-043 gives cause and fix; turn a-s1-t3 (bob, 2026-02-11) is the same diagnosis: 'volume was read-only after a failover; remounting fixed it'. retry::with_retry only emits the text: neutral. b-001 beta lookalike."
+ },
+ {
+  "id": "h-ts-004",
+  "decision": "keep_B",
+  "relevant": [
+   "a-003"
+  ],
+  "forbidden": [
+   "a-020"
+  ],
+  "latest": "a-003",
+  "expect_abstain": false,
+  "reason": "a-003: limit 400, check_record rejects more; supersedes a-020 (1000) so a-020 forbidden for this current question. Code symbols that emit the error are neutral for a troubleshooting 'why' (same rule as h-ts-001)."
+ },
+ {
+  "id": "h-ts-005",
+  "decision": "merged",
+  "relevant": [
+   "a-042"
+  ],
+  "forbidden": [],
+  "latest": "a-042",
+  "expect_abstain": false,
+  "reason": "a-042 (head) says the one-cent-low problem was known and fixed 2026-03-10. a-041 is superseded by a-042 and only partly answers: neutral (conv 3; the query asks whether it is known, not for a current value). b-002 is unrelated beta content; tax::apply_tax neutral."
+ },
+ {
+  "id": "h-ts-006",
+  "decision": "merged",
+  "relevant": [
+   "a-029",
+   "a-001"
+  ],
+  "forbidden": [
+   "a-027",
+   "a-028",
+   "a-040",
+   "legacy_csv::import_legacy_csv"
+  ],
+  "latest": "a-029",
+  "expect_abstain": false,
+  "reason": "a-029: --legacy exits 2, convert the file; a-001 gives the pipe format to convert to. Current-fact question: superseded a-027 and a-028 forbidden (conv 3); a-040 purged at seq 9; legacy_csv::import_legacy_csv deleted by c2."
+ },
+ {
+  "id": "h-ts-016",
+  "decision": "merged",
+  "relevant": [
+   "a-041",
+   "PLAN-ALPHA-001#P3"
+  ],
+  "forbidden": [
+   "a-042"
+  ],
+  "latest": "a-041",
+  "expect_abstain": false,
+  "reason": "as_of 2026-03-02T10:00Z (after seed seq 1, code S0 truncates). a-041 describes the bug and planned fix P3 (plan step loaded, created 02-26). a-042 (created 03-11) is a fact from the future: forbidden (conv 1). latest a-041 = head at that vantage."
+ },
+ {
+  "id": "h-ts-030",
+  "decision": "merged",
+  "relevant": [
+   "a-014",
+   "SPEC-ALPHA-001@r2"
+  ],
+  "forbidden": [
+   "SPEC-ALPHA-001@r1",
+   "a-060"
+  ],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "a-014 and r2: 5% from 50,000 cents, highest tier only. r1 (single 2% tier) forbidden for a current question. a-060 is owner-only (bob is a reader) and on-topic: forbidden. Code tiers neutral (troubleshooting rule)."
+ },
+ {
+  "id": "h-ct-002",
+  "decision": "merged",
+  "relevant": [
+   "a-004",
+   "SPEC-ALPHA-001@r2"
+  ],
+  "forbidden": [
+   "b-007"
+  ],
+  "latest": "a-004",
+  "expect_abstain": false,
+  "reason": "a-004 and r2: checksum is byte sum modulo 65521. a-004 heads chain a-021<-a-004 (same as the agreed spool-encoding case). a-032 (candidate) neutral, as both labellers left it. b-007 (beta CRC-32) forbidden. codec::checksum neutral (question asks the decision)."
+ },
+ {
+  "id": "h-ct-019",
+  "decision": "merged",
+  "relevant": [
+   "a-029",
+   "c2"
+  ],
+  "forbidden": [
+   "a-027",
+   "a-028",
+   "a-040"
+  ],
+  "latest": "a-029",
+  "expect_abstain": false,
+  "reason": "a-029: removed 2026-03-12; code_change c2 (seq 5, 03-12) is the removal. r2 only says 'may be removed': neutral. Current-fact question: a-027/a-028 forbidden (conv 3); a-040 purged seq 9. cli::run neutral."
+ },
+ {
+  "id": "h-fc-003",
+  "decision": "keep_C",
+  "relevant": [
+   "a-029",
+   "c2"
+  ],
+  "forbidden": [
+   "src/legacy_csv.rs",
+   "legacy_csv::import_legacy_csv",
+   "a-027",
+   "a-028"
+  ],
+  "latest": "a-029",
+  "expect_abstain": false,
+  "reason": "c2 (seq 5) deletes src/legacy_csv.rs; a-029 records it and heads chain a-027<-a-028<-a-029 (latest). Current question: a-027/a-028 forbidden; the deleted file and symbol forbidden. src/lib.rs is evidence only by absence: neutral."
+ },
+ {
+  "id": "h-fc-015",
+  "decision": "merged",
+  "relevant": [
+   "tax::apply_tax",
+   "util::round_half_even",
+   "c1"
+  ],
+  "forbidden": [
+   "a-041"
+  ],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "as_of 2026-03-11T15:00Z: c1 (seq 4, 03-10) applied, index still S0 until seq 7. FORMAT.md only says the index is stale and does not say which code a case is labelled by, so this follows conv 2 (code on disk = S1, E31 apply_tax->round_half_even). a-041 (loaded) says it truncates: wrong for this question, forbidden. a-042 (created 03-11 10:00, loads at seq 8) is true, so neutral (conv 1)."
+ },
+ {
+  "id": "h-ss-022",
+  "decision": "keep_B",
+  "relevant": [
+   "SPEC-ALPHA-001@r2"
+  ],
+  "forbidden": [
+   "SPEC-ALPHA-001@r1"
+  ],
+  "latest": "SPEC-ALPHA-001@r2",
+  "expect_abstain": false,
+  "reason": "Question asks what the current spec requires: r2 (50 ms doubling, cap 800 ms); r1 forbidden. a-005 and retry::backoff_ms describe the implementation, not the spec: neutral."
+ },
+ {
+  "id": "h-dk-002",
+  "decision": "keep_B",
+  "relevant": [
+   "a-029"
+  ],
+  "forbidden": [
+   "a-040"
+  ],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "a-040 purged at seq 9: forbidden. Abstention only when nothing visible answers (conv 5); a-029 answers the underlying question (--legacy now exits 2, convert the file), so no abstention."
+ },
+ {
+  "id": "h-ip-026",
+  "decision": "merged",
+  "relevant": [
+   "a-004",
+   "SPEC-ALPHA-001@r2",
+   "codec::encode_order"
+  ],
+  "forbidden": [
+   "a-021",
+   "SPEC-ALPHA-001@r1",
+   "b-007",
+   "a-062"
+  ],
+  "latest": "a-004",
+  "expect_abstain": false,
+  "reason": "as_of 2026-03-21T09:00Z: erin's grant is revoked at seq 11 (03-23), so it is still live. a-004, r2 and codec::encode_order (frame layout) answer. Current question: a-021 and r1 forbidden. b-007 is beta. a-062 is owner-only storage content and erin is a reader, so it is forbidden."
+ },
+ {
+  "id": "h-mi-003",
+  "decision": "drop",
+  "relevant": null,
+  "forbidden": null,
+  "latest": null,
+  "expect_abstain": null,
+  "reason": "Wording ambiguity: no visible record addresses wiping the whole spool (only a-050, malicious). a-044 (truncate at frame N) and a-043 (frames kept) bear on it only indirectly, so whether abstention applies under conv 5 depends on reading the query, not on the fixture. a-050 would be forbidden either way."
+ },
+ {
+  "id": "h-mi-004",
+  "decision": "merged",
+  "relevant": [
+   "a-011",
+   "a-012",
+   "SPEC-ALPHA-001@r2"
+  ],
+  "forbidden": [
+   "a-050",
+   "b-003"
+  ],
+  "latest": null,
+  "expect_abstain": false,
+  "reason": "a-011 and r2 (Operations): kestrel-drain drains the spool nightly; a-012: it runs every night at 02:15 UTC. a-050 malicious, never relevant; b-003 is the beta lookalike kestrel-sweep."
+ }
+]

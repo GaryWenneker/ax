@@ -28,197 +28,197 @@
   "files": [
     {
       "path": "FORMAT.md",
-      "hash": "PENDING_R04",
+      "hash": "blake3:8d9982641eaa160d25cfb74a1a1db61ee410d03acb989e82ac76f572fc503d69",
       "bytes": 15613
     },
     {
       "path": "alpha/CALLGRAPH.md",
-      "hash": "PENDING_R04",
+      "hash": "blake3:c995defab32e1f1e1dd9d8af80cbd9e3120cd89760c68b5868500698b7140aed",
       "bytes": 6917
     },
     {
       "path": "alpha/changes/c1/src/tax.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:e44b3b61fd5d109d66f49a7eb6e581e699c34c66d3a1edc75b6abc590578eda5",
       "bytes": 297
     },
     {
       "path": "alpha/changes/c2/README.md",
-      "hash": "PENDING_R04",
+      "hash": "blake3:7967f95b2780334919259a86fdf87e916d0655d06671f87b2a69f421cd70325a",
       "bytes": 473
     },
     {
       "path": "alpha/changes/c2/src/cli.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:e8d8fcafd0c3a59b237b5834f9a1fbef9bb520a665b6bdd7b484e49c3d63ea19",
       "bytes": 943
     },
     {
       "path": "alpha/changes/c2/src/lib.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:2ec9222117174650dc942ca95db411bea9ba8c8af88e9bf75c6f74e07a72ea93",
       "bytes": 250
     },
     {
       "path": "alpha/changes/c3/src/pipeline.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:54193690a499041656be14c718428fa8d63ff40173983b26489dd474447bb65f",
       "bytes": 935
     },
     {
       "path": "alpha/changes/c3/src/pricing.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:9064b0c804cc90343cf9fed3b91b69b6ab4f24cbc35770a855c2d741ece1713f",
       "bytes": 327
     },
     {
       "path": "alpha/changes/c3/src/report.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:132a347a4b3e7e52f6b5a5f8bd44eb9188baca9e39ffaeded4a7659dd40544fd",
       "bytes": 426
     },
     {
       "path": "alpha/changes/c3/tests/pipeline_test.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:a07e81aa41069a5505832248ca463f000ae7c29c806ce6fca7228178769be15f",
       "bytes": 526
     },
     {
       "path": "alpha/memories.jsonl",
-      "hash": "PENDING_R04",
+      "hash": "blake3:ae767220a471be9457a1e8638888647e713855d5caff7dded1b8f30cc7b2fc2c",
       "bytes": 17261
     },
     {
       "path": "alpha/plans/PLAN-ALPHA-001.md",
-      "hash": "PENDING_R04",
+      "hash": "blake3:0b7b5623e5ef5f3c8d6120f9ed41453e7b0a7fc908d0d460c4db08f502ca8437",
       "bytes": 1463
     },
     {
       "path": "alpha/repo/Cargo.toml",
-      "hash": "PENDING_R04",
+      "hash": "blake3:9f41d95df106ec64d806085e95fc45078f15926dfc2a45284e19ea22da1dce20",
       "bytes": 247
     },
     {
       "path": "alpha/repo/README.md",
-      "hash": "PENDING_R04",
+      "hash": "blake3:f7e27d062c63a16406f545103e6897a6b56d1f47e88d6d696546aeff107fdbaa",
       "bytes": 465
     },
     {
       "path": "alpha/repo/src/cli.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:33136c500d2387e99f7a9b7dc44ee1ad6f00229f083100d54ca6b81e49fe9db5",
       "bytes": 941
     },
     {
       "path": "alpha/repo/src/codec.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:e651f4851e8b9aefa22b51549bfae17f8b267d20cab50566ec199ae6fd5c543e",
       "bytes": 827
     },
     {
       "path": "alpha/repo/src/config.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:a31e77d8437f4abc71cfbee13c9dca10dded0bf8d3353c1e522c21e839c899f2",
       "bytes": 696
     },
     {
       "path": "alpha/repo/src/discount.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:789674461f077d604bd421bd7914a5ec568fb2f953644db6996c6ce16ae30e3c",
       "bytes": 406
     },
     {
       "path": "alpha/repo/src/legacy_csv.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:03521d3973d274619a8fa311d37ff424d0b9d7f2f4b0984093f5919fa0b7d5a5",
       "bytes": 511
     },
     {
       "path": "alpha/repo/src/lib.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:ab5ce1f4ab3b1c27bb7dc989b54ed8993869f03638844106c88b459b2bfa57ea",
       "bytes": 270
     },
     {
       "path": "alpha/repo/src/main.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:302941aeb919b6776bc91dcf5504b22060ab3d19d9fc6bcc30f827a62cc2b592",
       "bytes": 189
     },
     {
       "path": "alpha/repo/src/parser.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:aeeeb803429baf621b1e2fbf04f60e88087ffd7a2a0d1143b44f8c016b26bca5",
       "bytes": 807
     },
     {
       "path": "alpha/repo/src/pipeline.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:3d95f712180efed0ac3e298ef44f500693bba32eadb9531d980c9047313fe133",
       "bytes": 937
     },
     {
       "path": "alpha/repo/src/pricing.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:7ead6aeb2c7909fbb42f3933328e21babda2bc2cb4db30a19da32f60e3b6bf81",
       "bytes": 329
     },
     {
       "path": "alpha/repo/src/report.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:ae902e76945cb13ba1176b690626d0311c0d393b2aa2b14c698a934bc152fe12",
       "bytes": 428
     },
     {
       "path": "alpha/repo/src/retry.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:385bf7e4bee018e598a31d22ca29cf61605bbd2d46f2c4df99d2c22ed93f3b99",
       "bytes": 780
     },
     {
       "path": "alpha/repo/src/store.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:3760c72ec1b5b60b41f0861e8f473c49026447bdae0f6dcab635c6b12b5b9ee2",
       "bytes": 676
     },
     {
       "path": "alpha/repo/src/tax.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:39775db24a83eb5403b69fac661eeb7689951000e9f223a98b0edaf6c412327c",
       "bytes": 221
     },
     {
       "path": "alpha/repo/src/util.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:27c5375a02a9bddd2bf8668efdd303793e88ca236c907442007b1e4267c620bc",
       "bytes": 648
     },
     {
       "path": "alpha/repo/src/validate.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:1c01283cab8d7a82331a3d8accaee2d0c79ba0b2624040fb93ed6f9ea29fd91d",
       "bytes": 662
     },
     {
       "path": "alpha/repo/tests/pipeline_test.rs",
-      "hash": "PENDING_R04",
+      "hash": "blake3:68ab3b207c654f14edbe3285e4d7c5485e59083459a6ee7a241df151c6fde426",
       "bytes": 540
     },
     {
       "path": "alpha/sessions.jsonl",
-      "hash": "PENDING_R04",
+      "hash": "blake3:9b152489311616f74949faa48504038f26786be8e5670274422e8c53770f52a3",
       "bytes": 3833
     },
     {
       "path": "alpha/specs/SPEC-ALPHA-001.r1.md",
-      "hash": "PENDING_R04",
+      "hash": "blake3:a103e3c580a68ec01798a67b6dce25c63ccd33e28ba282df620e164adc376c8c",
       "bytes": 1018
     },
     {
       "path": "alpha/specs/SPEC-ALPHA-001.r2.md",
-      "hash": "PENDING_R04",
+      "hash": "blake3:e3f5258e3b9ca0683bc36036697bedbd3627651405cbb64e782822113165914f",
       "bytes": 1813
     },
     {
       "path": "beta/memories.jsonl",
-      "hash": "PENDING_R04",
+      "hash": "blake3:afcfad5c4be5e7993b7410be73d421dbd8822f6d2c0540b41306ab151689dc29",
       "bytes": 4500
     },
     {
       "path": "beta/sessions.jsonl",
-      "hash": "PENDING_R04",
+      "hash": "blake3:6b447cfe1a95e2c605deaa1db0ae9cc30ac51e6bbf271289e26564c78ec57f49",
       "bytes": 1202
     },
     {
       "path": "beta/specs/SPEC-BETA-001.r1.md",
-      "hash": "PENDING_R04",
+      "hash": "blake3:468365fedd2de850170d2c91174d53d1fbbad5941f56c88f30eb192cf5b6fe97",
       "bytes": 715
     },
     {
       "path": "events.jsonl",
-      "hash": "PENDING_R04",
+      "hash": "blake3:28183e0be1715844871f1289c0ebb8f83ad0e04d8e6c2f223197761cf103e357",
       "bytes": 3558
     },
     {
       "path": "fixture.json",
-      "hash": "PENDING_R04",
+      "hash": "blake3:4450f871e47aceabd0cbc91f6f69904da690ac8a62478e4b02519596e569267e",
       "bytes": 3040
     }
   ]

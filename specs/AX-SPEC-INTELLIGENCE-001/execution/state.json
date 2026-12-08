@@ -896,7 +896,35 @@
         "OD-33",
         "OD-34",
         "OD-38"
-      ]
+      ],
+      "dataset_freeze": {
+        "round": "P15-R04",
+        "frozen_before_any_run": true,
+        "fixture_manifest": {
+          "blake3": "bbb18e63b7e04f3fca40768fd80253ddce7a778c29a3d7f9fd7ab4a2fad137af",
+          "sha256": "92ae33caca7ee996f619a996bf1b873f0d4c27a500a76d48399e11cb82d047d6"
+        },
+        "cases_dev_v1": {
+          "blake3": "212859c87a77b4cc3900f41f9f9355460bfdc684a7183889b898f66f9b208f75",
+          "sha256": "a534f3cd03853d9a1e2a7847b0c710305ebcc10fabe10dd27a5d6048a46b496f",
+          "n": 60
+        },
+        "cases_heldout_v1": {
+          "blake3": "579731214cdef24a57234034881b6dfc54954b77cd6806921bf0804ca8042e99",
+          "sha256": "6c091c580b361008539d5c6efc8b2d16439ee2a081c7cdb39e9fc97f0501e01b",
+          "n": 407,
+          "dropped": [
+            "h-mi-003"
+          ]
+        },
+        "agreement": {
+          "abstention": 0.995,
+          "exact_relevant": 0.62,
+          "mean_jaccard": 0.82,
+          "conflicts": 1,
+          "disputed": 28
+        }
+      }
     },
     "P16": {
       "title": "Distribution, documentation and production release",
