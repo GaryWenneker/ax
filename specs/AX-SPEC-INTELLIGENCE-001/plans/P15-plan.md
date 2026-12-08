@@ -1,6 +1,6 @@
 # P15 plan: Benchmarking, optimisation and release gates (baseline; learned-memory parts deferred)
 
-**Status: DRAFT.** It waits for the owner's answers to the four questions below. The phase is implemented and audited by reading only (OD-33). Its status stays "implemented, audited, not built" until the combined P13–P15 boundary build.
+**Status: APPROVED (OD-38, all recommended answers).** The phase is implemented and audited by reading only (OD-33). Its status stays "implemented, audited, not built" until the combined P13–P15 boundary build.
 
 - **Input:** `c257dd7b`, 2026-12-08. P13 and P14 are IMPLEMENTED_AUDITED_NOT_BUILT; P15 is NOT_STARTED.
 - **Drafted by:** an independent read-only planning agent. Saved by the orchestrator.

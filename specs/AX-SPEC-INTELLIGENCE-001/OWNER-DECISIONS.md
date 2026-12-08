@@ -195,3 +195,25 @@ The owner took every recommendation in `plans/P14-plan.md`:
     - The build also runs the slim check with `minimal-grammars mimalloc replication orchestration intelligence`, the default check (which compiles ax-web), and one `PARITY.md` regeneration, under the OD-34 disk rule.
 
 No P14 work touches `crates/ax-web` or `crates/ax-desktop-client`. Public changes in the crates ax-web depends on are additive only.
+
+## OD-38 (2026-12-08): P15 baseline plan answers
+
+The owner chose the recommended answer to all four questions in `plans/P15-plan.md`.
+
+1. **Measurement.**
+   - It runs as the last step of the combined OD-33 build, under the same single yes, at the recheck SHA and with its own OD-34 disk guard.
+   - Disabled-mode regression is judged by an interleaved A/B within the run.
+   - The P01 figures are shown as indicative only.
+   - The P01 commit is not rebuilt.
+2. **Dataset.**
+   - A synthetic fixture: agent A builds it, agent B writes the cases, and agent C relabels them blind.
+   - The orchestrator records adjudication.
+   - The set is frozen by hash before any run.
+   - The existing repository sets are reported separately as previously seen.
+3. **Gates.**
+   - G1 contract, G2 seeding, G3 security, G4 functional non-regression and the G6 model-approval invariant are blocking and binary.
+   - The numeric §7 targets are WATCH, report-only, and are fixed in `gates-v1.json` before the run.
+   - Making a numeric gate blocking later needs the owner's approval.
+4. **Enforcement.**
+   - A manual `scripts/release-gates.sh` with `ax-bench gates`.
+   - No workflow is touched. Wiring it into the release workflow waits for P16 and an owner yes.
