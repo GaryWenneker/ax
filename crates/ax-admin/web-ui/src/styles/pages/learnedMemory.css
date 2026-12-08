@@ -1,0 +1,73 @@
+/* Learned memory pages (P13). Tokens and controls come from the settings
+   styles (stg-*), which the page imports first. Status is never told by
+   colour alone: every badge carries its state as text. */
+
+.lm-body { display: flex; flex-direction: column; gap: 16px; }
+
+.lm-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.lm-dim { color: var(--stg-dim); font-size: 12px; }
+.lm-sub { margin: 18px 0 6px; font-family: var(--stg-mono); font-size: 11px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--stg-dim); }
+.lm-list { margin: 8px 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.lm-warnings { list-style: none; padding-left: 0; color: var(--stg-warn); }
+.lm-why { color: var(--stg-dim); font-size: 12px; line-height: 1.4; }
+
+/* Facts: label over value, in a grid. */
+.lm-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 24px; margin: 12px 0 4px; }
+.lm-fact dt { font-family: var(--stg-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--stg-dim); }
+.lm-fact dd { margin: 2px 0 0; color: var(--stg-hi); overflow-wrap: anywhere; }
+
+/* On/off gates with their reason. */
+.lm-gates { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 8px; }
+.lm-gate { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; border: 1px solid var(--stg-line); border-radius: var(--stg-radius); background: var(--stg-side); }
+.lm-gate-title { font-weight: 600; color: var(--stg-hi); }
+.lm-gate .lm-why { flex-basis: 100%; }
+
+/* Derived and generated claims: a dashed outline, never the look of verified evidence. */
+.lm-claim { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border: 1px dashed var(--stg-line-hi); border-radius: var(--stg-radius-sm); font-size: 12px; color: var(--stg-dim); white-space: nowrap; }
+.lm-claim--generated { font-style: italic; }
+.lm-statement { margin: 8px 0; padding: 8px 12px; border-left: 2px dashed var(--stg-line-hi); color: var(--stg-text); }
+
+/* Lists scroll in their own panel. */
+.lm-scroll { max-height: min(62vh, 720px); min-height: 0; overflow: auto; border: 1px solid var(--stg-line); }
+.lm-scroll .stg-table { margin: 0; }
+.lm-scroll .stg-table th, .lm-scroll .stg-table td { padding-left: 12px; white-space: nowrap; }
+.lm-scroll .stg-table td.lm-wide { white-space: normal; min-width: 220px; max-width: 480px; }
+.lm-scroll thead th { position: sticky; top: 0; z-index: 1; background: var(--stg-panel); }
+.lm-scroll:focus-visible { outline: 2px solid var(--stg-accent-text); outline-offset: 2px; }
+.lm-group-head th { padding-top: 16px; font-family: var(--stg-mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--stg-dim); }
+
+.lm-link { all: unset; cursor: pointer; color: var(--stg-accent-text); }
+.lm-link:hover code { text-decoration: underline; }
+.lm-link:focus-visible { outline: 2px solid var(--stg-accent-text); outline-offset: 2px; }
+.lm-link + .lm-link { margin-left: 8px; }
+
+.lm-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 8px 0 12px; }
+.lm-filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--stg-dim); }
+.lm-pager { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--stg-dim); font-size: 12px; }
+.lm-links { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Write controls show why they are disabled. */
+.lm-actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+.lm-write { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 360px; }
+.lm-resolve { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.lm-resolve .stg-input { flex: 1 1 180px; }
+.lm-plan { margin-top: 12px; }
+
+.lm-progress-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 120px; }
+.lm-progress { height: 6px; border-radius: 3px; background: var(--stg-input); overflow: hidden; }
+.lm-progress span { display: block; height: 100%; background: var(--stg-accent); }
+
+.lm-detail { border-color: var(--stg-line-hi); }
+.lm-events { display: flex; flex-direction: column; gap: 8px; }
+
+.lm-items { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.lm-item { padding: 10px 12px; border: 1px dashed var(--stg-line); border-radius: var(--stg-radius-sm); }
+.lm-q, .lm-a { margin: 4px 0; overflow-wrap: anywhere; }
+.lm-q strong, .lm-a strong { margin-right: 6px; font-family: var(--stg-mono); font-size: 11px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--stg-dim); }
+.lm-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.lm-evidence .lm-link + .lm-link { margin-left: 0; }
+
+@media (max-width: 720px) {
+  .lm-write { max-width: none; }
+  .lm-scroll .stg-table td.lm-wide { min-width: 160px; }
+}
