@@ -14,7 +14,8 @@ use clap::{Parser, Subcommand};
 use ax_bench::gates::{self, GateFile, GateInputs};
 use ax_bench::load;
 use ax_bench::report::{json, markdown};
-use ax_bench::schema::Split;
+use ax_bench::retrieval;
+use ax_bench::schema::{hash_bytes, Split};
 
 #[derive(Parser)]
 #[command(
@@ -89,10 +90,39 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
             // The guard first, before any file is opened.
             load::check_split_access_from_env(split)?;
             let case_file = load::load_cases(&cases, split)?;
-            let manifest = load::load_manifest(&fixture.join("MANIFEST.json"))?;
+            let manifest_path = fixture.join("MANIFEST.json");
+            let manifest = load::load_manifest(&manifest_path)?;
             load::verify_manifest(&fixture, &manifest)?;
-            let _ = (case_file, out);
-            anyhow::bail!("`run` is implemented by round R05 (P15 plan); contracts only")
+            // The temporary HOME is set before any thread starts: it changes
+            // process environment.
+            load::bench_home()?;
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .context("starting the async runtime")?;
+            let config = retrieval::RunConfig::default();
+            let mut output =
+                runtime.block_on(retrieval::run(&fixture, &manifest, &case_file, &config))?;
+            let cases_bytes =
+                std::fs::read(&cases).with_context(|| format!("reading {}", cases.display()))?;
+            output
+                .dataset_hashes
+                .insert("cases".into(), hash_bytes(&cases_bytes));
+            let text = serde_json::to_string_pretty(&output)?;
+            std::fs::write(&out, text).with_context(|| format!("writing {}", out.display()))?;
+            let failed = output
+                .diagnostics
+                .iter()
+                .filter(|d| d.error.is_some())
+                .count();
+            eprintln!(
+                "ax-bench run: {} cases, {} outcomes, {} arm errors -> {}",
+                case_file.cases.len(),
+                output.outcomes.len(),
+                failed,
+                out.display()
+            );
+            Ok(ExitCode::SUCCESS)
         }
         Command::Gates {
             gates: gates_path,
