@@ -829,16 +829,16 @@
     },
     "P14": {
       "title": "Security, replication and model revocation",
-      "status": "IN_PROGRESS",
+      "status": "IMPLEMENTED_AUDITED_NOT_BUILT",
       "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
+        "A": "implemented, audited (model and inference boundaries deferred, OD-26)",
+        "B": "implemented, audited (model-free paths; no consent switch, OD-37 q12)",
+        "C": "implemented, audited (encryption at rest declined OD-37 q10; secure model loading deferred OD-26)",
+        "D": "implemented, audited (manifest and model-artifact sync deferred, OD-26)",
+        "E": "implemented, audited (fail-closed lease, read-time lease; compatibility checks deferred to P09)",
+        "F": "implemented, audited (real offline import test; permission re-check at import not tested)",
+        "G": "implemented, audited (model revocation and retraining deferred, OD-26)",
+        "H": "implemented, audited; tests written, NOT_RUN until the combined build"
       },
       "plan": "plans/P14-plan.md",
       "owner_decisions": [
@@ -848,6 +848,33 @@
       ],
       "open_existing": [
         "F01 (P2): ordinary replication drops memory status, trust and author; guarded in ax-knowledge only; follow-up under the replication spec (OD-37 q1)"
+      ],
+      "build": "not built; combined boundary build after P15 baseline (OD-33)",
+      "rounds": [
+        "P14-R01",
+        "P14-R02",
+        "P14-R03",
+        "P14-R04",
+        "P14-R05",
+        "P14-R06",
+        "P14-R07",
+        "P14-R08",
+        "P14-R09",
+        "P14-C01"
+      ],
+      "audits": [
+        "execution/audits/P14-R10-audit.md",
+        "execution/audits/P14-R10-spec-validation.md",
+        "execution/audits/P14-C01-reaudit.md"
+      ],
+      "carried": [
+        "F05/SV-F01 (P2, pre-existing, accepted OD-37 q1): ordinary replication drops status, trust, instruction_like and author",
+        "F08/M01: intelligence scheduler needs the orchestration feature",
+        "F10/N07",
+        "SV-F03 remainder: permission re-check at offline import not tested",
+        "SV-F04: confirm revoked-node invalidation at the build",
+        "C01-F01..F04 (P5): doc comment, unreadable binding fails all reads, full memories scan per read without binding, two over-wide statements",
+        "fmt drift: ax-mcp remote/server.rs (9th file, pre-existing)"
       ]
     },
     "P15": {

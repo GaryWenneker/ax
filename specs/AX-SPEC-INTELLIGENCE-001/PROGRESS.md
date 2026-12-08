@@ -24,7 +24,7 @@ Only VERIFIED means accepted.
 | P11 | Continuous learning scheduler | NOT_STARTED | |
 | P12 | Complete MCP, CLI and REST integration | VERIFIED | core parity, learned model operations deferred (OD-26); R01–R06, C01–C04; boundary build and full recheck PASS, 3,753 tests, e2e 48/48 (`evidence/P12-boundary-337d7bae`) |
 | P13 | AX Admin, settings and management interface | IMPLEMENTED, AUDITED, NOT BUILT | plan OD-35; R01–R09, C01–C03; audits PASS (R10 code + spec, C02 re-audit); machine switches CLI-only (OD-36); learned model parts deferred (OD-26); built in the combined build (OD-33) |
-| P14 | Security, replication and model revocation | IN_PROGRESS | plan approved (OD-37); open P2 in existing replication carried (F01); not built until the combined build (OD-33) |
+| P14 | Security, replication and model revocation | IMPLEMENTED, AUDITED, NOT BUILT | plan OD-37; R01–R09, C01; audits PASS (R10 code + spec, C01 re-audit); fail-closed and read-time replica lease; open P2 in existing replication carried (F05/SV-F01, OD-37 q1); model parts deferred (OD-26); built in the combined build (OD-33) |
 | P15 | Benchmarking, optimisation and release gates | NOT_STARTED | |
 | P16 | Distribution, documentation and production release | NOT_STARTED | |
 | — | Pink Gate | PAUSED | threshold unset; no scoring; no automatic rounds |

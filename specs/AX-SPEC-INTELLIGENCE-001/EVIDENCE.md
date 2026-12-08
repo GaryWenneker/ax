@@ -568,3 +568,37 @@ Nothing is compiled or run yet. The phase becomes VERIFIED only on the evidence 
 - the ax-admin and ax-global-db tests;
 - the web UI's `npm ci`, `npm run typecheck` and `npm test`;
 - the Playwright spec, recorded as NOT_RUN.
+
+## P14: Security, replication and model revocation (implemented and audited, not built)
+
+Plan: `plans/P14-plan.md`, with the owner's answers in OD-37.
+
+Rounds:
+- R01–R09:
+  - the `affected`/`sweep` capability and the deferred `learned_artifact_replication` section;
+  - the replication binding and lease;
+  - knowledge sources, peer graphs and `source_revoked`;
+  - secure delete and file modes;
+  - the read-time source check;
+  - the adapter content check and revocation marker;
+  - server exchange filtering of revoked nodes and replica refusal;
+  - surfaces, reply-cache clearing on purge;
+  - tests and docs.
+- C01: the fixes from the R10 audits:
+  - a fail-closed `Detached` lease;
+  - the lease applied at read time (OD-37 q5);
+  - a training source re-check;
+  - re-enrolled nodes stay excluded until they are trusted;
+  - a typed replication refusal;
+  - a fixed remote cache-clear error text;
+  - the call-log client name;
+  - a real offline import test.
+
+Audits:
+- `execution/audits/P14-R10-audit.md`: PASS.
+- `execution/audits/P14-R10-spec-validation.md`: PASS.
+- `execution/audits/P14-C01-reaudit.md`: PASS, no regressions, four P5 notes.
+
+Open: the pre-existing P2 in ordinary replication (F05/SV-F01), accepted under OD-37 q1 and documented in `docs/LEARNED_MEMORY.md`. No changes in `crates/ax-web` or `crates/ax-desktop-client`, checked with git.
+
+Nothing is compiled or run yet. The phase becomes VERIFIED only on the evidence of the combined build (OD-33).
