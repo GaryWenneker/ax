@@ -47,9 +47,9 @@
 //!
 //! Reads come in two kinds. `*_unchecked` reads are for the engine and do no
 //! access check. Surfaces must use the checked reads ([`KnowledgeStore::read`],
-//! [`KnowledgeStore::list`], [`KnowledgeStore::lineage`],
-//! [`KnowledgeStore::conflicts`], [`KnowledgeStore::summary`]), which take a
-//! [`KnowledgeCaller`] (T1).
+//! [`KnowledgeStore::list`], [`KnowledgeStore::list_page`],
+//! [`KnowledgeStore::lineage`], [`KnowledgeStore::conflicts`],
+//! [`KnowledgeStore::summary`]), which take a [`KnowledgeCaller`] (T1).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -246,12 +246,32 @@ pub struct RecordFilter {
     pub limit: u32,
 }
 
+/// One page of [`KnowledgeStore::list_page`]: the records the caller may
+/// read, in id order, with the count of the records it skipped.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RecordPage {
+    pub records: Vec<KnowledgeRecord>,
+    /// The `after` of the next page; `None` when the store has no more
+    /// records matching the filter.
+    pub next: Option<String>,
+    /// Records matching the filter that the caller may not read, among the
+    /// ones this page passed over. Counted, never returned.
+    pub hidden: u64,
+}
+
+/// Records read per query while [`KnowledgeStore::list_page`] fills a page.
+const LIST_SCAN_PAGE: u32 = 200;
+
 /// Counts for `status`. No statement text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StoreSummary {
     pub project_key: String,
     pub schema_version: u32,
     pub records_by_status: BTreeMap<String, u64>,
+    /// Records that are training-eligible now (the store invariant in
+    /// `finalise`). A count; additive (P13 decision 4).
+    #[serde(default)]
+    pub training_eligible: u64,
     pub open_conflicts: u64,
     pub near_duplicates: u64,
     pub last_event_seq: i64,
@@ -993,6 +1013,55 @@ impl KnowledgeStore {
             .collect())
     }
 
+    /// One page of the records the caller may read, matching `filter`
+    /// (`limit` 0 means 100). Unlike [`KnowledgeStore::list`] it reads on
+    /// until it has `limit` readable records or the store ends, so a record
+    /// the caller may not read never shortens a page; those are counted in
+    /// [`RecordPage::hidden`] (P13 decision 4).
+    pub async fn list_page(
+        &self,
+        caller: &KnowledgeCaller,
+        filter: &RecordFilter,
+    ) -> Result<RecordPage> {
+        self.check_project(caller)?;
+        let limit = if filter.limit == 0 { 100 } else { filter.limit };
+        let want = limit as usize;
+        let mut page = RecordPage::default();
+        let mut after = filter.after.clone();
+        loop {
+            let scanned = self
+                .records_unchecked(&RecordFilter {
+                    status: filter.status,
+                    knowledge_type: filter.knowledge_type,
+                    after: after.clone(),
+                    limit: LIST_SCAN_PAGE,
+                })
+                .await?;
+            let full = scanned.len() >= LIST_SCAN_PAGE as usize;
+            let mut rest = scanned.into_iter();
+            for record in rest.by_ref() {
+                after = Some(record.knowledge_id.clone());
+                if !self.visible(caller, &record) {
+                    page.hidden += 1;
+                    continue;
+                }
+                page.records.push(record);
+                if page.records.len() >= want {
+                    break;
+                }
+            }
+            if page.records.len() >= want {
+                if full || !rest.as_slice().is_empty() {
+                    page.next = after;
+                }
+                return Ok(page);
+            }
+            if !full {
+                return Ok(page);
+            }
+        }
+    }
+
     /// The lineage of a record the caller may read; `not_found` otherwise.
     pub async fn lineage(
         &self,
@@ -1039,6 +1108,10 @@ impl KnowledgeStore {
             let count = u64::try_from(row.try_get::<i64, _>("n")?).unwrap_or(0);
             records_by_status.insert(row.try_get::<String, _>("status")?, count);
         }
+        let training_eligible: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM records WHERE training_eligible = 1")
+                .fetch_one(&self.pool)
+                .await?;
         let open_conflicts: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM conflicts WHERE state = 'open'")
                 .fetch_one(&self.pool)
@@ -1053,6 +1126,7 @@ impl KnowledgeStore {
             project_key: self.project.key.clone(),
             schema_version: schema::version(&self.pool).await?,
             records_by_status,
+            training_eligible: u64::try_from(training_eligible).unwrap_or(0),
             open_conflicts: u64::try_from(open_conflicts).unwrap_or(0),
             near_duplicates: u64::try_from(near_duplicates).unwrap_or(0),
             last_event_seq,

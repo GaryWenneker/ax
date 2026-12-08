@@ -8,7 +8,9 @@
 //! may only switch it off. While off only `status` and `hardware` work; every
 //! other subcommand fails with `prohibited` (exit 8). Output names ids,
 //! states and counts; statement text appears only in `show` of a record the
-//! caller may read, and never for an invalidated or quarantined record.
+//! caller may read and in the JSON of `list` (P13, the same answer as the
+//! `ax_learned_memory` `list` action), and never for an invalidated or
+//! quarantined record.
 //!
 //! `dataset` (P07) lists, builds, validates and shows reflection datasets:
 //! question and answer items generated from verified knowledge records by
@@ -34,7 +36,7 @@
 use std::path::Path;
 
 use ax_knowledge::service::{self, ServiceCaller};
-use ax_knowledge::{ConflictState, KnowledgeError, RunOptions};
+use ax_knowledge::{ConflictState, KnowledgeError, KnowledgeStatus, KnowledgeType, RunOptions};
 use ax_mcp::tools::ErrorCode;
 use ax_training::service as training;
 use ax_training::{CancelToken, RunHooks, RunObserver, RunUpdate, TrainingError};
@@ -116,6 +118,23 @@ pub enum LearnedMemoryCommand {
     Show {
         /// The knowledge id (knw_...)
         knowledge_id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// One page of the records you may read, in id order; pass the page's `next` as --after for the next one
+    List {
+        /// Only records in this status: active, stale, conflicted, invalidated or quarantined
+        #[arg(long)]
+        status: Option<String>,
+        /// Only records of this knowledge type (for example decision)
+        #[arg(long = "type", value_name = "TYPE")]
+        knowledge_type: Option<String>,
+        /// Only records after this knowledge id (the `next` of the previous page)
+        #[arg(long)]
+        after: Option<String>,
+        /// Records per page (default 50, at most 200)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        limit: Option<u32>,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -323,6 +342,20 @@ pub async fn run(command: LearnedMemoryCommand) -> Result<(), String> {
                 .await
                 .map_err(knowledge_error)?;
             print(json, &shown, || show_text(&shown))
+        }
+        LearnedMemoryCommand::List {
+            status,
+            knowledge_type,
+            after,
+            limit,
+            json,
+        } => {
+            let options = list_options(status, knowledge_type, after, limit)?;
+            let ax = open_project(&root).await?;
+            let page = service::list(&root, ax.db_pool(), &options, &caller)
+                .await
+                .map_err(knowledge_error)?;
+            print(json, &page, || list_text(&page))
         }
         LearnedMemoryCommand::Conflicts {
             action:
@@ -1218,6 +1251,73 @@ fn consolidate_text(result: &ax_knowledge::ConsolidateResult) -> String {
     out
 }
 
+/// The service options of `list`, or a coded `invalid` error for a status
+/// or type that does not exist. The service applies the default and the
+/// cap of the limit.
+fn list_options(
+    status: Option<String>,
+    knowledge_type: Option<String>,
+    after: Option<String>,
+    limit: Option<u32>,
+) -> Result<service::ListOptions, String> {
+    let status = match status.as_deref() {
+        None => None,
+        Some(name) => Some(KnowledgeStatus::parse(name).ok_or_else(|| {
+            crate::coded_error(
+                ErrorCode::Invalid,
+                "--status must be active, stale, conflicted, invalidated or quarantined",
+            )
+        })?),
+    };
+    let knowledge_type = match knowledge_type.as_deref() {
+        None => None,
+        Some(name) => Some(KnowledgeType::parse(name).ok_or_else(|| {
+            crate::coded_error(
+                ErrorCode::Invalid,
+                format!("--type must be a knowledge type, not {name}"),
+            )
+        })?),
+    };
+    Ok(service::ListOptions {
+        status,
+        knowledge_type,
+        after,
+        limit: limit.unwrap_or(0),
+    })
+}
+
+/// One line per record: id, status, type, verification and whether it is
+/// training-eligible; no statement text. Then the hidden count and the
+/// next page.
+fn list_text(page: &service::ListResult) -> String {
+    let mut out = format!("{} records", page.records.len());
+    for record in &page.records {
+        out.push_str(&format!(
+            "
+  {}  {} {}  {}  training eligible: {}",
+            record.knowledge_id,
+            record.status,
+            record.knowledge_type,
+            record.verification_status,
+            record.training_eligible
+        ));
+    }
+    if page.hidden > 0 {
+        out.push_str(&format!(
+            "
+hidden from you: {} (readable by their owner only)",
+            page.hidden
+        ));
+    }
+    if let Some(next) = &page.next {
+        out.push_str(&format!(
+            "
+next page: ax learned-memory list --after {next}"
+        ));
+    }
+    out
+}
+
 fn show_text(shown: &ax_knowledge::ShowResult) -> String {
     let record = &shown.record;
     let mut out = format!(
@@ -1475,5 +1575,99 @@ mod tests {
         ] {
             assert_eq!(deferred_message(&line(text)), None, "{text}");
         }
+    }
+
+    /// P13 plan decision 4: `ax learned-memory list --json` prints the
+    /// service's page as is (the `ax_learned_memory` `list` answer), and its
+    /// text names no statement.
+    #[test]
+    fn learned_memory_list_json_shape() {
+        match parse(&[
+            "list", "--status", "active", "--type", "decision", "--after", "knw_a", "--limit",
+            "10", "--json",
+        ])
+        .expect("list")
+        {
+            LearnedMemoryCommand::List {
+                status,
+                knowledge_type,
+                after,
+                limit,
+                json,
+            } => {
+                let options = list_options(status, knowledge_type, after, limit).expect("options");
+                assert_eq!(options.status, Some(KnowledgeStatus::Active));
+                assert_eq!(options.knowledge_type, Some(KnowledgeType::Decision));
+                assert_eq!(options.after.as_deref(), Some("knw_a"));
+                assert_eq!(options.limit, 10);
+                assert!(json);
+            }
+            _ => panic!("not list"),
+        }
+        assert!(parse(&["list", "--limit", "0"]).is_err());
+        match parse(&["list"]).expect("bare list") {
+            LearnedMemoryCommand::List {
+                status,
+                knowledge_type,
+                after,
+                limit,
+                json,
+            } => {
+                let options = list_options(status, knowledge_type, after, limit).expect("options");
+                assert_eq!(options, service::ListOptions::default());
+                assert!(!json);
+            }
+            _ => panic!("not list"),
+        }
+        let bad = list_options(Some("gone".into()), None, None, None).expect_err("status");
+        assert!(bad.contains("--status must be"), "{bad}");
+        let bad = list_options(None, Some("nothing".into()), None, None).expect_err("type");
+        assert!(bad.contains("--type must be"), "{bad}");
+        assert_eq!(deferred_message(&line("ax learned-memory list")), None);
+
+        let record = ax_knowledge::KnowledgeRecord {
+            schema_version: ax_knowledge::KNOWLEDGE_SCHEMA_VERSION,
+            knowledge_id: "knw_a".into(),
+            project_id: "p".into(),
+            knowledge_type: KnowledgeType::Decision,
+            statement: Some("Invoices are issued monthly.".into()),
+            source_ids: vec!["memory:m1".into()],
+            source_revisions: vec!["blake3:1".into()],
+            verification_status: ax_knowledge::VerificationStatus::Verified,
+            training_eligible: true,
+            security_classification: ax_knowledge::Classification::Internal,
+            created_at_ms: 1,
+            valid_from_ms: 1,
+            valid_until_ms: None,
+            supersedes: vec![],
+            content_hash: "h".into(),
+            status: KnowledgeStatus::Active,
+            status_reason: None,
+            quality_flags: vec![],
+            access: ax_knowledge::AccessScope::project("p"),
+        };
+        let page = service::ListResult {
+            records: vec![record],
+            next: Some("knw_a".into()),
+            hidden: 2,
+            limit: 1,
+        };
+        let value = serde_json::to_value(&page).expect("json");
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["hidden", "limit", "next", "records"]);
+        assert_eq!(value["records"][0]["knowledge_id"], "knw_a");
+        assert_eq!(value["next"], "knw_a");
+        assert_eq!(value["hidden"], 2);
+        let text = list_text(&page);
+        assert!(text.contains("knw_a  active decision"), "{text}");
+        assert!(text.contains("hidden from you: 2"), "{text}");
+        assert!(text.contains("--after knw_a"), "{text}");
+        assert!(!text.contains("Invoices"), "{text}");
     }
 }

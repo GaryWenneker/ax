@@ -8,6 +8,7 @@
 //! | [`consolidate`] | required | created when missing | records, lineage, events, runs |
 //! | [`consolidate`], dry run | required | the existing store, opened unchanged; else a temporary one, deleted afterwards | nothing |
 //! | [`show`] | required | opened read-only when it exists | nothing |
+//! | [`list`] | required | opened read-only when it exists | nothing |
 //! | [`conflicts`] | required | opened read-only when it exists | nothing |
 //! | [`resolve_conflict`] | required | opened only when it exists | the resolution, then a refresh run |
 //! | [`dataset_list`] | required | reflections store opened read-only when it exists | nothing |
@@ -102,7 +103,7 @@ use crate::engine::{consolidate as run_consolidation, RunOptions, RunReport};
 use crate::error::{KnowledgeError, Result};
 use crate::model::{
     now_ms, Classification, Conflict, ConflictState, KnowledgeRecord, KnowledgeStatus,
-    LineageEntry, NearDuplicate,
+    KnowledgeType, LineageEntry, NearDuplicate,
 };
 use crate::project::{canonical_root, resolve_project_key, KeySource, ProjectKey};
 use crate::reflection::model::{
@@ -736,6 +737,101 @@ async fn show_from(
         lineage,
         conflicts,
         near_duplicates,
+    })
+}
+
+/// Records `list` returns per page when the caller names no limit.
+pub const DEFAULT_LIST_LIMIT: u32 = 50;
+
+/// Records `list` returns per page at most.
+pub const MAX_LIST_LIMIT: u32 = 200;
+
+/// What `list` pages over (P13 decision 4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListOptions {
+    pub status: Option<KnowledgeStatus>,
+    pub knowledge_type: Option<KnowledgeType>,
+    /// Only records with a greater id: the `next` of the previous page.
+    pub after: Option<String>,
+    /// Records per page; 0 means [`DEFAULT_LIST_LIMIT`], and more than
+    /// [`MAX_LIST_LIMIT`] is cut to it.
+    pub limit: u32,
+}
+
+/// One page of records the caller may read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListResult {
+    /// In id order. Invalidated and quarantined records carry no text.
+    pub records: Vec<KnowledgeRecord>,
+    /// The `after` of the next page; `None` at the end of the store.
+    pub next: Option<String>,
+    /// Records matching the filter that this caller may not read, among
+    /// those this page passed over. Counted, never shown.
+    pub hidden: u64,
+    /// The page size used.
+    pub limit: u32,
+}
+
+/// `list` with the machine's own [`Locations`].
+pub async fn list(
+    root: &Path,
+    pool: &SqlitePool,
+    options: &ListOptions,
+    caller: &ServiceCaller,
+) -> Result<ListResult> {
+    list_in(&Locations::current(), root, pool, options, caller).await
+}
+
+/// One page of the records the caller may read, through the store's
+/// checked reads. It reads on until it has `limit` readable records or the
+/// store ends, so a hidden record never shortens a page silently: it is
+/// counted in [`ListResult::hidden`]. Empty when the project has no store
+/// yet. `prohibited` while learned memory is off. Writes nothing.
+pub async fn list_in(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    options: &ListOptions,
+    caller: &ServiceCaller,
+) -> Result<ListResult> {
+    locations.gate(root).require()?;
+    if let Some(after) = &options.after {
+        check_id(after, "after")?;
+    }
+    caller.require_read()?;
+    let limit = match options.limit {
+        0 => DEFAULT_LIST_LIMIT,
+        limit => limit.min(MAX_LIST_LIMIT),
+    };
+    let limits = locations.limits(root).limits;
+    let Some((key, store)) = readable_store(locations, root, pool, limits).await? else {
+        return Ok(ListResult {
+            records: Vec::new(),
+            next: None,
+            hidden: 0,
+            limit,
+        });
+    };
+    let filter = RecordFilter {
+        status: options.status,
+        knowledge_type: options.knowledge_type,
+        after: options.after.clone(),
+        limit,
+    };
+    let page = store.list_page(&caller.for_project(&key), &filter).await;
+    store.close().await;
+    let mut page = page?;
+    // The store already drops the text of these; never rely on it alone.
+    for record in &mut page.records {
+        if !record.status.keeps_statement() {
+            record.statement = None;
+        }
+    }
+    Ok(ListResult {
+        records: page.records,
+        next: page.next,
+        hidden: page.hidden,
+        limit,
     })
 }
 
@@ -2061,6 +2157,139 @@ mod tests {
             let summary = report.summary.expect("summary");
             assert_eq!(summary.records_by_status["active"], 2);
         }
+    }
+
+    #[tokio::test]
+    async fn list_never_returns_text_of_invalidated_or_quarantined() {
+        let f = Fixture::new().await;
+        let caller = ServiceCaller::local();
+        let refused = list_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            &ListOptions::default(),
+            &caller,
+        )
+        .await
+        .expect_err("off");
+        assert_eq!(refused.code(), "prohibited");
+
+        f.enable();
+        let empty = list_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            &ListOptions::default(),
+            &caller,
+        )
+        .await
+        .expect("no store yet");
+        assert!(empty.records.is_empty() && empty.next.is_none());
+        assert_eq!(empty.limit, DEFAULT_LIST_LIMIT);
+
+        for id in ["kept", "gone", "held"] {
+            f.memory(id, "[]", "").await;
+        }
+        consolidate_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            RunOptions::default(),
+            &caller,
+        )
+        .await
+        .expect("consolidate");
+        let records = f.records().await;
+        let gone = statement_of(&records, "gone are issued")
+            .knowledge_id
+            .clone();
+        let held = statement_of(&records, "held are issued")
+            .knowledge_id
+            .clone();
+        let key = existing_key(f.pool(), &f.root())
+            .await
+            .expect("key")
+            .expect("identity");
+        let dir = f.locations.knowledge_dir(&key).expect("dir");
+        let store = KnowledgeStore::open_existing_at(&dir, &key, StoreLimits::default())
+            .await
+            .expect("open")
+            .expect("store exists");
+        assert!(store
+            .mark_invalidated(
+                &gone,
+                crate::model::InvalidationReason::SourceDeleted,
+                now_ms()
+            )
+            .await
+            .expect("invalidate"));
+        assert!(store
+            .quarantine(
+                &held,
+                crate::model::QuarantineReason::SecretPattern,
+                now_ms()
+            )
+            .await
+            .expect("quarantine"));
+        store.close().await;
+
+        let page = list_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            &ListOptions {
+                limit: 1_000,
+                ..ListOptions::default()
+            },
+            &caller,
+        )
+        .await
+        .expect("list");
+        assert_eq!(page.limit, MAX_LIST_LIMIT, "the limit is capped");
+        assert_eq!(page.next, None);
+        assert_eq!(page.hidden, 0);
+        let by_id = |id: &str| {
+            page.records
+                .iter()
+                .find(|record| record.knowledge_id == id)
+                .unwrap_or_else(|| panic!("{id} is listed"))
+        };
+        assert_eq!(by_id(&gone).status, KnowledgeStatus::Invalidated);
+        assert_eq!(by_id(&gone).statement, None);
+        assert_eq!(by_id(&held).status, KnowledgeStatus::Quarantined);
+        assert_eq!(by_id(&held).statement, None);
+        assert!(page.records.iter().any(|record| record.statement.is_some()));
+        let text = serde_json::to_string(&page).expect("json");
+        assert!(!text.contains("gone are issued") && !text.contains("held are issued"));
+
+        // A status filter and an invalid cursor.
+        let quarantined = list_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            &ListOptions {
+                status: Some(KnowledgeStatus::Quarantined),
+                ..ListOptions::default()
+            },
+            &caller,
+        )
+        .await
+        .expect("filtered");
+        assert_eq!(quarantined.records.len(), 1);
+        assert_eq!(quarantined.records[0].knowledge_id, held);
+        let bad = list_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            &ListOptions {
+                after: Some(" padded ".into()),
+                ..ListOptions::default()
+            },
+            &caller,
+        )
+        .await
+        .expect_err("bad cursor");
+        assert_eq!(bad.code(), "invalid");
     }
 
     #[tokio::test]

@@ -110,7 +110,7 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
         "ax_seeding" => {
             matches!(
                 action,
-                None | Some("list" | "plan" | "export" | "integrations")
+                None | Some("list" | "plan" | "export" | "integrations" | "instructions")
             ) || (action == Some("import")
                 && args.get("dryRun").and_then(Value::as_bool) == Some(true))
         }
@@ -133,6 +133,7 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
                         | "hardware"
                         | "train_status"
                         | "feasibility"
+                        | "list"
                 )
             ) || (action == Some("dataset_build")
                 && args.get("dryRun").and_then(Value::as_bool) == Some(true))
@@ -219,6 +220,9 @@ mod tests {
                 json!({"action": "train_status", "job": "job_1"}),
             ),
             ("ax_learned_memory", json!({"action": "feasibility"})),
+            // P13: the paged record list and the instruction check read.
+            ("ax_learned_memory", json!({"action": "list", "limit": 10})),
+            ("ax_seeding", json!({"action": "instructions"})),
         ] {
             assert!(read_only_call(name, &args), "{name} {args}");
         }
@@ -242,6 +246,7 @@ mod tests {
             ("ax_durable", json!({})),
             ("ax_durable", json!({"action": "append"})),
             ("ax_seeding", json!({"action": "apply"})),
+            ("ax_seeding", json!({"action": "repair"})),
             (
                 "ax_learned_memory",
                 json!({"action": "consolidate", "dryRun": true}),

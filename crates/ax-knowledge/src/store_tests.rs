@@ -905,3 +905,138 @@ async fn conflicts_supersession_staleness_and_near_duplicates() {
         assert!(kinds.contains(&kind), "missing {kind}");
     }
 }
+
+#[tokio::test]
+async fn list_pages_by_visible_records_and_counts_hidden() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open(&dir).await;
+    for n in 0..6 {
+        let mut rec = record(&format!("Statement number {n}"));
+        // Every other record is ann's alone.
+        if n % 2 == 1 {
+            rec.access.owner_only = Some("ann".into());
+        }
+        store
+            .upsert(&rec, &[lineage(&rec, &format!("m{n}"), "blake3:1")])
+            .await
+            .expect("insert");
+    }
+
+    // Bob pages two at a time: every page but the last is full, however
+    // the hidden records fall, and the hidden ones are counted once.
+    let bob = caller(Some("bob"));
+    let mut seen: Vec<String> = Vec::new();
+    let mut hidden = 0;
+    let mut after = None;
+    let mut pages = 0;
+    loop {
+        let page = store
+            .list_page(
+                &bob,
+                &RecordFilter {
+                    after: after.clone(),
+                    limit: 2,
+                    ..RecordFilter::default()
+                },
+            )
+            .await
+            .expect("page");
+        pages += 1;
+        hidden += page.hidden;
+        assert!(page
+            .records
+            .iter()
+            .all(|record| record.access.owner_only.is_none()));
+        seen.extend(page.records.iter().map(|r| r.knowledge_id.clone()));
+        match page.next {
+            Some(next) => {
+                assert_eq!(page.records.len(), 2, "a page is never short");
+                assert_eq!(Some(&next), seen.last(), "next is the last id returned");
+                after = Some(next);
+            }
+            None => break,
+        }
+        assert!(pages < 10, "paging ends");
+    }
+    assert_eq!(seen.len(), 3);
+    let mut sorted = seen.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted, seen, "id order, no repeats");
+    assert_eq!(hidden, 3);
+
+    // Ann reads all six in one page; nothing is hidden from her.
+    let ann = caller(Some("ann"));
+    let all = store
+        .list_page(&ann, &RecordFilter::default())
+        .await
+        .expect("ann");
+    assert_eq!(all.records.len(), 6);
+    assert_eq!(all.hidden, 0);
+    assert_eq!(all.next, None);
+
+    // The filter applies before visibility: no stale records, none hidden.
+    let stale = store
+        .list_page(
+            &bob,
+            &RecordFilter {
+                status: Some(KnowledgeStatus::Stale),
+                ..RecordFilter::default()
+            },
+        )
+        .await
+        .expect("stale");
+    assert!(stale.records.is_empty());
+    assert_eq!(stale.hidden, 0);
+
+    // A caller outside the project is refused, as by every checked read.
+    let outsider = KnowledgeCaller {
+        scope: CallerScope {
+            project_ids: vec!["other".into()],
+            may_read_memory: true,
+        },
+        principal: Some("ann".into()),
+    };
+    assert_eq!(
+        store
+            .list_page(&outsider, &RecordFilter::default())
+            .await
+            .expect_err("outsider")
+            .code(),
+        "unauthorised"
+    );
+}
+
+#[tokio::test]
+async fn summary_counts_training_eligible_records() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open(&dir).await;
+    let eligible = record("Eligible for training");
+    let mut private = record("Private to ann, never eligible");
+    private.access.owner_only = Some("ann".into());
+    let gone = record("Invalidated later");
+    for (n, rec) in [&eligible, &private, &gone].into_iter().enumerate() {
+        store
+            .upsert(rec, &[lineage(rec, &format!("m{n}"), "blake3:1")])
+            .await
+            .expect("insert");
+    }
+    assert!(store
+        .mark_invalidated(&gone.knowledge_id, InvalidationReason::SourceDeleted, 5_000)
+        .await
+        .expect("invalidate"));
+
+    let summary = store.summary(&caller(None)).await.expect("summary");
+    assert_eq!(summary.training_eligible, 1);
+    assert_eq!(summary.records_by_status["active"], 2);
+    assert_eq!(summary.records_by_status["invalidated"], 1);
+
+    // An older answer without the field still reads.
+    let mut value = serde_json::to_value(&summary).expect("json");
+    value
+        .as_object_mut()
+        .expect("object")
+        .remove("training_eligible");
+    let old: StoreSummary = serde_json::from_value(value).expect("older summary");
+    assert_eq!(old.training_eligible, 0);
+}

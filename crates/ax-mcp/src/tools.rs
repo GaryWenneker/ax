@@ -4688,10 +4688,127 @@ async fn seeding_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             }
             Ok(out)
         }
+        // P13 plan decision 2: the agent instruction files of the project.
+        // `instructions` checks them (`ax policy sync`); `repair` creates
+        // what is missing and updates unchanged ax blocks (`ax policy sync
+        // --fix`) and never forces: an edited block or file is kept and
+        // reported, not replaced.
+        "instructions" | "repair" => {
+            let Target::Project(root) = &target else {
+                return Err("instruction files belong to a project, not the machine scope".into());
+            };
+            seeding_instructions(root, action == "repair")
+        }
         other => Err(format!(
-            "unknown action '{other}': use list, plan, apply, export, import, remove_internal or integrations"
+            "unknown action '{other}': use list, plan, apply, export, import, remove_internal, integrations, instructions or repair"
         )),
     }
+}
+
+/// The `ax_seeding` actions `instructions` (`repair` false) and `repair`.
+/// Each surface the project selected (`ax_policy::verify_ide_bootstrap`)
+/// with its label, path relative to the project, state and issues; after a
+/// repair, the files it wrote (`fixed`) and the ones it left as they are
+/// (`kept`, each with its reason). `forced` is always false: the repair is
+/// `ax_policy::sync_ide_bootstrap(root, true)`, which never replaces an
+/// edited block or file. `transports` is the state of the action per
+/// transport, from discovery. A remote answer names no local path.
+fn seeding_instructions(root: &Path, repair: bool) -> Result<Value, String> {
+    let remote = crate::offline_tool::is_remote_call();
+    let result = ax_policy::sync_ide_bootstrap(root, repair).map_err(|e| e.to_string())?;
+    let surfaces: Vec<Value> = result
+        .checks
+        .iter()
+        .map(|check| instruction_check_value(root, check))
+        .collect();
+    let kept: Vec<String> = result
+        .kept
+        .iter()
+        .map(|entry| kept_entry_shown(entry, remote))
+        .collect();
+    let action = if repair { "repair" } else { "instructions" };
+    let text = match (repair, result.fail_count) {
+        (false, 0) => format!("{} instruction surfaces, all current.", surfaces.len()),
+        (false, n) => format!(
+            "{} instruction surfaces, {n} need attention; repair fixes what it may.",
+            surfaces.len()
+        ),
+        (true, n) => format!(
+            "Repaired {} files; {} kept as they are; {n} surfaces still need attention.",
+            result.fixed.len(),
+            kept.len()
+        ),
+    };
+    let mut out = json!({
+        "text": text,
+        "action": action,
+        "ok": result.fail_count == 0,
+        "failCount": result.fail_count,
+        "surfaces": surfaces,
+        "integrations": ax_policy::config::integrations(root),
+        "transports": seeding_action_transports(root, action, remote),
+    });
+    if repair {
+        out["fixed"] = json!(result.fixed);
+        out["kept"] = json!(kept);
+        out["forced"] = json!(false);
+    }
+    Ok(out)
+}
+
+/// One instruction check, with its path relative to the project (`None`
+/// when it is not inside it) and, for a file ax leaves alone because it
+/// lies outside the project, `outside: true`.
+fn instruction_check_value(root: &Path, check: &ax_policy::InstructionCheck) -> Value {
+    let path = check
+        .path
+        .strip_prefix(root)
+        .ok()
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"));
+    let outside =
+        !check.ok && ax_policy::instructions::managed::outside_reason(root, &check.path).is_some();
+    json!({
+        "label": check.label,
+        "path": path,
+        "ok": check.ok,
+        "issues": check.issues,
+        "optional": check.optional,
+        "outside": outside,
+    })
+}
+
+/// A `kept` line of the repair (`<rel> (<reason>)`). For a remote caller
+/// the reason of a file outside the project, which names where its link
+/// leads on this machine, is cut to that fact.
+fn kept_entry_shown(entry: &str, remote: bool) -> String {
+    if !remote || !entry.contains("outside the project") {
+        return entry.to_string();
+    }
+    let rel = entry.split(" (").next().unwrap_or(entry);
+    format!("{rel} (outside the project; not written)")
+}
+
+/// The state per transport (MCP, CLI, REST) of the `ax_seeding` action
+/// `action` for this caller's surface, from discovery (`ax_capabilities`).
+fn seeding_action_transports(root: &Path, action: &str, remote: bool) -> Value {
+    use crate::capabilities::{build, Facts, Filter, Surface};
+    let surface = if remote {
+        Surface::Remote
+    } else {
+        Surface::Mcp
+    };
+    let filter = Filter {
+        capability: Some("ax_seeding".into()),
+        operation: Some(action.into()),
+    };
+    build(&Facts::gather(root, surface), &filter)
+        .ok()
+        .and_then(|answer| {
+            answer["capabilities"][0]["actions"][0]
+                .get("transports")
+                .cloned()
+        })
+        .unwrap_or(Value::Null)
 }
 
 async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
@@ -6909,10 +7026,11 @@ pub fn intelligence_writes(args: &Value) -> bool {
 }
 
 /// `ax_learned_memory` actions that only read. `dataset_list`,
-/// `dataset_show` and `dataset_validate` (P07), and `hardware`,
-/// `train_status` and `feasibility` (P08) read with any project grant;
+/// `dataset_show` and `dataset_validate` (P07), `hardware`, `train_status`
+/// and `feasibility` (P08), and `list` (P13) read with any project grant;
 /// `dataset_build`, `train`, `train_cancel` and `evaluate` are not here, so
-/// they are admin.
+/// they are admin. The order is the registry's (`list` last), which the
+/// OpenAPI GET enum follows.
 pub const LEARNED_MEMORY_READ_ACTIONS: &[&str] = &[
     "status",
     "show",
@@ -6923,6 +7041,7 @@ pub const LEARNED_MEMORY_READ_ACTIONS: &[&str] = &[
     "hardware",
     "train_status",
     "feasibility",
+    "list",
 ];
 
 /// Whether an `ax_learned_memory` call needs the remote admin grant: every
@@ -7001,7 +7120,9 @@ fn learned_memory_status_text(report: &ax_knowledge::StatusReport) -> String {
 /// action: naming one fails with `unsupported: <message>` before any gate.
 async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     use ax_knowledge::service::{self, ServiceCaller};
-    use ax_knowledge::{ConflictState, KnowledgeError, Locations, RunOptions};
+    use ax_knowledge::{
+        ConflictState, KnowledgeError, KnowledgeStatus, KnowledgeType, Locations, RunOptions,
+    };
     use ax_training::service as training;
     use ax_training::{Hyperparameters, TrainingError};
 
@@ -7408,9 +7529,59 @@ async fn learned_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String
                 serde_json::to_value(result).map_err(|e| e.to_string())?,
             )
         }
+        "list" => {
+            let status = match optional("status")? {
+                None => None,
+                Some(name) => Some(KnowledgeStatus::parse(&name).ok_or_else(|| {
+                    "status must be active, stale, conflicted, invalidated or quarantined"
+                        .to_string()
+                })?),
+            };
+            let knowledge_type = match optional("type")? {
+                None => None,
+                Some(name) => Some(
+                    KnowledgeType::parse(&name)
+                        .ok_or_else(|| format!("type must be a knowledge type, not {name}"))?,
+                ),
+            };
+            let limit = match params.get("limit") {
+                None | Some(Value::Null) => 0,
+                Some(value) => value
+                    .as_u64()
+                    .filter(|n| *n >= 1)
+                    .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+                    .ok_or_else(|| "limit must be a whole number of at least 1".to_string())?,
+            };
+            let options = service::ListOptions {
+                status,
+                knowledge_type,
+                after: optional("after")?,
+                limit,
+            };
+            let page = service::list(root, pool, &options, &caller)
+                .await
+                .map_err(failed)?;
+            let text = format!(
+                "{} records{}{}.",
+                page.records.len(),
+                if page.hidden > 0 {
+                    format!(", {} hidden from this caller", page.hidden)
+                } else {
+                    String::new()
+                },
+                match &page.next {
+                    Some(next) => format!("; more after {next}"),
+                    None => String::new(),
+                }
+            );
+            (
+                text,
+                serde_json::to_value(page).map_err(|e| e.to_string())?,
+            )
+        }
         other => {
             return Err(format!(
-                "unknown action {other}: use status, consolidate, show, conflicts, resolve, dataset_list, dataset_show, dataset_validate, dataset_build, hardware, train, train_status, train_cancel, evaluate or feasibility"
+                "unknown action {other}: use status, consolidate, show, conflicts, resolve, dataset_list, dataset_show, dataset_validate, dataset_build, hardware, train, train_status, train_cancel, evaluate, feasibility or list"
             ))
         }
     };
@@ -9775,6 +9946,251 @@ mod tests {
                 .any(|k| k == "skill:tdd"),
             "{grouped}"
         );
+    }
+
+    /// P13 plan decision 4: `list` pages the records the caller may read.
+    /// It is a read: any project grant remotely, and a read in the event
+    /// source, and it is refused with `prohibited` while learned memory is
+    /// off.
+    #[tokio::test]
+    async fn learned_memory_list_action_answers_and_is_read_only() {
+        let list = json!({"action": "list", "limit": 1});
+        assert!(!learned_memory_admin(&list));
+        assert_eq!(LEARNED_MEMORY_READ_ACTIONS.last(), Some(&"list"));
+        assert!(crate::event_source::read_only_call(
+            "ax_learned_memory",
+            &list
+        ));
+
+        let _env = crate::test_env::exclusive().await;
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".ax")).unwrap();
+        let _home = crate::test_env::EnvVar::set("AX_HOME_DIR", home.path());
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+
+        let off = ToolHandler::call_tool(&mut ax, "ax_learned_memory", list.clone())
+            .await
+            .expect_err("off");
+        assert_eq!(
+            error_code_for("ax_learned_memory", &off),
+            Some(ErrorCode::Prohibited),
+            "{off}"
+        );
+
+        std::fs::write(
+            home.path().join(".ax").join("config.json"),
+            r#"{"memoryProviders":{"enabled":true,"providers":{"learned":true}}}"#,
+        )
+        .unwrap();
+        let empty = ToolHandler::call_tool(&mut ax, "ax_learned_memory", list.clone())
+            .await
+            .expect("no store yet");
+        assert_eq!(empty["records"], json!([]), "{empty}");
+        assert_eq!(empty["next"], Value::Null);
+
+        for id in ["m1", "m2"] {
+            sqlx::query(
+                "INSERT INTO memories
+                   (id, kind, title, body, tags, source, created_at, updated_at,
+                    status, enabled, trust_level, instruction_like, author)
+                 VALUES (?1, 'decision', ?2, ?3, '[]', 'manual', 10, 10,
+                         'active', 1, 'trusted', 0, '')",
+            )
+            .bind(id)
+            .bind(format!("Billing decision {id}"))
+            .bind(format!("Invoices for {id} are issued monthly in euros."))
+            .execute(ax.db_pool())
+            .await
+            .unwrap();
+        }
+        ToolHandler::call_tool(
+            &mut ax,
+            "ax_learned_memory",
+            json!({"action": "consolidate"}),
+        )
+        .await
+        .expect("consolidate");
+
+        // Page by one: every page but the last is full and names the next.
+        let mut ids = Vec::new();
+        let mut after = Value::Null;
+        for _ in 0..10 {
+            let page = ToolHandler::call_tool(
+                &mut ax,
+                "ax_learned_memory",
+                json!({"action": "list", "limit": 1, "after": after}),
+            )
+            .await
+            .expect("page");
+            assert!(page["text"].is_string(), "{page}");
+            assert_eq!(page["limit"], 1);
+            assert_eq!(page["hidden"], 0);
+            for record in page["records"].as_array().unwrap() {
+                ids.push(record["knowledge_id"].as_str().unwrap().to_string());
+            }
+            after = page["next"].clone();
+            if after.is_null() {
+                break;
+            }
+            assert_eq!(page["records"].as_array().map(Vec::len), Some(1));
+        }
+        assert!(ids.len() >= 2, "{ids:?}");
+        let mut sorted = ids.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted, ids, "id order, no repeats");
+
+        // A filter, and arguments that are not valid.
+        let active = ToolHandler::call_tool(
+            &mut ax,
+            "ax_learned_memory",
+            json!({"action": "list", "status": "active", "type": "decision"}),
+        )
+        .await
+        .expect("filtered");
+        assert!(
+            !active["records"].as_array().unwrap().is_empty(),
+            "{active}"
+        );
+        for args in [
+            json!({"action": "list", "status": "gone"}),
+            json!({"action": "list", "type": "nothing"}),
+            json!({"action": "list", "limit": 0}),
+            json!({"action": "list", "after": 3}),
+        ] {
+            let error = ToolHandler::call_tool(&mut ax, "ax_learned_memory", args.clone())
+                .await
+                .expect_err("invalid");
+            assert_eq!(
+                error_code_for("ax_learned_memory", &error),
+                Some(ErrorCode::Invalid),
+                "{args}: {error}"
+            );
+        }
+    }
+
+    /// P13 plan decision 2: `instructions` checks every surface the project
+    /// selected and writes nothing; paths are relative to the project.
+    #[tokio::test]
+    async fn seeding_instructions_reports_each_surface() {
+        let _env = crate::test_env::shared().await;
+        ax_policy::instructions::sections::set_test_machine_config(Some(None));
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        let _ = std::fs::remove_file(&agents);
+
+        let checked =
+            ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "instructions"}))
+                .await
+                .expect("instructions");
+        assert!(!agents.exists(), "instructions writes nothing");
+        assert_eq!(checked["action"], "instructions");
+        assert!(checked.get("fixed").is_none(), "{checked}");
+        let surfaces = checked["surfaces"].as_array().expect("surfaces");
+        assert!(!surfaces.is_empty(), "{checked}");
+        for surface in surfaces {
+            assert!(surface["label"].is_string(), "{surface}");
+            assert!(surface["ok"].is_boolean(), "{surface}");
+            assert!(surface["issues"].is_array(), "{surface}");
+            assert!(surface["optional"].is_boolean(), "{surface}");
+        }
+        let agents_check = surfaces
+            .iter()
+            .find(|s| s["label"] == "AGENTS.md")
+            .expect("AGENTS.md is a baseline surface");
+        assert_eq!(agents_check["ok"], false, "missing: {agents_check}");
+        assert_eq!(agents_check["path"], "AGENTS.md");
+        assert_eq!(checked["ok"], false);
+        let root = dir.path().to_string_lossy().into_owned();
+        assert!(!checked.to_string().contains(&root), "{checked}");
+        // The state per transport, from discovery.
+        for t in ["mcp", "cli", "rest"] {
+            assert!(checked["transports"][t]["state"].is_string(), "{checked}");
+        }
+        assert_eq!(checked["transports"]["cli"]["command"], "ax policy sync");
+
+        ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "repair"}))
+            .await
+            .expect("repair");
+        let again =
+            ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "instructions"}))
+                .await
+                .expect("instructions");
+        let agents_check = again["surfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["label"] == "AGENTS.md")
+            .cloned()
+            .expect("AGENTS.md");
+        assert_eq!(agents_check["ok"], true, "{again}");
+
+        // Instruction files belong to a project.
+        assert!(ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "instructions", "scope": "machine"}),
+        )
+        .await
+        .is_err());
+    }
+
+    /// P13 plan decision 2: `repair` creates what is missing and never
+    /// replaces a block the user edited; it reports it under `kept`.
+    #[tokio::test]
+    async fn seeding_repair_never_forces_an_edited_block() {
+        let _env = crate::test_env::shared().await;
+        ax_policy::instructions::sections::set_test_machine_config(Some(None));
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let first = ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "repair"}))
+            .await
+            .expect("repair");
+        assert_eq!(first["forced"], false, "{first}");
+        assert_eq!(first["action"], "repair");
+        let agents = dir.path().join("AGENTS.md");
+        let seeded = std::fs::read_to_string(&agents).expect("AGENTS.md written");
+        let edited = seeded.replace("## ax\n", "## ax\n\nOur team adds a line here.\n");
+        assert_ne!(seeded, edited, "the block has its heading");
+        std::fs::write(&agents, &edited).unwrap();
+
+        let repaired = ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "repair"}))
+            .await
+            .expect("repair");
+        assert_eq!(repaired["forced"], false);
+        assert!(
+            repaired["kept"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k.as_str().is_some_and(|k| k.starts_with("AGENTS.md ("))),
+            "{repaired}"
+        );
+        assert!(
+            !repaired["fixed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f == "AGENTS.md"),
+            "{repaired}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&agents).unwrap(),
+            edited,
+            "the edited block is left as it is"
+        );
+        // A force flag is not an argument of the tool: nothing forces.
+        let forced = ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "repair", "force": true}),
+        )
+        .await
+        .expect("repair ignores force");
+        assert_eq!(forced["forced"], false);
+        assert_eq!(std::fs::read_to_string(&agents).unwrap(), edited);
     }
 }
 

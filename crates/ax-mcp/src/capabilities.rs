@@ -12,7 +12,14 @@
 //! ([`ax_offline::resolve`]); per owner decision OD-30 answer 4 discovery
 //! only reports it and agents switch transports themselves. The 15
 //! operations of spec section 3 ([`PARITY_OPERATIONS`]) and the deferred
-//! operations ([`DEFERRED_OPERATIONS`]) are part of every answer.
+//! operations ([`DEFERRED_OPERATIONS`]) are part of every answer, and so
+//! are the deferred AX Admin sections ([`DEFERRED_SECTIONS`], under
+//! `deferredSections`; P13 plan decision 3, an additive field).
+//!
+//! A capability the local stdio MCP server does not serve by a stated
+//! exception (`ax_admin`, [`capability::ADMIN_LOCAL_MCP_EXCEPTION`]) is
+//! `unavailable` on the local MCP surface with that exception as its
+//! reason; its MCP mapping is the remote MCP route.
 //!
 //! What the environment holds is gathered once in [`Facts::gather`]
 //! (configuration files only; no network, no process, no keyring) and the
@@ -32,10 +39,10 @@ use std::path::Path;
 
 use ax_offline::{StaticProbe, Transport, TransportConfig};
 use ax_remote_client::capability::{
-    self, ActionSpec, ActionWrites, Capability, ClientScope, DeferredOperation, Discovery,
-    ParityBinding, ParityMapping, ParityOperation, ParityTransport, RemoteGrant, RemoteTier,
-    UnsupportedOperation, CAPABILITIES, COMMON_ERRORS, DEFERRED_OPERATIONS, PARITY_OPERATIONS,
-    UNSUPPORTED_OPERATIONS,
+    self, ActionSpec, ActionWrites, Capability, ClientScope, DeferredOperation, DeferredSection,
+    Discovery, ParityBinding, ParityMapping, ParityOperation, ParityTransport, RemoteGrant,
+    RemoteTier, UnsupportedOperation, CAPABILITIES, COMMON_ERRORS, DEFERRED_OPERATIONS,
+    DEFERRED_SECTIONS, PARITY_OPERATIONS, UNSUPPORTED_OPERATIONS,
 };
 use serde_json::{json, Map, Value};
 
@@ -70,6 +77,10 @@ const INTELLIGENCE_OFF: &str =
 
 /// Why `ax_offline` `sync` is off.
 const OFFLINE_SYNC_OFF: &str = "offline import is disabled in ax.json (offline.enabled)";
+
+/// Why a capability that the local stdio MCP server does not serve is
+/// unavailable there, when none of its actions states the exception.
+const NOT_ON_LOCAL_MCP: &str = "not served by the local stdio MCP server: call it over the remote MCP route, REST or its native CLI command";
 
 /// The `ax_learned_memory` actions that answer while learned memory is off.
 const LEARNED_MEMORY_ALWAYS: &[&str] = &["status", "hardware"];
@@ -325,6 +336,27 @@ pub struct Filter {
 
 // ---- states ----
 
+/// The stated exception of a capability that is served remotely and by the
+/// CLI but not by the local stdio MCP server (`!cli.tool` without being
+/// remote-only, P13-R01): the first action's exception, else
+/// [`NOT_ON_LOCAL_MCP`]. `None` for every other capability.
+fn local_mcp_exception(cap: &Capability) -> Option<&'static str> {
+    if cap.cli.tool
+        || matches!(
+            cap.remote,
+            RemoteTier::RemoteOnly(_) | RemoteTier::NotRemote
+        )
+    {
+        return None;
+    }
+    Some(
+        cap.actions
+            .iter()
+            .find_map(|action| action.exception)
+            .unwrap_or(NOT_ON_LOCAL_MCP),
+    )
+}
+
 /// The state of `cap` for `facts`.
 pub fn capability_state(cap: &Capability, facts: &Facts) -> State {
     if let Some(feature) = cap.feature {
@@ -345,6 +377,11 @@ pub fn capability_state(cap: &Capability, facts: &Facts) -> State {
             return State::Unavailable(
                 "not served by a remote host: use MCP or the CLI on the project's machine".into(),
             );
+        }
+        (_, Surface::Mcp) => {
+            if let Some(exception) = local_mcp_exception(cap) {
+                return State::Unavailable(exception.into());
+            }
         }
         _ => {}
     }
@@ -532,7 +569,8 @@ fn capability_mapping(
     match transport {
         ParityTransport::Mcp => {
             out.insert("tool".into(), json!(cap.id));
-            if matches!(cap.remote, RemoteTier::RemoteOnly(_)) {
+            if matches!(cap.remote, RemoteTier::RemoteOnly(_)) || local_mcp_exception(cap).is_some()
+            {
                 out.insert("route".into(), json!("POST /projects/{project}/mcp"));
             }
         }
@@ -977,6 +1015,29 @@ fn unsupported_value(u: &UnsupportedOperation) -> Value {
     })
 }
 
+/// One deferred AX Admin section: no page, no action, no CLI word, no
+/// route. `operations` names the deferred operations it would drive.
+fn deferred_section_value(s: &DeferredSection) -> Value {
+    json!({
+        "id": s.id,
+        "title": s.title,
+        "step": s.step,
+        "state": "deferred",
+        "reason": s.reason,
+        "operations": s.operations,
+        "message": s.message(),
+    })
+}
+
+/// Every deferred AX Admin section ([`DEFERRED_SECTIONS`]), in admin order.
+/// AX Admin draws its deferred rows from this list only.
+pub fn deferred_sections() -> Vec<Value> {
+    DEFERRED_SECTIONS
+        .iter()
+        .map(deferred_section_value)
+        .collect()
+}
+
 /// Every unsupported operation ([`UNSUPPORTED_OPERATIONS`]) with its reason
 /// and the `unsupported` message a call of it answers.
 pub fn unsupported_operations() -> Vec<Value> {
@@ -1178,6 +1239,7 @@ pub fn build(facts: &Facts, filter: &Filter) -> Result<Value, String> {
         "parity": parity.iter().map(|op| parity_value(op, Some(facts))).collect::<Vec<_>>(),
         "deferred": deferred.iter().copied().map(deferred_value).collect::<Vec<_>>(),
         "unsupported": unsupported.iter().copied().map(unsupported_value).collect::<Vec<_>>(),
+        "deferredSections": deferred_sections(),
     }))
 }
 
@@ -1568,5 +1630,112 @@ mod tests {
         let remote = Facts::gather(dir.path(), Surface::Remote);
         assert!(remote.transport_warnings.is_empty());
         assert!(!remote.transports.allows(Transport::Rest));
+    }
+
+    /// P13 plan decision 3: the deferred AX Admin sections are data of
+    /// every answer, whatever the filter, and none of them is a capability
+    /// or an action the answer lists.
+    #[test]
+    fn discovery_reports_deferred_sections() {
+        for surface in [Surface::Mcp, Surface::Cli, Surface::Remote] {
+            let facts = Facts::defaults(surface);
+            for filter in [
+                Filter::default(),
+                Filter {
+                    capability: Some("ax_learned_memory".into()),
+                    operation: None,
+                },
+            ] {
+                let answer = build(&facts, &filter).expect("answer");
+                assert_eq!(answer["discoveryVersion"], json!(1), "additive field");
+                let sections = answer["deferredSections"].as_array().expect("sections");
+                assert_eq!(sections.len(), DEFERRED_SECTIONS.len());
+                for (s, value) in DEFERRED_SECTIONS.iter().zip(sections) {
+                    assert_eq!(value["id"], s.id);
+                    assert_eq!(value["title"], s.title);
+                    assert_eq!(value["step"], s.step);
+                    assert_eq!(value["state"], "deferred");
+                    assert_eq!(value["reason"], s.reason);
+                    assert_eq!(value["operations"], json!(s.operations));
+                    assert_eq!(value["message"], json!(s.message()));
+                    assert!(
+                        answer["capabilities"]
+                            .as_array()
+                            .expect("rows")
+                            .iter()
+                            .all(|row| row["id"] != s.id
+                                && row["actions"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .all(|a| a["name"] != s.id)),
+                        "{} is not a capability or an action",
+                        s.id
+                    );
+                }
+            }
+        }
+        let ids: Vec<&str> = deferred_sections()
+            .iter()
+            .filter_map(|v| v["id"].as_str().and_then(capability::deferred_section))
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "models_and_approval",
+                "evaluation_comparison",
+                "scheduling",
+                "learned_routing",
+                "benchmarks"
+            ]
+        );
+    }
+
+    /// P13-R01: `ax_admin` is served remotely and by `ax admin`, not by the
+    /// local stdio MCP server; discovery says so with the stated exception.
+    #[test]
+    fn ax_admin_is_not_served_on_the_local_mcp_surface() {
+        let admin = capability::get("ax_admin").expect("ax_admin");
+        assert_eq!(
+            local_mcp_exception(admin),
+            Some(capability::ADMIN_LOCAL_MCP_EXCEPTION)
+        );
+        let local = summary(&Facts::defaults(Surface::Mcp));
+        let row_local = row(&local, "ax_admin");
+        assert_eq!(row_local["state"], "unavailable", "{row_local}");
+        assert_eq!(
+            row_local["reason"],
+            json!(capability::ADMIN_LOCAL_MCP_EXCEPTION)
+        );
+        for action in row_local["actions"].as_array().expect("actions") {
+            assert_eq!(action["state"], "unavailable", "{action}");
+        }
+        // The CLI reaches it through `ax admin`, a remote host serves it.
+        for surface in [Surface::Cli, Surface::Remote] {
+            let answer = summary(&Facts::defaults(surface));
+            assert_eq!(
+                row(&answer, "ax_admin")["state"],
+                "available",
+                "{surface:?}"
+            );
+        }
+        let full = build(
+            &Facts::defaults(Surface::Cli),
+            &Filter {
+                capability: Some("ax_admin".into()),
+                operation: None,
+            },
+        )
+        .expect("ax_admin");
+        let transports = &full["capabilities"][0]["transports"];
+        assert_eq!(transports["mcp"]["route"], "POST /projects/{project}/mcp");
+        assert_eq!(transports["cli"]["command"], "ax admin");
+        assert!(transports["cli"].get("tool").is_none(), "{transports}");
+        // No other capability served remotely and by the CLI is off the
+        // local MCP server.
+        for cap in CAPABILITIES.iter().filter(|c| c.id != "ax_admin") {
+            assert_eq!(local_mcp_exception(cap), None, "{}", cap.id);
+        }
     }
 }
