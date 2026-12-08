@@ -19,13 +19,13 @@
     "@fontsource/bebas-neue": "^5.2.7",
     "@fontsource/ibm-plex-mono": "^5.2.7",
     "astro": "^7.4.13",
-    "jose": "^6.2.18",
+    "jose": "^6.2.19",
     "sharp": "^0.35.5"
   },
   "devDependencies": {
     "@netlify/functions": "^6.1.2",
     "puppeteer": "^25.19.0",
-    "simple-icons": "16.38.1",
+    "simple-icons": "16.39.0",
     "typescript": "^5.0.0"
   },
   "overrides": {
