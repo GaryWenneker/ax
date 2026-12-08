@@ -160,3 +160,4 @@
 {"ts":"2026-12-08T00:10:00Z","event":"round.integrated","round":"P12-R06","commits":["1060d061"]}
 {"ts":"2026-12-08T00:50:00Z","event":"audit.completed","round":"P12-R07","verdict":"FAIL","verified":{"P2":1,"P3":1,"P4":1,"P5":8},"spec_validation":"PASS (limited coverage)"}
 {"ts":"2026-12-08T01:40:00Z","event":"round.integrated","round":"P12-C01","commits":["6e5b0ea8"]}
+{"ts":"2026-12-08T02:30:00Z","event":"audit.completed","round":"P12-C01-reaudit","verdict":"PASS","new":{"P5":6}}

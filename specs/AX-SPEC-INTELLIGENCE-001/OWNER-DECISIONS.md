@@ -133,3 +133,14 @@ All build output is deleted afterwards. This closes the open question recorded i
 ## OD-31 (2026-12-08): the remote host enforces a project's transports setting
 
 P12-R07 F13 found that a project's `transports` setting could forbid REST and discovery would report REST as `prohibited`, yet the host still served it. The owner decided that the host enforces the setting. For a project whose transports forbid REST, the generic REST route, the capabilities route and the per-tool REST paths answer 403 `prohibited`. Discovery and behaviour agree.
+
+## OD-32 (2026-12-08): P12 boundary build with a check loop
+
+One build of the P12 boundary set at the head after the P12-C01 re-audit:
+- fmt;
+- clippy `-D warnings` with and without intelligence on ax-capability, ax-offline, ax-memory, ax-policy, ax-knowledge, ax-training, ax-installer, ax-mcp and ax-cli;
+- the tests of those crates;
+- the slim and default checks;
+- one `tools/ax_agent_e2e.py` run on the debug binary.
+
+It runs with `AX_SKIP_WEB_BUILD=1` and `CARGO_INCREMENTAL=0` in an isolated HOME, and skips the root-only tests. Compile, lint and test failures in P12 code may be fixed with repeated targeted runs. The `docs/PARITY.md` golden may be regenerated once with `AX_UPDATE_GOLDEN=1`. One full recheck follows. All build output is deleted afterwards.
