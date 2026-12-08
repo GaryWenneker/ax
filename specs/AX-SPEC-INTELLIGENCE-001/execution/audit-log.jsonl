@@ -175,3 +175,5 @@
 {"ts":"2026-12-08T15:30:00Z","event":"round.integrated","round":"P13-C01..C02","commits":["1bc79931","ef39a5bd"]}
 {"ts":"2026-12-08T16:30:00Z","event":"audit.completed","round":"P13-C02-reaudit","verdict":"PASS","new":{"P5":3}}
 {"ts":"2026-12-08T16:35:00Z","event":"phase.implemented_audited","phase":"P13","build":"deferred (OD-33)"}
+{"ts":"2026-12-08T19:00:00Z","event":"rebase.checkpoint","main":"cf747c9f","result":"5 dependency bumps merged cleanly"}
+{"ts":"2026-12-08T19:00:00Z","event":"round.integrated","round":"P14-R01..R06","commits":["5d866c8c","e4ea4a15","a7518ee6","6fe1a37c","015cb478","c8a00727"]}
