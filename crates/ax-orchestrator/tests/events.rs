@@ -28,12 +28,15 @@ async fn fixture(agents: &[&str]) -> Fixture {
     };
     let pool = open("ax.db").await.unwrap();
     let registry = Registry::new(open("global.db").await.unwrap(), Some(pool.clone()))
-        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
+        .with_runtime("mock");
     for id in agents {
         let definition: AgentDefinition = serde_json::from_value(json!({
             "id": id, "name": id, "vendor": "mock",
             "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
-                             "gitPush": true, "deploy": true } }))
+                             "gitPush": true, "deploy": true },
+            // Push and deployment need their grant (SPEC-05 X16).
+            "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
         .unwrap();
         registry
             .create(Scope::Project, definition, "gary")
@@ -68,14 +71,14 @@ async fn on_event(f: &Fixture, id: &str, agent: &str, trigger: serde_json::Value
     body["trigger"] = trigger;
     let schedule: Schedule = serde_json::from_value(body).unwrap();
     schedule::save(&f.registry, schedule, "gary").await.unwrap();
-    schedule::set_enabled(&f.pool, id, true, "gary")
+    schedule::set_enabled(&f.registry, id, true, "gary")
         .await
         .unwrap();
 }
 
 fn push(branch: &str, key: &str) -> NewEvent {
     NewEvent {
-        r#type: "git.push".into(),
+        r#type: "custom.git.push".into(),
         source: "git".into(),
         payload: json!({ "branch": branch }),
         dedupe_key: Some(key.into()),
@@ -90,7 +93,7 @@ async fn an_event_starts_the_matching_schedule_once_however_often_it_is_delivere
         &f,
         "on-push",
         "site",
-        json!({ "kind": "event", "eventType": "git.push", "filter": { "branch": "main" } }),
+        json!({ "kind": "event", "eventType": "custom.git.push", "filter": { "branch": "main" } }),
     )
     .await;
     let first = events::emit(&f.pool, push("main", "delivery-1"))
@@ -107,7 +110,7 @@ async fn an_event_starts_the_matching_schedule_once_however_often_it_is_delivere
         .unwrap();
     let created = events::process(&f.registry).await.unwrap();
     assert_eq!(created.len(), 1, "only the push to main matches");
-    assert_eq!(created[0].trigger_kind, "git.push");
+    assert_eq!(created[0].trigger_kind, "custom.git.push");
     assert_eq!(
         created[0].correlation_id.as_deref(),
         Some(first.id.as_str())
@@ -198,14 +201,14 @@ async fn debounce_folds_a_burst_and_cooldown_holds_back_the_next_run() {
         &f,
         "burst",
         "site",
-        json!({ "kind": "event", "eventType": "file.changed", "debounceSecs": 3600 }),
+        json!({ "kind": "event", "eventType": "custom.file.changed", "debounceSecs": 60 }),
     )
     .await;
     for n in 0..5 {
         events::emit(
             &f.pool,
             NewEvent {
-                r#type: "file.changed".into(),
+                r#type: "custom.file.changed".into(),
                 source: "watcher".into(),
                 payload: json!({ "n": n }),
                 ..Default::default()
@@ -214,9 +217,13 @@ async fn debounce_folds_a_burst_and_cooldown_holds_back_the_next_run() {
         .await
         .unwrap();
     }
-    let created = events::process(&f.registry).await.unwrap();
-    let ids: std::collections::BTreeSet<&str> = created.iter().map(|run| run.id.as_str()).collect();
-    assert_eq!(ids.len(), 1, "five events in one window are one run");
+    // Trailing edge (SPEC-09 C3): nothing while the burst may go on, one run
+    // once it was quiet for the debounce.
+    assert!(events::process(&f.registry).await.unwrap().is_empty());
+    let created = events::process_at(&f.registry, runs::now_ms() + 61_000)
+        .await
+        .unwrap();
+    assert_eq!(created.len(), 1, "five events in one burst are one run");
     on_event(
         &f,
         "calm",
@@ -250,8 +257,18 @@ impl ContextProvider for Notes {
         &'a self,
         agent: &'a ResolvedAgent,
         _prompt: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
-        Box::pin(async move { Some(format!("notes for {}\nAPI_KEY=supersecretvalue1", agent.id)) })
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<exec::BuiltContext>, String>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            Ok(Some(
+                format!("notes for {}\nAPI_KEY=supersecretvalue1", agent.id).into(),
+            ))
+        })
     }
 }
 
@@ -274,7 +291,7 @@ async fn context_reaches_the_run_and_the_snapshot_with_secrets_masked() {
         ..options(&f)
     };
     let runtime = shell(
-        "echo \"$AX_PROMPT\"; echo token: abcdefgh12345678",
+        "cat; echo; echo token: abcdefgh12345678",
         Enforced::default(),
     );
     let done = exec::work_once(&f.registry, &opts, Some(&runtime))
@@ -347,22 +364,35 @@ async fn a_replay_uses_the_original_agent_and_never_pushes_or_deploys() {
         assert_eq!(value["agent"]["permissions"]["deploy"], false);
         assert_eq!(value["replayOf"], first.id);
     }
-    // A runtime that cannot enforce push and deployment may not replay, even when a person accepts.
-    let replay = runs::replay(&f.registry, &first.id, "latest", None, "gary")
-        .await
-        .unwrap();
-    sqlx::query("UPDATE orch_runs SET accept_unenforced = 1 WHERE id = ?1")
-        .bind(&replay.id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
+    // A runtime that cannot enforce push and deployment does not replay by
+    // itself; when the person who asks accepts that for the replay, it runs,
+    // and push and deployment stay off (review 12 RD-5, SPEC-05 X15).
     let weak = shell("echo ok", Enforced::default());
+    runs::replay(&f.registry, &first.id, "latest", None, "owner")
+        .await
+        .unwrap();
     let blocked = exec::work_once(&f.registry, &options(&f), Some(&weak))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(blocked.state, RunState::Failed);
     assert!(blocked.error.unwrap().contains("deployment"));
+    runs::replay_accepting(&f.registry, &first.id, "latest", None, true, "owner")
+        .await
+        .unwrap();
+    let accepted = exec::work_once(&f.registry, &options(&f), Some(&weak))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(accepted.state, RunState::Completed, "{accepted:?}");
+    let snapshot: String = sqlx::query_scalar("SELECT snapshot FROM orch_runs WHERE id = ?1")
+        .bind(&accepted.id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+    assert_eq!(value["agent"]["permissions"]["gitPush"], false);
+    assert_eq!(value["agent"]["permissions"]["deploy"], false);
     assert!(
         runs::replay(&f.registry, &first.id, "sideways", None, "gary")
             .await
@@ -409,6 +439,18 @@ async fn a_writing_run_in_a_git_repository_gets_its_own_worktree() {
     .await
     .unwrap();
     let runtime = shell("pwd; echo changed > README.md", Enforced::default());
+    let worktrees = || {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(f.dir.path())
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count()
+    };
     let done = exec::work_once(&f.registry, &options(&f), Some(&runtime))
         .await
         .unwrap()
@@ -424,10 +466,15 @@ async fn a_writing_run_in_a_git_repository_gets_its_own_worktree() {
         std::fs::read_to_string(f.dir.path().join("README.md")).unwrap(),
         "hello\n"
     );
-    assert_eq!(
-        std::fs::read_to_string(std::path::Path::new(&workdir).join("README.md")).unwrap(),
-        "changed\n"
+    // The run worked in its worktree, which is removed now that it completed
+    // (SPEC-05 X9).
+    let logs = runs::logs(&f.pool, &done.id, 0).await.unwrap();
+    assert!(
+        std::path::Path::new(logs[0].text.trim()).ends_with(format!(".ax/runs/{}", done.id)),
+        "{logs:?}"
     );
+    assert!(!std::path::Path::new(&workdir).exists());
+    assert_eq!(worktrees(), 1, "only the main worktree is left");
 }
 
 #[tokio::test]
@@ -460,7 +507,16 @@ async fn prune_removes_old_logs_and_snapshots_and_keeps_the_run() {
     );
     let kept = runs::get_run(&f.pool, &run.id).await.unwrap();
     assert_eq!(kept.state, RunState::Completed);
-    assert!(kept.output.is_none() && kept.snapshot_hash.is_some());
+    // SPEC-05 X10: the hash goes with the snapshot, and a replay is refused.
+    assert!(kept.output.is_none() && kept.snapshot_hash.is_none());
+    let refused = runs::replay(&f.registry, &run.id, "original", None, "gary")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains(&format!("run {} has no snapshot (pruned)", run.id)),
+        "{refused}"
+    );
     assert_eq!(runs::events(&f.pool, &run.id).await.unwrap().len(), 5);
 }
 
@@ -577,9 +633,11 @@ async fn a_moved_git_head_is_one_commit_event() {
 }
 
 #[tokio::test]
-async fn automatic_pruning_runs_only_when_set_and_at_most_once_an_hour() {
+async fn automatic_pruning_is_on_by_default_and_runs_at_most_once_an_hour() {
     let f = fixture(&["site"]).await;
-    assert_eq!(runs::retention_days(&f.pool).await.unwrap(), None);
+    // SPEC-11 Q11-12: 90 days for logs, snapshots and output unless set.
+    assert_eq!(runs::retention_days(&f.pool).await.unwrap(), Some(90));
+    assert!(runs::prune_if_due(&f.pool).await.unwrap().is_some());
     assert_eq!(runs::prune_if_due(&f.pool).await.unwrap(), None);
     assert!(runs::set_retention_days(&f.pool, Some(0), "gary")
         .await
@@ -588,7 +646,6 @@ async fn automatic_pruning_runs_only_when_set_and_at_most_once_an_hour() {
         .await
         .unwrap();
     assert_eq!(runs::retention_days(&f.pool).await.unwrap(), Some(30));
-    assert!(runs::prune_if_due(&f.pool).await.unwrap().is_some());
     assert_eq!(
         runs::prune_if_due(&f.pool).await.unwrap(),
         None,
@@ -598,4 +655,74 @@ async fn automatic_pruning_runs_only_when_set_and_at_most_once_an_hour() {
         .await
         .unwrap();
     assert_eq!(runs::retention_days(&f.pool).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_commit_made_in_a_runs_worktree_is_caused_by_that_run_once_merged() {
+    let f = fixture(&["site"]).await;
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(f.dir.path())
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(f.dir.path().join("README.md"), "hello\n").unwrap();
+    std::fs::write(f.dir.path().join(".gitignore"), ".ax/\n*.db*\n").unwrap();
+    git(&["add", "README.md", ".gitignore"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "-m",
+        "init",
+    ]);
+    assert!(sources::poll(&f.pool, f.dir.path())
+        .await
+        .unwrap()
+        .is_empty());
+    let run = runs::create_run(
+        &f.registry,
+        NewRun {
+            agent_id: "site".into(),
+            trigger_kind: "manual".into(),
+            ..NewRun::default()
+        },
+    )
+    .await
+    .unwrap();
+    // The agent commits in its worktree, without any trailer.
+    let runtime = shell(
+        "echo changed > README.md && git -c user.name=agent -c user.email=a@example.com \
+         commit -q -am 'by the agent'",
+        Enforced::default(),
+    );
+    let done = exec::work_once(&f.registry, &options(&f), Some(&runtime))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.state, RunState::Completed, "{:?}", done.error);
+    let marked: Vec<String> = sqlx::query_scalar(
+        "SELECT position FROM orch_write_marks WHERE source = 'git' AND run_id = ?1",
+    )
+    .bind(&run.id)
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(marked.len(), 1, "the run's one commit");
+    // A person merges the run's commit.
+    git(&["merge", "-q", "--ff-only", &marked[0]]);
+    let found = sources::poll(&f.pool, f.dir.path()).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].payload["revision"], marked[0].as_str());
+    assert_eq!(found[0].causation_run.as_deref(), Some(run.id.as_str()));
+    assert_eq!(found[0].origin_agent.as_deref(), Some("site"));
 }

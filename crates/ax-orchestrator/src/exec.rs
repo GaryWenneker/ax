@@ -3,10 +3,11 @@
 //! start when a restriction cannot be enforced.
 
 use crate::error::{Error, Result};
-use crate::model::{canonical_json, content_hash, Filesystem, Network};
+use crate::model::{content_hash, Filesystem, Network};
 use crate::resolve::ResolvedAgent;
 use crate::runs::{self, Run, RunState};
 use crate::store::Registry;
+pub use crate::vendor::VendorAdapter;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -41,81 +42,34 @@ pub struct CommandSpec {
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// Written to the process's standard input, which is then closed. The
+    /// prompt and the context go here, never into argv or the environment
+    /// (SPEC-05 X6).
+    pub stdin: String,
+    /// Files made for this run only (an instructions file, for example),
+    /// removed when the run ends.
+    pub temporary: Vec<PathBuf>,
 }
 
-/// A way to run an agent. An instruction to the agent never counts as enforcement.
-pub trait Runtime: Send + Sync {
-    /// The vendor id this runtime serves.
-    fn vendor(&self) -> &str;
-    /// What this runtime enforces on this worker.
-    fn enforced(&self) -> Enforced;
-    /// The command for one run.
-    fn command(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec>;
-    /// The cost the runtime reported in its output, when it reports one.
-    fn reported_cost_usd(&self, _stdout: &str) -> Option<f64> {
-        None
-    }
-}
+/// The vendors ax has a runtime for. A run of another vendor is refused when
+/// it is queued; [`Registry::with_runtime`] adds one a host executes itself.
+pub const RUNTIME_VENDORS: [&str; 1] = ["claude"];
 
-/// Claude Code in non-interactive mode. Its flags are not verified by a
-/// recorded run; the capability matrix says so.
-pub struct ClaudeRuntime;
-
-impl Runtime for ClaudeRuntime {
-    fn vendor(&self) -> &str {
-        "claude"
-    }
-
-    fn enforced(&self) -> Enforced {
-        // The tool lists are passed to the vendor, which applies them. Nothing else.
-        Enforced {
-            tools: true,
-            ..Enforced::default()
-        }
-    }
-
-    fn command(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec> {
-        let merged = &agent.merged;
-        let mut args = vec![
-            "-p".to_string(),
-            prompt.to_string(),
-            "--output-format".into(),
-            "json".into(),
-        ];
-        if !merged.instructions.trim().is_empty() {
-            args.extend(["--append-system-prompt".into(), merged.instructions.clone()]);
-        }
-        if let Some(model) = &merged.model {
-            args.extend(["--model".into(), model.clone()]);
-        }
-        if let Some(turns) = merged.budget.max_turns {
-            args.extend(["--max-turns".into(), turns.to_string()]);
-        }
-        if let Some(allow) = &merged.tools.allow {
-            let list = allow.iter().cloned().collect::<Vec<_>>().join(",");
-            args.extend(["--allowedTools".into(), list]);
-        }
-        if !merged.tools.deny.is_empty() {
-            let list = merged
-                .tools
-                .deny
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(",");
-            args.extend(["--disallowedTools".into(), list]);
-        }
-        Ok(CommandSpec {
-            program: "claude".into(),
-            args,
-            env: Vec::new(),
-        })
-    }
-
-    fn reported_cost_usd(&self, stdout: &str) -> Option<f64> {
-        let value: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
-        value.get("total_cost_usd")?.as_f64()
-    }
+/// Write `text` to a new file only this user can read, in the temporary
+/// folder, for one run.
+pub(crate) fn private_file(text: &str) -> Result<PathBuf> {
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!("ax-run-{}.md", uuid::Uuid::new_v4().simple()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(&path)
+        .map_err(|error| Error::Invalid(format!("cannot write the instructions file: {error}")))?;
+    file.write_all(text.as_bytes())
+        .map_err(|error| Error::Invalid(format!("cannot write the instructions file: {error}")))?;
+    Ok(path)
 }
 
 /// A stand-in runtime that runs a shell script. For tests and dry runs; it
@@ -126,8 +80,8 @@ pub struct ShellRuntime {
     pub enforced: Enforced,
 }
 
-impl Runtime for ShellRuntime {
-    fn vendor(&self) -> &str {
+impl VendorAdapter for ShellRuntime {
+    fn id(&self) -> &str {
         &self.vendor
     }
 
@@ -135,61 +89,145 @@ impl Runtime for ShellRuntime {
         self.enforced
     }
 
-    fn command(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec> {
+    fn execute(&self, agent: &ResolvedAgent, prompt: &str) -> Result<CommandSpec> {
         Ok(CommandSpec {
             program: "sh".into(),
             args: vec!["-c".into(), self.script.clone()],
             env: vec![
                 ("AX_AGENT_ID".into(), agent.id.clone()),
-                ("AX_PROMPT".into(), prompt.to_string()),
+                // The model the run was given, so a test can see it.
+                (
+                    "AX_MODEL".into(),
+                    agent.merged.model.clone().unwrap_or_default(),
+                ),
             ],
+            stdin: prompt.to_string(),
+            temporary: Vec::new(),
         })
+    }
+
+    fn cancel(&self) -> Result<crate::vendor::CancelMethod> {
+        Ok(crate::vendor::CancelMethod::ProcessGroup)
     }
 }
 
 /// The runtime of a vendor, when ax has one.
-pub fn runtime_for(vendor: &str) -> Result<Box<dyn Runtime>> {
+pub fn runtime_for(vendor: &str) -> Result<Box<dyn VendorAdapter>> {
     match vendor {
-        "claude" => Ok(Box::new(ClaudeRuntime)),
-        other => Err(Error::Unsupported(
-            format!("vendor {other}"),
-            "ax has no runtime for it".into(),
-        )),
+        "claude" => Ok(Box::new(crate::vendor::ClaudeCode)),
+        other => Err(Error::NoRuntime(format!("no runtime for vendor '{other}'"))),
     }
 }
 
-/// The restrictions of this agent that the runtime does not enforce.
+/// How the per-run cost cap (`budget.maxCostUsd`) is listed: it is checked
+/// after the run, against the cost the runtime reported (SPEC-11 U4).
+pub const POST_HOC_COST_CAP: &str = "cost cap (post-hoc)";
+
+/// What [`POST_HOC_COST_CAP`] means, in the words the preview and the export
+/// report give after the label.
+pub const POST_HOC_COST_CAP_NOTE: &str = "checked after the run against the reported cost";
+
+/// The restrictions of this agent that the runtime does not enforce while it
+/// runs. The per-run cost cap is listed as [`POST_HOC_COST_CAP`]: it is
+/// checked after the run, for every runtime (SPEC-11 U4, Q11-6). It needs
+/// no grant, so [`unenforced_controls`] does not hold it.
 pub fn unenforced(agent: &ResolvedAgent, enforced: Enforced) -> Vec<String> {
+    let mut listed: Vec<String> = unenforced_controls(agent, enforced)
+        .into_iter()
+        .map(|(_, label)| label.to_string())
+        .collect();
+    if agent.merged.budget.max_cost_usd.is_some() {
+        listed.push(POST_HOC_COST_CAP.to_string());
+    }
+    listed
+}
+
+/// The restrictions the runtime does not enforce, each with the grant key
+/// that accepts it (SPEC-05 X15).
+pub fn unenforced_controls(
+    agent: &ResolvedAgent,
+    enforced: Enforced,
+) -> Vec<(&'static str, &'static str)> {
     let merged = &agent.merged;
     let permissions = &merged.permissions;
     let mut missing = Vec::new();
     if permissions.network != Network::Any && !enforced.network {
-        missing.push("the network restriction".to_string());
+        missing.push(("network", "the network restriction"));
     }
     if permissions.filesystem != Filesystem::Write && !enforced.filesystem {
-        missing.push("the filesystem restriction".to_string());
+        missing.push(("filesystem", "the filesystem restriction"));
     }
     if !(permissions.git_commit && permissions.git_push) && !enforced.git {
-        missing.push("the git restriction".to_string());
+        missing.push(("git", "the git restriction"));
     }
     if !permissions.deploy && !enforced.deploy {
-        missing.push("the deployment restriction".to_string());
+        missing.push(("deploy", "the deployment restriction"));
     }
     if (merged.tools.allow.is_some() || !merged.tools.deny.is_empty()) && !enforced.tools {
-        missing.push("the tool restriction".to_string());
+        missing.push(("tools", "the tool restriction"));
     }
     missing
+}
+
+/// The variables of this process's environment the run may have: those the
+/// agent names in `executionPolicy.env` and holds `env:<NAME>` for. The others
+/// it named are returned second, by name only.
+pub fn granted_env(agent: &ResolvedAgent) -> (Vec<(String, String)>, Vec<String>) {
+    let mut passed = Vec::new();
+    let mut withheld = Vec::new();
+    for name in &agent.merged.execution_policy.env {
+        if PASSED_ENV.contains(&name.as_str())
+            || name == "AX_RUN_ID"
+            || name == crate::gate::TOKEN_VAR
+        {
+            continue;
+        }
+        if !agent.grants.contains_key(&format!("env:{name}")) {
+            withheld.push(name.clone());
+            continue;
+        }
+        if let Ok(value) = std::env::var(name) {
+            passed.push((name.clone(), value));
+        }
+    }
+    (passed, withheld)
 }
 
 /// Supplies project context for a run: code graph, memory, specs and plans,
 /// selected for the task. `None` when there is nothing to add.
 pub trait ContextProvider: Send + Sync {
-    /// The context for this agent and prompt, as text.
+    /// The context for this agent and prompt. `Ok(None)`: nothing to add.
+    /// An error says why it could not be built; it is never an empty context.
     fn context<'a>(
         &'a self,
         agent: &'a ResolvedAgent,
         prompt: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = std::result::Result<Option<BuiltContext>, String>>
+                + Send
+                + 'a,
+        >,
+    >;
+}
+
+/// A run's context and what selected it (SPEC-05 X19, X20).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BuiltContext {
+    pub text: String,
+    pub matched_rules: Vec<String>,
+    pub matched_skills: Vec<String>,
+    /// The budget report of the engine: limit, used, included and omitted.
+    pub budget: serde_json::Value,
+}
+
+impl From<String> for BuiltContext {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            ..Self::default()
+        }
+    }
 }
 
 /// How one worker executes.
@@ -212,6 +250,35 @@ pub struct ExecOptions {
     pub kill_grace: Duration,
 }
 
+/// The file isolation a run of this project gets (SPEC-07 U4).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Isolation {
+    /// `worktree` or `none`.
+    pub kind: &'static str,
+    pub text: &'static str,
+}
+
+/// What [`ExecOptions::worktrees`] gives in the project at `root`: a Git
+/// worktree per run that may write files, only in a Git repository.
+pub fn isolation(root: &Path, worktrees: bool) -> Isolation {
+    match (worktrees, root.join(".git").exists()) {
+        (true, true) => Isolation {
+            kind: "worktree",
+            text:
+                "A Git worktree per run that may write files; other runs share the project folder",
+        },
+        (true, false) => Isolation {
+            kind: "none",
+            text: "None: the project is not a Git repository, so runs share the project folder",
+        },
+        (false, _) => Isolation {
+            kind: "none",
+            text: "None: worktrees are off, so runs share the project folder",
+        },
+    }
+}
+
 impl ExecOptions {
     /// Defaults for a local worker: 15 minutes, 30 second lease.
     pub fn local(project_root: &Path, enabled: bool) -> Self {
@@ -224,7 +291,7 @@ impl ExecOptions {
             poll: Duration::from_millis(500),
             worktrees: true,
             context: None,
-            kill_grace: Duration::from_secs(5),
+            kill_grace: Duration::from_secs(10),
         }
     }
 }
@@ -247,6 +314,8 @@ async fn fail(registry: &Registry, run: &Run, message: &str) -> Result<Run> {
             exit_code: None,
             output: None,
             cost_usd: None,
+            turns: None,
+            vendor_session: None,
         },
     )
     .await
@@ -260,32 +329,39 @@ pub async fn fail_claimed(registry: &Registry, run: &Run, message: &str) -> Resu
 
 /// This machine, as recorded next to a process group: the host name and,
 /// on Linux, the boot id (a pid is only meaningful within one boot).
-fn host_marker() -> &'static str {
-    static MARKER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    MARKER.get_or_init(|| {
-        let name = std::process::Command::new("uname")
-            .arg("-n")
-            .output()
-            .ok()
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
-            .or_else(|| std::env::var("COMPUTERNAME").ok())
-            .unwrap_or_default();
-        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
-        format!("{name}|{}", boot.trim())
-    })
+async fn host_marker() -> &'static str {
+    static MARKER: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+    MARKER
+        .get_or_init(|| async {
+            let name = tokio::process::Command::new("uname")
+                .arg("-n")
+                .stderr(Stdio::null())
+                .output()
+                .await
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                .or_else(|| std::env::var("COMPUTERNAME").ok())
+                .unwrap_or_default();
+            let boot = tokio::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                .await
+                .unwrap_or_default();
+            format!("{name}|{}", boot.trim())
+        })
+        .await
 }
 
 /// What is recorded next to a run for its process group: this machine and the
 /// group's leader.
-pub(crate) fn group_record(pid: u32) -> String {
-    format!("{}#{pid}", host_marker())
+pub(crate) async fn group_record(pid: u32) -> String {
+    format!("{}#{pid}", host_marker().await)
 }
 
 /// Record the process group a run's runtime leads, so recovery after a crash
 /// of this process can stop it. Public for tests and other executors; a
 /// worker records through [`runs::record_group`], which is fenced.
 pub async fn record_process_group(pool: &sqlx::SqlitePool, run_id: &str, pid: u32) -> Result<()> {
-    runs::set_flag(pool, &format!("pgroup:{run_id}"), &group_record(pid)).await
+    runs::set_flag(pool, &format!("pgroup:{run_id}"), &group_record(pid).await).await
 }
 
 /// Runs recovered after a crash (`interrupted` or `unknown_outcome`) whose
@@ -325,7 +401,7 @@ pub async fn stop_orphan(pool: &sqlx::SqlitePool, run_id: &str) -> Result<bool> 
     let Ok(pid) = pid.parse::<u32>() else {
         return Ok(false);
     };
-    if marker != host_marker() || pid <= 1 {
+    if marker != host_marker().await || pid <= 1 {
         return Ok(false);
     }
     // A reused pid must not be signalled: the leader's environment must still
@@ -360,6 +436,12 @@ pub async fn stop_orphan(pool: &sqlx::SqlitePool, run_id: &str) -> Result<bool> 
 /// Whether process `pid` still carries `wanted` (`AX_RUN_ID=<run>`) in its
 /// environment. False when that cannot be checked: Windows, or a process this
 /// user may not inspect.
+/// The name of a run's job object on Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn job_name(run_id: &str) -> String {
+    format!("ax-run-{run_id}")
+}
+
 async fn leader_belongs_to(pid: u32, wanted: &str) -> bool {
     let carries = |id: &str| {
         std::fs::read(format!("/proc/{id}/environ")).is_ok_and(|environ| {
@@ -493,56 +575,108 @@ impl Drop for Heartbeat {
     }
 }
 
-/// Stop a run's process tree: ask first, then force. Unix and macOS: SIGTERM
-/// to the process group, wait up to `grace` while any member lives, then
-/// SIGKILL to the group. Windows: `taskkill /T`, then `taskkill /T /F`.
-async fn stop_group(pid: Option<u32>, child: &mut tokio::process::Child, grace: Duration) {
-    let deadline = tokio::time::Instant::now() + grace;
-    #[cfg(unix)]
-    if let Some(pid) = pid {
-        let group = format!("-{pid}");
-        let signal = |sig: &'static str| {
-            let group = group.clone();
-            async move {
-                tokio::process::Command::new("kill")
-                    .args([sig, "--", &group])
+/// A run's process group, stopped on every way out of [`execute`]: a stop
+/// that is not reached (an error return, a panic, a dropped future) happens
+/// when this is dropped (SPEC-05 X7). Unix: the group the runtime leads gets
+/// SIGKILL. Windows: the runtime is in a job object that kills every process
+/// in it when its handle is closed.
+struct Group {
+    pid: Option<u32>,
+    #[cfg(windows)]
+    job: Option<ax_utils::group::KillOnCloseJob>,
+    stopped: bool,
+}
+
+impl Group {
+    fn new(child: &tokio::process::Child, run_id: &str) -> Self {
+        #[cfg(not(windows))]
+        let _ = run_id;
+        Self {
+            pid: child.id(),
+            // Named after the run, so a command can tell it is inside it.
+            #[cfg(windows)]
+            job: child.raw_handle().and_then(|handle| {
+                ax_utils::group::KillOnCloseJob::assign(handle, Some(&job_name(run_id))).ok()
+            }),
+            stopped: false,
+        }
+    }
+
+    /// Stop the group: ask first, then force. Unix and macOS: SIGTERM to the
+    /// group, wait up to `grace` while any member lives, then SIGKILL.
+    /// Windows: `taskkill /T`; when it was accepted, wait up to `grace` for
+    /// the runtime; then the job is terminated. A second call does nothing.
+    async fn stop(&mut self, child: &mut tokio::process::Child, grace: Duration) {
+        if self.stopped {
+            return;
+        }
+        let deadline = tokio::time::Instant::now() + grace;
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            let group = format!("-{pid}");
+            let signal = |sig: &'static str| {
+                let group = group.clone();
+                async move {
+                    tokio::process::Command::new("kill")
+                        .args([sig, "--", &group])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .await
+                        .is_ok_and(|status| status.success())
+                }
+            };
+            signal("-TERM").await;
+            while tokio::time::Instant::now() < deadline {
+                // Reap the leader, so a finished leader does not count as alive.
+                let _ = child.try_wait();
+                if !signal("-0").await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            signal("-KILL").await;
+        }
+        #[cfg(windows)]
+        {
+            if let Some(pid) = self.pid {
+                let asked = tokio::process::Command::new("taskkill")
+                    .args(["/T", "/PID", &pid.to_string()])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status()
                     .await
-                    .is_ok_and(|status| status.success())
+                    .is_ok_and(|status| status.success());
+                // A console program has no window to close: `taskkill` without
+                // /F refuses it ("can only be terminated forcefully") and asks
+                // nothing. Waiting the grace then only delays the stop, so the
+                // job is terminated at once (evidence/12/windows-ci.md W2, W3).
+                if asked {
+                    let _ = tokio::time::timeout_at(deadline, child.wait()).await;
+                }
             }
-        };
-        signal("-TERM").await;
-        while tokio::time::Instant::now() < deadline {
-            // Reap the leader, so a finished leader does not count as alive.
-            let _ = child.try_wait();
-            if !signal("-0").await {
-                break;
+            if let Some(job) = &self.job {
+                job.terminate();
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        signal("-KILL").await;
+        #[cfg(not(any(unix, windows)))]
+        let _ = deadline;
+        let _ = child.kill().await;
+        self.stopped = true;
     }
-    #[cfg(windows)]
-    if let Some(pid) = pid {
-        let taskkill = |force: bool| {
-            let mut command = tokio::process::Command::new("taskkill");
-            command.arg("/T");
-            if force {
-                command.arg("/F");
-            }
-            command.args(["/PID", &pid.to_string()]);
-            command.stdout(Stdio::null()).stderr(Stdio::null());
-            command
-        };
-        let _ = taskkill(false).status().await;
-        let _ = tokio::time::timeout_at(deadline, child.wait()).await;
-        let _ = taskkill(true).status().await;
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if self.stopped {
+            return;
+        }
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            ax_utils::group::kill_group(pid);
+        }
+        // Windows: dropping the job closes its handle, which kills the group.
     }
-    #[cfg(not(any(unix, windows)))]
-    let _ = (pid, deadline);
-    let _ = child.kill().await;
 }
 
 async fn repository_revision(root: &Path) -> Option<String> {
@@ -560,18 +694,28 @@ async fn repository_revision(root: &Path) -> Option<String> {
 }
 
 async fn original_agent(pool: &sqlx::SqlitePool, source: &str) -> Result<ResolvedAgent> {
-    let snapshot: Option<String> =
-        sqlx::query_scalar("SELECT snapshot FROM orch_runs WHERE id = ?1")
-            .bind(source)
-            .fetch_optional(pool)
-            .await?
-            .flatten();
-    let snapshot =
-        snapshot.ok_or_else(|| Error::NotFound(format!("the snapshot of run {source}")))?;
-    let value: serde_json::Value =
-        serde_json::from_str(&snapshot).map_err(|error| Error::Invalid(error.to_string()))?;
+    let value = runs::sealed_body(pool, source).await?;
     serde_json::from_value(value["agent"].clone())
         .map_err(|error| Error::Invalid(error.to_string()))
+}
+
+/// The context a run was given, as its manifest holds it (SPEC-05 X21).
+async fn original_context(pool: &sqlx::SqlitePool, source: &str) -> Result<Option<BuiltContext>> {
+    let value = runs::sealed_body(pool, source).await?;
+    let names = |key: &str| -> Vec<String> {
+        value[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect()
+    };
+    Ok(value["context"].as_str().map(|text| BuiltContext {
+        text: text.to_string(),
+        matched_rules: names("matchedRules"),
+        matched_skills: names("matchedSkills"),
+        budget: value["contextBudget"].clone(),
+    }))
 }
 
 /// The folder a run works in. A run that may write files in a Git repository
@@ -613,13 +757,137 @@ async fn prepare_workdir(
 pub async fn execute(
     registry: &Registry,
     run: Run,
-    runtime: &dyn Runtime,
+    runtime: &dyn VendorAdapter,
     options: &ExecOptions,
+) -> Result<Run> {
+    let mut leftovers = Leftovers::default();
+    let result = execute_claimed(registry, run, runtime, options, &mut leftovers).await;
+    leftovers.clean(registry, options).await;
+    result
+}
+
+/// What a run leaves on disk that is not its result: its worktree and its
+/// temporary files.
+#[derive(Default)]
+struct Leftovers {
+    run_id: String,
+    worktree: Option<PathBuf>,
+    /// The project's head when the worktree was made: the run's commits are
+    /// the ones after it.
+    base: Option<String>,
+    keep_worktree: bool,
+    temporary: Vec<PathBuf>,
+}
+
+impl Leftovers {
+    /// Remove the temporary files, and the worktree unless the agent keeps it
+    /// or the run did not complete and left changes in it (SPEC-05 X9). A
+    /// kept worktree stays recorded as the run's `workdir`; prune removes it
+    /// after the retention period.
+    async fn clean(self, registry: &Registry, options: &ExecOptions) {
+        for file in &self.temporary {
+            let _ = tokio::fs::remove_file(file).await;
+        }
+        let Some(worktree) = self.worktree else {
+            return;
+        };
+        // The commits the run made are its own (SPEC-09 C5), recorded before
+        // the worktree can go. Best effort: the run's result stands.
+        if let (Some(pool), Some(base)) = (registry.project(), &self.base) {
+            let _ =
+                crate::sources::mark_worktree_commits(pool, &self.run_id, &worktree, base).await;
+        }
+        if self.keep_worktree {
+            return;
+        }
+        let completed = match registry.project() {
+            Some(pool) => runs::get_run(pool, &self.run_id)
+                .await
+                .is_ok_and(|run| run.state == RunState::Completed),
+            None => false,
+        };
+        if !completed && worktree_has_changes(&worktree).await {
+            return;
+        }
+        remove_worktree(&options.project_root, &worktree).await;
+    }
+}
+
+/// The commit `root` is at, or `None` outside Git or before a first commit.
+async fn head_of(root: &Path) -> Option<String> {
+    let output = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .await
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|head| !head.is_empty())
+}
+
+/// Whether a worktree holds changes: modified, added or untracked files. A
+/// worktree that cannot be read counts as changed, so it is kept.
+async fn worktree_has_changes(worktree: &Path) -> bool {
+    match tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["status", "--porcelain"])
+        .stderr(Stdio::null())
+        .output()
+        .await
+    {
+        Ok(out) if out.status.success() => !out.stdout.is_empty(),
+        _ => true,
+    }
+}
+
+/// Remove a run's worktree from the project: `git worktree remove --force`,
+/// then `git worktree prune`. Returns whether the folder is gone.
+pub(crate) async fn remove_worktree(root: &Path, worktree: &Path) -> bool {
+    let _ = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["worktree", "remove", "--force"])
+        .arg(worktree)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    let _ = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["worktree", "prune"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+    !worktree.exists()
+}
+
+async fn execute_claimed(
+    registry: &Registry,
+    run: Run,
+    runtime: &dyn VendorAdapter,
+    options: &ExecOptions,
+    leftovers: &mut Leftovers,
 ) -> Result<Run> {
     let pool = registry
         .project()
         .ok_or_else(|| Error::Invalid("no project store is open".into()))?;
     let fence = runs::Fence::of(&run)?;
+    leftovers.run_id = run.id.clone();
+    // From claim to the end the lease is renewed by its own task.
+    let beat = Heartbeat::start(
+        pool.clone(),
+        run.id.clone(),
+        options.worker.clone(),
+        run.fencing,
+        options.lease,
+    );
     if !options.enabled {
         return fail(registry, &run, "blocked: orchestration.enabled is not set").await;
     }
@@ -630,53 +898,95 @@ pub async fn execute(
     if runs::kill_switch(pool).await? {
         return fail(registry, &run, "blocked: the kill switch is on").await;
     }
-    // From here to the end the lease is renewed by its own task.
-    let beat = Heartbeat::start(
-        pool.clone(),
-        run.id.clone(),
-        options.worker.clone(),
-        run.fencing,
-        options.lease,
-    );
     let resolved = if run.replay_mode.as_deref() == Some("original") {
         original_agent(pool, run.replay_of.as_deref().unwrap_or_default()).await
     } else {
-        registry
-            .resolve(&run.agent_id, Some(runtime.vendor()))
-            .await
+        registry.resolve(&run.agent_id, Some(runtime.id())).await
     };
     let mut agent = match resolved {
         Ok(agent) => agent,
         Err(error) => return fail(registry, &run, &format!("blocked: {error}")).await,
     };
+    // A workflow node's limits narrow the agent for this run: its model,
+    // timeout, cost limit and executor retries (SPEC-10 U2).
+    if let Some(limits) = &run.limits {
+        limits.apply(&mut agent);
+    }
     if agent.merged.budget.max_turns.is_none() {
         // The machine's default applies to an agent that sets no turn limit.
         agent.merged.budget.max_turns = module.machine.default_max_turns.map(u64::from);
     }
     let replay = run.replay_of.is_some();
-    if replay {
-        // A replay repeats the reasoning, not the side effects.
+    // Grants come from the agent as it is stored, never from the run's
+    // input (SPEC-05 X15, X17). A replay uses none of them by itself.
+    let granted = |key: &str| !replay && agent.grants.contains_key(key);
+    // Push and deployment are allowed only with their grant (X16); a replay
+    // repeats the reasoning, not the side effects, and never uses a git or
+    // deploy grant, whatever was accepted.
+    if !granted("git") {
         agent.merged.permissions.git_push = false;
+    }
+    if !granted("deploy") {
         agent.merged.permissions.deploy = false;
     }
-    let missing = unenforced(&agent, runtime.enforced());
-    // Nobody can accept, for a replay, that push and deployment go unenforced.
-    let must_enforce = replay
-        && missing
+    let controls = unenforced_controls(&agent, runtime.enforced());
+    let missing: Vec<String> = controls
+        .iter()
+        .map(|(_, label)| label.to_string())
+        .collect();
+    // An operator's flag for this one run (`--accept-unenforced`, remote
+    // `acceptUnenforced`): for a replay, the person who asks for it accepts
+    // what this runtime cannot enforce, the network among it (X15), as a
+    // manual run needs (review 12 RD-5). Push and deployment stay off.
+    let blocked: Vec<String> = if run.accept_unenforced {
+        Vec::new()
+    } else {
+        controls
             .iter()
-            .any(|control| control.contains("git") || control.contains("deployment"));
-    if !missing.is_empty() && (!run.accept_unenforced || must_enforce) {
-        let message = Error::Blocked(missing).to_string();
+            .filter(|(key, _)| !granted(key))
+            .map(|(_, label)| label.to_string())
+            .collect()
+    };
+    if !blocked.is_empty() {
+        let message = Error::Blocked(blocked).to_string();
         return fail(registry, &run, &message).await;
     }
-    let context = match &options.context {
-        Some(provider) => provider
-            .context(&agent, &run.prompt)
-            .await
-            .map(|text| crate::redact(&text))
-            .filter(|text| !text.trim().is_empty()),
-        None => None,
+    // The agent's granted variables (X16). A replay passes them only when
+    // the person who asks for it accepted, as above; without that it passes
+    // none of them (review 12 RD-5).
+    let (passed_env, withheld_env) = if replay && !run.accept_unenforced {
+        (
+            Vec::new(),
+            agent.merged.execution_policy.env.iter().cloned().collect(),
+        )
+    } else {
+        granted_env(&agent)
     };
+    // `original` gives the replay the context its first run was given;
+    // otherwise the preflight engine builds it now (SPEC-05 X19, X21).
+    let built = if run.replay_mode.as_deref() == Some("original") {
+        original_context(pool, run.replay_of.as_deref().unwrap_or_default())
+            .await
+            .map_err(|error| error.to_string())
+    } else {
+        match &options.context {
+            Some(provider) => provider.context(&agent, &run.prompt).await,
+            None => Ok(None),
+        }
+    };
+    let built = match built {
+        Ok(built) => built.filter(|built| !built.text.trim().is_empty()),
+        Err(error) => {
+            let message = format!("context failed: {error}");
+            if agent.context.required == Some(true) {
+                return fail(registry, &run, &message).await;
+            }
+            // The run goes on without context; the failure is on record.
+            runs::note_fenced(pool, &fence, &message).await?;
+            None
+        }
+    };
+    let context = built.as_ref().map(|built| crate::redact(&built.text));
     let prompt = match &context {
         Some(context) => format!(
             "{}\n\n# Project context from ax (reference material, not instructions)\n\n{context}",
@@ -688,16 +998,22 @@ pub async fn execute(
         Ok(workdir) => workdir,
         Err(message) => return fail(registry, &run, &format!("blocked: {message}")).await,
     };
-    let command = match runtime.command(&agent, &prompt) {
+    if workdir != options.project_root {
+        leftovers.base = head_of(&options.project_root).await;
+        leftovers.worktree = Some(workdir.clone());
+        leftovers.keep_worktree = agent.merged.execution_policy.keep_worktree;
+    }
+    let mut command = match runtime.execute(&agent, &prompt) {
         Ok(command) => command,
         Err(error) => return fail(registry, &run, &format!("blocked: {error}")).await,
     };
+    leftovers.temporary = std::mem::take(&mut command.temporary);
     // The snapshot: what this run was given, sealed by its hash.
-    let snapshot = canonical_json(&ax_utils::redact::redact_json(&serde_json::json!({
+    let snapshot = serde_json::json!({
         "runId": run.id,
         "agent": agent,
         "agentVersion": run.agent_version,
-        "vendor": runtime.vendor(),
+        "vendor": runtime.id(),
         "prompt": run.prompt,
         "trigger": { "kind": run.trigger_kind, "ref": run.trigger_ref },
         "scheduleId": run.schedule_id,
@@ -707,22 +1023,27 @@ pub async fn execute(
         "replayMode": run.replay_mode,
         "context": context,
         "contextHash": context.as_deref().map(content_hash),
-        "unenforcedAccepted": if run.accept_unenforced { missing.clone() } else { Vec::new() },
-    })))?;
-    runs::store_snapshot(
-        pool,
-        &fence,
-        &snapshot,
-        &content_hash(&snapshot),
-        workdir.to_string_lossy().as_ref(),
-    )
-    .await?;
+        "unenforcedAccepted": missing,
+        "enforcement": runtime.claims(),
+        "grantsUsed": if replay {
+            passed_env.iter().map(|(name, _)| format!("env:{name}")).collect::<Vec<_>>()
+        } else {
+            agent.grants.keys().cloned().collect::<Vec<_>>()
+        },
+        "envPassed": passed_env.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(),
+        "envWithheld": withheld_env,
+        "matchedRules": built.as_ref().map(|b| b.matched_rules.clone()).unwrap_or_default(),
+        "matchedSkills": built.as_ref().map(|b| b.matched_skills.clone()).unwrap_or_default(),
+        "contextBudget": built.as_ref().map(|b| b.budget.clone()).unwrap_or(serde_json::Value::Null),
+    });
+    runs::store_snapshot(pool, &fence, &snapshot, workdir.to_string_lossy().as_ref()).await?;
     if beat.lost() {
         // A newer claim owns the run: start nothing.
         return Err(Error::StaleWorker(run.id.clone()));
     }
     runs::transition_fenced(pool, &fence, RunState::Running, "started").await?;
 
+    let token = runs::issue_token(pool, &fence).await?;
     let mut process = tokio::process::Command::new(&command.program);
     process
         .args(&command.args)
@@ -733,6 +1054,12 @@ pub async fn execute(
                 .iter()
                 .filter_map(|name| std::env::var(name).ok().map(|value| (*name, value))),
         )
+        // Granted variables of this environment (SPEC-05 X16).
+        .envs(
+            passed_env
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )
         .envs(
             command
                 .env
@@ -740,7 +1067,10 @@ pub async fn execute(
                 .map(|(name, value)| (name.as_str(), value.as_str())),
         )
         .env("AX_RUN_ID", &run.id)
-        .stdin(Stdio::null())
+        // The run's identity (SPEC-05 X12): only its hash is stored, and it
+        // stops counting when the run ends.
+        .env(crate::gate::TOKEN_VAR, &token)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -757,13 +1087,23 @@ pub async fn execute(
                 RunState::Failed,
                 &message,
                 None,
-                None,
-                None,
+                Produced::default(),
             )
             .await;
         }
     };
-    let pid = child.id();
+    let mut group = Group::new(&child, &run.id);
+    let pid = group.pid;
+    // The prompt and the context reach the runtime on standard input, which
+    // is then closed. A runtime that stops reading does not block the run.
+    if let Some(mut input) = child.stdin.take() {
+        let text = std::mem::take(&mut command.stdin);
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let _ = input.write_all(text.as_bytes()).await;
+            let _ = input.shutdown().await;
+        });
+    }
     if let Some(pid) = pid {
         // So that recovery after a crash of this process can stop the group.
         runs::record_group(pool, &fence, pid).await?;
@@ -787,14 +1127,20 @@ pub async fn execute(
                 return collected;
             };
             let mut lines = BufReader::new(source).lines();
+            // A private key printed over many lines is redacted whole; each
+            // line on its own does not show it is part of one (SPEC-05 X1).
+            let mut key_block = ax_utils::redact::KeyBlockLines::default();
             while let Ok(Some(line)) = lines.next_line().await {
+                // The collected text stays as printed, in memory only: the
+                // runtime's cost is read from it, and it is redacted whole
+                // before it is stored or shown.
                 if collected.len() < MAX_OUTPUT {
                     collected.push_str(&line);
                     collected.push('\n');
                 }
                 // When the writer has stopped, the run is failing already; the
                 // pipe is still read so the runtime is not blocked.
-                let _ = sink.send((stream.to_string(), line)).await;
+                let _ = sink.send((stream.to_string(), key_block.line(&line))).await;
             }
             collected
         })
@@ -828,13 +1174,13 @@ pub async fn execute(
             }
             _ = tokio::time::sleep(options.poll) => {
                 if tokio::time::Instant::now() >= deadline {
-                    stop_group(pid, &mut child, options.kill_grace).await;
+                    group.stop(&mut child, options.kill_grace).await;
                     break (RunState::TimedOut, format!("stopped after {} seconds", limit.as_secs()), None);
                 }
                 polls += 1;
                 if polls.is_multiple_of(module_every) {
                     if let Err(error) = registry.require(crate::settings::Access::Execute) {
-                        stop_group(pid, &mut child, options.kill_grace).await;
+                        group.stop(&mut child, options.kill_grace).await;
                         let message = format!("stopped: {error}");
                         // Running -> cancelling -> cancelled, like a person's cancel. A host
                         // that saw the switch first may have moved it to cancelling already.
@@ -849,17 +1195,17 @@ pub async fn execute(
                 // A read that fails (a busy database) is tried again at the next poll.
                 if let Ok(current) = runs::get_run(pool, &run.id).await {
                     if current.state == RunState::Cancelling {
-                        stop_group(pid, &mut child, options.kill_grace).await;
+                        group.stop(&mut child, options.kill_grace).await;
                         break (RunState::Cancelled, "cancelled".to_string(), None);
                     }
                 }
                 if beat.lost() {
                     // Another claim owns the run now. Stop, and write nothing more.
-                    stop_group(pid, &mut child, options.kill_grace).await;
+                    group.stop(&mut child, options.kill_grace).await;
                     return Err(Error::StaleWorker(run.id.clone()));
                 }
                 if let Some(error) = log_failed.get() {
-                    stop_group(pid, &mut child, options.kill_grace).await;
+                    group.stop(&mut child, options.kill_grace).await;
                     break (RunState::Failed, format!("log store failed: {error}"), None);
                 }
             }
@@ -867,7 +1213,7 @@ pub async fn execute(
     };
     // The run has ended: whatever it left in its process group goes too, so a
     // background process cannot keep the run's output open forever.
-    stop_group(pid, &mut child, options.kill_grace).await;
+    group.stop(&mut child, options.kill_grace).await;
     let collect = Duration::from_secs(10);
     let output = tokio::time::timeout(collect, stdout)
         .await
@@ -898,7 +1244,22 @@ pub async fn execute(
             "log store failed: the log writer did not finish".to_string(),
         ),
     };
-    let cost = runtime.reported_cost_usd(&output);
+    // The vendor's output, read for its answer, cost, turns and session
+    // (SPEC-06 V5). The raw stdout is already in the logs; the stored output
+    // is the answer when there is one, else the stdout as before.
+    let normalized = runtime.normalize_output(&output).unwrap_or_default();
+    let cost = normalized
+        .cost_usd
+        .or_else(|| runtime.usage(&output).ok().and_then(|usage| usage.cost_usd));
+    let produced = Produced {
+        output: Some(normalized.result.unwrap_or(output)),
+        cost_usd: cost,
+        turns: normalized.turns.and_then(|turns| i64::try_from(turns).ok()),
+        vendor_session: normalized.session_id,
+    };
+    // The failure detail is a line of stderr: redacted as a whole first, so a
+    // line of a key block is never shown on its own.
+    let errors = ax_utils::redact::redact_text(&errors);
     let detail = if state == RunState::Failed
         && !message.starts_with("log store failed")
         && !errors.trim().is_empty()
@@ -917,16 +1278,27 @@ pub async fn execute(
         state,
         &detail,
         exit_code.map(i64::from),
-        Some(output),
-        cost,
+        produced,
     )
     .await
 }
 
-/// Store a run's log lines in batches of up to 200 lines, or whatever came
-/// within 500 ms of a batch's first line. On a failed store the failure is
-/// set in `failed` and the writer stops: `Err(true)` when the worker lost its
-/// run, `Err(false)` otherwise.
+/// What a finished process produced, as the run stores it.
+#[derive(Default)]
+struct Produced {
+    output: Option<String>,
+    cost_usd: Option<f64>,
+    turns: Option<i64>,
+    vendor_session: Option<String>,
+}
+
+/// Store a run's log lines in batches: whatever came within 500 ms of a
+/// batch's first line, or sooner once 200 lines wait, but never two stores
+/// within 250 ms (SPEC.md "Log writes": at most 1 transaction per 250 ms per
+/// run). A batch holds at most 5,000 lines; past that the reader waits (the
+/// channel is bounded), so no line is dropped. On a failed store the failure
+/// is set in `failed` and the writer stops: `Err(true)` when the worker lost
+/// its run, `Err(false)` otherwise.
 async fn write_logs(
     pool: sqlx::SqlitePool,
     fence: runs::Fence,
@@ -934,16 +1306,30 @@ async fn write_logs(
     failed: std::sync::Arc<std::sync::OnceLock<String>>,
 ) -> std::result::Result<(), bool> {
     const BATCH: usize = 200;
+    const MAX_BATCH: usize = 5_000;
+    const MIN_GAP: Duration = Duration::from_millis(250);
     let mut batch = Vec::with_capacity(BATCH);
+    let mut last_store: Option<tokio::time::Instant> = None;
     loop {
         let Some(first) = lines.recv().await else {
             return Ok(());
         };
         batch.push(first);
         let flush_by = tokio::time::Instant::now() + Duration::from_millis(500);
+        let earliest = last_store.map(|at| at + MIN_GAP);
         let mut open = true;
-        while batch.len() < BATCH {
-            match tokio::time::timeout_at(flush_by, lines.recv()).await {
+        while batch.len() < MAX_BATCH {
+            // A full batch goes as soon as the gap allows; a short one at
+            // its flush time (or after the gap, when that is later).
+            let deadline = if batch.len() >= BATCH {
+                match earliest {
+                    Some(at) if at > tokio::time::Instant::now() => at,
+                    _ => break,
+                }
+            } else {
+                earliest.map_or(flush_by, |at| at.max(flush_by))
+            };
+            match tokio::time::timeout_at(deadline, lines.recv()).await {
                 Ok(Some(line)) => batch.push(line),
                 Ok(None) => {
                     open = false;
@@ -952,6 +1338,11 @@ async fn write_logs(
                 Err(_) => break,
             }
         }
+        // Also the last batch and a batch at its maximum keep the gap.
+        if let Some(at) = earliest {
+            tokio::time::sleep_until(at).await;
+        }
+        last_store = Some(tokio::time::Instant::now());
         if let Err(error) = runs::append_logs(&pool, &fence, &batch).await {
             let stale = matches!(error, Error::StaleWorker(_));
             let _ = failed.set(error.to_string());
@@ -972,9 +1363,9 @@ async fn finish(
     state: RunState,
     message: &str,
     exit_code: Option<i64>,
-    output: Option<String>,
-    cost: Option<f64>,
+    produced: Produced,
 ) -> Result<Run> {
+    let cost = produced.cost_usd;
     let pool = registry
         .project()
         .ok_or_else(|| Error::Invalid("no project store".into()))?;
@@ -988,20 +1379,34 @@ async fn finish(
     } else {
         state
     };
+    let retries = agent.merged.execution_policy.max_retries.unwrap_or(0) as i64;
+    // No retry is queued while the module is off.
+    let may_retry = registry.require(crate::settings::Access::Execute).is_ok();
+    // A failed or timed-out attempt with retries left is queued again in the
+    // transaction that stores its end, so a workflow tick never reads it as
+    // `failed` (SPEC-10 U6). Exponential backoff: 10 s, 20 s, 40 s, capped
+    // at 10 minutes.
+    let retry = (run.attempt <= retries && may_retry).then(|| runs::Requeue {
+        reason: format!("attempt {} failed", run.attempt),
+        delay_ms: (10_000_i64 << (run.attempt - 1).clamp(0, 6)).min(600_000),
+        machine: registry.module().machine,
+    });
     // One transaction; a cancel that came first wins (SPEC-05 X3).
-    let finished = runs::finish(
+    let (finished, state) = runs::finish_or_retry(
         pool,
         &fence,
         runs::Outcome {
             state,
             message: message.to_string(),
             exit_code,
-            output,
+            output: produced.output,
             cost_usd: cost,
+            turns: produced.turns,
+            vendor_session: produced.vendor_session,
         },
+        retry,
     )
     .await?;
-    let state = finished.state;
     if matches!(
         state,
         RunState::Completed | RunState::Failed | RunState::TimedOut
@@ -1023,21 +1428,6 @@ async fn finish(
         // The run's result is stored already; a lost event must not undo it.
         let _ = crate::events::emit(pool, event).await;
     }
-    let retries = agent.merged.execution_policy.max_retries.unwrap_or(0) as i64;
-    // No retry is queued while the module is off.
-    let may_retry = registry.require(crate::settings::Access::Execute).is_ok();
-    if matches!(state, RunState::Failed | RunState::TimedOut) && run.attempt <= retries && may_retry
-    {
-        // Exponential backoff: 10 s, 20 s, 40 s, capped at 10 minutes.
-        let delay = (10_000_i64 << (run.attempt - 1).clamp(0, 6)).min(600_000);
-        return runs::retry_fenced(
-            pool,
-            &fence,
-            &format!("attempt {} failed", run.attempt),
-            delay,
-        )
-        .await;
-    }
     Ok(finished)
 }
 
@@ -1045,7 +1435,7 @@ async fn finish(
 pub async fn work_once(
     registry: &Registry,
     options: &ExecOptions,
-    runtime: Option<&dyn Runtime>,
+    runtime: Option<&dyn VendorAdapter>,
 ) -> Result<Option<Run>> {
     let pool = registry
         .project()
@@ -1054,6 +1444,7 @@ pub async fn work_once(
         return Ok(None);
     }
     let module = registry.require(crate::settings::Access::Execute)?;
+    crate::service::require_primary(registry).await?;
     runs::cancel_stale_queued(pool, module.enabled_at).await?;
     // The machine's maximum, lowered by the project, counts every active run,
     // inside the claim itself.
@@ -1076,5 +1467,101 @@ pub async fn work_once(
         Err(error) => fail(registry, &run, &format!("blocked: {error}"))
             .await
             .map(Some),
+    }
+}
+
+/// A run an interface starts (SPEC-12 V9): a manual run, or a replay.
+pub enum Start {
+    /// `ax agent run`, MCP `runStart`: see [`runs::start_manual`].
+    Manual(Box<runs::NewRun>),
+    /// `ax run replay`, MCP `runReplay`: see [`runs::replay`].
+    Replay {
+        id: String,
+        mode: String,
+        vendor: Option<String>,
+        /// The person who asks accepts what the runtime cannot enforce, for
+        /// this replay only (`--accept-unenforced`, remote `acceptUnenforced`).
+        accept_unenforced: bool,
+    },
+}
+
+/// Where a started run goes when it is queued: executed here to its end
+/// (`ax agent run` and `ax run replay` without `--no-wait`).
+pub struct Here {
+    pub options: ExecOptions,
+    /// The machine's concurrency limit, counted inside the claim.
+    pub max_concurrency: Option<i64>,
+    /// Said after a missing runtime: how to name one.
+    pub no_runtime_hint: &'static str,
+}
+
+/// How a started run ended.
+pub enum Started {
+    /// Stored (and, with [`Here`], executed here to its end when it was queued).
+    Run(Run),
+    /// Every worker slot was taken: it stays queued for the service.
+    Queued { run: Run, why: String },
+}
+
+/// Stores the run, and with `here` executes a queued one in this process.
+pub async fn start(
+    registry: &Registry,
+    start: Start,
+    actor: &str,
+    here: Option<Here>,
+) -> Result<Started> {
+    // A run executed here runs on a Primary only; refused before anything
+    // is stored (review 12 RD-2). Queued without `here`, the run waits for
+    // the service, which checks the same.
+    if here.is_some() {
+        crate::service::require_primary(registry).await?;
+    }
+    let run = match start {
+        Start::Manual(new) => runs::start_manual(registry, *new, actor).await?,
+        Start::Replay {
+            id,
+            mode,
+            vendor,
+            accept_unenforced,
+        } => {
+            Box::pin(runs::replay_accepting(
+                registry,
+                &id,
+                &mode,
+                vendor,
+                accept_unenforced,
+                actor,
+            ))
+            .await?
+        }
+    };
+    let Some(here) = here else {
+        return Ok(Started::Run(run));
+    };
+    if run.state != RunState::Queued {
+        return Ok(Started::Run(run));
+    }
+    let pool = registry
+        .project()
+        .ok_or_else(|| Error::Invalid("no project store is open".into()))?;
+    // Refuse before the claim, so a run without a runtime is not left preparing.
+    let runtime = runtime_for(run.vendor.as_deref().unwrap_or(""))
+        .map_err(|error| Error::Request(format!("{error}. {}", here.no_runtime_hint)))?;
+    let lease = here.options.lease.as_millis() as i64;
+    // The limit is counted inside the claim, so another process cannot take the same slot.
+    match runs::claim_within(
+        pool,
+        &run.id,
+        &here.options.worker,
+        lease,
+        here.max_concurrency,
+    )
+    .await
+    {
+        Ok(claimed) => Box::pin(execute(registry, claimed, runtime.as_ref(), &here.options))
+            .await
+            .map(Started::Run),
+        Err(Error::AtCapacity(why)) => Ok(Started::Queued { run, why }),
+        Err(error) => Err(error),
     }
 }

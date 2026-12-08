@@ -1,0 +1,14 @@
+# 11-E: the previous build (7938f5bc) opens a store the current build upgraded
+# Store: written by crates/ax-mcp/tests/upgrade_2026_3_0.rs with AX_UPGRADE_DB_OUT (schema step 17).
+# Program: evidence/11/open_upgraded.rs, built as an example of ax-orchestrator at 7938f5bc.
+
+ensure_schema: Ok(())
+list_runs: ok 4 ["r-done=completed", "r-lost=failed", "r-next=queued", "r-wait=waiting_for_approval"]
+get_run r-done: ok state=completed cost=Some(1.5)
+get_run r-lost: ok state=failed cost=None
+get_run r-next: ok state=queued cost=None
+get_run r-wait: ok state=waiting_for_approval cost=None
+logs r-done: ok 2
+schedule::list: ok [("nightly", true, Some(4102455600000))]
+registry.list: ok ["retired", "reviewer"]
+audit rows: Ok(4)

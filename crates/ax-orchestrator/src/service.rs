@@ -30,7 +30,7 @@ use sqlx::SqlitePool;
 use tokio::task::JoinSet;
 
 use crate::error::{Error, Result};
-use crate::exec::{self, ContextProvider, ExecOptions, Runtime};
+use crate::exec::{self, ContextProvider, ExecOptions, VendorAdapter};
 use crate::runs::{self, now_ms, RunState};
 use crate::settings::{Access, ModuleStatus};
 use crate::store::Registry;
@@ -62,10 +62,15 @@ pub struct ServiceOptions {
     /// Where project context comes from.
     pub context: Option<Arc<dyn ContextProvider>>,
     /// A runtime that replaces the agents' own, for tests.
-    pub runtime: Option<Arc<dyn Runtime>>,
+    pub runtime: Option<Arc<dyn VendorAdapter>>,
     /// Execution timing, as for a local worker. Its `enabled` and
     /// `default_timeout` are set from the module for every run.
     pub exec: ExecOptions,
+    /// Fault injection for tests only: called at the start of every pass of
+    /// the supervisor loop, so a test can make the supervisor task itself
+    /// panic. Hosts leave it `None`.
+    #[doc(hidden)]
+    pub supervisor_fault: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl ServiceOptions {
@@ -90,6 +95,7 @@ impl ServiceOptions {
             context: None,
             runtime: None,
             exec,
+            supervisor_fault: None,
         }
     }
 }
@@ -265,6 +271,24 @@ pub async fn replication_role(global: &SqlitePool) -> Result<Option<String>> {
     }
 }
 
+/// Ok only on a node that is proven not to be a Replica (SPEC-03 S4, N4):
+/// no replication is set up, or this node is the Primary. A Replica is
+/// refused, and so is a role that cannot be read (fail closed). Every path
+/// that executes a run in this process asks it first: the service, `ax
+/// schedule serve --once`, and a run started here by `ax agent run` or `ax
+/// run replay` (review 12 RD-2).
+pub async fn require_primary(registry: &Registry) -> Result<()> {
+    match replication_role(registry.global()).await {
+        Ok(Some(role)) if role.eq_ignore_ascii_case("replica") => Err(Error::Disabled(
+            "this node is a Replica: the Primary schedules and executes".into(),
+        )),
+        Ok(_) => Ok(()),
+        Err(error) => Err(Error::Disabled(format!(
+            "the replication role cannot be read ({error}); nothing runs until it can"
+        ))),
+    }
+}
+
 /// What is shared between the supervisor and its components.
 struct Shared {
     registry: Registry,
@@ -381,7 +405,7 @@ impl Supervisor {
         });
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let mut tasks = JoinSet::new();
-        tasks.spawn(supervise(shared.clone(), stopped.clone()));
+        tasks.spawn(supervise_restarting(shared.clone(), stopped.clone()));
         tasks.spawn(component(
             shared.clone(),
             stopped.clone(),
@@ -422,6 +446,12 @@ impl Supervisor {
         }
     }
 
+    /// A handle that reads this supervisor's health, for a host that answers
+    /// `/health` while the supervisor runs.
+    pub fn health_handle(&self) -> HealthHandle {
+        HealthHandle(self.shared.clone())
+    }
+
     /// The health of this process's service.
     pub fn health(&self) -> Health {
         self.shared
@@ -432,7 +462,9 @@ impl Supervisor {
     }
 
     /// Stop: no new claims; running runs get the grace period and are then
-    /// cancelled (their process groups stopped); the lease is released.
+    /// stopped (their process groups stopped): a workflow node's run ends as
+    /// a restart ends it (`interrupted` or `unknown_outcome`), any other run
+    /// is cancelled; the lease is released.
     pub async fn stop(self) {
         self.stopper().signal();
         self.join().await;
@@ -444,15 +476,109 @@ impl Supervisor {
     }
 }
 
-/// Follows the module and the lease: starts and stops the service.
-async fn supervise(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Receiver<bool>) {
-    let mut lease = Held::default();
-    let mut was_enabled: Option<bool> = None;
+/// Reads one supervisor's health from memory; no database is read.
+#[derive(Clone)]
+pub struct HealthHandle(Arc<Shared>);
+
+impl HealthHandle {
+    pub fn get(&self) -> Health {
+        self.0
+            .health
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+/// What the supervisor loop knows that must outlive a panic of the loop: the
+/// lease it holds and whether the module was on at its last pass.
+#[derive(Default)]
+struct Memory {
+    lease: Held,
+    was_enabled: Option<bool>,
+}
+
+/// Ends a spawned task when dropped, so a supervisor that is dropped without a
+/// stop leaves no loop running on behind it.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Runs the supervisor loop and starts it again after a panic of the loop
+/// itself (AOO-03-14). The lease and the module state are kept across the
+/// restart, so the lease stays with this process and is renewed again; while
+/// the loop is down this process does not lead.
+async fn supervise_restarting(shared: Arc<Shared>, stopped: tokio::sync::watch::Receiver<bool>) {
+    let memory = Arc::new(tokio::sync::Mutex::new(Memory::default()));
+    let mut panics: u32 = 0;
     loop {
+        let guard = memory.clone().lock_owned().await;
+        let started = tokio::time::Instant::now();
+        let mut task = AbortOnDrop(tokio::spawn(supervise(
+            shared.clone(),
+            stopped.clone(),
+            guard,
+        )));
+        match (&mut task.0).await {
+            Ok(()) => return,
+            Err(error) if error.is_panic() => {
+                shared.leading.store(false, Ordering::SeqCst);
+                shared.record(
+                    "supervisor",
+                    Err(format!("the supervisor loop panicked: {error}")),
+                    true,
+                );
+                tracing_line(
+                    &shared.options,
+                    "the supervisor loop panicked; it is started again",
+                );
+                // A loop that ran a while before it panicked starts again at
+                // once; one that panics again and again waits longer each time.
+                if started.elapsed() > shared.options.max_backoff {
+                    panics = 0;
+                }
+                panics = panics.saturating_add(1);
+                let wait = backoff(shared.options.tick, panics - 1, shared.options.max_backoff);
+                // A stop asked for meanwhile does not wait: the loop starts
+                // again at once and goes to the drain.
+                let mut stop = stopped.clone();
+                if !shared.stopping.load(Ordering::SeqCst) {
+                    tokio::select! {
+                        _ = stop.changed() => {}
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                }
+            }
+            // Cancelled: the runtime is shutting down.
+            Err(_) => return,
+        }
+    }
+}
+
+/// Follows the module and the lease: starts and stops the service.
+async fn supervise(
+    shared: Arc<Shared>,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+    mut memory: tokio::sync::OwnedMutexGuard<Memory>,
+) {
+    let Memory { lease, was_enabled } = &mut *memory;
+    loop {
+        // A loop started again after a stop was asked for goes straight to
+        // the drain below.
+        if shared.stopping.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Some(fault) = &shared.options.supervisor_fault {
+            fault();
+        }
         let module = shared.registry.module();
         let wanted = module.enabled && module.machine.auto_start;
         // Switched off: what waits is cancelled and what runs is asked to stop.
-        if was_enabled == Some(true) && !module.enabled && lease.fencing.is_some() {
+        if *was_enabled == Some(true) && !module.enabled && lease.fencing.is_some() {
             if let Ok(pool) = shared.pool() {
                 let reason = module.reason.clone().unwrap_or_else(|| "turned off".into());
                 match runs::stop_for_disable(pool, &reason).await {
@@ -468,7 +594,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Receive
                 }
             }
         }
-        was_enabled = Some(module.enabled);
+        *was_enabled = Some(module.enabled);
         let next = if !wanted {
             shared.leading.store(false, Ordering::SeqCst);
             lease.release(&shared).await;
@@ -483,7 +609,7 @@ async fn supervise(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Receive
                 },
             }
         } else {
-            let state = lead(&shared, &mut lease).await;
+            let state = lead(&shared, lease).await;
             shared.leading.store(
                 matches!(state, ServiceState::Running { .. }),
                 Ordering::SeqCst,
@@ -770,6 +896,13 @@ fn events_step(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
     Box::pin(async move {
         let pool = shared.pool()?;
+        // Switched off since this process last saw the module: no source is
+        // read, so a change made while off never becomes an event that
+        // waits for the switch-on (SPEC-09 C11, U8).
+        shared.registry.require(Access::Execute)?;
+        // Switched off and on since the last look: what changed meanwhile
+        // starts nothing (SPEC-09 C11).
+        sources::resume_after_enable(pool, shared.registry.module().enabled_at).await?;
         sources::poll(pool, &shared.options.project_root).await?;
         events::process(&shared.registry).await.map(|_| ())
     })
@@ -891,7 +1024,7 @@ async fn worker_pool(shared: Arc<Shared>, mut stopped: tokio::sync::watch::Recei
 async fn claim(
     shared: &Shared,
     module: &ModuleStatus,
-) -> Result<Option<(runs::Run, Arc<dyn Runtime>)>> {
+) -> Result<Option<(runs::Run, Arc<dyn VendorAdapter>)>> {
     let pool = shared.pool()?;
     let exec = &shared.options.exec;
     runs::cancel_stale_queued(pool, module.enabled_at).await?;
@@ -906,7 +1039,7 @@ async fn claim(
     else {
         return Ok(None);
     };
-    let runtime: Arc<dyn Runtime> = match &shared.options.runtime {
+    let runtime: Arc<dyn VendorAdapter> = match &shared.options.runtime {
         Some(runtime) => runtime.clone(),
         None => match run.vendor.as_deref().map(exec::runtime_for) {
             Some(Ok(runtime)) => Arc::from(runtime),
@@ -931,7 +1064,7 @@ async fn claim(
 async fn execute(
     shared: Arc<Shared>,
     run: runs::Run,
-    runtime: Arc<dyn Runtime>,
+    runtime: Arc<dyn VendorAdapter>,
     module: ModuleStatus,
 ) -> Result<runs::Run> {
     let mut options = shared.options.exec.clone();
@@ -965,6 +1098,10 @@ async fn drain(shared: &Shared, running: &mut JoinSet<Result<runs::Run>>) {
     }
     if !running.is_empty() {
         if let Ok(pool) = shared.pool() {
+            // A workflow node's run ends as a restart ends it, so its node
+            // retries or fails with "interrupted by a restart" instead of
+            // cancelling the whole workflow (SPEC-10 U6, scenario 9).
+            let _ = runs::stop_workflow_runs_for_service(pool, &shared.options.owner).await;
             if let Ok(mine) = runs::active_of(pool, &shared.options.owner).await {
                 for id in mine {
                     let _ = runs::cancel(pool, &id, "ax (service stopping)").await;
@@ -1016,19 +1153,7 @@ pub struct PassReport {
 /// the service lease for the pass, so it never runs next to a live service.
 pub async fn run_once(registry: Registry, options: ServiceOptions) -> Result<PassReport> {
     let module = registry.require(Access::Execute)?;
-    match replication_role(registry.global()).await {
-        Ok(Some(role)) if role.eq_ignore_ascii_case("replica") => {
-            return Err(Error::Disabled(
-                "this node is a Replica: the Primary schedules and executes".into(),
-            ))
-        }
-        Ok(_) => {}
-        Err(error) => {
-            return Err(Error::Disabled(format!(
-                "the replication role cannot be read ({error})"
-            )))
-        }
-    }
+    require_primary(&registry).await?;
     let pool = registry
         .project()
         .ok_or_else(|| Error::Invalid("no project store is open".into()))?
@@ -1080,12 +1205,17 @@ async fn pass(
     }
     report.requeued = runs::recover_stranded(registry).await?;
     runs::cancel_stale_queued(pool, module.enabled_at).await?;
-    for run in schedule::fire_startup(registry).await? {
-        report.scheduled.push(run.id);
+    // A pass is not a service start: it fires the startup schedules only
+    // while no service or earlier pass has claimed them (SPEC-09 G6, U9).
+    if runs::claim_unset_flag(pool, "service.startup_fired", &options.owner).await? {
+        for run in schedule::fire_startup(registry).await? {
+            report.scheduled.push(run.id);
+        }
     }
     for run in schedule::tick(registry, now_ms()).await? {
         report.scheduled.push(run.id);
     }
+    sources::resume_after_enable(pool, module.enabled_at).await?;
     sources::poll(pool, &options.project_root).await?;
     for run in events::process(registry).await? {
         report.from_events.push(run.id);
@@ -1146,4 +1276,25 @@ async fn pass(
         return Err(error);
     }
     Ok(report)
+}
+
+/// The orchestration service as MCP `workers` shows it: the live lease
+/// holder of this project, and the workers that hold a claim on an active
+/// run among the newest `recent` runs.
+pub struct Workers {
+    pub service: Option<LeaseHolder>,
+    pub claims: std::collections::BTreeSet<String>,
+}
+
+pub async fn workers(pool: &SqlitePool, recent: i64) -> Result<Workers> {
+    let active = runs::list_runs(pool, None, None, recent).await?;
+    let claims = active
+        .iter()
+        .filter(|run| run.state.is_active())
+        .filter_map(|run| run.lease_owner.clone())
+        .collect();
+    // The worker is the orchestration service that holds this project's
+    // lease, as it reported itself; none when no service runs.
+    let service = lease_holder(pool).await?.filter(|holder| holder.live);
+    Ok(Workers { service, claims })
 }

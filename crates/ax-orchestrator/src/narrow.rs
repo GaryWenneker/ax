@@ -35,6 +35,14 @@ pub struct ExecutionPolicy {
     pub timeout_secs: Option<u64>,
     pub max_retries: Option<u64>,
     pub requires_approval: bool,
+    /// Keep the run's Git worktree when the run ends (SPEC-05 X9). Not a
+    /// permission: any layer may set it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_worktree: bool,
+    /// Parent environment variables asked for. Not a permission: each one
+    /// still needs its grant on the agent that runs.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub env: BTreeSet<String>,
 }
 
 /// `allow: None` means no allowlist was declared by any layer.
@@ -150,6 +158,12 @@ pub fn apply(below: &Limits, patch: &Patch, root: bool) -> Result<Limits, &'stat
             }
             next.execution_policy.requires_approval = requires;
         }
+        if let Some(keep) = policy.keep_worktree {
+            next.execution_policy.keep_worktree = keep;
+        }
+        if let Some(env) = &policy.env {
+            next.execution_policy.env = env.clone();
+        }
     }
     if let Some(tools) = &patch.tools {
         let granted = &below.tools;
@@ -195,6 +209,8 @@ mod tests {
                 timeout_secs: Some(60),
                 max_retries: Some(1),
                 requires_approval: true,
+                keep_worktree: false,
+                env: BTreeSet::new(),
             },
             tools: Tools {
                 allow: Some(["read".to_string()].into()),
@@ -222,6 +238,8 @@ mod tests {
                 timeout_secs: Some(Some(600)),
                 max_retries: Some(None),
                 requires_approval: Some(false),
+                keep_worktree: None,
+                env: None,
             }),
             tools: Some(ToolsPatch {
                 allow: Some(["read".to_string(), "bash".to_string()].into()),

@@ -2,7 +2,7 @@
 
 Spec: [SPEC.md](SPEC.md) (N2, N3) · Detail spec: [SPEC-02.md](SPEC-02.md) · Evidence: [EVIDENCE-02.md](EVIDENCE-02.md) · Previous: [PLAN-01](PLAN-01.md) · Next: [PLAN-03](PLAN-03.md)
 
-Plan id in ax: `aoo-plan-02`. Depends on: PLAN-01.
+Plan id in ax: `aoo-plan-02`. Depends on: PLAN-01. Approved by the owner on 2026-12-08, together with [SPEC.md](SPEC.md) (AOO-01-12).
 
 Fixes: OD-08, OD-17 (both halves for an off module), OD-18 (CLI half), OD-23, OD-59, OD-60, OD-61. Partly fixes OA-08.
 
@@ -41,7 +41,7 @@ A box is ticked only with the evidence named in [EVIDENCE-02.md](EVIDENCE-02.md)
 - [x] **AOO-02-14** No unnecessary database or frontend activity while off.
   - *Acceptance:* [EVIDENCE-02](EVIDENCE-02.md) "Activity". `ax agent list` while off: 36 writes and 0 tables, against 517 writes and 36 tables before. Preflight is unchanged within noise. Admin: 1 call per connection.
 - [ ] **AOO-02-15** Compile-time exclusion: a cargo feature `orchestration` lets a build leave the module out (master spec N2, first half).
-  - *Status:* **not done in this phase.** Moved to [PLAN-10](PLAN-10.md) (interfaces), where the CLI and MCP surface is reorganized anyway. The runtime switch covers the owner's requirements for this phase.
+  - *Status:* **not done in this phase.** Moved to [PLAN-12](PLAN-12.md) (per SPEC-10 C3; PLAN-10 is the workflow designer). The runtime switch covers the owner's requirements for this phase.
 - [x] **AOO-02-16** Docs in the same change: the guide, the CLI reference (`ax settings`), the MCP reference (`ax_settings` keys, `module` action), the admin guide and the README.
   - *Acceptance:* the doc diff in this change.
 

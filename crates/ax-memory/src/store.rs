@@ -2051,7 +2051,10 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<bool, AxError> {
 }
 
 async fn delete_with_dependents(pool: &SqlitePool, id: &str) -> Result<bool, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    // Reads `memory_vec_map` before the first delete: BEGIN IMMEDIATE takes the
+    // write lock up front and waits for another writer, where a deferred
+    // transaction would fail its upgrade at once and lean on `retry_locked`.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let vec_rowid: Option<i64> =
         match sqlx::query_scalar("SELECT rowid FROM memory_vec_map WHERE memory_id = ?")
             .bind(id)

@@ -6,7 +6,7 @@ use crate::model::{
 };
 use crate::narrow::{self, Budget, ExecutionPolicy, Limits, Permissions, Tools};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The longest allowed chain: the agent and its ancestors together.
 pub const MAX_CHAIN: usize = 8;
@@ -73,8 +73,26 @@ pub struct ResolvedAgent {
     pub description: String,
     pub kind: AgentKind,
     pub metadata: Metadata,
+    /// The grants of the agent itself, not of its parents (SPEC-05 X15).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grants: BTreeMap<String, crate::model::Grant>,
+    /// The context settings of the agent itself.
+    #[serde(default, skip_serializing_if = "crate::resolve::no_context")]
+    pub context: crate::model::ContextSettings,
+    /// The vendors any agent of the chain has an override for. Only the
+    /// override of the vendor resolved for is merged (SPEC-06 V6).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub override_vendors: BTreeSet<String>,
+    /// The list fields any agent of the chain sets a list mode for; the
+    /// merged lists already follow it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub list_modes: BTreeSet<String>,
     #[serde(flatten)]
     pub merged: Merged,
+}
+
+pub(crate) fn no_context(settings: &crate::model::ContextSettings) -> bool {
+    *settings == crate::model::ContextSettings::default()
 }
 
 fn merge_list<T: Clone + PartialEq>(base: &mut Vec<T>, items: &[T], mode: ListMode) {
@@ -145,7 +163,7 @@ pub fn chain<'a>(
     let mut found: Vec<&AgentDefinition> = Vec::new();
     let mut next = agents
         .get(id)
-        .ok_or_else(|| Error::NotFound(id.to_string()))?;
+        .ok_or_else(|| Error::not_found("agent", id.to_string()))?;
     loop {
         found.push(next);
         let Some(parent) = &next.parent else { break };
@@ -199,7 +217,7 @@ mod tests {
         assert_eq!(ids("root"), ["root"]);
         assert_eq!(
             chain(&agents, "ghost").unwrap_err(),
-            Error::NotFound("ghost".into())
+            Error::not_found("agent", "ghost")
         );
     }
 

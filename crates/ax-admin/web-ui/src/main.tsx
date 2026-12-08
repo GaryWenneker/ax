@@ -7,6 +7,9 @@ import './styles/shell.css';
 import './theme';
 import './accent';
 import App from './App';
+import { installFocusKeeper } from './ui/focusKeeper';
+
+installFocusKeeper();
 
 const root = document.getElementById('root');
 if (root) {

@@ -34,6 +34,7 @@ impl Project {
     fn registry(&self) -> Registry {
         Registry::new(self.global.clone(), Some(self.db.pool().clone()))
             .with_module(Arc::new(ModuleStatus::on()))
+            .with_runtime("mock")
     }
 
     async fn save(&self, frontmatter: Value, body: &str) {
@@ -79,7 +80,8 @@ async fn p2_a_policy_agent_runs() {
         // (a restriction it cannot enforce blocks the run, which is right).
         json!({"name": "runner", "description": "Runs", "vendor": "mock",
                "permissions": {"filesystem": "write", "network": "any", "gitCommit": true,
-                               "gitPush": true, "deploy": true}}),
+                               "gitPush": true, "deploy": true},
+               "grants": {"git": "unenforced-accepted", "deploy": "unenforced-accepted"}}),
         "Say hello.",
     )
     .await;

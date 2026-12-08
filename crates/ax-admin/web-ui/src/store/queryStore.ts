@@ -97,15 +97,18 @@ export class QueryStore {
 
   /**
    * Loads a result. Without `force`, a result younger than `maxAgeMs` is kept
-   * and nothing is fetched; a call already in flight is shared.
+   * and nothing is fetched; a call already in flight is shared. With `fresh`, the
+   * answer must be read after this call: a call already in flight may have been
+   * answered before a change just made, so it is not joined, and its answer is
+   * dropped for the new one (fix batch 11: a deleted row stayed listed).
    */
-  async fetch(tool: string, args: Record<string, unknown> = {}, opts: { force?: boolean; maxAgeMs?: number } = {}): Promise<Result | null> {
+  async fetch(tool: string, args: Record<string, unknown> = {}, opts: { force?: boolean; fresh?: boolean; maxAgeMs?: number } = {}): Promise<Result | null> {
     const key = queryKey(tool, args);
     this.args.set(key, args);
     const current = this.get(key);
     if (!opts.force && current.result && Date.now() - current.at < (opts.maxAgeMs ?? 30_000)) return current.result;
     const running = this.inflight.get(key);
-    if (running) return running.catch(() => null);
+    if (running && !opts.fresh) return running.catch(() => null);
     const generation = (this.generation.get(key) ?? 0) + 1;
     this.generation.set(key, generation);
     this.update(key, { ...current, loading: true });
@@ -147,14 +150,17 @@ export class QueryStore {
     };
   }
 
-  /** Marks the results of these tools old and reloads the ones on screen. */
+  /**
+   * Marks the results of these tools old and reloads the ones on screen. Called
+   * after a change, so each reload is a new read (`fresh`), never one in flight.
+   */
   invalidate(tools: readonly string[]): void {
     for (const key of [...this.entries.keys()]) {
       if (!tools.includes(toolOfKey(key))) continue;
       const entry = this.get(key);
       this.entries.set(key, { ...entry, at: 0 });
       const args = this.args.get(key);
-      if (args && this.listeners.has(key)) void this.fetch(toolOfKey(key), args, { force: true }).catch(() => {});
+      if (args && this.listeners.has(key)) void this.fetch(toolOfKey(key), args, { force: true, fresh: true }).catch(() => {});
     }
   }
 

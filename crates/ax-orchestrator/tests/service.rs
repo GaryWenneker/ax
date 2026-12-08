@@ -2,6 +2,11 @@
 //! and stops with the module, holds one lease per project, keeps the scheduler
 //! free of long runs, bounds concurrency, recovers without re-running work
 //! whose outcome is unknown, stops process trees, and never leads on a Replica.
+//!
+//! Unix only: the runs are `sh` commands, process trees are checked with
+//! `ps`, and the crash tests start real process groups. On Windows these
+//! service paths are not covered by this file (SPEC-12 V5).
+#![cfg(unix)]
 
 use ax_orchestrator::exec::{ContextProvider, Enforced, ShellRuntime};
 use ax_orchestrator::runs::{self, NewRun, RunState};
@@ -73,7 +78,7 @@ impl Fixture {
         let definition: AgentDefinition = serde_json::from_value(json!({
             "id": "worker", "name": "Worker", "vendor": "mock",
             "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
-                             "gitPush": true, "deploy": true } }))
+                             "gitPush": true, "deploy": true }, "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
         .unwrap();
         registry
             .create(Scope::Project, definition, "gary")
@@ -88,6 +93,7 @@ impl Fixture {
     fn registry(&self) -> Registry {
         Registry::new(self.global.clone(), Some(self.pool.clone()))
             .with_module(Arc::new(self.switch.clone()))
+            .with_runtime("mock")
     }
 
     fn options(&self, host: &str, script: &str) -> ServiceOptions {
@@ -236,7 +242,7 @@ async fn l3_a_long_run_does_not_delay_the_scheduler() {
     .unwrap();
     let registry = f.registry();
     schedule::save(&registry, once, "gary").await.unwrap();
-    schedule::set_enabled(&f.pool, "soon", true, "gary")
+    schedule::set_enabled(&registry, "soon", true, "gary")
         .await
         .unwrap();
     let started = Instant::now();
@@ -310,7 +316,7 @@ async fn l5_two_processes_one_service_and_a_takeover() {
             "trigger": { "kind": "once", "at": runs::now_ms() + 200 + n * 150 } }))
             .unwrap();
         schedule::save(&registry, once, "gary").await.unwrap();
-        schedule::set_enabled(&f.pool, &format!("s{n}"), true, "gary")
+        schedule::set_enabled(&registry, &format!("s{n}"), true, "gary")
             .await
             .unwrap();
     }
@@ -473,7 +479,7 @@ async fn l10_a_broken_schedule_is_paused_and_the_rest_keeps_firing() {
             "trigger": { "kind": "once", "at": runs::now_ms() + 200 } }))
         .unwrap();
         schedule::save(&registry, s, "gary").await.unwrap();
-        schedule::set_enabled(&f.pool, id, true, "gary")
+        schedule::set_enabled(&registry, id, true, "gary")
             .await
             .unwrap();
     }
@@ -513,10 +519,17 @@ impl ContextProvider for Slow {
         &'a self,
         _agent: &'a ax_orchestrator::ResolvedAgent,
         _prompt: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Option<ax_orchestrator::exec::BuiltContext>, String>,
+                > + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
             tokio::time::sleep(self.0).await;
-            Some("context".into())
+            Ok(Some(String::from("context").into()))
         })
     }
 }
@@ -573,6 +586,85 @@ async fn l12_a_database_held_by_another_writer_slows_the_service_but_does_not_st
     .await;
     until("still running", || async { running(&supervisor.health()) }).await;
     supervisor.stop().await;
+}
+
+/// AOO-03-14 (SPEC-12 V2): a panic of the supervisor task itself, not of a
+/// component step, restarts the service loop. Without that the lease is no
+/// longer renewed while this process's components and workers go on, so a
+/// second process takes the lease and two processes lead at once.
+#[tokio::test]
+async fn l14_a_panic_of_the_supervisor_task_restarts_the_service_loop() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let f = Fixture::new(on(2)).await;
+    let armed = Arc::new(AtomicU32::new(0));
+    let mut options = f.options("first", "echo ran");
+    let fault = armed.clone();
+    options.supervisor_fault = Some(Arc::new(move || {
+        // Each arm makes exactly one pass of the loop panic.
+        // A compare-exchange loop: `fetch_update` is deprecated on newer
+        // toolchains (renamed `try_update`), which the CI clippy denies.
+        let mut n = fault.load(Ordering::SeqCst);
+        while n > 0 {
+            match fault.compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => panic!("injected supervisor panic"),
+                Err(now) => n = now,
+            }
+        }
+    }));
+    let lease = options.lease;
+    let a = Supervisor::start(f.registry(), options);
+    until("a leads", || async { running(&a.health()) }).await;
+    let owner = a.health().owner;
+    let b = Supervisor::start(f.registry(), f.options("second", "echo ran"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(matches!(b.health().service, ServiceState::Standby { .. }));
+
+    // Two panics in a row: the loop comes back after each.
+    armed.store(2, Ordering::SeqCst);
+    until("the injected panics happened", || async {
+        armed.load(Ordering::SeqCst) == 0
+    })
+    .await;
+    let panicked_at = runs::now_ms();
+    // Longer than the lease: without a restart it would have run out.
+    tokio::time::sleep(lease * 2).await;
+    let holder = service::lease_holder(&f.pool).await.unwrap().unwrap();
+    assert_eq!(
+        holder.owner, owner,
+        "the lease stays with the first process"
+    );
+    assert!(holder.live, "the lease is still renewed after the panic");
+    assert!(
+        holder.heartbeat_at > panicked_at,
+        "renewed after the panic: {} <= {panicked_at}",
+        holder.heartbeat_at
+    );
+    assert!(
+        matches!(b.health().service, ServiceState::Standby { .. }),
+        "the second process never leads: {:?}",
+        b.health().service
+    );
+    let supervisor = a
+        .health()
+        .components
+        .get("supervisor")
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        supervisor.restarts >= 2,
+        "the restarts are counted in the health report: {supervisor:?}"
+    );
+    assert!(running(&a.health()), "{:?}", a.health().service);
+    // Runs are still claimed and finished by the restarted loop.
+    let ids = f.queue(1).await;
+    until("completed after the restart", || async {
+        f.state(&ids[0]).await == RunState::Completed
+    })
+    .await;
+    // A stop still drains and releases the lease; the other process takes over.
+    a.stop().await;
+    until("b leads", || async { running(&b.health()) }).await;
+    b.stop().await;
 }
 
 #[test]
@@ -776,7 +868,7 @@ async fn r4_stranded_runs_never_skip_their_gates() {
         "id": "careful", "name": "Careful", "vendor": "mock",
         "executionPolicy": { "requiresApproval": true },
         "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
-                         "gitPush": true, "deploy": true } }))
+                         "gitPush": true, "deploy": true }, "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
     .unwrap();
     let registry = f.registry();
     registry

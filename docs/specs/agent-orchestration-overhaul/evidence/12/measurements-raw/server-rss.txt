@@ -1,0 +1,6 @@
+mode=off run=1 vmrss_kb=144092 vmhwm_kb=144092
+mode=on run=1 vmrss_kb=162428 vmhwm_kb=162428
+mode=off run=2 vmrss_kb=146396 vmhwm_kb=156060
+mode=on run=2 vmrss_kb=156592 vmhwm_kb=157388
+mode=off run=3 vmrss_kb=153496 vmhwm_kb=158360
+mode=on run=3 vmrss_kb=163932 vmhwm_kb=167456

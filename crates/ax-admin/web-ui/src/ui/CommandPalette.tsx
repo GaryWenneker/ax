@@ -37,6 +37,20 @@ export default function CommandPalette({ commands, onClose }: { commands: readon
   const [at, setAt] = useState(0);
   const list = useRef<HTMLUListElement>(null);
   const shown = useMemo(() => rank(commands, query), [commands, query]);
+  // What opened it, read on the first render, before the search field takes the focus (as Dialog does).
+  const [before] = useState(() => document.activeElement as HTMLElement | null);
+  // Closing it (Escape, a click outside, or a command) would leave the focus on <body> (WCAG 2.4.3):
+  // it goes back to what opened it, else to the main content. A page change moves it to that page's
+  // main content afterwards, as Shell does for any page change; a command that took it elsewhere keeps it.
+  useEffect(() => () => {
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
+    if (before && before !== document.body && before.isConnected) {
+      before.focus({ preventScroll: true });
+      if (document.activeElement === before) return;
+    }
+    document.querySelector<HTMLElement>('#main-content')?.focus({ preventScroll: true });
+  }, [before]);
   useEffect(() => setAt(0), [query]);
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`[data-index="${at}"]`)?.scrollIntoView({ block: 'nearest' });

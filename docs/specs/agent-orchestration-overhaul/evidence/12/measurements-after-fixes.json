@@ -1,0 +1,583 @@
+{
+  "build": {
+    "binary": "ax 2026.3.0 (headless)",
+    "commit": "f65a69b6",
+    "profile": "dev (debug, unoptimized), slim features: minimal-grammars mimalloc replication orchestration",
+    "uncommittedFiles": 1
+  },
+  "concurrentPreflights": {
+    "exitCodes": [
+      0
+    ],
+    "maxRssMb": 181.0,
+    "medianS": 1.15,
+    "parallel": 4,
+    "runs": 12,
+    "wallS": [
+      1.01,
+      1.07,
+      1.09,
+      1.1,
+      1.14,
+      1.15,
+      1.15,
+      1.32,
+      1.33,
+      1.37,
+      1.43,
+      1.44
+    ]
+  },
+  "contention": {
+    "alone": {
+      "busyErrors": 0,
+      "claim": {
+        "count": 118,
+        "maxMs": 11.61,
+        "p50Ms": 1.5,
+        "p95Ms": 5.03
+      },
+      "create": {
+        "count": 118,
+        "maxMs": 38.08,
+        "p50Ms": 24.02,
+        "p95Ms": 34.1
+      },
+      "errorKinds": [],
+      "errors": 0,
+      "heartbeat": {
+        "count": 472,
+        "maxMs": 9.12,
+        "p50Ms": 0.74,
+        "p95Ms": 1.78
+      },
+      "heartbeatEveryMs": 500,
+      "label": "alone",
+      "leaseMs": 30000,
+      "lostLeases": 0,
+      "runsCompleted": 118,
+      "seconds": 120,
+      "serviceLeaseRenew": {
+        "count": 60,
+        "maxMs": 4.41,
+        "p50Ms": 0.84,
+        "p95Ms": 1.07
+      },
+      "slots": 2
+    },
+    "besideSync": {
+      "busyErrors": 0,
+      "claim": {
+        "count": 116,
+        "maxMs": 10.04,
+        "p50Ms": 1.43,
+        "p95Ms": 6.28
+      },
+      "create": {
+        "count": 116,
+        "maxMs": 449.78,
+        "p50Ms": 25.71,
+        "p95Ms": 43.63
+      },
+      "errorKinds": [],
+      "errors": 0,
+      "heartbeat": {
+        "count": 458,
+        "maxMs": 731.83,
+        "p50Ms": 0.63,
+        "p95Ms": 42.82
+      },
+      "heartbeatEveryMs": 500,
+      "label": "beside-sync",
+      "leaseMs": 30000,
+      "lostLeases": 0,
+      "runsCompleted": 116,
+      "seconds": 120,
+      "serviceLeaseRenew": {
+        "count": 60,
+        "maxMs": 530.2,
+        "p50Ms": 0.66,
+        "p95Ms": 19.06
+      },
+      "slots": 2
+    },
+    "syncFilesChangedPerPass": 40,
+    "syncPasses": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 173.6,
+      "medianS": 18.015,
+      "runs": 14,
+      "wallS": [
+        16.98,
+        17.06,
+        17.32,
+        17.46,
+        17.71,
+        17.75,
+        17.96,
+        18.07,
+        18.19,
+        18.21,
+        18.44,
+        18.75,
+        19.13,
+        21.28
+      ]
+    },
+    "syncPassesInWindow": {
+      "passes": [
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 1,
+          "wallS": 21.28
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 2,
+          "wallS": 17.06
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 3,
+          "wallS": 18.07
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 4,
+          "wallS": 18.44
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 5,
+          "wallS": 17.46
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 6,
+          "wallS": 17.75
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 7,
+          "wallS": 16.98
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 8,
+          "wallS": 18.19
+        }
+      ],
+      "windowS": 122.6
+    },
+    "syncRefusedIndexBusy": 0
+  },
+  "disabled": {
+    "jsonBytes": 195002,
+    "orchTablesAfterPreflight": 0,
+    "preflight": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 184.2,
+      "medianS": 0.99,
+      "runs": 5,
+      "wallS": [
+        0.94,
+        0.97,
+        0.99,
+        1.02,
+        1.06
+      ]
+    }
+  },
+  "enabled": {
+    "orchTablesBeforeAnyOrchestrationCall": 0,
+    "preflight": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 184.1,
+      "medianS": 1.05,
+      "runs": 5,
+      "wallS": [
+        0.97,
+        0.99,
+        1.05,
+        1.08,
+        1.11
+      ]
+    }
+  },
+  "historyAndEvents": {
+    "agentList": {
+      "count": 20,
+      "maxMs": 5.35,
+      "p50Ms": 4.53,
+      "p95Ms": 5.12
+    },
+    "agents": 200,
+    "agentsCreateTotalMs": 2752.1,
+    "budgetReport": {
+      "count": 20,
+      "maxMs": 355.28,
+      "p50Ms": 276.48,
+      "p95Ms": 353.53
+    },
+    "eventEmit": {
+      "count": 10000,
+      "maxMs": 26.07,
+      "p50Ms": 0.52,
+      "p95Ms": 0.75
+    },
+    "eventPasses": 50,
+    "events": 10000,
+    "eventsProcessTotalMs": 55346.3,
+    "healthRead": {
+      "count": 20,
+      "maxMs": 54.04,
+      "p50Ms": 31.76,
+      "p95Ms": 33.83
+    },
+    "historyInsertTotalMs": 12762.7,
+    "runCounts": {
+      "count": 20,
+      "maxMs": 37.3,
+      "p50Ms": 30.47,
+      "p95Ms": 35.92
+    },
+    "runs": 100000,
+    "runsAgentFilter": {
+      "count": 20,
+      "maxMs": 5.03,
+      "p50Ms": 4.33,
+      "p95Ms": 4.94
+    },
+    "runsFirstPage": {
+      "count": 20,
+      "maxMs": 4.36,
+      "p50Ms": 3.7,
+      "p95Ms": 4.22
+    },
+    "runsStateFilter": {
+      "count": 20,
+      "maxMs": 51.37,
+      "p50Ms": 50.24,
+      "p95Ms": 51.03
+    },
+    "runsTextQuery": {
+      "count": 20,
+      "maxMs": 310.54,
+      "p50Ms": 251.45,
+      "p95Ms": 260.26
+    },
+    "storeBytes": 55627776
+  },
+  "idle": {
+    "seconds": 30,
+    "syscalls": {
+      "fsync": 5,
+      "pread64": 2059,
+      "pwrite64": 158
+    }
+  },
+  "index": {
+    "init": {
+      "exit": 0.0,
+      "maxrss_mb": 442.2,
+      "sys_s": 35.85,
+      "user_s": 502.38,
+      "wall_s": 519.3
+    },
+    "nodesEdges": "27156 190871",
+    "storeMb": 150.9
+  },
+  "loadAverage1m": {
+    "max": 1.77,
+    "median": 1.01,
+    "note": "1-minute load average every 5 s over the whole run; 4 vCPU",
+    "samples": 248
+  },
+  "machine": {
+    "cpus": 4,
+    "kind": "cloud container",
+    "memoryGb": 16,
+    "os": "Linux"
+  },
+  "nAgents": {
+    "agentList": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 76.3,
+      "medianS": 0.1,
+      "runs": 5,
+      "wallS": [
+        0.09,
+        0.1,
+        0.1,
+        0.1,
+        0.12
+      ]
+    },
+    "agents": 101
+  },
+  "oneAgent": {
+    "agentList": {
+      "exit": 0.0,
+      "maxrss_mb": 75.3,
+      "sys_s": 0.02,
+      "user_s": 0.05,
+      "wall_s": 0.05
+    },
+    "agentRun": {
+      "exit": 0.0,
+      "maxrss_mb": 147.2,
+      "sys_s": 0.07,
+      "user_s": 1.05,
+      "wall_s": 1.08
+    },
+    "serveOnce": {
+      "exit": 0.0,
+      "maxrss_mb": 77.1,
+      "sys_s": 0.05,
+      "user_s": 0.04,
+      "wall_s": 0.08
+    }
+  },
+  "serverRss": {
+    "host": "ax server run --config <local Primary> --push-port 0, no peer",
+    "rows": [
+      {
+        "mode": "off",
+        "run": "1",
+        "vmhwm_kb": "152136",
+        "vmrss_kb": "145848"
+      },
+      {
+        "mode": "on",
+        "run": "1",
+        "vmhwm_kb": "158504",
+        "vmrss_kb": "158504"
+      },
+      {
+        "mode": "off",
+        "run": "2",
+        "vmhwm_kb": "155516",
+        "vmrss_kb": "153632"
+      },
+      {
+        "mode": "on",
+        "run": "2",
+        "vmhwm_kb": "154620",
+        "vmrss_kb": "154620"
+      },
+      {
+        "mode": "off",
+        "run": "3",
+        "vmhwm_kb": "159568",
+        "vmrss_kb": "159568"
+      },
+      {
+        "mode": "on",
+        "run": "3",
+        "vmhwm_kb": "158768",
+        "vmrss_kb": "149904"
+      }
+    ],
+    "vmhwm_kbMedianDiffMb": 2.9,
+    "vmrss_kbMedianDiffMb": 1.0
+  },
+  "smallProject": {
+    "agentList": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 75.2,
+      "medianS": 0.07,
+      "runs": 3,
+      "wallS": [
+        0.05,
+        0.07,
+        0.08
+      ]
+    },
+    "agentRun": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 144.7,
+      "medianS": 0.83,
+      "runs": 3,
+      "wallS": [
+        0.79,
+        0.83,
+        0.84
+      ]
+    },
+    "idle": {
+      "seconds": 30,
+      "syscalls": {
+        "fsync": 2,
+        "pread64": 1063,
+        "pwrite64": 83
+      }
+    },
+    "serveOnce": {
+      "exitCodes": [
+        0
+      ],
+      "maxRssMb": 74.6,
+      "medianS": 0.08,
+      "runs": 3,
+      "wallS": [
+        0.07,
+        0.08,
+        0.09
+      ]
+    }
+  },
+  "tick": {
+    "alone": {
+      "busySlotsMin": 2,
+      "componentEveryMs": 2000,
+      "eventsLatenessMs": {
+        "count": 15,
+        "maxMs": 5.0,
+        "p50Ms": 4.0,
+        "p95Ms": 5.0
+      },
+      "eventsSlowestStepMs": 8,
+      "leaseRenewalLatenessMs": {
+        "count": 15,
+        "maxMs": 4.0,
+        "p50Ms": 2.0,
+        "p95Ms": 3.0
+      },
+      "maintenanceLatenessMs": {
+        "count": 15,
+        "maxMs": 6.0,
+        "p50Ms": 4.0,
+        "p95Ms": 4.0
+      },
+      "maintenanceSlowestStepMs": 8,
+      "schedulerLatenessMs": {
+        "count": 15,
+        "maxMs": 3.0,
+        "p50Ms": 2.0,
+        "p95Ms": 3.0
+      },
+      "schedulerSlowestStepMs": 5,
+      "seconds": 30,
+      "slots": 2,
+      "tickMs": 2000,
+      "workflowsLatenessMs": {
+        "count": 15,
+        "maxMs": 4.0,
+        "p50Ms": 2.0,
+        "p95Ms": 2.0
+      },
+      "workflowsSlowestStepMs": 4
+    },
+    "besideSync": {
+      "busySlotsMin": 2,
+      "componentEveryMs": 2000,
+      "eventsLatenessMs": {
+        "count": 59,
+        "maxMs": 12.0,
+        "p50Ms": 8.0,
+        "p95Ms": 11.0
+      },
+      "eventsSlowestStepMs": 26,
+      "leaseReadErrors": 0,
+      "leaseRenewalLatenessMs": {
+        "count": 59,
+        "maxMs": 532.0,
+        "p50Ms": 2.0,
+        "p95Ms": 231.0
+      },
+      "maintenanceLatenessMs": {
+        "count": 59,
+        "maxMs": 7.0,
+        "p50Ms": 3.0,
+        "p95Ms": 4.0
+      },
+      "maintenanceSlowestStepMs": 15,
+      "schedulerLatenessMs": {
+        "count": 59,
+        "maxMs": 12.0,
+        "p50Ms": 2.0,
+        "p95Ms": 2.0
+      },
+      "schedulerSlowestStepMs": 13,
+      "seconds": 120,
+      "slots": 2,
+      "store": "the project's .ax/ax.db",
+      "tickMs": 2000,
+      "waitedForStartMs": 852,
+      "workflowsLatenessMs": {
+        "count": 59,
+        "maxMs": 4.0,
+        "p50Ms": 2.0,
+        "p95Ms": 2.0
+      },
+      "workflowsSlowestStepMs": 3
+    },
+    "syncPassesInWindow": {
+      "passes": [
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 8,
+          "wallS": 18.19
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 9,
+          "wallS": 17.71
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 10,
+          "wallS": 18.75
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 11,
+          "wallS": 19.13
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 12,
+          "wallS": 17.96
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 13,
+          "wallS": 18.21
+        },
+        {
+          "exit": 0,
+          "indexBusy": false,
+          "pass": 14,
+          "wallS": 17.32
+        }
+      ],
+      "windowS": 123.9
+    }
+  }
+}

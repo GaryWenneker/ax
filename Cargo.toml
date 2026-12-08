@@ -92,7 +92,9 @@ ax-graph = { path = "crates/ax-graph" }
 ax-context = { path = "crates/ax-context" }
 ax-sync = { path = "crates/ax-sync" }
 ax-core = { path = "crates/ax-core" }
-ax-mcp = { path = "crates/ax-mcp" }
+# Members choose ax-mcp's features: ax-agent needs none, so a headless ax
+# built without `orchestration` links no orchestration crate (SPEC-12 V8).
+ax-mcp = { path = "crates/ax-mcp", default-features = false }
 ax-remote-client = { path = "crates/ax-remote-client" }
 ax-replication-setup = { path = "crates/ax-replication-setup" }
 ax-memory = { path = "crates/ax-memory" }

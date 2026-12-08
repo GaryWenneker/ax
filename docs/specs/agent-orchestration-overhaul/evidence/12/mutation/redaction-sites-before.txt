@@ -1,0 +1,21 @@
+crates/ax-orchestrator/src/events.rs:629 CAUGHT by no_secret_reaches_the_orchestrator_store,
+crates/ax-orchestrator/src/exec.rs:953 SURVIVED
+crates/ax-orchestrator/src/runs.rs:461 CAUGHT by no_secret_reaches_the_orchestrator_store,
+crates/ax-orchestrator/src/runs.rs:483 SURVIVED
+crates/ax-orchestrator/src/runs.rs:749 SURVIVED
+crates/ax-orchestrator/src/runs.rs:2061 SURVIVED
+crates/ax-orchestrator/src/runs.rs:2275 SURVIVED
+crates/ax-orchestrator/src/runs.rs:2528 CAUGHT by no_secret_reaches_the_orchestrator_store,
+crates/ax-orchestrator/src/runs.rs:3786 CAUGHT by context_reaches_the_run_and_the_snapshot_with_secrets_masked,
+crates/ax-orchestrator/src/workflow.rs:1865 CAUGHT by no_secret_reaches_the_orchestrator_store,
+crates/ax-orchestrator/src/workflow.rs:1866 CAUGHT by declared_inputs_are_checked_at_start_with_the_input_named,
+crates/ax-orchestrator/src/workflow.rs:1960 CAUGHT by a_structured_output_is_validated_and_only_the_object_is_stored,
+crates/ax-orchestrator/src/workflow.rs:1965 SURVIVED
+crates/ax-orchestrator/src/workflow.rs:2060 SURVIVED
+crates/ax-orchestrator/src/workflow.rs:2130 SURVIVED
+crates/ax-orchestrator/src/workflow.rs:2431 SURVIVED
+crates/ax-orchestrator/src/workflow.rs:2914 SURVIVED
+crates/ax-orchestrator/src/workflow.rs:3065 SURVIVED
+crates/ax-orchestrator/src/workflow.rs:3096 SURVIVED
+crates/ax-orchestrator/src/workflow.rs:3229 SURVIVED
+DONE

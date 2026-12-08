@@ -36,6 +36,8 @@ pub const ORCHESTRATION_KEYS: &[&str] = &[
     "extra",
     "importedFrom",
     "disallowedTools",
+    "grants",
+    "context",
 ];
 
 /// Keys passed to the definition as they are written.
@@ -53,6 +55,8 @@ const PASS_THROUGH: &[&str] = &[
     "memory",
     "vendorOverrides",
     "listMode",
+    "grants",
+    "context",
 ];
 
 /// One `policy_agents` row, as far as the orchestrator reads it.
@@ -260,11 +264,28 @@ pub trait DefinitionWriter: Send + Sync + std::fmt::Debug {
         enabled: Option<bool>,
         based_on: Option<i64>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
+    /// Create `definition` as a new, disabled agent (based on 0, as a create
+    /// is) that keeps the keys the orchestrator does not know from the file
+    /// of the agent `keys_from` (a copy, review 08-6).
+    fn save_copy<'a>(
+        &'a self,
+        definition: &'a AgentDefinition,
+        keys_from: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
     /// Every numbered revision of the agent, oldest first.
     fn revisions<'a>(
         &'a self,
         id: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<PolicyRevision>>> + Send + 'a>>;
+    /// Write revision `version` again as it was stored, unknown keys
+    /// included; only the stored switch and review status stay. `based_on`
+    /// is checked like [`DefinitionWriter::save`] checks it.
+    fn restore<'a>(
+        &'a self,
+        id: &'a str,
+        version: i64,
+        based_on: i64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
     /// Switch the agent on or off.
     fn set_enabled<'a>(
         &'a self,
@@ -350,9 +371,59 @@ pub fn policy_from_override(id: &str, patch: &crate::model::Patch) -> Result<(Va
     Ok((frontmatter, body))
 }
 
-/// The patch a policy override row holds.
+/// The keys of `definition` that an override of a global agent cannot hold:
+/// a patch has no place for them, so they come from the global agent.
+pub fn override_dropped_keys(definition: &AgentDefinition) -> Vec<&'static str> {
+    let mut dropped = Vec::new();
+    if definition.kind != crate::model::AgentKind::default() {
+        dropped.push("kind");
+    }
+    if definition.parent.is_some() {
+        dropped.push("parent");
+    }
+    if definition.context.is_some() {
+        dropped.push("context");
+    }
+    if !definition.grants.is_empty() {
+        dropped.push("grants");
+    }
+    if !definition.vendor_overrides.is_empty() {
+        dropped.push("vendorOverrides");
+    }
+    // Named by the keys a policy file holds (review 08-7).
+    if !definition.metadata.tags.is_empty() {
+        dropped.push("tags");
+    }
+    if definition.metadata.owner.is_some() {
+        dropped.push("owner");
+    }
+    if !definition.metadata.extra.is_empty() {
+        dropped.push("extra");
+    }
+    // A display name is read into `name`, which a patch does not hold.
+    if definition.name != definition.id {
+        dropped.push("displayName");
+    }
+    dropped
+}
+
+/// The refusal of an override that holds `dropped` keys.
+pub fn override_dropped_error(dropped: &[&str]) -> Error {
+    Error::Invalid(format!(
+        "an override of a global agent cannot set {}: they come from the global agent (change it with ax agent update --global)",
+        dropped.join(", ")
+    ))
+}
+
+/// The patch a policy override row holds. A row with a key the patch cannot
+/// hold is refused by name instead of read without it.
 pub fn override_from_policy(row: &PolicyRow) -> Result<crate::model::Patch> {
-    Ok(definition_from_policy(row)?.patch())
+    let definition = definition_from_policy(row)?;
+    let dropped = override_dropped_keys(&definition);
+    if !dropped.is_empty() {
+        return Err(override_dropped_error(&dropped));
+    }
+    Ok(definition.patch())
 }
 
 /// The stored state of a policy agent as a registry record. It runs only

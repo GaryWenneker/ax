@@ -329,8 +329,11 @@ test('F1-F3, modes: rules and skills are lists with details, switches and palett
 
   // The palette finds a skill by name and opens it.
   await page.keyboard.press('ControlOrMeta+k');
-  await page.getByRole('combobox', { name: 'Search commands' }).or(page.getByLabel('Search commands')).fill(firstSkill);
-  await page.keyboard.press('Enter');
+  const find = page.getByRole('combobox', { name: 'Search commands' }).or(page.getByLabel('Search commands'));
+  await find.fill(firstSkill);
+  // Enter on the search field itself: in 3 of about 15 runs the key reached another element while the
+  // palette stayed open with the skill selected (evidence/12/fix-batch.md, Part 2, FB-P5).
+  await find.press('Enter');
   await expect(page).toHaveURL(new RegExp(`#/shared/skills/${firstSkill}$`));
 
   // Novice hides editing and the expert pages; the switch stays.
@@ -379,8 +382,11 @@ test('nested plans: plans are rows under their spec, open as documents and have 
   await expect(titles).toHaveText(['Search', 'Billing']);
   await toggle.click();
   await expect(titles).toHaveText(['Search', 'Billing', 'Ledger', 'Other ledger']);
-  // Opening and closing the plans did not open the spec.
-  await expect(list.getByRole('option', { selected: true })).toHaveCount(0);
+  // Opening and closing the plans did not open the spec. Arriving opened the first spec on screen
+  // (docs/specs/admin-multiselect/SPEC.md revision 3, F1 and F12), not Billing or one of its plans.
+  await expect(list.getByRole('option', { selected: true })).toHaveCount(1);
+  await expect(rowOf('Search')).toHaveAttribute('aria-selected', 'true');
+  await expect(rowOf('Billing')).toHaveAttribute('aria-selected', 'false');
 
   // N3: a plan opens as its own document, read-only, at its own address.
   await rowOf('Other ledger').click();
@@ -613,14 +619,18 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   // Create: the policy file and the IDE file are both written.
   await page.getByRole('button', { name: 'New agent' }).click();
   const create = page.getByRole('dialog', { name: 'New agent' });
+  // The structured editor (SPEC-08 U1, U2): one section at a time.
+  const section = (dialog: typeof create, title: string) => dialog.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: title, exact: true }).click();
   await create.getByLabel(/^Name/).fill('e2e-agent');
   await create.getByLabel(/^Description/).fill('Checks things in the browser story.');
-  await create.getByLabel(/^Tools/).fill('Read, Grep');
+  await section(create, 'Permissions');
+  await create.getByLabel(/^Allowed tools/).fill('Read, Grep');
+  await section(create, 'Instructions');
   await create.getByRole('textbox', { name: /^Instructions/ }).fill('You check things.');
   await create.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('e2e-agent is saved.')).toBeVisible();
-  const agents = page.getByRole('listbox', { name: 'Agents' });
-  const row = agents.getByRole('option').filter({ hasText: 'e2e-agent' });
+  const agents = page.getByRole('list', { name: 'Agents' });
+  const row = agents.getByRole('listitem').filter({ hasText: 'e2e-agent' });
   await expect(row).toBeVisible();
   await expect(page).toHaveURL(/#\/shared\/agents\/e2e-agent$/);
   const detail = page.locator('.page-frame:not([hidden]) .detail-card');
@@ -631,8 +641,11 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   expect(readFileSync(join(ide, 'e2e-agent.md'), 'utf8')).toContain('You check things.');
   await shot(page, 'ax-admin-agents');
 
-  // Off removes the IDE file Ax wrote; on writes it again.
+  // Off asks first (SPEC-07 U3), then removes the IDE file Ax wrote; on writes it again.
   await row.getByRole('switch').click();
+  const off = page.getByRole('dialog', { name: 'Switch e2e-agent off?' });
+  await expect(off).toContainText('.claude/agents/e2e-agent.md is removed');
+  await off.getByRole('button', { name: 'Switch off' }).click();
   await expect(page.getByText('e2e-agent is off.', { exact: false })).toBeVisible();
   expect(existsSync(join(ide, 'e2e-agent.md'))).toBe(false);
   expect(readFileSync(join(policy, 'e2e-agent.md'), 'utf8')).toContain('enabled: false');
@@ -644,7 +657,9 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   writeFileSync(join(ide, 'e2e-agent.md'), 'edited by hand');
   await detail.getByRole('button', { name: 'Edit' }).click();
   const edit = page.getByRole('dialog', { name: 'Edit e2e-agent' });
-  await expect(edit.getByLabel(/^Tools/)).toHaveValue('Read, Grep');
+  await section(edit, 'Permissions');
+  await expect(edit.getByLabel(/^Allowed tools/)).toHaveValue('Read, Grep');
+  await section(edit, 'General');
   await edit.getByLabel(/^Description/).fill('Checks more things.');
   await edit.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText(/e2e-agent is saved, but the IDE file was not changed/)).toBeVisible();
@@ -659,18 +674,18 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   expect(existsSync(join(policy, 'e2e-found.md'))).toBe(false);
   await found.getByRole('listitem').filter({ hasText: 'e2e-found' }).getByRole('button', { name: 'Import' }).click();
   await expect(page.getByText(/e2e-found is imported/)).toBeVisible();
-  await expect(agents.getByRole('option').filter({ hasText: 'e2e-found' })).toBeVisible();
+  await expect(agents.getByRole('listitem').filter({ hasText: 'e2e-found' })).toBeVisible();
   await expect(found).toHaveCount(0);
   expect(readFileSync(join(policy, 'e2e-found.md'), 'utf8')).toContain('You were found.');
 
   // Delete asks first. The imported agent's IDE file goes with it; the hand-edited one stays.
   for (const name of ['e2e-found', 'e2e-agent']) {
-    await agents.getByRole('option').filter({ hasText: name }).click();
+    await agents.getByRole('listitem').filter({ hasText: name }).click();
     await page.locator('.page-frame:not([hidden]) .detail-card').getByRole('button', { name: 'Delete' }).click();
     await page.getByRole('dialog', { name: `Delete ${name}?` }).getByRole('button', { name: 'Delete' }).click();
     // The hand-edited IDE file of e2e-agent stays, and the message says so.
     await expect(page.getByText(new RegExp(`^${name} is deleted`))).toBeVisible();
-    await expect(agents.getByRole('option').filter({ hasText: name })).toHaveCount(0);
+    await expect(agents.getByRole('listitem').filter({ hasText: name })).toHaveCount(0);
     expect(existsSync(join(policy, `${name}.md`))).toBe(false);
   }
   expect(existsSync(join(ide, 'e2e-found.md'))).toBe(false);
@@ -967,6 +982,8 @@ test('focus lap: a light laps the border of every text box on every page, once p
   await page.goto('/#/code/search');
   await page.reload();
   await expect(connections(page)).toHaveCount(0);
+  // Ctrl+K is heard once the shell is up; before that the key goes nowhere.
+  await expect(nav(page)).toBeVisible();
   await page.keyboard.press('ControlOrMeta+k');
   await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
   const palette = await sweepLaps(page);
@@ -981,7 +998,12 @@ test('focus lap: a light laps the border of every text box on every page, once p
   const plain = visible(page).locator('input.stg-input').first();
   await expect(plain).toBeVisible();
   const box = () => plain.evaluate((el) => { const r = el.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, getComputedStyle(el).borderTopWidth].join(' '); });
-  const before = await box();
+  // The Ship section finishes loading after its first field shows, and a line above it can still
+  // arrive; measure once the page is quiet and the box has stopped moving.
+  await page.waitForLoadState('networkidle');
+  let settled = await box();
+  await expect.poll(async () => { const now = await box(); const same = now === settled; settled = now; return same; }).toBe(true);
+  const before = settled;
   await plain.focus();
   expect(await lapsAtFocus(page)).toBe(1);
   expect(await plain.evaluate((el, lap) => el.getAnimations().filter((a) => a instanceof CSSAnimation && a.animationName === lap).map((a) => `${a.effect?.getComputedTiming().duration} ${a.effect?.getComputedTiming().iterations}`), LAP)).toEqual(['900 1']);
@@ -990,7 +1012,18 @@ test('focus lap: a light laps the border of every text box on every page, once p
   expect(await plain.evaluate((el) => getComputedStyle(el).borderTopColor)).toBe('rgba(0, 0, 0, 0)');
   // F6: the light is the accent color.
   expect(await plain.evaluate((el) => getComputedStyle(el).backgroundImage)).toContain('conic-gradient');
-  expect(await plain.evaluate((el) => getComputedStyle(el).backgroundImage)).toContain('rgb(185, 255, 106)');
+  // The head of the light is the accent mixed into the quiet field line (styles/shell.css), so the
+  // gradient holds that mix, resolved by the browser, and not the bare accent.
+  const lapHead = () => page.evaluate(() => {
+    const probe = document.createElement('span');
+    probe.style.color = 'color-mix(in srgb, var(--accent) 55%, var(--field-line))';
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+  const head = await lapHead();
+  expect(await plain.evaluate((el) => getComputedStyle(el).backgroundImage)).toContain(head);
   // F4: it ends by itself, and the field looks focused as before.
   await expect.poll(() => lapsAtFocus(page)).toBe(0);
   await expect(plain).toBeFocused();
@@ -1006,7 +1039,9 @@ test('focus lap: a light laps the border of every text box on every page, once p
   // F6: another accent, another light.
   await page.evaluate(() => document.documentElement.setAttribute('data-accent', 'vscode'));
   await plain.focus();
-  expect(await plain.evaluate((el) => getComputedStyle(el).backgroundImage)).toContain('rgb(77, 170, 252)');
+  const otherHead = await lapHead();
+  expect(otherHead).not.toBe(head);
+  expect(await plain.evaluate((el) => getComputedStyle(el).backgroundImage)).toContain(otherHead);
   await plain.blur();
   await page.evaluate(() => document.documentElement.setAttribute('data-accent', 'lime'));
 
@@ -1039,6 +1074,70 @@ test('focus lap: a light laps the border of every text box on every page, once p
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
+test('leaving a page before its list loads keeps the new address', async ({ page }) => {
+  // evidence/12/browser-pass.md D1; admin-multiselect F2 and F7. A change of page is applied in a view
+  // transition; while it runs, the page the user left is still the rendered one. Its list finishing
+  // then must not open its first row over the new address. The transition is slowed down here, and
+  // the Rules list held until the user has left, so that moment is certain instead of a race.
+  // Every address the page takes is recorded: the Skills page opening its own first row afterwards
+  // would hide a Rules address that was there in between.
+  await page.addInitScript(() => {
+    Object.defineProperty(Document.prototype, 'startViewTransition', {
+      configurable: true,
+      value: (update: () => void) => {
+        const done = new Promise<void>((resolve) => setTimeout(() => { update(); resolve(); }, 1000));
+        return { finished: done, ready: done, updateCallbackDone: done, skipTransition() {} };
+      },
+    });
+    const seen: string[] = [];
+    (window as unknown as { axAddresses: string[] }).axAddresses = seen;
+    const replaceState = history.replaceState.bind(history);
+    history.replaceState = (data, unused, url) => {
+      replaceState(data, unused, url);
+      seen.push(window.location.hash);
+    };
+    window.addEventListener('hashchange', () => seen.push(window.location.hash));
+  });
+  const addresses = () => page.evaluate(() => (window as unknown as { axAddresses: string[] }).axAddresses.slice());
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let held = () => {};
+  const asked = new Promise<void>((resolve) => { held = resolve; });
+  await page.route('**/remote/tools/ax_rules', async (route) => {
+    held();
+    await gate;
+    await route.continue();
+  });
+  await page.goto('/#/overview');
+  await expect(visible(page).getByRole('heading', { level: 1 })).toBeVisible();
+
+  await page.evaluate(() => { window.location.hash = '#/shared/rules'; });
+  await asked;
+  await expect(visible(page).getByRole('heading', { level: 1, name: 'Rules' })).toBeVisible();
+  await expect(visible(page).getByRole('listbox', { name: 'Rules' })).toHaveCount(0);
+
+  // The user leaves for Skills; the Rules list answers while the change of page is still running.
+  const before = (await addresses()).length;
+  await page.evaluate(() => { window.location.hash = '#/shared/skills'; });
+  const answered = page.waitForResponse('**/remote/tools/ax_rules');
+  release();
+  await answered;
+  await page.waitForTimeout(200);
+  // Still inside the transition: the address is the one the user chose.
+  expect(page.url()).toMatch(/#\/shared\/skills$/);
+  await expect(visible(page).getByRole('heading', { level: 1, name: 'Skills' })).toBeVisible();
+  // Skills opens its own first row.
+  await expect(visible(page).getByRole('listbox', { name: 'Skills' }).getByRole('option', { selected: true })).toBeVisible();
+  await expect(page).toHaveURL(/#\/shared\/skills\/[^/]+$/);
+  await page.waitForTimeout(500);
+  await expect(page).toHaveURL(/#\/shared\/skills\/[^/]+$/);
+  // At no moment after leaving did the address name Rules.
+  const after = (await addresses()).slice(before);
+  expect(after.length).toBeGreaterThan(0);
+  expect(after.filter((hash) => !hash.startsWith('#/shared/skills'))).toEqual([]);
+  await page.unroute('**/remote/tools/ax_rules');
+});
+
 // docs/specs/architecture-restore: the Map view is the Command Center Graph page,
 // restored. These steps are the original graph e2e specs (graph-obsidian,
 // graph-selection-idle) on the real index of the alpha project, no mock data.
@@ -1054,6 +1153,7 @@ async function settledGraphNodes(page: Page) {
 }
 
 test('architecture map R1-R9: the restored graph streams, lays out, hovers, selects, filters and exports', async ({ page }) => {
+  test.setTimeout(120_000);
   await page.addInitScript(() => {
     const w = window as Window & { axClears?: number };
     w.axClears = 0;
@@ -1101,14 +1201,20 @@ test('architecture map R1-R9: the restored graph streams, lays out, hovers, sele
   await expect(blade).toContainText('Callees');
   await expect(view.getByRole('button', { name: /Show selection/ })).toBeVisible();
   await shot(page, 'architecture-map-selected');
-  // R6: the selection ring pulses a few times and then the canvas stops redrawing.
+  // R6: the selection keeps moving while it lasts (08dced40), capped at about
+  // 30 frames a second; once it is closed the canvas stops redrawing.
+  const clears = () => page.evaluate(() => (window as Window & { axClears?: number }).axClears ?? 0);
   await page.mouse.move(5, 5);
-  await page.waitForTimeout(6000);
-  const before = await page.evaluate(() => (window as Window & { axClears?: number }).axClears ?? 0);
   await page.waitForTimeout(1000);
-  const after = await page.evaluate(() => (window as Window & { axClears?: number }).axClears ?? 0);
-  expect(after - before).toBeLessThan(5);
+  const selectedFrom = await clears();
+  await page.waitForTimeout(1000);
+  expect(await clears() - selectedFrom).toBeLessThanOrEqual(35);
   await blade.getByRole('button', { name: 'Close' }).click();
+  await expect(blade).toBeHidden();
+  await page.waitForTimeout(1000);
+  const closedFrom = await clears();
+  await page.waitForTimeout(1000);
+  expect(await clears() - closedFrom).toBeLessThan(5);
 
   // R7: the Obsidian-style settings panel with its defaults; an outside click closes it.
   await view.getByRole('button', { name: 'Graph settings' }).click();
@@ -1117,8 +1223,9 @@ test('architecture map R1-R9: the restored graph streams, lays out, hovers, sele
   for (const title of ['Filters', 'Groups', 'Display', 'Forces']) await expect(settings.getByRole('button', { name: title, exact: false }).first()).toBeVisible();
   await expect(settings.getByLabel('Repel force')).toHaveValue('10');
   await expect(settings.getByLabel('Link distance')).toHaveValue('250');
-  const box = (await view.locator('canvas.graph-canvas').boundingBox())!;
-  await page.mouse.click(box.x + 20, box.y + box.height - 20);
+  // Outside the dialog but never on a node: a canvas corner can hold one,
+  // and selecting it would open a detail blade over the controls below.
+  await rail.locator('.graph-rail-hint').click();
   await expect(settings).toHaveCount(0);
 
   // R8: a community in the rail filters the canvas; the rail can be hidden and shown.
@@ -1128,6 +1235,10 @@ test('architecture map R1-R9: the restored graph streams, lays out, hovers, sele
   await expect(view.locator('.graph-meta').filter({ hasText: /match/ })).toBeVisible();
   await railRow.click();
   await expect(railRow).toHaveAttribute('aria-pressed', 'false');
+  // A one-node community selects its node, and the detail blade then covers
+  // the map's buttons: close it first.
+  const bladeClose = view.locator('.detail-close');
+  if (await bladeClose.count()) await bladeClose.first().click();
   await view.getByRole('button', { name: 'Hide panel' }).click();
   await expect(rail).toHaveCount(0);
   await view.getByRole('button', { name: 'Communities' }).click();
@@ -1169,13 +1280,14 @@ test('access: an admin adds a member and a client, sees a new token once, and ta
   const team = page.getByRole('region', { name: 'Users & roles' });
   await expect(team).toContainText('whole machine behind Alpha admin');
 
-  // The form says what is missing; an API key is no owner and cannot hand out ownership.
+  // The form says what is missing. The admin grant has an owner's rights and may hand out ownership
+  // (docs/specs/remote-admin-settings-rest/SPEC-N.md, N1).
   await team.getByRole('button', { name: 'Add member' }).click();
   const add = page.getByRole('dialog', { name: 'Add member' });
   await add.getByRole('button', { name: 'Add member' }).click();
   await expect(add.getByRole('alert')).toHaveText('Enter a name.');
   await add.getByLabel('Name').fill('Eve Example');
-  await expect(add.getByRole('checkbox', { name: 'Owner' })).toBeDisabled();
+  await expect(add.getByRole('checkbox', { name: 'Owner' })).toBeEnabled();
   await add.getByRole('checkbox', { name: 'Admin' }).check();
   await add.getByRole('button', { name: 'Add member' }).click();
   await expect(add).toHaveCount(0);

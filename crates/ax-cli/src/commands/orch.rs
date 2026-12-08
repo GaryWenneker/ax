@@ -4,13 +4,14 @@
 use crate::commands::resolve_project_root;
 use ax_orchestrator::events::{self, NewEvent};
 use ax_orchestrator::exec::{self, ExecOptions};
+use ax_orchestrator::gate::{Identity, Operation};
 use ax_orchestrator::runs::{self, NewRun};
 use ax_orchestrator::schedule::{self, Schedule};
 use ax_orchestrator::sync::{self, SyncOptions};
 use ax_orchestrator::workflow::{self, Workflow};
 use ax_orchestrator::{
-    templates, vendor, yaml, Access, AgentDefinition, ModuleSource, ModuleStatus, Patch, Registry,
-    Scope,
+    describe, templates, vendor, yaml, Access, AgentDefinition, ModuleSource, ModuleStatus, Patch,
+    Registry, Scope,
 };
 use clap::Subcommand;
 use serde::Serialize;
@@ -103,6 +104,11 @@ pub enum AgentCommand {
     Restore {
         id: String,
         version: i64,
+        #[arg(
+            long,
+            help = "The version the restore starts from; refused when another is stored"
+        )]
+        based_on: Option<i64>,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -146,6 +152,27 @@ pub enum AgentCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
+    /// Preview an agent, or a definition file that is not stored, as it would
+    /// run: its merged fields and the layers that set them, its context for a
+    /// prompt, which controls the vendor enforces, the cost bound and what
+    /// keeps a run from starting
+    Preview {
+        #[arg(required_unless_present = "file", conflicts_with = "file")]
+        id: Option<String>,
+        #[arg(long, help = "A JSON or YAML definition file (`-` reads stdin)")]
+        file: Option<String>,
+        #[arg(long, help = "Resolve for this vendor")]
+        vendor: Option<String>,
+        #[arg(long, default_value = "", help = "The prompt the context is built for")]
+        prompt: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// The rules, skills, specs, plans and memory tags an agent can select
+    ContextOptions {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
     /// The built-in templates
     Templates {
         #[arg(long, help = "JSON output")]
@@ -183,6 +210,34 @@ pub enum AgentCommand {
     },
 }
 
+/// What a save expects to find stored, as the admin's `create` and `basedOn`.
+#[derive(clap::Args, Debug, Clone, Copy, Default)]
+pub struct ExpectArgs {
+    #[arg(
+        long,
+        help = "Refuse when the id is taken (exists)",
+        conflicts_with = "based_on"
+    )]
+    pub create: bool,
+    #[arg(
+        long,
+        help = "The stored version this change starts from; refused when another version is stored (conflict)"
+    )]
+    pub based_on: Option<i64>,
+}
+
+impl ExpectArgs {
+    fn expect(self) -> Result<ax_orchestrator::Expect, String> {
+        match (self.create, self.based_on) {
+            (true, Some(_)) => Err("--create and --based-on cannot be used together".into()),
+            (true, None) => Ok(ax_orchestrator::Expect::New),
+            (false, Some(version)) if version >= 1 => Ok(ax_orchestrator::Expect::Version(version)),
+            (false, Some(_)) => Err("--based-on is a stored version: 1 or more".into()),
+            (false, None) => Ok(ax_orchestrator::Expect::Any),
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum ScheduleCommand {
     /// Every schedule of this project
@@ -193,18 +248,29 @@ pub enum ScheduleCommand {
     /// Create a schedule from a JSON or YAML file; it starts paused
     Create {
         file: String,
+        #[command(flatten)]
+        expect: ExpectArgs,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// Show one schedule
+    /// Show one schedule, with its last fire attempt
     Show {
         id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Copy a schedule to a new id; the copy starts paused
+    Duplicate {
+        id: String,
+        new_id: String,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
     /// Change a schedule from a file
     Update {
         file: String,
+        #[command(flatten)]
+        expect: ExpectArgs,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -214,24 +280,50 @@ pub enum ScheduleCommand {
     Pause { id: String },
     /// Let a schedule fire again, from now
     Resume { id: String },
-    /// Run a schedule's agent now
+    /// Fire a schedule now: its agent run or workflow run
     Trigger {
         id: String,
+        #[arg(
+            long,
+            help = "Your own key for this request: repeating it returns the first run. Without it, triggers within 2 seconds are one run"
+        )]
+        request_id: Option<String>,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// The next fire times of a schedule
+    /// The next fire times of a schedule, in UTC and on the schedule's clock
     Next {
         id: String,
+        #[arg(long, default_value_t = 10, help = "How many fire times (1 to 100)")]
+        count: usize,
+        #[arg(long, help = "JSON output: the times in milliseconds since the epoch")]
+        json: bool,
+    },
+    /// The fire times of every active cron, interval and once schedule, from now
+    Upcoming {
+        #[arg(long, default_value_t = 7, help = "How many days ahead (at most 366)")]
+        days: u32,
+        #[arg(long = "id", help = "Only this schedule; repeat for more")]
+        ids: Vec<String>,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Check a schedule file without storing it and say when it would fire
+    Preview {
+        file: String,
         #[arg(long, default_value_t = 10)]
         count: usize,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// The runs a schedule created
+    /// The runs a schedule created (agent runs and workflow runs), and its last fire attempt
     History {
         id: String,
-        #[arg(long, default_value_t = 20)]
+        #[arg(
+            long,
+            default_value_t = 20,
+            help = "At most this many entries, 1 to 500; a value outside is held to the nearest, as in MCP"
+        )]
         limit: i64,
         #[arg(long, help = "JSON output")]
         json: bool,
@@ -252,11 +344,45 @@ pub enum ScheduleCommand {
 
 #[derive(Subcommand)]
 pub enum RunCommand {
-    /// Runs, newest first
+    /// Runs, newest first, filtered by the server, a page at a time
     List {
         #[arg(long)]
         agent: Option<String>,
-        #[arg(long, default_value_t = 20)]
+        #[arg(long, help = "Only runs this event started")]
+        event: Option<String>,
+        #[arg(long, help = "Only runs with this correlation id")]
+        correlation: Option<String>,
+        #[arg(
+            long,
+            help = "Only runs in this state (failed, waiting_for_approval, ...)"
+        )]
+        state: Option<String>,
+        #[arg(
+            long,
+            help = "Only runs with this trigger (manual, schedule, event, replay, workflow, ...)"
+        )]
+        trigger: Option<String>,
+        #[arg(long, help = "Only runs of this runtime")]
+        vendor: Option<String>,
+        #[arg(
+            long,
+            help = "Only runs created at or after: milliseconds since the epoch or a UTC date YYYY-MM-DD"
+        )]
+        from: Option<String>,
+        #[arg(
+            long,
+            help = "Only runs created before: milliseconds since the epoch, or a UTC date YYYY-MM-DD (to the end of that day)"
+        )]
+        to: Option<String>,
+        #[arg(long, help = "Only runs whose id, agent or reason holds this text")]
+        query: Option<String>,
+        #[arg(long, help = "The next page: the cursor the previous page printed")]
+        cursor: Option<String>,
+        #[arg(
+            long,
+            default_value_t = 20,
+            help = "At most this many entries, 1 to 500; a value outside is held to the nearest, as in MCP"
+        )]
         limit: i64,
         #[arg(long, help = "JSON output")]
         json: bool,
@@ -272,6 +398,14 @@ pub enum RunCommand {
         id: String,
         #[arg(long)]
         follow: bool,
+        #[arg(
+            long,
+            default_value_t = 0,
+            help = "Only the lines after this sequence number"
+        )]
+        after_seq: i64,
+        #[arg(long, help = "At most this many lines, 1 to 500")]
+        limit: Option<i64>,
     },
     /// Cancel a run
     Cancel { id: String },
@@ -280,7 +414,13 @@ pub enum RunCommand {
     /// Approve a run that waits for approval
     Approve { id: String },
     /// Print the stored context snapshot of a run as JSON
-    Snapshot { id: String },
+    Snapshot {
+        id: String,
+        /// Accepted for symmetry with the other commands; the snapshot is
+        /// always printed as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Run a finished run again without push or deployment permission
     Replay {
         id: String,
@@ -292,6 +432,11 @@ pub enum RunCommand {
         mode: String,
         #[arg(long, help = "Use this runtime instead of the first run's")]
         vendor: Option<String>,
+        #[arg(
+            long,
+            help = "Accept, for this replay, restrictions the runtime cannot enforce; push and deployment stay off"
+        )]
+        accept_unenforced: bool,
         #[arg(long, help = "Queue the replay and return")]
         no_wait: bool,
         #[arg(long, help = "JSON output")]
@@ -299,28 +444,87 @@ pub enum RunCommand {
     },
     /// Compare the output of two runs line by line
     Diff { first: String, second: String },
-    /// Remove logs, snapshots and output of runs that ended more than --days ago
+    /// Prune now, or set the automatic retention: by default the service
+    /// prunes logs, snapshots and output after 90 days and run rows with their
+    /// events after 365 days; the audit is never pruned
     Prune {
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Remove the logs, snapshots and output of runs that ended more than this many days ago"
+        )]
         days: Option<i64>,
         #[arg(
             long,
-            help = "Let the scheduler prune by itself after this many days (0 turns it off)"
+            help = "Remove finished run rows and their events that ended more than this many days ago"
+        )]
+        run_days: Option<i64>,
+        #[arg(
+            long,
+            help = "Automatic pruning of logs, snapshots and output after this many days (default 90; 0 turns it off)"
         )]
         auto_days: Option<i64>,
+        #[arg(
+            long,
+            help = "Automatic pruning of finished run rows and their events after this many days (default 365; 0 turns it off)"
+        )]
+        auto_run_days: Option<i64>,
     },
     /// Stop everything: on, off or status
     KillSwitch { state: String },
-    /// Show or set this project's period limits
+    /// Show or set the orchestration limits: without --scope, this project's
+    /// limits per UTC day and calendar month; with --scope, one scoped limit
     Budget {
-        #[arg(long)]
+        #[arg(long, help = "Project limit: most runs started per UTC day")]
         max_runs_per_day: Option<i64>,
-        #[arg(long)]
+        #[arg(long, help = "Project limit: most money per UTC day (USD)")]
         max_cost_per_day: Option<f64>,
-        #[arg(long)]
-        max_cost_per_30_days: Option<f64>,
-        #[arg(long, help = "Remove every period limit")]
+        #[arg(
+            long,
+            alias = "max-cost-per-30-days",
+            help = "Project limit: most money per calendar month in UTC (USD); \
+                    --max-cost-per-30-days, its older name, still works"
+        )]
+        max_cost_per_month: Option<f64>,
+        #[arg(
+            long,
+            help = "Reserve this many dollars for a run whose agent sets no budget.maxCostUsd \
+                    (wins over the machine's defaultMaxCostUsd)"
+        )]
+        per_run_default: Option<f64>,
+        #[arg(
+            long,
+            help = "project, agent, schedule, workflow, vendor or installation: set, remove \
+                    or clear one scoped limit"
+        )]
+        scope: Option<String>,
+        #[arg(
+            long,
+            help = "With --scope agent, schedule, workflow or vendor: its id"
+        )]
+        target: Option<String>,
+        #[arg(
+            long,
+            help = "With --scope: day, week (ISO) or month (calendar), in UTC"
+        )]
+        period: Option<String>,
+        #[arg(long, help = "With --scope: most runs started in the period")]
+        max_runs: Option<u64>,
+        #[arg(long, help = "With --scope: most money in the period (USD)")]
+        max_cost: Option<f64>,
+        #[arg(long, help = "With --scope and --period: remove that limit")]
+        remove: bool,
+        #[arg(
+            long,
+            help = "Remove every limit of the scope (--scope, else the project), and entries \
+                    that cannot be read"
+        )]
         clear: bool,
+        #[arg(
+            long,
+            help = "Print the limits with each one's scope, period, kind, used and remaining, \
+                    and the cost per agent, as JSON (MCP `limits`)"
+        )]
+        json: bool,
     },
 }
 
@@ -328,7 +532,10 @@ pub enum RunCommand {
 pub enum EventCommand {
     /// Record an event; schedules with a matching event trigger start on the next tick
     Emit {
-        /// For example git.push, spec.updated, webhook.deploy
+        /// A custom type: custom.<name> (a-z, 0-9, dot, dash, underscore),
+        /// for example custom.deploy. The types ax records itself (run.*,
+        /// git.*, spec.*, plan.*, memory.*) are refused, and so is any other
+        /// type, since no trigger can listen to it
         r#type: String,
         #[arg(
             long,
@@ -336,20 +543,56 @@ pub enum EventCommand {
             help = "JSON payload; schedules can filter on its fields"
         )]
         payload: String,
-        #[arg(long, default_value = "cli")]
+        #[arg(
+            long,
+            default_value = "cli",
+            help = "Who sends it: 1 to 64 of A-Z, a-z, 0-9 and . _ : @ / -; shown as external: <source>"
+        )]
         source: String,
         #[arg(
             long,
-            help = "A second event with this key is ignored (for repeated deliveries)"
+            help = "A second event with this key is ignored (for repeated deliveries); it never matches an event ax records itself"
         )]
         key: Option<String>,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// Recorded events, newest first
+    /// Recorded events, newest first, with what came of each per schedule
     List {
-        #[arg(long, default_value_t = 20)]
+        #[arg(long = "type", help = "Only this event type")]
+        r#type: Option<String>,
+        #[arg(
+            long,
+            help = "Only events with this outcome for a schedule (started, pending, cooldown, ...)"
+        )]
+        outcome: Option<String>,
+        #[arg(
+            long,
+            help = "Only events with this correlation id, or the first 8 or more characters of it"
+        )]
+        correlation: Option<String>,
+        #[arg(
+            long,
+            help = "Only events caused by this run: its id, or the first 8 or more characters of it"
+        )]
+        from_run: Option<String>,
+        #[arg(
+            long,
+            default_value_t = 20,
+            help = "At most this many entries, 1 to 500; a value outside is held to the nearest, as in MCP"
+        )]
         limit: i64,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// One event: its payload and a row per listening schedule
+    Show {
+        id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// The event types ax records, with their source, and the custom rule
+    Types {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -362,10 +605,44 @@ pub enum WorkflowCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// Store a workflow from a JSON or YAML file (a change is a new version)
-    Create { file: String },
-    /// Check a workflow file without storing it
-    Validate { file: String },
+    /// One stored workflow: its definition, version and problems
+    Show {
+        id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Store a workflow from a JSON or YAML file (a change is a new version).
+    /// Refused with every problem `ax workflow validate` finds
+    Create {
+        file: String,
+        #[command(flatten)]
+        expect: ExpectArgs,
+    },
+    /// Every revision of one workflow, oldest first
+    History {
+        id: String,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Write an earlier version as a new revision, checked as a save
+    Restore {
+        id: String,
+        version: i64,
+        #[arg(
+            long,
+            help = "The version the restore starts from; refused when another is stored"
+        )]
+        based_on: Option<i64>,
+    },
+    /// Delete a workflow; refused while one of its runs is active or a
+    /// schedule starts it. Its runs stay
+    Delete { id: String },
+    /// Check a workflow file without storing it: every problem, on its node
+    Validate {
+        file: String,
+        #[arg(long, help = "JSON output: {valid, order, problems}")]
+        json: bool,
+    },
     /// Start a run of a workflow
     Run {
         id: String,
@@ -375,6 +652,11 @@ pub enum WorkflowCommand {
             help = "Text that replaces {{input}} in prompts"
         )]
         input: String,
+        #[arg(
+            long,
+            help = "Values of the workflow's declared inputs, as a JSON object (checked at start)"
+        )]
+        inputs: Option<String>,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -384,17 +666,52 @@ pub enum WorkflowCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
-    /// Approve an approval node of a workflow run
+    /// Approve an approval node of a workflow run, or an agent node whose run waits for approval
     Approve { run: String, node: String },
+    /// Reject an approval node of a workflow run, or an agent node whose run waits for approval: it fails with the reason
+    Reject {
+        run: String,
+        node: String,
+        #[arg(
+            long,
+            default_value = "",
+            help = "Why it is rejected (at most 2000 characters)"
+        )]
+        reason: String,
+    },
+    /// Retry a failed, blocked or cancelled node of a workflow run
+    Retry { run: String, node: String },
     /// Cancel a workflow run
     Cancel { run: String },
     /// Workflow runs, newest first
-    History {
+    Runs {
         id: Option<String>,
-        #[arg(long, default_value_t = 20)]
+        #[arg(
+            long,
+            default_value_t = 20,
+            help = "At most this many entries, 1 to 500; a value outside is held to the nearest, as in MCP"
+        )]
         limit: i64,
         #[arg(long, help = "JSON output")]
         json: bool,
+    },
+    /// The built-in workflow templates
+    Templates {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Install a built-in workflow template
+    #[command(subcommand)]
+    Template(WorkflowTemplateCommand),
+}
+
+#[derive(Subcommand)]
+pub enum WorkflowTemplateCommand {
+    /// Store a template as a new workflow
+    Install {
+        id: String,
+        #[arg(long, help = "The id of the new workflow (default: the template's id)")]
+        new_id: Option<String>,
     },
 }
 
@@ -407,6 +724,12 @@ pub enum VendorCommand {
     },
     /// Vendors found on this machine and in this project
     Detect {
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
+    /// Per vendor: installed, whether ax has a runtime for it here, runnable,
+    /// the matrix state; authentication is not checked
+    Readiness {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -428,16 +751,142 @@ pub enum WorkerCommand {
         #[arg(long, help = "JSON output")]
         json: bool,
     },
+    /// Whether runs can execute here: the module, the service lease and its
+    /// heartbeats, runtimes, database and run counts (MCP `health`)
+    Health {
+        #[arg(long, help = "JSON output: the health model as MCP `health` gives it")]
+        json: bool,
+    },
 }
 
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+/// The most entries one list read returns, as MCP `ax_orchestration` holds `limit`.
+const MAX_LIST_LIMIT: i64 = 500;
+
+/// "1 problem", "2 problems": the count a refused workflow save names.
+fn problem_count(count: usize) -> String {
+    if count == 1 {
+        "1 problem".to_string()
+    } else {
+        format!("{count} problems")
+    }
+}
+
+/// A time given on the command line: milliseconds since the epoch, or a
+/// UTC date `YYYY-MM-DD`. A date is its midnight, or with `end_of_day` the
+/// next midnight, so `--to` takes in the whole day it names, as the admin's
+/// To date does.
+fn when_ms(flag: &str, at: &str, end_of_day: bool) -> Result<i64, String> {
+    if let Ok(ms) = at.parse::<i64>() {
+        return Ok(ms);
+    }
+    let parts: Vec<&str> = at.split('-').collect();
+    let date = match parts.as_slice() {
+        [y, m, d] if y.len() == 4 && m.len() == 2 && d.len() == 2 => {
+            match (y.parse::<i64>(), m.parse::<i64>(), d.parse::<i64>()) {
+                (Ok(y), Ok(m @ 1..=12), Ok(d @ 1..=31)) => Some((y, m, d)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let Some((y, m, d)) = date else {
+        return Err(format!(
+            "{flag} {at}: give milliseconds since the epoch or a UTC date YYYY-MM-DD"
+        ));
+    };
+    // Days from 1970-01-01 to the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468 + i64::from(end_of_day);
+    Ok(days * 86_400_000)
+}
+
+/// A `--limit` held to 1 to 500, as MCP clamps `limit` (review 10 round 9 S1,
+/// `cli-mcp-parity`): 0 lists one entry, not none, and a negative value lists
+/// one, not every entry (SQLite reads `LIMIT -1` as no limit).
+fn list_limit(limit: i64) -> i64 {
+    limit.clamp(1, MAX_LIST_LIMIT)
+}
+
 fn actor() -> String {
     std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "cli".into())
+}
+
+/// `ax agent preview` as text: the fields that matter for a run.
+fn print_preview(preview: &serde_json::Value) {
+    let resolved = &preview["resolved"];
+    let shown = |value: &serde_json::Value| match value {
+        serde_json::Value::Null => "-".to_string(),
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    println!("agent:   {}", shown(&resolved["id"]));
+    println!("vendor:  {}", shown(&preview["readiness"]["vendor"]));
+    println!("model:   {}", shown(&resolved["model"]));
+    let cost = &preview["cost"];
+    match cost["boundUsd"].as_f64() {
+        Some(bound) => println!("cost:    at most ${bound} a run ({})", shown(&cost["from"])),
+        None => println!("cost:    no bound"),
+    }
+    // The per-run cap is checked after the run (SPEC-11 U4).
+    if cost["cap"].as_str() == Some("post-hoc") {
+        println!(
+            "         {}: {}",
+            ax_orchestrator::exec::POST_HOC_COST_CAP,
+            ax_orchestrator::exec::POST_HOC_COST_CAP_NOTE
+        );
+    }
+    let unenforced: Vec<&str> = preview["unenforced"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|label| label.as_str())
+        .collect();
+    if !unenforced.is_empty() {
+        println!("unenforced: {}", unenforced.join(", "));
+    }
+    println!("controls:");
+    for control in preview["controls"].as_array().into_iter().flatten() {
+        if control["restricted"] != serde_json::json!(true) {
+            continue;
+        }
+        let state = if control["enforced"] == serde_json::json!(true) {
+            match control["claim"].as_str() {
+                Some(claim) => format!("enforced ({claim})"),
+                None => "enforced".to_string(),
+            }
+        } else {
+            "NOT enforced: an instruction only".to_string()
+        };
+        println!("  {:<11} {state}", shown(&control["key"]));
+    }
+    let context = &preview["context"];
+    if context["built"] == serde_json::json!(true) {
+        println!("rules:   {}", shown(&context["matchedRules"]));
+        println!("skills:  {}", shown(&context["matchedSkills"]));
+    } else {
+        println!("context: cannot be built: {}", shown(&context["error"]));
+    }
+    let blockers: Vec<String> = preview["readiness"]["blockers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(shown)
+        .collect();
+    if blockers.is_empty() {
+        println!("ready:   yes");
+    } else {
+        println!("ready:   no: {}", blockers.join("; "));
+    }
 }
 
 fn print_json(value: &impl Serialize) -> Result<(), String> {
@@ -465,6 +914,56 @@ fn parse<T: serde::de::DeserializeOwned>(file: &str) -> Result<T, String> {
     }
 }
 
+/// An agent definition from a JSON or YAML file. An unknown key is named
+/// with the section it is in (`permissions.colour`), as a save names it.
+fn parse_agent(file: &str) -> Result<AgentDefinition, String> {
+    parse_agent_text(read_input(file)?, file)
+}
+
+/// [`parse_agent`] on text already read: stdin (`-`) can be read only once
+/// (review 08-4).
+fn parse_agent_text(text: String, file: &str) -> Result<AgentDefinition, String> {
+    let json = if text.trim_start().starts_with('{') {
+        text
+    } else {
+        let value: serde_json::Value =
+            serde_yaml::from_str(&text).map_err(|error| format!("{file}: {error}"))?;
+        value.to_string()
+    };
+    ax_orchestrator::parse_definition(&json).map_err(|error| format!("{file}: {error}"))
+}
+
+/// A file `ax agent preview` and `ax agent validate` read: a definition
+/// (JSON or YAML), or a policy agent file (`---` frontmatter, then the body),
+/// the `item` the remote actions take (SPEC-08 U4, U9).
+enum AgentFile {
+    Definition(Box<AgentDefinition>),
+    // Boxed: both are large, and a file holds one of them.
+    Policy(Box<ax_policy::AgentFrontmatter>, String),
+}
+
+impl AgentFile {
+    fn read(file: &str) -> Result<Self, String> {
+        let text = read_input(file)?;
+        if text.trim_start().starts_with("---") {
+            let (frontmatter, body) =
+                ax_policy::parse_agent(&text).map_err(|error| format!("{file}: {error}"))?;
+            return Ok(AgentFile::Policy(Box::new(frontmatter), body));
+        }
+        parse_agent_text(text, file).map(|definition| AgentFile::Definition(Box::new(definition)))
+    }
+
+    /// The definition a save of this file would store.
+    fn definition(&self) -> Result<AgentDefinition, String> {
+        match self {
+            AgentFile::Definition(definition) => Ok(AgentDefinition::clone(definition)),
+            AgentFile::Policy(frontmatter, body) => {
+                ax_mcp::orchestration_host::definition_of(frontmatter, body).map_err(err)
+            }
+        }
+    }
+}
+
 fn scope(global: bool) -> Scope {
     if global {
         Scope::Global
@@ -478,7 +977,46 @@ struct Session {
     registry: Registry,
 }
 
-async fn open() -> Result<Session, String> {
+/// Whether `ax <command>` may write specs, plans, approvals or memory, so
+/// that a run calling it has those writes attributed (SPEC-09 C5).
+pub fn writes_attributable(command: &str) -> bool {
+    matches!(command, "remember" | "memory" | "specs" | "capture-git")
+        || command.starts_with("spec")
+}
+
+/// The run this process works for, with the project store and what its
+/// attributable tables hold now; `None` outside a run. Only a process that
+/// carries a run's variables is asked; the gate confirms the run.
+pub async fn run_write_window() -> Option<(
+    sqlx::SqlitePool,
+    String,
+    ax_orchestrator::sources::WriteWindow,
+)> {
+    if std::env::var_os(ax_orchestrator::gate::TOKEN_VAR).is_none()
+        && std::env::var_os("AX_RUN_ID").is_none()
+    {
+        return None;
+    }
+    let database = resolve_project_root(None).join(".ax").join("ax.db");
+    if !database.is_file() {
+        return None;
+    }
+    let pool = ax_db::Database::open(&database).await.ok()?.pool().clone();
+    let identity = ax_orchestrator::gate::detect_local(Some(&pool)).await;
+    let run = identity.run_id()?.to_string();
+    let window = ax_orchestrator::sources::WriteWindow::open(&pool)
+        .await
+        .ok()?;
+    Some((pool, run, window))
+}
+
+/// Open the stores for a command that does `access`. While the module is off
+/// a read takes the stored data as it is (AOO-02-04, review 12 RD-1): a store
+/// this build's schema reads is held, and one an older ax wrote is read
+/// through a private copy ([`ax_orchestrator::stored_view`]), so nothing in
+/// it is created or upgraded. Stopping work changes the store, as it did
+/// before the module could be turned off.
+async fn open(access: Option<Access>) -> Result<Session, String> {
     let root = resolve_project_root(None);
     let global_path = ax_global_db::global_db_path().map_err(err)?;
     let global = ax_global_db::open_and_init(&global_path)
@@ -492,7 +1030,17 @@ async fn open() -> Result<Session, String> {
         None
     };
     let module = module_source(&root);
-    let mut registry = Registry::new(global, project.clone()).with_module(module);
+    let (global, stores) = if module.status().enabled || access == Some(Access::Shutdown) {
+        (global, project.clone())
+    } else {
+        let global = ax_orchestrator::stored_view(&global).await.map_err(err)?;
+        let stores = match &project {
+            Some(pool) => Some(ax_orchestrator::stored_view(pool).await.map_err(err)?),
+            None => None,
+        };
+        (global, stores)
+    };
+    let mut registry = Registry::new(global, stores).with_module(module);
     if let Some(pool) = &project {
         // Project agents are policy agents (SPEC-04): files changed by hand
         // are read in first.
@@ -561,6 +1109,41 @@ fn module_source(root: &Path) -> std::sync::Arc<dyn ModuleSource> {
     ax_mcp::orchestration_host::module_source(root)
 }
 
+/// Stops the version commands detection is running and says so.
+async fn interrupted_detection(
+    detecting: tokio::task::JoinHandle<ax_orchestrator::Result<Vec<vendor::Detection>>>,
+) -> String {
+    let stopped = vendor::stop_version_checks();
+    // The detection thread refuses or kills what it starts after the stop;
+    // ax waits for it, so nothing it started outlives ax.
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(3), detecting)
+        .await
+        .is_ok();
+    let killed = match stopped {
+        0 => "no version command was killed".to_string(),
+        stopped => format!("{stopped} version command(s) still running were killed"),
+    };
+    if finished {
+        format!("interrupted; {killed}")
+    } else {
+        format!("interrupted; {killed}; detection did not end within 3 seconds")
+    }
+}
+
+/// Runs a detection (which starts version commands) off the async thread.
+/// Version commands run in their own process groups, out of reach of Ctrl-C:
+/// on Ctrl-C or SIGTERM they are stopped here, and the error says so.
+async fn interruptible(
+    detect: impl FnOnce() -> ax_orchestrator::Result<Vec<vendor::Detection>> + Send + 'static,
+) -> Result<Vec<vendor::Detection>, String> {
+    let mut detecting = tokio::task::spawn_blocking(detect);
+    tokio::select! {
+        joined = &mut detecting => joined.map_err(|error| error.to_string())?.map_err(err),
+        _ = tokio::signal::ctrl_c() => Err(interrupted_detection(detecting).await),
+        _ = terminate() => Err(interrupted_detection(detecting).await),
+    }
+}
+
 /// SIGTERM on Unix (service managers stop with it); never on other systems.
 async fn terminate() {
     #[cfg(unix)]
@@ -598,17 +1181,791 @@ async fn gate(session: &Session, access: Option<Access>) -> Result<Gate, String>
         Some(pool) => ax_orchestrator::has_tables(pool).await.map_err(err)?,
         None => false,
     };
+    let reason = status
+        .reason
+        .as_deref()
+        .unwrap_or("agent orchestration is off");
     if stored {
+        // SPEC-07 C1, as `ax_orchestration` marks such a read: the data is
+        // what is stored, and the module is off.
+        eprintln!("{reason}. Only reading and stopping what is stored work while it is off.");
         return Ok(Gate::Go);
     }
-    eprintln!(
-        "{}. Nothing is stored for it in this project.",
-        status
-            .reason
-            .as_deref()
-            .unwrap_or("agent orchestration is off")
-    );
+    eprintln!("{reason}. Nothing is stored for it in this project.");
     Ok(Gate::Nothing)
+}
+
+/// Who this command runs as, checked against every operation it does
+/// (SPEC-05 X13). A process inside an agent run may read and report its own
+/// events, and stop work; nothing more. A refusal is audited.
+async fn guard(session: &Session, operations: &[Operation]) -> Result<Identity, String> {
+    let pool = session.registry.project();
+    let identity = ax_orchestrator::gate::detect_local(pool).await;
+    for operation in operations {
+        ax_orchestrator::gate::check(pool, &identity, *operation)
+            .await
+            .map_err(err)?;
+    }
+    Ok(identity)
+}
+
+/// One row of the CLI's call-site table (SPEC-12 V9): a command, one of its
+/// cases, the module access and the identity gate operations of that case,
+/// and the one service function it calls.
+// The gates themselves are exhaustive matches; a test holds them to this
+// table, which a build without tests does not read.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+pub struct CliCallSite {
+    /// The command after `ax`, as `agent create`.
+    pub command: &'static str,
+    /// A command line of this case after `ax`; a test parses it and checks
+    /// its gate against this row.
+    pub example: &'static [&'static str],
+    /// The access the module gate asks; `None`: the command reads no store
+    /// and passes no module gate.
+    pub access: Option<Access>,
+    /// The operations the identity gate checks; none: no identity gate.
+    pub operations: &'static [Operation],
+    /// The one service function the command calls, as `module::function`;
+    /// `a | b` where the command takes one of several paths. Pure parsing,
+    /// checks and formatting are not counted (`evidence/12/call-sites.md`).
+    pub service: &'static str,
+}
+
+/// Every orchestration command of the CLI with its gate and service
+/// function (SPEC-12 V9), the twin of MCP's `CALL_SITES`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const CLI_CALL_SITES: &[CliCallSite] = &[
+    CliCallSite {
+        command: "agent list",
+        example: &["agent", "list"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "Registry::list",
+    },
+    CliCallSite {
+        command: "agent create",
+        example: &["agent", "create", "a.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::create",
+    },
+    CliCallSite {
+        command: "agent show",
+        example: &["agent", "show", "a"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "Registry::resolve | Registry::get",
+    },
+    CliCallSite {
+        command: "agent update",
+        example: &["agent", "update", "a", "a.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::update",
+    },
+    CliCallSite {
+        command: "agent delete",
+        example: &["agent", "delete", "a"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::delete",
+    },
+    CliCallSite {
+        command: "agent clone",
+        example: &["agent", "clone", "a", "b"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::clone_agent",
+    },
+    CliCallSite {
+        command: "agent validate",
+        example: &["agent", "validate", "a.yaml"],
+        access: None,
+        operations: &[Operation::Read],
+        service: "validate_definition | orchestration_host::check_policy_item | Registry::check_definition",
+    },
+    CliCallSite {
+        command: "agent import",
+        example: &["agent", "import", "a.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "sync::import_file | Registry::create_with_source",
+    },
+    CliCallSite {
+        command: "agent export",
+        example: &["agent", "export", "a"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "Registry::resolve | Registry::get",
+    },
+    CliCallSite {
+        command: "agent history",
+        example: &["agent", "history", "a"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "Registry::history",
+    },
+    CliCallSite {
+        command: "agent restore",
+        example: &["agent", "restore", "a", "1"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::restore_based_on",
+    },
+    CliCallSite {
+        command: "agent enable",
+        example: &["agent", "enable", "a"],
+        access: Some(Access::Author),
+        operations: &[Operation::EnableAgent],
+        service: "Registry::set_enabled",
+    },
+    CliCallSite {
+        command: "agent disable",
+        example: &["agent", "disable", "a"],
+        access: Some(Access::Shutdown),
+        operations: &[Operation::DisableAgent],
+        service: "Registry::set_enabled",
+    },
+    CliCallSite {
+        command: "agent archive",
+        example: &["agent", "archive", "a"],
+        access: Some(Access::Shutdown),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::archive",
+    },
+    CliCallSite {
+        command: "agent unarchive",
+        example: &["agent", "unarchive", "a"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::unarchive",
+    },
+    CliCallSite {
+        command: "agent override",
+        example: &["agent", "override", "a", "p.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "Registry::set_project_override",
+    },
+    CliCallSite {
+        command: "agent migrate",
+        example: &["agent", "migrate", "--dry-run"],
+        access: Some(Access::Read),
+        operations: &[Operation::ChangeAgent],
+        service: "agent_migration::migrate",
+    },
+    CliCallSite {
+        command: "agent migrate",
+        example: &["agent", "migrate"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "agent_migration::migrate",
+    },
+    CliCallSite {
+        command: "agent migrate",
+        example: &["agent", "migrate", "--rollback"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "agent_migration::rollback",
+    },
+    CliCallSite {
+        command: "agent sync",
+        example: &["agent", "sync"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "orchestration_host::sync_claude_agents | sync::sync",
+    },
+    CliCallSite {
+        command: "agent preview",
+        example: &["agent", "preview", "a"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "agent_editor::preview",
+    },
+    CliCallSite {
+        command: "agent context-options",
+        example: &["agent", "context-options"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "agent_editor::context_options",
+    },
+    CliCallSite {
+        command: "agent templates",
+        example: &["agent", "templates"],
+        access: None,
+        operations: &[Operation::Read],
+        service: "templates::templates",
+    },
+    CliCallSite {
+        command: "agent install",
+        example: &["agent", "install", "website-maintainer"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeAgent],
+        service: "templates::install_with_schedule",
+    },
+    CliCallSite {
+        command: "agent run",
+        example: &["agent", "run", "a"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "exec::start",
+    },
+    CliCallSite {
+        command: "agent run",
+        example: &["agent", "run", "a", "--accept-unenforced"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun, Operation::AcceptUnenforced],
+        service: "exec::start",
+    },
+    CliCallSite {
+        command: "schedule list",
+        example: &["schedule", "list"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "schedule::list",
+    },
+    CliCallSite {
+        command: "schedule create",
+        example: &["schedule", "create", "s.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeSchedule],
+        service: "schedule::save_as",
+    },
+    CliCallSite {
+        command: "schedule show",
+        example: &["schedule", "show", "s"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "schedule::get",
+    },
+    CliCallSite {
+        command: "schedule duplicate",
+        example: &["schedule", "duplicate", "s", "t"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeSchedule],
+        service: "schedule::duplicate",
+    },
+    CliCallSite {
+        command: "schedule update",
+        example: &["schedule", "update", "s.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeSchedule],
+        service: "schedule::save_as",
+    },
+    CliCallSite {
+        command: "schedule delete",
+        example: &["schedule", "delete", "s"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeSchedule],
+        service: "schedule::delete",
+    },
+    CliCallSite {
+        command: "schedule pause",
+        example: &["schedule", "pause", "s"],
+        access: Some(Access::Shutdown),
+        operations: &[Operation::ChangeSchedule],
+        service: "schedule::set_enabled",
+    },
+    CliCallSite {
+        command: "schedule resume",
+        example: &["schedule", "resume", "s"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeSchedule],
+        service: "schedule::set_enabled",
+    },
+    CliCallSite {
+        command: "schedule trigger",
+        example: &["schedule", "trigger", "s"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "schedule::trigger_fired",
+    },
+    CliCallSite {
+        command: "schedule next",
+        example: &["schedule", "next", "s"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "schedule::get",
+    },
+    CliCallSite {
+        command: "schedule upcoming",
+        example: &["schedule", "upcoming"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "schedule::list",
+    },
+    CliCallSite {
+        command: "schedule preview",
+        example: &["schedule", "preview", "s.yaml"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "schedule::check_preview",
+    },
+    CliCallSite {
+        command: "schedule history",
+        example: &["schedule", "history", "s"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "schedule::history",
+    },
+    CliCallSite {
+        command: "schedule serve",
+        example: &["schedule", "serve", "--once"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "service::run_once | service::Supervisor::start",
+    },
+    CliCallSite {
+        command: "run list",
+        example: &["run", "list"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::list_runs_page",
+    },
+    CliCallSite {
+        command: "run show",
+        example: &["run", "show", "r"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::run_detail",
+    },
+    CliCallSite {
+        command: "run logs",
+        example: &["run", "logs", "r"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::log_tail",
+    },
+    CliCallSite {
+        command: "run cancel",
+        example: &["run", "cancel", "r"],
+        access: Some(Access::Shutdown),
+        operations: &[Operation::Cancel],
+        service: "runs::cancel",
+    },
+    CliCallSite {
+        command: "run retry",
+        example: &["run", "retry", "r"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "runs::retry_run",
+    },
+    CliCallSite {
+        command: "run approve",
+        example: &["run", "approve", "r"],
+        access: Some(Access::Execute),
+        operations: &[Operation::Approve],
+        service: "runs::approve_run",
+    },
+    CliCallSite {
+        command: "run snapshot",
+        example: &["run", "snapshot", "r"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::sealed_body",
+    },
+    CliCallSite {
+        command: "run replay",
+        example: &["run", "replay", "r"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "exec::start",
+    },
+    CliCallSite {
+        command: "run replay",
+        example: &["run", "replay", "r", "--accept-unenforced"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun, Operation::AcceptUnenforced],
+        service: "exec::start",
+    },
+    CliCallSite {
+        command: "run diff",
+        example: &["run", "diff", "r", "q"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::run_pair",
+    },
+    CliCallSite {
+        command: "run prune",
+        example: &["run", "prune"],
+        access: Some(Access::Author),
+        operations: &[Operation::Read],
+        service: "runs::prune_with",
+    },
+    CliCallSite {
+        command: "run prune",
+        example: &["run", "prune", "--days", "30"],
+        access: Some(Access::Author),
+        operations: &[Operation::Prune],
+        service: "runs::prune_with",
+    },
+    CliCallSite {
+        command: "run kill-switch",
+        example: &["run", "kill-switch", "on"],
+        access: Some(Access::Shutdown),
+        operations: &[Operation::KillSwitchOn],
+        service: "runs::set_kill_switch",
+    },
+    CliCallSite {
+        command: "run kill-switch",
+        example: &["run", "kill-switch", "off"],
+        access: Some(Access::Author),
+        operations: &[Operation::KillSwitchOff],
+        service: "runs::set_kill_switch",
+    },
+    CliCallSite {
+        command: "run kill-switch",
+        example: &["run", "kill-switch", "status"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::kill_switch",
+    },
+    CliCallSite {
+        command: "run budget",
+        example: &["run", "budget"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::limits_report",
+    },
+    CliCallSite {
+        command: "run budget",
+        example: &["run", "budget", "--max-runs-per-day", "3"],
+        access: Some(Access::Author),
+        operations: &[Operation::SetBudget],
+        service: "runs::limits_report",
+    },
+    CliCallSite {
+        command: "event emit",
+        example: &["event", "emit", "custom.deploy"],
+        access: Some(Access::Execute),
+        operations: &[Operation::EmitEvent],
+        service: "events::emit_external",
+    },
+    CliCallSite {
+        command: "event list",
+        example: &["event", "list"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "events::query",
+    },
+    CliCallSite {
+        command: "event show",
+        example: &["event", "show", "e"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "events::detail",
+    },
+    CliCallSite {
+        command: "event types",
+        example: &["event", "types"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "events::types",
+    },
+    CliCallSite {
+        command: "workflow list",
+        example: &["workflow", "list"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "workflow::list",
+    },
+    CliCallSite {
+        command: "workflow show",
+        example: &["workflow", "show", "w"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "workflow::show",
+    },
+    CliCallSite {
+        command: "workflow create",
+        example: &["workflow", "create", "w.yaml"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeWorkflow],
+        service: "workflow::save_value",
+    },
+    CliCallSite {
+        command: "workflow history",
+        example: &["workflow", "history", "w"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "workflow::revisions",
+    },
+    CliCallSite {
+        command: "workflow restore",
+        example: &["workflow", "restore", "w", "1"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeWorkflow],
+        service: "workflow::restore",
+    },
+    CliCallSite {
+        command: "workflow delete",
+        example: &["workflow", "delete", "w"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeWorkflow],
+        service: "workflow::delete",
+    },
+    CliCallSite {
+        command: "workflow validate",
+        example: &["workflow", "validate", "w.yaml"],
+        access: None,
+        operations: &[Operation::Read],
+        service: "workflow::check",
+    },
+    CliCallSite {
+        command: "workflow run",
+        example: &["workflow", "run", "w"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "workflow::start_with",
+    },
+    CliCallSite {
+        command: "workflow status",
+        example: &["workflow", "status", "r"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "workflow::status",
+    },
+    CliCallSite {
+        command: "workflow approve",
+        example: &["workflow", "approve", "r", "n"],
+        access: Some(Access::Execute),
+        operations: &[Operation::Approve],
+        service: "workflow::approve_node",
+    },
+    CliCallSite {
+        command: "workflow reject",
+        example: &["workflow", "reject", "r", "n"],
+        access: Some(Access::Execute),
+        operations: &[Operation::Approve],
+        service: "workflow::reject_node",
+    },
+    CliCallSite {
+        command: "workflow retry",
+        example: &["workflow", "retry", "r", "n"],
+        access: Some(Access::Execute),
+        operations: &[Operation::StartRun],
+        service: "workflow::retry_node",
+    },
+    CliCallSite {
+        command: "workflow cancel",
+        example: &["workflow", "cancel", "r"],
+        access: Some(Access::Shutdown),
+        operations: &[Operation::Cancel],
+        service: "workflow::cancel",
+    },
+    CliCallSite {
+        command: "workflow runs",
+        example: &["workflow", "runs"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "workflow::history",
+    },
+    CliCallSite {
+        command: "workflow templates",
+        example: &["workflow", "templates"],
+        access: None,
+        operations: &[Operation::Read],
+        service: "workflow::templates",
+    },
+    CliCallSite {
+        command: "workflow template install",
+        example: &["workflow", "template", "install", "t"],
+        access: Some(Access::Author),
+        operations: &[Operation::ChangeWorkflow],
+        service: "workflow::install_template",
+    },
+    CliCallSite {
+        command: "vendor list",
+        example: &["vendor", "list"],
+        access: None,
+        operations: &[],
+        service: "vendor::matrix",
+    },
+    CliCallSite {
+        command: "vendor detect",
+        example: &["vendor", "detect"],
+        access: None,
+        operations: &[],
+        service: "vendor::detect_all",
+    },
+    CliCallSite {
+        command: "vendor readiness",
+        example: &["vendor", "readiness"],
+        access: None,
+        operations: &[],
+        service: "agent_editor::vendor_readiness",
+    },
+    CliCallSite {
+        command: "vendor capabilities",
+        example: &["vendor", "capabilities"],
+        access: None,
+        operations: &[],
+        service: "vendor::matrix | vendor::matrix_entry",
+    },
+    CliCallSite {
+        command: "vendor validate",
+        example: &["vendor", "validate", "claude", "a.md"],
+        access: None,
+        operations: &[],
+        service: "VendorAdapter::validate",
+    },
+    CliCallSite {
+        command: "worker list",
+        example: &["worker", "list"],
+        access: None,
+        operations: &[],
+        service: "service::lease_holder",
+    },
+    CliCallSite {
+        command: "worker status",
+        example: &["worker", "status"],
+        access: None,
+        operations: &[],
+        service: "service::lease_holder",
+    },
+    CliCallSite {
+        command: "worker health",
+        example: &["worker", "health"],
+        access: None,
+        operations: &[],
+        service: "health::read",
+    },
+    CliCallSite {
+        command: "audit",
+        example: &["audit"],
+        access: Some(Access::Read),
+        operations: &[Operation::Read],
+        service: "runs::audit_trail",
+    },
+];
+
+fn agent_operations(command: &AgentCommand) -> Vec<Operation> {
+    use AgentCommand as C;
+    match command {
+        C::List { .. }
+        | C::Show { .. }
+        | C::Export { .. }
+        | C::History { .. }
+        | C::Validate { .. }
+        | C::Preview { .. }
+        | C::ContextOptions { .. }
+        | C::Templates { .. } => vec![Operation::Read],
+        C::Enable { .. } => vec![Operation::EnableAgent],
+        C::Disable { .. } => vec![Operation::DisableAgent],
+        C::Run {
+            accept_unenforced, ..
+        } => {
+            let mut operations = vec![Operation::StartRun];
+            if *accept_unenforced {
+                operations.push(Operation::AcceptUnenforced);
+            }
+            operations
+        }
+        // Every command maps explicitly: a new one does not compile until
+        // it is given its operation (SPEC-12 V9).
+        C::Create { .. }
+        | C::Update { .. }
+        | C::Delete { .. }
+        | C::Clone { .. }
+        | C::Import { .. }
+        | C::Restore { .. }
+        | C::Archive { .. }
+        | C::Unarchive { .. }
+        | C::Override { .. }
+        | C::Migrate { .. }
+        | C::Sync { .. }
+        | C::Install { .. } => vec![Operation::ChangeAgent],
+    }
+}
+
+fn schedule_operations(command: &ScheduleCommand) -> Vec<Operation> {
+    use ScheduleCommand as C;
+    match command {
+        C::List { .. }
+        | C::Show { .. }
+        | C::Next { .. }
+        | C::History { .. }
+        | C::Upcoming { .. }
+        | C::Preview { .. } => vec![Operation::Read],
+        C::Trigger { .. } | C::Serve { .. } => vec![Operation::StartRun],
+        C::Create { .. }
+        | C::Update { .. }
+        | C::Duplicate { .. }
+        | C::Delete { .. }
+        | C::Pause { .. }
+        | C::Resume { .. } => vec![Operation::ChangeSchedule],
+    }
+}
+
+fn run_operations(command: &RunCommand) -> Vec<Operation> {
+    use RunCommand as C;
+    if let C::Replay {
+        accept_unenforced: true,
+        ..
+    } = command
+    {
+        return vec![Operation::StartRun, Operation::AcceptUnenforced];
+    }
+    vec![match command {
+        C::List { .. } | C::Show { .. } | C::Logs { .. } | C::Snapshot { .. } | C::Diff { .. } => {
+            Operation::Read
+        }
+        C::Cancel { .. } => Operation::Cancel,
+        C::Retry { .. } | C::Replay { .. } => Operation::StartRun,
+        C::Approve { .. } => Operation::Approve,
+        C::Prune {
+            days: None,
+            run_days: None,
+            auto_days: None,
+            auto_run_days: None,
+        } => Operation::Read,
+        C::Prune { .. } => Operation::Prune,
+        C::KillSwitch { state } if state == "on" => Operation::KillSwitchOn,
+        C::KillSwitch { state } if state == "off" => Operation::KillSwitchOff,
+        C::KillSwitch { .. } => Operation::Read,
+        C::Budget {
+            max_runs_per_day: None,
+            max_cost_per_day: None,
+            max_cost_per_month: None,
+            max_runs: None,
+            max_cost: None,
+            remove: false,
+            per_run_default: None,
+            clear: false,
+            ..
+        } => Operation::Read,
+        C::Budget { .. } => Operation::SetBudget,
+    }]
+}
+
+fn workflow_operations(command: &WorkflowCommand) -> Vec<Operation> {
+    use WorkflowCommand as C;
+    vec![match command {
+        C::List { .. }
+        | C::Show { .. }
+        | C::Status { .. }
+        | C::History { .. }
+        | C::Runs { .. }
+        | C::Templates { .. }
+        | C::Validate { .. } => Operation::Read,
+        C::Create { .. } | C::Delete { .. } | C::Restore { .. } | C::Template(_) => {
+            Operation::ChangeWorkflow
+        }
+        C::Run { .. } | C::Retry { .. } => Operation::StartRun,
+        C::Approve { .. } | C::Reject { .. } => Operation::Approve,
+        C::Cancel { .. } => Operation::Cancel,
+    }]
+}
+
+fn event_operations(command: &EventCommand) -> Vec<Operation> {
+    vec![match command {
+        EventCommand::Emit { .. } => Operation::EmitEvent,
+        EventCommand::List { .. } | EventCommand::Show { .. } | EventCommand::Types { .. } => {
+            Operation::Read
+        }
+    }]
 }
 
 fn agent_access(command: &AgentCommand) -> Option<Access> {
@@ -616,7 +1973,12 @@ fn agent_access(command: &AgentCommand) -> Option<Access> {
     Some(match command {
         // These read no store.
         C::Templates { .. } | C::Validate { .. } => return None,
-        C::List { .. } | C::Show { .. } | C::Export { .. } | C::History { .. } => Access::Read,
+        C::List { .. }
+        | C::Show { .. }
+        | C::Export { .. }
+        | C::History { .. }
+        | C::Preview { .. }
+        | C::ContextOptions { .. } => Access::Read,
         C::Migrate {
             dry_run: true,
             rollback: false,
@@ -625,17 +1987,37 @@ fn agent_access(command: &AgentCommand) -> Option<Access> {
         // Disabling an agent stops it from running.
         C::Disable { .. } | C::Archive { .. } => Access::Shutdown,
         C::Run { .. } => Access::Execute,
-        _ => Access::Author,
+        C::Create { .. }
+        | C::Update { .. }
+        | C::Delete { .. }
+        | C::Clone { .. }
+        | C::Import { .. }
+        | C::Restore { .. }
+        | C::Enable { .. }
+        | C::Unarchive { .. }
+        | C::Override { .. }
+        | C::Migrate { .. }
+        | C::Sync { .. }
+        | C::Install { .. } => Access::Author,
     })
 }
 
 fn schedule_access(command: &ScheduleCommand) -> Access {
     use ScheduleCommand as C;
     match command {
-        C::List { .. } | C::Show { .. } | C::Next { .. } | C::History { .. } => Access::Read,
+        C::List { .. }
+        | C::Show { .. }
+        | C::Next { .. }
+        | C::History { .. }
+        | C::Upcoming { .. }
+        | C::Preview { .. } => Access::Read,
         C::Pause { .. } => Access::Shutdown,
         C::Trigger { .. } | C::Serve { .. } => Access::Execute,
-        _ => Access::Author,
+        C::Create { .. }
+        | C::Update { .. }
+        | C::Duplicate { .. }
+        | C::Delete { .. }
+        | C::Resume { .. } => Access::Author,
     }
 }
 
@@ -651,29 +2033,40 @@ fn run_access(command: &RunCommand) -> Access {
         C::Budget {
             max_runs_per_day: None,
             max_cost_per_day: None,
-            max_cost_per_30_days: None,
+            max_cost_per_month: None,
+            max_runs: None,
+            max_cost: None,
+            remove: false,
+            per_run_default: None,
             clear: false,
+            ..
         } => Access::Read,
         C::Retry { .. } | C::Approve { .. } | C::Replay { .. } => Access::Execute,
-        // Turning the kill switch off, changing limits and pruning data.
-        _ => Access::Author,
+        // Turning the kill switch off (or a state it refuses), changing
+        // limits and pruning data.
+        C::KillSwitch { .. } | C::Budget { .. } | C::Prune { .. } => Access::Author,
     }
 }
 
 fn workflow_access(command: &WorkflowCommand) -> Option<Access> {
     use WorkflowCommand as C;
     Some(match command {
-        C::Validate { .. } => return None,
-        C::List { .. } | C::Status { .. } | C::History { .. } => Access::Read,
+        // These read no store.
+        C::Validate { .. } | C::Templates { .. } => return None,
+        C::List { .. } | C::Show { .. } | C::Status { .. } | C::History { .. } | C::Runs { .. } => {
+            Access::Read
+        }
         C::Cancel { .. } => Access::Shutdown,
-        C::Run { .. } | C::Approve { .. } => Access::Execute,
-        C::Create { .. } => Access::Author,
+        C::Run { .. } | C::Approve { .. } | C::Reject { .. } | C::Retry { .. } => Access::Execute,
+        C::Create { .. } | C::Delete { .. } | C::Restore { .. } | C::Template(_) => Access::Author,
     })
 }
 
 fn event_access(command: &EventCommand) -> Access {
     match command {
-        EventCommand::List { .. } => Access::Read,
+        EventCommand::List { .. } | EventCommand::Show { .. } | EventCommand::Types { .. } => {
+            Access::Read
+        }
         EventCommand::Emit { .. } => Access::Execute,
     }
 }
@@ -697,32 +2090,38 @@ fn local_options(root: &Path, module: &ModuleStatus) -> ExecOptions {
     }
 }
 
-async fn run_to_end(session: &Session, run: runs::Run) -> Result<runs::Run, String> {
-    let pool = project(session)?;
-    let module = session.registry.require(Access::Execute).map_err(err)?;
-    // Refuse before the claim, so a run without a runtime is not left preparing.
-    let runtime = exec::runtime_for(run.vendor.as_deref().unwrap_or("")).map_err(|error| {
-        format!("{error}. Name a vendor in the agent, pass --vendor, or set a default runtime under Settings > Optional modules.")
-    })?;
-    let options = local_options(&session.root, &module);
-    let lease = options.lease.as_millis() as i64;
-    let max = Some(i64::from(module.max_concurrency));
-    // The limit is counted inside the claim, so another process cannot take the same slot.
-    let claimed = match runs::claim_within(pool, &run.id, &options.worker, lease, max).await {
-        Ok(claimed) => claimed,
-        Err(ax_orchestrator::Error::AtCapacity(why)) => {
-            println!("{why}: this run stays queued for the orchestration service.");
-            return Ok(run);
-        }
-        Err(error) => return Err(err(error)),
+/// Starts a run (SPEC-12 V9: one service call), and with `wait` executes a
+/// queued one here to its end; at capacity it stays queued for the service.
+async fn start_here(
+    session: &Session,
+    start: exec::Start,
+    who: &str,
+    wait: bool,
+) -> Result<runs::Run, String> {
+    let here = if wait {
+        let module = session.registry.require(Access::Execute).map_err(err)?;
+        Some(exec::Here {
+            options: local_options(&session.root, &module),
+            max_concurrency: Some(i64::from(module.max_concurrency)),
+            no_runtime_hint: "Name a vendor in the agent, pass --vendor, or set a default \
+                              runtime under Settings > Optional modules.",
+        })
+    } else {
+        None
     };
-    exec::execute(&session.registry, claimed, runtime.as_ref(), &options)
+    match Box::pin(exec::start(&session.registry, start, who, here))
         .await
-        .map_err(err)
+        .map_err(err)?
+    {
+        exec::Started::Run(run) => Ok(run),
+        exec::Started::Queued { run, why } => {
+            println!("{why}: this run stays queued for the orchestration service.");
+            Ok(run)
+        }
+    }
 }
 
 pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
-    let session = open().await?;
     // Agent definitions are policy agents: reading them goes on whatever the
     // module state, and creates no orchestration table (SPEC-04 R8).
     let reads_policy = matches!(
@@ -731,7 +2130,15 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             | AgentCommand::Show { .. }
             | AgentCommand::History { .. }
             | AgentCommand::Export { .. }
+            | AgentCommand::Preview { .. }
+            | AgentCommand::ContextOptions { .. }
     );
+    let session = open(if reads_policy {
+        Some(Access::Read)
+    } else {
+        agent_access(&command)
+    })
+    .await?;
     if reads_policy {
         session
             .registry
@@ -741,6 +2148,7 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
     } else if let Gate::Nothing = gate(&session, agent_access(&command)).await? {
         return Ok(());
     }
+    guard(&session, &agent_operations(&command)).await?;
     let registry = &session.registry;
     let who = actor();
     match command {
@@ -770,7 +2178,7 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             Ok(())
         }
         AgentCommand::Create { file, global, json } => {
-            let definition: AgentDefinition = parse(&file)?;
+            let definition = parse_agent(&file)?;
             let created = registry
                 .create(scope(global), definition, &who)
                 .await
@@ -823,13 +2231,9 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             based_on,
             json,
         } => {
-            let definition: AgentDefinition = parse(&file)?;
-            let based_on = match based_on {
-                Some(version) => version,
-                None => registry.get(&id).await.map_err(err)?.version,
-            };
+            let definition = parse_agent(&file)?;
             let saved = registry
-                .save(&id, definition, based_on, &who)
+                .update(&id, definition, based_on, &who)
                 .await
                 .map_err(err)?;
             if json {
@@ -864,12 +2268,93 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             Ok(())
         }
         AgentCommand::Validate { file, global } => {
-            let definition: AgentDefinition = parse(&file)?;
-            ax_orchestrator::validate_definition(&definition, scope(global)).map_err(err)?;
-            println!(
-                "{} is a valid definition. References are checked when it is stored.",
-                definition.id
-            );
+            let read = AgentFile::read(&file)?;
+            let definition = read.definition()?;
+            if registry.project().is_none() && !global {
+                ax_orchestrator::validate_definition(&definition, scope(global)).map_err(err)?;
+                println!(
+                    "{} is a valid definition. Its references are checked inside an ax project.",
+                    definition.id
+                );
+                return Ok(());
+            }
+            // The checks of a save: references, the parent chain and narrowing.
+            match &read {
+                AgentFile::Policy(frontmatter, body) if !global => {
+                    ax_mcp::orchestration_host::check_policy_item(registry, frontmatter, body)
+                        .await
+                        .map_err(err)?
+                }
+                _ => registry
+                    .check_definition(scope(global), &definition)
+                    .await
+                    .map_err(err)?,
+            }
+            println!("{} is valid; nothing was stored.", definition.id);
+            Ok(())
+        }
+        AgentCommand::Preview {
+            id,
+            file,
+            vendor,
+            prompt,
+            json,
+        } => {
+            let file = file.as_deref().map(AgentFile::read).transpose()?;
+            let subject = match (&file, &id) {
+                (Some(AgentFile::Definition(definition)), _) => {
+                    ax_mcp::agent_editor::Subject::Draft(definition)
+                }
+                // As its save maps it, an override of a global agent included
+                // (review 08-2).
+                (Some(AgentFile::Policy(frontmatter, body)), _) => {
+                    ax_mcp::agent_editor::Subject::Policy(frontmatter, body)
+                }
+                (None, Some(id)) => ax_mcp::agent_editor::Subject::Stored(id),
+                (None, None) => return Err("name an agent or pass --file".into()),
+            };
+            let preview = ax_mcp::agent_editor::preview(
+                registry,
+                &session.root,
+                subject,
+                vendor.as_deref(),
+                &prompt,
+            )
+            .await?;
+            if json {
+                return print_json(&preview);
+            }
+            print_preview(&preview);
+            Ok(())
+        }
+        AgentCommand::ContextOptions { json } => {
+            let pool = project(&session)?;
+            let options = ax_mcp::agent_editor::context_options(pool, &session.root).await?;
+            if json {
+                return print_json(&options);
+            }
+            for (key, name) in [
+                ("rules", "id"),
+                ("skills", "name"),
+                ("specs", "id"),
+                ("plans", "id"),
+                ("memoryTags", "tag"),
+            ] {
+                let items: Vec<&str> = options[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item[name].as_str())
+                    .collect();
+                println!(
+                    "{key}: {}",
+                    if items.is_empty() {
+                        "-".to_string()
+                    } else {
+                        items.join(", ")
+                    }
+                );
+            }
             Ok(())
         }
         AgentCommand::Import {
@@ -885,7 +2370,7 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
                         .map_err(err)?
                 }
                 None => {
-                    let definition: AgentDefinition = parse(&file)?;
+                    let definition = parse_agent(&file)?;
                     registry
                         .create_with_source(scope(global), definition, &who, "import")
                         .await
@@ -948,8 +2433,16 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             }
             Ok(())
         }
-        AgentCommand::Restore { id, version, json } => {
-            let restored = registry.restore(&id, version, &who).await.map_err(err)?;
+        AgentCommand::Restore {
+            id,
+            version,
+            based_on,
+            json,
+        } => {
+            let restored = registry
+                .restore_based_on(&id, version, based_on, &who)
+                .await
+                .map_err(err)?;
             if json {
                 return print_json(&restored);
             }
@@ -1098,17 +2591,24 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             global,
             with_schedule,
         } => {
-            let installed =
-                templates::install(registry, &template, id.as_deref(), scope(global), &who)
-                    .await
-                    .map_err(err)?;
+            let (installed, schedule) = templates::install_with_schedule(
+                registry,
+                &template,
+                id.as_deref(),
+                scope(global),
+                &who,
+                with_schedule,
+            )
+            .await
+            .map_err(err)?;
+            let vendor = match &installed.definition.vendor {
+                Some(vendor) => format!("vendor {vendor} (the machine's default runtime)"),
+                None => "no vendor".to_string(),
+            };
             let agent = installed.definition.id;
-            println!("Installed {agent}: disabled, no vendor, no permissions, no budget. Edit it with `ax agent update`.");
-            if with_schedule {
-                let reference = templates::website_maintainer_schedule(&agent);
-                let saved = schedule::save(registry, reference, &who)
-                    .await
-                    .map_err(err)?;
+            println!("Installed {agent}: disabled, {vendor}, no permissions, no budget. Edit it with `ax agent update`.");
+            if let Some(schedule) = schedule {
+                let saved = schedule.map_err(err)?;
                 println!("Stored schedule {} (paused).", saved.schedule.id);
             }
             Ok(())
@@ -1121,31 +2621,17 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             no_wait,
             json,
         } => {
-            let pool = project(&session)?;
-            let run = runs::create_run(
-                registry,
-                NewRun {
-                    agent_id: id,
-                    prompt,
-                    trigger_kind: "manual".into(),
-                    trigger_ref: Some(who.clone()),
-                    vendor,
-                    accept_unenforced,
-                    ..NewRun::default()
-                },
-            )
-            .await
-            .map_err(err)?;
-            if accept_unenforced {
-                runs::audit(pool, &who, "run.accept_unenforced", &run.id, "")
-                    .await
-                    .map_err(err)?;
-            }
-            let run = if no_wait || run.state != runs::RunState::Queued {
-                run
-            } else {
-                run_to_end(&session, run).await?
-            };
+            project(&session)?;
+            let start = exec::Start::Manual(Box::new(NewRun {
+                agent_id: id,
+                prompt,
+                trigger_kind: "manual".into(),
+                trigger_ref: Some(who.clone()),
+                vendor,
+                accept_unenforced,
+                ..NewRun::default()
+            }));
+            let run = start_here(&session, start, &who, !no_wait).await?;
             if json {
                 return print_json(&run);
             }
@@ -1161,38 +2647,88 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
     }
 }
 
+/// The last fire attempt of a schedule, in words (SPEC-09 C7), and for a
+/// refused one the `Not firing: …` sentence the admin and `scheduleShow`
+/// show (U7).
+fn print_last_fire(record: &schedule::ScheduleRecord) {
+    match &record.last_fire {
+        None => println!("Last fire: none yet"),
+        Some(fire) => {
+            println!(
+                "Last fire: {} at {}{}{}",
+                fire.outcome,
+                describe::wall_time(fire.at, &record.schedule.timezone),
+                if fire.reason.is_empty() { "" } else { ": " },
+                fire.reason
+            );
+            if let Some(sentence) = &fire.not_firing {
+                println!("{sentence}");
+            }
+        }
+    }
+}
+
 pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
-    let session = open().await?;
+    let session = open(Some(schedule_access(&command))).await?;
     if let Gate::Nothing = gate(&session, Some(schedule_access(&command))).await? {
         return Ok(());
     }
+    guard(&session, &schedule_operations(&command)).await?;
     let registry = &session.registry;
     let pool = project(&session)?;
     let who = actor();
+    // The planned next fire, as `schedules` and `scheduleShow` answer it
+    // (`nextFire`, review 09 round 12): an enabled time-based schedule with
+    // none left is finished; one whose next fire cannot be worked out says
+    // so and is not finished (`nextFireError`, round 13).
     let show = |record: &schedule::ScheduleRecord| {
+        let described = describe::described(record, runs::now_ms());
         println!(
-            "{:<24} {:<8} agent {:<24} next {}",
+            "{:<24} {:<8} {:<30} {}",
             record.schedule.id,
-            if record.enabled { "active" } else { "paused" },
-            record.schedule.agent,
-            record
-                .next_run_at
-                .map(|at| at.to_string())
-                .unwrap_or_else(|| "-".into())
+            if described.finished() {
+                "finished"
+            } else if record.enabled {
+                "active"
+            } else {
+                "paused"
+            },
+            // `agent X`, or `workflow X` for a schedule that starts one.
+            record.schedule.target(),
+            if described.next_fire_error.is_some() {
+                format!("next fire {}", described.next_fire_line())
+            } else {
+                format!("next {}", described.next_fire_line())
+            }
         );
+        println!("  {}", describe::trigger(&record.schedule));
+    };
+    // A fire time in UTC and on the schedule's clock (SPEC-09 U3).
+    let both = |at: i64, zone: &str| {
+        format!(
+            "{}  {}",
+            describe::utc_iso(at),
+            describe::wall_time(at, zone)
+        )
     };
     match command {
         ScheduleCommand::List { json } => {
             let schedules = schedule::list(pool).await.map_err(err)?;
             if json {
-                return print_json(&schedules);
+                let now = runs::now_ms();
+                let described: Vec<_> = schedules
+                    .iter()
+                    .map(|record| describe::described(record, now))
+                    .collect();
+                return print_json(&described);
             }
             schedules.iter().for_each(show);
             Ok(())
         }
-        ScheduleCommand::Create { file, json } | ScheduleCommand::Update { file, json } => {
+        ScheduleCommand::Create { file, expect, json }
+        | ScheduleCommand::Update { file, expect, json } => {
             let schedule: Schedule = parse(&file)?;
-            let saved = schedule::save(registry, schedule, &who)
+            let saved = schedule::save_as(registry, schedule, &who, expect.expect()?)
                 .await
                 .map_err(err)?;
             if json {
@@ -1210,60 +2746,222 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
         ScheduleCommand::Show { id, json } => {
             let record = schedule::get(pool, &id).await.map_err(err)?;
             if json {
-                return print_json(&record);
+                return print_json(&describe::described(&record, runs::now_ms()));
             }
             show(&record);
+            let words = describe::schedule(&record.schedule);
+            if let Some(line) = &words.target {
+                println!("  {line}");
+            }
+            println!("  {}", words.overlap);
+            println!("  {}", words.missed);
+            for line in words.clock_changes.iter().chain(&words.window) {
+                println!("  {line}");
+            }
+            print_last_fire(&record);
             print!("{}", serde_yaml::to_string(&record.schedule).map_err(err)?);
             Ok(())
         }
+        ScheduleCommand::Duplicate { id, new_id, json } => {
+            let copy = schedule::duplicate(registry, &id, &new_id, &who)
+                .await
+                .map_err(err)?;
+            if json {
+                return print_json(&copy);
+            }
+            show(&copy);
+            println!(
+                "It is paused. Start it with `ax schedule resume {}`.",
+                copy.schedule.id
+            );
+            Ok(())
+        }
         ScheduleCommand::Delete { id } => {
-            schedule::delete(pool, &id, &who).await.map_err(err)?;
+            schedule::delete(registry, &id, &who).await.map_err(err)?;
             println!("Deleted {id}.");
             Ok(())
         }
         ScheduleCommand::Pause { id } => {
-            schedule::set_enabled(pool, &id, false, &who)
+            schedule::set_enabled(registry, &id, false, &who)
                 .await
                 .map_err(err)?;
             println!("{id} is paused.");
             Ok(())
         }
         ScheduleCommand::Resume { id } => {
-            let record = schedule::set_enabled(pool, &id, true, &who)
+            let record = schedule::set_enabled(registry, &id, true, &who)
                 .await
                 .map_err(err)?;
             show(&record);
             Ok(())
         }
-        ScheduleCommand::Trigger { id, json } => {
-            let run = schedule::trigger_now(registry, &id, &who)
+        ScheduleCommand::Trigger {
+            id,
+            request_id,
+            json,
+        } => {
+            // An agent run, or a workflow run of a schedule that starts a
+            // workflow (SPEC-10 U2).
+            match schedule::trigger_fired(registry, &id, &who, request_id.as_deref())
                 .await
-                .map_err(err)?;
-            if json {
-                return print_json(&run);
+                .map_err(err)?
+            {
+                schedule::Fired::Run(run) => {
+                    if json {
+                        return print_json(&run);
+                    }
+                    println!("run {} is {}", run.id, run.state.as_str());
+                }
+                schedule::Fired::Workflow(run) => {
+                    if json {
+                        return print_json(&run);
+                    }
+                    println!(
+                        "workflow run {} of {} is {}",
+                        run.id, run.workflow_id, run.state
+                    );
+                }
             }
-            println!("run {} is {}", run.id, run.state.as_str());
             Ok(())
         }
         ScheduleCommand::Next { id, count, json } => {
+            // The same bound as `scheduleNext {count}`.
+            if !(1..=100).contains(&count) {
+                return Err(format!("--count is 1 to 100, not {count}"));
+            }
+            // From the stored next fire time, as the scheduler fires; one
+            // that passed is marked overdue (the twin of `scheduleNext`).
             let record = schedule::get(pool, &id).await.map_err(err)?;
-            let times =
-                schedule::next_times(&record.schedule, runs::now_ms(), count).map_err(err)?;
+            let fires = schedule::next_fires(&record, runs::now_ms(), count).map_err(err)?;
             if json {
+                // Still the list of milliseconds: an overdue time is the one
+                // before now.
+                let times: Vec<i64> = fires.iter().map(|fire| fire.at).collect();
                 return print_json(&times);
             }
-            times.iter().for_each(|time| println!("{time}"));
+            let zone = &record.schedule.timezone;
+            // Paused: it fires when resumed, not on a pass (review 09 round 14).
+            let note = schedule::overdue_note(record.enabled);
+            for fire in &fires {
+                if fire.overdue {
+                    println!("{}  ({note})", both(fire.at, zone));
+                } else {
+                    println!("{}", both(fire.at, zone));
+                }
+            }
+            Ok(())
+        }
+        ScheduleCommand::Upcoming { days, ids, json } => {
+            if !(1..=366).contains(&days) {
+                return Err(format!("--days is 1 to 366, not {days}"));
+            }
+            let from = runs::now_ms();
+            let to = from + i64::from(days) * 86_400_000;
+            let schedules = schedule::list(pool).await.map_err(err)?;
+            let ids = (!ids.is_empty()).then_some(ids);
+            let upcoming =
+                schedule::upcoming(&schedules, from, from, to, ids.as_deref()).map_err(err)?;
+            if json {
+                return print_json(&upcoming);
+            }
+            for entry in &upcoming.entries {
+                println!(
+                    "{}  {:<24} {}{}",
+                    both(entry.at, &entry.timezone),
+                    entry.schedule_id,
+                    // `agent X`, or `workflow X` for a schedule that starts one.
+                    entry.target(),
+                    if entry.dst_shift {
+                        "  (clock change)"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            if upcoming.entries.is_empty() {
+                println!(
+                    "No active cron, interval or once schedule fires in the next {days} days."
+                );
+            }
+            // Named, while the others are listed (the twin of
+            // `scheduleUpcoming`'s `unplanned`, review 09 round 14).
+            for unplanned in &upcoming.unplanned {
+                println!("Not planned: {}", schedule::unplanned_text(unplanned));
+            }
+            if upcoming.capped {
+                println!(
+                    "More fire times fall in the window; the first {} are listed.",
+                    upcoming.cap
+                );
+            }
+            Ok(())
+        }
+        ScheduleCommand::Preview { file, count, json } => {
+            // The twin of `schedulePreview`: the checks of a save, nothing
+            // stored. The same bound as `next` and `scheduleNext {count}`.
+            if !(1..=100).contains(&count) {
+                return Err(format!("--count is 1 to 100, not {count}"));
+            }
+            let draft: Schedule = parse(&file)?;
+            schedule::validate(&draft).map_err(err)?;
+            // The checks of a save too: the workflow or agent exists
+            // (10-R11 S2), and a stored id keeps its kind (10-R13 S1).
+            schedule::check_preview(registry, &draft)
+                .await
+                .map_err(err)?;
+            let times = schedule::next_times(&draft, runs::now_ms(), count).map_err(err)?;
+            let words = describe::schedule(&draft);
+            if json {
+                let entries: Vec<serde_json::Value> = times
+                    .iter()
+                    .map(|at| {
+                        serde_json::json!({ "at": at, "atUtc": describe::utc_iso(*at),
+                            "local": describe::wall_time(*at, &draft.timezone) })
+                    })
+                    .collect();
+                return print_json(&serde_json::json!({
+                    "valid": true, "times": times, "entries": entries, "description": words,
+                }));
+            }
+            println!("valid; {} fire times ahead", times.len());
+            println!("  {}", words.text);
+            times
+                .iter()
+                .for_each(|time| println!("{}", both(*time, &draft.timezone)));
             Ok(())
         }
         ScheduleCommand::History { id, limit, json } => {
-            let found = runs::list_runs(pool, None, Some(&id), limit)
+            // The workflow runs it started, read by its id (review round 8 F1).
+            let schedule::History {
+                record,
+                runs: found,
+                workflow_runs: started,
+            } = schedule::history(pool, &id, list_limit(limit))
                 .await
                 .map_err(err)?;
             if json {
-                return print_json(&found);
+                // The shape of `scheduleHistory`.
+                return print_json(&serde_json::json!({
+                    "id": id, "runs": found, "workflowRuns": started,
+                    "lastFire": record.last_fire,
+                }));
             }
+            print_last_fire(&record);
             for run in found {
-                println!("{} {:<18} {}", run.id, run.state.as_str(), run.created_at);
+                println!(
+                    "{} {:<18} {}",
+                    run.id,
+                    run.state.as_str(),
+                    describe::utc_iso(run.created_at)
+                );
+            }
+            for run in started {
+                println!(
+                    "workflow run {} {:<10} {}",
+                    run.id,
+                    run.state,
+                    describe::utc_iso(run.created_at)
+                );
             }
             Ok(())
         }
@@ -1330,21 +3028,63 @@ pub async fn run_schedule(command: ScheduleCommand) -> Result<(), String> {
 }
 
 pub async fn run_run(command: RunCommand) -> Result<(), String> {
-    let session = open().await?;
+    let session = open(Some(run_access(&command))).await?;
     if let Gate::Nothing = gate(&session, Some(run_access(&command))).await? {
         return Ok(());
     }
+    guard(&session, &run_operations(&command)).await?;
     let pool = project(&session)?;
     let who = actor();
     match command {
-        RunCommand::List { agent, limit, json } => {
-            let found = runs::list_runs(pool, agent.as_deref(), None, limit)
+        RunCommand::List {
+            agent,
+            event,
+            correlation,
+            state,
+            trigger,
+            vendor,
+            from,
+            to,
+            query,
+            cursor,
+            limit,
+            json,
+        } => {
+            // The filters and page of MCP `runs` (SPEC-11 U6).
+            let filter = runs::RunFilter {
+                agent,
+                event,
+                correlation,
+                state,
+                trigger,
+                vendor,
+                from: from
+                    .as_deref()
+                    .map(|at| when_ms("--from", at, false))
+                    .transpose()?,
+                to: to
+                    .as_deref()
+                    .map(|at| when_ms("--to", at, true))
+                    .transpose()?,
+                text: query,
+                cursor,
+                ..runs::RunFilter::default()
+            };
+            let page = runs::list_runs_page(pool, &filter, list_limit(limit))
                 .await
                 .map_err(err)?;
+            let next = page
+                .next_cursor
+                .as_ref()
+                .map(|cursor| format!("next page: --cursor {cursor}"));
             if json {
-                return print_json(&found);
+                // The list stays an array; the next page is said beside it.
+                if let Some(next) = &next {
+                    eprintln!("{next}");
+                }
+                return print_json(&page.runs);
             }
-            for run in found {
+            for run in page.runs {
                 println!(
                     "{} {:<20} {:<24} {:<8} {}",
                     run.id,
@@ -1357,39 +3097,106 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
                     }
                 );
             }
+            if let Some(next) = next {
+                println!("{next}");
+            }
             Ok(())
         }
         RunCommand::Show { id, json } => {
-            let run = runs::get_run(pool, &id).await.map_err(err)?;
-            let events = runs::events(pool, &id).await.map_err(err)?;
+            // The detail of MCP `run` (SPEC-11 U6).
+            let detail = runs::run_detail(pool, &id).await.map_err(err)?;
             if json {
-                return print_json(&serde_json::json!({ "run": run, "events": events }));
+                return print_json(&detail);
             }
+            let run = &detail.run;
             println!(
                 "run {} of {} is {}",
                 run.id,
                 run.agent_id,
                 run.state.as_str()
             );
+            println!(
+                "  agent revision: {}",
+                run.agent_version
+                    .map_or("unknown".to_string(), |version| format!("v{version}"))
+            );
+            println!(
+                "  runtime: {}; model: {}",
+                run.vendor.as_deref().unwrap_or("unknown"),
+                run.model.as_deref().unwrap_or("the runtime's default")
+            );
+            println!(
+                "  trigger: {}{}",
+                run.trigger_kind,
+                run.trigger_ref
+                    .as_deref()
+                    .map(|reference| format!(" ({reference})"))
+                    .unwrap_or_default()
+            );
+            println!(
+                "  cost: {}",
+                match run.cost_usd {
+                    Some(cost) => format!("${cost:.4} ({})", run.cost_kind),
+                    None => "unknown".into(),
+                }
+            );
+            if let Some(reason) = &detail.blocking_reason {
+                println!("  blocked: {reason}");
+            }
+            match &detail.snapshot {
+                Some(snapshot) => println!(
+                    "  snapshot: {}{}",
+                    snapshot.hash,
+                    snapshot
+                        .manifest_id
+                        .as_deref()
+                        .map(|manifest| format!(" (manifest {manifest})"))
+                        .unwrap_or_default()
+                ),
+                None => println!("  snapshot: none"),
+            }
+            let events = detail.events.clone();
+            // What the vendor reported in its output (SPEC-06 V5).
+            if let Some(turns) = run.turns {
+                println!("  turns: {turns}");
+            }
+            if let Some(session) = &run.vendor_session {
+                println!("  vendor session: {session}");
+            }
             for event in events {
                 println!("  {} {:<20} {}", event.at, event.to, event.message);
             }
             Ok(())
         }
-        RunCommand::Logs { id, follow } => {
-            let mut after = 0;
+        RunCommand::Logs {
+            id,
+            follow,
+            after_seq,
+            limit,
+        } => {
+            if after_seq < 0 {
+                return Err("--after-seq is a log sequence number: 0 or more".into());
+            }
+            let mut after = after_seq;
             loop {
-                for line in runs::logs(pool, &id, after).await.map_err(err)? {
+                // A page as MCP `run` gives it with afterSeq and limit; when
+                // following, whether the run has finished.
+                let runs::LogTail { page, finished } =
+                    runs::log_tail(pool, &id, after, limit.map(list_limit), follow)
+                        .await
+                        .map_err(err)?;
+                for line in &page.lines {
                     after = line.seq;
                     println!("{}", line.text);
                 }
-                if !follow
-                    || runs::get_run(pool, &id)
-                        .await
-                        .map_err(err)?
-                        .state
-                        .is_finished()
-                {
+                if page.more && !follow {
+                    eprintln!("more output: --after-seq {after}");
+                    return Ok(());
+                }
+                if page.more {
+                    continue;
+                }
+                if !follow || finished == Some(true) {
                     return Ok(());
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -1419,64 +3226,146 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             println!("run {} is {}", run.id, run.state.as_str());
             Ok(())
         }
-        RunCommand::Snapshot { id } => {
-            let snapshot: Option<String> =
-                sqlx::query_scalar("SELECT snapshot FROM orch_runs WHERE id = ?1")
-                    .bind(&id)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(err)?
-                    .flatten();
+        RunCommand::Snapshot { id, json: _ } => {
+            // The sealed context manifest (SPEC-05 X20); a run from before
+            // manifests prints its snapshot. Only a missing one is "no
+            // snapshot"; any other failure is shown as it is.
+            let body = runs::sealed_body(pool, &id)
+                .await
+                .map_err(|error| match error {
+                    ax_orchestrator::Error::NotFound { .. } => format!("run {id} has no snapshot"),
+                    other => other.to_string(),
+                })?;
             println!(
                 "{}",
-                snapshot.ok_or_else(|| format!("run {id} has no snapshot"))?
+                serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?
             );
             Ok(())
         }
         RunCommand::Budget {
             max_runs_per_day,
             max_cost_per_day,
-            max_cost_per_30_days,
+            max_cost_per_month,
+            per_run_default,
+            scope,
+            target,
+            period,
+            max_runs,
+            max_cost,
+            remove,
             clear,
+            json,
         } => {
-            let mut limits = runs::period_limits(pool).await.map_err(err)?;
-            let change = clear
-                || max_runs_per_day.is_some()
-                || max_cost_per_day.is_some()
-                || max_cost_per_30_days.is_some();
-            if clear {
-                limits = runs::PeriodLimits::default();
+            // The same changes as MCP `limitsSet` (SPEC-11 U3): limits that
+            // cannot be parsed are shown, not an error, and a clear or a new
+            // set replaces them (U2).
+            let files = ax_orchestrator::ConfigFiles::new(
+                ax_utils::paths::home_dir().as_deref(),
+                Some(&session.root),
+            );
+            // The limits of before 11-B move into the budget settings once.
+            let module = session.registry.module();
+            let legacy = runs::ProjectLimitsPatch {
+                max_runs_per_day,
+                max_cost_per_day_usd: max_cost_per_day,
+                max_cost_per_month_usd: max_cost_per_month,
+                per_run_default_usd: per_run_default,
+            };
+            let change = match scope {
+                Some(scope) => {
+                    if legacy.max_runs_per_day.is_some()
+                        || legacy.max_cost_per_day_usd.is_some()
+                        || legacy.max_cost_per_month_usd.is_some()
+                    {
+                        return Err("with --scope, set the limit with --period, --max-runs, \
+                                    --max-cost and --per-run-default"
+                            .into());
+                    }
+                    let mut body = serde_json::json!({ "scope": scope });
+                    if let Some(target) = target {
+                        body["target"] = target.into();
+                    }
+                    if let Some(period) = period {
+                        body["period"] = period.into();
+                    }
+                    if clear {
+                        body["clear"] = true.into();
+                    } else if remove {
+                        body["remove"] = true.into();
+                    } else {
+                        if let Some(runs) = max_runs {
+                            body["maxRuns"] = runs.into();
+                        }
+                        if let Some(cost) = max_cost {
+                            body["maxCostUsd"] = cost.into();
+                        }
+                        if let Some(cost) = per_run_default {
+                            body["perRunDefaultUsd"] = cost.into();
+                        }
+                    }
+                    runs::LimitsChange::Body(body)
+                }
+                None => {
+                    if target.is_some()
+                        || period.is_some()
+                        || max_runs.is_some()
+                        || max_cost.is_some()
+                        || remove
+                    {
+                        return Err("--target, --period, --max-runs, --max-cost and --remove \
+                                    go with --scope"
+                            .into());
+                    }
+                    if clear || !legacy.is_empty() {
+                        runs::LimitsChange::Project {
+                            clear,
+                            patch: legacy,
+                        }
+                    } else {
+                        runs::LimitsChange::None
+                    }
+                }
+            };
+            // The change, then the report read again from the settings files.
+            let report = Box::pin(runs::limits_report(
+                &session.registry,
+                pool,
+                &files,
+                module.enabled,
+                change,
+                &who,
+            ))
+            .await
+            .map_err(err)?;
+            if json {
+                return print_json(&report);
             }
-            limits.max_runs_per_day = max_runs_per_day.or(limits.max_runs_per_day);
-            limits.max_cost_per_day_usd = max_cost_per_day.or(limits.max_cost_per_day_usd);
-            limits.max_cost_per_30_days_usd =
-                max_cost_per_30_days.or(limits.max_cost_per_30_days_usd);
-            if change {
-                runs::set_period_limits(pool, limits, &who)
-                    .await
-                    .map_err(err)?;
-            }
-            print_json(&limits)
+            println!("{}", report.text());
+            Ok(())
         }
         RunCommand::Replay {
             id,
             mode,
             vendor,
+            accept_unenforced,
             no_wait,
             json,
         } => {
-            let replay = runs::replay(&session.registry, &id, &mode, vendor, &who)
-                .await
-                .map_err(err)?;
-            let replay = if no_wait || replay.state != runs::RunState::Queued {
-                replay
-            } else {
-                run_to_end(&session, replay).await?
+            let start = exec::Start::Replay {
+                id: id.clone(),
+                mode,
+                vendor,
+                accept_unenforced,
             };
+            let replay = start_here(&session, start, &who, !no_wait).await?;
             if json {
                 return print_json(&replay);
             }
-            println!("replay {} of {id} is {}", replay.id, replay.state.as_str());
+            println!(
+                "replay {} of {id} is {} (context reproducible; the output may differ)",
+                replay.id,
+                replay.state.as_str()
+            );
             if let Some(error) = &replay.error {
                 println!("{error}");
             }
@@ -1487,8 +3376,7 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             Ok(())
         }
         RunCommand::Diff { first, second } => {
-            let a = runs::get_run(pool, &first).await.map_err(err)?;
-            let b = runs::get_run(pool, &second).await.map_err(err)?;
+            let (a, b) = runs::run_pair(pool, &first, &second).await.map_err(err)?;
             println!(
                 "{first}: {} ({})   {second}: {} ({})",
                 a.state.as_str(),
@@ -1512,24 +3400,34 @@ pub async fn run_run(command: RunCommand) -> Result<(), String> {
             lines.iter().for_each(|line| println!("{line}"));
             Ok(())
         }
-        RunCommand::Prune { days, auto_days } => {
-            if let Some(auto) = auto_days {
-                let setting = (auto > 0).then_some(auto);
-                runs::set_retention_days(pool, setting, &who)
-                    .await
-                    .map_err(err)?;
-            }
+        RunCommand::Prune {
+            days,
+            run_days,
+            auto_days,
+            auto_run_days,
+        } => {
+            let request = runs::PruneRequest {
+                auto_days,
+                auto_run_days,
+                days,
+                run_days,
+            };
+            let runs::PruneReport {
+                retention,
+                pruned,
+                pruned_runs,
+            } = runs::prune_with(pool, request, &who).await.map_err(err)?;
             let mut report = serde_json::json!({
-                "automaticAfterDays": runs::retention_days(pool).await.map_err(err)?,
+                "automaticAfterDays": retention.log_days,
+                "automaticRunsAfterDays": retention.run_days,
+                "retention": retention,
+                "audit": "never pruned automatically",
             });
-            if let Some(days) = days {
-                if days < 1 {
-                    return Err("--days is at least 1".into());
-                }
-                let pruned = runs::prune(pool, runs::now_ms() - days * 86_400_000)
-                    .await
-                    .map_err(err)?;
+            if let Some(pruned) = pruned {
                 report["pruned"] = serde_json::to_value(pruned).map_err(err)?;
+            }
+            if let Some(pruned) = pruned_runs {
+                report["prunedRuns"] = serde_json::to_value(pruned).map_err(err)?;
             }
             print_json(&report)
         }
@@ -1588,26 +3486,61 @@ pub async fn run_vendor(command: VendorCommand) -> Result<(), String> {
             Ok(())
         }
         VendorCommand::Detect { json } => {
-            let found: Vec<vendor::Detection> = vendor::adapters()
-                .iter()
-                .map(|adapter| adapter.detect(&root))
-                .collect();
+            let found = interruptible(move || vendor::detect_all(&root)).await?;
             if json {
                 return print_json(&found);
             }
             for detection in found {
+                let executable = match (&detection.executable, &detection.note) {
+                    (Some(path), _) => path.display().to_string(),
+                    (None, Some(note)) if !detection.in_catalog => note.clone(),
+                    (None, _) => "not found".into(),
+                };
+                let version = match (&detection.version_error, &detection.version) {
+                    (Some(error), _) => format!("version unknown: {error}"),
+                    (None, Some(version)) => version.clone(),
+                    (None, None) if detection.executable.is_some() => {
+                        detection.note.clone().unwrap_or_default()
+                    }
+                    (None, None) => String::new(),
+                };
                 println!(
                     "{:<12} project folder: {:<4} executable: {} {}",
                     detection.vendor,
                     if detection.configured { "yes" } else { "no" },
-                    detection
-                        .executable
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|| "not found".into()),
-                    detection.version.unwrap_or_default()
+                    executable,
+                    version
                 );
             }
-            println!("Only vendors with an adapter are probed. `ax vendor list` shows the rest.");
+            println!(
+                "CLIs are found through the ax-installer catalog. The project folder is checked only for vendors with an adapter."
+            );
+            Ok(())
+        }
+        VendorCommand::Readiness { json } => {
+            let folder = root.clone();
+            let found = interruptible(move || vendor::detect_all(&folder)).await?;
+            let registry = Registry::new(
+                ax_global_db::open_and_init(&ax_global_db::global_db_path().map_err(err)?)
+                    .await
+                    .map_err(err)?,
+                None,
+            );
+            let rows = ax_mcp::agent_editor::vendor_readiness(&registry, &found)?;
+            if json {
+                return print_json(&rows);
+            }
+            for row in rows.as_array().into_iter().flatten() {
+                let yes = |key: &str| if row[key] == true { "yes" } else { "no" };
+                println!(
+                    "{:<12} installed {:<3} runtime {:<3} runnable {:<3} matrix {:<13} authentication not checked",
+                    row["vendor"].as_str().unwrap_or_default(),
+                    yes("installed"),
+                    yes("runtime"),
+                    yes("runnable"),
+                    row["matrixRuntime"].as_str().unwrap_or_default(),
+                );
+            }
             Ok(())
         }
         VendorCommand::Capabilities { vendor: None } => print_json(&vendor::matrix().map_err(err)?),
@@ -1627,14 +3560,14 @@ pub async fn run_vendor(command: VendorCommand) -> Result<(), String> {
 
 pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
     let root = resolve_project_root(None);
-    let (WorkerCommand::List { json } | WorkerCommand::Status { json }) = command;
+    let json = match command {
+        WorkerCommand::Health { json } => return run_health(&root, json).await,
+        WorkerCommand::List { json } | WorkerCommand::Status { json } => json,
+    };
     // A status read: no database is opened.
     let module = module_source(&root).status();
-    let runtimes: Vec<vendor::Detection> = vendor::adapters()
-        .iter()
-        .map(|adapter| adapter.detect(&root))
-        .filter(|detection| detection.executable.is_some())
-        .collect();
+    let folder = root.clone();
+    let runtimes = interruptible(move || vendor::detect_runtimes(&folder)).await?;
     // The service that holds this project's lease, read without creating tables.
     let database = root.join(".ax").join("ax.db");
     let service = if database.is_file() {
@@ -1681,11 +3614,154 @@ pub async fn run_worker(command: WorkerCommand) -> Result<(), String> {
     Ok(())
 }
 
+/// `ax worker health`: the one health model (SPEC-11 U5), as MCP `health`
+/// reads it. With the module off only the module is read: no database is
+/// opened and no runtime is detected.
+async fn run_health(root: &Path, json: bool) -> Result<(), String> {
+    let module = module_source(root).status();
+    let database = root.join(".ax").join("ax.db");
+    let opened = if module.enabled && database.is_file() {
+        Some(ax_db::Database::open(&database).await.map_err(err)?)
+    } else {
+        None
+    };
+    let health = Box::pin(ax_orchestrator::health::read(
+        root,
+        &module,
+        opened.as_ref().map(|db| db.pool()),
+    ))
+    .await
+    .map_err(err)?;
+    if json {
+        return print_json(&health);
+    }
+    if health.ready {
+        println!("ready: runs can execute here");
+    } else {
+        println!("not ready:");
+        for blocker in &health.blockers {
+            println!("  - {blocker}");
+        }
+    }
+    println!(
+        "module:   {}",
+        if health.module.enabled { "on" } else { "off" }
+    );
+    let service = &health.service;
+    match service.state.as_str() {
+        "running" | "expired" => println!(
+            "service:  {} in {} ({}), heartbeat {} ms ago",
+            service.state,
+            service.owner.as_deref().unwrap_or("-"),
+            service.host.as_deref().unwrap_or("-"),
+            service.heartbeat_age_ms.unwrap_or_default()
+        ),
+        other => println!("service:  {other}"),
+    }
+    for (name, component) in &health.components {
+        println!(
+            "  {name:<12} last ok {} ago, {} failures in a row",
+            component
+                .age_ms
+                .map(|age| format!("{age} ms"))
+                .unwrap_or_else(|| "never".into()),
+            component.consecutive_failures
+        );
+    }
+    if let Some(runtimes) = &health.runtimes {
+        let names: Vec<_> = runtimes.found.iter().map(|d| d.vendor.as_str()).collect();
+        println!(
+            "runtimes: {}",
+            if names.is_empty() {
+                "none found".to_string()
+            } else {
+                names.join(", ")
+            }
+        );
+    }
+    if let Some(database) = &health.database {
+        println!(
+            "database: schema step {} of {}, {} busy errors since start, WAL {}, {}",
+            database.schema_version,
+            database.expected_version,
+            database.busy_errors,
+            database
+                .wal_bytes
+                .map(|bytes| format!("{bytes} bytes"))
+                .unwrap_or_else(|| "none".into()),
+            if database.incident.is_some() {
+                "an integrity incident is recorded"
+            } else {
+                "no integrity incident"
+            }
+        );
+    }
+    if let Some(runs) = &health.runs {
+        println!(
+            "runs:     {} in the queue ({} queued, {} retrying, {} pending), {} active, \
+             {} waiting for approval, {} blocked",
+            runs.queue_depth,
+            runs.queued,
+            runs.retrying,
+            runs.pending,
+            runs.active,
+            runs.waiting_for_approval,
+            runs.blocked
+        );
+    }
+    if let Some(on) = health.kill_switch {
+        println!("kill switch: {}", if on { "on" } else { "off" });
+    }
+    Ok(())
+}
+
+/// `ax audit`: the orchestration audit trail, newest first. The same read as
+/// the admin's `audit` action; details were redacted when they were written.
+pub async fn run_audit(limit: i64, json: bool) -> Result<(), String> {
+    let session = open(Some(Access::Read)).await?;
+    if let Gate::Nothing = gate(&session, Some(Access::Read)).await? {
+        return Ok(());
+    }
+    guard(&session, &[Operation::Read]).await?;
+    let pool = project(&session)?;
+    let entries = runs::audit_trail(pool, list_limit(limit))
+        .await
+        .map_err(err)?;
+    if json {
+        return print_json(&entries);
+    }
+    if entries.is_empty() {
+        println!("The audit trail is empty.");
+    }
+    for entry in &entries {
+        println!(
+            "{:<14} {:<16} {:<24} {:<24} {}",
+            entry.at, entry.actor, entry.action, entry.subject, entry.detail
+        );
+    }
+    Ok(())
+}
+
+/// Each problem of a workflow on its own line, on its node or edge.
+fn print_problems(title: &str, problems: &[workflow::Problem]) {
+    if problems.is_empty() {
+        return;
+    }
+    eprintln!("{title}:");
+    for problem in problems {
+        match &problem.edge {
+            Some(edge) => eprintln!("  edge {} -> {}: {}", edge.from, edge.to, problem.message),
+            None => eprintln!("  {problem}"),
+        }
+    }
+}
+
 pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
-    let session = open().await?;
+    let session = open(workflow_access(&command)).await?;
     if let Gate::Nothing = gate(&session, workflow_access(&command)).await? {
         return Ok(());
     }
+    guard(&session, &workflow_operations(&command)).await?;
     let registry = &session.registry;
     let pool = project(&session)?;
     let who = actor();
@@ -1719,21 +3795,136 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             }
             Ok(())
         }
-        WorkflowCommand::Create { file } => {
-            let flow: Workflow = parse(&file)?;
-            let id = flow.id.clone();
-            let version = workflow::save(registry, flow, &who).await.map_err(err)?;
+        WorkflowCommand::Show { id, json } => {
+            let shown = workflow::show(registry, &id).await.map_err(err)?;
+            if json {
+                return print_json(&shown);
+            }
+            let flow = &shown.workflow;
+            println!(
+                "{} v{}: {} nodes  {}",
+                flow.id,
+                shown.version,
+                flow.nodes.len(),
+                flow.name
+            );
+            for node in &flow.nodes {
+                let kind = serde_json::to_value(&node.kind)
+                    .ok()
+                    .and_then(|kind| kind["kind"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                let needs = if node.needs.is_empty() {
+                    String::new()
+                } else {
+                    format!("needs {}", node.needs.join(", "))
+                };
+                println!("  {:<24} {:<10} {needs}", node.id, kind);
+            }
+            print_problems("Problems now", &shown.problems);
+            print_problems(
+                "Keys the stored body has that ax does not know (left out; a save refuses them)",
+                &shown.unknown_keys,
+            );
+            Ok(())
+        }
+        WorkflowCommand::Create { file, expect } => {
+            // The body as written: an unknown key is refused with its path.
+            let body: serde_json::Value = parse(&file)?;
+            let id = body
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let version = workflow::save_value(registry, &body, &who, expect.expect()?)
+                .await
+                .map_err(|error| match error {
+                    ax_orchestrator::Error::Problems(problems) => {
+                        print_problems("Problems", &problems);
+                        format!("{id} was not stored: {}", problem_count(problems.len()))
+                    }
+                    other => err(other),
+                })?;
             println!("{id} is at v{version}.");
             Ok(())
         }
-        WorkflowCommand::Validate { file } => {
-            let flow: Workflow = parse(&file)?;
-            let order = workflow::validate(&flow).map_err(err)?;
-            println!("{} is valid. Order: {}", flow.id, order.join(", "));
+        WorkflowCommand::History { id, json } => {
+            let revisions = workflow::revisions(pool, &id).await.map_err(err)?;
+            if json {
+                return print_json(&revisions);
+            }
+            for revision in revisions {
+                println!(
+                    "v{:<4} {:<16} {}",
+                    revision.version, revision.actor, revision.created_at
+                );
+            }
             Ok(())
         }
-        WorkflowCommand::Run { id, input, json } => {
-            let run = workflow::start(registry, &id, &input, &who)
+        WorkflowCommand::Restore {
+            id,
+            version,
+            based_on,
+        } => {
+            let written = workflow::restore(registry, &id, version, based_on, &who)
+                .await
+                .map_err(|error| match error {
+                    ax_orchestrator::Error::Problems(problems) => {
+                        print_problems("Problems", &problems);
+                        format!(
+                            "v{version} of {id} was not restored: {}",
+                            problem_count(problems.len())
+                        )
+                    }
+                    other => err(other),
+                })?;
+            println!("{id} is at v{written} with the body of v{version}.");
+            Ok(())
+        }
+        WorkflowCommand::Delete { id } => {
+            workflow::delete(pool, &id, &who).await.map_err(err)?;
+            println!("Deleted {id}; its runs stay.");
+            Ok(())
+        }
+        WorkflowCommand::Validate { file, json } => {
+            // Every problem at once, the agents' included (SPEC-10 U4), as
+            // MCP `workflowValidate`.
+            let body: serde_json::Value = parse(&file)?;
+            let problems = workflow::check(registry, &body).await.map_err(err)?;
+            if problems.is_empty() {
+                let flow: Workflow = serde_json::from_value(body).map_err(err)?;
+                let order = workflow::validate(&flow).map_err(err)?;
+                if json {
+                    return print_json(
+                        &serde_json::json!({ "valid": true, "order": order, "problems": [] }),
+                    );
+                }
+                println!("{} is valid. Order: {}", flow.id, order.join(", "));
+                return Ok(());
+            }
+            if json {
+                print_json(&serde_json::json!({ "valid": false, "problems": problems }))?;
+            } else {
+                print_problems("Problems", &problems);
+            }
+            Err(format!(
+                "{file} is not valid: {}",
+                problem_count(problems.len())
+            ))
+        }
+        WorkflowCommand::Run {
+            id,
+            input,
+            inputs,
+            json,
+        } => {
+            let inputs = match inputs.as_deref() {
+                None => serde_json::Map::new(),
+                Some(text) => match serde_json::from_str(text) {
+                    Ok(serde_json::Value::Object(values)) => values,
+                    _ => return Err("--inputs is a JSON object of input values".to_string()),
+                },
+            };
+            let run = workflow::start_with(registry, &id, &input, &inputs, &who)
                 .await
                 .map_err(err)?;
             if json {
@@ -1744,13 +3935,9 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             Ok(())
         }
         WorkflowCommand::Status { run, json } => {
-            // Off, the status is only read: moving it on could start a run.
-            let run = if registry.module().enabled {
-                workflow::advance(registry, &run).await
-            } else {
-                workflow::status(pool, &run).await
-            }
-            .map_err(err)?;
+            // A read (gated `Read`), as MCP `workflowRun`: moving the run on
+            // could start a node, which is the service's work (SPEC-10 G15).
+            let run = workflow::status(pool, &run).await.map_err(err)?;
             if json {
                 return print_json(&run);
             }
@@ -1764,13 +3951,50 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
             show(&run);
             Ok(())
         }
+        WorkflowCommand::Reject { run, node, reason } => {
+            let run = workflow::reject_node(registry, &run, &node, &who, &reason)
+                .await
+                .map_err(err)?;
+            show(&run);
+            Ok(())
+        }
+        WorkflowCommand::Retry { run, node } => {
+            let run = workflow::retry_node(registry, &run, &node, &who)
+                .await
+                .map_err(err)?;
+            show(&run);
+            Ok(())
+        }
+        WorkflowCommand::Templates { json } => {
+            let all = workflow::templates();
+            if json {
+                return print_json(&all);
+            }
+            for template in all {
+                println!("{:<24} {}", template.id, template.description);
+            }
+            Ok(())
+        }
+        WorkflowCommand::Template(WorkflowTemplateCommand::Install { id, new_id }) => {
+            let installed = workflow::install_template(registry, &id, new_id.as_deref(), &who)
+                .await
+                .map_err(err)?;
+            println!(
+                "Installed workflow {} from template {id} at v{}.",
+                installed.id, installed.version
+            );
+            for schedule in &installed.schedules {
+                println!("Stored schedule {schedule} (paused).");
+            }
+            Ok(())
+        }
         WorkflowCommand::Cancel { run } => {
             let run = workflow::cancel(registry, &run, &who).await.map_err(err)?;
             show(&run);
             Ok(())
         }
-        WorkflowCommand::History { id, limit, json } => {
-            let runs = workflow::history(pool, id.as_deref(), limit)
+        WorkflowCommand::Runs { id, limit, json } => {
+            let runs = workflow::history(pool, id.as_deref(), list_limit(limit))
                 .await
                 .map_err(err)?;
             if json {
@@ -1783,10 +4007,13 @@ pub async fn run_workflow(command: WorkflowCommand) -> Result<(), String> {
 }
 
 pub async fn run_event(command: EventCommand) -> Result<(), String> {
-    let session = open().await?;
+    let session = open(Some(event_access(&command))).await?;
     if let Gate::Nothing = gate(&session, Some(event_access(&command))).await? {
         return Ok(());
     }
+    // The cause of an event is the run this process is part of, found from
+    // its token, its run id or its process group (SPEC-05 X14).
+    let identity = guard(&session, &event_operations(&command)).await?;
     let pool = project(&session)?;
     match command {
         EventCommand::Emit {
@@ -1798,14 +4025,16 @@ pub async fn run_event(command: EventCommand) -> Result<(), String> {
         } => {
             let payload: serde_json::Value =
                 serde_json::from_str(&payload).map_err(|error| format!("--payload: {error}"))?;
-            let event = events::emit(
+            // From outside ax: a reserved type is refused and the source is
+            // marked external (SPEC-09 U6).
+            let event = events::emit_external(
                 pool,
                 NewEvent {
                     r#type,
                     source,
                     payload,
                     dedupe_key: key,
-                    causation_run: std::env::var("AX_RUN_ID").ok(),
+                    causation_run: identity.run_id().map(str::to_string),
                 },
             )
             .await
@@ -1816,26 +4045,290 @@ pub async fn run_event(command: EventCommand) -> Result<(), String> {
             println!("event {} ({}) recorded", event.id, event.r#type);
             Ok(())
         }
-        EventCommand::List { limit, json } => {
-            let found = events::list(pool, limit).await.map_err(err)?;
+        EventCommand::List {
+            r#type,
+            outcome,
+            correlation,
+            from_run,
+            limit,
+            json,
+        } => {
+            let query = events::EventQuery {
+                r#type,
+                outcome,
+                correlation,
+                from_run,
+                limit: list_limit(limit),
+            };
+            let found = events::query(pool, &query).await.map_err(err)?;
             if json {
                 return print_json(&found);
             }
-            for event in found {
+            for summary in found {
+                let event = &summary.event;
                 println!(
-                    "{} {:<20} {:<10} depth {} {}",
+                    "{} {} {:<20} {:<10} depth {} correlation {}: {}",
                     event.id,
+                    describe::utc_iso(event.at),
                     event.r#type,
-                    event.source,
+                    summary.source_label,
                     event.depth,
-                    if event.processed {
-                        "handled"
-                    } else {
-                        "waiting"
-                    }
+                    event.correlation_id,
+                    summary.outcome_summary
                 );
             }
             Ok(())
         }
+        EventCommand::Show { id, json } => {
+            let detail = events::detail(pool, &id).await.map_err(err)?;
+            if json {
+                return print_json(&detail);
+            }
+            let event = &detail.event;
+            println!(
+                "event {} ({}) from {} at {}",
+                event.id,
+                event.r#type,
+                detail.source_label,
+                describe::utc_iso(event.at)
+            );
+            println!(
+                "  correlation {}, depth {}{}",
+                event.correlation_id,
+                event.depth,
+                match (&event.causation_run, &event.origin_agent) {
+                    (Some(run), Some(agent)) => format!(", caused by run {run} of {agent}"),
+                    (Some(run), None) => format!(", caused by run {run}"),
+                    _ => String::new(),
+                }
+            );
+            println!("  payload: {}", event.payload);
+            if detail.rows.is_empty() {
+                println!("  No schedule listens for {}.", event.r#type);
+            }
+            for row in &detail.rows {
+                println!(
+                    "  {:<24} {:<12} {}{}",
+                    row.schedule_id,
+                    row.outcome,
+                    row.reason,
+                    // A workflow schedule's run is a workflow run (10-R11 S3),
+                    // named once: not again after a reason that names it (10-R16 S1).
+                    row.run_note()
+                        .map(|run| format!(" ({run})"))
+                        .unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+        EventCommand::Types { json } => {
+            let types = events::types();
+            if json {
+                return print_json(&types);
+            }
+            for known in &types.types {
+                println!("{:<16} {}", known.r#type, known.description);
+            }
+            println!("{:<16} {}", "custom.*", types.custom);
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod call_sites {
+    use super::*;
+    use clap::{CommandFactory, Parser};
+
+    /// The orchestration commands as `ax` mounts them.
+    #[derive(Parser)]
+    #[command(name = "ax")]
+    struct Cli {
+        #[command(subcommand)]
+        command: Top,
+    }
+
+    #[derive(clap::Subcommand)]
+    enum Top {
+        #[command(subcommand)]
+        Agent(AgentCommand),
+        #[command(subcommand)]
+        Schedule(ScheduleCommand),
+        #[command(subcommand)]
+        Run(RunCommand),
+        #[command(subcommand)]
+        Event(EventCommand),
+        #[command(subcommand)]
+        Workflow(WorkflowCommand),
+        #[command(subcommand)]
+        Vendor(VendorCommand),
+        #[command(subcommand)]
+        Worker(WorkerCommand),
+        Audit {
+            #[arg(long, default_value_t = 50)]
+            limit: i64,
+            #[arg(long)]
+            json: bool,
+        },
+    }
+
+    /// The gate each command asks, as its `run_*` function asks it.
+    fn gate(top: &Top) -> (Option<Access>, Vec<Operation>) {
+        match top {
+            Top::Agent(command) => (agent_access(command), agent_operations(command)),
+            Top::Schedule(command) => {
+                (Some(schedule_access(command)), schedule_operations(command))
+            }
+            Top::Run(command) => (Some(run_access(command)), run_operations(command)),
+            Top::Event(command) => (Some(event_access(command)), event_operations(command)),
+            Top::Workflow(command) => (workflow_access(command), workflow_operations(command)),
+            // These open no orchestration store and pass no gate.
+            Top::Vendor(_) | Top::Worker(_) => (None, Vec::new()),
+            Top::Audit { .. } => (Some(Access::Read), vec![Operation::Read]),
+        }
+    }
+
+    /// The leaf commands under `command`, as `agent create`.
+    fn leaves(command: &clap::Command, prefix: &str, found: &mut Vec<String>) {
+        let mut any = false;
+        for sub in command.get_subcommands() {
+            if sub.get_name() == "help" {
+                continue;
+            }
+            any = true;
+            let path = if prefix.is_empty() {
+                sub.get_name().to_string()
+            } else {
+                format!("{prefix} {}", sub.get_name())
+            };
+            leaves(sub, &path, found);
+        }
+        if !any && !prefix.is_empty() {
+            found.push(prefix.to_string());
+        }
+    }
+
+    /// The leaf command a parsed line names.
+    fn named(matches: &clap::ArgMatches) -> String {
+        let mut path = Vec::new();
+        let mut at = matches;
+        while let Some((name, sub)) = at.subcommand() {
+            path.push(name.to_string());
+            at = sub;
+        }
+        path.join(" ")
+    }
+
+    /// SPEC-12 V9: every command the CLI accepts has a row in the
+    /// call-site table, and every row names a command.
+    #[test]
+    fn every_command_has_a_call_site() {
+        let mut commands = Vec::new();
+        leaves(&Cli::command(), "", &mut commands);
+        let missing: Vec<&String> = commands
+            .iter()
+            .filter(|command| !CLI_CALL_SITES.iter().any(|site| site.command == *command))
+            .collect();
+        let unknown: Vec<&str> = CLI_CALL_SITES
+            .iter()
+            .map(|site| site.command)
+            .filter(|command| !commands.iter().any(|known| known == command))
+            .collect();
+        let unnamed: Vec<&str> = CLI_CALL_SITES
+            .iter()
+            .filter(|site| site.service.trim().is_empty())
+            .map(|site| site.command)
+            .collect();
+        assert!(
+            unnamed.is_empty(),
+            "rows without a service function: {unnamed:?}"
+        );
+        assert!(
+            missing.is_empty() && unknown.is_empty(),
+            "commands without a call-site row: {missing:?}; rows of no command: {unknown:?}"
+        );
+    }
+
+    /// SPEC-12 V9: each row's example parses to its command, and the gate
+    /// the command asks is the row's.
+    #[test]
+    fn each_row_is_the_gate_its_command_asks() {
+        for site in CLI_CALL_SITES {
+            let line: Vec<&str> = std::iter::once("ax")
+                .chain(site.example.iter().copied())
+                .collect();
+            let matches = Cli::command()
+                .try_get_matches_from(&line)
+                .unwrap_or_else(|error| panic!("{line:?}: {error}"));
+            assert_eq!(named(&matches), site.command, "{line:?}");
+            let parsed = Cli::try_parse_from(&line).expect("parsed above");
+            let (access, operations) = gate(&parsed.command);
+            assert_eq!(access, site.access, "{line:?}: access");
+            assert_eq!(operations, site.operations, "{line:?}: operations");
+        }
+    }
+
+    /// SPEC-12 V9: the CLI runs no SQL of its own.
+    #[test]
+    fn the_cli_holds_no_sql() {
+        let source = include_str!("orch.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+        const MARKS: &[&str] = &[
+            "sqlx::query",
+            "query_as(",
+            "query_scalar(",
+            ".execute(",
+            ".fetch_one(",
+            ".fetch_all(",
+            ".fetch_optional(",
+            "\"SELECT ",
+            "\"INSERT ",
+            "\"UPDATE ",
+            "\"DELETE ",
+            "\"WITH ",
+            "\"PRAGMA ",
+        ];
+        let found: Vec<&str> = code
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .filter(|line| MARKS.iter().any(|mark| line.contains(mark)))
+            .collect();
+        assert!(found.is_empty(), "SQL in the CLI: {found:?}");
+    }
+
+    /// 11-P3: user help names no slice of the plan (such as `11-B`).
+    #[test]
+    fn orchestration_help_names_no_slice() {
+        let mut found = Vec::new();
+        fn walk(command: &mut clap::Command, path: &str, found: &mut Vec<String>) {
+            let help = command.render_long_help().to_string();
+            let bytes = help.as_bytes();
+            for (at, window) in bytes.windows(4).enumerate() {
+                let slice = window[0].is_ascii_digit()
+                    && window[1].is_ascii_digit()
+                    && window[2] == b'-'
+                    && window[3].is_ascii_uppercase()
+                    && bytes
+                        .get(at + 4)
+                        .is_none_or(|next| !next.is_ascii_alphanumeric())
+                    && (at == 0 || !bytes[at - 1].is_ascii_alphanumeric());
+                if slice {
+                    found.push(format!("{path}: {}", String::from_utf8_lossy(window)));
+                }
+            }
+            let names: Vec<String> = command
+                .get_subcommands()
+                .map(|sub| sub.get_name().to_string())
+                .collect();
+            for name in names {
+                if let Some(sub) = command.find_subcommand_mut(&name) {
+                    walk(sub, &format!("{path} {name}"), found);
+                }
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        walk(&mut command, "ax", &mut found);
+        assert!(found.is_empty(), "help that names a slice: {found:?}");
     }
 }

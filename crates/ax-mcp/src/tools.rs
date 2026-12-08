@@ -22,6 +22,28 @@ use crate::tool_schemas::{
 
 pub struct ToolHandler;
 
+/// The run this process works for and what the attributable tables hold
+/// now, or `None` outside a run. Only a process that carries a run's
+/// variables (`AX_RUN_TOKEN`, `AX_RUN_ID`) is asked, so the owner's own
+/// server pays nothing; the run is then confirmed by the gate (its token,
+/// its process group, or an active run's id).
+#[cfg(feature = "orchestration")]
+async fn run_write_window(
+    pool: &sqlx::SqlitePool,
+) -> Option<(String, ax_orchestrator::sources::WriteWindow)> {
+    if std::env::var_os(ax_orchestrator::gate::TOKEN_VAR).is_none()
+        && std::env::var_os("AX_RUN_ID").is_none()
+    {
+        return None;
+    }
+    let identity = ax_orchestrator::gate::detect_local(Some(pool)).await;
+    let run = identity.run_id()?.to_string();
+    let window = ax_orchestrator::sources::WriteWindow::open(pool)
+        .await
+        .ok()?;
+    Some((run, window))
+}
+
 impl ToolHandler {
     pub async fn list_tools(project_has_policy: bool) -> Value {
         let mut tools = vec![explore_tool()];
@@ -56,7 +78,32 @@ impl ToolHandler {
             .collect()
     }
 
+    /// Run one tool. In an MCP server an agent run started, what the call
+    /// writes to specs, plans, approvals and memory is attributed to that
+    /// run, so the events it causes cannot trigger its own agent again
+    /// (SPEC-09 C5).
+    #[cfg(feature = "orchestration")]
     pub async fn call_tool(ax: &mut Ax, name: &str, params: Value) -> Result<Value, String> {
+        let window = run_write_window(ax.db_pool()).await;
+        // Boxed: the tool futures are large, and holding one inline next to
+        // the write window deepens every caller's stack.
+        let result = Box::pin(Self::dispatch_tool(ax, name, params)).await;
+        if let Some((run, window)) = window {
+            if let Err(error) = window.attribute(ax.db_pool(), &run).await {
+                tracing::warn!("the writes of run {run} were not attributed: {error}");
+            }
+        }
+        result
+    }
+
+    /// Run one tool. Built without the `orchestration` feature there are no
+    /// agent runs, so no write is attributed to one.
+    #[cfg(not(feature = "orchestration"))]
+    pub async fn call_tool(ax: &mut Ax, name: &str, params: Value) -> Result<Value, String> {
+        Box::pin(Self::dispatch_tool(ax, name, params)).await
+    }
+
+    async fn dispatch_tool(ax: &mut Ax, name: &str, params: Value) -> Result<Value, String> {
         crate::request_context::validate(ax.project_root(), &params)?;
         if matches!(name, "ax_preflight" | "ax_session") {
             register_chat_session(ax.project_root(), &params).await;
@@ -94,7 +141,14 @@ impl ToolHandler {
             "ax_budget" => budget_tool(ax, params).await,
             "ax_offline" => crate::offline_tool::offline_tool(ax, params).await,
             "ax_logs" => logs_tool(ax, params).await,
-            "ax_settings" => crate::settings_tool::settings_tool(ax.project_root(), &params),
+            #[cfg(feature = "orchestration")]
+            "ax_settings" => {
+                // An MCP server an agent run started is part of that run.
+                let identity = ax_orchestrator::gate::detect_local(Some(ax.db_pool())).await;
+                crate::settings_tool::settings_tool_as(ax.project_root(), &params, &identity)
+            }
+            #[cfg(not(feature = "orchestration"))]
+            "ax_settings" => crate::settings_tool::settings_tool_local(ax.project_root(), &params),
             "ax_index" => index_tool(ax, params).await,
             "ax_sync" => sync_tool(ax).await,
             "ax_lsp" => lsp_tool(ax, params).await,
@@ -600,6 +654,9 @@ async fn budget_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         "note": "Ax did not block a provider API call. deny is advice for an integration that asked.",
         "settings": budget_settings_json(&settings, root),
         "month": ax_usage::budget_month_json(&snapshot),
+        // The orchestration limits per scope (SPEC-11 U3); with the module
+        // off no orchestrator database is opened.
+        "orchestration": crate::orchestration_budget(root).await,
     }))
 }
 
@@ -1093,6 +1150,136 @@ fn resolve_preflight_cwd(ax: &Ax, params: &Value) -> Result<PathBuf, String> {
 }
 
 async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    preflight_as(ax, params, None).await
+}
+
+/// What one agent run asks of the preflight engine (agent-orchestration-overhaul
+/// SPEC-05 X19): the rules, skills, specs and plans its agent names, which
+/// memories it takes, and its token budget.
+#[derive(Debug, Clone, Default)]
+pub struct RunSelectors {
+    pub rules: Vec<String>,
+    pub skills: Vec<String>,
+    pub specs: Vec<String>,
+    pub plans: Vec<String>,
+    /// Only memories with one of these tags, when any are named.
+    pub memory_tags: Vec<String>,
+    pub memory_max_items: Option<usize>,
+    pub max_tokens: u32,
+    /// Add what the preflight engine matches by the task text (rules,
+    /// skills, memories). Off by default (SPEC-08 C1): a run then receives
+    /// what the agent names and the team's always-apply rules.
+    pub matching: bool,
+    /// `memory.scopes` names no `project`: no project memory is read.
+    pub skip_project_memory: bool,
+}
+
+/// The context of one agent run, built by the preflight engine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunContext {
+    pub text: String,
+    pub matched_rules: Vec<String>,
+    pub matched_skills: Vec<String>,
+    pub budget: Value,
+}
+
+/// Build an agent run's context with the engine behind `ax_preflight`. It
+/// runs without a chat: no session, cache, memory or neural state is read
+/// for a chat or written, so an interactive session's preflight is unchanged
+/// (SPEC-05 X19, X22). An error is returned, never an empty context.
+pub async fn run_context(
+    ax: &mut Ax,
+    task: &str,
+    selectors: &RunSelectors,
+) -> Result<RunContext, String> {
+    let out = preflight_as(ax, json!({ "prompt": task }), Some(selectors)).await?;
+    if let Some(error) = out.get("policyError").and_then(Value::as_str) {
+        return Err(format!("policy: {error}"));
+    }
+    let names = |key: &str, field: &str| -> Vec<String> {
+        out[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item[field].as_str().map(str::to_string))
+            .collect()
+    };
+    Ok(RunContext {
+        text: out["inject"].as_str().unwrap_or_default().to_string(),
+        matched_rules: names("rules", "id"),
+        matched_skills: names("skills", "name"),
+        budget: out["contextBudget"].clone(),
+    })
+}
+
+/// The enabled, kept memories carrying one of `tags`, newest first: an
+/// agent's memory selector without the task text (SPEC-08 C1).
+async fn tagged_memories(
+    pool: &sqlx::SqlitePool,
+    tags: &[String],
+) -> Result<Vec<ax_memory::MemoryMatch>, String> {
+    let mut found = Vec::new();
+    each_kept_memory(pool, |row| {
+        if row.tags.iter().any(|tag| tags.contains(tag)) {
+            found.push(ax_memory::MemoryMatch {
+                memory: row,
+                score: 0.0,
+                why: None,
+            });
+        }
+    })
+    .await?;
+    Ok(found)
+}
+
+/// Every enabled, kept memory, newest first, read page by page so none is
+/// lost behind the newest page (review 08-2, 08-3). The run's tag selection
+/// and the editor's tag picker both read them this way.
+pub(crate) async fn each_kept_memory(
+    pool: &sqlx::SqlitePool,
+    mut visit: impl FnMut(ax_memory::MemoryRow),
+) -> Result<(), String> {
+    let filter = ax_memory::store::MemoryListFilter {
+        enabled: Some(true),
+        scope: ax_memory::store::MemoryScope::Kept,
+        ..Default::default()
+    };
+    const PAGE: usize = 1000;
+    let mut offset = 0;
+    loop {
+        let (rows, _) = ax_memory::store::list_filtered(pool, &filter, PAGE, offset)
+            .await
+            .map_err(|e| format!("memories: {e}"))?;
+        let last = rows.len() < PAGE;
+        offset += rows.len();
+        rows.into_iter().for_each(&mut visit);
+        if last {
+            return Ok(());
+        }
+    }
+}
+
+/// The latest body of a spec or a plan the agent names.
+async fn named_document(ax: &Ax, table: &str, id: &str) -> Result<String, String> {
+    let (revisions, key) = match table {
+        "specs" => ("spec_revisions", "spec_id"),
+        _ => ("plan_revisions", "plan_id"),
+    };
+    let query =
+        format!("SELECT body FROM {revisions} WHERE {key} = ?1 ORDER BY version DESC LIMIT 1");
+    sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(query))
+        .bind(id)
+        .fetch_optional(ax.db_pool())
+        .await
+        .map_err(|e| format!("{table} {id}: {e}"))?
+        .ok_or_else(|| format!("{table} {id} not found"))
+}
+
+async fn preflight_as(
+    ax: &mut Ax,
+    params: Value,
+    run: Option<&RunSelectors>,
+) -> Result<Value, String> {
     // Per-stage timings: `timings` in the reply, `preflight.<stage>`
     // percentiles in `ax_status.performance`, and a warning naming the slowest
     // stages when a preflight takes longer than `perf::SLOW_CALL`.
@@ -1150,7 +1337,13 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     // Resilient memory: import a bounded batch of offline spool events
     // (`.ax/offline`) first, so what an agent wrote while ax was unreachable
     // is recalled in this preflight. It never fails preflight.
-    let offline = offline_sync_report(ax).await;
+    // An agent run's context build imports no offline work: that is the
+    // interactive preflight's job (SPEC-05 X22).
+    let offline = if run.is_none() {
+        offline_sync_report(ax).await
+    } else {
+        None
+    };
     stages.lap("offline_sync");
     // Durable memories ride along with the policy inject. Failures here must
     // never break preflight — memories are additive context.
@@ -1178,6 +1371,87 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 }
             }
             policy_rows = Some((rules, skills));
+        }
+    }
+    if let Some(run) = run.filter(|run| !run.matching) {
+        // Matching off (SPEC-08 C1): nothing found by the task text. Only
+        // the team's always-apply rules and skills stay; a CRITICAL rule is
+        // here only because its trigger, glob or a link from a recalled
+        // memory matched, so it goes too. Memories come from the agent's
+        // tags only.
+        result.rules.retain(|r| r.always_apply);
+        result.skills.retain(|s| s.always_apply);
+        memories = if run.memory_tags.is_empty() {
+            Vec::new()
+        } else {
+            tagged_memories(ax.db_pool(), &run.memory_tags).await?
+        };
+    }
+    if let Some(run) = run {
+        // The rules and skills the agent names are part of its context
+        // whether or not the task text matches them.
+        if !run.rules.is_empty() || !run.skills.is_empty() {
+            let (rules, skills) = match policy_rows.take() {
+                Some(rows) => rows,
+                None => ax.policy_rows().await.map_err(|e| e.to_string())?,
+            };
+            for id in &run.rules {
+                if let Some(matched) = result.rules.iter_mut().find(|r| &r.id == id) {
+                    matched.always_apply = true;
+                    continue;
+                }
+                let row = rules
+                    .iter()
+                    .find(|r| &r.id == id)
+                    .ok_or_else(|| format!("rule {id} not found"))?;
+                result.rules.push(ax_policy::types::MatchedRule {
+                    id: row.id.clone(),
+                    level: row.level.clone(),
+                    score: 0,
+                    reason: "agent".into(),
+                    // Named by the agent: delivered with the required policy,
+                    // never cut by the budget.
+                    always_apply: true,
+                    body: row.body.clone(),
+                    properties: row.properties.clone(),
+                });
+            }
+            for name in &run.skills {
+                if let Some(matched) = result.skills.iter_mut().find(|s| &s.name == name) {
+                    matched.always_apply = true;
+                    continue;
+                }
+                let row = skills
+                    .iter()
+                    .find(|s| &s.name == name)
+                    .ok_or_else(|| format!("skill {name} not found"))?;
+                result.skills.push(ax_policy::types::MatchedSkill {
+                    name: row.name.clone(),
+                    score: 0,
+                    reason: "agent".into(),
+                    description: row.description.clone(),
+                    body: row.body.clone(),
+                    always_apply: true,
+                    properties: row.properties.clone(),
+                });
+            }
+            policy_rows = Some((rules, skills));
+        }
+        if !run.memory_tags.is_empty() {
+            memories.retain(|m| {
+                m.memory
+                    .tags
+                    .iter()
+                    .any(|tag| run.memory_tags.contains(tag))
+            });
+        }
+        if let Some(max) = run.memory_max_items {
+            memories.truncate(max);
+        }
+        // `memory.scopes` without `project`: the project's memories are not
+        // read (no machine-wide memory store exists).
+        if run.skip_project_memory {
+            memories.clear();
         }
     }
     stages.lap("links");
@@ -1245,11 +1519,27 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     ) {
         optional_blocks.push(block);
     }
-    optional_blocks.extend(memory_blocks(ax, &prompt, &files, &memories).await);
+    // The archive hint is found by the prompt: not for a run with matching off.
+    let archive = run.is_none_or(|run| run.matching);
+    optional_blocks.extend(memory_blocks(ax, &prompt, &files, &memories, archive).await);
     stages.lap("memory_blocks");
-    optional_blocks.extend(turn_history_block(ax, &prompt, &files).await);
+    if run.is_none() {
+        optional_blocks.extend(turn_history_block(ax, &prompt, &files).await);
+    }
     stages.lap("turn_history");
-    if ax_memory::is_history_question(&prompt) {
+    if let Some(run) = run {
+        for (table, kind, ids) in [("specs", "spec", &run.specs), ("plans", "plan", &run.plans)] {
+            for id in ids {
+                let body = named_document(ax, table, id).await?;
+                optional_blocks.push(ax_usage::ContextBlock {
+                    id: format!("{kind}:{id}"),
+                    class: ax_usage::ContextClass::HighValue,
+                    text: format!("## {kind} {id}\n\n{body}"),
+                });
+            }
+        }
+    }
+    if run.is_none() && ax_memory::is_history_question(&prompt) {
         if !inject.is_empty() {
             inject.push('\n');
         }
@@ -1272,38 +1562,43 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     }
 
     stages.lap("review_language");
-    session_context(
-        ax,
-        &params,
-        session_delivered.as_ref(),
-        &mut delivered,
-        &mut inject,
-        &mut optional_blocks,
-    )
-    .await;
-    stages.lap("session_context");
+    // A run has no chat: no session notes, no chat-bound spec and no budget
+    // notice of an interactive session.
+    if run.is_none() {
+        session_context(
+            ax,
+            &params,
+            session_delivered.as_ref(),
+            &mut delivered,
+            &mut inject,
+            &mut optional_blocks,
+        )
+        .await;
+        stages.lap("session_context");
 
-    let spec_text =
-        ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat_of(&params)).await;
-    stages.lap("spec");
-    if !spec_text.is_empty() {
-        if !inject.is_empty() {
-            inject.push('\n');
-        }
-        inject.push_str(&ax_section("spec", &spec_text));
-    }
-
-    if let Ok((decision, text)) = ax_usage::budget_check(Some(ax.project_root())).await {
-        if decision != "allow" && !text.is_empty() {
+        let spec_text =
+            ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat_of(&params))
+                .await;
+        stages.lap("spec");
+        if !spec_text.is_empty() {
             if !inject.is_empty() {
                 inject.push('\n');
             }
-            inject.push_str(&text);
+            inject.push_str(&ax_section("spec", &spec_text));
+        }
+
+        if let Ok((decision, text)) = ax_usage::budget_check(Some(ax.project_root())).await {
+            if decision != "allow" && !text.is_empty() {
+                if !inject.is_empty() {
+                    inject.push('\n');
+                }
+                inject.push_str(&text);
+            }
         }
     }
 
     stages.lap("budget_check");
-    let has_directive = detect_directive(&prompt);
+    let has_directive = run.is_none() && detect_directive(&prompt);
 
     // When the prompt carries a durable directive, build the rule proposal
     // right here so the agent has it in hand (no extra round-trip) and can go
@@ -1363,7 +1658,10 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let (ice_context, ice_error) = source_context(ax, &params, &prompt, &files, &result).await;
     stages.lap("source_context");
     let settings = ax_usage::load_settings(Some(ax.project_root()));
-    let budget = settings.context_budget_tokens;
+    let budget = match run {
+        Some(run) => Some(run.max_tokens),
+        None => settings.context_budget_tokens,
+    };
     let reserve = settings
         .context_memory_tokens
         .unwrap_or(ax_usage::MEMORY_RESERVE_TOKENS);
@@ -1454,12 +1752,20 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
         }
     }
     stages.lap("policy_rows");
-    if let Some(block) =
-        crate::neural_tool::predicted_block(ax.project_root(), ax.db_pool(), &prompt).await
-    {
-        blocks.push(block);
+    // The neural ranker records its totals; a run leaves it alone.
+    let neural = run.is_none();
+    if neural {
+        if let Some(block) =
+            crate::neural_tool::predicted_block(ax.project_root(), ax.db_pool(), &prompt).await
+        {
+            blocks.push(block);
+        }
     }
-    let ranked = crate::neural_tool::maybe_reorder(ax.project_root(), &prompt, &mut blocks);
+    let ranked = if neural {
+        crate::neural_tool::maybe_reorder(ax.project_root(), &prompt, &mut blocks)
+    } else {
+        None
+    };
     stages.lap("neural");
     out = match &ranked {
         Some(outcome) => crate::context_budget::finish_with_neural(
@@ -1499,9 +1805,13 @@ async fn preflight(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if let Some(offline) = offline {
         out["offline"] = offline;
     }
-    let timings = stages.finish();
-    crate::verbose::push_line(format!("preflight timings {timings}"));
-    out["timings"] = timings;
+    // A run's context build is not an interactive preflight: it adds no
+    // `preflight.*` timings.
+    if run.is_none() {
+        let timings = stages.finish();
+        crate::verbose::push_line(format!("preflight timings {timings}"));
+        out["timings"] = timings;
+    }
     Ok(out)
 }
 
@@ -1639,6 +1949,7 @@ async fn memory_blocks(
     prompt: &str,
     files: &[String],
     memories: &[ax_memory::MemoryMatch],
+    archive: bool,
 ) -> Vec<ax_usage::ContextBlock> {
     let mut blocks = Vec::new();
     if !memories.is_empty() {
@@ -1659,19 +1970,23 @@ async fn memory_blocks(
                 block.len()
             ));
         }
-        let archive_hits = ax_memory::search(
-            ax.db_pool(),
-            &ax_memory::SearchRequest {
-                query: prompt.to_string(),
-                cue: None,
-                id: None,
-                depth: ax_memory::Depth::Archive,
-                files: files.to_vec(),
-                limit: 5,
-            },
-        )
-        .await
-        .unwrap_or_default();
+        let archive_hits = if !archive {
+            Vec::new()
+        } else {
+            ax_memory::search(
+                ax.db_pool(),
+                &ax_memory::SearchRequest {
+                    query: prompt.to_string(),
+                    cue: None,
+                    id: None,
+                    depth: ax_memory::Depth::Archive,
+                    files: files.to_vec(),
+                    limit: 5,
+                },
+            )
+            .await
+            .unwrap_or_default()
+        };
         if !archive_hits.is_empty() {
             let cues: Vec<String> = archive_hits
                 .iter()
@@ -3093,11 +3408,137 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
     Ok(json!({ "text": text, "agents": rows, "unmanaged": unmanaged, "problems": problems }))
 }
 
+/// What `ax_policy_manage` refuses in a frontmatter before it maps it: a scope
+/// other than project and a root id. `agentValidate {item}` refuses the same
+/// (review 08-2).
+pub fn save_shape_problem(frontmatter: &serde_json::Value) -> Option<String> {
+    if frontmatter
+        .get("scope")
+        .is_some_and(|s| !s.is_null() && s.as_str() != Some("project"))
+    {
+        return Some("only project scope can be saved here".into());
+    }
+    if frontmatter.get("rootId").is_some_and(|v| !v.is_null())
+        || frontmatter.get("root_id").is_some_and(|v| !v.is_null())
+    {
+        return Some("rootId is not accepted; only project scope can be saved".into());
+    }
+    None
+}
+
+/// The orchestration checks around a change of a policy agent: the run gate
+/// (SPEC-05 X13), the orchestration rules of a save (SPEC-04 R3), the audit
+/// of its grants (X15) and what still runs it (R11).
+#[cfg(feature = "orchestration")]
+mod agent_checks {
+    pub use crate::orchestration_host::{
+        agent_usages, audit_policy_grants, check_policy_agent, grants_of, project_agent_stored,
+    };
+
+    pub async fn gate(
+        pool: &sqlx::SqlitePool,
+        action: &str,
+        enabled: Option<bool>,
+    ) -> Result<(), String> {
+        use ax_orchestrator::gate::{self, Operation};
+        let operation = match (action, enabled) {
+            ("set_enabled", Some(true)) => Operation::EnableAgent,
+            ("set_enabled", _) => Operation::DisableAgent,
+            _ => Operation::ChangeAgent,
+        };
+        let identity = gate::detect_local(Some(pool)).await;
+        gate::check(Some(pool), &identity, operation)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn changed(id: &str, current: i64, based_on: i64) -> String {
+        ax_orchestrator::Error::Changed {
+            kind: "agent".into(),
+            id: id.to_string(),
+            current,
+            based_on,
+        }
+        .to_string()
+    }
+}
+
+/// Built without the `orchestration` feature (SPEC-12 V8) there is no agent
+/// run to gate, no orchestration store to check, audit or ask for usages: a
+/// policy agent is checked by the policy engine alone.
+#[cfg(not(feature = "orchestration"))]
+mod agent_checks {
+    use std::path::Path;
+
+    pub async fn gate(
+        _pool: &sqlx::SqlitePool,
+        _action: &str,
+        _enabled: Option<bool>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub async fn check_policy_agent(
+        _pool: &sqlx::SqlitePool,
+        _root: &Path,
+        _frontmatter: &ax_policy::AgentFrontmatter,
+        _body: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// No grants are kept without the module.
+    pub struct NoGrants;
+
+    pub async fn grants_of(_pool: &sqlx::SqlitePool, _root: &Path, _id: &str) -> NoGrants {
+        NoGrants
+    }
+
+    pub async fn audit_policy_grants(
+        _pool: &sqlx::SqlitePool,
+        _root: &Path,
+        _id: &str,
+        _before: &NoGrants,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub async fn project_agent_stored(
+        _pool: &sqlx::SqlitePool,
+        _root: &Path,
+        _id: &str,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    pub async fn agent_usages(
+        _pool: &sqlx::SqlitePool,
+        _root: &Path,
+        _id: &str,
+    ) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    pub fn changed(id: &str, current: i64, based_on: i64) -> String {
+        format!("conflict: agent {id} is at version {current}; the save was based on version {based_on}. Reload it and compare")
+    }
+}
+
 /// `ax_policy_manage` with `kind: "agent"`: the same actions as for a rule or
 /// a skill, and `import` for a file found in the IDE folder.
 async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value, String> {
     let root = ax.project_root().to_path_buf();
     let pool = ax.db_pool().clone();
+    // The orchestration gate holds here too (SPEC-05 X13): an MCP server an
+    // agent run started is part of that run, and a run changes no agent.
+    if action != "get" {
+        agent_checks::gate(
+            &pool,
+            action,
+            params.get("enabled").and_then(Value::as_bool),
+        )
+        .await?;
+    }
     let id_param = || -> Result<String, String> {
         let id = params
             .get("id")
@@ -3124,7 +3565,9 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
     match action {
         "get" => {
             let id = id_param()?;
-            let agent = ax_policy::get_agent(&pool, &root, &id)
+            // The version an edit starts from (`basedOn`, SPEC-08 U10), read
+            // with the text under one lock (review 08-2).
+            let (agent, version) = ax_policy::get_agent_versioned(&pool, &root, &id)
                 .await?
                 .ok_or_else(|| format!("agent not found: {id}"))?;
             Ok(json!({
@@ -3132,6 +3575,7 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
                 "ok": true,
                 "kind": "agent",
                 "id": id,
+                "version": version,
                 "item": agent.item_json(),
                 "export": ax_policy::agent_export_state(&root, &agent),
             }))
@@ -3146,35 +3590,64 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
                 .get("body")
                 .and_then(Value::as_str)
                 .ok_or("item.body is required")?;
-            if fm
-                .get("scope")
-                .is_some_and(|s| !s.is_null() && s.as_str() != Some("project"))
-            {
-                return Err("only project scope can be saved here".into());
-            }
-            if fm.get("rootId").is_some_and(|v| !v.is_null())
-                || fm.get("root_id").is_some_and(|v| !v.is_null())
-            {
-                return Err("rootId is not accepted; only project scope can be saved".into());
+            if let Some(problem) = save_shape_problem(fm) {
+                return Err(problem);
             }
             let frontmatter = ax_policy::AgentFrontmatter::from_json(fm)?;
             let id = frontmatter.name.clone();
             // The same rules as the orchestration interfaces (SPEC-04 R3).
-            crate::orchestration_host::check_policy_agent(&pool, &root, &frontmatter, body).await?;
+            agent_checks::check_policy_agent(&pool, &root, &frontmatter, body).await?;
+            let grants_before = agent_checks::grants_of(&pool, &root, &id).await;
             // `basedOn`: the version the caller read; a save on an older one
             // is a conflict (SPEC-04 R6), checked under the writer's lock.
-            let saved = match params.get("basedOn").filter(|v| !v.is_null()) {
-                Some(based_on) => {
-                    let based_on = based_on
-                        .as_i64()
-                        .ok_or("basedOn must be a version number")?;
-                    ax_policy::save_agent_based_on(&pool, &root, frontmatter, body, based_on)
-                        .await?
-                }
-                None => ax_policy::save_agent(&pool, &root, frontmatter, body).await?,
+            // `create: true`: the id must be free (`exists`, SPEC-08 U10).
+            let create = match params.get("create") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(create)) => *create,
+                Some(_) => return Err("create is true or false".into()),
             };
+            let based_on = match params.get("basedOn").filter(|v| !v.is_null()) {
+                Some(based_on) => Some(
+                    based_on
+                        .as_i64()
+                        .ok_or("basedOn must be a version number")?,
+                ),
+                None => None,
+            };
+            if create && based_on.is_some() {
+                return Err("create and basedOn cannot be used together: create makes a new id, basedOn changes a stored one".into());
+            }
+            if create && agent_checks::project_agent_stored(&pool, &root, &id).await? {
+                return Err(format!(
+                    "exists: agent {id} is stored already; choose another id"
+                ));
+            }
+            let saved = match (create, based_on) {
+                (true, _) => ax_policy::save_agent_based_on(&pool, &root, frontmatter, body, 0)
+                    .await
+                    .map_err(|error| match ax_policy::parse_version_conflict(&error) {
+                        Some(_) => {
+                            format!("exists: agent {id} is stored already; choose another id")
+                        }
+                        None => error,
+                    })?,
+                (false, Some(based_on)) => {
+                    ax_policy::save_agent_based_on(&pool, &root, frontmatter, body, based_on)
+                        .await
+                        .map_err(|error| match ax_policy::parse_version_conflict(&error) {
+                            Some((current, based_on)) => {
+                                agent_checks::changed(&id, current, based_on)
+                            }
+                            None => error,
+                        })?
+                }
+                (false, None) => ax_policy::save_agent(&pool, &root, frontmatter, body).await?,
+            };
+            agent_checks::audit_policy_grants(&pool, &root, &id, &grants_before).await?;
             let verb = if saved.created { "created" } else { "updated" };
-            Ok(answer(format!("agent {id} {verb}"), &id, Some(&saved)))
+            let mut out = answer(format!("agent {id} {verb}"), &id, Some(&saved));
+            out["version"] = json!(saved.version);
+            Ok(out)
         }
         "set_enabled" => {
             let id = id_param()?;
@@ -3191,7 +3664,7 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
         "delete" => {
             let id = id_param()?;
             // Nothing may lose the agent it runs (SPEC-04 R11).
-            let usages = crate::orchestration_host::agent_usages(&pool, &root, &id).await?;
+            let usages = agent_checks::agent_usages(&pool, &root, &id).await?;
             if !usages.is_empty() {
                 return Err(format!(
                     "agent {id} is still used by {}; change or remove those first",
@@ -3228,16 +3701,12 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             if ax_policy::is_valid_agent_name(&id) && !ax_policy::reached_through_link(&root, &id) {
                 if let Ok(text) = std::fs::read_to_string(&file) {
                     let (frontmatter, body) = ax_policy::parse_agent(&text)?;
-                    crate::orchestration_host::check_policy_agent(
-                        &pool,
-                        &root,
-                        &frontmatter,
-                        &body,
-                    )
-                    .await?;
+                    agent_checks::check_policy_agent(&pool, &root, &frontmatter, &body).await?;
                 }
             }
+            let grants_before = agent_checks::grants_of(&pool, &root, &id).await;
             let saved = ax_policy::import_agent(&pool, &root, &id).await?;
+            agent_checks::audit_policy_grants(&pool, &root, &id, &grants_before).await?;
             Ok(answer(format!("agent {id} imported"), &id, Some(&saved)))
         }
         other => Err(format!(
@@ -3333,6 +3802,20 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
     {
         return Err("rootId is not accepted; only project scope can be managed".into());
     }
+    // `create` and `basedOn` are checks of an agent save only: anywhere else
+    // they are refused, so a caller never believes one was applied (review 08-3).
+    let agent_save = kind.is_none() && action == "save";
+    for key in ["create", "basedOn"] {
+        if !agent_save && params.get(key).is_some_and(|v| !v.is_null()) {
+            return Err(format!(
+                "{key} is not an argument of {action} for kind {}; only an agent save takes it",
+                params
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            ));
+        }
+    }
     // An agent has its own store; a rule and a skill share the one below.
     let Some(kind) = kind else {
         return agent_manage(ax, action, &params).await;
@@ -3371,16 +3854,8 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .ok_or("item.body is required")?
                 .to_string();
-            if fm
-                .get("scope")
-                .is_some_and(|s| !s.is_null() && s.as_str() != Some("project"))
-            {
-                return Err("only project scope can be saved here".into());
-            }
-            if fm.get("rootId").is_some_and(|v| !v.is_null())
-                || fm.get("root_id").is_some_and(|v| !v.is_null())
-            {
-                return Err("rootId is not accepted; only project scope can be saved".into());
+            if let Some(problem) = save_shape_problem(fm) {
+                return Err(problem);
             }
             // The id and any external source file are checked like every caller's.
             let id = checked_caller_paths(&store, kind, fm).await?;
@@ -4150,9 +4625,20 @@ fn session_filter(params: &Value) -> Result<ax_usage::SessionFilter, String> {
 /// as empty.
 async fn session_spec_links(
     pool: &sqlx::SqlitePool,
-) -> std::collections::HashMap<String, (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)> {
-    let mut out: std::collections::HashMap<String, (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)> =
-        std::collections::HashMap::new();
+) -> std::collections::HashMap<
+    String,
+    (
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    ),
+> {
+    let mut out: std::collections::HashMap<
+        String,
+        (
+            std::collections::BTreeSet<String>,
+            std::collections::BTreeSet<String>,
+        ),
+    > = std::collections::HashMap::new();
     for (sql, is_plan) in [
         ("SELECT session_id, spec_id FROM spec_session_links", false),
         ("SELECT session_id, spec_id FROM spec_bindings", false),
@@ -4162,7 +4648,10 @@ async fn session_spec_links(
         ),
         ("SELECT session_id, plan_id FROM plan_revisions", true),
     ] {
-        let Ok(rows) = sqlx::query_as::<_, (String, String)>(sql).fetch_all(pool).await else {
+        let Ok(rows) = sqlx::query_as::<_, (String, String)>(sql)
+            .fetch_all(pool)
+            .await
+        else {
             continue;
         };
         for (session, id) in rows {
@@ -4182,7 +4671,10 @@ async fn session_spec_links(
 fn session_passes(
     record: &ax_usage::SessionRecord,
     filter: &ax_usage::SessionFilter,
-    links: Option<&(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)>,
+    links: Option<&(
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    )>,
 ) -> bool {
     let rest = ax_usage::SessionFilter {
         spec_id: None,
@@ -4192,11 +4684,14 @@ fn session_passes(
     if !ax_usage::matches_filter(record, &rest) {
         return false;
     }
-    let linked = |wanted: &Option<String>, own: &Option<String>, set: Option<&std::collections::BTreeSet<String>>| {
+    let linked = |wanted: &Option<String>,
+                  own: &Option<String>,
+                  set: Option<&std::collections::BTreeSet<String>>| {
         let Some(wanted) = wanted else {
             return true;
         };
-        own.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(wanted))
+        own.as_deref()
+            .is_some_and(|o| o.eq_ignore_ascii_case(wanted))
             || set.is_some_and(|s| s.iter().any(|x| x.eq_ignore_ascii_case(wanted)))
     };
     linked(&filter.spec_id, &record.spec_id, links.map(|l| &l.0))
@@ -4210,7 +4705,11 @@ fn registry_turns_json(turns: &[ax_usage::TurnRecord]) -> Vec<Value> {
         .rev()
         .take(SESSION_TURNS_MAX)
         .map(|turn| {
-            let status = if turn.state == "open" { "active" } else { "finished" };
+            let status = if turn.state == "open" {
+                "active"
+            } else {
+                "finished"
+            };
             let mut item = json!({
                 "id": format!("turn-{}", turn.seq),
                 "turnId": turn.turn_id,
@@ -4235,7 +4734,8 @@ fn registry_turns_json(turns: &[ax_usage::TurnRecord]) -> Vec<Value> {
             }
             if let Some(memory) = &turn.memory_id {
                 item["memoryId"] = json!(memory);
-                item["memories"] = json!([{ "id": memory, "kind": "turn", "title": "Turn memory" }]);
+                item["memories"] =
+                    json!([{ "id": memory, "kind": "turn", "title": "Turn memory" }]);
             }
             if let Some(agent_turn) = &turn.agent_turn_id {
                 item["agentTurnId"] = json!(agent_turn);
@@ -4250,7 +4750,10 @@ fn put_registry_fields(
     item: &mut Value,
     record: &ax_usage::SessionRecord,
     registered: bool,
-    links: Option<&(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)>,
+    links: Option<&(
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    )>,
 ) {
     item["status"] = json!(record.status.as_str());
     item["source"] = json!(record.source);
@@ -4272,8 +4775,10 @@ fn put_registry_fields(
     if record.agent.is_some() && item.get("agent").is_none() {
         item["agent"] = json!(record.agent);
     }
-    let mut specs: std::collections::BTreeSet<String> = links.map(|l| l.0.clone()).unwrap_or_default();
-    let mut plans: std::collections::BTreeSet<String> = links.map(|l| l.1.clone()).unwrap_or_default();
+    let mut specs: std::collections::BTreeSet<String> =
+        links.map(|l| l.0.clone()).unwrap_or_default();
+    let mut plans: std::collections::BTreeSet<String> =
+        links.map(|l| l.1.clone()).unwrap_or_default();
     specs.extend(record.spec_id.clone());
     plans.extend(record.plan_id.clone());
     if !specs.is_empty() {
@@ -4406,7 +4911,8 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             // The registry holds every session from its creation on, completed ones too;
             // the older stores are merged in so nothing listed before disappears.
             let filter = session_filter(&params)?;
-            let registry = ax_usage::list_sessions(&root, &ax_usage::SessionFilter::default()).await?;
+            let registry =
+                ax_usage::list_sessions(&root, &ax_usage::SessionFilter::default()).await?;
             let records: std::collections::HashMap<&str, &ax_usage::SessionRecord> = registry
                 .iter()
                 .map(|r| (r.session_id.as_str(), r))
@@ -4526,7 +5032,12 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                         &fallback
                     }
                 };
-                put_registry_fields(&mut item, record, registered.is_some(), links.get(&entry.id));
+                put_registry_fields(
+                    &mut item,
+                    record,
+                    registered.is_some(),
+                    links.get(&entry.id),
+                );
                 // A provisional title: the first prompt the MCP hook recorded.
                 if item.get("title").is_none() {
                     if let Some(title) = mcp_turns.last().and_then(|t| t.title.clone()) {
@@ -4814,7 +5325,9 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let calls = ax_usage::session_calls(&id).await?;
             Ok(session_context_until_json(&calls, until))
         }
-        other => Err(format!("unknown action {other}: use list, get, context, end, resume, doctor or repair")),
+        other => Err(format!(
+            "unknown action {other}: use list, get, context, end, resume, doctor or repair"
+        )),
     }
 }
 
