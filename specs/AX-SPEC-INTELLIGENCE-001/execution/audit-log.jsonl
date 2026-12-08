@@ -168,3 +168,4 @@
 {"ts":"2026-12-08T08:20:00Z","event":"plan.approved","phase":"P13","owner_decisions":["OD-35"]}
 {"ts":"2026-12-08T09:00:00Z","event":"rebase.checkpoint","main":"78a25916","result":"not contained: 205 commits (agent orchestration overhaul, PR #493/#495); merged","commits":["55dfa13f","9d44e15e"],"conflicts":13,"workflows":"manual-only on both sides","carried":["M01: intelligence background jobs run in orchestration_host, which is behind the orchestration feature; a build with intelligence but without orchestration has no job scheduler","M02: the unrecorded check runs before pinned_client in remote/server.rs","merge not compiled until the combined build (OD-33)"]}
 {"ts":"2026-12-08T09:00:00Z","event":"round.integrated","round":"P13-R01","commits":["7fdeb380"]}
+{"ts":"2026-12-08T11:00:00Z","event":"round.integrated","round":"P13-R02..R05","commits":["92f69dfc","1a09f18b","450639d5","92b0be13"]}
