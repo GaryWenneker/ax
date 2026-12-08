@@ -1121,3 +1121,65 @@ async fn a_view_without_a_generation_row_is_an_error_not_a_hit() {
         .unwrap();
     assert!(IndexView::of_project(&pool).await.is_err());
 }
+
+// ---------- P14-R08: purge clears the project's reply caches ----------
+
+#[tokio::test]
+async fn other_projects_caches_survive() {
+    let a = Fixture::new().await;
+    let b = Fixture::new().await;
+    let body = node_body();
+    let a_id = a
+        .store("c1", "ax_node", &args(), &body)
+        .await
+        .expect("stored in a");
+    // Both projects' entries live in one usage database, as on one machine.
+    let b_id = store_reply(
+        &a.pool,
+        b.root(),
+        "c1",
+        Reply {
+            tool: "ax_node",
+            args: &args(),
+            body: &body,
+        },
+        &IndexView::from_hashes(b.index()),
+        2_000_000,
+    )
+    .await
+    .unwrap()
+    .expect("stored in b");
+    assert_ne!(a_id, b_id, "cache ids are project-scoped");
+    assert!(a.lookup("c1", "ax_node", &args()).await.is_some());
+
+    let cleared = crate::context_cache::clear_project_reply_caches_with(&a.pool, a.root())
+        .await
+        .unwrap();
+    assert_eq!(
+        cleared,
+        crate::context_cache::ReplyCachesCleared {
+            context_rows: 1,
+            reuse_rows: 1,
+        }
+    );
+    assert!(a.lookup("c1", "ax_node", &args()).await.is_none());
+    assert!(a.context("c1").await.is_none());
+    assert!(load_project_body(&a.pool, a.root(), &a_id).await.is_err());
+
+    let kept = lookup(&a.pool, b.root(), "c1", "ax_node", &args())
+        .await
+        .expect("the other project keeps its reuse entry");
+    assert_eq!(kept.hit.id, b_id);
+    assert_eq!(
+        load_project_body(&a.pool, b.root(), &b_id).await.unwrap(),
+        body
+    );
+    let again = crate::context_cache::clear_project_reply_caches_with(&a.pool, a.root())
+        .await
+        .unwrap();
+    assert_eq!(
+        again,
+        crate::context_cache::ReplyCachesCleared::default(),
+        "a second clear finds nothing"
+    );
+}

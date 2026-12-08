@@ -75,10 +75,11 @@ pub use cli_session::{
     detect_cli_agent, mint_cli_session_id, process_binding, process_session, CliBinding,
 };
 pub use context_cache::{
-    cache_enabled, cache_project_reply, cache_threshold, expand_project_cached, format_catalog,
-    format_session_ledger, note_session_event, project_scope, project_session_activity,
-    session_ledger, spawn_note_session_event, stash_project_text, tool_chunks_from_jsonl,
-    CacheOutcome, CatalogEntry, ExpandPage, ProjectSessionActivity, StashReceipt,
+    cache_enabled, cache_project_reply, cache_threshold, clear_project_reply_caches,
+    expand_project_cached, format_catalog, format_session_ledger, note_session_event,
+    project_scope, project_session_activity, session_ledger, spawn_note_session_event,
+    stash_project_text, tool_chunks_from_jsonl, CacheOutcome, CatalogEntry, ExpandPage,
+    ProjectSessionActivity, ReplyCachesCleared, StashReceipt,
 };
 pub use context_export::{
     load_export_input, validate_context_export, CoverageReport, DecisionInput, ExportBundle,

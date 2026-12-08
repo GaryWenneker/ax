@@ -438,6 +438,27 @@ fn scope(conversation: &str, root: &Path) -> String {
     )
 }
 
+/// Delete every reuse entry of one project (`project` is its [`project_scope`]),
+/// whatever the conversation, replica conversations included. The match is on
+/// the separator plus the whole scope, as in [`scope`], so a project whose path
+/// ends with this one keeps its entries. Returns the rows removed.
+///
+/// [`project_scope`]: crate::context_cache::project_scope
+pub(crate) async fn clear_project_reuse_rows(
+    conn: &mut sqlx::SqliteConnection,
+    project: &str,
+) -> Result<u64, String> {
+    sqlx::query(
+        "DELETE FROM mcp_reuse_cache
+         WHERE substr(conversation, -length(?1) - 1) = char(31) || ?1",
+    )
+    .bind(project)
+    .execute(&mut *conn)
+    .await
+    .map(|done| done.rows_affected())
+    .map_err(|e| e.to_string())
+}
+
 fn args_summary(args: &Value) -> String {
     canonical_args(args)
         .chars()

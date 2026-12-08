@@ -3250,6 +3250,21 @@ async fn spec_approve(ax: &mut Ax, mut params: Value) -> Result<Value, String> {
     Ok(ax_usage::approve_from_json(ax.db_pool(), &membership, params).await)
 }
 
+/// After a memory purge, drop this project's cached replies: a cached reply may
+/// quote the purged memory, and both cache tables are replicated (P14 decision
+/// 11). The purge already happened, so a failure here is reported in the
+/// answer, not returned as an error. Call-log previews and verbose logs keep
+/// their own retention.
+async fn clear_reply_caches_after_purge(root: &std::path::Path) -> Value {
+    match ax_usage::clear_project_reply_caches(root).await {
+        Ok(cleared) => json!({
+            "contextRows": cleared.context_rows,
+            "reuseRows": cleared.reuse_rows,
+        }),
+        Err(error) => json!({ "error": error }),
+    }
+}
+
 async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if params.get("action").and_then(Value::as_str) == Some("status") {
         let operation = operation_id(&params).ok_or("operationId required for action=status")?;
@@ -3292,6 +3307,15 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
         let purged = ax_memory::purge_memory(ax.db_pool(), id)
             .await
             .map_err(|e| e.to_string())?;
+        if purged {
+            let caches = clear_reply_caches_after_purge(ax.project_root()).await;
+            return Ok(json!({
+                "ok": true,
+                "id": id,
+                "purged": true,
+                "replyCachesCleared": caches,
+            }));
+        }
         return Ok(json!({ "ok": purged, "id": id, "purged": purged }));
     }
     let body = params
@@ -5392,11 +5416,13 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             if !purged {
                 return Err(format!("memory not found: {id}"));
             }
+            let caches = clear_reply_caches_after_purge(ax.project_root()).await;
             Ok(json!({
                 "text": format!("Memory {id} forgotten."),
                 "ok": true,
                 "memoryId": id,
                 "forgotten": true,
+                "replyCachesCleared": caches,
             }))
         }
         other => Err(format!(
@@ -8442,6 +8468,109 @@ mod tests {
                     .is_err(),
                 "{tool} {args}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_purge_clears_reply_caches() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let root = ax.project_root().to_path_buf();
+        let other_root = other.path().to_path_buf();
+        let usage = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(std::env::var("AX_USAGE_DB").expect("isolated usage db")),
+        )
+        .await
+        .unwrap();
+        let reuse_rows = |project: std::path::PathBuf| {
+            let usage = usage.clone();
+            async move {
+                let (count,): (i64,) =
+                    sqlx::query_as("SELECT COUNT(*) FROM mcp_reuse_cache WHERE conversation = ?")
+                        .bind(format!("chat\u{1f}{}", ax_usage::project_scope(&project)))
+                        .fetch_one(&usage)
+                        .await
+                        .unwrap();
+                count
+            }
+        };
+
+        for (n, (tool, action)) in [("ax_remember", "purge"), ("ax_memory_manage", "forget")]
+            .into_iter()
+            .enumerate()
+        {
+            let secret = format!("rotate the staging key on Fridays, case {n}");
+            let stored = ToolHandler::call_tool(
+                &mut ax,
+                "ax_remember",
+                json!({"title": format!("Key rotation {n}"), "body": secret, "kind": "decision"}),
+            )
+            .await
+            .expect("remember");
+            let memory = stored["structuredContent"]["id"]
+                .as_str()
+                .or_else(|| stored["id"].as_str())
+                .expect("memory id")
+                .to_string();
+            // A reply that quoted the memory, in this project and in another one.
+            let reply = format!("# Recall\n{secret}\n");
+            let mine = ax_usage::stash_project_text(&root, Some("ax_recall"), &reply)
+                .await
+                .unwrap();
+            let theirs = ax_usage::stash_project_text(&other_root, Some("ax_recall"), &reply)
+                .await
+                .unwrap();
+            for (project, cache_id) in [(&root, &mine.id), (&other_root, &theirs.id)] {
+                sqlx::query(
+                    "INSERT OR REPLACE INTO mcp_reuse_cache
+                     (reuse_key, conversation, tool, args_summary, cache_id, body_bytes,
+                      original_tokens, files_json, turn, created_at)
+                     VALUES (?, ?, 'ax_recall', '{}', ?, 1, 1, '[]', 0, 1)",
+                )
+                .bind(format!("key-{n}-{cache_id}"))
+                .bind(format!("chat\u{1f}{}", ax_usage::project_scope(project)))
+                .bind(cache_id)
+                .execute(&usage)
+                .await
+                .unwrap();
+            }
+            assert_eq!(reuse_rows(root.clone()).await, 1);
+
+            let answer =
+                ToolHandler::call_tool(&mut ax, tool, json!({"action": action, "id": memory}))
+                    .await
+                    .expect("purge");
+            let answer = answer.get("structuredContent").unwrap_or(&answer);
+            let cleared = &answer["replyCachesCleared"];
+            assert!(cleared["contextRows"].as_u64().unwrap() >= 1, "{answer}");
+            assert_eq!(cleared["reuseRows"], 1, "{answer}");
+
+            assert!(
+                ax_usage::expand_project_cached(&root, &mine.id, 0, None)
+                    .await
+                    .is_err(),
+                "{tool}: the purged memory's reply must be gone"
+            );
+            assert_eq!(reuse_rows(root.clone()).await, 0, "{tool}");
+            let (quoting,): (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM mcp_context_cache WHERE project = ? AND body LIKE ?",
+            )
+            .bind(ax_usage::project_scope(&root))
+            .bind(format!("%{secret}%"))
+            .fetch_one(&usage)
+            .await
+            .unwrap();
+            assert_eq!(quoting, 0, "{tool}");
+
+            let kept = ax_usage::expand_project_cached(&other_root, &theirs.id, 0, None)
+                .await
+                .expect("another project's reply survives");
+            assert!(kept.text.contains(&secret));
+            assert_eq!(reuse_rows(other_root.clone()).await, n as i64 + 1);
         }
     }
 

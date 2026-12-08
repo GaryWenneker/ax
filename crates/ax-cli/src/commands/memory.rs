@@ -18,6 +18,25 @@ pub struct RememberArgs {
     pub json: bool,
 }
 
+/// After a memory purge, drop this project's cached replies: a cached reply may
+/// quote the purged memory, and both cache tables are replicated (P14 decision
+/// 11). The purge already happened, so a failure is reported, not returned.
+/// Call-log previews and verbose logs keep their own retention.
+async fn clear_reply_caches_after_purge(root: &std::path::Path, json: bool) -> serde_json::Value {
+    match ax_usage::clear_project_reply_caches(root).await {
+        Ok(cleared) => serde_json::json!({
+            "contextRows": cleared.context_rows,
+            "reuseRows": cleared.reuse_rows,
+        }),
+        Err(error) => {
+            if !json {
+                eprintln!("warning: could not clear the reply caches: {error}");
+            }
+            serde_json::json!({ "error": error })
+        }
+    }
+}
+
 pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
     let RememberArgs {
         text,
@@ -81,11 +100,17 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         let purged = ax_memory::purge_memory(ax.db_pool(), &id)
             .await
             .map_err(|e| e.to_string())?;
+        let caches = if purged {
+            Some(clear_reply_caches_after_purge(ax.project_root(), json).await)
+        } else {
+            None
+        };
         if json {
-            println!(
-                "{}",
-                serde_json::json!({ "ok": purged, "id": id, "purged": purged })
-            );
+            let mut answer = serde_json::json!({ "ok": purged, "id": id, "purged": purged });
+            if let Some(caches) = caches {
+                answer["replyCachesCleared"] = caches;
+            }
+            println!("{answer}");
         } else if purged {
             println!("Purged {id}");
         } else {
@@ -525,6 +550,10 @@ pub async fn run_prune_file_changes(apply: bool, json: bool) -> Result<(), Strin
         ax_memory::prune_excluded_file_changes(ax.db_pool(), &mut excluded, apply, &mut progress)
             .await
             .map_err(|e| e.to_string())?;
+    // These memories were purged too, so their cached replies go as well.
+    if !report.dry_run && report.purged > 0 {
+        clear_reply_caches_after_purge(ax.project_root(), json).await;
+    }
     ax_usage::log_memory(
         Some(&root),
         format!(

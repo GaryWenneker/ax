@@ -572,6 +572,49 @@ pub(crate) async fn store_project_body(
     Ok(())
 }
 
+/// Rows removed from one project's reply caches by [`clear_project_reply_caches`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReplyCachesCleared {
+    /// Rows removed from `mcp_context_cache` (stubbed replies and stashed text).
+    pub context_rows: u64,
+    /// Rows removed from `mcp_reuse_cache` (per-conversation reuse entries).
+    pub reuse_rows: u64,
+}
+
+/// Delete every reply this project's context and reuse caches hold. A memory
+/// purge calls it: a cached reply may quote the purged memory, and both tables
+/// are replicated, so a row left behind would be sent to peers again. Rows
+/// imported from a replica of this project carry this project's scope and go
+/// too. Other projects' rows and legacy rows without a project are untouched.
+/// These are caches only: the next call recomputes its reply.
+pub async fn clear_project_reply_caches(
+    root: &std::path::Path,
+) -> Result<ReplyCachesCleared, String> {
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    clear_project_reply_caches_with(&pool, root).await
+}
+
+/// [`clear_project_reply_caches`] on a given pool, in one transaction.
+pub(crate) async fn clear_project_reply_caches_with(
+    pool: &SqlitePool,
+    root: &std::path::Path,
+) -> Result<ReplyCachesCleared, String> {
+    let project = project_scope(root);
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let reuse_rows = crate::reuse_cache::clear_project_reuse_rows(&mut *tx, &project).await?;
+    let context_rows = sqlx::query("DELETE FROM mcp_context_cache WHERE project = ?1")
+        .bind(&project)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(ReplyCachesCleared {
+        context_rows,
+        reuse_rows,
+    })
+}
+
 /// Record one session event in the session index. The body is never stored
 /// here: a reply that went inline has no cache id (its tokens count as
 /// inline), and a stubbed reply passes the id it was already stored under.
@@ -1364,5 +1407,111 @@ mod tests {
             }
         }
         assert_eq!(rebuilt, body);
+    }
+
+    async fn reuse_row(pool: &SqlitePool, key: &str, conversation: &str, cache_id: &str) {
+        sqlx::query(
+            "INSERT INTO mcp_reuse_cache
+             (reuse_key, conversation, tool, args_summary, cache_id, body_bytes,
+              original_tokens, files_json, turn, created_at)
+             VALUES (?, ?, 'ax_recall', '{}', ?, 1, 1, '[]', 0, 1)",
+        )
+        .bind(key)
+        .bind(conversation)
+        .bind(cache_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn rows_quoting(pool: &SqlitePool, text: &str) -> (i64, i64) {
+        let pattern = format!("%{text}%");
+        let context: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM mcp_context_cache WHERE body LIKE ?")
+                .bind(&pattern)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        let reuse: (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM mcp_reuse_cache r
+             JOIN mcp_context_cache c ON c.id = r.cache_id WHERE c.body LIKE ?",
+        )
+        .bind(&pattern)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        (context.0, reuse.0)
+    }
+
+    #[tokio::test]
+    async fn purge_clears_project_reply_caches_only() {
+        let (dir, pool, _guard) = temp_usage_db().await;
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let (a_scope, b_scope) = (project_scope(&a), project_scope(&b));
+        let secret = "purged memory: rotate the staging key on Fridays";
+        let reply = format!("# Recall\n{secret}\n");
+
+        // A's own reply, a reply copied in from a replica of A, B's reply and a
+        // legacy row without a project, all quoting the memory.
+        let a_id = project_cache_id(&a, &reply);
+        store_project_body(&pool, Some(&a), &a_id, "ax_recall", &reply, 10)
+            .await
+            .unwrap();
+        store_project_body(&pool, Some(&a), "cc_replica_0001", "ax_recall", &reply, 10)
+            .await
+            .unwrap();
+        let b_id = project_cache_id(&b, &reply);
+        store_project_body(&pool, Some(&b), &b_id, "ax_recall", &reply, 10)
+            .await
+            .unwrap();
+        store_body(&pool, "cc_legacy_0001", "ax_recall", &reply, 10)
+            .await
+            .unwrap();
+        reuse_row(&pool, "k-a", &format!("c1\u{1f}{a_scope}"), &a_id).await;
+        reuse_row(
+            &pool,
+            "k-a-replica",
+            &format!("replica_0001\u{1f}{a_scope}"),
+            "cc_replica_0001",
+        )
+        .await;
+        reuse_row(&pool, "k-b", &format!("c1\u{1f}{b_scope}"), &b_id).await;
+        // A project whose path ends with A's path is another project.
+        let nested = format!("c1\u{1f}/nested{a_scope}");
+        reuse_row(&pool, "k-nested", &nested, &b_id).await;
+        assert_eq!(rows_quoting(&pool, secret).await, (4, 4));
+
+        let cleared = clear_project_reply_caches_with(&pool, &a).await.unwrap();
+        assert_eq!(
+            cleared,
+            ReplyCachesCleared {
+                context_rows: 2,
+                reuse_rows: 2,
+            }
+        );
+        assert!(load_project_body(&pool, &a, &a_id).await.is_err());
+        assert!(load_project_body(&pool, &a, "cc_replica_0001")
+            .await
+            .is_err());
+        let left: Vec<(String,)> =
+            sqlx::query_as("SELECT conversation FROM mcp_reuse_cache ORDER BY reuse_key")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(left, vec![(format!("c1\u{1f}{b_scope}"),), (nested,)]);
+        // What is left is B's and the legacy row, neither of which A can read.
+        assert_eq!(rows_quoting(&pool, secret).await, (2, 2));
+        assert_eq!(load_project_body(&pool, &b, &b_id).await.unwrap(), reply);
+        assert_eq!(load_body(&pool, "cc_legacy_0001").await.unwrap(), reply);
+        let mine: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM mcp_context_cache WHERE project = ?")
+                .bind(&a_scope)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(mine.0, 0);
     }
 }
