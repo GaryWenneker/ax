@@ -1282,7 +1282,8 @@ async fn vault_folders_call(
 }
 
 /// One audit row for a tool of the admin grant. Best effort: the answer
-/// stands without its row.
+/// stands without its row, and a row that cannot be written is reported in
+/// the server log (P13-C01, SV-F02), so a gap in the admin log is seen.
 async fn admin_audit(
     principal: &Principal,
     client: Option<&ax_global_db::access::ClientPrincipal>,
@@ -1291,24 +1292,38 @@ async fn admin_audit(
     event: &str,
     mut details: Value,
 ) {
-    let Ok(path) = ax_global_db::global_db_path() else {
-        return;
-    };
-    let Ok(pool) = ax_global_db::open_and_init(&path).await else {
-        return;
-    };
     details["actor"] = json!(principal.id);
     details["via"] = json!("remote-mcp");
-    let _ = ax_global_db::access::audit(
-        &pool,
-        client.map(|c| c.member_id.as_str()),
-        client.map(|c| c.client_id.as_str()),
-        event,
-        subject_type,
-        subject,
-        &details,
-    )
+    let written = async {
+        let path = ax_global_db::global_db_path()?;
+        let pool = ax_global_db::open_and_init(&path).await?;
+        ax_global_db::access::audit(
+            &pool,
+            client.map(|c| c.member_id.as_str()),
+            client.map(|c| c.client_id.as_str()),
+            event,
+            subject_type,
+            subject,
+            &details,
+        )
+        .await
+    }
     .await;
+    audit_failure_reported(written, subject, event);
+}
+
+/// Reports an audit row that could not be written in the server log, and
+/// says whether it did. The admin call it belongs to still succeeds.
+fn audit_failure_reported(written: anyhow::Result<()>, subject: &str, event: &str) -> bool {
+    let Err(error) = written else {
+        return false;
+    };
+    tracing::warn!(
+        subject = %subject,
+        event = %event,
+        "remote MCP could not write an audit row: {error:#}"
+    );
+    true
 }
 
 /// The one action name of `args` that is in `known`, else "other": an audit
@@ -2152,13 +2167,13 @@ fn learned_memory_mutates(args: &Value) -> bool {
     }
 }
 
-/// Whether an `ax_seeding` call changes files: apply, repair (P13 plan
-/// decision 2: it rewrites outdated managed instruction blocks, never an
-/// edited one), and an import or a remove_internal that is not a dry run.
+/// Whether an `ax_seeding` call changes files: apply, and a repair (P13
+/// plan decision 2: it rewrites outdated managed instruction blocks, never
+/// an edited one), an import or a remove_internal that is not a dry run.
 fn seeding_writes(args: &Value) -> bool {
     match args.get("action").and_then(Value::as_str) {
-        Some("apply") | Some("repair") => true,
-        Some("import") | Some("remove_internal") => {
+        Some("apply") => true,
+        Some("import") | Some("remove_internal") | Some("repair") => {
             args.get("dryRun").and_then(Value::as_bool) != Some(true)
         }
         _ => false,
@@ -4512,6 +4527,8 @@ mod client_scope_tests {
             json!({"action": "remove_internal", "dryRun": true}),
             // P13 plan decision 2: the instruction status only reads.
             json!({"action": "instructions"}),
+            // P13-C01 (SV-F01): a dry-run repair answers as instructions.
+            json!({"action": "repair", "dryRun": true}),
         ] {
             assert!(
                 client_tool_permitted(Some(&reader), "ax_seeding", &args),
@@ -4533,6 +4550,7 @@ mod client_scope_tests {
             json!({"action": "remove_internal", "dryRun": "true"}),
             // P13 plan decision 2: repair rewrites instruction blocks.
             json!({"action": "repair"}),
+            json!({"action": "repair", "dryRun": false}),
         ] {
             assert!(
                 !client_tool_permitted(Some(&reader), "ax_seeding", &args),
@@ -5151,6 +5169,8 @@ mod registry_tier_tests {
             json!({"action": "list"}),
             json!({"action": "instructions"}),
             json!({"action": "import", "dryRun": true}),
+            // P13-C01 (SV-F01): a dry-run repair writes nothing.
+            json!({"action": "repair", "dryRun": true}),
         ] {
             assert!(!audited_admin_write("ax_seeding", &args), "{args}");
         }
@@ -5564,5 +5584,52 @@ mod p12_c01_tests {
         )
         .unwrap();
         assert!(!rest_permitted(&left_out));
+    }
+}
+
+/// P13-C01 (SV-F02): a failed audit write is reported in the server log.
+#[cfg(test)]
+mod audit_failure_tests {
+    use super::audit_failure_reported;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tracing::{span, Event, Level, Metadata, Subscriber};
+
+    /// Counts the warnings logged while it is the default subscriber.
+    struct Warnings(Arc<AtomicUsize>);
+
+    impl Subscriber for Warnings {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, event: &Event<'_>) {
+            if *event.metadata().level() == Level::WARN {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    #[test]
+    fn a_failed_audit_write_is_logged_and_a_written_one_is_not() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let reported = tracing::subscriber::with_default(Warnings(count.clone()), || {
+            (
+                audit_failure_reported(Ok(()), "alpha", "settings.set"),
+                audit_failure_reported(
+                    Err(anyhow::anyhow!("database is locked")),
+                    "alpha",
+                    "settings.set",
+                ),
+            )
+        });
+        assert_eq!(reported, (false, true));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 }

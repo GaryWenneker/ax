@@ -228,16 +228,19 @@ async fn admin_rows_of_one_project_never_appear_for_another() {
     assert!(ids.windows(2).all(|w| w[0] > w[1]), "{ids:?}");
 
     // beta's admin key holds no grant on alpha: no way into alpha's log,
-    // over remote MCP or REST.
-    let (status, _) = call(
+    // over remote MCP or REST. Over MCP the key is refused at `initialize`
+    // already (no grant on the project), so no session reaches a tool call.
+    let (status, headers, body) = common::post(
         &app,
         "alpha",
-        &admin_key("beta"),
-        "ax_admin",
-        json!({"action": "log"}),
+        Some(&admin_key("beta")),
+        None,
+        common::initialize_request("p13-log-test"),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(headers.get("mcp-session-id").is_none(), "{body}");
+    assert!(!body.to_string().contains("ship.target_branch"), "{body}");
     let request = Request::get("/v1/projects/alpha/tools/ax_admin?action=log")
         .header("authorization", format!("Bearer {}", admin_key("beta")))
         .body(Body::empty())

@@ -337,9 +337,12 @@ training off for one project.
 | `learnedMemory.dataset.maxReflectionsPerBuild` | Reflections per dataset | machine | read only |
 
 The read-only rows are set in the machine config file only: nothing in AX
-Admin names a process for the server to run. The settings answer reports the
-gate itself in `status.modules.learnedMemory` (`enabled` and the reason), the
-same gate the knowledge code reads.
+Admin names a process for the server to run. Over remote MCP and REST, the
+trainer command, the trainer working folder and the base models show only
+whether each is set ("set on the server machine (not shown remotely)" or
+empty); `ax settings` on the machine shows their values. The settings
+answer reports the gate itself in `status.modules.learnedMemory` (`enabled`
+and the reason), the same gate the knowledge code reads.
 
 ### Admin log
 
@@ -350,10 +353,18 @@ setting keys and the caller, never a value: `settings.set` with
 `details.keys`, `settings.denied` with the action only. Learned-memory admin
 actions (`consolidate`, `resolve`, `dataset_build`, `train`, `train_cancel`,
 `evaluate`) are logged under `learned_memory.*` with the job, dataset or
-conflict id. The log holds the admin namespaces only (`settings`, `seeding`,
-`learned_memory`, `admin`); operational rows (plugin and server refusals,
-vault, sign-in) are in the security audit and never shown here. The call log
-(`ax_logs`) is separate and never holds these rows.
+conflict id. `ax_seeding` writes are logged under `seeding.*` with the
+action only; a dry run (an `import`, `remove_internal` or `repair` with
+`dryRun`) writes nothing and is not logged.
+
+**Scope.** The admin log holds exactly four kinds of rows: settings changes
+(`settings.*`), seeding writes (`seeding.*`), learned-memory admin actions
+(`learned_memory.*`) and refused `ax_admin` calls (`admin.denied`); the
+first three include their refusals (`*.denied`). Other audit events are not
+in it: plugin installs and refusals, policy review, share and pack actions,
+access changes, server stop and sign-in stay in the machine's security
+audit only. The call log (`ax_logs`) is separate and never holds these
+rows.
 
 ## Reflection datasets
 

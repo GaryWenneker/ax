@@ -305,7 +305,7 @@ impl Machine {
 }
 
 /// `global` is the raw text of `~/.ax/config.json`, for tests that only read.
-#[cfg(test)]
+#[cfg(all(test, feature = "orchestration"))]
 fn settings_with_global(
     root: &Path,
     params: &Value,
@@ -322,14 +322,40 @@ fn settings_with_global(
 
 fn settings_with(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> {
     let global = machine.text();
-    match params
+    let mut out = match params
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or("get")
     {
-        "get" => get(root, global.as_deref(), machine.path.as_deref()),
-        "set" => set(root, params, machine),
-        other => Err(format!("unknown action {other:?}: use get or set")),
+        "get" => get(root, global.as_deref(), machine.path.as_deref())?,
+        "set" => set(root, params, machine)?,
+        other => return Err(format!("unknown action {other:?}: use get or set")),
+    };
+    if machine.origin == Origin::Remote {
+        hide_server_paths(&mut out);
+    }
+    Ok(out)
+}
+
+/// The machine-file rows that name programs, folders or model files on the
+/// server machine. A remote answer shows only whether each is set; the
+/// `ax settings` CLI on the machine shows the value (P13-C01, SV-F05).
+const SERVER_PATH_ROWS: [&str; 3] = [LM_TRAINER_COMMAND, LM_TRAINER_DIR, LM_BASE_MODELS];
+
+/// What a remote answer shows for a [`SERVER_PATH_ROWS`] row that is set.
+pub const SET_ON_SERVER: &str = "set on the server machine (not shown remotely)";
+
+/// Replaces the value of each [`SERVER_PATH_ROWS`] row of `out` that is set
+/// with [`SET_ON_SERVER`]; a row that is not set stays empty.
+fn hide_server_paths(out: &mut Value) {
+    let Some(settings) = out.get_mut("settings").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for key in SERVER_PATH_ROWS {
+        if let Some(value) = settings.get_mut(key) {
+            let set = value.as_str().is_some_and(|text| !text.is_empty());
+            *value = json!(if set { SET_ON_SERVER } else { "" });
+        }
     }
 }
 
@@ -1538,7 +1564,7 @@ fn orchestration_bounds(key: &str) -> Option<(Value, Value, &'static str, Option
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "orchestration"))]
 mod tests {
     use super::*;
 
@@ -3292,5 +3318,51 @@ mod tests {
         let submitter = crate::offline_tool::remote_submitter(true, true, None);
         let origin = crate::offline_tool::with_submitter(submitter, async { call_origin() }).await;
         assert_eq!(origin, Origin::Remote);
+    }
+
+    /// P13-C01 (SV-F05): a remote answer shows only whether the trainer
+    /// command, its working folder and the base models are set; the CLI on
+    /// the machine shows them. Both `get` and the answer of a `set`.
+    #[test]
+    fn m13_a_remote_answer_hides_the_trainer_and_model_paths() {
+        let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let secret_dir = home.path().join("secret-trainer-dir");
+        write_machine(
+            home.path(),
+            &json!({ "learnedMemory": { "training": {
+                "trainer": {
+                    "command": ["/opt/secret/train", "--token=abc"],
+                    "workingDir": secret_dir
+                }
+            }}}),
+        );
+        let cli = machine_at(home.path(), false);
+        let out = settings_with(root.path(), &json!({}), &cli).unwrap();
+        assert_eq!(
+            out["settings"][LM_TRAINER_COMMAND],
+            json!("/opt/secret/train\n--token=abc")
+        );
+        let remote = Machine {
+            origin: Origin::Remote,
+            ..machine_at(home.path(), false)
+        };
+        for params in [
+            json!({}),
+            json!({ "action": "set", "values": { BRANCH: "develop" } }),
+        ] {
+            let out = settings_with(root.path(), &params, &remote).unwrap();
+            let settings = &out["settings"];
+            assert_eq!(
+                settings[LM_TRAINER_COMMAND],
+                json!(SET_ON_SERVER),
+                "{params}"
+            );
+            assert_eq!(settings[LM_TRAINER_DIR], json!(SET_ON_SERVER), "{params}");
+            assert_eq!(settings[LM_BASE_MODELS], json!(""), "not set: {params}");
+            let text = out.to_string();
+            for hidden in ["/opt/secret/train", "--token=abc", "secret-trainer-dir"] {
+                assert!(!text.contains(hidden), "{hidden}: {text}");
+            }
+        }
     }
 }

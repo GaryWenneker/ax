@@ -50,6 +50,9 @@ pub const SEEDING_SUBJECT: &str = "seeding";
 pub const LEARNED_MEMORY_SUBJECT: &str = "learned_memory";
 pub const ADMIN_SUBJECT: &str = "admin";
 
+/// The `ax_seeding` writes that honour `dryRun`: with it they write nothing.
+const SEEDING_DRY_RUN_ACTIONS: [&str; 3] = ["import", "remove_internal", "repair"];
+
 /// The `ax_learned_memory` actions whose successful call writes an audit row
 /// (P13 plan decision 5, OD-35 answer 4).
 pub const LEARNED_MEMORY_AUDITED: [&str; 6] = [
@@ -319,11 +322,12 @@ pub fn write_entry(
             details.insert("keys".into(), json!(keys));
         }
         "ax_seeding" => {
-            if action == "other" {
+            // A dry run of an action that honours `dryRun` wrote nothing,
+            // so it has no row; an action that ignores it (`apply`) wrote,
+            // so its row never says dry run (P13-C01, SV-F01).
+            let dry = args.get("dryRun").and_then(Value::as_bool) == Some(true);
+            if action == "other" || (dry && SEEDING_DRY_RUN_ACTIONS.contains(&action)) {
                 return None;
-            }
-            if args.get("dryRun").and_then(Value::as_bool) == Some(true) {
-                details.insert("dryRun".into(), json!(true));
             }
         }
         "ax_learned_memory" => {
@@ -847,6 +851,31 @@ mod tests {
             write_entry("ax_learned_memory", &json!({"action": "status"}), None, "p").is_none()
         );
         assert!(write_entry("ax_remember", &json!({"action": "save"}), None, "p").is_none());
+    }
+
+    /// P13-C01 (SV-F01): a seeding dry run that wrote nothing has no row,
+    /// and a row is never marked as a dry run: `apply` ignores `dryRun` and
+    /// writes, so its row is an ordinary write.
+    #[test]
+    fn seeding_rows_never_log_a_dry_run() {
+        for action in ["repair", "import", "remove_internal"] {
+            let args = json!({"action": action, "dryRun": true});
+            assert!(
+                write_entry("ax_seeding", &args, None, "p").is_none(),
+                "{action}"
+            );
+            let wrote = write_entry("ax_seeding", &json!({"action": action}), None, "p").unwrap();
+            assert_eq!(wrote.event, format!("seeding.{action}"));
+        }
+        let apply = write_entry(
+            "ax_seeding",
+            &json!({"action": "apply", "dryRun": true}),
+            None,
+            "p",
+        )
+        .unwrap();
+        assert_eq!(apply.event, "seeding.apply");
+        assert!(apply.details.get("dryRun").is_none(), "{}", apply.details);
     }
 
     /// Plan decision 6 (ADR-010): without `governance.stateFile` the view is

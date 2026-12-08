@@ -4692,12 +4692,18 @@ async fn seeding_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
         // `instructions` checks them (`ax policy sync`); `repair` creates
         // what is missing and updates unchanged ax blocks (`ax policy sync
         // --fix`) and never forces: an edited block or file is kept and
-        // reported, not replaced.
+        // reported, not replaced. A `repair` with `dryRun` writes nothing
+        // and answers as `instructions` (what a repair would act on).
         "instructions" | "repair" => {
             let Target::Project(root) = &target else {
                 return Err("instruction files belong to a project, not the machine scope".into());
             };
-            seeding_instructions(root, action == "repair")
+            let dry = params.get("dryRun").and_then(Value::as_bool) == Some(true);
+            let mut out = seeding_instructions(root, action == "repair" && !dry)?;
+            if action == "repair" && dry {
+                out["dryRun"] = json!(true);
+            }
+            Ok(out)
         }
         other => Err(format!(
             "unknown action '{other}': use list, plan, apply, export, import, remove_internal, integrations, instructions or repair"
@@ -4719,7 +4725,7 @@ fn seeding_instructions(root: &Path, repair: bool) -> Result<Value, String> {
     let surfaces: Vec<Value> = result
         .checks
         .iter()
-        .map(|check| instruction_check_value(root, check))
+        .map(|check| instruction_check_value(root, check, remote))
         .collect();
     let kept: Vec<String> = result
         .kept
@@ -4758,8 +4764,14 @@ fn seeding_instructions(root: &Path, repair: bool) -> Result<Value, String> {
 
 /// One instruction check, with its path relative to the project (`None`
 /// when it is not inside it) and, for a file ax leaves alone because it
-/// lies outside the project, `outside: true`.
-fn instruction_check_value(root: &Path, check: &ax_policy::InstructionCheck) -> Value {
+/// lies outside the project, `outside: true`. For a remote caller an issue
+/// that says so, which names this machine's paths and where the link
+/// leads, is cut to that fact, as [`kept_entry_shown`] does.
+fn instruction_check_value(
+    root: &Path,
+    check: &ax_policy::InstructionCheck,
+    remote: bool,
+) -> Value {
     let path = check
         .path
         .strip_prefix(root)
@@ -4767,11 +4779,16 @@ fn instruction_check_value(root: &Path, check: &ax_policy::InstructionCheck) -> 
         .map(|rel| rel.to_string_lossy().replace('\\', "/"));
     let outside =
         !check.ok && ax_policy::instructions::managed::outside_reason(root, &check.path).is_some();
+    let issues: Vec<String> = check
+        .issues
+        .iter()
+        .map(|issue| issue_shown(issue, remote))
+        .collect();
     json!({
         "label": check.label,
         "path": path,
         "ok": check.ok,
-        "issues": check.issues,
+        "issues": issues,
         "optional": check.optional,
         "outside": outside,
     })
@@ -4785,8 +4802,22 @@ fn kept_entry_shown(entry: &str, remote: bool) -> String {
         return entry.to_string();
     }
     let rel = entry.split(" (").next().unwrap_or(entry);
-    format!("{rel} (outside the project; not written)")
+    format!("{rel} ({OUTSIDE_SHOWN})")
 }
+
+/// An instruction issue as a caller sees it: for a remote caller, the
+/// reason of a file outside the project (its path on this machine and
+/// where its link leads) is cut to that fact (P13-C01, audit F02).
+fn issue_shown(issue: &str, remote: bool) -> String {
+    if remote && issue.contains("outside the project") {
+        OUTSIDE_SHOWN.to_string()
+    } else {
+        issue.to_string()
+    }
+}
+
+/// What a remote caller is told of a file outside the project.
+const OUTSIDE_SHOWN: &str = "outside the project; not written";
 
 /// The state per transport (MCP, CLI, REST) of the `ax_seeding` action
 /// `action` for this caller's surface, from discovery (`ax_capabilities`).
@@ -10110,6 +10141,21 @@ mod tests {
             assert!(checked["transports"][t]["state"].is_string(), "{checked}");
         }
         assert_eq!(checked["transports"]["cli"]["command"], "ax policy sync");
+
+        // P13-C01 (SV-F01): a repair with `dryRun` writes nothing and
+        // answers as `instructions`.
+        let dry = ToolHandler::call_tool(
+            &mut ax,
+            "ax_seeding",
+            json!({"action": "repair", "dryRun": true}),
+        )
+        .await
+        .expect("dry-run repair");
+        assert!(!agents.exists(), "a dry-run repair writes nothing");
+        assert_eq!(dry["action"], "instructions", "{dry}");
+        assert_eq!(dry["dryRun"], true, "{dry}");
+        assert!(dry.get("fixed").is_none(), "{dry}");
+        assert_eq!(dry["surfaces"], checked["surfaces"], "{dry}");
 
         ToolHandler::call_tool(&mut ax, "ax_seeding", json!({"action": "repair"}))
             .await

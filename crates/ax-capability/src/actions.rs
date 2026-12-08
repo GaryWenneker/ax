@@ -254,10 +254,10 @@ pub const SESSIONS_ACTIONS: &[ActionSpec] = &[
 /// `ax_seeding` (P13 plan decision 2): the 9 actions of the MCP schema. An
 /// admin tool (`AdminMutating`): every action needs the admin grant
 /// remotely; the client scope is `share:read`, or `share:write` where
-/// `seeding_writes` says the call writes (apply, repair, and an import or
-/// remove_internal that is not a dry run). `instructions` reports whether
-/// the managed instruction blocks and files of each surface are in place
-/// (`verify_ide_bootstrap`); `repair` restores what is missing and never
+/// `seeding_writes` says the call writes (apply, and a repair, import or
+/// remove_internal that is not a dry run; a dry-run repair answers as
+/// `instructions`). `instructions` reports whether the managed instruction
+/// blocks and files of each surface are in place (`verify_ide_bootstrap`); `repair` restores what is missing and never
 /// forces (`sync_ide_bootstrap` with `fix`): an edited block or file is
 /// reported, not replaced. The other actions have no CLI command of their
 /// own; `ax tool ax_seeding` reaches them.

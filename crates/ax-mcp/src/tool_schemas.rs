@@ -357,7 +357,7 @@ fn base_extra_tools() -> Vec<Value> {
                     "withDeps": { "type": "boolean", "description": "Enable what newly enabled items need" },
                     "cascade": { "type": "boolean", "description": "Switch off what needs an item that is switched off" },
                     "selection": { "type": "object", "description": "import: an object written by export" },
-                    "dryRun": { "type": "boolean", "description": "import: plan only; remove_internal: report only" }
+                    "dryRun": { "type": "boolean", "description": "import: plan only; remove_internal: report only; repair: write nothing and answer as instructions" }
                 }
             }
         }),
