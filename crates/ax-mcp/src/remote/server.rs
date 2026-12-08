@@ -3024,9 +3024,13 @@ pub(super) async fn post_request(
                 "Remote seeding changes must remain project-local",
             );
         }
+        // The request's own client name, not the one a shared engine kept
+        // from its last request (P14-R10-F09, carried M02): a REST call
+        // after an ax-admin read is recorded.
         unrecorded = admin
             && admin_read(&name, &args)
-            && engine.engine.policy_sessions().client_name() == ADMIN_CLIENT;
+            && request_client_name(engine.engine.policy_sessions().client_name(), params)
+                == ADMIN_CLIENT;
         let mut args = match validated_call_args(&request.id, &project, &name, args) {
             Ok(args) => args,
             Err(response) => return *response,
@@ -3271,6 +3275,19 @@ pub(super) async fn post_request(
 fn pinned_client(engine: &mut McpEngine, params: &Value) -> Option<String> {
     (crate::protocol::client_name(params) == Some(super::tools_rest::REST_CLIENT_NAME))
         .then(|| engine.policy_sessions().client_name().to_owned())
+}
+
+/// The client name a `tools/call` request runs under, read before
+/// `handle_request` sets it: the name in the request's own `_meta` (every
+/// REST call and every modern request carries one), else `engine_client`,
+/// the name this MCP session's `initialize` gave the engine. The engine of a
+/// principal and project is shared by its MCP and REST traffic, so the
+/// engine's current name alone may be the previous request's
+/// (P14-R10-F09, carried M02).
+fn request_client_name(engine_client: &str, params: &Value) -> String {
+    crate::protocol::client_name(params)
+        .unwrap_or(engine_client)
+        .to_owned()
 }
 
 /// Puts back the client name [`pinned_client`] saved.
@@ -4506,6 +4523,43 @@ mod bridge_tests {
         tokio::time::timeout(idle * 2, bridge_streams(client, upstream, idle))
             .await
             .expect("an idle bridge connection closes after the idle limit");
+    }
+}
+
+#[cfg(test)]
+mod client_name_tests {
+    use super::*;
+
+    /// P14-R10-F09: whether an admin read is left out of the call log is
+    /// decided on the request's own client name. A REST call on an engine
+    /// whose last client was ax-admin is a REST call; a call without a
+    /// name in `_meta` keeps the session's name.
+    #[test]
+    fn the_request_names_its_own_client() {
+        assert_eq!(
+            crate::protocol::META_CLIENT_INFO,
+            "io.modelcontextprotocol/clientInfo"
+        );
+        let named = |name: &str| {
+            json!({
+                "name": "ax_admin",
+                "arguments": {},
+                "_meta": { "io.modelcontextprotocol/clientInfo": { "name": name } },
+            })
+        };
+        let rest = named(super::super::tools_rest::REST_CLIENT_NAME);
+        assert_eq!(
+            request_client_name(ADMIN_CLIENT, &rest),
+            super::super::tools_rest::REST_CLIENT_NAME
+        );
+        assert_ne!(request_client_name(ADMIN_CLIENT, &rest), ADMIN_CLIENT);
+        assert_eq!(
+            request_client_name("some-editor", &named(ADMIN_CLIENT)),
+            ADMIN_CLIENT
+        );
+        let bare = json!({ "name": "ax_admin", "arguments": {} });
+        assert_eq!(request_client_name(ADMIN_CLIENT, &bare), ADMIN_CLIENT);
+        assert_eq!(request_client_name("some-editor", &bare), "some-editor");
     }
 }
 

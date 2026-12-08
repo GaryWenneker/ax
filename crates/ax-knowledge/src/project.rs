@@ -18,8 +18,13 @@
 //! identity and canonical root equal the current ones. The binding gives the
 //! [`ReplicaLease`]: once it is expired or refused, replica-origin sources
 //! no longer count and the records they supported are invalidated with
-//! `source_revoked` at the next run. The knowledge key stays the offline
-//! identity; the replication id is an alias of it.
+//! `source_revoked` at the next run (and hidden at read time). Without a
+//! matching binding the lease fails closed whenever there is replica data to
+//! judge (P14-R10-F01): a checkout that holds replica-origin memories, or
+//! whose `ax.db` records a binding for another identity or root (a moved or
+//! copied checkout), is [`ReplicaLease::Detached`] until the next successful
+//! sync binds it. The knowledge key stays the offline identity; the
+//! replication id is an alias of it.
 
 use std::path::{Path, PathBuf};
 
@@ -126,12 +131,19 @@ pub fn canonical_root(root: &Path) -> PathBuf {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplicaLease {
-    /// No binding for this checkout: none was ever written, or it was made
-    /// for another offline identity or root (a moved or copied checkout).
-    /// The lease does not apply (decision 5); replica-origin sources are
-    /// still never authoritative (decision 1).
+    /// No binding for this checkout and nothing to judge: no binding row is
+    /// recorded at all and the project `ax.db` holds no replica-origin
+    /// memory. The lease does not apply (decision 5); replica-origin sources
+    /// are still never authoritative (decision 1).
     #[default]
     Unbound,
+    /// No binding for this checkout, but replica data without one: the
+    /// project `ax.db` holds replica-origin memories, or a binding is
+    /// recorded for another offline identity or root (a moved or copied
+    /// checkout, or a Replica that has not synced since the binding
+    /// existed). Fails closed (P14-R10-F01): replica-origin sources do not
+    /// count until the next successful sync binds this checkout.
+    Detached,
     /// The last successful sync is younger than the lease and the primary
     /// did not refuse this node after it.
     Live,
@@ -146,6 +158,7 @@ impl ReplicaLease {
     pub fn as_str(self) -> &'static str {
         match self {
             ReplicaLease::Unbound => "unbound",
+            ReplicaLease::Detached => "detached",
             ReplicaLease::Live => "live",
             ReplicaLease::Expired => "expired",
             ReplicaLease::Refused => "refused",
@@ -159,7 +172,9 @@ impl ReplicaLease {
     }
 
     /// The lease of `binding` (as [`ax_db::replication_binding::read`]
-    /// returned it) at `now_ms` for a lease of `lease_ms`.
+    /// returned it) at `now_ms` for a lease of `lease_ms`. `None` gives
+    /// [`ReplicaLease::Unbound`]; [`read_replica_binding`] turns that into
+    /// [`ReplicaLease::Detached`] when there is replica data to judge.
     pub fn of(binding: Option<&Binding>, now_ms: i64, lease_ms: i64) -> Self {
         match binding.map(|binding| binding.lease(now_ms, lease_ms)) {
             None => ReplicaLease::Unbound,
@@ -184,8 +199,12 @@ pub struct ReplicaBinding {
 ///
 /// The offline identity is the store key when the key is one; otherwise
 /// it is read from `project_metadata` without creating it. The canonical
-/// root is the key's alias. Without either there is nothing to verify, so
-/// the checkout is unbound. Reads only: never creates the binding table.
+/// root is the key's alias. Without either, or without a binding that
+/// matches both, nothing is verified: the checkout is
+/// [`ReplicaLease::Unbound`] only when there is no replica data to judge,
+/// and [`ReplicaLease::Detached`] (fail closed, P14-R10-F01) when the
+/// project holds replica-origin memories or records a binding for another
+/// identity or root. Reads only: never creates the binding table.
 pub async fn read_replica_binding(
     pool: &SqlitePool,
     project: &ProjectKey,
@@ -199,14 +218,53 @@ pub async fn read_replica_binding(
     let (Some(identity), Some(root)) = (identity, project.local_alias.as_deref()) else {
         return Ok(ReplicaBinding {
             binding: None,
-            lease: ReplicaLease::Unbound,
+            lease: lease_without_binding(pool).await?,
         });
     };
     let binding = ax_db::replication_binding::read(pool, &identity, root)
         .await
         .map_err(|error| KnowledgeError::Storage(format!("replication binding: {error}")))?;
-    let lease = ReplicaLease::of(binding.as_ref(), now_ms, lease_ms);
+    let lease = match binding.as_ref() {
+        Some(_) => ReplicaLease::of(binding.as_ref(), now_ms, lease_ms),
+        None => lease_without_binding(pool).await?,
+    };
     Ok(ReplicaBinding { binding, lease })
+}
+
+/// The lease of a checkout without a matching binding: `Detached` when a
+/// binding is recorded for another identity or root, or when the project
+/// holds replica-origin memories; `Unbound` otherwise. Reads only.
+async fn lease_without_binding(pool: &SqlitePool) -> Result<ReplicaLease> {
+    // `read_recorded` is unverified; it is used here only to refuse, never
+    // to admit.
+    let recorded = ax_db::replication_binding::read_recorded(pool)
+        .await
+        .map_err(|error| KnowledgeError::Storage(format!("replication binding: {error}")))?;
+    if recorded.is_some() || holds_replica_origin_memories(pool).await? {
+        Ok(ReplicaLease::Detached)
+    } else {
+        Ok(ReplicaLease::Unbound)
+    }
+}
+
+/// Whether the project `ax.db` holds a replica-origin memory (P14 decision
+/// 1, [`crate::sources::memory::is_replica_origin`]). The test is a
+/// superset of that function (the id prefix compared without case, the
+/// source prefix found anywhere in the lower-cased source), so a variant
+/// spelling never makes a checkout look free of replica data. Tombstoned
+/// rows count too (fail closed). Reads only; `false` without the table.
+pub async fn holds_replica_origin_memories(pool: &SqlitePool) -> Result<bool> {
+    if !crate::sources::adapters::table_exists(pool, "memories").await? {
+        return Ok(false);
+    }
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM memories
+          WHERE id LIKE 'replica:%' OR instr(lower(source), 'ax-replica:') > 0
+          LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
 }
 
 /// The offline identity already stored in `project_metadata`, if any.
@@ -399,7 +457,16 @@ mod tests {
 
         /// One consolidation with the lease judged at `now_ms`.
         async fn run_at(&self, now_ms: i64) -> ReplicaLease {
-            let lease = self.lease_at(now_ms).await.lease;
+            self.run_as(&self.key, now_ms).await
+        }
+
+        /// One consolidation with the lease judged for `key` (the same
+        /// `ax.db` seen from another checkout root) at `now_ms`.
+        async fn run_as(&self, key: &ProjectKey, now_ms: i64) -> ReplicaLease {
+            let lease = read_replica_binding(self.db.pool(), key, LEASE_MS, now_ms)
+                .await
+                .expect("binding")
+                .lease;
             let sources: Vec<Box<dyn Source>> = vec![Box::new(MemorySource::new(
                 self.db.pool().clone(),
                 SourceOptions::default().with_replica_lease(lease),
@@ -411,6 +478,12 @@ mod tests {
         }
 
         async fn record_of(&self, source_id: &str) -> KnowledgeRecord {
+            self.find_record_of(source_id)
+                .await
+                .unwrap_or_else(|| panic!("no record from {source_id}"))
+        }
+
+        async fn find_record_of(&self, source_id: &str) -> Option<KnowledgeRecord> {
             let qualified = format!("memory:{source_id}");
             self.store
                 .records_unchecked(&RecordFilter {
@@ -421,7 +494,6 @@ mod tests {
                 .expect("records")
                 .into_iter()
                 .find(|record| record.source_ids.contains(&qualified))
-                .unwrap_or_else(|| panic!("no record from {source_id}"))
         }
 
         async fn record_id_of(&self, source_id: &str) -> String {
@@ -467,10 +539,12 @@ mod tests {
         assert_eq!(ReplicaLease::default(), ReplicaLease::Unbound);
         assert!(ReplicaLease::Unbound.admits_replica_sources());
         assert!(ReplicaLease::Live.admits_replica_sources());
+        assert!(!ReplicaLease::Detached.admits_replica_sources());
         assert!(!ReplicaLease::Expired.admits_replica_sources());
         assert!(!ReplicaLease::Refused.admits_replica_sources());
         let names: Vec<&str> = [
             ReplicaLease::Unbound,
+            ReplicaLease::Detached,
             ReplicaLease::Live,
             ReplicaLease::Expired,
             ReplicaLease::Refused,
@@ -478,7 +552,11 @@ mod tests {
         .iter()
         .map(|lease| lease.as_str())
         .collect();
-        assert_eq!(names, ["unbound", "live", "expired", "refused"]);
+        assert_eq!(names, ["unbound", "detached", "live", "expired", "refused"]);
+        assert_eq!(
+            serde_json::to_value(ReplicaLease::Detached).expect("json"),
+            serde_json::json!("detached")
+        );
     }
 
     /// Decision 5: within the lease a replica memory supports an unverified
@@ -539,15 +617,18 @@ mod tests {
         assert_native_untouched(&node).await;
     }
 
-    /// Decision 6: only a binding made for this offline identity and this
-    /// canonical root counts. With none (no table, another root, another
-    /// identity, no alias) the lease does not apply, and replica memories
-    /// stay unverified rather than revoked. Reading never creates the table.
+    /// Decision 6 and P14-R10-F01: only a binding made for this offline
+    /// identity and this canonical root counts, and without one the lease
+    /// fails closed whenever there is replica data to judge: replica-origin
+    /// memories in the `ax.db` (no binding row at all, as on a Replica that
+    /// has not synced since bindings exist), or a binding recorded for
+    /// another root or identity (a moved or copied checkout). Reading never
+    /// creates the table.
     #[tokio::test]
-    async fn unbound_or_moved_checkout_ignores_the_binding() {
+    async fn unbound_checkout_with_replica_data_is_detached() {
         let node = node().await;
         let unbound = node.lease_at(BOUND_AT).await;
-        assert_eq!(unbound.lease, ReplicaLease::Unbound);
+        assert_eq!(unbound.lease, ReplicaLease::Detached);
         assert!(unbound.binding.is_none());
         let table: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ax_replica_binding'",
@@ -557,8 +638,17 @@ mod tests {
         .expect("schema");
         assert!(table.is_none(), "a read never creates the binding table");
 
+        // The replica memory supports nothing; native knowledge is as before.
+        assert_eq!(node.run_at(BOUND_AT).await, ReplicaLease::Detached);
+        if let Some(record) = node.find_record_of("replica:0a1b").await {
+            assert_ne!(record.status, KnowledgeStatus::Active, "{record:?}");
+            assert!(record.statement.is_none(), "{record:?}");
+        }
+        assert_native_untouched(&node).await;
+
         // A refused binding of the same identity at another root: the
-        // checkout was moved or copied, so it is not bound here.
+        // checkout was moved or copied, so it is not bound here, and the
+        // recorded row alone keeps the lease closed.
         let moved = BindingTarget {
             canonical_root: "/somewhere/else".into(),
             ..node.target()
@@ -567,13 +657,8 @@ mod tests {
             .await
             .expect("refused elsewhere");
         let read = node.lease_at(BOUND_AT + 1).await;
-        assert_eq!(read.lease, ReplicaLease::Unbound);
+        assert_eq!(read.lease, ReplicaLease::Detached);
         assert!(read.binding.is_none());
-
-        assert_eq!(node.run_at(BOUND_AT + 1).await, ReplicaLease::Unbound);
-        let replica = node.record_of("replica:0a1b").await;
-        assert_live_unverified(&replica);
-        assert_native_untouched(&node).await;
 
         // Another identity's binding does not count for this one.
         let other = ProjectKey::new(
@@ -585,7 +670,8 @@ mod tests {
         let foreign = read_replica_binding(node.db.pool(), &other, LEASE_MS, BOUND_AT)
             .await
             .expect("read");
-        assert_eq!(foreign.lease, ReplicaLease::Unbound);
+        assert_eq!(foreign.lease, ReplicaLease::Detached);
+        assert!(foreign.binding.is_none());
 
         // Without the canonical root there is nothing to verify against.
         let no_alias =
@@ -593,7 +679,7 @@ mod tests {
         let read = read_replica_binding(node.db.pool(), &no_alias, LEASE_MS, BOUND_AT)
             .await
             .expect("read");
-        assert_eq!(read.lease, ReplicaLease::Unbound);
+        assert_eq!(read.lease, ReplicaLease::Detached);
 
         // A replication-keyed store reads the stored offline identity, so
         // the binding of this checkout still applies to it.
@@ -610,5 +696,82 @@ mod tests {
             .await
             .expect("read");
         assert_eq!(read.lease, ReplicaLease::Refused);
+    }
+
+    /// P14-R10-F01: a refused checkout that is then moved (or copied) keeps
+    /// what the replica memories supported invalidated. The moved root has
+    /// no matching binding, so the lease is `detached`, not `unbound`, and
+    /// the next run does not admit the replica memories again.
+    #[tokio::test]
+    async fn a_refused_checkout_moved_elsewhere_stays_revoked() {
+        let node = node().await;
+        write_success(node.db.pool(), &node.target(), BOUND_AT)
+            .await
+            .expect("bind");
+        assert_eq!(node.run_at(BOUND_AT + 1).await, ReplicaLease::Live);
+        let replica_record = node.record_id_of("replica:0a1b").await;
+        assert_live_unverified(&node.record(&replica_record).await);
+
+        write_refused(node.db.pool(), &node.target(), BOUND_AT + 2)
+            .await
+            .expect("refused");
+        assert_eq!(node.run_at(BOUND_AT + 3).await, ReplicaLease::Refused);
+        assert_revoked(&node.record(&replica_record).await);
+
+        // The same `ax.db` under another canonical root.
+        for root in ["/moved/checkout", "/copied/checkout"] {
+            let moved = ProjectKey::new(
+                node.key.key.clone(),
+                KeySource::OfflineIdentity,
+                Some(root.to_string()),
+            )
+            .expect("key");
+            let read = read_replica_binding(node.db.pool(), &moved, LEASE_MS, BOUND_AT + 4)
+                .await
+                .expect("read");
+            assert_eq!(read.lease, ReplicaLease::Detached, "{root}");
+            assert!(!read.lease.admits_replica_sources());
+            assert_eq!(
+                node.run_as(&moved, BOUND_AT + 5).await,
+                ReplicaLease::Detached
+            );
+            assert_revoked(&node.record(&replica_record).await);
+            assert_native_untouched(&node).await;
+        }
+    }
+
+    /// The ordinary case is unchanged: a project with no replica data and
+    /// no binding row is `unbound`, and its native knowledge verifies.
+    #[tokio::test]
+    async fn a_project_without_replica_data_stays_unbound() {
+        let node = node().await;
+        sqlx::query("DELETE FROM memories WHERE id = 'replica:0a1b'")
+            .execute(node.db.pool())
+            .await
+            .expect("delete replica row");
+        assert!(!holds_replica_origin_memories(node.db.pool())
+            .await
+            .expect("scan"));
+        let read = node.lease_at(BOUND_AT).await;
+        assert_eq!(read.lease, ReplicaLease::Unbound);
+        assert!(read.lease.admits_replica_sources());
+        assert_eq!(node.run_at(BOUND_AT).await, ReplicaLease::Unbound);
+        assert_native_untouched(&node).await;
+
+        // A source spelled with a variant case still counts as replica data.
+        sqlx::query(
+            "INSERT INTO memories
+               (id, kind, title, body, tags, source, created_at, updated_at,
+                status, enabled, trust_level, instruction_like, author)
+             VALUES ('m-variant', 'decision', 'Peers publish nightly', '', '[]',
+                     '  AX-Replica:c:p:n', 11, 11, 'active', 1, 'trusted', 0, '')",
+        )
+        .execute(node.db.pool())
+        .await
+        .expect("variant row");
+        assert!(holds_replica_origin_memories(node.db.pool())
+            .await
+            .expect("scan"));
+        assert_eq!(node.lease_at(BOUND_AT).await.lease, ReplicaLease::Detached);
     }
 }

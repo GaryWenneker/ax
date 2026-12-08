@@ -32,13 +32,28 @@
 //! invalidates the record for good. Cost: one indexed lookup per distinct
 //! source of the returned records.
 //!
+//! The check also applies the replica lease at read time (OD-37 answer 5,
+//! P14-R10-F04): while this checkout's lease does not admit replica-origin
+//! sources (expired, refused, or replica data without a binding), a
+//! replica-origin memory counts as unavailable, and a record it supports is
+//! returned `invalidated` with `status_reason: source_revoked` and no
+//! statement, at once, without waiting for the next run. `dataset_validate`
+//! (which training uses before it starts and before it packages) runs the
+//! same check over every evidence record (P14-R10-F03), so a purged or
+//! lease-refused source makes the dataset's next build revoke it and
+//! training refuses it. The check does not re-judge a source that is still
+//! present but disabled, rejected or downgraded: that takes effect at the
+//! next `consolidate` or `sweep` (SV-F06).
+//!
 //! **Replica lease (P14 decision 5).** Every run of the sources
 //! (`consolidate`, its dry run, the refresh after `resolve_conflict`, and
 //! `sweep`) judges this checkout's replication binding
 //! ([`crate::project::read_replica_binding`]) against
 //! `learnedMemory.replication.leaseDays` at the time of the run, so an
 //! expired or refused lease detaches replica-origin sources with
-//! `source_revoked`. `status` reports the binding and the lease.
+//! `source_revoked`. Without a matching binding the lease fails closed when
+//! there is replica data to judge (`detached`, P14-R10-F01). `status`
+//! reports the binding and the lease.
 //!
 //! **Datasets (P07).** Reflection datasets are built from the knowledge
 //! store by `crate::dataset::build` under the project's build lock. The
@@ -324,7 +339,10 @@ pub struct ReplicationView {
     pub project: Option<String>,
     /// `primary` or `replica`.
     pub role: Option<String>,
-    /// `unbound`, `live`, `expired` or `refused`.
+    /// `unbound`, `detached`, `live`, `expired` or `refused`. `detached`
+    /// is replica data without a binding (P14-R10-F01): replica-origin
+    /// memories, or a binding recorded for another checkout, and none for
+    /// this one.
     pub lease: ReplicaLease,
     /// The lease in force, in days.
     pub lease_days: u64,
@@ -554,7 +572,11 @@ async fn replication_view(
             "the primary refused this node: replica-origin memories no longer count in learned memory"
                 .into(),
         ),
-        ReplicaLease::Unbound => {
+        ReplicaLease::Detached => {
+            warnings.push(
+                "replica data without a binding: replica-origin memories do not count in learned memory until the next successful sync binds this checkout"
+                    .into(),
+            );
             // `read_recorded` is unverified: used for this text only.
             let recorded = ax_db::replication_binding::read_recorded(pool).await;
             if matches!(recorded, Ok(Some(_))) {
@@ -564,7 +586,7 @@ async fn replication_view(
                 );
             }
         }
-        ReplicaLease::Live => {}
+        ReplicaLease::Unbound | ReplicaLease::Live => {}
     }
     let view = ReplicationView {
         cluster: binding.binding.as_ref().map(|b| b.cluster_id.clone()),
@@ -589,9 +611,22 @@ async fn run_source_options(
     key: &ProjectKey,
     limits: &StoreLimits,
 ) -> Result<SourceOptions> {
+    let lease = current_lease(locations, root, pool, key).await?;
+    Ok(SourceOptions::from_limits(limits).with_replica_lease(lease))
+}
+
+/// This checkout's replica lease, judged now against
+/// `learnedMemory.replication.leaseDays` (P14 decision 5). A binding that
+/// cannot be read is an error (fail closed).
+async fn current_lease(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    key: &ProjectKey,
+) -> Result<ReplicaLease> {
     let replication = locations.replication_limits(root).limits;
     let binding = read_replica_binding(pool, key, replication.lease_ms(), now_ms()).await?;
-    Ok(SourceOptions::from_limits(limits).with_replica_lease(binding.lease))
+    Ok(binding.lease)
 }
 
 /// Records the store holds that `caller` may not read. Only access fields
@@ -831,7 +866,13 @@ pub async fn show_in(
     let Some((key, store)) = readable_store(locations, root, pool, limits).await? else {
         return Err(not_found_record(knowledge_id));
     };
-    let result = show_from(&store, pool, &caller.for_project(&key), knowledge_id).await;
+    let result = match current_lease(locations, root, pool, &key).await {
+        Ok(lease) => {
+            let mut check = SourceCheck::new(pool, lease);
+            show_from(&store, &mut check, &caller.for_project(&key), knowledge_id).await
+        }
+        Err(error) => Err(error),
+    };
     store.close().await;
     result
 }
@@ -842,7 +883,7 @@ fn not_found_record(knowledge_id: &str) -> KnowledgeError {
 
 async fn show_from(
     store: &KnowledgeStore,
-    pool: &SqlitePool,
+    check: &mut SourceCheck<'_>,
     caller: &KnowledgeCaller,
     knowledge_id: &str,
 ) -> Result<ShowResult> {
@@ -853,8 +894,8 @@ async fn show_from(
     // The store already drops the text of these; never rely on it alone.
     if !record.status.keeps_statement() {
         record.statement = None;
-    } else if !SourceCheck::new(pool).holds(&record).await? {
-        hide_unsupported(&mut record);
+    } else if let Some(reason) = check.problem(&record).await? {
+        hide_unsupported(&mut record, reason);
     }
     let lineage = store.lineage(caller, knowledge_id).await?;
     let conflicts = store
@@ -915,8 +956,9 @@ pub struct ListResult {
     /// The page size used.
     pub limit: u32,
     /// Records of this page returned without their statement because a
-    /// source of theirs is gone from the project `ax.db` (P14 decision 3);
-    /// the next `consolidate` or `sweep` invalidates them.
+    /// source of theirs is gone from the project `ax.db` (P14 decision 3),
+    /// or is a replica-origin memory the replica lease no longer admits
+    /// (OD-37 answer 5); the next `consolidate` or `sweep` invalidates them.
     #[serde(default)]
     pub stale_sources: u64,
 }
@@ -971,14 +1013,15 @@ pub async fn list_in(
     let page = store.list_page(&caller.for_project(&key), &filter).await;
     store.close().await;
     let mut page = page?;
-    let mut check = SourceCheck::new(pool);
+    let lease = current_lease(locations, root, pool, &key).await?;
+    let mut check = SourceCheck::new(pool, lease);
     let mut stale_sources = 0;
     for record in &mut page.records {
         // The store already drops the text of these; never rely on it alone.
         if !record.status.keeps_statement() {
             record.statement = None;
-        } else if !check.holds(record).await? {
-            hide_unsupported(record);
+        } else if let Some(reason) = check.problem(record).await? {
+            hide_unsupported(record, reason);
             stale_sources += 1;
         }
     }
@@ -1527,12 +1570,20 @@ pub async fn dataset_show_in(
         return Err(not_found_dataset(dataset_version));
     };
     let limits = locations.limits(root).limits;
+    let lease = match current_lease(locations, root, pool, &key).await {
+        Ok(lease) => lease,
+        Err(error) => {
+            store.close().await;
+            return Err(error);
+        }
+    };
     let shown = show_dataset(
         DatasetReader {
             locations,
             key: &key,
             store: &store,
             pool,
+            lease,
             limits,
         },
         dataset_version,
@@ -1545,12 +1596,14 @@ pub async fn dataset_show_in(
 }
 
 /// What `dataset_show` reads from: the project, its reflections store, the
-/// project `ax.db` for the read-time source check, and the store limits.
+/// project `ax.db` and the replica lease for the read-time source check,
+/// and the store limits.
 struct DatasetReader<'a> {
     locations: &'a Locations,
     key: &'a ProjectKey,
     store: &'a ReflectionStore,
     pool: &'a SqlitePool,
+    lease: ReplicaLease,
     limits: StoreLimits,
 }
 
@@ -1565,6 +1618,7 @@ async fn show_dataset(
         key,
         store,
         pool,
+        lease,
         limits,
     } = reader;
     let principal = caller.principal.as_deref();
@@ -1613,7 +1667,7 @@ async fn show_dataset(
     let knowledge =
         KnowledgeStore::open_read_only_at(&locations.knowledge_dir(key)?, key, limits).await?;
     let store_caller = caller.for_project(key);
-    let mut check = SourceCheck::new(pool);
+    let mut check = SourceCheck::new(pool, lease);
     let mut shown: Result<()> = Ok(());
     'items: for (partition, list) in &partitions {
         for item in list {
@@ -1739,8 +1793,25 @@ pub async fn dataset_validate_in(
         return Err(not_found_dataset(dataset_version));
     };
     let limits = locations.limits(root).limits;
-    let validated =
-        validate_dataset(locations, &key, &store, limits, dataset_version, caller).await;
+    // The same read-time source check as `show`, `list` and
+    // `dataset_show` (P14-R10-F03): training validates with this function
+    // before it starts and before it packages.
+    let validated = match current_lease(locations, root, pool, &key).await {
+        Ok(lease) => {
+            let mut check = SourceCheck::new(pool, lease);
+            validate_dataset(
+                locations,
+                &key,
+                &store,
+                limits,
+                dataset_version,
+                caller,
+                &mut check,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
     let validated = match validated {
         Ok(mut result) => {
             result.orphan_dirs = count_orphan_dirs(&store).await;
@@ -1781,6 +1852,7 @@ async fn validate_dataset(
     limits: StoreLimits,
     dataset_version: &str,
     caller: &ServiceCaller,
+    check: &mut SourceCheck<'_>,
 ) -> Result<DatasetValidateResult> {
     let Some(state) = store.dataset_state(dataset_version).await? else {
         return Err(not_found_dataset(dataset_version));
@@ -1856,7 +1928,14 @@ async fn validate_dataset(
     let knowledge =
         KnowledgeStore::open_read_only_at(&locations.knowledge_dir(key)?, key, limits).await?;
     let store_caller = caller.for_project(key);
-    let checked = check_evidence(&manifest, knowledge.as_ref(), &store_caller, &mut result).await;
+    let checked = check_evidence(
+        &manifest,
+        knowledge.as_ref(),
+        &store_caller,
+        check,
+        &mut result,
+    )
+    .await;
     if let Some(knowledge) = knowledge {
         knowledge.close().await;
     }
@@ -1874,35 +1953,67 @@ async fn validate_dataset(
     Ok(result)
 }
 
-/// Check every evidence record of every manifest item, reading each once.
+/// What `check_evidence` learned of one evidence record.
+struct EvidenceState {
+    content_hash: String,
+    status: KnowledgeStatus,
+    /// Why a source of a record that still carries text no longer holds
+    /// (the read-time source check, P14-R10-F03); `None` when it holds or
+    /// the record carries no text.
+    source_problem: Option<InvalidationReason>,
+}
+
+/// Check every evidence record of every manifest item, reading each once,
+/// and run the read-time source check over every evidence record that
+/// still carries text (P14-R10-F03): a source that is gone (purged,
+/// deleted) or a replica-origin source the lease no longer admits makes the
+/// evidence stale (`source_missing` / `source_revoked`) before any run
+/// invalidates the record, so training refuses the dataset.
 async fn check_evidence(
     manifest: &DatasetManifest,
     knowledge: Option<&KnowledgeStore>,
     caller: &KnowledgeCaller,
+    check: &mut SourceCheck<'_>,
     result: &mut DatasetValidateResult,
 ) -> Result<()> {
-    // Knowledge id → (content hash, status) as the caller may read it.
-    let mut seen: HashMap<String, Option<(String, KnowledgeStatus)>> = HashMap::new();
+    // Knowledge id → what the caller may read of it.
+    let mut seen: HashMap<String, Option<EvidenceState>> = HashMap::new();
     for item in &manifest.items {
         let answer_item = item.category.answer_kind() == AnswerKind::Answer;
         for evidence in &item.evidence {
             result.evidence_checked += 1;
             if !seen.contains_key(&evidence.knowledge_id) {
-                let found = match knowledge {
-                    Some(knowledge) => knowledge
-                        .read(caller, &evidence.knowledge_id)
-                        .await?
-                        .map(|record| (record.content_hash, record.status)),
+                let record = match knowledge {
+                    Some(knowledge) => knowledge.read(caller, &evidence.knowledge_id).await?,
+                    None => None,
+                };
+                let found = match record {
+                    Some(record) => {
+                        let source_problem = if record.status.keeps_statement() {
+                            check.problem(&record).await?
+                        } else {
+                            None
+                        };
+                        Some(EvidenceState {
+                            content_hash: record.content_hash,
+                            status: record.status,
+                            source_problem,
+                        })
+                    }
                     None => None,
                 };
                 seen.insert(evidence.knowledge_id.clone(), found);
             }
             let problem = match seen.get(&evidence.knowledge_id).and_then(Option::as_ref) {
                 None => Some("missing"),
-                Some((hash, _)) if *hash != evidence.content_hash => Some("changed"),
-                Some((_, status)) if answer_item && *status != KnowledgeStatus::Active => {
+                Some(state) if state.content_hash != evidence.content_hash => Some("changed"),
+                Some(state) if answer_item && state.status != KnowledgeStatus::Active => {
                     Some("not_active")
                 }
+                Some(EvidenceState {
+                    source_problem: Some(reason),
+                    ..
+                }) => Some(reason.as_str()),
                 Some(_) => None,
             };
             if let Some(problem) = problem {
@@ -2039,47 +2150,84 @@ const GRAPH_EDGE_KINDS: [&str; 6] = [
     "instantiates",
 ];
 
-/// Checks the sources of records against the project `ax.db` (module
-/// documentation). Reads only; each distinct source is looked up once per
-/// check, with one indexed query, and each table's existence once.
+/// What the read-time check found for one source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceState {
+    /// Present, and admitted by the replica lease when it is replica-origin.
+    Present,
+    /// Gone, tombstoned, or its id does not parse.
+    Missing,
+    /// A replica-origin memory while the replica lease does not admit
+    /// replica sources (OD-37 answer 5, P14-R10-F04).
+    Revoked,
+}
+
+impl SourceState {
+    fn found(found: bool) -> Self {
+        if found {
+            SourceState::Present
+        } else {
+            SourceState::Missing
+        }
+    }
+}
+
+/// Checks the sources of records against the project `ax.db` and this
+/// checkout's replica lease (module documentation). Reads only; each
+/// distinct source is looked up once per check, with one indexed query, and
+/// each table's existence once.
 struct SourceCheck<'a> {
     pool: &'a SqlitePool,
+    /// Whether the replica lease admits replica-origin sources, judged once
+    /// per check by the caller ([`current_lease`]).
+    admits_replica_sources: bool,
     tables: HashMap<&'static str, bool>,
-    present: HashMap<String, bool>,
+    present: HashMap<String, SourceState>,
 }
 
 impl<'a> SourceCheck<'a> {
-    fn new(pool: &'a SqlitePool) -> Self {
+    fn new(pool: &'a SqlitePool, lease: ReplicaLease) -> Self {
         Self {
             pool,
+            admits_replica_sources: lease.admits_replica_sources(),
             tables: HashMap::new(),
             present: HashMap::new(),
         }
     }
 
-    /// Whether every source of `record` is still present. A record without
-    /// sources, or with a source id that does not parse, does not hold
-    /// (fail closed: the engine invalidates a record that lost its last
-    /// source, so a record with text always has one).
+    /// Whether every source of `record` is still present and admitted.
     async fn holds(&mut self, record: &KnowledgeRecord) -> Result<bool> {
-        if record.source_ids.is_empty() {
-            return Ok(false);
-        }
-        for qualified in &record.source_ids {
-            if !self.source_present(qualified).await? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(self.problem(record).await?.is_none())
     }
 
-    async fn source_present(&mut self, qualified: &str) -> Result<bool> {
+    /// Why `record` no longer holds, `None` when every source is present
+    /// and admitted: `source_missing` when a source is gone (it wins), else
+    /// `source_revoked` when a replica-origin source is not admitted by the
+    /// lease. A record without sources, or with a source id that does not
+    /// parse, does not hold (fail closed: the engine invalidates a record
+    /// that lost its last source, so a record with text always has one).
+    async fn problem(&mut self, record: &KnowledgeRecord) -> Result<Option<InvalidationReason>> {
+        if record.source_ids.is_empty() {
+            return Ok(Some(InvalidationReason::SourceMissing));
+        }
+        let mut revoked = false;
+        for qualified in &record.source_ids {
+            match self.source_state(qualified).await? {
+                SourceState::Present => {}
+                SourceState::Missing => return Ok(Some(InvalidationReason::SourceMissing)),
+                SourceState::Revoked => revoked = true,
+            }
+        }
+        Ok(revoked.then_some(InvalidationReason::SourceRevoked))
+    }
+
+    async fn source_state(&mut self, qualified: &str) -> Result<SourceState> {
         if let Some(found) = self.present.get(qualified) {
             return Ok(*found);
         }
         let found = match SourceRef::parse_qualified(qualified) {
             Some(source) => self.lookup(&source).await?,
-            None => false,
+            None => SourceState::Missing,
         };
         self.present.insert(qualified.to_string(), found);
         Ok(found)
@@ -2099,21 +2247,48 @@ impl<'a> SourceCheck<'a> {
     }
 
     /// One indexed lookup. A source whose table does not exist is missing.
-    async fn lookup(&mut self, source: &SourceRef) -> Result<bool> {
+    async fn lookup(&mut self, source: &SourceRef) -> Result<SourceState> {
         let id = source.id.as_str();
         match source.kind {
-            SourceKind::Memory => {
-                if !self.table("memories").await? {
-                    return Ok(false);
-                }
-                let sql = if self.table("memory_tombstones").await? {
-                    "SELECT 1 FROM memories m WHERE m.id = ?1
-                        AND NOT EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.memory_id = ?1)"
-                } else {
-                    "SELECT 1 FROM memories WHERE id = ?1"
-                };
-                self.exists(sql, &[id]).await
+            SourceKind::Memory => self.memory_state(id).await,
+            _ => self.lookup_present(source).await.map(SourceState::found),
+        }
+    }
+
+    /// A memory: missing when gone or tombstoned; revoked when it is
+    /// replica-origin (`sources::memory::is_replica_origin`) and the lease
+    /// does not admit replica sources.
+    async fn memory_state(&mut self, id: &str) -> Result<SourceState> {
+        if !self.table("memories").await? {
+            return Ok(SourceState::Missing);
+        }
+        let sql = if self.table("memory_tombstones").await? {
+            "SELECT m.source FROM memories m WHERE m.id = ?1
+                AND NOT EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.memory_id = ?1)"
+        } else {
+            "SELECT source FROM memories WHERE id = ?1"
+        };
+        let source: Option<String> = sqlx::query_scalar(sql)
+            .bind(id.to_string())
+            .fetch_optional(self.pool)
+            .await?;
+        Ok(match source {
+            None => SourceState::Missing,
+            Some(source)
+                if !self.admits_replica_sources
+                    && crate::sources::memory::is_replica_origin(id, &source) =>
+            {
+                SourceState::Revoked
             }
+            Some(_) => SourceState::Present,
+        })
+    }
+
+    /// Whether a source that is not a memory is still present.
+    async fn lookup_present(&mut self, source: &SourceRef) -> Result<bool> {
+        let id = source.id.as_str();
+        match source.kind {
+            SourceKind::Memory => Ok(self.memory_state(id).await? == SourceState::Present),
             SourceKind::SpecRevision => {
                 self.revision_exists(
                     "spec_revisions",
@@ -2198,13 +2373,14 @@ impl<'a> SourceCheck<'a> {
     }
 }
 
-/// The answer for a record whose source is gone: no statement, `invalidated`
-/// with `source_missing`, not eligible. Only the answer changes; the store
-/// is not written.
-fn hide_unsupported(record: &mut KnowledgeRecord) {
+/// The answer for a record whose source is gone (`source_missing`) or no
+/// longer admitted by the replica lease (`source_revoked`): no statement,
+/// `invalidated` with `reason`, not eligible. Only the answer changes; the
+/// store is not written.
+fn hide_unsupported(record: &mut KnowledgeRecord, reason: InvalidationReason) {
     record.statement = None;
     record.status = KnowledgeStatus::Invalidated;
-    record.status_reason = Some(InvalidationReason::SourceMissing.as_str().to_string());
+    record.status_reason = Some(reason.as_str().to_string());
     record.training_eligible = false;
 }
 
@@ -3415,6 +3591,9 @@ mod tests {
 
     // ---- P14-R04: read-time source re-check, affected, sweep, status ----
 
+    /// The title of the replica copy [`Fixture::replica_memory`] writes.
+    const REPLICA_TITLE: &str = "The node snapshot keeps schema three with exactly four files";
+
     /// Verified decision memories without a title (the statement is the
     /// body), enough for a dataset build (the P07 statements).
     const ELIGIBLE: [(&str, &str); 6] = [
@@ -3512,6 +3691,37 @@ mod tests {
                 .await
                 .expect("key")
                 .expect("identity")
+        }
+
+        /// A replica copy as `ax server sync` writes it (id `replica:0a1b`,
+        /// an `ax-replica:` source, the stored defaults).
+        async fn replica_memory(&self) {
+            sqlx::query(
+                "INSERT INTO memories
+                   (id, kind, title, body, tags, source, created_at, updated_at,
+                    status, enabled, trust_level, instruction_like, author)
+                 VALUES ('replica:0a1b', 'decision', ?1, '',
+                         '[]', 'ax-replica:cluster-1:project_a:node-1', 10, 10,
+                         'active', 1, 'trusted', 0, '')",
+            )
+            .bind(REPLICA_TITLE)
+            .execute(self.pool())
+            .await
+            .expect("replica memory");
+        }
+
+        /// The binding target of this checkout, as the node process writes
+        /// it.
+        async fn binding_target(&self) -> ax_db::replication_binding::BindingTarget {
+            let key = self.key().await;
+            ax_db::replication_binding::BindingTarget {
+                cluster_id: "cluster-1".into(),
+                project_id: "project_a".into(),
+                node_id: "node-2".into(),
+                role: ax_db::replication_binding::BindingRole::Replica,
+                offline_identity: key.key.clone(),
+                canonical_root: key.local_alias.clone().expect("alias"),
+            }
         }
 
         async fn dataset(&self, version: &str) -> DatasetEntry {
@@ -4090,7 +4300,8 @@ mod tests {
             status.warnings
         );
 
-        // Bound for another root: unbound here, with a warning.
+        // Bound for another root: not bound here, and the lease fails
+        // closed (P14-R10-F01), with both warnings.
         let moved = BindingTarget {
             canonical_root: "/elsewhere/checkout".into(),
             ..target
@@ -4101,18 +4312,212 @@ mod tests {
         let status = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
             .await
             .expect("status");
+        let detached = status.replication.clone().expect("replication");
+        assert_eq!(detached.lease, ReplicaLease::Detached);
+        assert_eq!(detached.cluster, None);
+        for expected in ["another checkout", "replica data without a binding"] {
+            assert!(
+                status
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains(expected)),
+                "{expected}: {:?}",
+                status.warnings
+            );
+        }
+        let json = serde_json::to_value(&status).expect("json");
+        assert_eq!(json["replication"]["lease"], "detached");
+    }
+
+    /// P14-R10-F01: replica-origin memories without any binding row (a
+    /// Replica that has not synced since bindings exist) are reported as
+    /// replica data without a binding, and a project without replica data
+    /// stays `unbound` without that warning.
+    #[tokio::test]
+    async fn status_reports_replica_data_without_a_binding() {
+        let f = Fixture::new().await;
+        f.enable();
+        let caller = ServiceCaller::local();
+        f.memory("m1", "[]", "").await;
+        f.consolidate().await;
+        let plain = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+            .await
+            .expect("status");
+        assert_eq!(
+            plain.replication.expect("replication").lease,
+            ReplicaLease::Unbound
+        );
+        assert!(
+            !plain
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("without a binding")),
+            "{:?}",
+            plain.warnings
+        );
+
+        f.replica_memory().await;
+        let status = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+            .await
+            .expect("status");
         assert_eq!(
             status.replication.expect("replication").lease,
-            ReplicaLease::Unbound
+            ReplicaLease::Detached
         );
         assert!(
             status
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("another checkout")),
+                .any(|warning| warning.contains("replica data without a binding")),
             "{:?}",
             status.warnings
         );
+        assert!(
+            !status
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("another checkout")),
+            "no binding row is recorded: {:?}",
+            status.warnings
+        );
+    }
+
+    /// OD-37 answer 5 (P14-R10-F04): a refusal ends the lease at once, also
+    /// for reads. Without any run in between, `show` and `list` return the
+    /// record a replica-origin memory supports as `invalidated` with
+    /// `source_revoked` and no statement; the store is not written, and a
+    /// native record is untouched. A new success admits it again.
+    #[tokio::test]
+    async fn reads_apply_the_replica_lease_at_once() {
+        use ax_db::replication_binding::{write_refused, write_success};
+
+        let f = Fixture::new().await;
+        f.enable();
+        let caller = ServiceCaller::local();
+        f.memory("m1", "[]", "").await;
+        f.consolidate().await;
+        f.replica_memory().await;
+        let target = f.binding_target().await;
+        write_success(f.pool(), &target, now_ms())
+            .await
+            .expect("bind");
+        f.consolidate().await;
+        let records = f.records().await;
+        let replica = records
+            .iter()
+            .find(|record| {
+                record
+                    .source_ids
+                    .contains(&"memory:replica:0a1b".to_string())
+            })
+            .expect("a record of the replica memory")
+            .knowledge_id
+            .clone();
+        let native = statement_of(&records, "m1 are issued").knowledge_id.clone();
+        let before = show_in(&f.locations, &f.root(), f.pool(), &replica, &caller)
+            .await
+            .expect("show");
+        assert!(before.record.statement.is_some());
+
+        // Refused: no consolidate, no sweep.
+        write_refused(f.pool(), &target, now_ms())
+            .await
+            .expect("refuse");
+        let shown = show_in(&f.locations, &f.root(), f.pool(), &replica, &caller)
+            .await
+            .expect("still found");
+        assert_eq!(shown.record.status, KnowledgeStatus::Invalidated);
+        assert_eq!(
+            shown.record.status_reason.as_deref(),
+            Some("source_revoked")
+        );
+        assert_eq!(shown.record.statement, None);
+        assert!(!shown.record.training_eligible);
+        let text = serde_json::to_string(&shown).expect("json");
+        assert!(!text.contains(REPLICA_TITLE), "{text}");
+
+        let page = list_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            &ListOptions::default(),
+            &caller,
+        )
+        .await
+        .expect("list");
+        assert_eq!(page.stale_sources, 1);
+        let listed = page
+            .records
+            .iter()
+            .find(|record| record.knowledge_id == replica)
+            .expect("listed");
+        assert_eq!(listed.status_reason.as_deref(), Some("source_revoked"));
+        assert_eq!(listed.statement, None);
+        let text = serde_json::to_string(&page).expect("json");
+        assert!(!text.contains(REPLICA_TITLE), "{text}");
+
+        // The native record is untouched, and the store was not written.
+        let other = show_in(&f.locations, &f.root(), f.pool(), &native, &caller)
+            .await
+            .expect("native");
+        assert!(other.record.statement.is_some());
+        let stored = f
+            .records()
+            .await
+            .into_iter()
+            .find(|record| record.knowledge_id == replica)
+            .expect("stored");
+        assert_eq!(stored.status, KnowledgeStatus::Active);
+
+        // A new success admits the replica source again at read time.
+        write_success(f.pool(), &target, now_ms())
+            .await
+            .expect("bind again");
+        let again = show_in(&f.locations, &f.root(), f.pool(), &replica, &caller)
+            .await
+            .expect("show");
+        assert!(again.record.statement.is_some());
+    }
+
+    /// P14-R10-F03: `dataset_validate` (what training validates with before
+    /// it starts and before it packages) re-checks the sources of every
+    /// evidence record. A memory purged after the build makes the dataset
+    /// stale at once, without a consolidate or sweep in between, so its next
+    /// build revokes it and training refuses it.
+    #[tokio::test]
+    async fn dataset_validate_rechecks_sources_without_a_run() {
+        let f = Fixture::new().await;
+        f.enable();
+        let caller = ServiceCaller::local();
+        f.eligible().await;
+        f.consolidate().await;
+        let version = f.build().await;
+        let valid = dataset_validate_in(&f.locations, &f.root(), f.pool(), &version, &caller)
+            .await
+            .expect("validate");
+        assert!(valid.ok, "{valid:?}");
+        assert!(valid.stale_evidence.is_empty(), "{valid:?}");
+
+        // The purge (a tombstone), through the real write path; no run.
+        assert!(ax_memory::store::purge_memory(f.pool(), "m-store")
+            .await
+            .expect("purge"));
+        let stale = dataset_validate_in(&f.locations, &f.root(), f.pool(), &version, &caller)
+            .await
+            .expect("validate");
+        assert!(!stale.ok, "{stale:?}");
+        assert!(stale.revocation_pending, "{stale:?}");
+        assert!(
+            stale
+                .stale_evidence
+                .iter()
+                .any(|evidence| evidence.problem == "source_missing"),
+            "{stale:?}"
+        );
+        // Nothing was written: the dataset is still built with its items.
+        let entry = f.dataset(&version).await;
+        assert_eq!(entry.state, DatasetState::Built);
+        assert!(entry.items_present);
     }
 
     /// The lease reaches every run of the sources: a refused binding

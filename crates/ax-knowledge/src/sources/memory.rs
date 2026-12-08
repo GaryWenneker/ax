@@ -33,7 +33,8 @@
 //!   training-eligible. A local `rejected`, `noise` or `foreign` status
 //!   still makes it [`Authority::Rejected`];
 //! - while the checkout's replica lease ([`SourceOptions::replica_lease`])
-//!   has ended (expired, or the primary refused this node), it is
+//!   has ended (expired, the primary refused this node, or replica data
+//!   without a binding for this checkout, P14-R10-F01), it is
 //!   [`Authority::Revoked`], and the records it supported are invalidated
 //!   with `source_revoked`. Its revision includes whether the lease admits
 //!   it, so the next run sees the change without an `updated_at` move;

@@ -1269,15 +1269,28 @@ pub async fn revoke_node(pool: &SqlitePool, node_id: &str) -> Result<bool> {
 
 /// The nodes whose retained contributions to `project_id` leave the
 /// published merge (AX-SPEC-INTELLIGENCE-001 P14 plan decision 2): every
-/// node revoked machine-wide (`revoke_node`) and every node whose access to
-/// this project is revoked (`revoke_node_project`). Sorted and unique.
+/// node that is not trusted now (revoked machine-wide by `revoke_node`, or
+/// `pending`) and every node whose access to this project is revoked
+/// (`revoke_node_project`). Sorted and unique.
+///
+/// **Pending nodes stay excluded (P14-R10-F02).** `allow_node_reenrollment`
+/// moves a revoked node to `pending` and clears its `revoked_at`; the node
+/// must not come back into the merge before it is trusted again. The
+/// `pending` state itself is the durable record: a node reaches it only by
+/// discovery (never trusted, so it holds no contributions) or from
+/// `revoked`, and leaves it only by being trusted again (`approve_node`,
+/// re-enrollment through `register_trusted_replica` or a node credential).
+/// No node moves from `trusted` back to `pending`. So the list is an
+/// allow-list over known nodes: only `trusted` nodes with live project
+/// access contribute. No schema change is needed.
 ///
 /// It only reads. Nothing is deleted on revocation, so a re-grant
-/// (`grant_node_project`, or re-enrollment after `allow_node_reenrollment`)
-/// takes the node off this list and its retained contributions return.
+/// (`grant_node_project`) or a node trusted again after
+/// `allow_node_reenrollment` takes the node off this list and its retained
+/// contributions return.
 pub async fn revoked_nodes_for_project(pool: &SqlitePool, project_id: &str) -> Result<Vec<String>> {
     let nodes: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM replication_nodes WHERE trust_state = 'revoked'
+        "SELECT id FROM replication_nodes WHERE trust_state != 'trusted'
          UNION
          SELECT node_id FROM node_project_access
          WHERE project_id = ? AND revoked_at IS NOT NULL
@@ -2426,17 +2439,55 @@ mod tests {
             revoked_nodes_for_project(&pool, "p1").await.unwrap(),
             vec!["n1".to_string(), "n2".to_string()]
         );
-        // Re-grant and re-enrollment take nodes off the list; rows stay.
+        // P14-R10-F02: allowing re-enrollment moves a revoked node to
+        // `pending`, and it stays excluded until it is trusted again, even
+        // after a per-project re-grant, in every project.
         assert!(allow_node_reenrollment(&pool, "n1").await.unwrap());
         grant_node_project(&pool, "n1", "p1").await.unwrap();
+        let n1 = list_nodes(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|node| node.id == "n1")
+            .expect("n1");
+        assert_eq!(n1.trust_state, "pending");
+        assert_eq!(
+            revoked_nodes_for_project(&pool, "p1").await.unwrap(),
+            vec!["n1".to_string(), "n2".to_string()]
+        );
+        assert_eq!(
+            revoked_nodes_for_project(&pool, "p2").await.unwrap(),
+            vec!["n1".to_string(), "n2".to_string()]
+        );
+        // Trusted again by re-enrollment: off the list; rows stay.
+        register_trusted_replica(&pool, "n1", "Replica", None, "p1")
+            .await
+            .unwrap();
         assert_eq!(
             revoked_nodes_for_project(&pool, "p1").await.unwrap(),
             vec!["n2".to_string()]
         );
         assert!(allow_node_reenrollment(&pool, "n2").await.unwrap());
+        assert_eq!(
+            revoked_nodes_for_project(&pool, "p1").await.unwrap(),
+            vec!["n2".to_string()],
+            "pending after a revoke is still excluded"
+        );
+        register_trusted_replica(&pool, "n2", "Replica", None, "p1")
+            .await
+            .unwrap();
         assert!(revoked_nodes_for_project(&pool, "p1")
             .await
             .unwrap()
             .is_empty());
+        // A node discovered but never trusted holds no contributions; it is
+        // left out as well (fail closed).
+        discover_replica(&pool, "n4", "Replica", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            revoked_nodes_for_project(&pool, "p1").await.unwrap(),
+            vec!["n4".to_string()]
+        );
     }
 }

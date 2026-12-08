@@ -1599,7 +1599,8 @@ mod tests {
         // A replica that never paired is told to pair, and the primary keeps nothing.
         let unpaired = crate::server_replica::fetch_snapshot(&client, &b, &b.projects[0])
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(unpaired.contains("ax server enroll"), "{unpaired}");
         ax_replication_setup::server_node_credential::enroll(
             &format!("http://{address}"),

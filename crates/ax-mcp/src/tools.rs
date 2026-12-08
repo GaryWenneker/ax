@@ -3250,6 +3250,12 @@ async fn spec_approve(ax: &mut Ax, mut params: Value) -> Result<Value, String> {
     Ok(ax_usage::approve_from_json(ax.db_pool(), &membership, params).await)
 }
 
+/// The `replyCachesCleared.error` a remote caller gets when the reply caches
+/// could not be cleared (P14-R10-F07). The local error can name the usage
+/// database path under the server's home directory, so it stays in the
+/// server's own log.
+const REPLY_CACHES_NOT_CLEARED: &str = "the reply caches could not be cleared";
+
 /// After a memory purge, drop this project's cached replies: a cached reply may
 /// quote the purged memory, and both cache tables are replicated (P14 decision
 /// 11). The purge already happened, so a failure here is reported in the
@@ -3261,7 +3267,19 @@ async fn clear_reply_caches_after_purge(root: &std::path::Path) -> Value {
             "contextRows": cleared.context_rows,
             "reuseRows": cleared.reuse_rows,
         }),
-        Err(error) => json!({ "error": error }),
+        Err(error) => reply_caches_error(&error, crate::offline_tool::is_remote_call()),
+    }
+}
+
+/// The `replyCachesCleared` answer for a failed clear: the detail for a
+/// local caller, a fixed text for a remote one (the detail is logged on the
+/// server instead, P14-R10-F07).
+fn reply_caches_error(detail: &str, remote: bool) -> Value {
+    if remote {
+        tracing::warn!("the reply caches were not cleared after a purge: {detail}");
+        json!({ "error": REPLY_CACHES_NOT_CLEARED })
+    } else {
+        json!({ "error": detail })
     }
 }
 
@@ -10838,6 +10856,19 @@ mod tests {
 #[cfg(test)]
 mod error_and_operation_tests {
     use super::*;
+
+    /// P14-R10-F07: a remote caller never sees the local error of a failed
+    /// reply-cache clear (it may name the server's usage database path); a
+    /// local caller still does.
+    #[test]
+    fn a_reply_cache_error_is_fixed_text_for_a_remote_caller() {
+        let detail = "unable to open database file: /home/someone/.ax/usage.db";
+        let remote = reply_caches_error(detail, true);
+        assert_eq!(remote, json!({ "error": REPLY_CACHES_NOT_CLEARED }));
+        assert!(!remote.to_string().contains(".ax"), "{remote}");
+        let local = reply_caches_error(detail, false);
+        assert_eq!(local, json!({ "error": detail }));
+    }
 
     #[test]
     fn known_causes_get_their_taxonomy_code() {

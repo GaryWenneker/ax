@@ -1149,7 +1149,9 @@ mod tests {
         assert_eq!(bodies(&restored), set(&["Months of work"]));
         assert_eq!(origins(&restored), vec!["primary", "replica"]);
 
-        // The same holds for a node revoke followed by re-enrollment.
+        // A node revoke followed by re-enrollment: allowing re-enrollment
+        // alone (the node is `pending`) does not bring its contributions
+        // back (P14-R10-F02); being trusted again does.
         ax_global_db::access::revoke_node(&db, "replica")
             .await
             .unwrap();
@@ -1159,6 +1161,10 @@ mod tests {
                 .await
                 .unwrap()
         );
+        assert!(bodies(&publish_with_access(&c, "project", None, &db).await.unwrap()).is_empty());
+        ax_global_db::access::register_trusted_replica(&db, "replica", "replica", None, "project")
+            .await
+            .unwrap();
         assert_eq!(
             bodies(&publish_with_access(&c, "project", None, &db).await.unwrap()),
             set(&["Months of work"])

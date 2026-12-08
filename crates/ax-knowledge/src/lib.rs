@@ -33,9 +33,10 @@
 //!   leave the machine ([`transfer`], T2).
 //! - **Replica-origin data is never verified (P14).** Memories replicated
 //!   from another node are at most unverified, peer code graphs are not
-//!   sources, and once this checkout's replica lease ends (expired, or the
-//!   primary refused this node) what replicated memories supported is
-//!   invalidated with `source_revoked` ([`project::ReplicaLease`],
+//!   sources, and once this checkout's replica lease ends (expired, the
+//!   primary refused this node, or replica data without a binding) what
+//!   replicated memories supported is hidden at read time and invalidated
+//!   with `source_revoked` at the next run ([`project::ReplicaLease`],
 //!   [`config::ReplicationLimits`]). Ordinary replication is not changed.
 //!
 //! Layout:

@@ -287,32 +287,95 @@ pub(crate) fn node_credential(config: &ServerConfig) -> Result<String, String> {
     ax_replication_setup::server_node_credential::require(primary, &config.node_id)
 }
 
-/// The error for a refused replication request. 401 means the primary does
-/// not accept this node's credential, so the operator must pair again.
-pub(crate) fn refused(what: &str, status: reqwest::StatusCode) -> String {
-    if status == reqwest::StatusCode::UNAUTHORIZED {
+/// An error of one exchange with the primary (snapshot, exchange and chunk
+/// requests). The HTTP status of a request the primary answered without
+/// success is kept as data (P14-R10-F06), so whether the primary refused
+/// this node is decided on the status code, never on the wording of
+/// [`ReplicationError::message`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReplicationError {
+    message: String,
+    /// The HTTP status the primary answered with; `None` for every error
+    /// that is not an unsuccessful HTTP answer (network, protocol, local).
+    status: Option<u16>,
+}
+
+impl ReplicationError {
+    /// The text for the operator. Never used to decide anything.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// The HTTP status the primary answered with, when there was one.
+    pub(crate) fn status(&self) -> Option<u16> {
+        self.status
+    }
+
+    /// Whether the primary refused this node: an HTTP 401 or 403 answer to
+    /// a snapshot, exchange or chunk request. The binding records it (P14
+    /// plan decision 6); every other error leaves the binding as it is.
+    pub(crate) fn primary_refused(&self) -> bool {
+        matches!(self.status(), Some(401 | 403))
+    }
+
+    /// The same error with `suffix` appended to its message; the status is
+    /// kept.
+    pub(crate) fn with_suffix(mut self, suffix: &str) -> Self {
+        self.message.push_str(suffix);
+        self
+    }
+}
+
+impl std::fmt::Display for ReplicationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl From<String> for ReplicationError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            status: None,
+        }
+    }
+}
+
+impl From<&str> for ReplicationError {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_string())
+    }
+}
+
+impl From<ReplicationError> for String {
+    fn from(error: ReplicationError) -> Self {
+        error.message
+    }
+}
+
+/// The error for a refused replication request, with its status kept. 401
+/// means the primary does not accept this node's credential, so the
+/// operator must pair again.
+pub(crate) fn refused(what: &str, status: reqwest::StatusCode) -> ReplicationError {
+    let message = if status == reqwest::StatusCode::UNAUTHORIZED {
         format!(
             "{what} returned HTTP 401: the primary does not accept this node's credential. {}",
             ax_replication_setup::server_node_credential::REPAIR_HINT
         )
     } else {
         format!("{what} returned HTTP {status}")
+    };
+    ReplicationError {
+        message,
+        status: Some(status.as_u16()),
     }
-}
-
-/// Whether a replication error is the primary refusing this node: an HTTP
-/// 401 or 403 answer, as [`refused`] words it (snapshot, exchange and chunk
-/// requests). The binding records it (P14 plan decision 6); every other
-/// error leaves the binding as it is.
-pub(crate) fn primary_refused(error: &str) -> bool {
-    error.contains(" returned HTTP 401") || error.contains(" returned HTTP 403")
 }
 
 pub(crate) async fn fetch_snapshot(
     client: &reqwest::Client,
     config: &ServerConfig,
     project: &ProjectRegistration,
-) -> Result<(Snapshot, usize, Option<String>), String> {
+) -> Result<(Snapshot, usize, Option<String>), ReplicationError> {
     let token = node_credential(config)?;
     let base = config
         .primary_url
@@ -343,7 +406,7 @@ pub(crate) async fn fetch_snapshot(
     let warning = peer_warning(response.headers())?;
     let snapshot: Snapshot = read_response(response).await?;
     if snapshot.schema_version != 3 {
-        return Err(format!("Peer snapshot protocol {} cannot synchronize all datasets; local protocol is 3. Update the older node. Local data was preserved.", snapshot.schema_version));
+        return Err(format!("Peer snapshot protocol {} cannot synchronize all datasets; local protocol is 3. Update the older node. Local data was preserved.", snapshot.schema_version).into());
     }
     server_snapshot::validate(&snapshot, &config.cluster_id, &project.id)?;
     crate::server_data::manifests(&snapshot)?;
@@ -367,10 +430,9 @@ pub(crate) async fn fetch_snapshot(
         return Err("Primary does not support preserve-and-exchange synchronization; update both nodes. Local records were preserved.".into());
     }
     if !response.status().is_success() {
-        return Err(format!(
-            "{}; local data was preserved",
-            refused("node exchange", response.status())
-        ));
+        return Err(
+            refused("node exchange", response.status()).with_suffix("; local data was preserved")
+        );
     }
     let exchange_warning = peer_warning(response.headers())?;
     let reply: crate::server_exchange::ExchangeReply = read_response(response).await?;
@@ -443,7 +505,7 @@ pub async fn sync_with_apply(config_path: &Path, apply_memories: bool) -> Result
     let mut errors = Vec::new();
     for project in &config.projects {
         let mut warning = None;
-        let result: Result<(String, String), String> = match fetch_snapshot(
+        let result: Result<(String, String), ReplicationError> = match fetch_snapshot(
             &client, &config, project,
         )
         .await
@@ -459,7 +521,7 @@ pub async fn sync_with_apply(config_path: &Path, apply_memories: bool) -> Result
                                     if report.conflicts+primary_conflicts>0 { format!("review_required: {} conflicts preserved",report.conflicts+primary_conflicts) } else { "no conflicts".into() }),
                                 snapshot.revision,
                             )),
-                            Err(error) => Err(error),
+                            Err(error) => Err(error.into()),
                         }
                     }
                     Ok(status) => Ok((
@@ -473,7 +535,7 @@ pub async fn sync_with_apply(config_path: &Path, apply_memories: bool) -> Result
                         ),
                         snapshot.revision,
                     )),
-                    Err(error) => Err(error),
+                    Err(error) => Err(error.into()),
                 }
             }
             Err(error) => Err(error),
@@ -494,6 +556,7 @@ pub async fn sync_with_apply(config_path: &Path, apply_memories: bool) -> Result
                 project.id, error
             );
         }
+        let result = result.map_err(String::from);
         let recorded = record_attempt(&config, project, &result, warning.as_deref());
         match (result, recorded) {
             (Ok((status, _)), Ok(())) => println!("Project {}: {}", project.id, status),
@@ -748,27 +811,32 @@ mod binding_tests {
         };
         item.revision = server_snapshot::revision(&item).unwrap();
         stage(&config, &project, &item).unwrap();
-        let ok: Result<(String, String), String> =
+        let ok: Result<(String, String), ReplicationError> =
             Ok(("staged_only".to_string(), item.revision.clone()));
         assert_eq!(
             after_sync(&config, &project, &ok, 1_000).await.unwrap(),
             Some(Outcome::Success)
         );
-        record_attempt(&config, &project, &ok, None).unwrap();
+        record_attempt(&config, &project, &ok.clone().map_err(String::from), None).unwrap();
 
         // The primary revoked this node: the exchange answers 401.
-        let refusal: Result<(String, String), String> = Err(format!(
-            "{}; local data was preserved",
-            refused("node exchange", reqwest::StatusCode::UNAUTHORIZED)
-        ));
-        assert!(primary_refused(refusal.as_ref().unwrap_err()));
+        let refusal: Result<(String, String), ReplicationError> =
+            Err(refused("node exchange", reqwest::StatusCode::UNAUTHORIZED)
+                .with_suffix("; local data was preserved"));
+        assert!(refusal.as_ref().unwrap_err().primary_refused());
         assert_eq!(
             after_sync(&config, &project, &refusal, 2_000)
                 .await
                 .unwrap(),
             Some(Outcome::Refused)
         );
-        record_attempt(&config, &project, &refusal, None).unwrap();
+        record_attempt(
+            &config,
+            &project,
+            &refusal.clone().map_err(String::from),
+            None,
+        )
+        .unwrap();
         let identity = ax_memory::offline::project_identity(ax.db_pool())
             .await
             .unwrap();
@@ -801,7 +869,7 @@ mod binding_tests {
         );
 
         // A 403 on a chunk request is a refusal too; it moves the time.
-        let forbidden: Result<(String, String), String> =
+        let forbidden: Result<(String, String), ReplicationError> =
             Err(refused("chunk check", reqwest::StatusCode::FORBIDDEN));
         assert_eq!(
             after_sync(&config, &project, &forbidden, 3_000)
@@ -810,11 +878,11 @@ mod binding_tests {
             Some(Outcome::Refused)
         );
         // Other HTTP errors are not refusals and write nothing.
-        let unavailable: Result<(String, String), String> = Err(refused(
+        let unavailable: Result<(String, String), ReplicationError> = Err(refused(
             "snapshot request",
             reqwest::StatusCode::SERVICE_UNAVAILABLE,
         ));
-        assert!(!primary_refused(unavailable.as_ref().unwrap_err()));
+        assert!(!unavailable.as_ref().unwrap_err().primary_refused());
         assert_eq!(
             after_sync(&config, &project, &unavailable, 4_000)
                 .await
@@ -837,6 +905,57 @@ mod binding_tests {
         assert_eq!(bound.refused_at_ms, None);
         assert_eq!(bound.last_success_ms, Some(5_000));
         assert_eq!(bound.lease(5_001, 10_000), LeaseState::Live);
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    /// P14-R10-F06: whether the primary refused this node is decided on the
+    /// HTTP status [`refused`] keeps, never on the wording of the message.
+    #[test]
+    fn primary_refusal_is_decided_on_the_status_code() {
+        for (status, expected) in [
+            (401, true),
+            (403, true),
+            (400, false),
+            (404, false),
+            (409, false),
+            (500, false),
+            (503, false),
+        ] {
+            let code = reqwest::StatusCode::from_u16(status).unwrap();
+            for what in [
+                "snapshot request",
+                "node exchange",
+                "chunk check",
+                "chunk upload",
+                "chunk download",
+            ] {
+                let error = refused(what, code);
+                assert_eq!(error.status(), Some(status), "{what} {status}");
+                assert_eq!(error.primary_refused(), expected, "{what} {status}");
+                // A suffix keeps the status; the text is only for people.
+                let suffixed = error.clone().with_suffix("; local data was preserved");
+                assert_eq!(suffixed.status(), Some(status));
+                assert_eq!(suffixed.primary_refused(), expected);
+                assert!(suffixed.message().ends_with("; local data was preserved"));
+                assert_eq!(String::from(suffixed.clone()), suffixed.to_string());
+            }
+        }
+        // Text alone never makes a refusal, whatever it says, and a
+        // reworded refusal message would not change the decision either.
+        for text in [
+            "snapshot request returned HTTP 401",
+            "node exchange returned HTTP 403: refused",
+            "chunk check responded with HTTP 401",
+        ] {
+            let error = ReplicationError::from(text);
+            assert_eq!(error.status(), None);
+            assert!(!error.primary_refused(), "{text}");
+            assert!(!ReplicationError::from(text.to_string()).primary_refused());
+        }
     }
 }
 

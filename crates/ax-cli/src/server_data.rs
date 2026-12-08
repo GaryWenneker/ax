@@ -63,12 +63,13 @@ fn url(
         .join(&format!("/v1/projects/{}/chunks/{hash}", project.id))
         .map_err(|e| e.to_string())
 }
+/// Errors keep the primary's HTTP status (P14-R10-F06).
 pub async fn upload(
     client: &reqwest::Client,
     config: &ServerConfig,
     project: &ProjectRegistration,
     snapshot: &Snapshot,
-) -> Result<(), String> {
+) -> Result<(), crate::server_replica::ReplicationError> {
     let token = crate::server_replica::node_credential(config)?;
     for hash in replication::hashes(&manifests(snapshot)?) {
         let url = url(config, project, &hash)?;
@@ -109,12 +110,13 @@ pub async fn upload(
     }
     Ok(())
 }
+/// Errors keep the primary's HTTP status (P14-R10-F06).
 pub async fn download(
     client: &reqwest::Client,
     config: &ServerConfig,
     project: &ProjectRegistration,
     snapshot: &Snapshot,
-) -> Result<(), String> {
+) -> Result<(), crate::server_replica::ReplicationError> {
     let items = manifests(snapshot)?;
     let token = crate::server_replica::node_credential(config)?;
     for hash in replication::hashes(&items) {

@@ -1,0 +1,136 @@
+{
+ "round": "P14-C01",
+ "phase": "P14",
+ "step": "corrective round after P14-R10 review",
+ "base": "f57b76ca",
+ "status": "implemented, not built (OD-33)",
+ "agent_commits": [
+  "P14-C01: fail-closed replica lease, read-time lease, training source re-check, typed refusal and small fixes"
+ ],
+ "integrated": [],
+ "content": "Corrective round for the P14-R10 review findings F01, F02, F03, F04, F06, F07, F09 and the spec-verification findings SV-F03, SV-F06, SV-F07. Out of scope as instructed: F05/SV-F01, F08/M01, SV-F04, SV-F08, SV-F10.",
+ "findings": {
+  "F01_lease_fail_closed": {
+   "status": "fixed",
+   "changes": [
+    "crates/ax-knowledge/src/project.rs:146 new ReplicaLease::Detached (as_str 'detached', does not admit replica sources)",
+    "crates/ax-knowledge/src/project.rs:205-256 read_replica_binding returns lease_without_binding(): Detached when a binding is recorded for another checkout (read_recorded) or replica-origin memories exist (holds_replica_origin_memories: id 'replica:%' or source containing 'ax-replica:'), else Unbound",
+    "crates/ax-knowledge/src/service.rs:575 replication_view reports detached with a warning, plus an 'another checkout' warning when a binding is recorded",
+    "docs/LEARNED_MEMORY.md binding and lease paragraphs"
+   ]
+  },
+  "F04_lease_at_read_time": {
+   "status": "fixed",
+   "changes": [
+    "crates/ax-knowledge/src/service.rs:621 current_lease() reads the binding on every show, list, dataset_show, dataset_validate and source-options call",
+    "crates/ax-knowledge/src/service.rs:2155-2209 SourceCheck takes the lease; problem() returns SourceRevoked for replica-origin sources when the lease does not admit them; SourceMissing wins"
+   ]
+  },
+  "F03_training_rechecks_sources": {
+   "status": "fixed",
+   "changes": [
+    "crates/ax-knowledge/src/service.rs:1848 validate_dataset takes a SourceCheck; check_evidence (1972, EvidenceState 1957) adds the source problem, so dataset_validate (used by training) reports revocation_pending without a consolidation run and training refuses with dataset_revoked",
+    "crates/ax-training/src/runner/dataset.rs problem text names records 'without a valid source'"
+   ]
+  },
+  "F02_pending_after_revoke_excluded": {
+   "status": "fixed",
+   "changes": [
+    "crates/ax-global-db/src/access.rs:1293 revoked_nodes_for_project lists every node whose trust_state != 'trusted', so a node pending after allow_node_reenrollment stays excluded until trusted again; no schema change",
+    "docs/LEARNED_MEMORY.md Replication section"
+   ]
+  },
+  "F06_typed_refusal": {
+   "status": "fixed",
+   "changes": [
+    "crates/ax-cli/src/server_replica.rs:296 ReplicationError {message, status}; primary_refused() decides on status 401/403 only; refused() (359) returns it; the text-matching primary_refused fn is removed",
+    "crates/ax-cli/src/server_binding.rs:111 outcome_of and after_sync take Result<_, ReplicationError>",
+    "crates/ax-cli/src/server_data.rs upload and download return ReplicationError"
+   ]
+  },
+  "F07_cache_clear_error_not_echoed_remotely": {
+   "status": "fixed",
+   "changes": [
+    "crates/ax-mcp/src/tools.rs:3257 REPLY_CACHES_NOT_CLEARED; reply_caches_error (3277) gives a fixed text to remote callers (is_remote_call) and logs the detail with tracing::warn; local callers keep the detail"
+   ]
+  },
+  "F09_call_log_client_name": {
+   "status": "fixed",
+   "changes": [
+    "crates/ax-mcp/src/remote/server.rs:3032 the unrecorded admin-read decision uses request_client_name (3287): the request's own _meta clientInfo name, else the engine's session name"
+   ]
+  },
+  "SV-F03_real_offline_import_test": {
+   "status": "fixed",
+   "changes": [
+    "crates/ax-knowledge/tests/p14_offline_import.rs (new): publishes events to the real spool and imports via ax_memory::offline::sync_offline; checks event id as memory id, canonical session and turn, lineage memory:<event id>, and that a replay is already_imported with one memory and one learned record"
+   ]
+  },
+  "SV-F06_SV-F07_docs": {
+   "status": "fixed",
+   "changes": [
+    "docs/LEARNED_MEMORY.md read-check section: read-time lease, dataset_validate and training refusal, SV-F06 limitation (disabled, rejected, downgraded or edited sources are not re-judged at read time); SV-F07: the surfaces check admin, the service does not",
+    "crates/ax-knowledge/src/service.rs module doc"
+   ]
+  }
+ },
+ "decided": {
+  "detached_variant": "A new Detached lease instead of making Unbound non-admitting: SourceOptions::default uses Unbound and a fresh project without replica data must keep its sources; Detached is reached only when replica data or a binding for another checkout exists.",
+  "f02_no_schema_change": "The pending trust state is only reachable from revoked or never-trusted discovery, so excluding every non-trusted node is the durable record; no extra column.",
+  "f06_scope": "The typed error covers the fetch_snapshot, exchange, upload and download chain that feeds the binding; record_attempt and other callers keep String via From<ReplicationError> for String.",
+  "sv_f03_no_replica_copy": "The new offline test inserts no rows by hand; the replica-copy dedup stays covered by the F10 scenario in p14_replication_sources.rs.",
+  "affected_text": "Left unchanged; not part of a finding in this round."
+ },
+ "tests_added": [
+  "ax-knowledge src/project.rs: unbound_checkout_with_replica_data_is_detached, a_refused_checkout_moved_elsewhere_stays_revoked, a_project_without_replica_data_stays_unbound",
+  "ax-knowledge src/service.rs: status_reports_replica_data_without_a_binding, reads_apply_the_replica_lease_at_once, dataset_validate_rechecks_sources_without_a_run",
+  "ax-knowledge tests/p14_replication_sources.rs: a_binding_for_another_checkout_fails_closed, a_refused_checkout_moved_elsewhere_stays_revoked",
+  "ax-knowledge tests/p14_offline_import.rs: an_offline_event_keeps_its_identity_and_gives_one_learned_record",
+  "ax-training tests/p08_scenarios.rs: a_memory_purged_after_the_build_is_never_staged_without_a_run",
+  "ax-cli src/server_replica.rs: refusal_tests::primary_refusal_is_decided_on_the_status_code",
+  "ax-mcp src/tools.rs: a_reply_cache_error_is_fixed_text_for_a_remote_caller",
+  "ax-mcp src/remote/server.rs: client_name_tests::the_request_names_its_own_client"
+ ],
+ "tests_changed": [
+  "ax-knowledge src/project.rs lease_states_follow_the_binding (Detached and serde); unbound_or_moved_checkout_ignores_the_binding replaced",
+  "ax-knowledge src/service.rs status_reports_binding_and_lease (a moved checkout is detached)",
+  "ax-knowledge tests/p14_replication_sources.rs peer-graph test binds first; a_binding_for_another_checkout_is_ignored replaced",
+  "ax-global-db src/access.rs revoked_nodes_for_project_lists_both_kinds (pending stays excluded)",
+  "ax-cli src/server_exchange.rs regranted_node_contributions_return (contributions return only after trust)",
+  "ax-cli src/server_binding.rs, server_replica.rs, server_http.rs tests use ReplicationError"
+ ],
+ "files": [
+  "crates/ax-cli/src/server_binding.rs",
+  "crates/ax-cli/src/server_data.rs",
+  "crates/ax-cli/src/server_exchange.rs",
+  "crates/ax-cli/src/server_http.rs",
+  "crates/ax-cli/src/server_replica.rs",
+  "crates/ax-global-db/src/access.rs",
+  "crates/ax-knowledge/src/lib.rs",
+  "crates/ax-knowledge/src/project.rs",
+  "crates/ax-knowledge/src/service.rs",
+  "crates/ax-knowledge/src/sources/memory.rs",
+  "crates/ax-knowledge/tests/p14_replication_sources.rs",
+  "crates/ax-knowledge/tests/p14_offline_import.rs",
+  "crates/ax-mcp/src/remote/server.rs",
+  "crates/ax-mcp/src/tools.rs",
+  "crates/ax-training/src/runner/dataset.rs",
+  "crates/ax-training/tests/p08_scenarios.rs",
+  "docs/LEARNED_MEMORY.md",
+  "specs/AX-SPEC-INTELLIGENCE-001/execution/rounds/P14-C01.json"
+ ],
+ "checks": [
+  "rustfmt --check --edition 2021 on every changed .rs file: clean, except pre-existing unrelated diffs in crates/ax-mcp/src/tools.rs (near line 874) and crates/ax-mcp/src/remote/server.rs (near line 5203)"
+ ],
+ "unverified": [
+  "Nothing compiled or run (OD-33).",
+  "ReplicationError conversions at every ? and Err(..) site in server_replica.rs sync_with_apply and server_data.rs.",
+  "request_client_name receives params, a &mut Value at the call site; coercion to &Value is expected; crate::protocol::client_name and META_CLIENT_INFO visibility assumed.",
+  "SourceCheck borrows the pool across awaits in async service functions; lifetimes unverified.",
+  "validate_dataset has 7 arguments (the clippy too_many_arguments limit).",
+  "Existing tests that consolidate on a node holding replica memories before any binding now see Detached instead of Unbound; adjusted where found, others may still assert Unbound.",
+  "p14_offline_import assumes accepted == 3 for SessionStarted, TurnStarted and DecisionRecorded, the receipt file path, and already_imported counting of a replayed event.",
+  "No exhaustive match on ReplicaLease outside ax-knowledge was found (only as_str), but not compiled."
+ ],
+ "builds_run": []
+}

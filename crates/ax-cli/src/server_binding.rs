@@ -17,6 +17,7 @@
 //! write is reported and the exchange result stands.
 
 use crate::server_config::{NodeRole, ProjectRegistration, ServerConfig};
+use crate::server_replica::ReplicationError;
 use ax_db::replication_binding::{self, BindingRole, BindingTarget};
 use sqlx::SqlitePool;
 
@@ -105,11 +106,12 @@ pub(crate) async fn record(
 }
 
 /// The binding outcome of one replica sync attempt: a success, a refusal by
-/// the primary (HTTP 401 or 403), or `None` for every other error.
-pub(crate) fn outcome_of(result: &Result<(String, String), String>) -> Option<Outcome> {
+/// the primary (an HTTP 401 or 403 status kept in the error, P14-R10-F06),
+/// or `None` for every other error.
+pub(crate) fn outcome_of(result: &Result<(String, String), ReplicationError>) -> Option<Outcome> {
     match result {
         Ok(_) => Some(Outcome::Success),
-        Err(error) if crate::server_replica::primary_refused(error) => Some(Outcome::Refused),
+        Err(error) if error.primary_refused() => Some(Outcome::Refused),
         Err(_) => None,
     }
 }
@@ -119,7 +121,7 @@ pub(crate) fn outcome_of(result: &Result<(String, String), String>) -> Option<Ou
 pub(crate) async fn after_sync(
     config: &ServerConfig,
     project: &ProjectRegistration,
-    result: &Result<(String, String), String>,
+    result: &Result<(String, String), ReplicationError>,
     now_ms: i64,
 ) -> Result<Option<Outcome>, String> {
     let Some(outcome) = outcome_of(result) else {
@@ -210,8 +212,11 @@ mod tests {
             .unwrap();
         assert_eq!(bound.bound_at_ms, 1_000);
         assert_eq!(bound.last_success_ms, Some(5_000));
-        // A network error that is not a refusal records nothing.
-        let offline = Err("error sending request: connection refused".to_string());
+        // A network error that is not a refusal records nothing, even when
+        // its text mentions a refusal status.
+        let offline = Err(ReplicationError::from(
+            "error sending request: connection refused (returned HTTP 401)",
+        ));
         assert_eq!(
             after_sync(&config, project, &offline, 9_000).await.unwrap(),
             None

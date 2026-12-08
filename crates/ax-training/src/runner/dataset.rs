@@ -7,7 +7,10 @@
 //!   `ax_knowledge::service::dataset_validate_in`: the manifest hash, every
 //!   items line against the manifest, the items the store recorded, every
 //!   reflection still valid and every evidence record unchanged (and, for
-//!   answer items, active). A test may supply its own source.
+//!   answer items, active), and every source of an evidence record still
+//!   present and admitted by the replica lease (the read-time source check,
+//!   P14-R10-F03), so a memory purged after the build refuses training
+//!   without a consolidation in between. A test may supply its own source.
 //! - [`DatasetVerdict`] keeps ids-free reasons only; no item text.
 //! - [`check_inputs`] asserts that the trainer gets exactly the train and
 //!   validation item files of this dataset, never `held_out` or `test`.
@@ -71,7 +74,7 @@ impl DatasetVerdict {
         }
         if !result.stale_evidence.is_empty() {
             problems.push(format!(
-                "{} evidence records are missing, changed or inactive",
+                "{} evidence records are missing, changed, inactive or without a valid source",
                 result.stale_evidence.len()
             ));
         }

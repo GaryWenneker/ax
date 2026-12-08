@@ -58,6 +58,12 @@
 //! | F07/F08 closed error codes and metric names | `error_codes_and_metric_names_are_closed_sets` |
 //! | F18 marker scan in recovery | `recovery_kills_marked_processes_whose_leader_is_gone` |
 //!
+//! Corrective round P14-C01 adds:
+//!
+//! | Finding | Test |
+//! |---|---|
+//! | P14-R10-F03 training re-checks sources | `a_memory_purged_after_the_build_is_never_staged_without_a_run` |
+//!
 //! Scenarios that run the trainer are unix-only: they rely on process
 //! groups and signals (`#[cfg(unix)]`).
 
@@ -1302,6 +1308,69 @@ async fn a_revoked_dataset_is_refused_before_start() {
             .is_empty(),
         "no job was created"
     );
+    store.close().await;
+}
+
+/// P14-R10-F03: a memory purged after the dataset was built, with no
+/// consolidate, sweep or rebuild in between, still keeps its question and
+/// answer away from the trainer. The pre-start validation runs the
+/// read-time source check over every evidence record, so the dataset is
+/// refused as revoked, no job is created and nothing is staged.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_memory_purged_after_the_build_is_never_staged_without_a_run() {
+    let world = World::new().await;
+    let store = world.store().await;
+    let datasets = world.datasets();
+    let valid = datasets
+        .validate(&world.version)
+        .await
+        .expect("the dataset validates");
+    assert!(valid.ok && !valid.revoked, "{valid:?}");
+
+    // The purge (a tombstone, the row gone) through the real write path;
+    // nothing runs afterwards.
+    for id in ["m-store", "m-manifest"] {
+        assert!(
+            ax_memory::store::purge_memory(world.pool(), id)
+                .await
+                .expect("purge"),
+            "{id} existed"
+        );
+    }
+    let verdict = datasets
+        .validate(&world.version)
+        .await
+        .expect("the dataset validates");
+    assert!(verdict.revoked, "{verdict:?}");
+    assert!(!verdict.ok, "{verdict:?}");
+
+    let error = run_job(
+        &store,
+        &world.gate(),
+        &datasets,
+        &world.request(11),
+        &options("ok"),
+        &RunHooks::default(),
+    )
+    .await
+    .expect_err("a dataset citing a purged memory is refused");
+    assert_eq!(error.code(), "prohibited", "{error}");
+    assert!(error.message().contains("dataset_revoked"), "{error}");
+    assert!(
+        store
+            .list(&JobFilter::default())
+            .await
+            .expect("jobs")
+            .is_empty(),
+        "no job was created"
+    );
+    // No job directory exists, so nothing was staged for a trainer.
+    let job_dirs: Vec<String> = entry_names(&world.project_dir().join("jobs"))
+        .into_iter()
+        .filter(|name| name.starts_with("job_"))
+        .collect();
+    assert!(job_dirs.is_empty(), "{job_dirs:?}");
     store.close().await;
 }
 

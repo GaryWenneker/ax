@@ -246,6 +246,27 @@ training-eligible. `list` counts such records in `stale_sources`;
 `dataset_show` withholds an item whose evidence record fails the check. The
 read writes nothing: the store still holds the old row until a run.
 
+The same check applies the replica lease at read time (see
+[Replication](#replication)): while the lease does not admit replica-origin
+sources, a replica-origin memory counts as unavailable, and a record it
+supports is answered as `invalidated` with `status_reason: source_revoked`,
+without its statement, at once.
+
+`dataset_validate`, which training runs before it starts a job and before
+it packages one, runs the same check over every evidence record of the
+dataset. A source purged after the build (or a replica source the lease no
+longer admits) makes the evidence stale (`source_missing` or
+`source_revoked`) and the dataset due for revocation, so training refuses
+it with `dataset_revoked` without waiting for a `consolidate`, `sweep` or
+rebuild, and nothing is staged for the trainer.
+
+What the read check does not do: it only asks whether a source is still
+there (and, for a replica-origin memory, admitted by the lease). It does not
+re-judge a source that is still present but was disabled, rejected,
+downgraded (a lower trust level or status) or edited since the last run.
+Such a record keeps its last judged status and text until the next
+`consolidate` or `sweep` re-reads its sources.
+
 **2. `affected` shows what depends on a source.** For one qualified source
 id (`memory:<id>`, a spec or plan revision, an edge), it returns the ids of
 the live records derived from it, the reflections citing those records, the
@@ -377,11 +398,18 @@ node's replication binding in the project `ax.db` (table
 project's offline identity and checkout path, the last successful sync and
 the last refusal (HTTP 401 or 403 from the Primary). Learned memory accepts
 the binding only while the offline identity and path match the current
-checkout; a moved or copied checkout is unbound until its next sync. The
-store stays keyed by the offline identity; the replication id is recorded
-as an alias. `status` shows `replication: {cluster, project, role, lease,
-lease_days}` and warns when the remote host's project id differs from the
-bound one.
+checkout. Without a matching binding the lease fails closed whenever there
+is replica data to judge: when the project `ax.db` holds replica-origin
+memories, or records a binding for another identity or path (a moved or
+copied checkout), the lease is `detached` and replica-origin memories do
+not count until the next successful sync binds this checkout. `status`
+reports this as "replica data without a binding". Only a project with no
+replica-origin memory and no recorded binding is `unbound`, where the lease
+has nothing to judge. The store stays keyed by the offline identity; the
+replication id is recorded as an alias. `status` shows `replication:
+{cluster, project, role, lease, lease_days}` (`lease` is `unbound`,
+`detached`, `live`, `expired` or `refused`) and warns when the remote host's
+project id differs from the bound one.
 
 **The lease.** Replica-origin memories count in learned memory only while:
 
@@ -390,18 +418,27 @@ bound one.
 - the Primary has not refused this node since that success.
 
 The machine config sets the lease; a project's `ax.json` may only shorten
-it. When the lease expires or the Primary refuses the node, the next run
-invalidates every record derived from replica-origin memories with
-`source_revoked`, as for a deleted source. The replicated memories
-themselves, and ordinary recall of them, are not touched. A node without a
-binding has no replica-origin data to judge.
+it. When the lease expires, the Primary refuses the node, or the checkout
+holds replica data without a binding, reads stop returning statements
+derived from replica-origin memories at once (`show`, `list` and
+`dataset_show` answer such a record as `invalidated` with `source_revoked`,
+and `dataset_validate` marks its evidence stale), and the next run
+invalidates every such record in the store with `source_revoked`, as for a
+deleted source. A refusal (HTTP 401 or 403) therefore ends the lease at once
+for reads and for training, not only at the next run. The replicated
+memories themselves, and ordinary recall of them, are not touched. A
+checkout without a binding that holds replica-origin memories is treated as
+having no lease (`detached`), never as an open one.
 
 **Revoked nodes leave the merge.** When the Primary revokes a node, or the
 node's access to a project, the Primary leaves that node's earlier
 contributions (memories, rules, skills, graph datasets) out of every
 snapshot it publishes from then on. The rows are kept on the Primary, so
-granting access again restores them. The Primary's own data is never left
-out. The revoked node's next sync is refused, which ends its lease at once.
+granting access again restores them. Allowing a revoked node to re-enroll
+does not: the node is then `pending`, and it stays left out until it is
+trusted again (approved, or re-enrolled with a new credential). Only
+trusted nodes with live access to the project contribute. The Primary's own
+data is never left out. The revoked node's next sync is refused, which ends its lease at once.
 
 **Deletion does not cross nodes.** This is a limitation (owner question 4,
 finding P14-F04). Absence from a snapshot is not a deletion on either side:
@@ -444,6 +481,14 @@ the reads stay allowed on a Replica: they work on its own store.
 [Deletion and revocation](#deletion-and-revocation). `affected` only reads,
 but it needs the admin grant: the ids it returns would disclose that
 owner-only records exist.
+
+The admin check for `affected` and `sweep` is made by each surface, not by
+the learned-memory service: the remote MCP server and the REST route refuse
+a caller without the admin grant (and an OAuth client without the
+`memory:read` scope for `affected`, `memory:write` for `sweep`) before the
+service runs, and the local CLI and stdio MCP server act for the checkout's
+own user. The service functions take the caller but do not check it again,
+so any new surface must make the same admin check before calling them.
 
 The read actions (`status`, `show`, `list`, `conflicts`) are open to any credential
 with a grant on the project, read-only included, through the remote MCP

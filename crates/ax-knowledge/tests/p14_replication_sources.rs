@@ -17,6 +17,9 @@
 //!   `source_revoked`; native knowledge is untouched.
 //! - P14-AC05: one offline event imported on two nodes gives one verified
 //!   record on each node, not a second record from the replica copy.
+//! - P14-R10-F01: without a binding for this checkout the lease fails
+//!   closed whenever there is replica data (`detached`): a refused checkout
+//!   that is moved keeps its replica-derived records invalidated.
 
 use std::path::Path;
 
@@ -257,8 +260,12 @@ async fn peer_graph_and_replica_memories_never_verify() {
     }
     seed_graphs(node.pool()).await;
 
-    // No binding: the lease does not apply, the cap still does.
-    assert_eq!(node.run_at(BOUND_AT).await, ReplicaLease::Unbound);
+    // A live binding: the lease admits replica sources, the cap still
+    // applies. (Without a binding the lease fails closed, P14-R10-F01.)
+    write_success(node.pool(), &node.target(), BOUND_AT)
+        .await
+        .expect("bind");
+    assert_eq!(node.run_at(BOUND_AT + 1).await, ReplicaLease::Live);
     let records = node.records().await;
 
     // No record cites a projected peer edge or symbol.
@@ -401,28 +408,128 @@ async fn lease_expiry_and_refusal_revoke_replica_derived_records() {
     }
 }
 
-/// AC04 (decision 6): a binding made for another checkout (a moved or
-/// copied `ax.db`) does not apply here, so its refusal does not revoke this
-/// checkout's records, and its success does not make replica memories
-/// verified either.
+/// AC04 (decision 6, P14-R10-F01): a binding made for another checkout (a
+/// moved or copied `ax.db`) does not apply here, whether it was refused or
+/// succeeded, and it does not open the lease either: the checkout holds
+/// replica data without a binding, so replica memories support nothing
+/// until the next successful sync binds this checkout.
 #[tokio::test]
-async fn a_binding_for_another_checkout_is_ignored() {
-    let node = node().await;
+async fn a_binding_for_another_checkout_fails_closed() {
+    for refused in [true, false] {
+        let node = node().await;
+        insert_memory(node.pool(), NATIVE.0, "manual", NATIVE.1, 1).await;
+        let (id, source, body) = REPLICA_MEMORIES[0];
+        insert_memory(node.pool(), id, source, body, 2).await;
+        let elsewhere = BindingTarget {
+            canonical_root: Path::new("/elsewhere/project")
+                .to_string_lossy()
+                .into_owned(),
+            ..node.target()
+        };
+        if refused {
+            write_refused(node.pool(), &elsewhere, BOUND_AT)
+                .await
+                .expect("refused elsewhere");
+        } else {
+            write_success(node.pool(), &elsewhere, BOUND_AT)
+                .await
+                .expect("bound elsewhere");
+        }
+        assert_eq!(node.run_at(BOUND_AT + 1).await, ReplicaLease::Detached);
+        for record in node.citing(&format!("memory:{id}")).await {
+            assert_ne!(record.status, KnowledgeStatus::Active, "{record:?}");
+            assert!(record.statement.is_none(), "{record:?}");
+        }
+        assert_native_verified(&node).await;
+
+        // The next sync binds this checkout: the lease applies again.
+        write_success(node.pool(), &node.target(), BOUND_AT + 2)
+            .await
+            .expect("bind here");
+        assert_eq!(node.run_at(BOUND_AT + 3).await, ReplicaLease::Live);
+        let record = node.only_record_citing(&format!("memory:{id}")).await;
+        assert_eq!(record.status, KnowledgeStatus::Active);
+        assert_never_verified(&record);
+    }
+}
+
+/// P14-R10-F01: a refused checkout that is moved to another directory keeps
+/// what the replica memories supported invalidated. The moved checkout has
+/// the same offline identity but a new canonical root, so the binding no
+/// longer applies; the lease is `detached` (replica data without a
+/// binding), not `unbound`, and the next run does not admit the replica
+/// memories again.
+#[tokio::test]
+async fn a_refused_checkout_moved_elsewhere_stays_revoked() {
+    let mut node = node().await;
+    insert_memory(node.pool(), NATIVE.0, "manual", NATIVE.1, 1).await;
     let (id, source, body) = REPLICA_MEMORIES[0];
     insert_memory(node.pool(), id, source, body, 2).await;
-    let moved = BindingTarget {
-        canonical_root: Path::new("/elsewhere/project")
-            .to_string_lossy()
-            .into_owned(),
-        ..node.target()
-    };
-    write_refused(node.pool(), &moved, BOUND_AT)
+    write_success(node.pool(), &node.target(), BOUND_AT)
         .await
-        .expect("refused elsewhere");
-    assert_eq!(node.run_at(BOUND_AT + 1).await, ReplicaLease::Unbound);
-    let record = node.only_record_citing(&format!("memory:{id}")).await;
-    assert_eq!(record.status, KnowledgeStatus::Active);
-    assert_never_verified(&record);
+        .expect("bind");
+    assert_eq!(node.run_at(BOUND_AT + DAY_MS).await, ReplicaLease::Live);
+    let live = node.only_record_citing(&format!("memory:{id}")).await;
+    assert_eq!(live.status, KnowledgeStatus::Active);
+
+    write_refused(node.pool(), &node.target(), BOUND_AT + DAY_MS + 1)
+        .await
+        .expect("refused");
+    assert_eq!(
+        node.run_at(BOUND_AT + DAY_MS + 2).await,
+        ReplicaLease::Refused
+    );
+    let assert_revoked = |record: &KnowledgeRecord| {
+        assert_eq!(record.status, KnowledgeStatus::Invalidated, "{record:?}");
+        assert_eq!(record.status_reason.as_deref(), Some("source_revoked"));
+        assert!(record.statement.is_none());
+        assert!(!record.training_eligible);
+    };
+    let revoked = node
+        .store
+        .record_unchecked(&live.knowledge_id)
+        .await
+        .expect("read")
+        .expect("record");
+    assert_revoked(&revoked);
+
+    // Move the checkout: close its database, rename the directory, and
+    // open it at the new place, as the next `ax` command there would.
+    node.db.close().await;
+    let old_root = node._dir.path().join("project");
+    let new_root = node._dir.path().join("moved-project");
+    std::fs::rename(&old_root, &new_root).expect("move the checkout");
+    node.db = Database::open(&new_root.join(".ax").join("ax.db"))
+        .await
+        .expect("open the moved ax.db");
+    let moved_key = resolve_project_key(node.db.pool(), None, &new_root)
+        .await
+        .expect("key");
+    assert_eq!(moved_key.key, node.key.key, "the identity moves along");
+    assert_ne!(moved_key.local_alias, node.key.local_alias);
+    node.key = moved_key;
+
+    let read = read_replica_binding(node.pool(), &node.key, LEASE_MS, BOUND_AT + DAY_MS + 3)
+        .await
+        .expect("binding");
+    assert!(read.binding.is_none(), "the binding was for the old root");
+    assert_eq!(read.lease, ReplicaLease::Detached);
+    assert!(!read.lease.admits_replica_sources());
+
+    for at in [BOUND_AT + DAY_MS + 3, BOUND_AT + DAY_MS + 4] {
+        assert_eq!(node.run_at(at).await, ReplicaLease::Detached);
+        let still = node
+            .store
+            .record_unchecked(&live.knowledge_id)
+            .await
+            .expect("read")
+            .expect("kept until retention");
+        assert_revoked(&still);
+        for record in node.citing(&format!("memory:{id}")).await {
+            assert_ne!(record.status, KnowledgeStatus::Active, "{record:?}");
+        }
+        assert_native_verified(&node).await;
+    }
 }
 
 /// AC05 (F10): one offline event imported natively on two nodes (memory id
