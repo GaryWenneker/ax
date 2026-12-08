@@ -22,9 +22,9 @@ A box is ticked only with the evidence named in `EVIDENCE-12.md`.
   - *Acceptance:* CI or owner-machine logs per platform.
 - [x] **AOO-12-06** Full browser pass and the final performance comparison.
   - *Acceptance:* Stories and screenshots; the measurement table.
-- [ ] **AOO-12-07** Quality gates: unit, integration, property, browser and E2E tests, clippy and fmt, coverage, mutation testing where required, independent review.
+- [x] **AOO-12-07** Quality gates: unit, integration, property, browser and E2E tests, clippy and fmt, coverage, mutation testing where required, independent review.
   - *Acceptance:* Gate output.
-- [ ] **AOO-12-09** Compile-time exclusion: a cargo feature `orchestration` lets a build leave the module out (master spec N2, first half). Moved from AOO-02-15 per SPEC-10 C3.
+- [x] **AOO-12-09** Compile-time exclusion: a cargo feature `orchestration` lets a build leave the module out (master spec N2, first half). Moved from AOO-02-15 per SPEC-10 C3.
   - *Acceptance:* A build without the feature that links no orchestration crate, and its smoke test.
 - [x] **AOO-12-10** Interfaces: CLI and MCP parse, authorize, call one service function and format; a test lists the call sites (old AO-9-03, AO-9-05). Moved per SPEC-10 C1.
   - *Acceptance:* The call-site test.

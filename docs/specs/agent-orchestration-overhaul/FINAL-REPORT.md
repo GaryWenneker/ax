@@ -2,19 +2,19 @@
 
 Spec: [SPEC.md](SPEC.md) · Plans: [PLANS.md](PLANS.md) · Phase 12: [SPEC-12.md](SPEC-12.md), [PLAN-12.md](PLAN-12.md), [EVIDENCE-12.md](EVIDENCE-12.md)
 
-Status: **final for the session's part** (2026-12-07), on `3ff0bb00`. The full CI run on that commit (run 47913111695) was still running when this was written; its result is added when it ends. AOO-12-08, SPEC-12 V10.
+Status: **final for the session's part** (2026-12-08), on `1524af26` (the branch after the merge of `origin/main`). CI run 47931961764 on `b481de38` (the 12-H tests, RD-7, RD-8 and the CI fixes) and CI run 47955239957 on `1524af26` (after the merge of `origin/main`; run 47950896985 on `c5701454` was red only in two Windows tests of main's `ax-installer`, fixed in `1524af26`) are green on every job: `test-ubuntu-latest`, `test-macos-latest`, `test-windows-latest`, `clippy`, `frontend-build-and-browser`, `ax-admin-interface`, the four `headless-check` lines (including `headless-check-ubuntu-latest-no-orchestration`) and `install-slim`. Before them, run 47913111695 on `3ff0bb00` was red (clippy: a deprecated call under the newer toolchain, fixed in `70a9e28b`; test-ubuntu: out of disk) and run 47917430743 on `70a9e28b` was red in the three test jobs (test isolation, two Windows-only tests, disk space), fixed in `b481de38`. AOO-12-08, SPEC-12 V10.
 
 ## Decision
 
 **Not ready for production.**
 
-No release, publish or deploy was made in phase 12, and none is implied by this report. The release build follows only after the owner's yes.
+No release, publish or deploy was made in phase 12, and none is implied by this report. A local release build was made after the owner's yes ([evidence/12/release-build.md](evidence/12/release-build.md)); it was not published.
 
 SPEC-12 V10 keeps the decision at "not ready" while a critical defect, an unverified execution path (AOO-12-03, AOO-12-05) or an unapproved revision that changes a requirement remains. These hold today:
 
 1. **AOO-12-03 is not verified.** No run with a real supported vendor runtime exists. Every end-to-end run used a stand-in `claude` script; the last one passes 11 of 11 steps on `0c706d84` ([evidence/12/record-e2e-stand-in.log](evidence/12/record-e2e-stand-in.log)). The vendor matrix cells for Claude Code stay `not_verified` (AOO-06-04, AOO-06-05).
 2. **AOO-12-05 is partly verified.** The orchestration crates build and their tests pass on Windows, macOS and Linux CI runners (run 47832147107, [evidence/12/windows-ci.md](evidence/12/windows-ci.md)). No vendor runtime ran on any of them, and the lifecycle script ran on Linux only.
-3. **AOO-12-07 waits for CI.** Coverage, every mutation group and the final gate run are done on Linux ([EVIDENCE-12.md](EVIDENCE-12.md), 12-H). The CI run on `3ff0bb00`, the first to include the 12-H tests and the `headless-check` no-orchestration entry, was still running.
+3. **AOO-12-07 is done.** Coverage, every mutation group and the final gate run on Linux ([EVIDENCE-12.md](EVIDENCE-12.md), 12-H), and CI green on Windows, macOS and Linux with the 12-H tests and the no-orchestration line (runs 47931961764 and 47955239957).
 4. **The master spec is still a draft.** The revision notes of SPEC-09, SPEC-10 and SPEC-11 record the owner's approval of 2026-12-07. [SPEC.md](SPEC.md) and PLAN-02 (AOO-01-12) are still marked draft; that approval is the owner's to give.
 
 No critical defect is known to be open in the code. RD-1 to RD-5, RD-7 (a secret could reach storage unredacted in three header and query shapes), RD-8 (ax-memory writes failed at once beside another writer), D1 and W2/W3 are fixed, tested and committed. The scripted checks ran again after the fixes: lifecycle 9 of 9 on Linux, stand-in E2E 11 of 11. Open lower-priority items are in the pink gate of [EVIDENCE-12.md](EVIDENCE-12.md), among them the browser flakes 12-P1 to 12-P6.
@@ -24,10 +24,10 @@ No critical defect is known to be open in the code. RD-1 to RD-5, RD-7 (a secret
 Each item names who does it. All must hold.
 
 1. **The real run (AOO-12-03).** The owner runs `bash docs/specs/agent-orchestration-overhaul/evidence/12/record-e2e.sh --yes` on their own machine, with the default cap of USD 5 (an installation money limit per calendar month, a per-run `maxCostUsd` of at most 0.25 and 30 runs per day). The owner sends back the redacted log. The 11 steps (create, sync, manual, scheduled, event, parallel workflow, approval, budget, cancel, timeout, replay) must each end as expected, with their run ids. From that log the Claude Code cells of the vendor matrix are updated (AOO-06-04, AOO-06-05) and AOO-11-13 is closed. (Owner, paid.)
-2. **A green CI run on the final commit** with the 12-H tests and the `headless-check` no-orchestration entry (run 47913111695 on `3ff0bb00`, dispatched). (Session.)
+2. ~~A green CI run on the final commit~~ Done: run 47955239957 on `1524af26`. (Session.)
 3. **Record the owner's approval** of the master SPEC.md and PLAN-02 (AOO-01-12), and the decision on each open row of earlier plans (listed below). (Owner, then session.)
 4. **State the platforms as they are**, or extend them. Without more logs, the report says: execution verified on Linux with stand-ins; Windows and macOS builds and tests on CI runners only. A claim beyond that needs a log from the owner's machine on that platform (Q12-4 (b)). (Owner.)
-5. **The release build.** The owner said yes in the session; it is made after the CI run. A release build is a local build, not a publish or deploy. (Session.)
+5. ~~The release build~~ Done locally, not published ([evidence/12/release-build.md](evidence/12/release-build.md)). A release from the merged `main` is the owner's. (Session, then owner.)
 
 ## What was built, by phase
 
@@ -67,7 +67,7 @@ Phase 12 in short:
 | macOS (`macos-latest` CI runner) | Build of the orchestration crates; 2644 tests passed, 0 failed, 5 ignored | CI run 47832147107, job 146673546759 | a real vendor runtime; the lifecycle script; any run outside CI |
 | Windows (`windows-latest` CI runner) | Build of the orchestration crates; `ax version` "(headless)"; 2577 tests passed, 0 failed, 5 ignored (67 Unix-only tests do not run); the stop path ran in `module.rs` s11 and `runs.rs` timeout with a `sh` stand-in | CI run 47832147107, job 146673547210 | a real vendor runtime; the lifecycle script; `tests/service.rs` (Unix only); a stop of a runtime with a window |
 
-The CI run was on `7b56b817`. The 12-H tests, RD-7 and RD-8 run in CI first in run 47913111695 on `3ff0bb00`.
+The CI run was on `7b56b817`. Later green runs on all three runners: 47931961764 (`b481de38`, with the 12-H tests, RD-7 and RD-8) and 47955239957 (`1524af26`, after the merge of `origin/main`).
 
 ## Verified, per runtime
 
@@ -104,7 +104,7 @@ The CI run was on `7b56b817`. The 12-H tests, RD-7 and RD-8 run in CI first in r
 
 ## What was not done in phase 12
 
-- No release build, publish or deploy.
+- No publish or deploy. The release build stayed local.
 - No paid model call.
 - No change to `crates/ax-web`, `crates/ax-desktop-client` or the old ax.
 - No run on a machine of the owner.
