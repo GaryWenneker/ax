@@ -45,15 +45,39 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Evaluate a gate file against collected inputs.
+    /// Evaluate a gate file against inputs, collected from a run directory
+    /// (`--run`) or given ready (`--inputs`). Exit 1 when a gate blocks.
     Gates {
         /// The gate file (`benchmarks/intelligence/gates-v1.json`).
         #[arg(long)]
         gates: PathBuf,
-        /// The collected inputs JSON.
+        /// Ready inputs JSON (`GateInputs`); not with `--run`.
+        #[arg(long, conflicts_with = "run")]
+        inputs: Option<PathBuf>,
+        /// The run directory: run.json, parity.json, overhead.json,
+        /// leakage.json, tests.json, memory-bench.json. The collected inputs
+        /// are written there as gate-inputs.json.
         #[arg(long)]
-        inputs: PathBuf,
-        /// Where to write the verdicts JSON; stdout when absent.
+        run: Option<PathBuf>,
+        /// The tests file (default: `<run>/tests.json`).
+        #[arg(long)]
+        tests: Option<PathBuf>,
+        /// The new memory-bench results (default: `<run>/memory-bench.json`).
+        #[arg(long)]
+        memory_bench: Option<PathBuf>,
+        /// The P01 memory-bench results (default: the db04d5b file).
+        #[arg(long)]
+        p01_memory_bench: Option<PathBuf>,
+        /// The case file of the run's split, for accuracy (the held-out
+        /// guard applies).
+        #[arg(long)]
+        cases: Option<PathBuf>,
+        /// The home whose `.ax/learned-memory` G6 reads (default: the AX
+        /// home).
+        #[arg(long)]
+        learned_home: Option<PathBuf>,
+        /// Where to write the verdicts JSON (default: `<run>/gates-verdict.json`;
+        /// stdout without `--run`).
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -127,28 +151,58 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
         Command::Gates {
             gates: gates_path,
             inputs,
+            run,
+            tests,
+            memory_bench,
+            p01_memory_bench,
+            cases,
+            learned_home,
             out,
         } => {
             let file: GateFile = read_json(&gates_path)?;
             if let Err(problem) = file.validate() {
                 eprintln!("ax-bench: gate file: {problem} (missing gates count as NOT_MEASURED)");
             }
-            let inputs: GateInputs = read_json(&inputs)?;
+            let inputs: GateInputs = match (&inputs, &run) {
+                (Some(path), _) => read_json(path)?,
+                (None, Some(dir)) => {
+                    let mut paths = gates::ArtefactPaths::in_run_dir(dir);
+                    if let Some(path) = tests {
+                        paths.tests = Some(path);
+                    }
+                    if let Some(path) = memory_bench {
+                        paths.memory_bench = Some(path);
+                    }
+                    if let Some(path) = p01_memory_bench {
+                        paths.p01_memory_bench = Some(path);
+                    }
+                    paths.cases = cases;
+                    paths.learned_home = learned_home.or_else(ax_utils::paths::home_dir);
+                    let collected = gates::collect_inputs(&paths);
+                    for note in &collected.notes {
+                        eprintln!("ax-bench gates: {note}");
+                    }
+                    let inputs_path = dir.join(gates::INPUTS_FILE);
+                    std::fs::write(&inputs_path, serde_json::to_string_pretty(&collected)?)
+                        .with_context(|| format!("writing {}", inputs_path.display()))?;
+                    collected.inputs
+                }
+                (None, None) => anyhow::bail!("give --run <dir> or --inputs <file>"),
+            };
             let report = gates::evaluate(&file, &inputs);
             let text = serde_json::to_string_pretty(&report)?;
-            match out {
-                Some(path) => std::fs::write(&path, text)
-                    .with_context(|| format!("writing {}", path.display()))?,
-                None => println!("{text}"),
-            }
-            for gate in &report.gates {
-                eprintln!(
-                    "{} {:?} {}{}",
-                    gate.id,
-                    gate.kind,
-                    gate.verdict,
-                    if gate.blocks { " (blocks)" } else { "" }
-                );
+            let table = gates::render_table(&report);
+            match out.or_else(|| run.as_ref().map(|dir| dir.join(gates::VERDICT_FILE))) {
+                Some(path) => {
+                    std::fs::write(&path, text)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    print!("{table}");
+                    println!("verdicts: {}", path.display());
+                }
+                None => {
+                    println!("{text}");
+                    eprint!("{table}");
+                }
             }
             Ok(if report.blocked {
                 ExitCode::from(1)

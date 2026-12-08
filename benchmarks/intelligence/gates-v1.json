@@ -1,0 +1,322 @@
+{
+  "schema_version": 1,
+  "gates_version": "gates-v1",
+  "gates": [
+    {
+      "id": "G1",
+      "kind": "blocking",
+      "title": "Contract: parity, registry, REST and exit codes; transport mismatches 0; no deferred operation callable",
+      "checks": [
+        {
+          "id": "g1-ax-mcp-parity-matrix",
+          "input": "tests.ax-mcp.parity_matrix",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-mcp --test parity_matrix, plain and intelligence feature sets"
+        },
+        {
+          "id": "g1-ax-mcp-one-registry",
+          "input": "tests.ax-mcp.one_registry",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-mcp --test one_registry, plain and intelligence feature sets"
+        },
+        {
+          "id": "g1-ax-mcp-rest-tools",
+          "input": "tests.ax-mcp.rest_tools",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-mcp --test rest_tools, plain and intelligence feature sets"
+        },
+        {
+          "id": "g1-ax-mcp-instructions-transports",
+          "input": "tests.ax-mcp.instructions_transports",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-mcp --test instructions_transports, plain and intelligence feature sets"
+        },
+        {
+          "id": "g1-ax-cli-parity-cli",
+          "input": "tests.ax-cli.parity_cli",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-cli --test parity_cli, plain and intelligence feature sets"
+        },
+        {
+          "id": "g1-ax-cli-capabilities-cli",
+          "input": "tests.ax-cli.capabilities_cli",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-cli --test capabilities_cli, plain and intelligence feature sets"
+        },
+        {
+          "id": "g1-ax-cli-error-exit-codes",
+          "input": "tests.ax-cli.error_exit_codes",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-cli --test error_exit_codes, plain and intelligence feature sets"
+        },
+        {
+          "id": "g1-transport-mismatches",
+          "input": "contract.transport_mismatches",
+          "rule": { "type": "count_zero" },
+          "description": "ParityReport::mismatch_count of the bench parity run (parity.json)"
+        },
+        {
+          "id": "g1-transports-skipped",
+          "input": "contract.transports_skipped",
+          "rule": { "type": "count_zero" },
+          "description": "Transports the bench parity run skipped (a skipped transport never counts as agreeing)"
+        },
+        {
+          "id": "g1-deferred-not-callable",
+          "input": "contract.deferred_callable",
+          "rule": { "type": "count_zero" },
+          "description": "Deferred operations that the capability registry exposes as an action, a tool or a CLI command"
+        }
+      ]
+    },
+    {
+      "id": "G2",
+      "kind": "blocking",
+      "title": "Seeding: instruction and seeding tests; every seeded invocation resolves",
+      "checks": [
+        {
+          "id": "g2-ax-cli-seeding-cli",
+          "input": "tests.ax-cli.seeding_cli",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-cli --test seeding_cli, plain and intelligence feature sets"
+        },
+        {
+          "id": "g2-ax-cli-p05-selective-seeding",
+          "input": "tests.ax-cli.p05_selective_seeding",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-cli --test p05_selective_seeding, plain and intelligence feature sets"
+        },
+        {
+          "id": "g2-ax-policy-instructions-validation",
+          "input": "tests.ax-policy.instructions_validation",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-policy --test instructions_validation"
+        },
+        {
+          "id": "g2-ax-policy-p05-seeding-scenarios",
+          "input": "tests.ax-policy.p05_seeding_scenarios",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-policy --test p05_seeding_scenarios"
+        }
+      ]
+    },
+    {
+      "id": "G3",
+      "kind": "blocking",
+      "title": "Security: the P14 suites; leakage 0; revoked and purged retrievals 0",
+      "checks": [
+        {
+          "id": "g3-ax-mcp-p14-isolation",
+          "input": "tests.ax-mcp.p14_isolation",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-mcp --test p14_isolation, plain and intelligence feature sets"
+        },
+        {
+          "id": "g3-ax-mcp-p14-transfer",
+          "input": "tests.ax-mcp.p14_transfer",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-mcp --test p14_transfer, plain and intelligence feature sets"
+        },
+        {
+          "id": "g3-ax-knowledge-p14-deletion",
+          "input": "tests.ax-knowledge.p14_deletion",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-knowledge --test p14_deletion"
+        },
+        {
+          "id": "g3-ax-knowledge-p14-replication-sources",
+          "input": "tests.ax-knowledge.p14_replication_sources",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-knowledge --test p14_replication_sources"
+        },
+        {
+          "id": "g3-ax-knowledge-p14-offline-import",
+          "input": "tests.ax-knowledge.p14_offline_import",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-knowledge --test p14_offline_import"
+        },
+        {
+          "id": "g3-ax-training-p14-artifacts",
+          "input": "tests.ax-training.p14_artifacts",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-training --test p14_artifacts"
+        },
+        {
+          "id": "g3-ax-cli-p14-replication",
+          "input": "tests.ax-cli.p14_replication",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-cli --test p14_replication, plain and intelligence feature sets"
+        },
+        {
+          "id": "g3-bench-leakage",
+          "input": "security.leakage",
+          "rule": { "type": "count_zero" },
+          "description": "leakage::total_leaks over the arms and transports of leakage.json"
+        },
+        {
+          "id": "g3-run-forbidden-hits",
+          "input": "security.run_forbidden_hits",
+          "rule": { "type": "count_zero" },
+          "description": "Forbidden records delivered by any arm in run.json (distinct per case and arm)"
+        },
+        {
+          "id": "g3-revoked-retrievals",
+          "input": "security.revoked_retrievals",
+          "rule": { "type": "count_zero" },
+          "description": "Outcomes in run.json that delivered a record for a case whose access was refused"
+        },
+        {
+          "id": "g3-purged-retrievals",
+          "input": "security.purged_retrievals",
+          "rule": { "type": "count_zero" },
+          "description": "Purged records (per the run's materialisation of the case's point in time) delivered by any arm in run.json"
+        }
+      ]
+    },
+    {
+      "id": "G4",
+      "kind": "blocking",
+      "title": "Functional non-regression: the combined build's tests, coding.json per question against P01, the brain_scale budget",
+      "checks": [
+        {
+          "id": "g4-combined-plain",
+          "input": "tests.combined.plain",
+          "rule": { "type": "tests_passed" },
+          "description": "cargo test --workspace (CI exclusions) with --no-default-features --features ax-cli/replication, root-only tests skipped"
+        },
+        {
+          "id": "g4-combined-intelligence",
+          "input": "tests.combined.intelligence",
+          "rule": { "type": "tests_passed" },
+          "description": "cargo test -p ax-mcp -p ax-cli with --features \"ax-cli/replication ax-cli/intelligence\", root-only tests skipped"
+        },
+        {
+          "id": "g4-coding-per-question",
+          "input": "memory_bench.coding_regressions",
+          "rule": { "type": "count_zero" },
+          "description": "coding.json questions that passed in the P01 results (db04d5b) and do not pass in the new memory-bench results"
+        },
+        {
+          "id": "g4-brain-scale-budget",
+          "input": "tests.ax-memory.brain_scale_100k",
+          "rule": { "type": "tests_passed" },
+          "description": "ax-memory --release --test brain_scale cue_and_archive_search_stay_inside_budget_at_100k_rows --ignored (a sanity budget, P15-F08)"
+        }
+      ]
+    },
+    {
+      "id": "G5",
+      "kind": "watch",
+      "title": "Performance and quality targets of section 7 (WATCH, report-only)",
+      "checks": [
+        {
+          "id": "g5-p95-learned-memory-recall",
+          "input": "overhead.learned_memory.recall.p95_delta_pct",
+          "rule": { "type": "value_at_most", "max": 5.0 },
+          "description": "Disabled-mode P95 delta in percent, learned memory off vs on with no model, ax_recall retrieval (interleaved A/B)"
+        },
+        {
+          "id": "g5-p95-learned-memory-preflight",
+          "input": "overhead.learned_memory.preflight.p95_delta_pct",
+          "rule": { "type": "value_at_most", "max": 5.0 },
+          "description": "Disabled-mode P95 delta in percent, learned memory off vs on with no model, preflight retrieval (interleaved A/B)"
+        },
+        {
+          "id": "g5-p95-routing-recall",
+          "input": "overhead.routing.recall.p95_delta_pct",
+          "rule": { "type": "value_at_most", "max": 5.0 },
+          "description": "P95 delta in percent, provider routing off vs on, ax_recall retrieval (interleaved A/B)"
+        },
+        {
+          "id": "g5-p95-routing-preflight",
+          "input": "overhead.routing.preflight.p95_delta_pct",
+          "rule": { "type": "value_at_most", "max": 5.0 },
+          "description": "P95 delta in percent, provider routing off vs on, preflight retrieval (interleaved A/B)"
+        },
+        {
+          "id": "g5-evidence-coverage",
+          "input": "run.routed.evidence_coverage",
+          "rule": { "type": "value_at_least", "min": 0.95 },
+          "description": "Evidence coverage of the routed arm over the run's split"
+        },
+        {
+          "id": "g5-accuracy-reported",
+          "input": "run.routed.accuracy",
+          "rule": { "type": "value_at_least", "min": 0.0 },
+          "description": "Decision accuracy of the routed arm, reported next to coverage (needs --cases; no target)"
+        },
+        {
+          "id": "g5-abstention-precision-reported",
+          "input": "run.routed.abstention_precision",
+          "rule": { "type": "value_at_least", "min": 0.0 },
+          "description": "Abstention precision of the routed arm, reported next to coverage (no target)"
+        },
+        {
+          "id": "g5-abstention-recall-reported",
+          "input": "run.routed.abstention_recall",
+          "rule": { "type": "value_at_least", "min": 0.0 },
+          "description": "Abstention recall of the routed arm, reported next to coverage (no target)"
+        },
+        {
+          "id": "g5-fresh-fact",
+          "input": "memory_bench.fresh_fact_regressions",
+          "rule": { "type": "count_zero" },
+          "description": "coding.json questions whose latest fact came first in P01 and does not in the new memory-bench results"
+        },
+        {
+          "id": "g5-multi-document-5pp",
+          "rule": { "type": "not_applicable", "reason": "the >=5 pp multi-document target needs a learned arm; learned memory is not measured (OD-26)" },
+          "description": "Section 7 multi-document improvement target"
+        }
+      ]
+    },
+    {
+      "id": "G6",
+      "kind": "blocking",
+      "title": "Model-approval invariant: activate and rollback deferred, feasibility absent or not measured, every adapter draft, learned never routed",
+      "checks": [
+        {
+          "id": "g6-models-activate-deferred",
+          "input": "g6.models_activate_deferred",
+          "rule": { "type": "flag_is", "expected": true },
+          "description": "ax_learned_memory models_activate is a deferred operation and not callable"
+        },
+        {
+          "id": "g6-models-rollback-deferred",
+          "input": "g6.models_rollback_deferred",
+          "rule": { "type": "flag_is", "expected": true },
+          "description": "ax_learned_memory models_rollback is a deferred operation and not callable"
+        },
+        {
+          "id": "g6-feasibility",
+          "input": "g6.feasibility_absent_or_not_measured",
+          "rule": { "type": "flag_is", "expected": true },
+          "description": "Every feasibility record under the learned-memory home is absent or not_measured (read with ax_training::read_feasibility)"
+        },
+        {
+          "id": "g6-adapters-draft",
+          "input": "g6.adapters_all_draft",
+          "rule": { "type": "flag_is", "expected": true },
+          "description": "Every adapter manifest under the learned-memory home has state draft"
+        },
+        {
+          "id": "g6-adapter-states-draft-only",
+          "input": "g6.adapter_states_draft_only",
+          "rule": { "type": "flag_is", "expected": true },
+          "description": "ax_training::AdapterState has no state but draft"
+        },
+        {
+          "id": "g6-learned-never-routed",
+          "input": "g6.learned_never_routed",
+          "rule": { "type": "flag_is", "expected": true },
+          "description": "learned is not in ROUTED_KINDS, and a router configured with learned on and first runs without it"
+        },
+        {
+          "id": "g6-model-approval",
+          "rule": { "type": "not_applicable", "reason": "model approval needs the P09 registry, which is not built (OD-26)" },
+          "description": "Model approval itself"
+        }
+      ]
+    }
+  ]
+}
