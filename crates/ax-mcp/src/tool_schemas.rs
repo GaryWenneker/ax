@@ -256,7 +256,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "kind": { "type": "string", "enum": ["rule", "skill", "agent"] },
                     "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)" },
                     "enabled": { "type": "boolean", "description": "New state (set_enabled)" },
-                    "basedOn": { "type": "integer", "description": "save, kind agent: the version you read (0 for a new agent). A save is refused with a version conflict when the agent has a newer version." },
+                    "create": { "type": "boolean", "description": "save, kind agent: a new agent; refused with exists when the id is taken. Not with basedOn." },
+                    "basedOn": { "type": "integer", "description": "save, kind agent: the version you read (get returns it as version). A save is refused with conflict when another version is stored." },
                     "item": {
                         "type": "object",
                         "description": "save: frontmatter (rule: id, level, ...; skill: name, description, ...; agent: name, description, tools, model, maxTurns, ...) and body. scope must be project or absent.",

@@ -12,10 +12,35 @@ use ax_orchestrator::exec::ContextProvider;
 use ax_orchestrator::service::{ServiceOptions, Supervisor};
 use ax_orchestrator::{ConfigFiles, ModuleSource, Registry, ResolvedAgent};
 
-/// Project context from the ax graph, memory and policy, built for the task
-/// of one run. The same provider serves the service and `ax agent run`.
+/// Project context for one run, built by the preflight engine (the function
+/// behind `ax_preflight`) with the agent's rules, skills, specs, plans and
+/// memory selector, without a chat (agent-orchestration-overhaul SPEC-05
+/// X19). The same provider serves the service and `ax agent run`.
 pub struct AxContext {
     pub root: PathBuf,
+}
+
+/// What an agent asks of the preflight engine.
+pub fn selectors(agent: &ResolvedAgent) -> crate::tools::RunSelectors {
+    let merged = &agent.merged;
+    crate::tools::RunSelectors {
+        rules: merged.rules.clone(),
+        skills: merged.skills.clone(),
+        specs: merged.specs.clone(),
+        plans: merged.plans.clone(),
+        memory_tags: merged.memory.tags.clone(),
+        memory_max_items: merged.memory.max_items.map(|max| max as usize),
+        max_tokens: agent
+            .context
+            .max_tokens
+            .unwrap_or(ax_orchestrator::DEFAULT_CONTEXT_TOKENS),
+        matching: agent.context.matching.unwrap_or(false),
+        skip_project_memory: !merged.memory.scopes.is_empty()
+            && !merged
+                .memory
+                .scopes
+                .contains(&ax_orchestrator::MemoryScope::Project),
+    }
 }
 
 impl ContextProvider for AxContext {
@@ -23,21 +48,28 @@ impl ContextProvider for AxContext {
         &'a self,
         agent: &'a ResolvedAgent,
         prompt: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Option<ax_orchestrator::exec::BuiltContext>, String>,
+                > + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
+            // An empty task still gets what the agent names and the rules
+            // that always apply: they do not depend on the text (review 08-1).
             let task = format!("{}\n{}", agent.description, prompt);
-            if task.trim().is_empty() {
-                return None;
-            }
-            let mut ax = ax_core::Ax::open(&self.root).await.ok()?;
-            let built = ax
-                .build_context(
-                    ax_types::TaskInput::Text(task),
-                    ax_types::BuildContextOptions::default(),
-                )
+            let mut ax = ax_core::Ax::open(&self.root)
                 .await
-                .ok()?;
-            Some(ax_context::format_context_as_markdown(&built))
+                .map_err(|e| format!("the project index cannot be opened: {e}"))?;
+            let built = crate::tools::run_context(&mut ax, &task, &selectors(agent)).await?;
+            Ok(Some(ax_orchestrator::exec::BuiltContext {
+                text: built.text,
+                matched_rules: built.matched_rules,
+                matched_skills: built.matched_skills,
+                budget: built.budget,
+            }))
         })
     }
 }
@@ -63,6 +95,70 @@ fn save_error(error: String) -> ax_orchestrator::Error {
     }
 }
 
+impl PolicyDefinitions {
+    /// Write `definition` to policy. The switch (when `enabled` is `None`)
+    /// and the review status come from its own stored file; the keys the
+    /// orchestrator does not know come from the file of `keys_from` (the
+    /// agent itself, or the original of a copy).
+    async fn write_agent(
+        &self,
+        definition: &ax_orchestrator::AgentDefinition,
+        enabled: Option<bool>,
+        based_on: Option<i64>,
+        keys_from: &str,
+    ) -> ax_orchestrator::Result<()> {
+        let existing = ax_policy::get_agent(&self.pool, &self.root, &definition.id)
+            .await
+            .map_err(policy_error)?;
+        // `None` keeps the stored switch, not the run gate (which is also
+        // off while the agent waits for review).
+        let enabled = enabled
+            .or_else(|| existing.as_ref().map(|e| e.frontmatter.enabled))
+            .unwrap_or(false);
+        let (frontmatter, body) =
+            ax_orchestrator::policy_view::policy_from_definition(definition, enabled)?;
+        let mut frontmatter = frontmatter;
+        // Keys the orchestrator does not know stay as they are (a copy
+        // takes them from its original), and so does the review status.
+        let keys = if keys_from == definition.id {
+            existing.clone()
+        } else {
+            ax_policy::get_agent(&self.pool, &self.root, keys_from)
+                .await
+                .map_err(policy_error)?
+        };
+        let map = frontmatter.as_object_mut().expect("an object");
+        if let Some(keys) = &keys {
+            for (key, value) in &keys.frontmatter.properties {
+                // Claude Code's `memory` (text) is not the orchestrator's
+                // selector (a map), so it is kept like an unknown key.
+                let vendor_memory = key == "memory" && value.is_string();
+                if vendor_memory
+                    || !ax_orchestrator::policy_view::ORCHESTRATION_KEYS.contains(&key.as_str())
+                {
+                    map.entry(key.clone()).or_insert_with(|| value.clone());
+                }
+            }
+        }
+        if let Some(existing) = &existing {
+            map.insert("status".into(), existing.frontmatter.status.clone().into());
+        }
+        let frontmatter =
+            ax_policy::AgentFrontmatter::from_json(&frontmatter).map_err(policy_error)?;
+        match based_on {
+            Some(based_on) => {
+                ax_policy::save_agent_based_on(&self.pool, &self.root, frontmatter, &body, based_on)
+                    .await
+                    .map_err(save_error)?
+            }
+            None => ax_policy::save_agent(&self.pool, &self.root, frontmatter, &body)
+                .await
+                .map_err(policy_error)?,
+        };
+        Ok(())
+    }
+}
+
 impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
     fn save<'a>(
         &'a self,
@@ -71,52 +167,16 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
         based_on: Option<i64>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
     {
-        Box::pin(async move {
-            let existing = ax_policy::get_agent(&self.pool, &self.root, &definition.id)
-                .await
-                .map_err(policy_error)?;
-            // `None` keeps the stored switch, not the run gate (which is also
-            // off while the agent waits for review).
-            let enabled = enabled
-                .or_else(|| existing.as_ref().map(|e| e.frontmatter.enabled))
-                .unwrap_or(false);
-            let (frontmatter, body) =
-                ax_orchestrator::policy_view::policy_from_definition(definition, enabled)?;
-            let mut frontmatter = frontmatter;
-            // Keys the orchestrator does not know stay as they are, and so
-            // does the review status.
-            if let Some(existing) = &existing {
-                let map = frontmatter.as_object_mut().expect("an object");
-                for (key, value) in &existing.frontmatter.properties {
-                    // Claude Code's `memory` (text) is not the orchestrator's
-                    // selector (a map), so it is kept like an unknown key.
-                    let vendor_memory = key == "memory" && value.is_string();
-                    if vendor_memory
-                        || !ax_orchestrator::policy_view::ORCHESTRATION_KEYS.contains(&key.as_str())
-                    {
-                        map.entry(key.clone()).or_insert_with(|| value.clone());
-                    }
-                }
-                map.insert("status".into(), existing.frontmatter.status.clone().into());
-            }
-            let frontmatter =
-                ax_policy::AgentFrontmatter::from_json(&frontmatter).map_err(policy_error)?;
-            match based_on {
-                Some(based_on) => ax_policy::save_agent_based_on(
-                    &self.pool,
-                    &self.root,
-                    frontmatter,
-                    &body,
-                    based_on,
-                )
-                .await
-                .map_err(save_error)?,
-                None => ax_policy::save_agent(&self.pool, &self.root, frontmatter, &body)
-                    .await
-                    .map_err(policy_error)?,
-            };
-            Ok(())
-        })
+        Box::pin(self.write_agent(definition, enabled, based_on, &definition.id))
+    }
+
+    fn save_copy<'a>(
+        &'a self,
+        definition: &'a ax_orchestrator::AgentDefinition,
+        keys_from: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
+    {
+        Box::pin(self.write_agent(definition, Some(false), Some(0), keys_from))
     }
 
     fn revisions<'a>(
@@ -154,6 +214,39 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
         })
     }
 
+    fn restore<'a>(
+        &'a self,
+        id: &'a str,
+        version: i64,
+        based_on: i64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ax_orchestrator::Result<()>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let revision = ax_policy::agent_revisions(&self.pool, id)
+                .await
+                .map_err(|e| ax_orchestrator::Error::Storage(e.to_string()))?
+                .into_iter()
+                .find(|revision| revision.version == version)
+                .ok_or_else(|| {
+                    ax_orchestrator::Error::not_found("agent", format!("{id}@{version}"))
+                })?;
+            let (mut frontmatter, body) = ax_policy::parse_agent(&revision.body)
+                .map_err(|e| policy_error(format!("revision {version} of {id}: {e}")))?;
+            // The switch and the review status are not part of a version.
+            if let Some(existing) = ax_policy::get_agent(&self.pool, &self.root, id)
+                .await
+                .map_err(policy_error)?
+            {
+                frontmatter.enabled = existing.frontmatter.enabled;
+                frontmatter.status = existing.frontmatter.status;
+            }
+            ax_policy::save_agent_based_on(&self.pool, &self.root, frontmatter, &body, based_on)
+                .await
+                .map_err(save_error)?;
+            Ok(())
+        })
+    }
+
     fn save_override<'a>(
         &'a self,
         id: &'a str,
@@ -182,7 +275,7 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
             ax_policy::set_agent_enabled(&self.pool, &self.root, id, enabled)
                 .await
                 .map_err(policy_error)?
-                .ok_or_else(|| ax_orchestrator::Error::NotFound(id.to_string()))?;
+                .ok_or_else(|| ax_orchestrator::Error::not_found("agent", id.to_string()))?;
             Ok(())
         })
     }
@@ -196,7 +289,7 @@ impl ax_orchestrator::policy_view::DefinitionWriter for PolicyDefinitions {
             ax_policy::delete_agent(&self.pool, &self.root, id)
                 .await
                 .map_err(policy_error)?
-                .ok_or_else(|| ax_orchestrator::Error::NotFound(id.to_string()))?;
+                .ok_or_else(|| ax_orchestrator::Error::not_found("agent", id.to_string()))?;
             Ok(())
         })
     }
@@ -263,12 +356,54 @@ fn policy_row(
     }
 }
 
+tokio::task_local! {
+    /// Who makes the current tool call, when it is not the person at this
+    /// machine: the remote server sets it around each call (review 08-6).
+    static CALLER: ax_orchestrator::gate::Identity;
+}
+
+/// Run `call` as `identity`: the agent checks and audits that policy tools
+/// make on the way (grants above all, SPEC-05 X15) judge that caller, not
+/// the process that serves it.
+pub async fn as_caller<F: std::future::Future>(
+    identity: ax_orchestrator::gate::Identity,
+    call: F,
+) -> F::Output {
+    CALLER.scope(identity, call).await
+}
+
 async fn registry_over(pool: &sqlx::SqlitePool, root: &Path) -> Result<Registry, String> {
     let global_path = ax_global_db::global_db_path().map_err(|e| e.to_string())?;
     let global = ax_global_db::open_and_init(&global_path)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(Registry::new(global, Some(pool.clone())).with_module(module_source(root)))
+    let registry = Registry::new(global, Some(pool.clone())).with_module(module_source(root));
+    Ok(match CALLER.try_with(Clone::clone) {
+        Ok(identity) => registry.with_identity(identity),
+        Err(_) => registry,
+    })
+}
+
+/// Kept in [`crate::tools`]: `ax_policy_manage` needs it in every build.
+pub use crate::tools::save_shape_problem;
+
+/// Whether a project agent with this id is stored: in the orchestrator's own
+/// tables (not yet migrated), or as a file that cannot be read. A `create`
+/// of that id is refused with `exists`, as `agentSave {create}` refuses it
+/// (reviews 08-4 and 08-6).
+pub async fn project_agent_stored(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    id: &str,
+) -> Result<bool, String> {
+    let registry = registry_over(pool, root).await?;
+    // A stored agent whose file cannot be read takes its id all the same
+    // (review 08-6).
+    match registry.lookup(id).await.map_err(|e| e.to_string())? {
+        (Some(record), _) if record.scope == ax_orchestrator::Scope::Project => Ok(true),
+        (_, Some(_)) => Ok(true),
+        _ => Ok(false),
+    }
 }
 
 /// Before policy saves an agent: its orchestration keys must map, its
@@ -281,17 +416,74 @@ pub async fn check_policy_agent(
     frontmatter: &ax_policy::AgentFrontmatter,
     body: &str,
 ) -> Result<(), String> {
-    let definition = definition_of(frontmatter, body).map_err(|e| e.to_string())?;
     let registry = registry_over(pool, root).await?;
+    check_policy_item(&registry, frontmatter, body)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// The check of [`check_policy_agent`] on an open registry, with the error
+/// kept typed: a store that cannot be read is told apart from a refusal
+/// (SPEC-08 U9, `agentValidate`).
+pub async fn check_policy_item(
+    registry: &Registry,
+    frontmatter: &ax_policy::AgentFrontmatter,
+    body: &str,
+) -> ax_orchestrator::Result<()> {
+    let definition = definition_of(frontmatter, body)?;
     if frontmatter.properties.get("overrides") == Some(&serde_json::json!("global")) {
+        // A key the patch cannot hold would be saved and then ignored: it is
+        // refused by name (reviews 08-4 and 08-5). These come from the global agent.
+        let dropped = ax_orchestrator::policy_view::override_dropped_keys(&definition);
+        if !dropped.is_empty() {
+            return Err(ax_orchestrator::policy_view::override_dropped_error(
+                &dropped,
+            ));
+        }
         // This project's override of a global agent: a patch over it (R4).
         return registry
             .check_override(&definition.id, &definition.patch())
-            .await
-            .map_err(|e| e.to_string());
+            .await;
     }
     registry
         .check_definition(ax_orchestrator::Scope::Project, &definition)
+        .await
+}
+
+/// The grants an agent holds now; none when it does not exist or cannot be
+/// read (SPEC-05 X15).
+pub async fn grants_of(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    id: &str,
+) -> std::collections::BTreeMap<String, ax_orchestrator::Grant> {
+    match registry_over(pool, root).await {
+        Ok(registry) => registry
+            .get(id)
+            .await
+            .map(|record| record.definition.grants)
+            .unwrap_or_default(),
+        Err(_) => Default::default(),
+    }
+}
+
+/// After policy saved an agent: a change of its grants goes to the audit
+/// trail, as whoever made it (SPEC-05 X15).
+pub async fn audit_policy_grants(
+    pool: &sqlx::SqlitePool,
+    root: &Path,
+    id: &str,
+    before: &std::collections::BTreeMap<String, ax_orchestrator::Grant>,
+) -> Result<(), String> {
+    let registry = registry_over(pool, root).await?;
+    let after = registry
+        .get(id)
+        .await
+        .map(|record| record.definition.grants)
+        .unwrap_or_default();
+    let actor = registry.identity().await.actor("policy");
+    registry
+        .audit_grants(id, before, &after, &actor)
         .await
         .map_err(|e| e.to_string())
 }
@@ -396,6 +588,112 @@ pub async fn open_registry(root: &Path) -> Result<Option<Registry>, String> {
     ))
 }
 
+/// The orchestration limits that `ax budget` and `ax_budget` show beside
+/// the monthly budget (SPEC-11 U3): every scope with its period, and, while
+/// the module is on, what each has used and has left (the report of
+/// `ax run budget` and MCP `limits`). With the module off the limits are read
+/// from the settings files only: no orchestrator database is opened or read
+/// (SPEC master N1), and their use is not known. A failed read is said,
+/// never shown as no limits.
+pub async fn budget_section(root: &Path) -> serde_json::Value {
+    use serde_json::json;
+    let status = module_source(root).status();
+    let configured = &status.machine.limits;
+    let listed = |note: &str| {
+        let mut lines = vec![format!("Orchestration limits: {note}")];
+        for limit in &configured.limits {
+            lines.push(format!("  {}", limit_words(limit)));
+        }
+        for error in &configured.errors {
+            lines.push(format!(
+                "  {} cannot be read ({}); stored value: {}",
+                error.file, error.error, error.raw
+            ));
+        }
+        if configured.limits.is_empty() && configured.errors.is_empty() {
+            lines.push("  none set".into());
+        }
+        lines.join("\n")
+    };
+    if !status.enabled {
+        let note = format!(
+            "{}; the limits are listed from the settings, their use is not read",
+            status
+                .reason
+                .clone()
+                .unwrap_or_else(|| "agent orchestration is off".into())
+        );
+        return json!({
+            "module": "off",
+            "reason": status.reason,
+            "limits": configured.limits,
+            "errors": configured.errors,
+            "usage": null,
+            "text": listed(&note),
+        });
+    }
+    let database = root.join(".ax").join("ax.db");
+    if !database.is_file() {
+        return json!({
+            "module": "on",
+            "limits": configured.limits,
+            "errors": configured.errors,
+            "usage": null,
+            "text": listed("this project has no ax database yet (`ax init`); their use is not known"),
+        });
+    }
+    let read = async {
+        let project = ax_db::Database::open(&database)
+            .await
+            .map_err(|e| e.to_string())?;
+        let pool = project.pool().clone();
+        let files = ConfigFiles::new(ax_utils::paths::home_dir().as_deref(), Some(root));
+        ax_orchestrator::runs::migrate_period_limits(&pool, &files)
+            .await
+            .map_err(|e| e.to_string())?;
+        let machine = module_source(root).status().machine;
+        ax_orchestrator::runs::budget_report(&pool, &machine)
+            .await
+            .map_err(|e| e.to_string())
+    };
+    match Box::pin(read).await {
+        Ok(report) => {
+            let mut value = serde_json::to_value(&report).unwrap_or_default();
+            value["module"] = "on".into();
+            value["text"] = report.text().into();
+            value
+        }
+        Err(error) => json!({
+            "module": "on",
+            "limits": configured.limits,
+            "errors": configured.errors,
+            "usage": null,
+            "error": format!("the use of the orchestration limits cannot be read: {error}"),
+            "text": listed(&format!("their use cannot be read ({error})")),
+        }),
+    }
+}
+
+/// `agent reviewer, per week: 5 runs, $20.00, $2.00 reserved per run`.
+fn limit_words(limit: &ax_orchestrator::runs::OrchestrationLimit) -> String {
+    let mut parts = Vec::new();
+    if let Some(runs) = limit.max_runs {
+        parts.push(format!("{runs} runs"));
+    }
+    if let Some(cost) = limit.max_cost_usd {
+        parts.push(format!("${cost:.2}"));
+    }
+    if let Some(cost) = limit.per_run_default_usd {
+        parts.push(format!("${cost:.2} reserved per run without a cost cap"));
+    }
+    format!(
+        "{}, per {}: {}",
+        limit.name(),
+        limit.period.as_str(),
+        parts.join(", ")
+    )
+}
+
 /// The options a host uses for one project.
 pub fn service_options(root: &Path, host: &str) -> ServiceOptions {
     let mut options = ServiceOptions::new(root.to_path_buf(), host);
@@ -429,6 +727,11 @@ impl Services {
             }
         }
         Self { running }
+    }
+
+    /// Handles that read each supervisor's health from memory, for `/health`.
+    pub fn health_handles(&self) -> Vec<ax_orchestrator::service::HealthHandle> {
+        self.running.iter().map(Supervisor::health_handle).collect()
     }
 
     /// The health of each supervisor, for status answers.

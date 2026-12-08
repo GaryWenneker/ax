@@ -54,6 +54,8 @@ pub const ORCHESTRATION_ONLY_KEYS: &[&str] = &[
     "memory",
     "vendorOverrides",
     "listMode",
+    "grants",
+    "context",
 ];
 
 /// Whether `key: value` stays out of the IDE copy.
@@ -812,6 +814,24 @@ pub async fn get_agent(
     select_one(pool, name).await
 }
 
+/// One agent with its stored version, both read under the writer's lock, so
+/// the version is the one of the text returned (the `basedOn` of an edit,
+/// review 08-2). `None` when the agent does not exist.
+pub async fn get_agent_versioned(
+    pool: &SqlitePool,
+    project_root: &Path,
+    name: &str,
+) -> Result<Option<(PolicyAgent, Option<i64>)>, String> {
+    let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock_for_read(project_root).await?;
+    index_agents_locked(pool, project_root, false).await?;
+    let Some(agent) = select_one(pool, name).await? else {
+        return Ok(None);
+    };
+    let version = agent_version(pool, name).await?;
+    Ok(Some((agent, version)))
+}
+
 /// The state of an agent's IDE copy, without changing anything.
 pub fn agent_export_state(project_root: &Path, agent: &PolicyAgent) -> AgentExport {
     export_state(
@@ -827,6 +847,9 @@ pub struct SavedAgent {
     pub agent: PolicyAgent,
     pub export: AgentExport,
     pub created: bool,
+    /// The version this save wrote, read under the writer's lock, so it is
+    /// the version of `agent` and never of a later save (review 08-2).
+    pub version: Option<i64>,
 }
 
 /// Write the agent's IDE copy (or remove it when disabled) and record it. The
@@ -1127,10 +1150,12 @@ async fn save_locked(
     let (mut agent, created) =
         store_locked(pool, project_root, frontmatter, body, based_on).await?;
     let export = sync_and_record(pool, project_root, &mut agent).await?;
+    let version = agent_version(pool, &agent.frontmatter.name).await?;
     Ok(SavedAgent {
         agent,
         export,
         created,
+        version,
     })
 }
 
@@ -1393,6 +1418,15 @@ async fn saved_version(pool: &SqlitePool, name: &str) -> Result<i64, String> {
         .map_err(db_err)
 }
 
+/// The stored version of a project agent; `None` when it does not exist.
+pub async fn agent_version(pool: &SqlitePool, name: &str) -> Result<Option<i64>, String> {
+    sqlx::query_scalar("SELECT version FROM policy_agents WHERE name = ?")
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)
+}
+
 const CONFLICT_PREFIX: &str = "version conflict: the agent is at version ";
 
 fn version_conflict(current: i64, based_on: i64) -> String {
@@ -1537,10 +1571,12 @@ pub async fn import_agent(
     } else {
         sync_and_record(pool, project_root, &mut agent).await?
     };
+    let version = agent_version(pool, name).await?;
     Ok(SavedAgent {
         agent,
         export,
         created: true,
+        version,
     })
 }
 

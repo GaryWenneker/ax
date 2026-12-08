@@ -17,9 +17,9 @@ test('unknown cost is said and never shown as zero', () => {
   assert.equal(percent(0.5), '50%');
 });
 
-test('an agents answer becomes rows with the twelve columns', () => {
+test('an agents answer becomes rows with the fourteen columns', () => {
   const rows = agentRows({ agents: [{ id: 'a', name: 'A', scope: 'project', vendor: 'claude', model: null, status: 'enabled', schedules: 2, lastRun: 5, nextRun: null, successRate: 0.5, knownCostUsd: 1, version: 3 }] });
-  assert.equal(Object.keys(rows[0] ?? {}).length, 12);
+  assert.equal(Object.keys(rows[0] ?? {}).length, 14);
   assert.equal(rows[0]?.model, null);
   assert.deepEqual(agentRows('nonsense'), []);
 });
@@ -56,15 +56,22 @@ test('the vendor matrix keeps every state and marks what is installed', () => {
   assert.equal(workflowRunRows({ workflowRuns: [{ id: 'w', workflowId: 'f', state: 'running', nodes: [{ node: 'gate', state: 'waiting_for_approval', message: '' }] }] })[0]?.nodes[0]?.state, 'waiting_for_approval');
 });
 
-import { calendar, describeCron, parseSource, scheduleBody, scheduleProblems, show, workflowGraph, EMPTY_SCHEDULE, CRON_PRESETS } from './orchestrationModel.ts';
+import { calendar, describeCron, parseSource, scheduleBody, scheduleProblems, show, EMPTY_SCHEDULE, CRON_PRESETS } from './orchestrationModel.ts';
 
 test('a cron expression is described in words and never beyond what it says', () => {
   assert.equal(describeCron('*/30 * * * *'), 'Every 30 minutes');
+  // Review 09-16: a step that does not divide the hour is not "every N minutes".
+  assert.equal(describeCron('*/45 * * * *'), 'Every hour at minutes 0 and 45');
+  assert.equal(describeCron('*/7 * * * *'), 'Every hour at minutes 0, 7, 14, 21, 28, 35, 42, 49 and 56');
+  assert.equal(describeCron('*/60 * * * *'), 'Every hour, on the hour');
   assert.equal(describeCron('0 * * * *'), 'Every hour, on the hour');
   assert.equal(describeCron('30 2 * * *'), 'Every day at 02:30');
   assert.equal(describeCron('0 9 * * 1-5'), 'Weekdays at 09:00');
   assert.equal(describeCron('0 8 * * 1'), 'Every Monday at 08:00');
   assert.equal(describeCron('0 6 1 * *'), 'Day 1 of every month at 06:00');
+  // The same words as the server's describe::cron (crates/ax-orchestrator/src/describe.rs, SPEC-09 U4).
+  assert.equal(describeCron('15 * * * *'), 'Every hour at minute 15');
+  assert.equal(describeCron('0 12 * * 7'), 'Every Sunday at 12:00');
   assert.equal(describeCron('5 4 1,15 * *'), 'minute 5, hour 4, day of month 1,15, month *, day of week *');
   assert.match(describeCron('* *'), /five fields/);
   for (const preset of CRON_PRESETS) assert.equal(describeCron(preset.expression), preset.label === 'Every hour' ? 'Every hour, on the hour' : preset.label === 'Mondays at 08:00' ? 'Every Monday at 08:00' : preset.label === 'First day of the month at 06:00' ? 'Day 1 of every month at 06:00' : preset.label);
@@ -89,23 +96,6 @@ test('fire times group per day for the calendar', () => {
   assert.equal(grouped[0]?.times.length, 2);
 });
 
-test('a workflow lays out in columns and a cycle or a missing node is named', () => {
-  const graph = workflowGraph({ nodes: [
-    { id: 'plan', kind: 'agent', agent: 'planner' },
-    { id: 'build', kind: 'agent', agent: 'developer', needs: ['plan'] },
-    { id: 'review', kind: 'agent', agent: 'reviewer', needs: ['plan'] },
-    { id: 'gate', kind: 'approval', needs: ['build', 'review'] },
-  ] });
-  assert.equal(graph.error, null);
-  assert.deepEqual(graph.nodes.map((n) => [n.id, n.column, n.row]), [['plan', 0, 0], ['build', 1, 0], ['review', 1, 1], ['gate', 2, 0]]);
-  assert.equal(graph.columns, 3);
-  assert.equal(graph.rows, 2);
-  assert.match(workflowGraph({ nodes: [{ id: 'a', kind: 'approval', needs: ['b'] }, { id: 'b', kind: 'approval', needs: ['a'] }] }).error ?? '', /wait for each other/);
-  assert.match(workflowGraph({ nodes: [{ id: 'a', kind: 'approval', needs: ['ghost'] }] }).error ?? '', /does not exist/);
-  assert.match(workflowGraph({ nodes: [{ id: 'a', kind: 'approval' }, { id: 'a', kind: 'approval' }] }).error ?? '', /own id/);
-  assert.equal(workflowGraph(null).error, null);
-});
-
 test('the structured source is JSON and says why it is not', () => {
   assert.deepEqual(parseSource('{"id":"a"}').value, { id: 'a' });
   assert.equal(parseSource('').error, 'The definition is empty.');
@@ -115,4 +105,28 @@ test('the structured source is JSON and says why it is not', () => {
   assert.equal(show(['a', 'b']), 'a, b');
   assert.equal(show(null), '-');
   assert.equal(show({ a: 1 }), '{"a":1}');
+});
+
+test('SPEC-11 scenario 7: an agent row keeps its runs of unknown cost and never shows them as $0.00', () => {
+  const rows = agentRows({ agents: [
+    { id: 'a', knownCostUsd: 0, runsWithUnknownCost: 2 },
+    { id: 'b', knownCostUsd: 1.5, runsWithUnknownCost: 1, cost: '$1.50 + 1 unknown' },
+    { id: 'c', knownCostUsd: 2, runsWithUnknownCost: 0 },
+    { id: 'd' },
+  ] });
+  assert.equal(rows[0]?.runsWithUnknownCost, 2);
+  assert.equal(rows[0]?.cost, 'unknown (2 runs)');
+  assert.equal(rows[1]?.cost, '$1.50 + 1 unknown');
+  assert.equal(rows[2]?.cost, '$2.00');
+  // A server that sends no cost figures: said, not $0.00.
+  assert.equal(rows[3]?.cost, 'not reported');
+});
+
+import { unaskedText } from './orchestrationModel.ts';
+
+test('fix 11 C: a question closed because its row went away says so and that nothing was done', () => {
+  assert.equal(
+    unaskedText('e2e-release run 8337e8ed', 'Cancel this run of e2e-release?'),
+    'Nothing was done: e2e-release run 8337e8ed changed while "Cancel this run of e2e-release?" was open, so the question was closed.',
+  );
 });

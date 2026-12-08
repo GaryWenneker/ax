@@ -230,7 +230,10 @@ fn non_empty(value: Option<String>) -> Option<String> {
 /// Register a session (or touch a registered one). Idempotent: the first source,
 /// agent, chat id, title and parent are kept; `created_at` keeps the earliest time
 /// and `updated_at` the latest.
-pub async fn register_session(root: &Path, input: RegisterSession) -> Result<SessionRecord, String> {
+pub async fn register_session(
+    root: &Path,
+    input: RegisterSession,
+) -> Result<SessionRecord, String> {
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     register_session_with(&pool, &project_scope(root), input).await
 }
@@ -331,7 +334,10 @@ pub(crate) async fn end_session_with(
 }
 
 /// Make a completed (or interrupted) session active again. Idempotent.
-pub async fn resume_session(root: &Path, session_id: &str) -> Result<(SessionRecord, bool), String> {
+pub async fn resume_session(
+    root: &Path,
+    session_id: &str,
+) -> Result<(SessionRecord, bool), String> {
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     resume_session_with(&pool, &project_scope(root), session_id).await
 }
@@ -479,7 +485,11 @@ pub(crate) async fn record_turn_start_with(
     })
     .execute(&mut *conn)
     .await;
-    let finish = if inserted.is_ok() { "COMMIT" } else { "ROLLBACK" };
+    let finish = if inserted.is_ok() {
+        "COMMIT"
+    } else {
+        "ROLLBACK"
+    };
     let closed = sqlx::query(finish).execute(&mut *conn).await;
     inserted.map_err(|e| e.to_string())?;
     closed.map_err(|e| e.to_string())?;
@@ -524,7 +534,9 @@ pub(crate) async fn record_turn_end_with(
     let session = checked_session_id(session_id)?;
     let turn = checked_session_id(turn_id)?;
     if !matches!(state, "finished" | "failed") {
-        return Err(format!("turn end state must be finished or failed, not {state}"));
+        return Err(format!(
+            "turn end state must be finished or failed, not {state}"
+        ));
     }
     sqlx::query(
         "UPDATE ax_session_turn
@@ -622,7 +634,10 @@ pub(crate) async fn get_session_with(
 
 /// Registered sessions of this project that match `filter`, newest activity first.
 /// Returns every match; callers page the result.
-pub async fn list_sessions(root: &Path, filter: &SessionFilter) -> Result<Vec<SessionRecord>, String> {
+pub async fn list_sessions(
+    root: &Path,
+    filter: &SessionFilter,
+) -> Result<Vec<SessionRecord>, String> {
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     list_sessions_with(&pool, &project_scope(root), filter).await
 }
@@ -655,7 +670,8 @@ pub(crate) async fn list_sessions_with(
 }
 
 fn eq_ci(a: &Option<String>, b: &str) -> bool {
-    a.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(b.trim()))
+    a.as_deref()
+        .is_some_and(|v| v.eq_ignore_ascii_case(b.trim()))
 }
 
 /// Whether a session passes `filter`. Public so callers that merge other sources
@@ -684,10 +700,16 @@ pub fn matches_filter(record: &SessionRecord, filter: &SessionFilter) -> bool {
             return false;
         }
     }
-    if filter.since_ms.is_some_and(|since| record.last_activity_ms() < since) {
+    if filter
+        .since_ms
+        .is_some_and(|since| record.last_activity_ms() < since)
+    {
         return false;
     }
-    if filter.until_ms.is_some_and(|until| record.created_at_ms > until) {
+    if filter
+        .until_ms
+        .is_some_and(|until| record.created_at_ms > until)
+    {
         return false;
     }
     true
@@ -732,7 +754,10 @@ pub(crate) async fn turn_with(
 }
 
 /// Turns of a session, in order (first turn first).
-pub async fn session_turn_records(root: &Path, session_id: &str) -> Result<Vec<TurnRecord>, String> {
+pub async fn session_turn_records(
+    root: &Path,
+    session_id: &str,
+) -> Result<Vec<TurnRecord>, String> {
     let pool = open_pool().await.map_err(|e| e.to_string())?;
     session_turns_with(&pool, &project_scope(root), session_id).await
 }
@@ -793,7 +818,9 @@ mod tests {
     #[tokio::test]
     async fn a_session_without_objective_or_turns_is_listed_and_found() {
         let (_env, pool) = pool().await;
-        let record = register_session_with(&pool, "/p", reg("axs_1")).await.unwrap();
+        let record = register_session_with(&pool, "/p", reg("axs_1"))
+            .await
+            .unwrap();
         assert_eq!(record.status, SessionStatus::Active);
         assert_eq!(record.turn_count, 0);
         assert!(record.title.is_none());
@@ -801,13 +828,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(listed.len(), 1);
-        assert!(get_session_with(&pool, "/p", "axs_1").await.unwrap().is_some());
+        assert!(get_session_with(&pool, "/p", "axs_1")
+            .await
+            .unwrap()
+            .is_some());
     }
 
     #[tokio::test]
     async fn registering_twice_keeps_one_row_and_the_first_source() {
         let (_env, pool) = pool().await;
-        register_session_with(&pool, "/p", reg("axs_1")).await.unwrap();
+        register_session_with(&pool, "/p", reg("axs_1"))
+            .await
+            .unwrap();
         let mut again = reg("axs_1");
         again.source = "mcp".into();
         again.agent = Some("claude".into());
@@ -823,13 +855,23 @@ mod tests {
     #[tokio::test]
     async fn ending_keeps_the_session_and_its_turns_and_is_idempotent() {
         let (_env, pool) = pool().await;
-        register_session_with(&pool, "/p", reg("axs_1")).await.unwrap();
+        register_session_with(&pool, "/p", reg("axs_1"))
+            .await
+            .unwrap();
         record_turn_start_with(&pool, "/p", start("axs_1", "t1", "fix the bug", now_ms()))
             .await
             .unwrap();
-        record_turn_end_with(&pool, "/p", "axs_1", "t1", "finished", Some("turn-1"), now_ms())
-            .await
-            .unwrap();
+        record_turn_end_with(
+            &pool,
+            "/p",
+            "axs_1",
+            "t1",
+            "finished",
+            Some("turn-1"),
+            now_ms(),
+        )
+        .await
+        .unwrap();
         let (ended, changed) = end_session_with(&pool, "/p", "axs_1").await.unwrap();
         assert!(changed);
         assert_eq!(ended.status, SessionStatus::Completed);
@@ -856,7 +898,9 @@ mod tests {
     #[tokio::test]
     async fn a_new_turn_reactivates_and_resume_is_idempotent() {
         let (_env, pool) = pool().await;
-        register_session_with(&pool, "/p", reg("axs_1")).await.unwrap();
+        register_session_with(&pool, "/p", reg("axs_1"))
+            .await
+            .unwrap();
         end_session_with(&pool, "/p", "axs_1").await.unwrap();
         let (resumed, changed) = resume_session_with(&pool, "/p", "axs_1").await.unwrap();
         assert!(changed);
@@ -867,7 +911,10 @@ mod tests {
         record_turn_start_with(&pool, "/p", start("axs_1", "t1", "more", now_ms()))
             .await
             .unwrap();
-        let record = get_session_with(&pool, "/p", "axs_1").await.unwrap().unwrap();
+        let record = get_session_with(&pool, "/p", "axs_1")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(record.status, SessionStatus::Active);
     }
 
@@ -886,7 +933,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(second.seq, 2);
-        let record = get_session_with(&pool, "/p", "axs_1").await.unwrap().unwrap();
+        let record = get_session_with(&pool, "/p", "axs_1")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(record.turn_count, 2);
         assert_eq!(record.open_turns, 2);
         assert_eq!(record.title.as_deref(), Some("first prompt"));
@@ -927,25 +977,40 @@ mod tests {
     #[tokio::test]
     async fn projects_do_not_see_each_others_sessions() {
         let (_env, pool) = pool().await;
-        register_session_with(&pool, "/a", reg("axs_1")).await.unwrap();
-        register_session_with(&pool, "/b", reg("axs_2")).await.unwrap();
+        register_session_with(&pool, "/a", reg("axs_1"))
+            .await
+            .unwrap();
+        register_session_with(&pool, "/b", reg("axs_2"))
+            .await
+            .unwrap();
         let a = list_sessions_with(&pool, "/a", &SessionFilter::default())
             .await
             .unwrap();
         assert_eq!(a.len(), 1);
         assert_eq!(a[0].session_id, "axs_1");
-        assert!(get_session_with(&pool, "/a", "axs_2").await.unwrap().is_none());
+        assert!(get_session_with(&pool, "/a", "axs_2")
+            .await
+            .unwrap()
+            .is_none());
         // The same id in two projects is two sessions.
-        register_session_with(&pool, "/b", reg("axs_1")).await.unwrap();
+        register_session_with(&pool, "/b", reg("axs_1"))
+            .await
+            .unwrap();
         end_session_with(&pool, "/b", "axs_1").await.unwrap();
-        let a1 = get_session_with(&pool, "/a", "axs_1").await.unwrap().unwrap();
+        let a1 = get_session_with(&pool, "/a", "axs_1")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(a1.status, SessionStatus::Active);
     }
 
     #[test]
     fn interrupted_and_abandoned_are_derived() {
         let now = 100 * ABANDONED_AFTER_MS;
-        assert_eq!(derive_status("active", None, now, now), SessionStatus::Active);
+        assert_eq!(
+            derive_status("active", None, now, now),
+            SessionStatus::Active
+        );
         assert_eq!(
             derive_status("active", Some(now - INTERRUPTED_AFTER_MS - 1), now, now),
             SessionStatus::Interrupted

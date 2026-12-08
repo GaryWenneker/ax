@@ -700,37 +700,59 @@ enum Commands {
         action: Option<BudgetAction>,
     },
     /// Agent definitions, sync and runs; Pi agent economics and optimization advice
+    #[cfg_attr(
+        not(feature = "orchestration"),
+        command(about = "Pi agent economics and optimization advice")
+    )]
     Agent {
         #[command(subcommand)]
         action: AgentAction,
     },
-    /// Schedules: when an agent runs
+    /// Schedules: when an agent or a workflow runs
+    #[cfg(feature = "orchestration")]
     Schedule {
         #[command(subcommand)]
         action: commands::orch::ScheduleCommand,
     },
     /// Events that can start schedules: record one, or list them
+    #[cfg(feature = "orchestration")]
     Event {
         #[command(subcommand)]
         action: commands::orch::EventCommand,
     },
     /// Workflows: several agents in a validated graph
+    #[cfg(feature = "orchestration")]
     Workflow {
         #[command(subcommand)]
         action: commands::orch::WorkflowCommand,
     },
+    /// The orchestration audit trail, newest first: who changed, started or stopped what
+    #[cfg(feature = "orchestration")]
+    Audit {
+        #[arg(
+            long,
+            default_value_t = 50,
+            help = "The most entries to show (1 to 500)"
+        )]
+        limit: i64,
+        #[arg(long, help = "JSON output")]
+        json: bool,
+    },
     /// Runs of agents: list, inspect, logs, cancel, retry, kill switch
+    #[cfg(feature = "orchestration")]
     #[command(name = "run")]
     AgentRuns {
         #[command(subcommand)]
         action: commands::orch::RunCommand,
     },
     /// Vendors and what ax can do with each
+    #[cfg(feature = "orchestration")]
     Vendor {
         #[command(subcommand)]
         action: commands::orch::VendorCommand,
     },
     /// Workers that execute runs
+    #[cfg(feature = "orchestration")]
     Worker {
         #[command(subcommand)]
         action: commands::orch::WorkerCommand,
@@ -1152,6 +1174,7 @@ enum BudgetAction {
 
 #[derive(Subcommand)]
 enum AgentAction {
+    #[cfg(feature = "orchestration")]
     #[command(flatten)]
     Registry(commands::orch::AgentCommand),
     /// Session, turn, model, and tool token economics
@@ -1531,19 +1554,31 @@ enum SessionsCommands {
         limit: Option<u32>,
         #[arg(long, help = "Skip this many (paging)")]
         offset: Option<u32>,
-        #[arg(long, help = "Only sessions in this state: active, completed, interrupted or abandoned")]
+        #[arg(
+            long,
+            help = "Only sessions in this state: active, completed, interrupted or abandoned"
+        )]
         status: Option<String>,
         #[arg(long, help = "Only sessions of this agent")]
         agent: Option<String>,
-        #[arg(long, help = "Only sessions registered from cli, mcp, api, hook or recovered")]
+        #[arg(
+            long,
+            help = "Only sessions registered from cli, mcp, api, hook or recovered"
+        )]
         source: Option<String>,
         #[arg(long, help = "Only sessions linked to this spec id")]
         spec: Option<String>,
         #[arg(long, help = "Only sessions linked to this plan id")]
         plan: Option<String>,
-        #[arg(long, help = "Only sessions active at or after this time: YYYY-MM-DD or Unix milliseconds")]
+        #[arg(
+            long,
+            help = "Only sessions active at or after this time: YYYY-MM-DD or Unix milliseconds"
+        )]
         since: Option<String>,
-        #[arg(long, help = "Only sessions created at or before this time: YYYY-MM-DD or Unix milliseconds")]
+        #[arg(
+            long,
+            help = "Only sessions created at or before this time: YYYY-MM-DD or Unix milliseconds"
+        )]
         until: Option<String>,
         #[arg(long)]
         json: bool,
@@ -2451,7 +2486,28 @@ enum DaemonCommands {
     Restart,
 }
 
+/// Ends the process quietly when stdout is closed under it (`ax … | head -1`).
+///
+/// `println!` panics with "failed printing to stdout: Broken pipe" once the
+/// reader is gone. That is not a fault of `ax`, so this hook exits with the
+/// status a SIGPIPE death has (128 + 13) and prints nothing. SIGPIPE itself
+/// stays ignored: the daemon and servers in this binary must get an error, not
+/// a signal, when a socket or child pipe closes. Every other panic goes to the
+/// default hook unchanged.
+fn exit_quietly_on_closed_stdout() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info.payload_as_str().unwrap_or_default();
+        if message.starts_with("failed printing to stdout") && message.contains("Broken pipe") {
+            std::process::exit(141);
+        }
+        default_hook(info);
+    }));
+}
+
 fn main() {
+    exit_quietly_on_closed_stdout();
+
     // `ax desktop` must run on the OS main thread — winit panics on Windows if
     // EventLoop is created from the ax-main worker (see EventLoopBuilderExtWindows).
     #[cfg(feature = "desktop")]
@@ -2571,6 +2627,15 @@ async fn async_main() {
             }
         }
     }
+    // A command an agent run calls that writes specs, plans, approvals or
+    // memory: what it writes is the run's (SPEC-09 C5).
+    #[cfg(feature = "orchestration")]
+    let attribution = match cmd_name.as_deref() {
+        Some(name) if commands::orch::writes_attributable(name) => {
+            commands::orch::run_write_window().await
+        }
+        _ => None,
+    };
     let result = match cli.command {
         None => commands::welcome::run(),
         Some(Commands::Install {
@@ -2767,8 +2832,8 @@ async fn async_main() {
             }
         },
         Some(Commands::Settings { action }) => match action {
-            SettingsCommands::Get { json } => commands::settings_cmd::run_get(json),
-            SettingsCommands::Set { values, json } => commands::settings_cmd::run_set(&values, json),
+            SettingsCommands::Get { json } => commands::settings_cmd::run_get(json).await,
+            SettingsCommands::Set { values, json } => commands::settings_cmd::run_set(&values, json).await,
         },
         Some(Commands::Specs { action }) => match action {
             SpecsCommands::List { json } => commands::memory_manage::run_specs(serde_json::json!({"action": "list"}), json).await,
@@ -3381,13 +3446,22 @@ async fn async_main() {
             verify,
             json,
         }) => commands::bootstrap::run(path, dry_run, verify, json),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Schedule { action }) => commands::orch::run_schedule(action).await,
+        #[cfg(feature = "orchestration")]
         Some(Commands::AgentRuns { action }) => commands::orch::run_run(action).await,
+        #[cfg(feature = "orchestration")]
         Some(Commands::Event { action }) => commands::orch::run_event(action).await,
+        #[cfg(feature = "orchestration")]
         Some(Commands::Workflow { action }) => commands::orch::run_workflow(action).await,
+        #[cfg(feature = "orchestration")]
+        Some(Commands::Audit { limit, json }) => commands::orch::run_audit(limit, json).await,
+        #[cfg(feature = "orchestration")]
         Some(Commands::Vendor { action }) => commands::orch::run_vendor(action).await,
+        #[cfg(feature = "orchestration")]
         Some(Commands::Worker { action }) => commands::orch::run_worker(action).await,
         Some(Commands::Agent { action }) => match action {
+            #[cfg(feature = "orchestration")]
             AgentAction::Registry(command) => commands::orch::run_agent(command).await,
             AgentAction::Economics {
                 path,
@@ -3597,6 +3671,12 @@ async fn async_main() {
 
     if let Some(notice) = busy_notice {
         notice.abort();
+    }
+    #[cfg(feature = "orchestration")]
+    if let Some((pool, run, window)) = attribution {
+        if let Err(error) = window.attribute(&pool, &run).await {
+            tracing::warn!("the writes of run {run} were not attributed: {error}");
+        }
     }
 
     if result.is_ok() && should_check_update {
@@ -3891,11 +3971,19 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Offline { .. }) => Some("offline".into()),
         Some(Commands::Budget { .. }) => Some("budget".into()),
         Some(Commands::Agent { .. }) => Some("agent".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Schedule { .. }) => Some("schedule".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::AgentRuns { .. }) => Some("run".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Event { .. }) => Some("event".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Workflow { .. }) => Some("workflow".into()),
+        #[cfg(feature = "orchestration")]
+        Some(Commands::Audit { .. }) => Some("audit".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Vendor { .. }) => Some("vendor".into()),
+        #[cfg(feature = "orchestration")]
         Some(Commands::Worker { .. }) => Some("worker".into()),
         Some(Commands::Bootstrap { .. }) => Some("bootstrap".into()),
         Some(Commands::DocsCatalog { .. }) => Some("docs-catalog".into()),

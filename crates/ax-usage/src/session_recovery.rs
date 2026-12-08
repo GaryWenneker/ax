@@ -105,7 +105,10 @@ pub struct RecoveryReport {
 
 impl RecoveryReport {
     fn planned(&self) -> Vec<RecoveryAction> {
-        self.findings.iter().filter_map(|f| f.action.clone()).collect()
+        self.findings
+            .iter()
+            .filter_map(|f| f.action.clone())
+            .collect()
     }
 }
 
@@ -202,7 +205,9 @@ fn scan_snapshots(root: &Path, project: &str) -> SnapshotScan {
             scan.scanned += 1;
             let parsed = std::fs::read_to_string(&path)
                 .map_err(|e| e.to_string())
-                .and_then(|raw| serde_json::from_str::<TurnSnapshot>(&raw).map_err(|e| e.to_string()));
+                .and_then(|raw| {
+                    serde_json::from_str::<TurnSnapshot>(&raw).map_err(|e| e.to_string())
+                });
             let snap = match parsed {
                 Ok(snap) => snap,
                 Err(error) => {
@@ -253,7 +258,10 @@ fn scan_snapshots(root: &Path, project: &str) -> SnapshotScan {
                 continue;
             }
             let mtime = mtime_ms(&path);
-            scan.turns.entry(folder.clone()).or_default().push((snap, mtime));
+            scan.turns
+                .entry(folder.clone())
+                .or_default()
+                .push((snap, mtime));
         }
     }
     for turns in scan.turns.values_mut() {
@@ -275,7 +283,10 @@ async fn legacy_evidence(
 ) -> Result<(), String> {
     let mut add = |id: &str, source: &str, at: i64, agent: Option<String>| {
         if checked_session_id(id).is_ok() {
-            evidence.entry(id.trim().to_string()).or_default().note(source, at, agent);
+            evidence
+                .entry(id.trim().to_string())
+                .or_default()
+                .note(source, at, agent);
         }
     };
     let (notes, _) = crate::working_context::list_project_with(usage, root, SCAN_MAX, 0).await?;
@@ -300,7 +311,8 @@ async fn legacy_evidence(
         let agent: Option<String> = row.try_get("agent").map_err(|e| e.to_string())?;
         add(&id, "activity", first, agent);
     }
-    for active in crate::context_cache::project_session_activity_with(usage, root, SCAN_MAX).await? {
+    for active in crate::context_cache::project_session_activity_with(usage, root, SCAN_MAX).await?
+    {
         add(&active.session_id, "mcp-index", active.last_at_ms, None);
     }
     let scopes: Vec<String> = sqlx::query_scalar(
@@ -358,7 +370,10 @@ async fn memory_evidence(
 
 /// Read-only scan. `project_db` is the project's `ax.db` (for memories); without it,
 /// memory checks are skipped.
-pub async fn session_doctor(root: &Path, project_db: Option<&SqlitePool>) -> Result<RecoveryReport, String> {
+pub async fn session_doctor(
+    root: &Path,
+    project_db: Option<&SqlitePool>,
+) -> Result<RecoveryReport, String> {
     let usage = open_pool().await.map_err(|e| e.to_string())?;
     doctor_with(&usage, root, project_db).await
 }
@@ -383,13 +398,12 @@ pub(crate) async fn doctor_with(
             .into_iter()
             .collect();
     report.registered_sessions = registered.len();
-    report.registered_turns = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM ax_session_turn WHERE project_id = ?1",
-    )
-    .bind(&project)
-    .fetch_one(usage)
-    .await
-    .map_err(|e| e.to_string())? as usize;
+    report.registered_turns =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM ax_session_turn WHERE project_id = ?1")
+            .bind(&project)
+            .fetch_one(usage)
+            .await
+            .map_err(|e| e.to_string())? as usize;
 
     let scan = scan_snapshots(root, &project);
     report.snapshots_scanned = scan.scanned;
@@ -422,7 +436,10 @@ pub(crate) async fn doctor_with(
             "warning",
             id,
             None,
-            format!("found in {} but not in the session registry", sources.join(", ")),
+            format!(
+                "found in {} but not in the session registry",
+                sources.join(", ")
+            ),
             Some(RecoveryAction::RegisterSession {
                 session_id: id.clone(),
                 created_at_ms: created,
@@ -453,7 +470,9 @@ pub(crate) async fn doctor_with(
                             "conflict",
                             session,
                             Some(&snap.turn_id),
-                            format!("the turn finished with memory {memory}, which is not in the vault"),
+                            format!(
+                                "the turn finished with memory {memory}, which is not in the vault"
+                            ),
                             None,
                         ));
                     }
@@ -549,7 +568,11 @@ pub(crate) async fn doctor_with(
         }
     }
 
-    report.actions = report.findings.iter().filter(|f| f.action.is_some()).count();
+    report.actions = report
+        .findings
+        .iter()
+        .filter(|f| f.action.is_some())
+        .count();
     Ok(report)
 }
 
@@ -581,7 +604,11 @@ fn short_hash(text: &str) -> String {
 }
 
 /// Copy this project's registry rows to a new database file before repair writes.
-async fn backup_registry(usage: &SqlitePool, project: &str, run_id: &str) -> Result<PathBuf, String> {
+async fn backup_registry(
+    usage: &SqlitePool,
+    project: &str,
+    run_id: &str,
+) -> Result<PathBuf, String> {
     let dir = backup_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("backup folder {}: {e}", dir.display()))?;
     let path = dir.join(format!("sessions-{}-{run_id}.db", short_hash(project)));
@@ -644,7 +671,12 @@ pub(crate) async fn repair_with(
     let project = report.project_id.clone();
     let started = now_ms();
     let run_id = format!("{started}-{}", short_hash(&format!("{project}{started}")));
-    report.backup_path = Some(backup_registry(usage, &project, &run_id).await?.display().to_string());
+    report.backup_path = Some(
+        backup_registry(usage, &project, &run_id)
+            .await?
+            .display()
+            .to_string(),
+    );
     report.run_id = Some(run_id.clone());
 
     let mut applied = 0;
@@ -770,8 +802,13 @@ pub(crate) async fn repair_with(
     // Sanity: every session repair registered can be read back.
     for action in &actions {
         if let RecoveryAction::RegisterSession { session_id, .. } = action {
-            if get_session_with(usage, &project, session_id).await?.is_none() {
-                return Err(format!("repair registered {session_id} but cannot read it back"));
+            if get_session_with(usage, &project, session_id)
+                .await?
+                .is_none()
+            {
+                return Err(format!(
+                    "repair registered {session_id} but cannot read it back"
+                ));
             }
         }
     }
@@ -783,7 +820,10 @@ mod tests {
     #[test]
     fn recovered_source_follows_the_evidence() {
         let v = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(super::recovered_source(&v(&["activity", "cli-turns"])), "cli");
+        assert_eq!(
+            super::recovered_source(&v(&["activity", "cli-turns"])),
+            "cli"
+        );
         assert_eq!(super::recovered_source(&v(&["notes"])), "mcp");
         assert_eq!(super::recovered_source(&v(&["durable"])), "recovered");
     }
@@ -791,7 +831,14 @@ mod tests {
     use super::*;
     use crate::store::UsageDbEnv;
 
-    fn write_snapshot(root: &Path, session: &str, turn: &str, state: &str, started: i64, memory: Option<&str>) {
+    fn write_snapshot(
+        root: &Path,
+        session: &str,
+        turn: &str,
+        state: &str,
+        started: i64,
+        memory: Option<&str>,
+    ) {
         let dir = root.join(".ax").join("cli-turns").join(session);
         std::fs::create_dir_all(&dir).unwrap();
         let snap = serde_json::json!({
@@ -825,40 +872,72 @@ mod tests {
         // A snapshot stored under the wrong session is reported, never imported.
         write_snapshot(root, "axs_other", "trn_x", "finished", 4_000, None);
         let wrong = root.join(".ax/cli-turns/axs_other/trn_x.json");
-        let text = std::fs::read_to_string(&wrong).unwrap().replace("\"axs_other\"", "\"axs_elsewhere\"");
+        let text = std::fs::read_to_string(&wrong)
+            .unwrap()
+            .replace("\"axs_other\"", "\"axs_elsewhere\"");
         std::fs::write(&wrong, text).unwrap();
 
         let doctor = doctor_with(&usage, root, None).await.unwrap();
         assert_eq!(doctor.snapshots_scanned, 4);
-        assert!(doctor.findings.iter().any(|f| f.kind == "snapshot-conflict"));
-        assert!(doctor.findings.iter().any(|f| f.kind == "unregistered-session" && f.session_id == "axs_old"));
+        assert!(doctor
+            .findings
+            .iter()
+            .any(|f| f.kind == "snapshot-conflict"));
+        assert!(doctor
+            .findings
+            .iter()
+            .any(|f| f.kind == "unregistered-session" && f.session_id == "axs_old"));
         assert_eq!(
-            doctor.findings.iter().filter(|f| f.kind == "unregistered-turn").count(),
+            doctor
+                .findings
+                .iter()
+                .filter(|f| f.kind == "unregistered-turn")
+                .count(),
             3
         );
 
         let dry = repair_with(&usage, root, None, true).await.unwrap();
         assert_eq!(dry.applied, 0);
-        assert!(get_session_with(&usage, &project_scope(root), "axs_old").await.unwrap().is_none());
+        assert!(get_session_with(&usage, &project_scope(root), "axs_old")
+            .await
+            .unwrap()
+            .is_none());
 
         let first = repair_with(&usage, root, None, false).await.unwrap();
         assert!(first.applied >= 4, "{first:?}");
-        assert!(first.backup_path.as_deref().is_some_and(|p| Path::new(p).is_file()));
-        let session = get_session_with(&usage, &project_scope(root), "axs_old").await.unwrap().unwrap();
+        assert!(first
+            .backup_path
+            .as_deref()
+            .is_some_and(|p| Path::new(p).is_file()));
+        let session = get_session_with(&usage, &project_scope(root), "axs_old")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(session.created_at_ms, 1_000, "original time kept");
         assert_eq!(session.origin, "recovered");
         assert_eq!(session.turn_count, 3);
-        let turns = session_turns_with(&usage, &project_scope(root), "axs_old").await.unwrap();
+        let turns = session_turns_with(&usage, &project_scope(root), "axs_old")
+            .await
+            .unwrap();
         assert_eq!(
-            turns.iter().map(|t| (t.turn_id.as_str(), t.seq, t.state.as_str())).collect::<Vec<_>>(),
-            [("trn_1", 1, "finished"), ("trn_2", 2, "failed"), ("trn_3", 3, "open")]
+            turns
+                .iter()
+                .map(|t| (t.turn_id.as_str(), t.seq, t.state.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("trn_1", 1, "finished"),
+                ("trn_2", 2, "failed"),
+                ("trn_3", 3, "open")
+            ]
         );
         assert_eq!(turns[0].memory_id.as_deref(), Some("turn-a"));
 
         let second = repair_with(&usage, root, None, false).await.unwrap();
         assert_eq!(second.applied, 0, "a second repair changes nothing");
         assert!(second.backup_path.is_none());
-        let again = session_turns_with(&usage, &project_scope(root), "axs_old").await.unwrap();
+        let again = session_turns_with(&usage, &project_scope(root), "axs_old")
+            .await
+            .unwrap();
         assert_eq!(again.len(), 3, "no duplicates");
         // Only the conflict is left.
         assert!(second.findings.iter().all(|f| f.action.is_none()));
@@ -888,7 +967,10 @@ mod tests {
         .unwrap();
         write_snapshot(root, "axs_c", "trn_1", "finished", 5_000, Some("turn-z"));
         let doctor = doctor_with(&usage, root, None).await.unwrap();
-        assert!(doctor.findings.iter().any(|f| f.kind == "turn-state-mismatch"));
+        assert!(doctor
+            .findings
+            .iter()
+            .any(|f| f.kind == "turn-state-mismatch"));
         repair_with(&usage, root, None, false).await.unwrap();
         let turns = session_turns_with(&usage, &project, "axs_c").await.unwrap();
         assert_eq!(turns[0].state, "finished");

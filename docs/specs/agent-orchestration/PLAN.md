@@ -2,7 +2,34 @@
 
 Spec: [SPEC.md](SPEC.md). Request: [REQUEST.md](REQUEST.md).
 
-Status: **draft.** The master spec was approved on 2026-11-29. Each slice starts when its detail spec is approved.
+Status: **superseded.** This plan and its state tables below stopped being kept on 2026-11-29. The work goes on under the [agent orchestration overhaul](../agent-orchestration-overhaul/SPEC.md), with its plans in [PLANS.md](../agent-orchestration-overhaul/PLANS.md) (phases 01 to 12) and the requirement mapping in that spec's section *Earlier requirement ids mapped*. Read the state of the work there, not here. The tables *State after the build of 2026-11-29* and *State after the second build of 2026-11-29* are kept as the record of that day; several rows in them no longer hold (see *Where each slice went*).
+
+The master spec was approved on 2026-11-29. No requirement box in [SPEC.md](SPEC.md) was ticked for slices 1 to 18; the ticked AO-0-01 to AO-0-06 rows are phase 0 documentation rows.
+
+## Where each slice went
+
+Corrected on 2026-12-06 from [PLANS.md](../agent-orchestration-overhaul/PLANS.md) and the evidence of each overhaul phase. A phase's state is the one PLANS.md gives; open rows are named in its evidence.
+
+| # | Slice | Now |
+|---|---|---|
+| 1 | Service crate and agent registry | Overhaul phase 02 (module and settings) and phase 04 (one agent registry on policy, versioned orchestrator schema). The contention decision for D3 is master N14, measured in phase 11 (draft revision R1 of [SPEC-11-revision-note.md](../agent-orchestration-overhaul/SPEC-11-revision-note.md)). |
+| 2 | Agent CLI and YAML | Phase 04. |
+| 3 | Adapter trait, matrix, Claude Code adapter | Phase 06 (twelve adapter operations, a sourced matrix). Claude Code's runtime is still `not_verified`: no recorded real run (AOO-06-04/05, AOO-12-03). |
+| 4 | Run records, state machine, local execution | Phase 03 (service, queue, lease, recovery) and phase 05 (execution, process groups, worktrees). |
+| 5 | Context snapshot and replay | Phase 05 (context from the preflight engine, sealed manifest, replay); phase 11 adds replay to MCP and the admin. |
+| 6 | Time scheduler | Phase 03 (the scheduler runs inside the service of `ax mcp remote serve` and `ax server run`) and phase 09 (schedules and triggers). |
+| 7 | Budget scopes and reservations | Phase 11 (scoped limits in the budget settings, a ledger per attempt, reservation on approval and retry). |
+| 8 | Permissions, approvals, kill switch, audit | Phase 05 (one gate, grants, run token); phase 11 adds audit rows for starts, retries, requeues and budget refusals. |
+| 9 | Event table and event triggers | Phase 09. Webhook, file and push sources stay deferred. |
+| 10 | Replication and remote workers | Deferred until after phase 12; in the follow-up draft [agent-orchestration-followup](../agent-orchestration-followup/SPEC.md). |
+| 11 | Workflows | Phase 10 (designer, data flow, restart). New node kinds stay deferred (follow-up draft). |
+| 12 | Remote MCP and local MCP tools | The remote `ax_orchestration` tool, phases 07 to 11. No local (stdio) tool. The call-site test is AOO-12-10. |
+| 13 | Admin pages | Phases 07, 08, 10 and 11 in ax-admin. |
+| 14 | Further vendor adapters | Deferred (follow-up draft). |
+| 15 | Templates and the Website Maintainer | Phase 06 (templates as policy agents), phase 08 (install in the editor), phase 10 (the Website Maintainer workflow with stand-in runtimes). |
+| 16 | Retention and history | Phase 11 (retention on by default; the audit never pruned automatically). |
+| 17 | Failure and distributed tests, documentation | Phase 11 (failure suite, upgrade test, measurements, docs); phase 12 runs them again as final evidence. |
+| 18 | Independent audit | Phase 12 (AOO-12-01, AOO-12-08). |
 
 ## How each slice runs
 

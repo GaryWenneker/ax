@@ -1,0 +1,176 @@
+{
+  "note": "Recorded by e2e/workflow-designer.spec.ts with tools/ax-admin-e2e.sh: the stand-in claude runtime answered each step, its deploy step deployed nothing, and no step used the network.",
+  "template": "website-maintainer",
+  "startedBy": {
+    "event": "spec.updated",
+    "schedule": "website-maintainer-workflow-on-spec-updated"
+  },
+  "deploysByTheStandIn": 1,
+  "runs": [
+    {
+      "id": "df17c3a38f1546cab4c3c5ccd319c1e1",
+      "state": "completed",
+      "trigger": "spec.updated",
+      "schedule": "website-maintainer-workflow-on-spec-updated",
+      "nodes": [
+        {
+          "node": "approve",
+          "state": "completed",
+          "liveState": "completed",
+          "attempt": 1,
+          "message": "approved by key:admin",
+          "output": null
+        },
+        {
+          "node": "deploy",
+          "state": "completed",
+          "liveState": "completed",
+          "attempt": 1,
+          "message": "run is completed",
+          "output": {
+            "deployed": true,
+            "report": "e2e stand-in deploy: nothing left this machine"
+          }
+        },
+        {
+          "node": "inspect",
+          "state": "completed",
+          "liveState": "completed",
+          "attempt": 1,
+          "message": "run is completed",
+          "output": {
+            "needsUpdate": true,
+            "summary": "e2e: the install page names an old command"
+          }
+        },
+        {
+          "node": "update",
+          "state": "completed",
+          "liveState": "completed",
+          "attempt": 1,
+          "message": "run is completed",
+          "output": {
+            "changed": true,
+            "files": [
+              "site/install.md"
+            ]
+          }
+        },
+        {
+          "node": "validate",
+          "state": "completed",
+          "liveState": "completed",
+          "attempt": 1,
+          "message": "run is completed",
+          "output": {
+            "passed": true,
+            "report": "e2e: build and link check passed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "5ed407cf49744bfeba772a400de0fc3a",
+      "state": "completed",
+      "trigger": "manual",
+      "schedule": null,
+      "nodes": [
+        {
+          "node": "approve",
+          "state": "skipped",
+          "liveState": "skipped",
+          "attempt": 1,
+          "message": "validate is skipped, so validate.passed has no value",
+          "output": null
+        },
+        {
+          "node": "deploy",
+          "state": "skipped",
+          "liveState": "skipped",
+          "attempt": 1,
+          "message": "approve is skipped",
+          "output": null
+        },
+        {
+          "node": "inspect",
+          "state": "completed",
+          "liveState": "completed",
+          "attempt": 1,
+          "message": "run is completed",
+          "output": {
+            "needsUpdate": false,
+            "summary": "e2e: the site matches the product"
+          }
+        },
+        {
+          "node": "update",
+          "state": "skipped",
+          "liveState": "skipped",
+          "attempt": 1,
+          "message": "inspect.needsUpdate eq true does not hold",
+          "output": null
+        },
+        {
+          "node": "validate",
+          "state": "skipped",
+          "liveState": "skipped",
+          "attempt": 1,
+          "message": "update is skipped",
+          "output": null
+        }
+      ]
+    }
+  ],
+  "audit": [
+    {
+      "action": "agent.grants",
+      "subject": "website-maintainer",
+      "detail": "added: deploy, filesystem, git, network, tools; removed: "
+    },
+    {
+      "action": "agent.grants",
+      "subject": "website-deployer",
+      "detail": "added: deploy, filesystem, git, network, tools; removed: "
+    },
+    {
+      "action": "workflow.save",
+      "subject": "website-maintainer",
+      "detail": "version 1"
+    },
+    {
+      "action": "schedule.save",
+      "subject": "website-maintainer-workflow-every-30-minutes",
+      "detail": "version 1"
+    },
+    {
+      "action": "schedule.save",
+      "subject": "website-maintainer-workflow-on-spec-updated",
+      "detail": "version 1"
+    },
+    {
+      "action": "workflow.install",
+      "subject": "website-maintainer",
+      "detail": "website-maintainer"
+    },
+    {
+      "action": "schedule.resume",
+      "subject": "website-maintainer-workflow-on-spec-updated",
+      "detail": ""
+    },
+    {
+      "action": "workflow.start",
+      "subject": "website-maintainer",
+      "detail": "df17c3a38f1546cab4c3c5ccd319c1e1"
+    },
+    {
+      "action": "workflow.approve",
+      "subject": "df17c3a38f1546cab4c3c5ccd319c1e1",
+      "detail": "approve"
+    },
+    {
+      "action": "workflow.start",
+      "subject": "website-maintainer",
+      "detail": "5ed407cf49744bfeba772a400de0fc3a"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+# cargo llvm-cov -p ax-mcp --lib plus the orchestration integration tests (agent_editor_actions budget_actions budget_scopes leaks one_registry orchestration_actions policy_agent_editor remote_admin run_attribution run_context run_gate runs_actions template_install upgrade_2026_3_0 workflow_actions); rows for orchestration and remote files only
+Filename                       Regions    Missed Regions     Cover   Functions  Missed Functions  Executed       Lines      Missed Lines     Cover    Branches   Missed Branches     Cover
+orchestration_host.rs              872               232    73.39%          98                36    63.27%         624               117    81.25%           0                 0         -
+remote/api_keys.rs                1880                28    98.51%          93                 8    91.40%        1043                12    98.85%           0                 0         -
+remote/auth.rs                     908                72    92.07%          61                 4    93.44%         492                32    93.50%           0                 0         -
+remote/config.rs                   307                20    93.49%          20                 3    85.00%         171                11    93.57%           0                 0         -
+remote/export.rs                   380                29    92.37%           9                 2    77.78%         214                16    92.52%           0                 0         -
+remote/keys.rs                     417                21    94.96%          30                 4    86.67%         207                 8    96.14%           0                 0         -
+remote/knowledge_export.rs         564                27    95.21%          37                 6    83.78%         330                 9    97.27%           0                 0         -
+remote/login.rs                    267                19    92.88%          17                 4    76.47%         189                 4    97.88%           0                 0         -
+remote/oauth.rs                   2491               171    93.14%         126                15    88.10%        1202                43    96.42%           0                 0         -
+remote/orchestration.rs           2784               366    86.85%         100                 5    95.00%        1349                88    93.48%           0                 0         -
+remote/plugins.rs                  386                 3    99.22%          17                 1    94.12%         200                 1    99.50%           0                 0         -
+remote/policy_pack.rs              633                49    92.26%          38                11    71.05%         312                12    96.15%           0                 0         -
+remote/policy_review.rs            294                24    91.84%          18                 4    77.78%         157                12    92.36%           0                 0         -
+remote/policy_share.rs             412               139    66.26%          34                14    58.82%         234                70    70.09%           0                 0         -
+remote/probe.rs                    384               106    72.40%          28                 7    75.00%         201                29    85.57%           0                 0         -
+remote/publications.rs             185                48    74.05%          13                 7    46.15%         105                23    78.10%           0                 0         -
+remote/runtime_file.rs             373                47    87.40%          20                 3    85.00%         211                24    88.63%           0                 0         -
+remote/server.rs                  4134               960    76.78%         279                81    70.97%        2651               575    78.31%           0                 0         -
+remote/setup.rs                    391                34    91.30%          20                 6    70.00%         219                18    91.78%           0                 0         -
+remote/sign_ins.rs                 489                 3    99.39%          31                 0   100.00%         256                 0   100.00%           0                 0         -
+remote/vault_folders.rs            381                33    91.34%          26                 7    73.08%         226                13    94.25%           0                 0         -
+TOTAL                            53218              7332    86.22%        3329               660    80.17%       30360              3852    87.31%           0                 0         -

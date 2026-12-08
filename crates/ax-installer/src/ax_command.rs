@@ -414,7 +414,9 @@ mod tests {
     fn inputs(path_env: Option<&std::ffi::OsStr>, running: Option<PathBuf>) -> Inputs<'_> {
         Inputs {
             path_env,
-            windows: false,
+            // As `resolve` does: `exe` writes `ax.exe` on Windows, which only the
+            // Windows names find on PATH.
+            windows: cfg!(windows),
             running,
             ..Inputs::default()
         }

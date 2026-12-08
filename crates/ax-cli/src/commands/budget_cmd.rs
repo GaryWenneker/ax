@@ -20,6 +20,13 @@ pub async fn run_plan(json: bool, project: Option<&Path>) -> Result<(), String> 
         to: None,
     };
     let (report, snapshot, _) = collect_report(&query, project).await?;
+    // The orchestration limits per scope (SPEC-11 U3). With the module off
+    // they are read from the settings only: no orchestrator database is
+    // opened (SPEC master N1).
+    let root = project
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| crate::commands::resolve_project_root(None));
+    let orchestration = ax_mcp::orchestration_budget(&root).await;
     if json {
         println!(
             "{}",
@@ -34,6 +41,7 @@ pub async fn run_plan(json: bool, project: Option<&Path>) -> Result<(), String> 
                 "currentSpendUsd": snapshot.current_spend_usd,
                 "projectedSpendUsd": snapshot.projected_spend_usd,
                 "remainingUsd": snapshot.remaining_budget_usd,
+                "orchestration": orchestration,
             })
         );
         return Ok(());
@@ -78,6 +86,10 @@ pub async fn run_plan(json: bool, project: Option<&Path>) -> Result<(), String> 
         println!("\nEUR budget needs budget.usdPerEur. No exchange rate was assumed.");
     }
     println!("\nThis is a budget calculator. It does not rank models.");
+    println!("\n{}", orchestration["text"].as_str().unwrap_or_default());
+    if let Some(error) = orchestration["error"].as_str() {
+        eprintln!("warning: {error}");
+    }
     Ok(())
 }
 

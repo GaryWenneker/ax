@@ -69,6 +69,10 @@ pub struct CliCatalogEntry {
     pub auth: Option<AuthMode>,
     /// Can run one-shot prompts from the agent terminal.
     pub runnable: bool,
+    /// The arguments that make the CLI print its version, as its own
+    /// documentation shows them. `None` when no documented command was found:
+    /// the CLI is then reported without a version, never with a guessed one.
+    pub version_args: Option<&'static [&'static str]>,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +109,8 @@ static CATALOG: &[CliCatalogEntry] = &[
         headless: Some(HeadlessMode::PrintOutputText),
         auth: Some(AuthMode::ClaudeLogin),
         runnable: true,
+        // Documented at https://code.claude.com/docs/en/cli-reference ("--version, -v | Output the version number").
+        version_args: Some(&["--version"]),
     },
     CliCatalogEntry {
         id: "cursor",
@@ -124,6 +130,7 @@ static CATALOG: &[CliCatalogEntry] = &[
         headless: Some(HeadlessMode::CursorAgent),
         auth: Some(AuthMode::CursorLogin),
         runnable: true,
+        version_args: None,
     },
     CliCatalogEntry {
         id: "codex",
@@ -144,6 +151,7 @@ static CATALOG: &[CliCatalogEntry] = &[
         headless: Some(HeadlessMode::CodexExec),
         auth: Some(AuthMode::CodexLogin),
         runnable: true,
+        version_args: None,
     },
     CliCatalogEntry {
         id: "gemini",
@@ -164,6 +172,7 @@ static CATALOG: &[CliCatalogEntry] = &[
         headless: Some(HeadlessMode::GeminiPrint),
         auth: Some(AuthMode::GeminiAuth),
         runnable: true,
+        version_args: None,
     },
     CliCatalogEntry {
         id: "opencode",
@@ -188,6 +197,7 @@ static CATALOG: &[CliCatalogEntry] = &[
         headless: Some(HeadlessMode::OpencodeRun),
         auth: Some(AuthMode::OpencodeLogin),
         runnable: true,
+        version_args: None,
     },
     CliCatalogEntry {
         id: "kiro",
@@ -205,6 +215,8 @@ static CATALOG: &[CliCatalogEntry] = &[
         headless: Some(HeadlessMode::KiroChat),
         auth: Some(AuthMode::KiroLogin),
         runnable: true,
+        // Documented at https://kiro.dev/docs/reference/cli-commands/ ("--version | -V | Show version information").
+        version_args: Some(&["--version"]),
     },
     CliCatalogEntry {
         id: "hermes",
@@ -222,6 +234,7 @@ static CATALOG: &[CliCatalogEntry] = &[
         headless: None,
         auth: None,
         runnable: false,
+        version_args: None,
     },
     CliCatalogEntry {
         id: "antigravity",
@@ -239,6 +252,7 @@ static CATALOG: &[CliCatalogEntry] = &[
         headless: None,
         auth: None,
         runnable: false,
+        version_args: None,
     },
     CliCatalogEntry {
         id: "vscode",
@@ -258,6 +272,7 @@ static CATALOG: &[CliCatalogEntry] = &[
         headless: None,
         auth: None,
         runnable: false,
+        version_args: None,
     },
     CliCatalogEntry {
         id: "windsurf",
@@ -275,6 +290,7 @@ static CATALOG: &[CliCatalogEntry] = &[
         headless: None,
         auth: None,
         runnable: false,
+        version_args: None,
     },
     CliCatalogEntry {
         id: "zed",
@@ -292,6 +308,7 @@ static CATALOG: &[CliCatalogEntry] = &[
         headless: None,
         auth: None,
         runnable: false,
+        version_args: None,
     },
     CliCatalogEntry {
         id: "continue",
@@ -311,6 +328,7 @@ static CATALOG: &[CliCatalogEntry] = &[
         headless: None,
         auth: None,
         runnable: false,
+        version_args: None,
     },
 ];
 

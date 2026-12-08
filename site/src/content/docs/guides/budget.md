@@ -77,3 +77,12 @@ Cycles are fully priced turns. The monthly figure is average cycle cost times cy
 - Prefer a cheaper input-price band with `agent.budgetMode` (`cheap`, `balanced`, `quality`). Bands use configured dollars per million input tokens, not a model name list.
 - Set `context.budgetTokens` to drop optional context blocks whole. Always-apply rules stay. Once that budget is spent, preflight omits the context catalog and the memory-title list.
 - Ask `ax_budget` before a long run. Treat warn as a reason to shorten the turn, and deny as a reason for the integration to stop. Ax will not stop the provider for you.
+
+## Limits for orchestrated runs
+
+The same settings files also hold the limits of the optional [agent orchestration](/guides/agent-orchestration/#cost) module, under `orchestrationLimits`. Unlike the monthly budget above, these limits do block: a run that would pass one is refused or waits for approval before it starts. They are set with `ax run budget` (or the admin's Budgets page) per scope (project, agent, schedule, workflow, vendor or installation) and per UTC day, ISO week or calendar month. `ax budget plan` lists them with their kind, used and remaining; while the module is off it lists the limits only and opens no orchestration data.
+
+```bash
+ax run budget --scope agent --target reviewer --period week --max-cost 5 --per-run-default 1
+ax budget plan
+```

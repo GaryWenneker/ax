@@ -77,6 +77,8 @@
   outline: 1px solid var(--accent-text);
   outline-offset: -1px;
 }
+/* The dim sub line is 4.43:1 on the dark lime highlight: on a selected row it reads in --text (AA, as 10-R17). */
+.admin-row.admin-row--selected .admin-row-sub { color: var(--text); }
 .admin-row:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
 .admin-row-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .admin-row-title { color: var(--text-hi); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -170,12 +172,24 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 
 /* Agents, schedules, workflows, runs, workers, vendors: compact sortable tables. */
 .orch-scroll { overflow-x: auto; max-width: 100%; }
+/* SPEC-07 U1/U2: a failure, the module off, or a degraded answer. Text keeps
+   the body colour (contrast as the page); only the border carries the tone. */
+.orch-error, .orch-off { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--border); border-left: 3px solid var(--danger); border-radius: 8px; }
+.orch-off { border-left-color: var(--warn); }
+.orch-error p, .orch-off p { margin: 0; overflow-wrap: anywhere; }
+.orch-error .btn { align-self: flex-start; }
+.orch-degraded { margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--warn); }
 .orch-table { min-width: 640px; }
 .orch-table td, .orch-table th { white-space: nowrap; }
 .orch-sort { all: unset; cursor: pointer; font: inherit; color: inherit; }
 .orch-sort:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }
 .orch-actions { display: flex; gap: 4px; justify-content: flex-end; }
 .orch-facts { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.orch-facts dt { font-weight: 600; } .orch-facts dd { margin: 0; } .orch-facts > div { display: flex; gap: 6px; }
+.orch-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin-bottom: 12px; }
+.orch-filter-field { display: grid; gap: 2px; font-size: 12px; min-width: 0; }
+.orch-filter-buttons { display: flex; gap: 6px; }
+.orch-more { display: flex; justify-content: center; margin: 8px 0 0; }
 .orch-times, .orch-nodes, .orch-caps, .orch-flows { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 .orch-flows, .orch-caps { list-style: none; padding-left: 0; }
 .orch-caps li { display: flex; justify-content: space-between; gap: 12px; }
@@ -190,9 +204,164 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .orch-tab { margin-top: 10px; }
 .orch-calendar { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; }
 .orch-calendar li { display: grid; grid-template-columns: minmax(150px, 200px) 1fr; gap: 12px; }
-.orch-edge { stroke: var(--border); stroke-width: 1; }
-.orch-node { fill: transparent; stroke: var(--accent-text); stroke-width: 1; }
-.orch-node--approval { stroke: var(--warn); }
-.orch-node--wait { stroke: var(--border); }
-.orch-node-id { fill: currentColor; font-size: 12px; }
-.orch-node-kind { fill: currentColor; font-size: 10px; opacity: 0.75; }
+/* SPEC-09 09-D: event filter rows, the upcoming list and the week calendar. */
+.orch-filter { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; min-width: 0; }
+.orch-filter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.orch-check { flex-direction: row; align-items: center; gap: 8px; }
+.agent-schedules { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.agent-schedules > li { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 4px; padding: 6px 0 6px 10px; border-left: 2px solid var(--border); overflow-wrap: anywhere; }
+.agent-schedules p { margin: 0; }
+.agent-schedule-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.agent-schedule-head .btn { margin-left: auto; }
+/* A status badge wraps inside the agent editor instead of running out of it; a "Not firing" status puts the server's sentence, and a "finished" one its no-fire-time sentence, on its own line below the badge (.orch-status-refused, .orch-status-finished). */
+.agent-schedule-head .admin-badge { height: auto; min-height: 16px; padding-block: 2px; max-width: 100%; white-space: normal; line-height: 1.3; overflow-wrap: anywhere; }
+.orch-upcoming { list-style: none; margin: 4px 0 10px; padding: 0; display: grid; gap: 6px; }
+.orch-status-refused, .orch-status-finished { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; overflow-wrap: anywhere; }
+.orch-upcoming-item {display: flex; flex-direction: column; gap: 2px; padding: 4px 0 4px 10px; border-left: 2px solid var(--border); overflow-wrap: anywhere; }
+.orch-week { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.orch-week-day { padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.orch-week-day h3 { margin: 0 0 4px; font-size: var(--fs-sm, 0.9em); }
+.orch-sources { margin: 0 0 10px; }
+.orch-sources summary { cursor: pointer; }
+/* SPEC-07 U7: the one table of the orchestration pages. */
+.data-table { display: grid; gap: 8px; min-width: 0; }
+.data-table-tools { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.data-table-search { flex: 1 1 220px; min-width: 0; max-width: 360px; }
+.data-table-filter { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.data-table-foot { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; }
+.data-table-pages { display: inline-flex; gap: 6px; align-items: center; }
+/* SPEC-07 U8: overview figures and readiness. Text keeps the body colour. */
+.orch-figures { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); margin: 0; }
+.orch-figure { padding: 8px 10px; border: 1px solid var(--border); border-left: 3px solid var(--border); border-radius: 6px; }
+.orch-figure--warn { border-left-color: var(--warn); }
+.orch-figure--danger { border-left-color: var(--danger); }
+.orch-figure--ok { border-left-color: var(--ok); }
+.orch-figure dt { font-size: var(--fs-xs); }
+.orch-figure dd { margin: 2px 0 0; font-size: 1.15em; font-weight: 600; overflow-wrap: anywhere; }
+.orch-ready { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.orch-ready li { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.orch-clip { display: inline-block; max-width: 280px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.orch-limits { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.orch-limits .admin-actions, .orch-limits .orch-problems { grid-column: 1 / -1; }
+.orch-problems { margin: 0; padding: 8px 12px 8px 26px; border-left: 3px solid var(--danger); }
+/* SPEC-10 U1: the workflow designer. Every state is said in words on the node
+   or edge (selected, ancestor, dependant, problems, the guard); the border
+   width, dash and colour only add to it. Text uses the body colours (AA). */
+.wf-designer { display: grid; gap: 8px; min-width: 0; }
+.wf-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.wf-toolbar-label { font-size: var(--fs-xs); color: var(--text); }
+.wf-toolbar-sep { width: 1px; align-self: stretch; background: var(--border-hi); margin: 0 2px; }
+.wf-key { margin-left: 4px; padding: 0 4px; border: 1px solid currentColor; border-radius: 0; font: inherit; font-size: 10px; line-height: 1.4; }
+.wf-status { min-height: 1.4em; margin: 0; }
+.wf-disabled { margin: 0; padding: 6px 10px; border-left: 3px solid var(--warn); }
+.wf-help { margin: 0; }
+.wf-canvas-wrap { min-width: 0; border: 1px solid var(--border-hi); border-radius: 6px; overflow: hidden; background: var(--bg-panel); }
+.wf-canvas { display: block; max-width: 100%; touch-action: none; user-select: none; cursor: grab; }
+.wf-canvas--connecting { cursor: crosshair; }
+.wf-backdrop { fill: var(--bg-panel); }
+.wf-node { cursor: move; }
+.wf-node:focus, .wf-edge:focus { outline: none; }
+.wf-node-box { fill: var(--bg-raised); stroke: var(--text-dim); stroke-width: 1.5; rx: 4; }
+.wf-node--agent .wf-node-box { stroke: var(--accent-text); }
+.wf-node--approval .wf-node-box { stroke: var(--warn); }
+.wf-node--wait .wf-node-box { stroke-dasharray: 6 3; }
+.wf-node.is-ancestor .wf-node-box, .wf-node.is-dependant .wf-node-box { stroke-width: 2.5; }
+.wf-node.has-problem .wf-node-box { stroke: var(--danger); stroke-width: 2.5; }
+.wf-node.is-selected .wf-node-box { stroke: var(--text-hi); stroke-width: 3; }
+/* The keyboard focus is a ring around the node, apart from the selected border (10-R20 A1, A5). */
+.wf-focus-ring { fill: none; stroke: none; pointer-events: none; rx: 7; }
+.wf-node:focus-visible .wf-focus-ring { stroke: var(--accent-text); stroke-width: 2; }
+@media (forced-colors: active) { .wf-node:focus-visible .wf-focus-ring { stroke: Highlight; } }
+.wf-node-id { fill: var(--text-hi); font-family: var(--font-mono); font-size: 12px; font-weight: 600; }
+.wf-node-sub { fill: var(--text); font-size: 11px; }
+.wf-node-tags { fill: var(--text); font-size: 10px; }
+.wf-node-tags--problem { fill: var(--danger); }
+.wf-port { fill: var(--bg-panel); stroke: var(--accent-text); stroke-width: 2; cursor: crosshair; }
+.wf-edge { cursor: pointer; }
+.wf-edge-hit { fill: none; stroke: transparent; stroke-width: 12; }
+.wf-edge-handle { fill: transparent; }
+.wf-edge-line { fill: none; stroke: var(--text-dim); stroke-width: 1.5; }
+.wf-edge--guarded .wf-edge-line { stroke-dasharray: 6 4; }
+.wf-edge.is-related .wf-edge-line { stroke: var(--text); stroke-width: 2.5; }
+.wf-edge.has-problem .wf-edge-line { stroke: var(--danger); }
+.wf-edge.is-selected .wf-edge-line { stroke: var(--text-hi); stroke-width: 3; }
+/* The keyboard focus is a ring along the edge, apart from the selected line (10-R21 A3): a band of the
+   canvas colour wide enough for the arrowhead keeps the line, its dash and its colour on the canvas
+   colour, and the ring shows 2 px on each side of it (10-R22 A4). */
+.wf-edge-focus, .wf-edge-gap { fill: none; stroke: none; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.wf-edge-focus { stroke-width: 16; }
+.wf-edge-gap { stroke-width: 12; }
+.wf-edge:focus-visible .wf-edge-focus { stroke: var(--accent-text); }
+.wf-edge:focus-visible .wf-edge-gap { stroke: var(--bg-panel); }
+@media (forced-colors: active) {
+  .wf-edge:focus-visible .wf-edge-focus { stroke: Highlight; }
+  .wf-edge:focus-visible .wf-edge-gap { stroke: Canvas; }
+}
+.wf-arrow { fill: var(--text-dim); }
+.wf-edge-label-bg { fill: var(--bg-panel); stroke: var(--border-hi); }
+.wf-edge-label { fill: var(--text); font-family: var(--font-mono); font-size: 10.5px; }
+.wf-edge-label-group { cursor: pointer; }
+.wf-edge-label-bg.has-problem { stroke: var(--danger); }
+.wf-edge-label--problem { fill: var(--danger); }
+.wf-link-preview { fill: none; stroke: var(--accent-text); stroke-width: 2; stroke-dasharray: 4 3; pointer-events: none; }
+.wf-triggers { display: grid; gap: 6px; min-width: 0; }
+.wf-trigger-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.wf-trigger { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.wf-side { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: start; min-width: 0; }
+.wf-panel, .wf-list, .wf-problems { display: grid; gap: 8px; min-width: 0; }
+.wf-panel-title { margin: 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.wf-fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 8px 10px; border: 1px solid var(--border-hi); border-radius: 6px; }
+.wf-fieldset legend { padding: 0 4px; font-size: var(--fs-xs); }
+.wf-textarea { width: 100%; min-height: 80px; }
+.wf-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.wf-list ul ul { padding-left: 16px; }
+.wf-list-item { padding: 2px 4px; overflow-wrap: anywhere; }
+.wf-list-item:focus-visible, .wf-problem:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }
+.wf-list-item[aria-pressed='true'] { outline: 1px solid var(--accent-text); outline-offset: 0; background: color-mix(in srgb, var(--accent) 14%, var(--bg-panel)); }
+/* Dim text on the tinted background falls under 4.5:1: on a selected item, the hint and the dim tone of a
+   run's state badge take the text colour (10-R17 A1, 10-R18 A1). */
+.wf-list-item[aria-pressed='true'] :is(.hint, .wf-tone--dim) { color: var(--text); }
+.wf-needs { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.wf-add-need { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: end; }
+.wf-panel-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.wf-problem { text-decoration: underline; overflow-wrap: anywhere; }
+/* SPEC-10 U5: a workflow run on the canvas. Each node says its state in words
+   (the second line, and its name); the border colour and the badge only add
+   to it. Tone colours are the text colours of the theme, AA on the panels. */
+.wf-run-scroll { flex: 1; min-height: 0; overflow: auto; padding: 4px 20px 16px; }
+.wf-run-head { display: grid; gap: 2px; }
+.wf-run-head p { margin: 0; }
+.wf-run-said { margin: 0; }
+.wf-canvas--run { cursor: grab; }
+.wf-run-node { cursor: pointer; }
+.wf-run-label { font-size: 11px; font-weight: 600; }
+.wf-run-node .wf-node-box { stroke-width: 2.5; }
+.wf-run-badge { display: inline-block; padding: 0 6px; border: 1px solid currentColor; border-radius: 3px; font-size: var(--fs-xs); font-weight: 600; line-height: 1.5; }
+.wf-tone--ok { color: var(--ok); }
+.wf-tone--warn { color: var(--warn); }
+.wf-tone--danger { color: var(--danger); }
+.wf-tone--info { color: var(--info); }
+.wf-tone--dim { color: var(--text-dim); }
+.wf-run-node.wf-tone--ok .wf-node-box { stroke: var(--ok); }
+.wf-run-node.wf-tone--warn .wf-node-box { stroke: var(--warn); }
+.wf-run-node.wf-tone--danger .wf-node-box { stroke: var(--danger); }
+.wf-run-node.wf-tone--info .wf-node-box { stroke: var(--info); }
+.wf-run-node.wf-tone--dim .wf-node-box { stroke: var(--text-dim); stroke-dasharray: 4 3; }
+/* After the state colours, so a selected node shows it (10-R20 A1). */
+.wf-run-node.is-selected .wf-node-box { stroke: var(--text-hi); stroke-width: 3.5; }
+.wf-run-node.wf-tone--ok .wf-run-label { fill: var(--ok); }
+.wf-run-node.wf-tone--warn .wf-run-label { fill: var(--warn); }
+.wf-run-node.wf-tone--danger .wf-run-label { fill: var(--danger); }
+.wf-run-node.wf-tone--info .wf-run-label { fill: var(--info); }
+.wf-run-node.wf-tone--dim .wf-run-label { fill: var(--text-dim); }
+.wf-source { display: grid; gap: 6px; margin-top: 12px; min-width: 0; }
+.wf-source-head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+/* SPEC-07 U6: a global agent row opens as a button. */
+.btn-reset { background: none; border: 0; padding: 0; margin: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+/* A pressed toggle shows it, also in forced colours, where a background tint is gone (10-R20 A4).
+   With the keyboard focus on it, the focus outline stays outside and the pressed line goes inside. */
+.btn[aria-pressed='true'] { --btn-bg: color-mix(in srgb, var(--accent) 14%, var(--bg-panel)); }
+.btn[aria-pressed='true']:not(:focus-visible) { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.btn[aria-pressed='true']:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-text); }
+@media (forced-colors: active) { .btn[aria-pressed='true'] { border-style: double; border-width: 3px; } }
+.btn-reset:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }

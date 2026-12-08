@@ -6,9 +6,9 @@ use crate::commands::resolve_project_root;
 use serde_json::{json, Map, Value};
 
 /// `ax settings get`: every setting with its value, scope and group.
-pub fn run_get(json_out: bool) -> Result<(), String> {
+pub async fn run_get(json_out: bool) -> Result<(), String> {
     let root = resolve_project_root(None);
-    let out = ax_mcp::settings_tool::settings_tool(&root, &json!({ "action": "get" }))?;
+    let out = ax_mcp::settings_tool::settings_tool(&root, &json!({ "action": "get" })).await?;
     if json_out {
         println!(
             "{}",
@@ -23,7 +23,7 @@ pub fn run_get(json_out: bool) -> Result<(), String> {
 /// `ax settings set KEY=VALUE ...`: a value that parses as JSON (`true`, `3`,
 /// `null`, `"text"`) is that value; anything else is text. Nothing is saved
 /// when one value is refused.
-pub fn run_set(pairs: &[String], json_out: bool) -> Result<(), String> {
+pub async fn run_set(pairs: &[String], json_out: bool) -> Result<(), String> {
     if pairs.is_empty() {
         return Err("name at least one KEY=VALUE".into());
     }
@@ -39,7 +39,8 @@ pub fn run_set(pairs: &[String], json_out: bool) -> Result<(), String> {
     let out = ax_mcp::settings_tool::settings_tool(
         &root,
         &json!({ "action": "set", "values": Value::Object(values) }),
-    )?;
+    )
+    .await?;
     if json_out {
         println!(
             "{}",

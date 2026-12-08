@@ -192,6 +192,14 @@ pub struct ExecutionPolicyPatch {
     pub max_retries: LimitPatch<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_approval: Option<bool>,
+    /// Keep the run's Git worktree when it ends. Without it a worktree is
+    /// removed, unless the run failed and left changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_worktree: Option<bool>,
+    /// Variables of the parent environment the run asks for. Each needs the
+    /// grant `env:<NAME>` (SPEC-05 X16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<BTreeSet<String>>,
 }
 
 /// Tags, an owner and free key-value pairs. Not inherited.
@@ -279,6 +287,46 @@ impl VendorOverride {
     }
 }
 
+/// What an operator accepted for one agent (SPEC-05 X15). The only value:
+/// the control may go unenforced, or (for `env:<NAME>`, `git`, `deploy`) the
+/// agent may have what it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Grant {
+    UnenforcedAccepted,
+}
+
+/// How much project context a run gets, and whether it may run without
+/// (SPEC-05 X19). Not inherited.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContextSettings {
+    /// Token budget of the context; 8,000 when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    /// Fail the run when its context cannot be built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    /// Add what the preflight engine matches by the task text. Off when
+    /// unset: a run receives what the agent names and the team's
+    /// always-apply rules (SPEC-08 C1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matching: Option<bool>,
+}
+
+/// The context budget of a run whose agent sets none.
+pub const DEFAULT_CONTEXT_TOKENS: u32 = 8_000;
+
+/// The grant keys besides `env:<NAME>`.
+pub const GRANT_KEYS: [&str; 6] = [
+    "network",
+    "filesystem",
+    "git",
+    "deploy",
+    "tools",
+    "fs-destructive",
+];
+
 /// One revision of an agent as it is stored: identity plus the layer it contributes.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -323,6 +371,11 @@ pub struct AgentDefinition {
     pub metadata: Metadata,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub list_mode: BTreeMap<String, ListMode>,
+    /// Set and changed by an operator only; never inherited, never exported.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grants: BTreeMap<String, Grant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextSettings>,
 }
 
 impl AgentDefinition {
@@ -349,7 +402,55 @@ impl AgentDefinition {
 
 /// Parse a definition from JSON. An unknown field is an error that names it.
 pub fn parse_definition(json: &str) -> crate::Result<AgentDefinition> {
-    serde_json::from_str(json).map_err(|error| crate::Error::Invalid(error.to_string()))
+    serde_json::from_str(json).map_err(|error| {
+        let text = error.to_string();
+        // An unknown key is named with the section it is in (SPEC-08 C5),
+        // so `colour` inside `permissions` reads `permissions.colour`.
+        let named = serde_json::from_str::<serde_json::Value>(json)
+            .ok()
+            .and_then(|value| unknown_key_path(&text, &value))
+            .map(|(key, path)| text.replacen(&format!("`{key}`"), &format!("`{path}`"), 1));
+        crate::Error::Invalid(named.unwrap_or(text))
+    })
+}
+
+/// The dotted path of the key an `unknown field` error names, when that key
+/// occurs once in `value`.
+fn unknown_key_path(error: &str, value: &serde_json::Value) -> Option<(String, String)> {
+    let key = error
+        .strip_prefix("unknown field `")?
+        .split('`')
+        .next()?
+        .to_string();
+    fn walk(value: &serde_json::Value, key: &str, at: &str, found: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (name, inner) in map {
+                    let path = if at.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{at}.{name}")
+                    };
+                    if name == key {
+                        found.push(path.clone());
+                    }
+                    walk(inner, key, &path, found);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (index, inner) in items.iter().enumerate() {
+                    walk(inner, key, &format!("{at}[{index}]"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(value, &key, "", &mut found);
+    match found.as_slice() {
+        [path] => Some((key, path.clone())),
+        _ => None,
+    }
 }
 
 fn sort_keys(value: serde_json::Value) -> serde_json::Value {
@@ -381,4 +482,42 @@ pub fn content_hash(canonical: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// What a save expects to find stored (SPEC-07 U4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Expect {
+    /// Create or change, whatever is stored.
+    #[default]
+    Any,
+    /// Create only: a taken id is refused with `exists`.
+    New,
+    /// Change only this stored version: another version is refused with `conflict`.
+    Version(i64),
+}
+
+impl Expect {
+    /// Checks the stored version (`None`: nothing stored) of `kind` `id`.
+    pub fn check(self, kind: &str, id: &str, stored: Option<i64>) -> crate::Result<()> {
+        match (self, stored) {
+            (Expect::Any, _) | (Expect::New, None) => Ok(()),
+            (Expect::New, Some(_)) => Err(crate::Error::Exists {
+                kind: kind.into(),
+                id: id.into(),
+            }),
+            (Expect::Version(_), None) => Err(crate::Error::MissingReference {
+                kind: kind.into(),
+                id: id.into(),
+            }),
+            (Expect::Version(based_on), Some(current)) if current != based_on => {
+                Err(crate::Error::Changed {
+                    kind: kind.into(),
+                    id: id.into(),
+                    current,
+                    based_on,
+                })
+            }
+            (Expect::Version(_), Some(_)) => Ok(()),
+        }
+    }
 }

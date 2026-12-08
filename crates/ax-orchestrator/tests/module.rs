@@ -257,11 +257,12 @@ async fn fixture() -> Fixture {
     let pool = open(dir.path().join("ax.db")).await;
     let switch = Switch::new(true);
     let registry = Registry::new(open(dir.path().join("global.db")).await, Some(pool.clone()))
-        .with_module(Arc::new(switch.clone()));
+        .with_module(Arc::new(switch.clone()))
+        .with_runtime("mock");
     let definition: AgentDefinition = serde_json::from_value(json!({
         "id": "worker", "name": "Worker", "vendor": "mock",
         "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
-                         "gitPush": true, "deploy": true } }))
+                         "gitPush": true, "deploy": true }, "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
     .unwrap();
     registry
         .create(Scope::Project, definition, "gary")
@@ -272,11 +273,11 @@ async fn fixture() -> Fixture {
         "trigger": { "kind": "cron", "expression": "* * * * *" } }))
     .unwrap();
     schedule::save(&registry, every, "gary").await.unwrap();
-    schedule::set_enabled(&pool, "nightly", true, "gary")
+    schedule::set_enabled(&registry, "nightly", true, "gary")
         .await
         .unwrap();
     let flow: Workflow = serde_json::from_value(json!({ "id": "flow", "name": "Flow",
-        "nodes": [{ "id": "only", "kind": "agent", "agent": "worker" }] }))
+        "nodes": [{ "id": "only", "kind": "agent", "prompt": "go", "agent": "worker" }] }))
     .unwrap();
     workflow::save(&registry, flow, "gary").await.unwrap();
     Fixture {
@@ -563,9 +564,11 @@ async fn s15_the_default_runtime_applies_to_an_agent_without_a_vendor() {
         trigger_kind: "manual".into(),
         ..NewRun::default()
     };
-    assert_eq!(
-        runs::create_run(&f.registry, new()).await.unwrap().vendor,
-        None
+    // SPEC-05 X5: with no vendor and no default, no runtime can take it.
+    let refused = runs::create_run(&f.registry, new()).await.unwrap_err();
+    assert!(
+        matches!(refused, ax_orchestrator::Error::NoRuntime(_)),
+        "{refused}"
     );
     let mut with_default = ModuleStatus::on();
     with_default.machine.default_runtime = Some("claude".into());
@@ -608,7 +611,9 @@ async fn s16_budget_defaults_bound_runs_of_agents_that_set_none() {
         runs::create_run(&f.registry, manual()).await.unwrap().state,
         RunState::BudgetExceeded
     );
-    // A project's own limits replace the machine default.
+    // Since 11-B every limit that applies binds (SPEC-11 U3): a project's own
+    // limits no longer replace the machine's monthly limit, which binds as an
+    // installation limit.
     runs::set_period_limits(
         &f.pool,
         PeriodLimits {
@@ -619,9 +624,16 @@ async fn s16_budget_defaults_bound_runs_of_agents_that_set_none() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        runs::create_run(&f.registry, manual()).await.unwrap().state,
-        RunState::Queued
+    let over = runs::create_run(&f.registry, manual()).await.unwrap();
+    assert_eq!(over.state, RunState::BudgetExceeded);
+    let events = runs::events(&f.pool, &over.id).await.unwrap();
+    assert!(
+        events
+            .last()
+            .unwrap()
+            .message
+            .starts_with("installation: monthly cost"),
+        "{events:?}"
     );
 }
 
@@ -654,7 +666,7 @@ async fn add_agent(f: &Fixture, policy: serde_json::Value) {
     let definition: AgentDefinition = serde_json::from_value(json!({
         "id": "extra", "name": "Extra", "vendor": "mock", "executionPolicy": policy,
         "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
-                         "gitPush": true, "deploy": true } }))
+                         "gitPush": true, "deploy": true }, "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
     .unwrap();
     f.registry
         .create(Scope::Project, definition, "gary")
@@ -799,8 +811,8 @@ async fn r5_cleared_project_limits_fall_back_to_the_machine_default() {
 async fn r6_a_workflow_waits_instead_of_failing_when_the_module_goes_off() {
     let f = fixture().await;
     let flow: Workflow = serde_json::from_value(json!({ "id": "two", "name": "Two", "nodes": [
-        { "id": "a", "kind": "agent", "agent": "worker" },
-        { "id": "b", "kind": "agent", "agent": "worker", "needs": ["a"] }
+        { "id": "a", "kind": "agent", "prompt": "go", "agent": "worker" },
+        { "id": "b", "kind": "agent", "prompt": "go", "agent": "worker", "needs": ["a"] }
     ]}))
     .unwrap();
     workflow::save(&f.registry, flow, "gary").await.unwrap();

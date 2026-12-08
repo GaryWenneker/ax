@@ -1,0 +1,202 @@
+{
+  "agentRunSmallProject": {
+    "after": [
+      0.96,
+      0.94,
+      0.93
+    ],
+    "before": [
+      1.07,
+      0.93,
+      1.04
+    ],
+    "method": "`ax agent run code-reviewer --vendor claude --prompt hi --accept-unenforced` with evidence/fake-claude.sh, 1-file project, 3 alternating rounds",
+    "note": "about 90% of the instructions build the run context through the preflight engine; the o200k tokenizer start-up is the largest part"
+  },
+  "build": "dev profile (debug, unoptimized), slim features (minimal-grammars mimalloc replication); 'before' = HEAD 03b745a5, 'after' = 03b745a5 plus the fix batch (uncommitted)",
+  "hostRss": {
+    "differenceMedianMb": 1.2,
+    "method": "`ax mcp remote serve` on the 1-file project, maxConcurrency 2, idle 20 s, VmRSS; 3 runs each (not `ax server run`, which needs a replication config)",
+    "moduleOffKb": [
+      160448,
+      155860,
+      160896
+    ],
+    "moduleOnKb": [
+      162588,
+      151444,
+      162136
+    ],
+    "target": "under 30 MB"
+  },
+  "idleWrites": {
+    "afterPwriteByFile": {
+      "ax.db-shm": 8,
+      "ax.db-wal": 38,
+      "global.db-shm": 8,
+      "usage.db-shm": 8,
+      "usage.db-wal": 12
+    },
+    "committedWriteTransactions30s": {
+      "after": 19,
+      "before": 19
+    },
+    "method": "crates/ax-orchestrator/tests/idle_writes.rs (write statements over 4 production ticks, empty queue); strace -f -c over 30 s of `ax schedule serve --every 5`, 1-file project, module on",
+    "syscalls30s": {
+      "after": {
+        "pread64": 1163,
+        "pwrite64": 66
+      },
+      "before": {
+        "pread64": 1017,
+        "pwrite64": 67
+      }
+    },
+    "writeStatementsPer4Ticks": {
+      "after": 4,
+      "before": 20,
+      "target": "at most 1 per tick"
+    }
+  },
+  "logBatching": {
+    "after": {
+      "gapsMs": [
+        251,
+        252,
+        251,
+        251
+      ],
+      "transactions": 5
+    },
+    "before": {
+      "gapsMs": "13-64",
+      "transactions": 50
+    },
+    "method": "crates/ax-orchestrator/tests/fence.rs log_writes_are_at_most_one_transaction_per_250_ms: 10,000 lines in 10 bursts",
+    "target": "at most 1 transaction per 250 ms per run"
+  },
+  "machine": "a Linux cloud container, 4 vCPU, 16 GB; only Linux was measured",
+  "preflightModuleOffLikeForLike": {
+    "method": "AUDIT commit 7938f5bc and this tree, both slim debug builds made with the same command, each on its own indexed copy of one snapshot (git archive HEAD), same home, module off; 1 warm-up each, then 9 alternating rounds of `ax preflight --prompt <prompt> --json`",
+    "runWithAfter": {
+      "afterMedian": 1.21,
+      "afterWall": [
+        1.15,
+        1.15,
+        1.19,
+        1.2,
+        1.21,
+        1.26,
+        1.28,
+        1.29,
+        1.43
+      ],
+      "baseMedian": 1.24,
+      "baseWall": [
+        1.18,
+        1.18,
+        1.2,
+        1.24,
+        1.24,
+        1.24,
+        1.24,
+        1.24,
+        1.47
+      ],
+      "bytes": 195042
+    },
+    "runWithHead": {
+      "baseMedian": 1.15,
+      "baseWall": [
+        1.1,
+        1.12,
+        1.13,
+        1.13,
+        1.15,
+        1.16,
+        1.17,
+        1.29,
+        1.38
+      ],
+      "bytes": 195042,
+      "headMedian": 1.19,
+      "headWall": [
+        1.13,
+        1.14,
+        1.14,
+        1.18,
+        1.19,
+        1.21,
+        1.21,
+        1.24,
+        1.32
+      ]
+    },
+    "target": "at most 5% over the baseline median"
+  },
+  "syncBesideAWriter": {
+    "after": {
+      "passes": 15,
+      "refusedIndexBusy": 0,
+      "wallSeconds": [
+        145.13,
+        143.64,
+        142.47,
+        131.83,
+        119.67,
+        159.99,
+        108.62,
+        123.93,
+        105.9,
+        95.97,
+        87.42,
+        92.68,
+        85.72,
+        141.51,
+        127.25
+      ]
+    },
+    "before": {
+      "passes": 15,
+      "refusedIndexBusy": 14
+    },
+    "method": "15 passes of `ax sync` (40 changed .rs files of a 142-file project) while another process runs BEGIN IMMEDIATE write transactions (hold 0-30 ms, 1 ms pause) on the same .ax/ax.db"
+  },
+  "tickLatency": {
+    "after": {
+      "eventsLatenessMs": {
+        "count": 15,
+        "max": 5,
+        "p50": 3,
+        "p95": 5
+      },
+      "leaseRenewalLatenessMs": {
+        "count": 15,
+        "max": 3,
+        "p50": 2,
+        "p95": 3
+      },
+      "maintenanceLatenessMs": {
+        "count": 15,
+        "max": 4,
+        "p50": 3,
+        "p95": 4
+      },
+      "schedulerLatenessMs": {
+        "count": 15,
+        "max": 3,
+        "p50": 2,
+        "p95": 3
+      },
+      "slowestStepMs": 9,
+      "workflowsLatenessMs": {
+        "count": 15,
+        "max": 3,
+        "p50": 2,
+        "p95": 2
+      }
+    },
+    "method": "crates/ax-orchestrator/tests/measure.rs measure_tick_latency, AX_MEASURE_SECS=30, production timing, 2 slots busy; lateness = gap between successful step ends minus the interval",
+    "target": "p95 under 1 s"
+  }
+}

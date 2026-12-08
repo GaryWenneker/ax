@@ -1,0 +1,41 @@
+{
+  "busySlotsMin": 2,
+  "componentEveryMs": 2000,
+  "eventsLatenessMs": {
+    "count": 15,
+    "maxMs": 5.0,
+    "p50Ms": 3.0,
+    "p95Ms": 4.0
+  },
+  "eventsSlowestStepMs": 5,
+  "leaseRenewalLatenessMs": {
+    "count": 15,
+    "maxMs": 3.0,
+    "p50Ms": 2.0,
+    "p95Ms": 3.0
+  },
+  "maintenanceLatenessMs": {
+    "count": 15,
+    "maxMs": 3.0,
+    "p50Ms": 3.0,
+    "p95Ms": 3.0
+  },
+  "maintenanceSlowestStepMs": 8,
+  "schedulerLatenessMs": {
+    "count": 15,
+    "maxMs": 3.0,
+    "p50Ms": 2.0,
+    "p95Ms": 3.0
+  },
+  "schedulerSlowestStepMs": 4,
+  "seconds": 30,
+  "slots": 2,
+  "tickMs": 2000,
+  "workflowsLatenessMs": {
+    "count": 15,
+    "maxMs": 2.0,
+    "p50Ms": 2.0,
+    "p95Ms": 2.0
+  },
+  "workflowsSlowestStepMs": 3
+}

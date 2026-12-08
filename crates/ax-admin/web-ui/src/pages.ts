@@ -12,7 +12,8 @@ export type PageId =
   | 'code-search' | 'code-symbol' | 'code-explore' | 'code-architecture' | 'code-files'
   | 'memory-vault' | 'memory-sessions'
   | 'activity-logs' | 'activity-stats' | 'activity-usage'
-  | 'agents' | 'agent-schedules' | 'agent-workflows' | 'agent-runs' | 'agent-workers' | 'agent-vendors'
+  | 'agent-overview' | 'agent-schedules' | 'agent-workflows' | 'agent-runs' | 'agent-events'
+  | 'agent-workers' | 'agent-vendors' | 'agent-budgets' | 'agent-audit'
   | 'system-operations' | 'system-offline' | 'system-settings' | 'tools';
 
 export type SectionId = 'home' | 'memory' | 'code' | 'specs' | 'shared' | 'independence' | 'environment' | 'system';
@@ -49,7 +50,7 @@ export interface NavGroupDef {
 export const NAV_GROUPS: readonly NavGroupDef[] = [
   { id: 'home', label: 'Overview' },
   { id: 'policy', label: 'Policy' },
-  { id: 'agents', label: 'Agents' },
+  { id: 'agents', label: 'Orchestration' },
   { id: 'code', label: 'Code' },
   { id: 'reference', label: 'Reference' },
   { id: 'activity', label: 'Activity' },
@@ -116,12 +117,15 @@ export const PAGES: readonly PageDef[] = [
   { id: 'shared-agents', mode: 'pro', label: 'Agents', icon: 'hubot', section: 'shared', group: 'policy', path: '/shared/agents', tools: ['ax_agents', 'ax_policy_manage'], hint: 'Agent definitions for the IDE' },
   { id: 'policy-specs', mode: 'novice', label: 'Specs & plans', icon: 'checklist', section: 'specs', group: 'policy', path: '/policy/specs', tools: ['ax_specs'], hint: 'Read, change and approve the agreements' },
   { id: 'shared-capture', mode: 'pro', label: 'Capture', icon: 'lightbulb', section: 'shared', group: 'policy', path: '/shared/capture', tools: ['ax_policy_capture'], hint: 'Turn a sentence into a rule' },
-  { id: 'agents', mode: 'pro', label: 'Agents', icon: 'hubot', section: 'independence', group: 'agents', path: '/agents/list', tools: ['ax_orchestration'], hint: 'Agents defined once, for every vendor', module: 'orchestration' },
+  { id: 'agent-overview', mode: 'pro', label: 'Overview', icon: 'dashboard', section: 'independence', group: 'agents', path: '/agents/overview', tools: ['ax_orchestration'], hint: 'What runs now, what is blocked, and whether runs can execute', module: 'orchestration' },
   { id: 'agent-schedules', mode: 'pro', label: 'Schedules', icon: 'calendar', section: 'independence', group: 'agents', path: '/agents/schedules', tools: ['ax_orchestration'], hint: 'When agents run', module: 'orchestration' },
   { id: 'agent-workflows', mode: 'pro', label: 'Workflows', icon: 'type-hierarchy-sub', section: 'independence', group: 'agents', path: '/agents/workflows', tools: ['ax_orchestration'], hint: 'Several agents in a checked graph', module: 'orchestration' },
   { id: 'agent-runs', mode: 'pro', label: 'Runs', icon: 'play', section: 'independence', group: 'agents', path: '/agents/runs', tools: ['ax_orchestration'], hint: 'What ran, with state, output and cost', module: 'orchestration' },
+  { id: 'agent-events', mode: 'pro', label: 'Events', icon: 'pulse', section: 'independence', group: 'agents', path: '/agents/events', tools: ['ax_orchestration'], hint: 'The events that can start schedules', module: 'orchestration' },
   { id: 'agent-workers', mode: 'pro', label: 'Workers', icon: 'server', section: 'independence', group: 'agents', path: '/agents/workers', tools: ['ax_orchestration'], hint: 'What can execute runs', module: 'orchestration' },
   { id: 'agent-vendors', mode: 'pro', label: 'Vendors', icon: 'plug', section: 'independence', group: 'agents', path: '/agents/vendors', tools: ['ax_orchestration'], hint: 'What ax can do with each vendor', module: 'orchestration' },
+  { id: 'agent-budgets', mode: 'pro', label: 'Budgets', icon: 'credit-card', section: 'independence', group: 'agents', path: '/agents/budgets', tools: ['ax_orchestration'], hint: 'How many runs and how much money per period', module: 'orchestration' },
+  { id: 'agent-audit', mode: 'pro', label: 'Audit trail', icon: 'history', section: 'independence', group: 'agents', path: '/agents/audit', tools: ['ax_orchestration'], hint: 'Who changed, started or stopped what', module: 'orchestration' },
   { id: 'code-search', mode: 'novice', label: 'Search', icon: 'search', section: 'code', group: 'code', path: '/code/search', tools: ['ax_search'], hint: 'Find symbols' },
   { id: 'code-symbol', mode: 'pro', label: 'Symbol', icon: 'symbol-class', section: 'code', group: 'code', path: '/code/symbol', tools: ['ax_node', 'ax_callers', 'ax_callees', 'ax_impact'], hint: 'Source, callers, callees, impact' },
   { id: 'code-explore', mode: 'novice', label: 'Explore', icon: 'compass', section: 'code', group: 'code', path: '/code/explore', tools: ['ax_explore'], hint: 'Ask how something works' },
@@ -174,6 +178,8 @@ const LEGACY: Readonly<Record<string, PageId>> = {
   insights: 'code-architecture',
   rules: 'shared-rules',
   skills: 'shared-skills',
+  // SPEC-07 U5: the orchestration Agents list became the Policy Agents page.
+  'agents/list': 'shared-agents',
   memory: 'memory-vault',
   sessions: 'memory-sessions',
   operations: 'system-operations',
@@ -222,6 +228,18 @@ export function hashFor(page: PageId, item: string | null = null): string {
   const def = PAGES.find((p) => p.id === page);
   const base = def?.path ?? '/tools';
   return `#${base}${item ? `/${encodeURIComponent(item)}` : ''}`;
+}
+
+/**
+ * The address a page's own first-row opener writes over the current one, or null when it must not.
+ * It reads the live address, not the page React last rendered: a change of page is applied in a
+ * transition, so for a moment the rendered page is the one the user has just left, and its list
+ * may finish loading then. That stale page must not write itself back over the new address.
+ */
+export function firstRowAddress(liveHash: string, page: PageId, item: string | null, pages: readonly PageDef[]): string | null {
+  const target = hashFor(page, item);
+  if (liveHash === target || routeFromHash(liveHash, pages).page !== page) return null;
+  return target;
 }
 
 /** Kept for callers that only need the page. */

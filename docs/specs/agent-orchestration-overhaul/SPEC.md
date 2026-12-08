@@ -98,10 +98,10 @@ Each requirement has an id, acceptance criteria and a checkbox in its phase plan
 | Scheduler host and workers | [PLAN-05](PLAN-05.md) | AOO-05-* |
 | Security | [PLAN-06](PLAN-06.md) | AOO-06-* |
 | Budgets and cost | [PLAN-07](PLAN-07.md) | AOO-07-* |
-| Context, snapshot, replay | [PLAN-08](PLAN-08.md) | AOO-08-* |
-| Vendor integration | [PLAN-09](PLAN-09.md) | AOO-09-* |
-| Interfaces: CLI, MCP, service-crate consolidation | [PLAN-10](PLAN-10.md) | AOO-10-* |
-| Admin UI | [PLAN-11](PLAN-11.md) | AOO-11-* |
+| Structured agent editor (context, snapshot and replay are in PLAN-05, slice 05-F; corrected per SPEC-08 C7) | [PLAN-08](PLAN-08.md) | AOO-08-* |
+| Scheduling and event automation (corrected per SPEC-09 C1) | [PLAN-09](PLAN-09.md) | AOO-09-* |
+| Visual workflow designer (corrected per SPEC-10 C1) | [PLAN-10](PLAN-10.md) | AOO-10-* |
+| Monitoring, budgets and performance (corrected per SPEC-10 C1) | [PLAN-11](PLAN-11.md) | AOO-11-* |
 | Performance, migration tests, failure suite, docs, independent audit | [PLAN-12](PLAN-12.md) | AOO-12-* |
 
 ### Cross-cutting requirements (verified in every phase)
@@ -193,17 +193,18 @@ These are measured against the baseline in AUDIT §5, using the same build profi
 
 | Earlier `AO-*` | Now |
 |---|---|
-| AO-1-01..09 (registry) | AOO-02 (single store on policy), plus AOO-10 for the CLI |
+| AO-1-01..09 (registry) | AOO-02 (single store on policy), plus AOO-12 for the CLI consolidation (corrected per SPEC-10 C1) |
 | AO-1-10, AO-3-15, AO-4-05..07 (replication, remote workers) | **deferred** until after phase 12; recorded in PLAN-12 as the follow-up spec |
-| AO-2-* | AOO-09 |
-| AO-3-01..18 | AOO-05 (host, timing, policies), plus AOO-04 (queue, lease, fencing) |
+| AO-2-* | AOO-06 (vendor runtime integration; corrected per SPEC-09 C1) |
+| AO-3-01..18 | AOO-09 (triggers, DST, overlap, missed runs, idempotency, loop protection, pause and resume; corrected per SPEC-09 C1), plus AOO-04 (queue, lease, fencing); AO-3-15 is deferred (above) |
 | AO-4-* | AOO-04 |
-| AO-5-* | AOO-08 |
-| AO-6-* | AOO-05-10 (workflows run in the host) and AOO-04 (node execution). New node types are **deferred**. |
+| AO-5-* | AOO-05 (slice 05-F: context from the preflight engine, sealed manifest, replay; corrected per SPEC-08 C7) |
+| AO-6-* | AOO-10 (workflow designer, engine, data flow, restart; corrected per SPEC-10 C2). New node kinds stay **deferred**: conditions are guards on edges and triggers are schedule and event targets (SPEC-10 U2). |
 | AO-7-* | AOO-07 |
 | AO-8-* | AOO-06 |
-| AO-9-* | AOO-10 |
-| AO-10-* | AOO-11 |
+| AO-9-* | AOO-12 (interfaces and the call-site test AO-9-05; corrected per SPEC-10 C1) |
+| AO-10-* | AOO-11; AO-10-03 (schedule editor, calendar, event triggers) is AOO-09 (corrected per SPEC-09 C1) |
 | AO-11-* | AOO-04-12, AOO-12 |
-| AO-12-* (templates) | AOO-09-08 (templates become policy agents) |
+| AO-12-01..03 (templates) | AOO-06-08 (templates become policy agents) and AOO-08-05 (template search, preview and install in the editor); corrected per SPEC-09 C1 |
+| AO-12-04 (an agent's own commits do not trigger it again) | AOO-09 (corrected per SPEC-09 C1) |
 | AO-13-*, AO-14-*, AO-15-* | AOO-12 |

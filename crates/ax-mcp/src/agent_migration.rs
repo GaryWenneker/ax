@@ -317,6 +317,39 @@ fn latest_backup(root: &Path) -> Option<PathBuf> {
     found.pop()
 }
 
+/// MCP `agentMigrate`: `state` is `dryRun` (report only), `run` or
+/// `rollback`; a run or a rollback is audited as `action`.
+pub async fn apply(
+    registry: &Registry,
+    pool: &SqlitePool,
+    root: &Path,
+    state: &str,
+    actor: &str,
+    action: &str,
+) -> Result<Value, String> {
+    let report = match state {
+        "dryRun" | "run" => {
+            let report = migrate(registry, pool, root, state == "dryRun").await?;
+            serde_json::to_value(&report).map_err(|error| error.to_string())?
+        }
+        "rollback" => {
+            let report = rollback(pool, root, None).await?;
+            serde_json::to_value(&report).map_err(|error| error.to_string())?
+        }
+        other => {
+            return Err(format!(
+                "unknown state {other}: use dryRun, run or rollback"
+            ))
+        }
+    };
+    if state != "dryRun" {
+        ax_orchestrator::runs::audit(pool, actor, action, state, "")
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(report)
+}
+
 /// Put back what a migration changed: its policy agents go, the Claude Code
 /// files and the orchestrator's ownership rows return. The stored agents were
 /// never changed, so the registry sees them again.

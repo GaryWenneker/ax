@@ -38,6 +38,8 @@ export interface ModuleFacts {
   maxConcurrency: number;
   /** Values the server ignored, each with the reason. */
   notes: string[];
+  /** `false` when the server was built without the module (SPEC-12 V8). */
+  builtIn?: false;
 }
 
 export interface SettingsData {
@@ -120,12 +122,14 @@ function parseDef(raw: unknown): SettingDef | null {
 /** One module's state from `status.modules`, or from the `module` action of `ax_orchestration`. */
 export function parseModule(raw: unknown): ModuleFacts | null {
   if (!isRecord(raw) || typeof raw.enabled !== 'boolean') return null;
-  return {
+  const facts: ModuleFacts = {
     enabled: raw.enabled,
     reason: text(raw.reason),
     maxConcurrency: typeof raw.maxConcurrency === 'number' ? raw.maxConcurrency : 1,
     notes: Array.isArray(raw.notes) ? raw.notes.filter((n): n is string => typeof n === 'string') : [],
   };
+  if (raw.builtIn === false) facts.builtIn = false;
+  return facts;
 }
 
 function parseRemote(raw: unknown): RemoteFacts | null {

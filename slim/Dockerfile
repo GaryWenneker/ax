@@ -10,8 +10,10 @@ WORKDIR /build
 # Extra ax-cli features. `minimal-grammars` links only the core tree-sitter grammars and
 # `mimalloc` replaces musl's slower malloc (see slim/README.md); `replication` adds
 # `ax server` and the `ax_replication` tool. Pass
-# `--build-arg AX_FEATURES="mimalloc replication"` to keep every language.
-ARG AX_FEATURES="minimal-grammars mimalloc replication"
+# `--build-arg AX_FEATURES="mimalloc replication orchestration"` to keep every language.
+# `orchestration` adds agent orchestration (`ax agent`, `ax schedule`, `ax run`, ...,
+# and the `ax_orchestration` tool); leave it out for a build without it.
+ARG AX_FEATURES="minimal-grammars mimalloc replication orchestration"
 # Fat LTO needs about 6 GB of RAM for the final link; `--build-arg AX_LTO=thin` fits in 4 GB
 # at the cost of a slightly larger binary.
 ARG AX_LTO=fat

@@ -1,0 +1,44 @@
+{
+  "busySlotsMin": 2,
+  "componentEveryMs": 2000,
+  "eventsLatenessMs": {
+    "count": 58,
+    "maxMs": 16.0,
+    "p50Ms": 9.0,
+    "p95Ms": 15.0
+  },
+  "eventsSlowestStepMs": 14,
+  "leaseReadErrors": 0,
+  "leaseRenewalLatenessMs": {
+    "count": 59,
+    "maxMs": 634.0,
+    "p50Ms": 3.0,
+    "p95Ms": 21.0
+  },
+  "maintenanceLatenessMs": {
+    "count": 59,
+    "maxMs": 9.0,
+    "p50Ms": 4.0,
+    "p95Ms": 6.0
+  },
+  "maintenanceSlowestStepMs": 11,
+  "schedulerLatenessMs": {
+    "count": 59,
+    "maxMs": 6.0,
+    "p50Ms": 2.0,
+    "p95Ms": 4.0
+  },
+  "schedulerSlowestStepMs": 5,
+  "seconds": 120,
+  "slots": 2,
+  "store": "the project's .ax/ax.db",
+  "tickMs": 2000,
+  "waitedForStartMs": 533,
+  "workflowsLatenessMs": {
+    "count": 59,
+    "maxMs": 5.0,
+    "p50Ms": 2.0,
+    "p95Ms": 3.0
+  },
+  "workflowsSlowestStepMs": 3
+}

@@ -1,0 +1,43 @@
+record-e2e refusals: each case must exit non-zero before anything is created
+# recorded: 2026-12-07T19:33:51Z
+# os: Linux x86_64
+
+## no --yes
+$ bash docs/specs/agent-orchestration-overhaul/evidence/12/record-e2e.sh --ax target-dev/debug/ax
+record-e2e: refused: this makes paid Claude Code calls with your login (up to USD 5). Run again with --yes.
+(exit 2)
+
+## cap above 5
+$ bash docs/specs/agent-orchestration-overhaul/evidence/12/record-e2e.sh --yes --cap 6 --ax target-dev/debug/ax
+record-e2e: refused: --cap 6 is above the hard cap of USD 5; lower it (raising it means editing MAX_CAP in this file)
+(exit 2)
+
+## cap below 1
+$ bash docs/specs/agent-orchestration-overhaul/evidence/12/record-e2e.sh --yes --cap 0.5 --ax target-dev/debug/ax
+record-e2e: refused: --cap 0.5 is below USD 1, too little for the 9 runs and their per-run reserve
+(exit 2)
+
+## cap not a number
+$ bash docs/specs/agent-orchestration-overhaul/evidence/12/record-e2e.sh --yes --cap abc --ax target-dev/debug/ax
+record-e2e: refused: --cap must be a number above 0, got 'abc'
+(exit 2)
+
+## binary not headless
+$ bash docs/specs/agent-orchestration-overhaul/evidence/12/record-e2e.sh --yes --ax <scratch>/refuse/ax-full
+record-e2e: refused: '<scratch>/refuse/ax-full version' says 'ax 2026.3.0', which does not end in (headless)
+(exit 2)
+
+## no ax binary
+$ env PATH=<scratch>/refuse/bin /bin/bash docs/specs/agent-orchestration-overhaul/evidence/12/record-e2e.sh --yes
+record-e2e: refused: no ax binary (put ax on PATH or pass --ax)
+(exit 2)
+
+## stand-in is not a file
+$ bash docs/specs/agent-orchestration-overhaul/evidence/12/record-e2e.sh --yes --ax target-dev/debug/ax --stand-in /nonexistent/claude
+record-e2e: refused: --stand-in /nonexistent/claude is not a file
+(exit 2)
+
+## claude not on PATH
+$ env PATH=<scratch>/refuse/bin /bin/bash docs/specs/agent-orchestration-overhaul/evidence/12/record-e2e.sh --yes --ax target-dev/debug/ax
+record-e2e: refused: claude is not on PATH (or pass --stand-in)
+(exit 2)

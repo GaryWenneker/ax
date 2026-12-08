@@ -1392,7 +1392,7 @@ Plan, simulate, and store a local monthly budget. Decisions are allow, warn, or 
 
 | Subcommand | Description |
 |---|---|
-| `plan` | Monthly, daily, and hourly allowance (`--json`) |
+| `plan` | Monthly, daily, and hourly allowance (`--json`). It also lists the orchestration limits of the budget settings (`orchestrationLimits`, see `ax run budget`) with each one's scope, period, kind, used and remaining (`orchestration` in the JSON). While the orchestration module is off it lists the limits only and does not open the orchestrator database |
 | `simulate` | Scale recorded cycle cost (`--cycles`, `--days`, `--model`, `--strategy`, `--cost-per-cycle`, `--json`). `--strategy` takes `cheap`, `balanced` or `quality`; any other value is an error |
 | `set` | Write `~/.ax/config.json`, or the project's `ax.json` with `--project` (`--monthly`, `--currency`, `--usd-per-eur`, `--working-days`, `--hours`, `--warning`, `--critical`, `--hard`, `--enabled true\|false`). Amounts must be positive, the currency USD or EUR, working days 1 to 23; saving switches the budget on unless `--enabled false` |
 | `reset` | Restart budget counting from now: earlier spend this month is no longer compared with the budget, and nothing is deleted. Stored as `budget.resetAt` in `~/.ax/config.json`, or in the project's `ax.json` with `--project`. `--undo` removes it. A reset from an earlier month has no effect |
@@ -2326,6 +2326,8 @@ With the module on, the service runs inside `ax mcp remote serve` and `ax server
 
 ```bash
 ax worker status                 # is the service running, in which process, last heartbeat
+ax worker health                 # can runs execute here: every part of the health model
+ax worker health --json          # the health model, the same as MCP `health`
 ax schedule serve                # the service in the foreground; stands by while another process runs it
 ax schedule serve --once         # one pass of every part, then exit (refused next to a running service)
 ```
@@ -2353,12 +2355,18 @@ ax agent list --json
 ax agent show reviewer --resolved --vendor claude
 ax agent update reviewer reviewer.yaml
 ax agent clone reviewer reviewer-strict
-ax agent validate reviewer.yaml
+ax agent validate reviewer.yaml                     # the checks of a save; nothing is stored
+ax agent preview reviewer --prompt "Review the last commit"
+ax agent preview --file draft.yaml --vendor claude --json
+ax agent validate draft.md                          # a policy agent file (--- frontmatter, then the body): the checks its save makes
+ax agent preview --file draft.md --prompt "Review it" # a policy agent file, as the admin editor sends its draft
+ax agent context-options --json                     # rules, skills, specs, plans and memory tags to select
 ax agent export reviewer --out reviewer.yaml
 ax agent import reviewer.yaml
 ax agent import .claude/agents/old.md --vendor claude
 ax agent history reviewer
 ax agent restore reviewer 1
+ax agent restore reviewer 1 --based-on 4           # refused with conflict when another version is stored
 ax agent enable reviewer
 ax agent disable reviewer
 ax agent archive reviewer
@@ -2371,76 +2379,147 @@ ax agent migrate
 ax agent migrate --rollback
 ax agent templates
 ax agent install website-maintainer --with-schedule
+ax agent install website-maintainer --id site-bot  # under a chosen id
 ax agent run reviewer --prompt "Review the last commit"
 ```
 
-A project agent is the policy file `.agents/agents/<id>.md`; these commands write that file. `ax agent sync --vendor claude` runs policy export, the one writer of `.claude/agents`. `ax agent migrate` moves agents that an older build kept in its own tables into policy files: `--dry-run` lists each agent as `imported`, `merged` or `conflict` and writes nothing, a run writes a backup to `.ax/backups/` first, and `--rollback` restores the last backup. `--json` prints the report.
+A project agent is the policy file `.agents/agents/<id>.md`; these commands write that file. `validate` makes every check of a save (references, the parent chain, narrowing) and names an unknown key with its section (`permissions.colour`). `preview` shows an agent, or a definition file that is not stored, as it would run: the merged fields and the layers that set each one (`origins`), the context built for `--prompt` by the function a run uses, each restriction with whether the vendor enforces it, the cost bound the queue would reserve, and what keeps a run from starting. It runs nothing and checks no sign-in. `ax agent sync --vendor claude` runs policy export, the one writer of `.claude/agents`. `ax agent migrate` moves agents that an older build kept in its own tables into policy files: `--dry-run` lists each agent as `imported`, `merged` or `conflict` and writes nothing, a run writes a backup to `.ax/backups/` first, and `--rollback` restores the last backup. `--json` prints the report.
 
 ### `ax schedule`
 
 ```bash
 ax schedule create nightly.yaml
-ax schedule list
+ax schedule create nightly.yaml --create          # refused with exists when the id is taken
+ax schedule list                                  # state and the planned next fire of each
+ax schedule list --json                           # each with nextFire {at, overdue} or null, and nextFireError
 ax schedule show nightly-review
 ax schedule update nightly.yaml
-ax schedule next nightly-review --count 10
+ax schedule update nightly.yaml --based-on 3      # refused with conflict when another version is stored
+ax schedule update deploys.yaml                   # refused when it would switch a stored schedule between an agent and a workflow
+ax schedule preview nightly.yaml                  # the checks of a save (its workflow or agent exists too) and the next fire times; nothing is stored
+ax schedule preview nightly.yaml --count 30       # --count 1 to 100, default 10
+ax schedule duplicate nightly-review nightly-copy # a paused copy; refused with exists when the new id is taken
+ax schedule next nightly-review --count 10        # UTC and the schedule's clock; --json gives milliseconds
+ax schedule upcoming                              # every active cron, interval and once schedule, next 7 days
+ax schedule upcoming --days 30 --id nightly-review --json   # with unplanned: [{scheduleId, error}]
 ax schedule resume nightly-review
 ax schedule pause nightly-review
 ax schedule trigger nightly-review
-ax schedule history nightly-review
+ax schedule trigger nightly-review --request-id deploy-42   # the same id again returns the first run
+ax schedule history nightly-review --limit 50
+ax schedule history nightly-review --json         # {id, runs, workflowRuns, lastFire}, as the remote scheduleHistory
 ax schedule delete nightly-review
 ax schedule serve
 ax schedule serve --once
 ax schedule serve --allow-replica
 ```
 
+`list` and `show` print each schedule's state and its planned next fire, the first time `next` lists: on the schedule's clock, with the overdue note when it passed without a fire and still fires, so a stored time more than 90 seconds late that the missed policy skips is not shown. An enabled `once`, cron or interval schedule with no fire time left (a `once` that fired, a cron or interval whose next time would fall after its `endAt`, also while that end is still ahead) is `finished` with `next none left`; an event, startup or manual trigger reads `next none of its own`. A schedule whose next fire cannot be worked out (a stored zone or cron expression that no longer parses, saved before a check that refuses it now) is still listed, keeps its `active` or `paused` state and reads `next fire cannot be worked out: <error>`; it is never `finished`. `--json` adds `nextFire` (`{at, overdue}`, or `null` when none is left or it cannot be worked out) and `nextFireError` (that error, or `null`), as the remote `schedules` and `scheduleShow` do, and keeps the stored `nextRunAt`. `show` prints the schedule in words (trigger, overlap, missed, clock changes, window), its last fire attempt since it was last changed or resumed (`started`, `skipped`, `refused`, `missed`, `cooldown`, `rate_limited` or `expired`, with the reason, at the time on the schedule's clock) and the stored body. A `refused` last fire adds the sentence the admin shows, with what to do: *Not firing: agent `helper` is disabled — enable it or pause this schedule*; `--json` carries it as `lastFire.notFiring`. `history` lists the runs the schedule created and its last fire, and for a schedule that starts a workflow the workflow runs it started (*workflow run <id> <state> <time>*), read by the schedule's id so another schedule of the same workflow does not push them out; `--json` gives `{id, runs, workflowRuns, lastFire}`. `preview` and `next` take `--count` from 1 to 100. For an active schedule, `next` starts from the time the scheduler fires next, as `upcoming` does, so an interval counts from when it was resumed or last fired, not from when you ask. A stored time that passed without a fire (ax or the scheduler was not running, or the kill switch was on), and that the missed policy still fires, comes first with *(overdue: passed without a fire; the scheduler fires it on its next pass once it runs)*: a `once` schedule's time always, the last passed time with `runOnce`, up to `catchUpLimit` of them with `catchUp`, none with `skip` or `reschedule`; a time less than 90 seconds late is listed and fires whatever the policy. The times after it are the ones the scheduler stores after that pass. `--json` stays the list of milliseconds; an overdue time is one before now. A paused schedule's first time is the one resuming it now would store: a `once` whose time passed and that never fired is that time, marked *(overdue: passed without a fire; it fires when the schedule is resumed)*, since no pass fires it while it is paused and resuming fires it at once; any other schedule counts from now. The times after it follow, and `list` and `show` read the same first time. A schedule whose next fire cannot be worked out reads so also while its stored next time is still ahead: the scheduler's pass at that time could not plan it either and pauses it. A `once` fires only between its `startAt` and `endAt`: a save of a `once` whose time lies before `startAt` or after `endAt` is refused (*the once time must lie between Starts at (startAt) and Ends at (endAt)*), and such a `once` stored before that check is never planned or fired, not on resume either; enabled, it is `finished`. `upcoming` takes `--days` (default 7, at most 366) and `--id` (repeat it for more schedules), lists no overdue time (it starts from the times `next` lists after one), lists at most 500 times and marks a time where the zone's offset changed. Each line names what the fire starts, as `list` does: *agent helper*, or *workflow review* for a schedule that starts a workflow; `--json` gives that entry `workflow`. An enabled schedule whose fire times cannot be worked out does not fail the answer: the others are listed, and it is named on a line of its own, *Not planned: nightly: its next fire time cannot be worked out: <error>*; `--json` carries these as `unplanned: [{scheduleId, error}]` (empty when every schedule can be planned), as the remote `scheduleUpcoming` does. A schedule names an `agent` or a `workflow`; `trigger` of a workflow schedule prints the workflow run it started (see [Schedule a workflow](/guides/agent-orchestration/#schedule-a-workflow)). Without `--request-id`, triggers of one schedule in the same 2-second window are one run. New and duplicated schedules start paused; a new schedule's missed policy is `runOnce`. See [Schedule an agent](/guides/agent-orchestration/#schedule-an-agent).
+
 ### `ax workflow`
 
 ```bash
-ax workflow validate flow.yaml
+ax workflow validate flow.yaml                    # every problem at once, on its node
+ax workflow validate flow.yaml --json             # {valid, order, problems}
 ax workflow create flow.yaml
+ax workflow create flow.yaml --create             # or --based-on <version>
 ax workflow list
+ax workflow show review-flow                      # definition, version and problems now
+ax workflow history review-flow                   # revisions, oldest first
+ax workflow restore review-flow 2 --based-on 3    # version 2 written again as a new version
+ax workflow delete review-flow                    # refused while a run of it is active or a schedule starts it
 ax workflow run review-flow --input "the last commit"
+ax workflow run review-flow --inputs '{"target": "main", "depth": "full"}'   # declared inputs
 ax workflow status <workflow-run-id>
 ax workflow approve <workflow-run-id> gate
+ax workflow reject <workflow-run-id> gate --reason "not before the release"
+ax workflow retry <workflow-run-id> build         # a failed, blocked or cancelled node
 ax workflow cancel <workflow-run-id>
-ax workflow history review-flow
+ax workflow runs review-flow                      # its runs, newest first
+ax workflow runs review-flow --limit 100          # 1 to 500, default 20
+ax workflow templates
+ax workflow template install sign-off --new-id release-gate
+ax workflow template install website-maintainer   # needs its agents; stores its two schedules paused
 ```
+
+`validate` lists every problem of the file at once, each on its node or edge (a node that cannot be read, such as one without `agent` or `secs`, is a problem on that node for each part that cannot be read, `needs`, `when` or the rest; what of it reads and the other nodes are still checked, and what depends on its output or on `needs` it cannot read once it reads): references, required settings and bounds (an agent node's `prompt` is not empty, a wait node's `secs` 1 to 604800, `retries` 0 to 5), connectivity (in a graph of more than one node, a node that needs none and that none needs), cycles, mappings and guards (ancestors only, declared output fields), unknown keys with their path (`unknown key: nodes[2].colour`), and for each agent node its agent: it exists, is enabled and not a template, the runtime of its vendor is ready here, it holds the grants a run needs on that runtime, and the node's options do not widen the agent's limits. It exits with an error when there is a problem. `create` makes the same checks and stores nothing while one is left; JSON and YAML give the same canonical form (comments and key order are not kept). `show` reads a stored workflow leniently: keys ax does not know are left out and listed, and `problems` says what `validate` finds in it now, for instance an agent that was disabled since. `history` and `restore` are the workflow's revisions, as `ax agent history` and `ax agent restore` are an agent's; a restore is checked as a save. `template install` stores a template as a new workflow, checked as a save, with the template's schedules stored paused (renamed after `--new-id`); it is refused while an agent the template runs does not exist, and a taken workflow or schedule id is refused with `exists` before anything is stored. `reject` fails a waiting approval node with the reason (at most 2000 characters; a longer one is refused). `retry` makes a new attempt of a failed, blocked or cancelled node, opens its skipped or cancelled dependants again and lets the workflow run go on; it is refused while the run of the node's previous attempt, or of a dependant it would open again, is still stopping. `runs` was `history` before this release. `--inputs` takes a JSON object with the values of the workflow's declared `inputs`; a missing required input, a wrong type or an undeclared input refuses the run and names the input. `--input` is the text of `{{input}}`, the remote `workflowStart`'s `input`. The workflow body format (inputs, output schemas, mappings, guards, node options, approval timeouts, `layout`) is described in the [guide](/guides/agent-orchestration/#workflows). `--create` and `--based-on` are the admin's `create` and `basedOn`. Without them a save creates or changes whatever is stored. `show`, `history` and `templates` take `--json`: the object the remote `workflowShow` gives, and for `history` and `templates` a bare array of the revisions or templates (the remote `workflowHistory` and `workflowTemplates` wrap it as `revisions` and `templates`). `status` only reads the stored state, as the remote `workflowRun` does, and prints each node's stored state; `status --json` also gives each node's `liveState` (`queued`, `approval-required`, or the node's state, among them `blocked` with its reason), `attempt` and `retriesUsed`; the orchestration service (`ax schedule serve`) moves a workflow run on.
+
+### `ax audit`
+
+```bash
+ax audit                  # the orchestration audit trail, newest first
+ax audit --limit 200 --json
+```
+
+Each entry names who (`actor`), what (`action`, `subject`) and when (`at`, milliseconds since the epoch). Details were redacted when they were written. The admin's Audit trail page reads the same entries.
 
 ### `ax run`
 
 ```bash
 ax run list --agent reviewer
-ax run show <run-id>
+ax run list --event <event-id>                    # the agent runs an event started
+ax run list --correlation <correlation-id>        # the agent runs of one chain of events (a workflow run's id for the chain inside it)
+ax run list --limit 100                           # 1 to 500, default 20
+ax run list --state completed --from 2026-11-01 --to 2026-11-30   # filtered by the server; UTC days, --to takes in its whole day
+ax run list --trigger schedule --vendor claude --query "exit 1"   # trigger kind, vendor, text in the id, agent or reason
+ax run list --cursor <next-cursor>                # the next, older page
+ax run show <run-id>                              # revision, runtime, model, trigger, cost with its kind, blocking reason, snapshot
 ax run logs <run-id> --follow
+ax run logs <run-id> --after-seq 120 --limit 500  # the output a page at a time
 ax run cancel <run-id>
 ax run retry <run-id>
 ax run approve <run-id>
 ax run snapshot <run-id>
-ax run budget --max-cost-per-day 10 --max-runs-per-day 50
+ax run budget --max-cost-per-day 10 --max-runs-per-day 50 --per-run-default 2
+ax run budget --scope agent --target reviewer --period week --max-cost 5
+ax run budget --scope agent --target reviewer --period week --remove
+ax run budget                                     # each limit's kind, used and remaining; the cost per agent
+ax run budget --json                              # the same as MCP `limits`
 ax run kill-switch on
 ax run replay <run-id> --mode original
+ax run replay <run-id> --accept-unenforced     # accept, for this replay, what the runtime cannot enforce; no push or deploy
 ax run diff <run-id> <replay-id>
-ax run prune --days 30
-ax run prune --auto-days 30
+ax run prune                                      # the retention that applies (90 and 365 days by default)
+ax run prune --days 30                            # logs, snapshots and output of runs that ended over 30 days ago, now
+ax run prune --run-days 400                       # finished run rows and their events, now
+ax run prune --auto-days 30 --auto-run-days 730   # change the automatic retention; 0 turns one off
 ```
+
+`replay` runs a new run with the context of the first (`--mode original`, the default) or of the agent as it is now (`--mode latest`), without push or deployment permission and without the agent's grants. On a runtime that cannot enforce the agent's restrictions it is blocked unless `--accept-unenforced` accepts that for this replay (operators only, audited); the replay then also gets the variables the agent holds `env:` grants for, and push and deployment stay off. Without `--no-wait`, `ax agent run` and `ax run replay` execute the run in this process, and are refused on a replication Replica or where the role cannot be read. With the module off, a read of a store that an older ax wrote shows what is stored; nothing is created or upgraded while it is off.
+
+`prune` prints the retention that applies as JSON: `automaticAfterDays` (logs, snapshots and output; 90 unless set), `automaticRunsAfterDays` (finished run rows with their state changes, logs, ledger rows and finished workflow runs; 365 unless set), `retention` with whether each was set, and `audit` (never pruned automatically). The service prunes by itself at most once an hour. `--days` and `--run-days` prune now and add `pruned` and `prunedRuns` with what was removed.
+
+`budget` sets the orchestration limits, which are stored in the budget settings (`orchestrationLimits` in the project's `ax.json`; `installation` limits in `~/.ax/config.json`). Without `--scope` it sets this project's limits: `--max-runs-per-day`, `--max-cost-per-day`, `--max-cost-per-month` (per calendar month in UTC; `--max-cost-per-30-days` is its name from before), and `--per-run-default`, the amount reserved for a run whose agent sets no `budget.maxCostUsd` (it wins over the machine's `orchestration.defaultMaxCostUsd`); `--clear` removes the project's limits. With `--scope project|agent|schedule|workflow|vendor|installation`, `--target <id>` (for agent, schedule, workflow and vendor) and `--period day|week|month` it sets one limit with `--max-runs`, `--max-cost` and `--per-run-default`, replacing the one with the same scope, target and period; `--remove` removes it and `--clear` removes every limit of the scope. Periods are UTC calendar periods (the week is the ISO week). Every limit that applies to a run binds it, and a refusal names the narrowest one with its numbers. It then prints each limit with its kind (`hard`: checked before the run with a reservation; `estimate`: the per-run cost cap, checked after the run), what is used and what remains, and the cost of each agent over every attempt, with runs of unknown cost as `unknown (N runs)`. `--json` prints the whole report, the same as MCP `limits`: `limits` (each with `scope`, `target`, `period`, `maxRuns`, `maxCostUsd`, `perRunDefaultUsd` and `source`), `source` (`settings`, `none` or `unreadable`), `errors` (each `file`, `raw`, `error`) for entries that cannot be read, `usage` (each with `scope`, `target`, `period`, `periodStart`, `periodEnd`, `kind`, `used` and `remaining`) and `agents`. The report has no top-level `maxRunsPerDay`, `maxCostPerDayUsd` and `maxCostPer30DaysUsd` any more; read them from `limits`. Limits that cannot be read are shown, not an error, and every run waits for approval until `--clear` removes them or the file is fixed. While the module is on, the first `budget` moves the limits an older build stored into the settings once (see the guide). `approve` and `retry` check the budget again: one that would pass a limit makes the run `budget_exceeded`, and one under a cost limit with nothing to reserve is refused with what to set.
+
+`list` shows the newest runs, 20 unless `--limit` says otherwise. Every filter is applied by the server before the limit, so a run that is not among the newest is still found: `--state` (one run state), `--trigger` (`manual`, `schedule`, `event`, `workflow`, …), `--agent`, `--vendor`, `--from` and `--to` (milliseconds since the epoch or a UTC date `YYYY-MM-DD`; `--from` is the day's start, `--to` takes in the whole day) and `--query` (text in the run's id, agent or reason, without wildcards). When more runs match, `next page: --cursor <cursor>` is printed (to stderr with `--json`, whose output stays a list); pass it as it came to read the next, older page. `show` prints the run with its agent revision, runtime and model, trigger and its reference, cost with its kind, the reason it is blocked and its snapshot (the manifest id and hash); `show --json` prints that detail as one object (`run`, `events`, `blockingReason`, `snapshot`), not the bare run. `logs --after-seq N --limit M` prints at most M lines after line N and, when more follow, `more output: --after-seq <n>` on stderr. `--limit` on `ax run list`, `ax schedule history`, `ax workflow runs` and `ax event list` (default 20) and on `ax audit` (default 50) takes 1 to 500, as the remote `ax_orchestration` takes `limit`: a value outside is held to the nearest, so `--limit 0` lists one entry and `--limit=-1` lists one, not every entry.
 
 ### `ax event`
 
 ```bash
-ax event emit git.push --payload '{"branch":"main"}' --source git --key abc123
+ax event types                                    # the 8 types ax records, with their source, and the custom rule
+ax event emit custom.deploy --payload '{"env":{"name":"prod"}}' --source ci --key abc123
 ax event list
+ax event list --type custom.deploy --outcome rate_limited --limit 50
+ax event list --correlation <correlation-id> --from-run <run-id> --json
+ax event list --from-run 3f9a1c2e                 # the first 8 or more characters of an id
+ax event show <event-id>
 ```
+
+`emit` records an event of a custom type `custom.<name>` from outside ax. `run.*`, `git.*`, `spec.*`, `plan.*` and `memory.*` are reserved for ax and refused, and so is any other type, since no trigger can name it. `--source` (default `cli`) is 1 to 64 of A-Z, a-z, 0-9 and `. _ : @ / -`, stored as given and shown as `external: <source>`. A second event with the same `--key` is the first one; a key never matches an event ax records itself. `list` prints each event with its source label, depth, correlation id and what came of it per schedule (*2 schedules: 1 started, 1 cooldown*). `--outcome` takes an outcome a schedule recorded: `started`, `skipped`, `pending`, `debounced`, `cooldown`, `rate_limited`, `expired`, `self_trigger`, `too_deep`, `outside_window` or `refused`. `--correlation` and `--from-run` take an id or its first 8 or more characters, as the admin shows ids; a shorter value is refused. `show` prints the payload and one row per listening schedule with its outcome and reason. The reason of a `started` row names its run (*run <id> is …*, or *workflow run <id> of workflow <w> is …* for a schedule that starts a workflow); a row whose reason does not name its run, such as an agent schedule's `skipped`, gets *(run <id>)* after it. `--json` gives each row's `runId`, and `agent` or `workflow`. See [Events](/guides/agent-orchestration/#events).
 
 ### `ax vendor` and `ax worker`
 
 ```bash
 ax vendor list
-ax vendor detect
+ax vendor detect          # every catalog CLI and matrix vendor; --json for versionError, note
+ax vendor readiness       # installed, runtime here, runnable, matrix state; authentication is not checked
 ax vendor capabilities claude
 ax vendor validate claude .claude/agents/reviewer.md
 ax worker status
+ax worker health          # ready or not, and why; --json for the health model
 ```
+
+`ax worker health` reads the one health model that MCP `health`, the `health` of MCP `overview` and the admin's Overview read: the module; the service from its lease (owner, host, heartbeat age); the heartbeat of each component the lease holder reported (scheduler, events, workflows, maintenance, workers) with its age and failures in a row; the runtimes found (detection reused for a minute); the database (schema step, busy errors this process met since it started, the size of the `-wal` file, the last integrity incident); and the queue depth, active, waiting and blocked runs as SQL counts over every run. It says `ready` only when every part holds and names each one that does not. With the module off only the module is read: no database is opened and no runtime is detected.
 
 ## Quick reference
 

@@ -1,17 +1,25 @@
 //! Built-in agent templates. Installing one creates an ordinary agent that is
-//! disabled and has no permission, budget or vendor: the owner sets those.
+//! disabled and has no permission or budget: the owner sets those. Its vendor
+//! is the machine's `orchestration.defaultRuntime` when one is set, else none
+//! (SPEC-06 V8).
 
 use crate::error::{Error, Result};
 use crate::model::{AgentDefinition, ExecutionPolicyPatch, Metadata, Scope};
 use crate::schedule::{Missed, Overlap, Schedule, Trigger};
 use crate::store::{AgentRecord, Registry};
 
-const TEMPLATES: [(&str, &str, &str, &str); 15] = [
+const TEMPLATES: [(&str, &str, &str, &str); 16] = [
     (
         "website-maintainer",
         "Website Maintainer",
         "Keeps the project website accurate and working, and deploys only when authorized.",
         "Inspect the website sources and the product they describe. Decide whether an update is needed. If nothing needs to change, say so and stop: make no commit and no deployment. Otherwise make the change, run the site's build and checks, and report what changed. Deploy only when this run was given deployment permission; if it was not, stop after validation and report that the change is ready.",
+    ),
+    (
+        "website-deployer",
+        "Website Deployer",
+        "Deploys the project website once a person approved the change.",
+        "Deploy the website with the project's own deploy command and do nothing else: change no file and make no commit. Deploy only when this run was given deployment permission; if it was not, stop and say so. Report the command you ran, its result and where the site was deployed.",
     ),
     (
         "documentation-agent",
@@ -122,11 +130,24 @@ pub fn templates() -> Vec<AgentDefinition> {
         timeout_secs: Some(Some(900)),
         max_retries: Some(Some(3)),
         requires_approval: None,
+        keep_worktree: None,
+        env: None,
+    });
+    // The deployer of the Website Maintainer workflow: a deploy is never
+    // repeated by itself.
+    all[1].execution_policy = Some(ExecutionPolicyPatch {
+        timeout_secs: Some(Some(900)),
+        max_retries: Some(Some(0)),
+        requires_approval: None,
+        keep_worktree: None,
+        env: None,
     });
     all
 }
 
-/// Install a template as a new agent. It is disabled and grants nothing.
+/// Install a template as a new agent. It is disabled and grants nothing; its
+/// vendor is the machine's default runtime, when one is set. In a project
+/// with the policy writer it is a policy agent (`.agents/agents/<id>.md`).
 pub async fn install(
     registry: &Registry,
     template: &str,
@@ -137,32 +158,57 @@ pub async fn install(
     let mut definition = templates()
         .into_iter()
         .find(|candidate| candidate.id == template)
-        .ok_or_else(|| Error::NotFound(format!("template {template}")))?;
+        .ok_or_else(|| Error::not_found("template", template.to_string()))?;
     if let Some(id) = new_id {
         definition.id = id.to_string();
     }
+    definition.vendor = registry.module().machine.default_runtime;
     registry
         .create_with_source(scope, definition, actor, "template")
         .await
 }
 
 /// The reference schedule of the Website Maintainer: every 30 minutes, one
-/// run at a time, skip while a run is going. It is stored paused.
+/// run at a time, skip while a run is going, one run when ax was off at a
+/// fire time (the missed default of SPEC-09 C2). It is stored paused.
 pub fn website_maintainer_schedule(agent: &str) -> Schedule {
     Schedule {
         id: format!("{agent}-every-30-minutes"),
         agent: agent.to_string(),
+        workflow: None,
         trigger: Trigger::Interval { every_secs: 1800 },
         timezone: "UTC".into(),
         overlap: Overlap::Skip,
-        missed: Missed::Skip,
+        missed: Missed::RunOnce,
         max_concurrent: 1,
         catch_up_limit: 0,
         prompt: "Check whether the website needs an update. If it does not, stop without changing anything.".into(),
         start_at: None,
         end_at: None,
         priority: 0,
+        max_runs_per_hour: None,
     }
+}
+
+/// `ax agent install`: a template installed, and with `with_schedule` the
+/// template's schedule for it stored paused. The agent stays installed
+/// when its schedule cannot be stored: that result is the schedule's own.
+pub async fn install_with_schedule(
+    registry: &Registry,
+    template: &str,
+    new_id: Option<&str>,
+    scope: Scope,
+    actor: &str,
+    with_schedule: bool,
+) -> Result<(AgentRecord, Option<Result<crate::schedule::ScheduleRecord>>)> {
+    let installed = install(registry, template, new_id, scope, actor).await?;
+    let schedule = if with_schedule {
+        let reference = website_maintainer_schedule(&installed.definition.id);
+        Some(crate::schedule::save(registry, reference, actor).await)
+    } else {
+        None
+    };
+    Ok((installed, schedule))
 }
 
 #[cfg(test)]
@@ -172,7 +218,7 @@ mod tests {
     #[test]
     fn every_template_is_valid_and_grants_nothing() {
         let all = templates();
-        assert_eq!(all.len(), 15);
+        assert_eq!(all.len(), 16);
         for template in &all {
             crate::validate::definition(template, Scope::Global).unwrap();
             assert!(template.permissions.is_none() && template.budget.is_none());

@@ -951,6 +951,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2 0.11.1",
  "sqlx",
  "subtle",
@@ -1025,10 +1026,14 @@ name = "ax-orchestrator"
 version = "2026.3.0"
 dependencies = [
  "ax-db",
+ "ax-installer",
  "ax-policy",
+ "ax-usage",
  "ax-utils",
  "chrono",
  "chrono-tz",
+ "getrandom 0.3.4",
+ "log",
  "proptest",
  "serde",
  "serde_json",
@@ -1038,6 +1043,8 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -1384,6 +1391,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

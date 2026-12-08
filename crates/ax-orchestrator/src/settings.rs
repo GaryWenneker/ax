@@ -43,8 +43,16 @@ pub struct MachineSettings {
     pub default_max_turns: Option<u32>,
     /// Reserved for a run whose agent sets no `budget.maxCostUsd`.
     pub default_max_cost_usd: Option<f64>,
-    /// A 30-day cost limit for a project that has set no period limits.
+    /// Before 11-B: a 30-day cost limit for a project that set no period
+    /// limits. It is read as an installation limit per calendar month until
+    /// [`crate::runs::migrate_period_limits`] moves it into
+    /// `budget.orchestrationLimits` and removes it (SPEC-11 Q11-5).
     pub monthly_limit_usd: Option<f64>,
+    /// The orchestration limits of the budget settings: `budget.orchestrationLimits`
+    /// in this file and in the project's `ax.json`, with what in them cannot
+    /// be read (SPEC-11 U3). Not shown with the machine settings.
+    #[serde(skip)]
+    pub limits: ax_usage::budget_limits::OrchestrationLimits,
 }
 
 impl Default for MachineSettings {
@@ -59,6 +67,7 @@ impl Default for MachineSettings {
             default_max_turns: None,
             default_max_cost_usd: None,
             monthly_limit_usd: None,
+            limits: Default::default(),
         }
     }
 }
@@ -228,9 +237,13 @@ impl ModuleSource for ConfigFiles {
 pub fn status_from(machine_json: Option<&str>, project_json: Option<&str>) -> ModuleStatus {
     let mut notes = Vec::new();
     // A broken machine file is read as "off": the default.
-    let machine = section("global config", machine_json, &mut notes)
+    let mut machine = section("global config", machine_json, &mut notes)
         .map(|s| machine_settings(&s, &mut notes))
         .unwrap_or_default();
+    // The limits are read whatever the module's state; with the module off
+    // nothing checks them, and no database is opened to read them.
+    machine.limits =
+        ax_usage::budget_limits::parse_orchestration_limits(machine_json, project_json);
     let project = match section("ax.json", project_json, &mut notes) {
         Ok(s) => project_restrictions(&s, &mut notes),
         // A project file that does not parse cannot be read as "allowed".

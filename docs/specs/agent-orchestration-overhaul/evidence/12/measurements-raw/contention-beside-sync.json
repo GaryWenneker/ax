@@ -1,0 +1,36 @@
+{
+  "busyErrors": 0,
+  "claim": {
+    "count": 116,
+    "maxMs": 14.88,
+    "p50Ms": 1.47,
+    "p95Ms": 4.28
+  },
+  "create": {
+    "count": 116,
+    "maxMs": 64.26,
+    "p50Ms": 27.54,
+    "p95Ms": 39.42
+  },
+  "errorKinds": [],
+  "errors": 0,
+  "heartbeat": {
+    "count": 464,
+    "maxMs": 431.12,
+    "p50Ms": 0.72,
+    "p95Ms": 8.83
+  },
+  "heartbeatEveryMs": 500,
+  "label": "beside-sync",
+  "leaseMs": 30000,
+  "lostLeases": 0,
+  "runsCompleted": 116,
+  "seconds": 120,
+  "serviceLeaseRenew": {
+    "count": 60,
+    "maxMs": 79.94,
+    "p50Ms": 0.85,
+    "p95Ms": 4.03
+  },
+  "slots": 2
+}

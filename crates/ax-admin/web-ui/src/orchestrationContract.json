@@ -1,0 +1,200 @@
+{
+  "actions": [
+    "agents",
+    "agent",
+    "agentSave",
+    "agentEnable",
+    "agentDisable",
+    "agentHistory",
+    "agentMigrate",
+    "schedules",
+    "scheduleSave",
+    "schedulePause",
+    "scheduleResume",
+    "scheduleTrigger",
+    "scheduleNext",
+    "runs",
+    "run",
+    "runSnapshot",
+    "runReplay",
+    "runStart",
+    "runCancel",
+    "runApprove",
+    "runRetry",
+    "killSwitch",
+    "limits",
+    "workflows",
+    "workflowSave",
+    "workflowRuns",
+    "workflowRun",
+    "workflowStart",
+    "workflowApprove",
+    "workflowCancel",
+    "events",
+    "vendors",
+    "workers",
+    "overview",
+    "health",
+    "schedulePreview",
+    "workflowValidate",
+    "limitsSet",
+    "templates",
+    "templateInstall",
+    "module",
+    "scheduleDelete",
+    "workflowDelete",
+    "audit",
+    "agentPreview",
+    "agentValidate",
+    "contextOptions",
+    "agentClone",
+    "agentRestore",
+    "scheduleDuplicate",
+    "scheduleShow",
+    "scheduleUpcoming",
+    "scheduleHistory",
+    "event",
+    "eventTypes",
+    "eventEmit",
+    "workflowShow",
+    "workflowHistory",
+    "workflowRestore",
+    "workflowRetry",
+    "workflowReject",
+    "workflowTemplates",
+    "workflowTemplateInstall"
+  ],
+  "argumentTakers": {
+    "acceptUnenforced": [
+      "runStart",
+      "runReplay"
+    ],
+    "afterSeq": [
+      "run"
+    ],
+    "basedOn": [
+      "agentSave",
+      "scheduleSave",
+      "workflowSave",
+      "agentRestore",
+      "workflowRestore"
+    ],
+    "correlation": [
+      "events",
+      "runs"
+    ],
+    "count": [
+      "scheduleNext"
+    ],
+    "create": [
+      "agentSave",
+      "scheduleSave",
+      "workflowSave"
+    ],
+    "cursor": [
+      "runs"
+    ],
+    "event": [
+      "runs"
+    ],
+    "from": [
+      "scheduleUpcoming",
+      "runs"
+    ],
+    "fromRun": [
+      "events"
+    ],
+    "ids": [
+      "scheduleUpcoming"
+    ],
+    "input": [
+      "workflowStart"
+    ],
+    "inputs": [
+      "workflowStart"
+    ],
+    "item": [
+      "agentPreview",
+      "agentValidate"
+    ],
+    "key": [
+      "eventEmit"
+    ],
+    "mode": [
+      "runReplay"
+    ],
+    "newId": [
+      "agentClone",
+      "templateInstall",
+      "scheduleDuplicate",
+      "workflowTemplateInstall"
+    ],
+    "outcome": [
+      "events"
+    ],
+    "payload": [
+      "eventEmit"
+    ],
+    "query": [
+      "runs"
+    ],
+    "reason": [
+      "workflowReject"
+    ],
+    "requestId": [
+      "scheduleTrigger"
+    ],
+    "source": [
+      "eventEmit"
+    ],
+    "to": [
+      "scheduleUpcoming",
+      "runs"
+    ],
+    "trigger": [
+      "runs"
+    ],
+    "type": [
+      "events",
+      "eventEmit"
+    ],
+    "version": [
+      "agentRestore",
+      "workflowRestore"
+    ]
+  },
+  "cancellableRunStates": [
+    "pending",
+    "queued",
+    "preparing",
+    "waiting_for_approval",
+    "running"
+  ],
+  "finishedRunStates": [
+    "completed",
+    "failed",
+    "cancelled",
+    "timed_out",
+    "budget_exceeded",
+    "skipped",
+    "interrupted",
+    "unknown_outcome"
+  ],
+  "runStates": [
+    "pending",
+    "queued",
+    "preparing",
+    "waiting_for_approval",
+    "running",
+    "cancelling",
+    "completed",
+    "failed",
+    "cancelled",
+    "timed_out",
+    "budget_exceeded",
+    "retrying",
+    "skipped",
+    "interrupted",
+    "unknown_outcome"
+  ]
+}

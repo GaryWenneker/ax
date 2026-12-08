@@ -278,7 +278,7 @@ async fn restore_writes_the_old_body_as_a_new_revision() {
     assert_eq!(restored.content_hash, first.content_hash);
     assert_eq!(
         f.registry.restore("reviewer", 9, "anna").await.unwrap_err(),
-        Error::NotFound("reviewer@9".into())
+        Error::not_found("agent", "reviewer@9")
     );
 }
 
@@ -300,7 +300,7 @@ async fn the_id_cannot_change_in_a_save() {
             .save("missing", agent("missing"), 1, "gary")
             .await
             .unwrap_err(),
-        Error::NotFound("missing".into())
+        Error::not_found("agent", "missing")
     );
 }
 
@@ -539,7 +539,7 @@ async fn a_project_override_applies_over_a_global_agent_only_in_that_project() {
             .set_project_override("nobody", Patch::default(), "gary")
             .await
             .unwrap_err(),
-        Error::NotFound("nobody".into())
+        Error::not_found("agent", "nobody")
     );
 }
 
@@ -619,7 +619,7 @@ async fn resolve_reports_the_layers_it_used() {
     assert_eq!(resolved.merged.model.as_deref(), Some("d"));
     assert_eq!(
         f.registry.resolve("nobody", None).await.unwrap_err(),
-        Error::NotFound("nobody".into())
+        Error::not_found("agent", "nobody")
     );
 }
 
@@ -649,7 +649,7 @@ async fn a_child_cannot_widen_filesystem() {
     widens(error, "permissions.filesystem", "kid");
     assert_eq!(
         f.registry.get("kid").await.unwrap_err(),
-        Error::NotFound("kid".into())
+        Error::not_found("agent", "kid")
     );
 }
 
@@ -1096,7 +1096,7 @@ async fn enable_and_disable_change_no_revision() {
     assert_eq!(revisions(&f.project, "reviewer").await, 1);
     assert_eq!(
         f.registry.set_enabled("nobody", true).await.unwrap_err(),
-        Error::NotFound("nobody".into())
+        Error::not_found("agent", "nobody")
     );
 }
 
@@ -1129,7 +1129,7 @@ async fn an_archived_agent_is_disabled_hidden_from_the_default_list_and_still_re
     );
     assert_eq!(
         f.registry.archive("nobody").await.unwrap_err(),
-        Error::NotFound("nobody".into())
+        Error::not_found("agent", "nobody")
     );
 }
 
@@ -1163,7 +1163,7 @@ async fn an_archived_agent_cannot_be_enabled_or_saved_until_unarchived() {
     f.registry.set_enabled("reviewer", true).await.unwrap();
     assert_eq!(
         f.registry.unarchive("nobody").await.unwrap_err(),
-        Error::NotFound("nobody".into())
+        Error::not_found("agent", "nobody")
     );
 }
 
@@ -1205,7 +1205,7 @@ async fn clone_creates_a_new_id_at_version_1_with_the_source_recorded() {
             .clone_agent("nobody", "x", Scope::Project, "anna")
             .await
             .unwrap_err(),
-        Error::NotFound("nobody".into())
+        Error::not_found("agent", "nobody")
     );
 }
 
@@ -1223,7 +1223,7 @@ async fn delete_needs_an_archived_agent() {
     assert_eq!(f.registry.get("reviewer").await.unwrap().version, 1);
     assert_eq!(
         f.registry.delete("nobody").await.unwrap_err(),
-        Error::NotFound("nobody".into())
+        Error::not_found("agent", "nobody")
     );
 }
 
@@ -1246,7 +1246,7 @@ async fn delete_removes_the_agent_and_its_revisions_and_leaves_a_tombstone() {
     f.registry.delete("reviewer").await.unwrap();
     assert_eq!(
         f.registry.get("reviewer").await.unwrap_err(),
-        Error::NotFound("reviewer".into())
+        Error::not_found("agent", "reviewer")
     );
     assert_eq!(revisions(&f.project, "reviewer").await, 0);
     assert_eq!(revisions(&f.project, "writer").await, 1);
@@ -1493,8 +1493,16 @@ async fn ensure_schema_is_idempotent_and_writes_nothing_when_complete() {
     .fetch_all(&pool)
     .await
     .unwrap();
-    // 18 tables, plus the service lease (SPEC-03) and the schema steps (SPEC-04 R14).
-    assert_eq!(tables.len(), 20);
+    // 18 tables, plus the service lease (SPEC-03), the schema steps (SPEC-04
+    // R14), the event outcomes (SPEC-09 C7), the debounce of event triggers
+    // and the writes of runs (SPEC-09 C3, C5), and the bursts that fired
+    // (review 09 round 9), and the budget ledger (SPEC-11 U1).
+    assert_eq!(tables.len(), 27);
+    assert!(tables.contains(&"orch_budget_ledger".to_string()));
+    assert!(tables.contains(&"orch_event_bursts".to_string()));
+    assert!(tables.contains(&"orch_event_pending".to_string()));
+    assert!(tables.contains(&"orch_write_marks".to_string()));
+    assert!(tables.contains(&"orch_event_outcomes".to_string()));
     assert!(tables.contains(&"orch_schema_version".to_string()));
     assert!(
         tables.contains(&"orch_agents".to_string()) && tables.contains(&"orch_runs".to_string())
@@ -1653,7 +1661,7 @@ async fn a_failure_after_the_revision_leaves_no_revision() {
     assert!(matches!(error, Error::Storage(_)));
     assert_eq!(
         f.registry.get("writer").await.unwrap_err(),
-        Error::NotFound("writer".into())
+        Error::not_found("agent", "writer")
     );
     sqlx::query("DROP TRIGGER fail_refs")
         .execute(&f.project)
@@ -1959,7 +1967,7 @@ async fn a_storage_fault_on_the_agent_row_is_reported_as_storage() {
             .save("reviewer", next, 1, "gary")
             .await
             .unwrap_err(),
-        Error::NotFound("reviewer".into())
+        Error::not_found("agent", "reviewer")
     );
     assert_eq!(revisions(&f.project, "reviewer").await, 1);
 }
@@ -2113,7 +2121,7 @@ async fn a_partly_created_schema_is_completed() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(tables, 20);
+    assert_eq!(tables, 27);
 }
 
 #[tokio::test]
@@ -2162,4 +2170,31 @@ async fn an_agent_broken_from_another_project_is_refused_at_resolve_and_blocks_n
     let mut edit = agent("writer");
     edit.description = "edit".into();
     f.registry.save("writer", edit, 1, "gary").await.unwrap();
+}
+
+/// 10-R12 S2: an id the user typed with a space is still called an agent,
+/// and a typed id that starts with another kind's name is not taken for that
+/// kind. The kind comes from the caller, not from the id's text.
+#[tokio::test]
+async fn a_typed_id_with_a_space_is_still_named_an_agent() {
+    let f = fixture().await;
+    for (id, text) in [
+        ("my agent", "agent my agent was not found"),
+        ("workflow x", "agent workflow x was not found"),
+    ] {
+        assert_eq!(
+            f.registry.get(id).await.unwrap_err().to_string(),
+            text,
+            "get {id}"
+        );
+        assert_eq!(
+            f.registry
+                .set_enabled(id, true)
+                .await
+                .unwrap_err()
+                .to_string(),
+            text,
+            "set_enabled {id}"
+        );
+    }
 }
