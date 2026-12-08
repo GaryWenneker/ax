@@ -852,9 +852,15 @@ mod tests {
             .await
             .unwrap();
         for _ in 0..2 {
-            project_with(target.path(), "a_1", &exported.path, exported.rows, &received)
-                .await
-                .unwrap();
+            project_with(
+                target.path(),
+                "a_1",
+                &exported.path,
+                exported.rows,
+                &received,
+            )
+            .await
+            .unwrap();
         }
         let local = crate::project_scope(target.path());
         let session = mapped("a_1", "session", "s-one");

@@ -10,7 +10,7 @@ import {
   changedKeys, errorDetail, errorKey, isVisible, matches, moduleOffAsk, parseSettings, payload, problems, renameAsk, sectionsOf, touchesModules, unsavedLabel,
   type ModuleFacts, type SettingDef, type SettingValue, type SettingsData, type Values,
 } from '../settingsModel';
-import { announceModulesChanged } from '../modulesModel';
+import { announceModulesChanged, orchestrationNotBuiltIn } from '../modulesModel';
 import AccentPicker from '../components/AccentPicker';
 import ThemePicker from '../components/ThemePicker';
 import { CLIENTS, entryFor, projectAddress, type ClientId } from '../connectModel';
@@ -171,7 +171,7 @@ function Row({ def, value, saved, problem, onChange }: {
   );
 }
 
-function StatusPanel({ data, connection, neural, server, onStop }: { data: SettingsData; connection: string; neural: NeuralFacts | null; server: ServerFacts | null; onStop: () => void }) {
+function StatusPanel({ data, connection, neural, server, onStop, notBuiltIn }: { data: SettingsData; connection: string; neural: NeuralFacts | null; server: ServerFacts | null; onStop: () => void; notBuiltIn: boolean }) {
   return (
     <>
       <div className="stg-facts">
@@ -190,6 +190,13 @@ function StatusPanel({ data, connection, neural, server, onStop }: { data: Setti
           <span className="stg-fact-value">{data.schema.length}</span>
           <Badge icon="repo" label="project" />
         </div>
+        {notBuiltIn && (
+          <div className="stg-fact" data-testid="module-orchestration-not-built-in">
+            <span className="stg-fact-label">Agent orchestration</span>
+            <span className="stg-fact-value">Not built in</span>
+            <Badge icon="circle-slash" label="this ax binary" />
+          </div>
+        )}
       </div>
       {data.remote && (
         <>
@@ -324,13 +331,13 @@ function ModuleState({ facts }: { facts: ModuleFacts | null }) {
   return (
     <div className={`stg-banner ${facts.enabled ? 'stg-banner--ok' : 'stg-banner--info'}`} role="status" data-testid="module-orchestration">
       <Icon name={facts.enabled ? 'pass' : 'circle-slash'} />
-      <span>
+      {facts.builtIn === false ? <span><strong>Agent orchestration is not built in</strong> to this ax binary. It has no settings or pages here.</span> : <span>
         <strong>Agent orchestration is {facts.enabled ? 'on' : 'off'}</strong>
         {facts.enabled
           ? ` for this project: its pages are in the navigation, at most ${facts.maxConcurrency} run${facts.maxConcurrency === 1 ? '' : 's'} at once.`
           : `: ${facts.reason || 'it is switched off'}. Its pages are hidden and nothing starts. Stored data is kept.`}
         {facts.notes.map((note) => <span key={note} className="stg-banner-note">Ignored: {note}</span>)}
-      </span>
+      </span>}
     </div>
   );
 }
@@ -710,7 +717,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             <section aria-label="Status">
               <h2 className="stg-panel-title"><Icon name="pulse" /> Status</h2>
               <p className="stg-panel-about">What this environment reports. Nothing here can be changed.</p>
-              <StatusPanel data={data} connection={connection.name} neural={neural} server={stopping === 'done' ? null : serverFacts} onStop={() => setStopping('ask')} />
+              <StatusPanel data={data} connection={connection.name} neural={neural} server={stopping === 'done' ? null : serverFacts} onStop={() => setStopping('ask')} notBuiltIn={orchestrationNotBuiltIn(tools.map((tool) => tool.name), data.modules.orchestration)} />
               {stopProblem && <div className="stg-banner stg-banner--error" role="alert"><Icon name="error" /><span>{stopProblem}</span></div>}
               {stopping === 'done' && <div className="stg-banner stg-banner--warn" role="status" data-testid="server-stopped"><Icon name="debug-stop" /><span>The server of {connection.name} is stopping. Start it again on the machine itself, then reload this page.</span></div>}
             </section>

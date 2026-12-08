@@ -47,7 +47,7 @@ echo "== 6/7 end-to-end, every MCP tool, as a Claude client and as a lean client
 python3 tools/ax_agent_e2e.py "$CARGO_TARGET_DIR/release/ax"
 
 echo "== 7/7 slim (headless) build: same end-to-end run"
-cargo build --profile release-slim -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication"
+cargo build --profile release-slim -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration"
 python3 tools/ax_agent_e2e.py "$CARGO_TARGET_DIR/release-slim/ax"
 
 echo "GAUNTLET PASSED"

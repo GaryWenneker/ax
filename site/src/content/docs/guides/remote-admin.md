@@ -163,6 +163,8 @@ The Logging page shows what the environment was asked, never the content:
 
 ![The MCP call log of an environment](/screenshots/ax-admin-logging.png)
 
+ax-admin's own reads (its pages polling the environment) are not listed: a read that ax-admin makes with an admin key writes no call row, no session event and no verbose-log line. Its changes are listed. See [Management tools over remote MCP](/reference/mcp-server/#management-tools-over-remote-mcp).
+
 The list reloads every 15 seconds. A call that arrives while you look has a highlight sweep its text once from left to right; with reduced motion its tool name shows in the accent color for a moment instead.
 
 **Disconnect**, next to Connections, stops using the current environment without removing anything. The connect screen then only lists the saved connections: select one and choose **Connect** (or press Enter). To add, test, edit or remove one, use **Connections** at the top right, the same panel as in the title bar; its **Add connection** also lists the Ax servers found on this computer.
@@ -237,7 +239,11 @@ A text can name a related rule or skill as `[[name]]` (or `[[skills/name]]`, `[[
 
 Agents is a page in the Policy group, after Skills. An agent definition is policy like a rule or a skill: a file in `.agents/agents/` with a name, a description, a model, tools and instructions. The page is a list with a detail pane, filtered by text and on/off, and the open agent is part of the address (`#/shared/agents/spec-validator`).
 
-With the admin grant (`ax_policy_manage`) each agent has an on/off switch, and **New agent**, **Edit** and **Delete** change the project's policy directly. Delete asks first. An agent that is on is also written to `.claude/agents/<name>.md`, where Claude Code reads it; switching it off or deleting it removes that file again. Ax only touches a file there that it wrote itself and that was not changed since. When another file has that name, the row shows an **IDE file conflict** badge, the detail names the path, and the file is left alone.
+With the admin grant (`ax_policy_manage`) each agent has an on/off switch, and **New agent**, **Edit** and **Delete** change the project's policy directly. Delete and switching off ask first; switching off waits for the answer and says when it is refused. An agent that is on is also written to `.claude/agents/<name>.md`, where Claude Code reads it; switching it off or deleting it removes that file again. Ax only touches a file there that it wrote itself and that was not changed since. When another file has that name, the row shows an **IDE file conflict** badge, the detail names the path, and the file is left alone.
+
+The detail has five tabs. **Definition** shows the text; **Show source** shows the fields and the text together (the fields need the admin grant). **Run**, **Schedules**, **History** and **Logs** belong to [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp): what the agent runs with and its latest run (**Run** asks for the prompt first), its schedules (edit, pause, run now, delete), its stored versions, and its runs with their output. They need a key with the admin grant. While orchestration is off they say so and make no call; the Definition tab works either way. This is the only Agents page: the old address `#/agents/list` opens it.
+
+With orchestration on, **From a template** installs one of the templates (disabled), and **Global agents** lists the machine's global agents. A global agent can be read and run from here; it is changed on the machine (`ax agent …`), so it offers no edit.
 
 Files in `.claude/agents` that no agent is named after are listed under **Found in the IDE folder**. **Import** copies one into policy and makes Ax its owner; nothing is imported without that action. Policy files Ax could not use (a file that cannot be read, one changed both in the database and on disk, a symbolic link) are listed under **Files Ax could not use**, each with the reason. When a delete leaves a file in place, the message names it. On a server that does not offer `ax_agents` yet, the page says it needs a newer Ax.
 
@@ -288,11 +294,13 @@ When you place the cursor in a text box, a light in the accent color goes once a
 
 ### Working like an application
 
-- **Cmd/Ctrl+K** opens a palette: jump to any page, rule or skill by typing part of its name, or switch mode or accent color.
+- **Cmd/Ctrl+K** opens a palette: jump to any page, rule or skill by typing part of its name, or switch mode or accent color. Closing it with Escape gives the keyboard focus back to what had it; a page chosen in it puts the focus on that page's content, and a command that stays on the page (a mode or accent color) gives the focus back too.
 - Pages stay open once visited: switching away and back keeps filters, the selection, scroll position and text you typed.
 - Answers are cached per environment and shown at once, then refreshed in the background; a dot in the top bar shows when something is loading. The last page and filters per environment are remembered across restarts (in browser storage, never keys).
 - Switching a rule or skill on or off shows the change at once and puts it back with a message if the server refuses.
 - `ax-admin` can be installed as an app (the install button in the browser's address bar), so it opens in its own window.
+- On a narrow window (below 860 px, such as a tablet or a phone) the sidebar is behind the **Navigation** button at the top left. It opens over the page and closes when you pick a page, press Escape or tap outside it. Pages do not scroll sideways at 390 px; a wide table scrolls inside its own frame.
+- When the server cannot be reached, the page says so with the name of the connection (for example *Alpha could not be reached for the runs*) and **Try again**; it never shows an empty list instead. A fresh load that cannot connect says *Alpha is unavailable.*
 
 Every page belongs to the environment it was opened for. If another window switches `ax-admin` to a different environment, a page that still shows the old one refuses to run anything and reloads.
 
@@ -307,7 +315,7 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Ship | Target branch, test runner, index scope |
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
 | Policy | Policy sync, review required, the default storage for new rules and skills, and the name of the rules folder |
-| Optional modules | Agent orchestration: the master switch and its machine settings (automatic start, maximum concurrent runs, default runtime, timeout, turn limit and cost limits), and what a project restricts. Machine rows are marked **whole machine**. Switching it off asks first. The Agents, Schedules, Workflows, Runs, Workers and Vendors pages appear only while it is on |
+| Optional modules | Agent orchestration: the master switch and its machine settings (automatic start, maximum concurrent runs, default runtime, timeout, turn limit and cost limits), and what a project restricts. Machine rows are marked **whole machine**. Switching it off asks first. The **Orchestration** group (Overview, Schedules, Workflows, Runs, Events, Workers, Vendors, Budgets and Audit trail; see [Agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp)) and the run tabs of Policy > Agents appear only while it is on |
 | Review | Rules and skills received from a replication Primary or a policy pack: see both versions, approve or reject |
 | Policy pack | Export and import the policy pack of the project, and create or restore a zip package of rules and skills |
 | Policy sharing | Share rules, skills and memories through OneDrive or a git repository: settings, sync now, and the Microsoft sign-in of the server |

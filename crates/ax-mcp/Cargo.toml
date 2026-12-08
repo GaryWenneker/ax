@@ -17,7 +17,7 @@ ax-core = { workspace = true }
 ax-db = { workspace = true }
 ax-plugins = { workspace = true }
 ax-share = { workspace = true }
-ax-orchestrator = { workspace = true }
+ax-orchestrator = { workspace = true, optional = true }
 ax-policy = { workspace = true }
 ax-skill-catalog = { workspace = true }
 ax-memory = { workspace = true }
@@ -60,6 +60,12 @@ fs2 = { workspace = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
 [features]
+default = ["orchestration"]
+## Agent orchestration (SPEC-12 V8): the `ax_orchestration` tool, the
+## orchestration services of the remote server and the orchestration checks of
+## the policy tools. Without it no orchestration crate is linked, MCP lists no
+## `ax_orchestration`, and `ax_settings` reports the module as not built in.
+orchestration = ["dep:ax-orchestrator"]
 ## The `ax_replication` tool of the remote server. Switched on by the
 ## `replication` feature of ax-cli (the headless build has it by default) and by
 ## ax-web for the full build.
@@ -70,6 +76,7 @@ intelligence = ["dep:ax-intelligence"]
 [dev-dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tempfile = "3"
+serde_yaml = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 openssl = { version = "0.10.81", features = ["vendored"] }

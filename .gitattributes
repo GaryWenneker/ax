@@ -1,0 +1,2 @@
+# The admin reads this fixture and a Rust test compares it with the server's contract byte for byte.
+crates/ax-admin/web-ui/src/orchestrationContract.json text eol=lf

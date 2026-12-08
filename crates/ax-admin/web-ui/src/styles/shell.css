@@ -99,16 +99,16 @@
   display: flex; align-items: center; justify-content: space-between; gap: 12px; height: var(--topbar-h); padding: 0 var(--content-pad-x);
   border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 70%, transparent); backdrop-filter: blur(10px);
 }
-.top-crumbs { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.top-crumbs { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
 .crumb-section { font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent); white-space: nowrap; }
-.crumb-page { font-family: var(--font-display); font-weight: 600; font-size: 16px; color: var(--text-hi); }
-.top-tools { display: flex; align-items: center; gap: 6px; }
+.crumb-page { font-family: var(--font-display); font-weight: 600; font-size: 16px; color: var(--text-hi); min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.top-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .top-search {
   display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px 0 10px; min-width: 200px;
   border: 1px solid var(--field-line); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--text-dim); cursor: pointer;
   transition: border-color var(--t-fast), color var(--t-fast);
 }
-.top-search span { flex: 1; text-align: left; }
+.top-search span:not(.sr-only) { flex: 1; text-align: left; }
 .top-search:hover { border-color: var(--accent-dim); color: var(--text); }
 kbd {
   display: inline-flex; align-items: center; height: 18px; padding: 0 5px; border-radius: 4px;
@@ -204,9 +204,13 @@ kbd {
   transition: background var(--t-fast), border-color var(--t-fast);
 }
 .policy-row:hover { background: var(--bg-hover); }
-.policy-row:focus-visible { outline: none; border-color: var(--accent-dim); }
-.policy-row[aria-selected='true'] { background: color-mix(in srgb, var(--accent) 8%, var(--bg-panel)); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
-.policy-row--off .policy-row-title, .policy-row--off .policy-row-sub { opacity: 0.55; }
+.policy-row:focus-visible, .policy-row:has(> .policy-row-open:focus-visible) { outline: none; border-color: var(--accent-dim); }
+/* The open button of a row that also holds a switch: the row's look, the button's semantics. */
+.policy-row-open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.policy-row-open:focus-visible { outline: none; }
+.policy-row[aria-selected='true'], .policy-row--selected { background: color-mix(in srgb, var(--accent) 8%, var(--bg-panel)); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+/* An off row is dimmed by colour, not opacity: its text keeps WCAG AA contrast (opacity 0.55 on the dim sub line fell below it). */
+.policy-row--off .policy-row-title { color: var(--text-dim); }
 .policy-row-main { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
 .policy-row-title { color: var(--text-hi); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .policy-row-sub { color: var(--text-dim); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -409,11 +413,22 @@ kbd {
 @keyframes flicker { 0%, 100% { opacity: 1; } 45% { opacity: 0.85; } 50% { opacity: 0.5; } 55% { opacity: 0.9; } }
 @keyframes shake { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-10deg); } 75% { transform: rotate(10deg); } }
 
+.top-menu { display: none; }
 @media (max-width: 860px) {
   .shell { grid-template-columns: 1fr; }
   .side { display: none; }
+  .top-menu { display: inline-grid; }
+  /* The page name stays; its section is in the navigation panel. */
+  .crumb-section { display: none; }
+  .env-chip { max-width: 16ch; }
+  /* The navigation as a panel over the page, opened by the Navigation button. */
+  .side--open {
+    display: flex; position: fixed; inset: 0 auto 0 0; z-index: 45; width: min(280px, 86vw);
+    background: var(--bg-side); box-shadow: 0 12px 40px rgb(0 0 0 / 0.45);
+  }
+  .side-scrim { position: fixed; inset: 0; z-index: 44; background: rgb(3 5 4 / 0.55); }
   .top-search { min-width: 0; }
-  .top-search span, .top-search kbd { display: none; }
+  .top-search span:not(.sr-only), .top-search kbd { display: none; }
 }
 
 /* ---------- Memory and sessions ---------- */
@@ -552,6 +567,8 @@ button.tool-bar:hover { background: var(--bg-hover); }
 .dialog--drawer .dialog-body { display: flex; flex-direction: column; overflow: hidden; }
 .dialog--drawer .dialog-foot { display: flex; justify-content: flex-end; }
 .drawer-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; padding: 4px 20px 16px; }
+/* The agent editor is a fieldset, so Save in flight makes it read-only (review 08-3). */
+fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .drawer-meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; }
 .drawer-wide { grid-column: span 2; }
 .drawer-toggles { flex-direction: row; align-items: center; gap: 18px; padding-top: 18px; }
@@ -575,6 +592,65 @@ button.tool-bar:hover { background: var(--bg-hover); }
 }
 .drawer-editor.admin-form { padding-top: 4px; }
 .drawer-editor .admin-field:has(.drawer-textarea) { flex: 1; min-height: 0; }
+/* Structured agent editor (SPEC-08 U1): sections beside a form. */
+.agent-editor-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 18px; }
+.agent-editor-nav { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; border-right: 1px solid var(--border); padding-right: 10px; }
+.agent-editor-tab {
+  text-align: left; padding: 7px 10px; border: 0; border-left: 2px solid transparent; border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: transparent; color: var(--text-dim); font: inherit; font-size: var(--fs-sm); cursor: pointer;
+}
+.agent-editor-tab:hover { color: var(--text-hi); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.agent-editor-tab:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.agent-editor-tab[aria-current="true"] { color: var(--text-hi); border-left-color: var(--accent-text); background: color-mix(in srgb, var(--accent) 12%, transparent); font-weight: 600; }
+.agent-editor-section { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding-right: 4px; }
+.agent-editor-heading { margin: 0; font-size: var(--fs-base); color: var(--text-hi); }
+.agent-field-error { color: var(--danger); }
+.agent-scopes { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.agent-scopes legend { padding: 0; margin-bottom: 6px; }
+@media (max-width: 900px) {
+  .agent-editor-layout { grid-template-columns: 1fr; }
+  .agent-editor-nav { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--border); padding: 0 0 8px; }
+  .agent-editor-tab { border-left: 0; border-bottom: 2px solid transparent; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+  .agent-editor-tab[aria-current="true"] { border-bottom-color: var(--accent-text); }
+}
+/* Agent editor: context pickers, enforcement and preview (SPEC-08 U3, U4). */
+.agent-picker { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.agent-picker legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
+.agent-picker-filters { display: flex; gap: 8px; flex-wrap: wrap; }
+.agent-picker-filters input { flex: 1 1 200px; min-width: 0; }
+.agent-picker-filters select { flex: 0 0 auto; }
+.agent-picker-list { list-style: none; margin: 0; padding: 6px 8px; max-height: 200px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); display: flex; flex-direction: column; gap: 4px; }
+.agent-picker-list .toggle-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.agent-picker-selected { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--fs-sm); }
+.agent-controls { width: 100%; }
+/* The enforcement text wraps: a clipped "Cannot be enforced…" hides what the control does. */
+.agent-controls th, .agent-controls td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+.agent-control--ok { color: var(--ok); }
+.agent-control--warn { color: var(--warn); }
+.agent-control--muted { color: var(--text-dim); }
+.agent-preview, .agent-preview-panel, .agent-enforcement { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.agent-preview h4 { margin: 4px 0 0; font-size: var(--fs-sm); }
+.agent-preview .orch-degraded ul { margin: 6px 0 0; padding-left: 18px; }
+.agent-editor-tab--preview { margin-top: 8px; border-top: 1px solid var(--border); }
+/* Templates and version history (SPEC-08 U7, U2). */
+.agent-templates-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2fr); gap: 18px; }
+.agent-templates-list { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.agent-templates-list ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.agent-template {
+  width: 100%; text-align: left; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; font: inherit; cursor: pointer;
+  color: var(--text-hi); background: transparent; border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.agent-template:hover { border-color: var(--border-hi); }
+.agent-template:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
+.agent-template[aria-pressed="true"] { border-color: var(--accent-text); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.agent-template-preview { min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.agent-template-preview h3 { margin: 0; }
+.agent-history { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.agent-compare { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.agent-compare h4 { margin: 0 0 6px; font-size: var(--fs-sm); }
+@media (max-width: 900px) {
+  .agent-templates-layout, .agent-compare { grid-template-columns: 1fr; }
+}
 .log-list--stale { opacity: 0.55; transition: opacity var(--t-med); }
 
 /* ---------- Specs & plans ---------- */

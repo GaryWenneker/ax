@@ -1,366 +1,992 @@
-import { useCallback, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { BulkAction } from '../components/BulkBar';
+import DataTable, { type DataColumn } from '../components/DataTable';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import { Frame } from '../components/cards';
+import ConfirmDialog from '../components/ConfirmDialog';
+import { ErrorState, QueryView } from '../components/QueryView';
 import {
-  agentRows, CAPABILITY_STATES, capabilityLabel, cost, percent, runRows, scheduleRows, sortRows, stateTone,
-  vendorRows, when, workflowRows, workflowRunRows, type Cell, type Row,
+  CANCELLABLE_RUN_STATES, agentRows, hostDegraded, CAPABILITY_STATES, capabilityLabel, cost, mergeLogs, nextRunCall, nextUpcoming, runRows, RUN_STATES, runsPageOf,
+  restoredAsLoading, scheduleContextOf, truthfulScheduleStatus, upcomingPassed, sourceLink, stateTone, upcomingInWeek, upcomingOf, vendorRows, viewerZone, when, workerHost, workflowRows, workflowRunRows,
+  type Cell, type LogLine, type Row, type Unplanned, type UpcomingTime, unaskedText, unplannedText,
 } from '../orchestrationModel';
-import { useQuery, useStore, useToast } from '../store/hooks';
-import { PageCard, PageEmpty, Skeleton } from '../ui/Layout';
-import { AgentDetail, AgentEditor, ScheduleEditor, WorkflowEditor } from './orchestrationEditors';
+import { auditRows, budgetView, healthRows, LIMIT_PERIODS, LIMIT_SCOPES, limitBody, limitForm, limitName, overviewFacts, removeBody, replayable, runDetailFacts, runsFilterOf, runsFilterProblem, runsQueryArgs, NO_RUNS_FILTER, type RunsFilter, scopeNeedsTarget, workflowsItemOf, type BudgetUsageRow, type LimitForm, type ScopedLimit } from '../orchestrationPagesModel';
+import { useNavigation, useQuery, useStore, useToast, type Query } from '../store/hooks';
+import Dialog from '../ui/Dialog';
+import { returnWhenEnabled } from '../ui/focusKeeper';
+import { PageCard, Skeleton } from '../ui/Layout';
+import { useOnce } from '../useOnce';
+import { failureOf, staleNote, stateOf } from '../viewState';
+import { SAVE_WAIT, StartDialog, WorkflowEditor } from './orchestrationEditors';
+import { WorkflowRunView } from './workflowRunView';
+import { shownWorkflow, type Problem } from '../workflowDesign';
 
 const TOOL = 'ax_orchestration';
 
-interface Column {
-  key: string;
-  label: string;
-  render?: (value: Cell, row: Row) => ReactNode;
-}
-
-function State({ value }: { value: Cell }) {
+export function State({ value }: { value: Cell | undefined }) {
   const state = typeof value === 'string' ? value : '';
   return <Badge icon="circle-filled" label={state.replace(/_/g, ' ') || '-'} tone={stateTone(state)} />;
 }
 
-/** A compact table; a click on a column head sorts by it, a second click reverses. */
-function SortTable({ label, columns, rows, initial, actions }: {
-  label: string;
-  columns: readonly Column[];
-  rows: readonly Row[];
-  initial: string;
-  actions?: (row: Row) => ReactNode;
-}) {
-  const [sort, setSort] = useState<{ column: string; descending: boolean }>({ column: initial, descending: false });
-  const sorted = sortRows(rows, sort.column, sort.descending);
-  return (
-    <div className="orch-scroll">
-      <table className="stg-table orch-table" aria-label={label}>
-        <thead>
-          <tr>
-            {columns.map((column) => (
-              <th key={column.key} scope="col" aria-sort={sort.column === column.key ? (sort.descending ? 'descending' : 'ascending') : 'none'}>
-                <button type="button" className="orch-sort" onClick={() => setSort((old) => ({ column: column.key, descending: old.column === column.key ? !old.descending : false }))}>
-                  {column.label}{sort.column === column.key ? (sort.descending ? ' ▾' : ' ▴') : ''}
-                </button>
-              </th>
-            ))}
-            {actions && <th scope="col"><span className="sr-only">Actions</span></th>}
-          </tr>
-        </thead>
-        <tbody>
-          {sorted.map((row) => (
-            <tr key={String(row.id)}>
-              {columns.map((column) => (
-                <td key={column.key}>{column.render ? column.render(row[column.key] ?? null, row) : (row[column.key] ?? '-')}</td>
-              ))}
-              {actions && <td className="orch-actions">{actions(row)}</td>}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-/** Runs one changing action, says what happened, and reloads the lists. */
-function useAction() {
+/**
+ * Runs one changing action, says what happened, and reloads the lists.
+ * Success is said only when the environment did not refuse (SPEC-07 U3).
+ */
+export function useAction() {
   const connection = useActiveConnection();
   const store = useStore();
   const toast = useToast();
-  return useCallback(async (args: Record<string, unknown>) => {
+  return useCallback(async (args: Record<string, unknown>): Promise<boolean> => {
     try {
       const result = await callTool(connection.id, TOOL, args);
       if (result.isError) throw new Error(result.text || 'The environment refused the change');
       toast('ok', result.text || 'Done');
       store.invalidate([TOOL]);
+      return true;
     } catch (e) {
       toast('err', e instanceof Error ? e.message : 'The change was refused');
+      // A refusal can be stored too (a refused fire is the schedule's last fire, SPEC-09 C7): read the lists again.
+      store.invalidate([TOOL]);
+      return false;
     }
   }, [connection.id, store, toast]);
 }
 
-function Act({ label, onClick }: { label: string; onClick: () => void }) {
-  return <button type="button" className="btn btn-subtle btn-sm" onClick={onClick}>{label}</button>;
+interface Confirm {
+  title: string;
+  message: string;
+  confirmLabel: string;
 }
 
-function Listing({ query, empty, children }: { query: ReturnType<typeof useQuery>; empty: string; children: (data: unknown) => ReactNode | null }) {
-  if (query.loading) return <Skeleton lines={6} />;
-  if (query.error) return <p className="hint" role="alert">{query.error}</p>;
-  const body = children(query.result?.structuredContent ?? null);
-  return body ?? <PageEmpty title={empty} />;
-}
-
-function Status() {
-  const query = useQuery(TOOL, { action: 'overview' }, { refreshMs: 10_000 });
-  const act = useAction();
-  const data = (query.result?.structuredContent ?? null) as Record<string, unknown> | null;
-  if (!data) return null;
-  const number = (key: string) => (typeof data[key] === 'number' ? (data[key] as number) : 0);
-  const killed = data.killSwitch === true;
+/**
+ * One action button. It runs once at a time (busy and disabled while the call
+ * is in flight) and, with `confirm`, asks first (SPEC-07 U3). `of` names the
+ * row for screen readers.
+ */
+export function Act({ label, of, run, confirm, disabled = false }: { label: string; of?: string | undefined; run: () => Promise<unknown>; confirm?: Confirm | undefined; disabled?: boolean }) {
+  const once = useOnce();
+  const toast = useToast();
+  const [asking, setAsking] = useState(false);
+  const go = () => once.run(async () => { await run(); setAsking(false); });
+  // The question belongs to its row: when a read no longer offers this action (the run ended, the row was
+  // deleted elsewhere), the button and its open question go with it. That is said, never silent (fix batch
+  // 11, part C); a confirmed action already on its way goes on and says its own outcome. The focus then
+  // stays on the row's card (installFocusKeeper), not on <body>.
+  const open = useRef({ asking, busy: once.busy, title: confirm?.title ?? '', of: of ?? label, toast });
+  open.current = { asking, busy: once.busy, title: confirm?.title ?? '', of: of ?? label, toast };
+  useEffect(() => () => {
+    const left = open.current;
+    if (left.asking && !left.busy) left.toast('warn', unaskedText(left.of, left.title));
+  }, []);
   return (
-    <PageCard title="Now" description="Runs are recorded here and executed by the scheduler on the machine (ax schedule serve).">
-      <div className="orch-facts">
-        <Badge icon={data.orchestrationEnabled === true ? 'check' : 'circle-slash'} label={data.orchestrationEnabled === true ? 'orchestration on' : 'orchestration off on this machine'} tone={data.orchestrationEnabled === true ? 'ok' : 'warn'} />
-        {killed && <Badge icon="error" label="kill switch on" tone="danger" />}
-        <span>{number('running')} running</span>
-        <span>{number('queued')} queued</span>
-        <span>{number('waitingForApproval')} waiting for approval</span>
-        <span>{number('recentFailures')} recent failures</span>
-        <span>success {percent(typeof data.successRate === 'number' ? data.successRate : null)}</span>
-        <span>known cost ${number('knownCostUsd').toFixed(2)}{number('runsWithUnknownCost') > 0 ? `, ${number('runsWithUnknownCost')} runs with unknown cost` : ''}</span>
-        <Act label={killed ? 'Turn kill switch off' : 'Stop everything'} onClick={() => void act({ action: 'killSwitch', state: killed ? 'off' : 'on' })} />
-      </div>
-    </PageCard>
-  );
-}
-
-const AGENT_COLUMNS: readonly Column[] = [
-  { key: 'name', label: 'Name', render: (value, row) => <span title={String(row.id)}>{value ?? row.id}</span> },
-  { key: 'scope', label: 'Scope' },
-  { key: 'vendor', label: 'Vendor' },
-  { key: 'model', label: 'Model' },
-  { key: 'status', label: 'Status', render: (value) => <State value={value} /> },
-  { key: 'schedules', label: 'Schedules' },
-  { key: 'lastRun', label: 'Last run', render: when },
-  { key: 'nextRun', label: 'Next run', render: when },
-  { key: 'successRate', label: 'Success', render: percent },
-  { key: 'knownCostUsd', label: 'Known cost', render: (value) => cost(value) },
-  { key: 'version', label: 'Version', render: (value) => (value === null ? '-' : `v${value}`) },
-];
-
-export function AgentsPage() {
-  const query = useQuery(TOOL, { action: 'agents' }, { refreshMs: 15_000 });
-  const act = useAction();
-  const [open, setOpen] = useState<string | null>(null);
-  const [editing, setEditing] = useState<string | 'new' | null>(null);
-  return (
-    <Frame title="Agents" about="Agents defined once in ax, for every vendor. Open one to see what it resolves to; edit its definition to store a new revision.">
-      <Status />
-      <PageCard title="Agents" description="Global agents are shared by every project on the machine."
-        actions={<button type="button" className="btn btn-sm" onClick={() => setEditing('new')}>New agent</button>}>
-        <Listing query={query} empty="No agents yet. Create one with `ax agent create` or install a template with `ax agent install`.">
-          {(data) => {
-            const rows = agentRows(data);
-            return rows.length === 0 ? null : (
-              <SortTable label="Agents" columns={AGENT_COLUMNS} rows={rows} initial="name" actions={(row) => (
-                <>
-                  <Act label="Open" onClick={() => { setOpen(String(row.id)); setEditing(null); }} />
-                  {row.status === 'enabled' && <Act label="Run" onClick={() => void act({ action: 'runStart', id: row.id })} />}
-                  {row.status !== 'archived' && <Act label={row.status === 'enabled' ? 'Disable' : 'Enable'} onClick={() => void act({ action: row.status === 'enabled' ? 'agentDisable' : 'agentEnable', id: row.id })} />}
-                </>
-              )} />
-            );
-          }}
-        </Listing>
-      </PageCard>
-      {editing && <AgentEditor key={editing} id={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
-      {open && !editing && <AgentDetail key={open} id={open} onClose={() => setOpen(null)} onEdit={() => setEditing(open)} />}
-    </Frame>
-  );
-}
-
-const SCHEDULE_COLUMNS: readonly Column[] = [
-  { key: 'id', label: 'Schedule' },
-  { key: 'agent', label: 'Agent' },
-  { key: 'trigger', label: 'Fires' },
-  { key: 'status', label: 'Status', render: (value) => <State value={value} /> },
-  { key: 'nextRun', label: 'Next run', render: when },
-  { key: 'lastRun', label: 'Last run', render: when },
-  { key: 'overlap', label: 'Overlap' },
-  { key: 'missed', label: 'Missed' },
-];
-
-function NextTimes({ id }: { id: string }) {
-  const query = useQuery(TOOL, { action: 'scheduleNext', id });
-  const times = ((query.result?.structuredContent ?? null) as { times?: unknown } | null)?.times;
-  if (!Array.isArray(times)) return null;
-  return (
-    <PageCard title={`Next fire times of ${id}`}>
-      {times.length === 0 ? <p className="hint">This schedule has no fire times of its own: it runs on an event, at startup or when triggered.</p> : (
-        <ol className="orch-times">{times.map((time) => <li key={String(time)}>{when(typeof time === 'number' ? time : null)}</li>)}</ol>
+    <>
+      <button type="button" className="btn btn-subtle btn-sm" disabled={disabled || once.busy} aria-busy={once.busy}
+        aria-label={of ? `${label} ${of}` : undefined}
+        onClick={() => (confirm ? setAsking(true) : void go())}>
+        {once.busy && !asking ? `${label}…` : label}
+      </button>
+      {confirm && asking && (
+        <ConfirmDialog title={confirm.title} message={confirm.message} confirmLabel={confirm.confirmLabel}
+          busy={once.busy} onConfirm={() => void go()} onCancel={() => setAsking(false)} />
       )}
+    </>
+  );
+}
+
+/** A list read: a refusal shows the server's text and Retry, never the empty text (SPEC-07 U1). */
+export function Listing({ query, what, empty, rows, degraded = null, keepLastRead = false, children }: {
+  query: ReturnType<typeof useQuery>;
+  what: string;
+  empty: string;
+  rows: (data: unknown) => readonly unknown[];
+  /** Keep the last good list while a later poll fails (review 10-R10 A1): an open drawer stays. */
+  keepLastRead?: boolean;
+  /** Why the rows are shown but not acted on (SPEC-07 U2), or null. */
+  degraded?: string | null;
+  children: (data: unknown) => ReactNode;
+}) {
+  // Shown with rows, with none and with a failed read alike: what is started here would not run.
+  return (
+    <>
+      {/* The line follows the list's own answer: not beside the off panel, even before the overview refreshes. */}
+      {degraded && stateOf(query, {}).state !== 'disabled' && <p className="orch-degraded" role="status">{degraded}</p>}
+      <QueryView query={query} what={what} empty={empty} keepLastRead={keepLastRead} options={{ isEmpty: (data) => rows(data).length === 0 }}>{children}</QueryView>
+    </>
+  );
+}
+
+/** SPEC-07 U2: with no service holding the lease, runs are recorded but not executed. */
+export function useHostDegraded(): string | null {
+  const overview = useQuery(TOOL, { action: 'overview' }, { refreshMs: 15_000 });
+  return hostDegraded(overview.result && !overview.result.isError ? overview.result.structuredContent : null);
+}
+
+
+export const short = (id: string) => id.slice(0, 8);
+export const time = (key: string) => (row: Row) => when(row[key] ?? null);
+
+/** The kill switch: both ways ask first, and it runs once (SPEC-07 U3). */
+function KillSwitch({ on }: { on: boolean }) {
+  const act = useAction();
+  return (
+    <Act label={on ? 'Turn kill switch off' : 'Stop everything'}
+      run={() => act({ action: 'killSwitch', state: on ? 'off' : 'on' })}
+      confirm={on
+        ? { title: 'Turn the kill switch off?', message: 'Queued and scheduled runs start again.', confirmLabel: 'Turn it off' }
+        : { title: 'Stop everything?', message: 'The kill switch stops every running run and starts no new one until it is turned off.', confirmLabel: 'Stop everything' }} />
+  );
+}
+
+/** One upcoming time: the viewer's clock, the schedule's own clock, and a clock change in words; with its day, also when it fires. */
+export function UpcomingItem({ time: at, compact = false, day }: { time: UpcomingTime; compact?: boolean; day?: string }) {
+  return (
+    <li className="orch-upcoming-item" data-schedule={at.scheduleId}>
+      <span>{day && <>{day} </>}<strong>{at.viewerTime}</strong> <span className="hint">your time</span> <span className="mono">{at.scheduleId}</span></span>
+      <span className="mono hint" title={at.utc}>{at.authoritative}</span>
+      {at.dst && <span className="orch-dst"><Badge icon="warning" label={at.dst} tone="warn" /></span>}
+      {!compact && <span className="hint">{day ? [at.trigger, at.policies].filter(Boolean).join(' · ') : at.policies}</span>}
+    </li>
+  );
+}
+
+const NEXT_RUNS = 10;
+
+/**
+ * Review 09-14: the enabled schedules whose fire times the server cannot work out (`unplanned` of
+ * `scheduleUpcoming`), each named with why, as a status note beside the times that are listed. Nothing
+ * when there are none, or from an older server that sends no such field.
+ */
+export function UnplannedNote({ unplanned }: { unplanned: readonly Unplanned[] }) {
+  if (unplanned.length === 0) return null;
+  return (
+    <div className="orch-degraded" role="status" data-field="unplanned">
+      <p>{unplanned.length === 1 ? 'One enabled schedule has no times listed here:' : `${unplanned.length} enabled schedules have no times listed here:`}</p>
+      <ul>{unplanned.map((u) => <li key={u.scheduleId}>{unplannedText(u)}</li>)}</ul>
+    </div>
+  );
+}
+const MINUTE_MS = 60_000;
+
+/**
+ * The one upcoming read (review 09-2 findings 2 to 4): `scheduleUpcoming` without from or to, so the
+ * server answers its default window, now to seven days later, and the query key never changes. That
+ * window always holds the seven days shown, except in a week whose clock goes back an hour (see
+ * `upcomingInWeek`). It is asked again each minute while the tab is visible, and when the page or
+ * the tab is shown again (pages stay mounted while hidden).
+ */
+const UPCOMING_ARGS = { action: 'scheduleUpcoming' } as const;
+
+/**
+ * The upcoming read and `now`, the minute clock the times are trimmed with (`upcomingInWeek`). The
+ * clock is state, not part of the query, so a new minute is not a new read. A failed refresh is shown
+ * as the failure (`stateOf`), never as the earlier answer.
+ */
+export function useUpcoming(): { query: Query; now: number } {
+  const nav = useNavigation();
+  const query = useQuery(TOOL, UPCOMING_ARGS, { refreshMs: MINUTE_MS });
+  const { refetch } = query;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!nav.active) return undefined;
+    const tick = () => { if (document.visibilityState === 'visible') setNow(Date.now()); };
+    const shown = () => { if (document.visibilityState === 'visible') { setNow(Date.now()); void refetch(); } };
+    // Shown again: a read in flight (the first one included) is shared, not asked twice.
+    shown();
+    const timer = window.setInterval(tick, MINUTE_MS);
+    document.addEventListener('visibilitychange', shown);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', shown); };
+  }, [nav.active, refetch]);
+  // A restored answer whose times have all passed is loading until this read returns (review 09-3).
+  const zone = viewerZone();
+  return {
+    query: restoredAsLoading(
+      query,
+      (data) => upcomingInWeek(upcomingOf(data).entries, now, zone).length === 0,
+      (data) => upcomingPassed(upcomingOf(data).entries, now),
+    ),
+    now,
+  };
+}
+
+/**
+ * SPEC-09 09-E: the Overview's next runs from `scheduleUpcoming`, each in your time and on the
+ * schedule's own clock with its description words. A failed read is an error with Try again, never empty.
+ */
+function NextRuns() {
+  const { query, now } = useUpcoming();
+  const zone = viewerZone();
+  const shown = (data: unknown) => upcomingInWeek(upcomingOf(data).entries, now, zone);
+  return (
+    <PageCard title="Next scheduled runs" description={`The next fire times of the enabled schedules in the coming seven days, in your zone (${zone}) and on each schedule's own clock.`}>
+      <QueryView query={query} what="the next scheduled runs" lines={3} options={{ isEmpty: (data) => shown(data).length === 0 && upcomingOf(data).unplanned.length === 0 }}
+        empty={<p className="hint">No enabled schedule fires in the next seven days.</p>}>
+        {(data) => (
+          <>
+            {/* Review 09-14: a schedule the server cannot plan is named; the listed times stay. */}
+            <UnplannedNote unplanned={upcomingOf(data).unplanned} />
+            {shown(data).length === 0 ? <p className="hint">No enabled schedule fires in the next seven days.</p> : (
+              <ol className="orch-upcoming" aria-label="Next scheduled runs">
+                {nextUpcoming(shown(data), NEXT_RUNS, zone).map((t) => <UpcomingItem key={t.key} time={t} day={t.day} />)}
+              </ol>
+            )}
+          </>
+        )}
+      </QueryView>
     </PageCard>
   );
 }
 
-export function SchedulesPage() {
-  const query = useQuery(TOOL, { action: 'schedules' }, { refreshMs: 15_000 });
-  const act = useAction();
-  const [open, setOpen] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
-  const agents = useQuery(TOOL, creating ? { action: 'agents' } : null);
-  const names = agentRows(agents.result?.structuredContent ?? null).filter((row) => row.status !== 'archived').map((row) => String(row.id));
+/** The dashboard (SPEC-07 U8, scenario 12): every figure names the server field it comes from. */
+export function OverviewPage() {
+  const query = useQuery(TOOL, { action: 'overview' }, { refreshMs: 10_000 });
   return (
-    <Frame title="Schedules" about="When agents run. A schedule is its own record; an agent can have several. New schedules are paused.">
-      <PageCard title="Schedules" actions={<button type="button" className="btn btn-sm" onClick={() => setCreating(true)}>New schedule</button>}>
-        <Listing query={query} empty="No schedules yet. Create one with `ax schedule create`.">
-          {(data) => {
-            const rows = scheduleRows(data);
-            return rows.length === 0 ? null : (
-              <SortTable label="Schedules" columns={SCHEDULE_COLUMNS} rows={rows} initial="id" actions={(row) => (
-                <>
-                  <Act label="Next 10" onClick={() => setOpen(String(row.id))} />
-                  <Act label={row.status === 'active' ? 'Pause' : 'Resume'} onClick={() => void act({ action: row.status === 'active' ? 'schedulePause' : 'scheduleResume', id: row.id })} />
-                  <Act label="Run now" onClick={() => void act({ action: 'scheduleTrigger', id: row.id })} />
-                </>
-              )} />
-            );
-          }}
-        </Listing>
-      </PageCard>
-      {creating && (agents.loading ? <Skeleton lines={4} /> : <ScheduleEditor key={names.join(',')} agents={names} onClose={() => setCreating(false)} />)}
-      {open && <NextTimes id={open} />}
+    <Frame title="Overview" about="What runs now, what waits or is blocked, and whether runs can execute here. The figures come from the environment as it answered last.">
+      <QueryView query={query} what="the overview" empty="" lines={6}>
+        {(value) => {
+          const view = overviewFacts(value);
+          const health = healthRows(value);
+          return (
+            <>
+              <PageCard title="Can runs execute?" description="Runs execute only when the module is on, the orchestration service runs, a vendor runtime is found and the kill switch is off."
+                actions={<KillSwitch on={view.killSwitch} />}>
+                <ul className="orch-ready">
+                  {view.readiness.map((item) => (
+                    <li key={item.field} data-field={item.field}>
+                      <Badge icon={item.ok ? 'check' : 'warning'} label={item.label} tone={item.ok ? 'ok' : 'warn'} />
+                      <span>{item.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+              </PageCard>
+              {health && (
+                <PageCard title="Health" description="The health model (SPEC-11): the service lease and its heartbeats, the runtimes, the database and the queue, each from the server's own evidence.">
+                  <ul className="orch-ready" data-testid="orch-health">
+                    {health.map((row) => (
+                      <li key={row.field} data-field={row.field}>
+                        <Badge icon={row.ok ? 'check' : 'warning'} label={row.label} tone={row.ok ? 'ok' : 'warn'} />
+                        <span>{row.value}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </PageCard>
+              )}
+              <PageCard title="Runs" description={view.window ?? 'The environment did not say how many runs these figures count.'}>
+                <dl className="orch-figures">
+                  {view.facts.map((fact) => (
+                    <div key={fact.field} data-field={fact.field} className={fact.tone ? `orch-figure orch-figure--${fact.tone}` : 'orch-figure'}>
+                      <dt>{fact.label}</dt>
+                      <dd>{fact.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </PageCard>
+              <NextRuns />
+            </>
+          );
+        }}
+      </QueryView>
     </Frame>
   );
 }
 
-const RUN_COLUMNS: readonly Column[] = [
-  { key: 'created', label: 'Started', render: when },
+/**
+ * SPEC-07 U8: what a schedule's status is, from the overview: active only
+ * with the kill switch off and a host. The module is on, or the page would not show.
+ */
+export function useTruthfulSchedules() {
+  const overview = useQuery(TOOL, { action: 'overview' }, { refreshMs: 15_000 });
+  const ctx = scheduleContextOf(overview.result && !overview.result.isError ? overview.result.structuredContent : null);
+  // SPEC-09 U7: a schedule that would fire but whose last fire was refused, or whose next fire the
+  // server cannot work out (review 09-13), says why; one the server plans no fire time for is finished
+  // (review 09-12). The designer's "Started by" says the same (review 10-R8 F2).
+  return (rows: readonly Row[]): Row[] => rows.map((row) => ({
+    ...row, enabled: row.status ?? null,
+    status: truthfulScheduleStatus(row, ctx).status,
+  }));
+}
+
+// SPEC-11 U6: the Runs page filters on the server; the table only sorts and pages what came.
+const RUN_COLUMNS: readonly DataColumn<Row>[] = [
+  { key: 'created', label: 'Started', render: time('created') },
   { key: 'agent', label: 'Agent' },
-  { key: 'state', label: 'State', render: (value) => <State value={value} /> },
+  { key: 'state', label: 'State', render: (row) => <State value={row.state} /> },
   { key: 'trigger', label: 'Trigger' },
   { key: 'vendor', label: 'Vendor' },
   { key: 'attempt', label: 'Attempt' },
   { key: 'seconds', label: 'Seconds' },
-  { key: 'costUsd', label: 'Cost', render: (value, row) => cost(value, row.costKind ?? null) },
+  { key: 'costUsd', label: 'Cost', render: (row) => cost(row.costUsd ?? null, row.costKind ?? null) },
   { key: 'error', label: 'Reason' },
 ];
 
-function RunDetail({ id }: { id: string }) {
-  const query = useQuery(TOOL, { action: 'run', id }, { refreshMs: 3_000 });
-  const data = (query.result?.structuredContent ?? null) as { events?: unknown; logs?: unknown } | null;
-  const events = Array.isArray(data?.events) ? (data.events as Record<string, unknown>[]) : [];
-  const logs = Array.isArray(data?.logs) ? (data.logs as Record<string, unknown>[]) : [];
+export function RunDetail({ id }: { id: string }) {
+  const connection = useActiveConnection();
+  const act = useAction();
+  // `readAt`: when the last good read came (0: none yet). `stale`: why a later poll failed while that read stays.
+  // `more`: the server has more log lines after `lastSeq` (SPEC-11 U6: the log comes a page at a time).
+  type View = { id: string; state: string; detail: unknown; events: Record<string, unknown>[]; lines: LogLine[]; lastSeq: number; more: boolean; error: string | null; loaded: boolean; readAt: number; stale: { message: string; at: number } | null };
+  const fresh = (run: string): View => ({ id: run, state: '', detail: null, events: [], lines: [], lastSeq: 0, more: false, error: null, loaded: false, readAt: 0, stale: null });
+  const [view, setView] = useState<View>(() => fresh(id));
+  const [attempt, setAttempt] = useState(0);
+  // Another run in the same place starts from nothing: no lines, state or seq of the run before it.
+  if (view.id !== id) setView(fresh(id));
+  // SPEC-07 U10: one call at a time, only the lines after the last seq, and none once the run has finished.
+  useEffect(() => {
+    if (view.error !== null) return undefined;
+    const call = nextRunCall(id, view.state, view.lastSeq, view.more);
+    if (call === null) return undefined;
+    let live = true;
+    // A poll that fails after a good read keeps the state, events and lines read so far, says why, and
+    // polls on (as QueryView's keepLastRead, review 10-R10 A1); a first read that fails shows the error.
+    const failed = (message: string) => setView((old) => {
+      if (old.id !== id) return old;
+      return old.readAt > 0 ? { ...old, stale: { message, at: old.readAt } } : { ...old, error: message, loaded: true };
+    });
+    const timer = setTimeout(() => {
+      void callTool(connection.id, TOOL, call).then((result) => {
+        if (!live) return;
+        if (result.isError) {
+          failed(result.text || 'The environment refused the call');
+          return;
+        }
+        const data = (result.structuredContent ?? {}) as { run?: { state?: unknown }; events?: unknown; logs?: unknown; logsMore?: unknown };
+        const incoming = Array.isArray(data.logs) ? (data.logs as Record<string, unknown>[]).map((line) => ({ seq: Number(line.seq), text: String(line.text ?? '') })) : [];
+        setView((old) => {
+          if (old.id !== id) return old;
+          const merged = mergeLogs(old.lines, incoming);
+          return {
+            id: old.id,
+            state: typeof data.run?.state === 'string' ? data.run.state : old.state,
+            detail: data,
+            events: Array.isArray(data.events) ? (data.events as Record<string, unknown>[]) : old.events,
+            lines: merged.lines, lastSeq: merged.lastSeq, more: data.logsMore === true,
+            error: null, loaded: true, readAt: Date.now(), stale: null,
+          };
+        });
+      }, (e: unknown) => {
+        if (live) failed(e instanceof Error ? e.message : 'The environment could not be reached');
+      });
+    }, !view.loaded || view.more ? 0 : 3_000);
+    return () => { live = false; clearTimeout(timer); };
+  }, [id, view, attempt, connection.id]);
+  const facts = runDetailFacts(view.detail);
+  const snapshot = (view.detail as { snapshot?: unknown } | null)?.snapshot ?? null;
   return (
-    <PageCard title={`Run ${id.slice(0, 8)}`} description="State changes and output. The output follows the run while it is going.">
-      <ol className="orch-times">
-        {events.map((event) => <li key={String(event.seq)}>{when(typeof event.at === 'number' ? event.at : null)}: {String(event.to).replace(/_/g, ' ')}{event.message ? ` (${String(event.message)})` : ''}</li>)}
-      </ol>
-      <pre className="orch-log" aria-label="Output">{logs.length === 0 ? 'No output.' : logs.map((line) => String(line.text)).join('\n')}</pre>
-    </PageCard>
+    <section aria-label={`Run ${short(id)}`}>
+      <p className="hint">The run's details, state changes and output. The output follows the run until it has finished.</p>
+      {view.error !== null ? (
+        <ErrorState title="This run could not be read" message={view.error}
+          onRetry={async () => { setView((old) => ({ ...old, error: null })); setAttempt((n) => n + 1); }} />
+      ) : !view.loaded ? <Skeleton lines={4} /> : (
+        <>
+          {view.stale && <p className="orch-degraded" role="alert" data-field="stale-read">{staleNote('the run', view.stale.message, new Date(view.stale.at).toLocaleTimeString())}</p>}
+          <p className="hint" data-field="run.state">State: <State value={view.state} /></p>
+          <dl className="orch-facts" aria-label="Run details">
+            {facts.map((fact) => (
+              <div key={fact.field} data-field={fact.field}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>
+            ))}
+          </dl>
+          {replayable(view.state, snapshot) && (
+            <p className="orch-actions">
+              <Act label="Replay" of={`run ${short(id)}`} run={() => act({ action: 'runReplay', id })}
+                confirm={{ title: `Replay run ${short(id)}?`, message: 'A new run starts with the context this run had, without push or deployment permission. A model may still answer differently.', confirmLabel: 'Replay' }} />
+            </p>
+          )}
+          <ol className="orch-times">
+            {view.events.map((event) => <li key={String(event.seq)}>{when(typeof event.at === 'number' ? event.at : null)}: {String(event.to).replace(/_/g, ' ')}{event.message ? ` (${String(event.message)})` : ''}</li>)}
+          </ol>
+          <pre className="orch-log" aria-label="Output">{view.lines.length === 0 ? 'No output.' : view.lines.map((line) => line.text).join('\n')}</pre>
+        </>
+      )}
+    </section>
   );
 }
+
+const RUN_LIMIT = 100;
+
+/** The server filters of the Runs page (SPEC-11 U6): applied with Apply, cleared with Clear. */
+function RunsFilters({ value, onApply }: { value: RunsFilter; onApply: (filter: RunsFilter) => void }) {
+  const [draft, setDraft] = useState<RunsFilter>(value);
+  useEffect(() => setDraft(value), [value]);
+  const problem = runsFilterProblem(draft);
+  const field = (key: keyof RunsFilter, label: string, type = 'text') => (
+    <label className="orch-filter-field">
+      <span>{label}</span>
+      <input className="stg-input" type={type} value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} />
+    </label>
+  );
+  return (
+    <form className="orch-filters" aria-label="Run filters" onSubmit={(event) => { event.preventDefault(); if (!problem) onApply(draft); }}>
+      <label className="orch-filter-field">
+        <span>State</span>
+        <select className="stg-input" value={draft.state} onChange={(event) => setDraft({ ...draft, state: event.target.value })}>
+          <option value="">any</option>
+          {RUN_STATES.map((state) => <option key={state} value={state}>{state.replace(/_/g, ' ')}</option>)}
+        </select>
+      </label>
+      {field('trigger', 'Trigger')}
+      {field('agent', 'Agent')}
+      {field('vendor', 'Vendor')}
+      {field('from', 'From (UTC date)', 'date')}
+      {field('to', 'To (UTC date)', 'date')}
+      {field('query', 'Search id, agent or reason', 'search')}
+      <span className="orch-filter-buttons">
+        <button type="submit" className="btn btn-primary btn-sm" disabled={problem !== null}>Apply filters</button>
+        <button type="button" className="btn btn-subtle btn-sm" onClick={() => onApply(NO_RUNS_FILTER)}>Clear filters</button>
+      </span>
+      {problem && <p className="orch-degraded" role="alert">{problem}</p>}
+    </form>
+  );
+}
+
+/** Older pages of runs, read with the cursor of the page before (SPEC-11 U6). */
+type Older = { key: string; rows: Row[]; cursor: string | null; loading: boolean; error: string | null };
 
 export function RunsPage() {
-  const query = useQuery(TOOL, { action: 'runs', limit: 100 }, { refreshMs: 5_000 });
+  // SPEC-09 U5: the address can name a run to open, or an event or correlation to filter by.
+  const nav = useNavigation();
+  const connection = useActiveConnection();
+  const filter = runsFilterOf(nav.item);
+  const [server, setServer] = useState<RunsFilter>(NO_RUNS_FILTER);
+  const args = { action: 'runs', limit: RUN_LIMIT, ...filter.args, ...runsQueryArgs(server) };
+  const key = JSON.stringify(args);
+  const query = useQuery(TOOL, args, { refreshMs: 5_000 });
+  const first = runsPageOf(query.result && !query.result.isError ? query.result.structuredContent : null);
+  const [older, setOlder] = useState<Older>({ key, rows: [], cursor: null, loading: false, error: null });
+  // Other filters: the older pages of the filters before are dropped.
+  if (older.key !== key) setOlder({ key, rows: [], cursor: null, loading: false, error: null });
+  const nextCursor = older.key === key && (older.rows.length > 0 || older.error !== null) ? older.cursor : first.nextCursor;
+  const loadOlder = () => {
+    if (!nextCursor) return;
+    const shown = first.rows;
+    setOlder((old) => ({ ...old, loading: true, error: null }));
+    void callTool(connection.id, TOOL, { ...args, cursor: nextCursor }).then((result) => {
+      if (result.isError) throw new Error(result.text || 'The environment refused the call');
+      const page = runsPageOf(result.structuredContent);
+      // The first page as it was read is kept with the older pages, so a newer run arriving on the
+      // next poll cannot push a run out between the first page and the older ones.
+      setOlder((old) => (old.key !== key ? old : { key, rows: [...(old.rows.length === 0 ? shown : old.rows), ...page.rows], cursor: page.nextCursor, loading: false, error: null }));
+    }).catch((e: unknown) => {
+      // A failed page is said, never shown as the end of the list.
+      setOlder((old) => (old.key !== key ? old : { ...old, cursor: nextCursor, loading: false, error: e instanceof Error ? e.message : 'The environment could not be reached' }));
+    });
+  };
+  const filtered = filter.label !== null || Object.keys(runsQueryArgs(server)).length > 0;
+  const degraded = useHostDegraded();
   const act = useAction();
-  const [open, setOpen] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState<{ rows: Row[]; clear: () => void } | null>(null);
+  const once = useOnce();
+  const cancelAll = (rows: Row[], clear: () => void) => once.run(async () => {
+    for (const row of rows) await act({ action: 'runCancel', id: row.id });
+    clear();
+    setCancelling(null);
+  });
+  const bulk = (picked: Row[], clear: () => void): BulkAction[] => {
+    const active = picked.filter((row) => CANCELLABLE_RUN_STATES.includes(String(row.state)));
+    return [{
+      id: 'cancel', label: 'Cancel', icon: 'circle-slash', danger: true,
+      blocked: active.length === 0 ? 'None of the selected runs is active' : undefined,
+      onRun: () => setCancelling({ rows: active, clear }),
+    }];
+  };
+  const loaded = (data: unknown): Row[] => {
+    const seen = new Set<string>();
+    return [...runRows(data), ...(older.key === key ? older.rows : [])].filter((row) => !seen.has(row.id) && Boolean(seen.add(row.id)));
+  };
   return (
-    <Frame title="Runs" about="Every run of every agent, newest first. A cost that the runtime did not report is shown as unknown.">
-      <Status />
-      <PageCard title="Runs">
-        <Listing query={query} empty="No runs yet.">
-          {(data) => {
-            const rows = runRows(data);
-            return rows.length === 0 ? null : (
-              <SortTable label="Runs" columns={RUN_COLUMNS} rows={rows} initial="created" actions={(row) => (
-                <>
-                  <Act label="Open" onClick={() => setOpen(String(row.id))} />
-                  {row.state === 'waiting_for_approval' && <Act label="Approve" onClick={() => void act({ action: 'runApprove', id: row.id })} />}
-                  {['queued', 'running', 'pending', 'waiting_for_approval', 'paused'].includes(String(row.state)) && <Act label="Cancel" onClick={() => void act({ action: 'runCancel', id: row.id })} />}
-                  {['failed', 'timed_out', 'interrupted'].includes(String(row.state)) && <Act label="Retry" onClick={() => void act({ action: 'runRetry', id: row.id })} />}
-                </>
-              )} />
-            );
-          }}
+    <Frame title="Runs" about="Every run of every agent, newest first, filtered by the server. A cost that the runtime did not report is shown as unknown.">
+      <PageCard title={filter.label ?? 'Runs'} actions={filter.label ? <button type="button" className="btn btn-subtle btn-sm" onClick={() => nav.setItem(null)}>Show all runs</button> : undefined}>
+        <RunsFilters value={server} onApply={setServer} />
+        <Listing query={query} what="the runs" degraded={degraded} rows={runRows} keepLastRead empty={filtered ? 'No runs match.' : 'No runs yet.'}>
+          {(data) => (
+            <>
+              <DataTable label="Runs" what="runs" rows={loaded(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending
+                rowName={(row) => `run ${short(row.id)} of ${String(row.agent)}`} bulk={bulk}
+                detail={(row) => <RunDetail id={row.id} />}
+                actions={(row) => (
+                  <>
+                    {row.state === 'waiting_for_approval' && <Act label="Approve" of={`run ${short(row.id)}`} run={() => act({ action: 'runApprove', id: row.id })}
+                      confirm={{ title: `Approve the run of ${String(row.agent)}?`, message: 'The run starts with the permissions and budget of its agent.', confirmLabel: 'Approve' }} />}
+                    {CANCELLABLE_RUN_STATES.includes(String(row.state)) && <Act label="Cancel" of={`run ${short(row.id)}`} run={() => act({ action: 'runCancel', id: row.id })}
+                      confirm={{ title: `Cancel the run of ${String(row.agent)}?`, message: 'A running run is stopped; what it already did stays.', confirmLabel: 'Cancel the run' }} />}
+                    {['failed', 'timed_out', 'interrupted'].includes(String(row.state)) && <Act label="Retry" of={`run ${short(row.id)}`} run={() => act({ action: 'runRetry', id: row.id })} />}
+                  </>
+                )} />
+              {older.key === key && older.error !== null && (
+                <p className="orch-degraded" role="alert" data-field="older-runs-error">Older runs could not be read: {older.error}</p>
+              )}
+              {nextCursor && (
+                <p className="orch-more">
+                  <button type="button" className="btn btn-subtle btn-sm" disabled={older.loading} aria-busy={older.loading} onClick={loadOlder}>
+                    {older.loading ? 'Loading older runs…' : 'Load older runs'}
+                  </button>
+                </p>
+              )}
+            </>
+          )}
         </Listing>
       </PageCard>
-      {open && <RunDetail id={open} />}
+      {/* Only while this page shows: a dialog is portaled over the whole app. */}
+      {filter.run && nav.active && (
+        <Dialog title={`Run ${short(filter.run)}`} variant="drawer" onClose={() => nav.setItem(null)}>
+          <RunDetail id={filter.run} />
+        </Dialog>
+      )}
+      {cancelling && (
+        <ConfirmDialog title={`Cancel ${cancelling.rows.length} run${cancelling.rows.length === 1 ? '' : 's'}?`}
+          message="Each active run is stopped; what it already did stays. A run the environment refuses to cancel is named."
+          confirmLabel="Cancel the runs" busy={once.busy}
+          onConfirm={() => void cancelAll(cancelling.rows, cancelling.clear)} onCancel={() => setCancelling(null)} />
+      )}
     </Frame>
   );
 }
 
+const WORKFLOW_COLUMNS: readonly DataColumn<Row>[] = [
+  { key: 'id', label: 'Workflow', search: true },
+  { key: 'name', label: 'Name', search: true },
+  { key: 'nodes', label: 'Nodes' },
+  { key: 'version', label: 'Version', render: (row) => `v${row.version ?? '?'}` },
+];
+
+const WORKFLOW_RUN_COLUMNS: readonly DataColumn<Row>[] = [
+  { key: 'created', label: 'Started', render: time('created') },
+  { key: 'workflow', label: 'Workflow', filter: true, search: true },
+  { key: 'state', label: 'State', filter: true, render: (row) => <State value={row.state} /> },
+  { key: 'progress', label: 'Nodes' },
+  { key: 'waiting', label: 'Waiting for approval' },
+];
+
+/** A workflow open in the designer; `seq` opens it afresh, also the same one again. */
+type OpenWorkflow = { source: string | null; version: number | null; unknownKeys: readonly Problem[]; seq: number };
+
 export function WorkflowsPage() {
+  // Review 10-R8 F3: the address can name a workflow run to open (`run:<id>`, read by its id, also one
+  // older than the newest 30) or a workflow to open in the designer (`workflow:<id>`).
+  const nav = useNavigation();
+  const item = workflowsItemOf(nav.item);
   const flows = useQuery(TOOL, { action: 'workflows' });
   const runs = useQuery(TOOL, { action: 'workflowRuns', limit: 30 }, { refreshMs: 5_000 });
+  const degraded = useHostDegraded();
   const act = useAction();
-  const [editing, setEditing] = useState<{ source: string | null } | null>(null);
-  const sources = new Map<string, string>(
-    (((flows.result?.structuredContent ?? null) as { workflows?: { workflow?: { id?: string } }[] } | null)?.workflows ?? [])
-      .map((entry) => [String(entry.workflow?.id ?? ''), JSON.stringify(entry.workflow, null, 2)]),
-  );
+  const [editing, setEditing] = useState<OpenWorkflow | null>(null);
+  const connection = useActiveConnection();
+  const toast = useToast();
+  // An unsaved canvas is not dropped without a question (review 10-R2 A2): Close, Edit and New ask first.
+  const dirty = useRef(false);
+  const onDirty = useCallback((next: boolean) => { dirty.current = next; }, []);
+  // While a save is on its way the designer is locked, and Close, Edit and New wait for it: it is
+  // not discarded, and its answer closes only the editor that started it (review 10-R4 A1, A2).
+  const [saving, setSaving] = useState(false);
+  const savingNow = useRef(false);
+  savingNow.current = saving;
+  const shownSeq = useRef<number | null>(null);
+  shownSeq.current = editing?.seq ?? null;
+  const [discarding, setDiscarding] = useState<{ next: OpenWorkflow | null } | null>(null);
+  const opened = useRef(0);
+  const open = (next: Omit<OpenWorkflow, 'seq'> | null) => {
+    if (savingNow.current) { toast('err', SAVE_WAIT); return; }
+    const shown = next && { ...next, seq: ++opened.current };
+    if (dirty.current) setDiscarding({ next: shown }); else setEditing(shown);
+  };
+  // Edit reads first, so two clicks can cross: only the answer of the last Edit or New clicked opens,
+  // and a close (Close, Discard, the close after a save) drops an answer still on its way (review 10-R3 A1).
+  const asked = useRef(0);
+  const dropPending = () => { asked.current += 1; };
+  // A stored workflow opens as workflowShow reads it, with the keys ax does not know (SPEC-10 U4): the list leaves them out unsaid.
+  const edit = async (id: string) => {
+    const mine = ++asked.current;
+    try {
+      const result = await callTool(connection.id, TOOL, { action: 'workflowShow', id });
+      if (mine !== asked.current) return;
+      const shown = result.isError ? null : shownWorkflow(result.structuredContent);
+      if (!shown) { toast('err', result.text || `${id} could not be read`); return; }
+      open({ source: JSON.stringify(shown.doc, null, 2), version: shown.version, unknownKeys: shown.unknownKeys });
+    } catch (e) {
+      if (mine !== asked.current) return;
+      toast('err', e instanceof Error ? e.message : `${id} could not be read`);
+    }
+  };
+  const openNew = () => { dropPending(); open({ source: null, version: null, unknownKeys: [] }); };
+  // A workflow named in the address opens once in the designer, as Edit opens it (a failed read says
+  // so); the address then drops it, without a history step, so the same link opens it again.
+  const latest = useRef({ edit, clear: () => nav.replaceItem(null) });
+  latest.current = { edit, clear: () => nav.replaceItem(null) };
+  useEffect(() => {
+    if (!nav.active || !item.workflow) return;
+    void latest.current.edit(item.workflow);
+    latest.current.clear();
+  }, [nav.active, item.workflow]);
+  // The close after a save is for the editor that saved; another one opened since stays.
+  const closeAfterSave = (seq: number) => {
+    if (shownSeq.current !== seq) return;
+    dropPending();
+    setEditing(null);
+  };
+  const editingId = editing?.source ? String((JSON.parse(editing.source) as { id?: unknown }).id ?? '') : null;
+  // When the editor closes (Close, a save, Discard), the focus it had goes to that workflow's Edit, or to
+  // New workflow, never to <body> (review 10-R23 A5).
+  const closedId = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (editing) { closedId.current = editingId; return; }
+    if (closedId.current === undefined) return;
+    const id = closedId.current;
+    closedId.current = undefined;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
+    // Kept-alive pages stay in the document while hidden, and the Schedules page names a schedule's Edit the
+    // same way, so only a button outside a hidden page counts (review 10-R24 A1).
+    const shown = (selector: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(selector))
+      .filter((b) => b.closest('[hidden]') === null);
+    const target = (id ? shown(`button[aria-label="Edit ${CSS.escape(id)}"]`)[0] : undefined)
+      ?? shown('.card-actions button').find((b) => b.textContent === 'New workflow') ?? null;
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    if (document.activeElement !== target) returnWhenEnabled(target, null);
+  }, [editing, editingId]);
+  const [starting, setStarting] = useState<string | null>(null);
+  const runTable = (data: unknown): Row[] => workflowRunRows(data).map((run) => ({
+    id: run.id, workflow: run.workflow, state: run.state, created: run.created,
+    progress: `${run.nodes.filter((node) => node.state === 'completed').length} of ${run.nodes.length} done`,
+    waiting: run.nodes.filter((node) => node.state === 'waiting_for_approval').map((node) => node.node).join(', ') || null,
+  }));
   return (
-    <Frame title="Workflows" about="Several agents in a graph that ax has checked for cycles. Edit the source and see the graph beside it.">
-      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" onClick={() => setEditing({ source: null })}>New workflow</button>}>
-        <Listing query={flows} empty="No workflows yet. Create one with `ax workflow create`.">
-          {(data) => {
-            const rows = workflowRows(data);
-            return rows.length === 0 ? null : (
-              <SortTable label="Workflows" initial="id" rows={rows}
-                columns={[{ key: 'id', label: 'Workflow' }, { key: 'name', label: 'Name' }, { key: 'nodes', label: 'Nodes' }, { key: 'version', label: 'Version', render: (value) => `v${value}` }]}
-                actions={(row) => (
-                  <>
-                    <Act label="Edit" onClick={() => setEditing({ source: sources.get(String(row.id)) ?? null })} />
-                    <Act label="Start" onClick={() => void act({ action: 'workflowStart', id: row.id })} />
-                  </>
-                )} />
-            );
-          }}
+    <Frame title="Workflows" about="Several agents in a graph that ax checks before it stores it. Design it on a canvas, or edit its JSON or YAML source.">
+      <PageCard title="Workflows" actions={<button type="button" className="btn btn-sm" disabled={saving} onClick={openNew}>New workflow</button>}>
+        <Listing query={flows} what="the workflows" degraded={degraded} rows={workflowRows} empty="No workflows yet. Create one with `ax workflow create`.">
+          {(data) => (
+            <DataTable label="Workflows" what="workflows" rows={workflowRows(data)} columns={WORKFLOW_COLUMNS} initialSort="id" rowName={(row) => row.id}
+              actions={(row) => (
+                <>
+                  <Act label="Edit" of={row.id} run={() => edit(row.id)} disabled={saving} />
+                  <button type="button" className="btn btn-subtle btn-sm" aria-label={`Start ${row.id}`} onClick={() => setStarting(row.id)}>Start</button>
+                  <Act label="Delete" of={row.id} run={() => act({ action: 'workflowDelete', id: row.id })}
+                    confirm={{ title: `Delete ${row.id}?`, message: 'The workflow and its versions are removed. It is refused while a run of it is active; its finished runs stay.', confirmLabel: 'Delete' }} />
+                </>
+              )} />
+          )}
         </Listing>
       </PageCard>
-      {editing && <WorkflowEditor key={editing.source ?? 'new'} source={editing.source} onClose={() => setEditing(null)} />}
-      <PageCard title="Workflow runs" description="Each node with its recorded state. An approval node waits for a person.">
-        <Listing query={runs} empty="No workflow runs yet.">
-          {(data) => {
-            const rows = workflowRunRows(data);
-            return rows.length === 0 ? null : (
-              <ul className="orch-flows">
-                {rows.map((run) => (
-                  <li key={run.id}>
-                    <div className="orch-facts">
-                      <strong>{run.workflow}</strong> <State value={run.state} /> <span>{when(run.created)}</span>
-                      {run.state === 'running' && <Act label="Cancel" onClick={() => void act({ action: 'workflowCancel', id: run.id })} />}
-                    </div>
-                    <ol className="orch-nodes">
-                      {run.nodes.map((node) => (
-                        <li key={node.node}>
-                          <span className="mono">{node.node}</span> <State value={node.state} /> <span className="hint">{node.message}</span>
-                          {node.state === 'waiting_for_approval' && <Act label="Approve" onClick={() => void act({ action: 'workflowApprove', id: run.id, node: node.node })} />}
-                        </li>
-                      ))}
-                    </ol>
-                  </li>
-                ))}
-              </ul>
-            );
-          }}
+      {editing && <WorkflowEditor key={editing.seq} source={editing.source} version={editing.version} unknownKeys={editing.unknownKeys}
+        onClose={() => closeAfterSave(editing.seq)} onCancel={() => { dropPending(); open(null); }} onDirty={onDirty} onBusy={setSaving} />}
+      {discarding && (
+        <ConfirmDialog
+          title="Discard the workflow changes?"
+          message={`The changes to ${editingId || 'the new workflow'} are not saved. Discarding them ${discarding.next ? `opens ${discarding.next.source === null ? 'a new workflow' : 'the workflow you chose'}` : 'closes the designer'}; the stored workflows stay as they are.`}
+          confirmLabel="Discard"
+          cancelLabel="Keep editing"
+          onCancel={() => setDiscarding(null)}
+          onConfirm={() => { dropPending(); const next = discarding.next; setDiscarding(null); dirty.current = false; setEditing(next); }}
+        />
+      )}
+      {starting && (
+        <StartDialog title={`Start ${starting}`} label="Start" field="Input" hint="Given to the nodes as {{input}}. Empty is allowed."
+          onStart={(input) => act({ action: 'workflowStart', id: starting, input })} onClose={() => setStarting(null)} />
+      )}
+      {/* Only while this page shows: a dialog is portaled over the whole app. */}
+      {item.run && nav.active && (
+        <Dialog title={`Workflow run ${short(item.run)}`} variant="drawer" onClose={() => nav.setItem(null)}>
+          {/* Review 10-R9 A2: keyed by the run, so a question opened on one run never stays open on another. */}
+          <WorkflowRunView key={item.run} id={item.run} />
+        </Dialog>
+      )}
+      <PageCard title="Workflow runs" description="Open a run to see it on its graph: each node with its live state, read again while the run goes on. Cancel, Approve, Reject and Retry are on the run.">
+        <Listing query={runs} what="the workflow runs" degraded={degraded} rows={workflowRunRows} keepLastRead empty="No workflow runs yet.">
+          {(data) => (
+            <DataTable label="Workflow runs" what="workflow runs" rows={runTable(data)} columns={WORKFLOW_RUN_COLUMNS} initialSort="created" initialDescending limit={30}
+              rowName={(row) => `${String(row.workflow)} run ${short(row.id)}`}
+              detail={(row) => <WorkflowRunView key={row.id} id={row.id} />}
+              actions={(row) => row.state === 'running' ? (
+                <Act label="Cancel" of={`${String(row.workflow)} run ${short(row.id)}`} run={() => act({ action: 'workflowCancel', id: row.id })}
+                  confirm={{ title: `Cancel this run of ${String(row.workflow)}?`, message: 'Its running nodes are stopped and no further node starts.', confirmLabel: 'Cancel the run' }} />
+              ) : null} />
+          )}
         </Listing>
       </PageCard>
     </Frame>
   );
 }
+
+const AUDIT_LIMIT = 200;
+
+const AUDIT_COLUMNS: readonly DataColumn<Row>[] = [
+  { key: 'at', label: 'At', render: time('at') },
+  { key: 'actor', label: 'Who', filter: true, search: true },
+  { key: 'action', label: 'Action', filter: true, search: true },
+  { key: 'subject', label: 'Subject', search: true },
+  { key: 'detail', label: 'Detail', search: true },
+];
+
+/** The audit trail (SPEC-07 U11): who changed, started or stopped what. */
+export function AuditPage() {
+  const query = useQuery(TOOL, { action: 'audit', limit: AUDIT_LIMIT }, { refreshMs: 15_000 });
+  return (
+    <Frame title="Audit trail" about="Every change, start, stop and refusal, newest first, with who did it. Details were redacted when they were written.">
+      <PageCard title="Audit trail">
+        <Listing query={query} what="the audit trail" rows={auditRows} empty="The audit trail is empty.">
+          {(data) => (
+            <DataTable label="Audit trail" what="entries" rows={auditRows(data)} columns={AUDIT_COLUMNS} initialSort="at" initialDescending limit={AUDIT_LIMIT}
+              rowName={(row) => `${String(row.action)} ${String(row.subject)}`} />
+          )}
+        </Listing>
+      </PageCard>
+    </Frame>
+  );
+}
+
+const AMOUNT_FIELDS: readonly { key: 'maxRuns' | 'maxCostUsd' | 'perRunDefaultUsd'; label: string; hint: string }[] = [
+  { key: 'maxRuns', label: 'Runs', hint: 'Runs started in the period.' },
+  { key: 'maxCostUsd', label: 'Cost (USD)', hint: 'Reported cost of finished runs plus what running ones reserved, in the period.' },
+  { key: 'perRunDefaultUsd', label: 'Per-run default (USD)', hint: 'Reserved for a run whose agent sets no cost cap. Without one, such a run under a cost limit cannot be approved.' },
+];
+
+const SCOPE_HINTS: Record<string, string> = {
+  project: 'Every run of this project.',
+  agent: 'The runs of one agent.',
+  schedule: 'The runs one schedule starts.',
+  workflow: 'The runs of every run of one workflow.',
+  vendor: 'The runs on one vendor (runtime).',
+  installation: 'Every run on this machine, set in its ~/.ax/config.json.',
+};
+
+const USAGE_COLUMNS: readonly DataColumn<BudgetUsageRow>[] = [
+  { key: 'limit', label: 'Limit' },
+  { key: 'kind', label: 'Kind', render: (row) => <Badge icon={row.kind === 'hard' ? 'lock' : 'info'} label={row.kind} tone={row.kind === 'hard' ? 'ok' : 'warn'} /> },
+  { key: 'used', label: 'Used' },
+  { key: 'remaining', label: 'Remaining' },
+];
+
+const AGENT_COST_COLUMNS: readonly DataColumn<Row>[] = [
+  { key: 'id', label: 'Agent', search: true },
+  { key: 'cost', label: 'Cost, every attempt' },
+];
+
+/** What each limit can promise and how much of it is used, and the cost per agent (SPEC-11 U2, U3, U4). */
+function BudgetUse({ value }: { value: unknown }) {
+  const view = budgetView(value);
+  const agents = agentRows({ agents: view.agents });
+  return (
+    <div className="orch-budget-use" data-field="budget-use">
+      {view.errors.length > 0 && (
+        <div className="orch-degraded" role="alert" data-field="budget-unreadable">
+          {view.errors.map((error) => (
+            <p key={error.file + error.raw}>
+              The limits in {error.file} cannot be read ({error.error}); stored value: <code>{error.raw}</code>.
+            </p>
+          ))}
+          <p>Every run needs approval and none can be approved until they are saved again or removed below.</p>
+        </div>
+      )}
+      <DataTable label="Limit use" what="limits" rows={view.usage} columns={USAGE_COLUMNS} initialSort="limit" rowName={(row) => row.limit} />
+      <p className="admin-field-hint">Hard: checked before each run starts, with a reservation for money. Estimate: checked after the run, against the cost the runtime reported. Periods are calendar periods in UTC.</p>
+      <DataTable label="Cost per agent" what="agents" rows={agents} columns={AGENT_COST_COLUMNS} initialSort="id" rowName={(row) => row.id} />
+    </div>
+  );
+}
+
+const amountText = (value: number | null, usd: boolean): string => (value === null ? '-' : usd ? '$' + value.toFixed(2) : String(value));
+
+/** The form that adds a limit, or changes one (`editing`: its scope, target and period stay). */
+function LimitEditor({ editing, onDone }: { editing: ScopedLimit | null; onDone: () => void }) {
+  const act = useAction();
+  const once = useOnce();
+  const [form, setForm] = useState<LimitForm>(() => limitForm(editing));
+  const [asking, setAsking] = useState(false);
+  const { body, problems } = limitBody(form);
+  const set = (patch: Partial<LimitForm>) => setForm((old) => ({ ...old, ...patch }));
+  const name = limitName({ scope: form.scope, target: form.target.trim() || null, period: form.period });
+  const amounts = body === null ? '' : AMOUNT_FIELDS.map((field) => `${field.label}: ${body[field.key] ?? 'none'}`).join('; ');
+  return (
+    <form className="orch-limits" data-field="budget-limit-editor" onSubmit={(event) => { event.preventDefault(); if (body) setAsking(true); }}>
+      <label className="admin-field">
+        <span className="admin-field-label">Scope</span>
+        <select className="settings-input" aria-label="Scope" value={form.scope} disabled={editing !== null}
+          onChange={(event) => set({ scope: event.target.value, target: scopeNeedsTarget(event.target.value) ? form.target : '' })}>
+          {LIMIT_SCOPES.map((scope) => <option key={scope} value={scope}>{scope}</option>)}
+        </select>
+        <span className="admin-field-hint">{SCOPE_HINTS[form.scope] ?? ''}</span>
+      </label>
+      {scopeNeedsTarget(form.scope) && (
+        <label className="admin-field">
+          <span className="admin-field-label">Target</span>
+          <input className="settings-input" aria-label="Target" value={form.target} disabled={editing !== null} placeholder={`${form.scope} id`}
+            onChange={(event) => set({ target: event.target.value })} />
+          <span className="admin-field-hint">The id of the {form.scope}.</span>
+        </label>
+      )}
+      <label className="admin-field">
+        <span className="admin-field-label">Period</span>
+        <select className="settings-input" aria-label="Period" value={form.period} disabled={editing !== null} onChange={(event) => set({ period: event.target.value })}>
+          {LIMIT_PERIODS.map((period) => <option key={period} value={period}>{period === 'week' ? 'week (ISO, from Monday)' : period === 'month' ? 'month (calendar)' : 'day'}</option>)}
+        </select>
+        <span className="admin-field-hint">Calendar periods in UTC.</span>
+      </label>
+      {AMOUNT_FIELDS.map((field) => (
+        <label key={field.key} className="admin-field">
+          <span className="admin-field-label">{field.label}</span>
+          <input className="settings-input" aria-label={field.label} inputMode="decimal" value={form[field.key]} placeholder="none"
+            onChange={(event) => set({ [field.key]: event.target.value })} />
+          <span className="admin-field-hint">{field.hint}</span>
+        </label>
+      ))}
+      {problems.length > 0 && <ul className="orch-problems" role="alert">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
+      <div className="admin-actions">
+        <button type="submit" className="btn btn-sm" disabled={!body || once.busy}>{editing ? 'Save limit' : 'Add limit'}</button>
+        <button type="button" className="btn btn-subtle btn-sm" disabled={once.busy} onClick={onDone}>Cancel</button>
+      </div>
+      {asking && body && (
+        <ConfirmDialog title={editing ? `Change the limit ${name}?` : `Add the limit ${name}?`} message={`${amounts}. A run that would exceed it is not started.`}
+          confirmLabel={editing ? 'Save limit' : 'Add limit'} busy={once.busy}
+          onConfirm={() => void once.run(async () => { const done = await act({ action: 'limitsSet', body }); setAsking(false); if (done) onDone(); })}
+          onCancel={() => setAsking(false)} />
+      )}
+    </form>
+  );
+}
+
+type LimitRow = { id: string; name: string; runs: string; cost: string; perRun: string; source: string };
+
+/** The limits per scope and period (SPEC-11 U3): listed, added, changed and removed. */
+function LimitsList({ value }: { value: unknown }) {
+  const act = useAction();
+  const once = useOnce();
+  const view = budgetView(value);
+  const [editing, setEditing] = useState<ScopedLimit | 'new' | null>(null);
+  const [removing, setRemoving] = useState<ScopedLimit | null>(null);
+  const rows: LimitRow[] = view.limits.map((limit) => ({
+    id: `${limit.scope}/${limit.target ?? ''}/${limit.period}`, name: limitName(limit), runs: amountText(limit.maxRuns, false),
+    cost: amountText(limit.maxCostUsd, true), perRun: amountText(limit.perRunDefaultUsd, true), source: limit.source,
+  }));
+  const byId = new Map(view.limits.map((limit) => [`${limit.scope}/${limit.target ?? ''}/${limit.period}`, limit]));
+  const columns: DataColumn<LimitRow>[] = [
+    { key: 'name', label: 'Limit', search: true },
+    { key: 'runs', label: 'Runs' },
+    { key: 'cost', label: 'Cost' },
+    { key: 'perRun', label: 'Per-run default' },
+    { key: 'source', label: 'Stored in' },
+    {
+      key: 'actions', label: 'Actions', render: (row) => {
+        const limit = byId.get(row.id);
+        if (!limit) return null;
+        // A limit of before 11-B is moved into the settings by the next read; it is changed there.
+        const stored = limit.source === 'ax.json' || limit.source === 'config.json';
+        return stored ? (
+          <span className="admin-actions">
+            <button type="button" className="btn btn-subtle btn-sm" aria-label={`Change ${row.name}`} disabled={once.busy} onClick={() => setEditing(limit)}>Change</button>
+            <button type="button" className="btn btn-subtle btn-sm" aria-label={`Remove ${row.name}`} disabled={once.busy} onClick={() => setRemoving(limit)}>Remove</button>
+          </span>
+        ) : <span className="admin-field-hint">moved into the settings on the next read</span>;
+      },
+    },
+  ];
+  return (
+    <div data-field="budget-limits">
+      {rows.length === 0
+        ? <p className="admin-field-hint">No limits are set. Runs are not limited per period.</p>
+        : <DataTable label="Limits" what="limits" rows={rows} columns={columns} initialSort="name" rowName={(row) => row.name} />}
+      {editing === null && (
+        <div className="admin-actions">
+          <button type="button" className="btn btn-sm" onClick={() => setEditing('new')}>Add a limit</button>
+        </div>
+      )}
+      {editing !== null && (
+        <LimitEditor key={editing === 'new' ? 'new' : `${editing.scope}/${editing.target ?? ''}/${editing.period}`}
+          editing={editing === 'new' ? null : editing} onDone={() => setEditing(null)} />
+      )}
+      {view.errors.length > 0 && (
+        <div className="admin-actions">
+          {[...new Set(view.errors.map((error) => error.file))].map((file) => {
+            const scope = file === 'config.json' ? 'installation' : 'project';
+            return (
+              <button key={file} type="button" className="btn btn-subtle btn-sm" disabled={once.busy}
+                onClick={() => void once.run(async () => { await act({ action: 'limitsSet', body: { scope, clear: true } }); })}>
+                Clear the {scope} limits and what cannot be read in {file}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {removing && (
+        <ConfirmDialog title={`Remove the limit ${limitName(removing)}?`} message="Runs are no longer checked against it." confirmLabel="Remove limit" busy={once.busy}
+          onConfirm={() => void once.run(async () => { await act({ action: 'limitsSet', body: removeBody(removing) }); setRemoving(null); })}
+          onCancel={() => setRemoving(null)} />
+      )}
+    </div>
+  );
+}
+
+/** The limits per scope and period (SPEC-07 U11, SPEC-11 U3) with their use (SPEC-11 U4). */
+export function BudgetsPage() {
+  const query = useQuery(TOOL, { action: 'limits' });
+  return (
+    <Frame title="Budgets" about="How many runs, and how much money, may be spent per calendar period in UTC: for the project, an agent, a schedule, a workflow, a vendor or the whole machine. Every limit that applies to a run binds it.">
+      <PageCard title="Use" description="What each limit can promise, how much of it is used now, and what each agent cost. An unknown cost is never shown as $0.00.">
+        <QueryView query={query} what="the budget use" empty="" lines={3}>
+          {(value) => <BudgetUse value={value} />}
+        </QueryView>
+      </PageCard>
+      <PageCard title="Limits" description="Changing them needs the operator role. The environment checks them before each run starts; the narrowest limit that refuses a run is named.">
+        <QueryView query={query} what="the limits" empty="" lines={3}>
+          {(value) => <LimitsList value={value} />}
+        </QueryView>
+      </PageCard>
+    </Frame>
+  );
+}
+
+const WORKER_COLUMNS: readonly DataColumn<Row>[] = [
+  { key: 'id', label: 'Worker', search: true },
+  { key: 'system', label: 'System' },
+  { key: 'orchestration', label: 'Orchestration', render: (row) => <Badge icon={row.orchestration === 'on' ? 'check' : 'circle-slash'} label={String(row.orchestration)} tone={row.orchestration === 'on' ? 'ok' : 'warn'} /> },
+  { key: 'runtimes', label: 'Runtimes' },
+  { key: 'isolation', label: 'Isolation' },
+];
 
 export function WorkersPage() {
   const query = useQuery(TOOL, { action: 'workers' }, { refreshMs: 10_000 });
-  const data = (query.result?.structuredContent ?? null) as { workers?: unknown } | null;
-  const workers = Array.isArray(data?.workers) ? (data.workers as Record<string, unknown>[]) : [];
+  const workersOf = (value: unknown): Row[] => {
+    const data = (value ?? null) as { workers?: unknown } | null;
+    const workers = Array.isArray(data?.workers) ? (data.workers as Record<string, unknown>[]) : [];
+    return workers.map((worker) => {
+      const runtimes = Array.isArray(worker.runtimes) ? (worker.runtimes as Record<string, unknown>[]) : [];
+      return {
+        id: String(worker.id), system: `${String(worker.os)} ${String(worker.arch)}`,
+        orchestration: worker.orchestrationEnabled === true ? 'on' : 'off',
+        runtimes: runtimes.length === 0 ? 'none found' : runtimes.map((runtime) => `${String(runtime.vendor)} ${String(runtime.version ?? '')}`.trim()).join(', '),
+        isolation: Array.isArray(worker.isolation) ? worker.isolation.join(', ') : '-',
+      };
+    });
+  };
   return (
-    <Frame title="Workers" about="What can execute runs. Today that is the machine that runs ax; remote workers are not available yet.">
+    <Frame title="Workers" about="What can execute runs. Today that is the orchestration service of this environment; remote workers are not available yet.">
       <PageCard title="Workers">
-        {query.loading ? <Skeleton lines={3} /> : workers.length === 0 ? <PageEmpty title="No worker reported" /> : (
-          <table className="stg-table orch-table" aria-label="Workers">
-            <thead><tr><th scope="col">Worker</th><th scope="col">System</th><th scope="col">Orchestration</th><th scope="col">Runtimes</th><th scope="col">Isolation</th></tr></thead>
-            <tbody>
-              {workers.map((worker) => {
-                const runtimes = Array.isArray(worker.runtimes) ? (worker.runtimes as Record<string, unknown>[]) : [];
-                return (
-                  <tr key={String(worker.id)}>
-                    <th scope="row">{String(worker.id)}</th>
-                    <td>{String(worker.os)} {String(worker.arch)}</td>
-                    <td><Badge icon={worker.orchestrationEnabled === true ? 'check' : 'circle-slash'} label={worker.orchestrationEnabled === true ? 'on' : 'off'} tone={worker.orchestrationEnabled === true ? 'ok' : 'warn'} /></td>
-                    <td>{runtimes.length === 0 ? 'none found' : runtimes.map((runtime) => `${String(runtime.vendor)} ${String(runtime.version ?? '')}`.trim()).join(', ')}</td>
-                    <td>{Array.isArray(worker.isolation) ? worker.isolation.join(', ') : '-'}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
+        <QueryView query={query} what="the workers" lines={3} empty="">
+          {(value) => {
+            const isolation = ((value ?? null) as { isolation?: { text?: unknown } } | null)?.isolation;
+            const host = workerHost(value);
+            const rows = workersOf(value);
+            return (
+              <>
+                <p className="hint" data-field="host">Host: {host}{host === 'absent' ? '. Runs are recorded but not executed until the orchestration service runs.' : ''}</p>
+                <p className="hint" data-field="isolation">{typeof isolation?.text === 'string' ? `Isolation: ${isolation.text}` : 'Isolation: not reported'}</p>
+                {rows.length > 0 && <DataTable label="Workers" what="workers" rows={rows} columns={WORKER_COLUMNS} initialSort="id" rowName={(row) => row.id} />}
+              </>
+            );
+          }}
+        </QueryView>
       </PageCard>
     </Frame>
   );
+}
+
+/** Where a capability's state comes from: a documentation link, or the recorded run. */
+function Source({ source }: { source: string | null }) {
+  const link = sourceLink(source);
+  if (!link) return null;
+  return link.href
+    ? <a className="hint" href={link.href} target="_blank" rel="noopener noreferrer">source: {link.label}</a>
+    : <span className="hint">source: {link.label}</span>;
 }
 
 function Capability({ state }: { state: string }) {
@@ -370,46 +996,42 @@ function Capability({ state }: { state: string }) {
 
 export function VendorsPage() {
   const query = useQuery(TOOL, { action: 'vendors' });
-  const [open, setOpen] = useState<string | null>(null);
   return (
     <Frame title="Vendors" about="What ax can do with each vendor. A cell says supported only when there is a named source for it; everything else is not yet verified.">
       <PageCard title="Vendors">
-        <Listing query={query} empty="No vendor matrix.">
+        <Listing query={query} what="the vendor matrix" rows={(data) => vendorRows(data).vendors} empty="No vendor matrix.">
           {(data) => {
             const { capabilities, vendors } = vendorRows(data);
-            if (vendors.length === 0) return null;
-            const selected = vendors.find((vendor) => vendor.id === open);
+            const rows: Row[] = vendors.map((vendor) => ({
+              id: vendor.id, name: vendor.name, configuration: vendor.configuration, runtime: vendor.runtime,
+              adapter: vendor.adapter ? 'yes' : 'no', installed: vendor.installed ?? (vendor.adapter ? 'not found' : 'not probed'),
+            }));
+            const columns: readonly DataColumn<Row>[] = [
+              { key: 'name', label: 'Vendor', search: true },
+              { key: 'configuration', label: 'Agent files', filter: true, render: (row) => <Capability state={String(row.configuration)} /> },
+              { key: 'runtime', label: 'Running agents', filter: true, render: (row) => <Capability state={String(row.runtime)} /> },
+              { key: 'adapter', label: 'Adapter', filter: true },
+              { key: 'installed', label: 'On this machine' },
+            ];
             return (
-              <>
-                <div className="orch-scroll">
-                  <table className="stg-table orch-table" aria-label="Vendors">
-                    <thead><tr><th scope="col">Vendor</th><th scope="col">Agent files</th><th scope="col">Running agents</th><th scope="col">Adapter</th><th scope="col">On this machine</th><th scope="col"><span className="sr-only">Details</span></th></tr></thead>
-                    <tbody>
-                      {vendors.map((vendor) => (
-                        <tr key={vendor.id}>
-                          <th scope="row">{vendor.name}</th>
-                          <td><Capability state={vendor.configuration} /></td>
-                          <td><Capability state={vendor.runtime} /></td>
-                          <td>{vendor.adapter ? 'yes' : 'no'}</td>
-                          <td>{vendor.installed ?? (vendor.adapter ? 'not found' : 'not probed')}</td>
-                          <td className="orch-actions"><Act label="Capabilities" onClick={() => setOpen(vendor.id)} /></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {selected && (
-                  <section aria-label={`Capabilities of ${selected.name}`}>
-                    <h3>{selected.name}</h3>
-                    {selected.notes && <p className="hint">{selected.notes}</p>}
-                    <ul className="orch-caps">
-                      {capabilities.map((capability) => (
-                        <li key={capability}><span>{capabilityLabel(capability)}</span> <Capability state={selected.capabilities[capability] ?? 'not_verified'} /></li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
-              </>
+              <DataTable label="Vendors" what="vendors" rows={rows} columns={columns} initialSort="name" rowName={(row) => String(row.name)}
+                detail={(row) => {
+                  const vendor = vendors.find((entry) => entry.id === row.id);
+                  if (!vendor) return null;
+                  return (
+                    <section aria-label={`Capabilities of ${vendor.name}`}>
+                      {vendor.notes && <p className="hint">{vendor.notes}</p>}
+                      <ul className="orch-caps">
+                        {capabilities.map((capability) => (
+                          <li key={capability}>
+                            <span>{capabilityLabel(capability)}</span>
+                            <span><Capability state={vendor.capabilities[capability] ?? 'not_verified'} /> <Source source={vendor.sources[capability] ?? null} /></span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  );
+                }} />
             );
           }}
         </Listing>

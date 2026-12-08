@@ -35,26 +35,29 @@
       "name": "Claude Code",
       "versions": "*",
       "candidateLocation": ".claude/agents/",
-      "locationVerified": true,
+      "locationVerified": false,
       "adapter": true,
-      "configuration": "partial",
+      "configuration": "not_verified",
       "runtime": "not_verified",
+      "enforcement": {
+        "tools": "claimed, not verified"
+      },
       "capabilities": {
         "nativeCustomAgents": {
-          "state": "supported",
-          "source": "Observed 2026-11-29: Claude Code loaded .claude/agents/*.md from this repository (frontmatter name, description, tools, model, maxTurns; body as instructions)."
+          "state": "not_verified",
+          "source": null
         },
         "subagents": {
-          "state": "supported",
-          "source": "Observed 2026-11-29: Claude Code loaded .claude/agents/*.md from this repository (frontmatter name, description, tools, model, maxTurns; body as instructions)."
+          "state": "not_verified",
+          "source": null
         },
         "configImport": {
-          "state": "supported",
-          "source": "Observed 2026-11-29: Claude Code loaded .claude/agents/*.md from this repository (frontmatter name, description, tools, model, maxTurns; body as instructions)."
+          "state": "not_verified",
+          "source": null
         },
         "configExport": {
-          "state": "supported",
-          "source": "Observed 2026-11-29: Claude Code loaded .claude/agents/*.md from this repository (frontmatter name, description, tools, model, maxTurns; body as instructions)."
+          "state": "not_verified",
+          "source": null
         },
         "headlessExecution": {
           "state": "not_verified",
@@ -73,12 +76,12 @@
           "source": null
         },
         "modelSelection": {
-          "state": "supported",
-          "source": "Observed 2026-11-29: Claude Code loaded .claude/agents/*.md from this repository (frontmatter name, description, tools, model, maxTurns; body as instructions)."
+          "state": "not_verified",
+          "source": null
         },
         "toolRestrictions": {
-          "state": "partial",
-          "source": "Observed 2026-11-29: Claude Code loaded .claude/agents/*.md from this repository (frontmatter name, description, tools, model, maxTurns; body as instructions). The tools list is honoured by the vendor; ax does not enforce it."
+          "state": "not_verified",
+          "source": null
         },
         "permissionEnforcement": {
           "state": "not_verified",
@@ -117,7 +120,7 @@
           "source": null
         }
       },
-      "notes": "Execution flags used by the adapter (claude -p, --output-format json, --max-turns, --allowedTools, --disallowedTools, --append-system-prompt) are not verified by a recorded run."
+      "notes": "Not verified: the adapter's execution flags (claude -p, --output-format json, --append-system-prompt-file, --max-turns, --allowedTools, --disallowedTools, --model, prompt on stdin) wait for a recorded run (evidence/record-claude.sh). Observed on 2026-11-29, not yet a source of the required form: Claude Code loaded .claude/agents/*.md from this repository (front matter name, description, tools, model, maxTurns; body as instructions). The tool lists are passed to Claude Code, which applies them; ax does not enforce them."
     },
     {
       "id": "copilot",

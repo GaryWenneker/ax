@@ -86,7 +86,7 @@ pub async fn sync(
         .iter()
         .find(|id| !selected.iter().any(|record| &record.definition.id == *id))
     {
-        return Err(Error::NotFound(missing.clone()));
+        return Err(Error::not_found("agent", missing.clone()));
     }
     let mut items = Vec::new();
     for record in selected {

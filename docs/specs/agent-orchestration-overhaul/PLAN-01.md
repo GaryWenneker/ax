@@ -32,7 +32,7 @@ Plan id in ax: `aoo-plan-01`. Depends on: nothing. Status: **delivered for revie
 - [ ] **AOO-01-11** Spec and plans stored in ax as **draft** revisions (spec plus 12 plans under it), and findings stored as memories with trigger names.
   - *Acceptance:* `ax spec agent-orchestration-overhaul` prints the spec. `ax recall --cue aoo-handoff` returns the handoff memory.
   - *Status:* **done in this session's ax database only**. That database lives in a disposable cloud container and is not the owner's ax. [store-in-ax.sh](store-in-ax.sh) replays the same commands on the owner's machine. The box stays open until that replay is run there.
-- [ ] **AOO-01-12** The owner approves SPEC.md and PLAN-02.
+- [x] **AOO-01-12** The owner approves SPEC.md and PLAN-02. Approved on 2026-12-08.
   - *Acceptance:* the owner's own words are recorded in PLANS.md "Checkpoint".
   - *Status:* **open.**
 

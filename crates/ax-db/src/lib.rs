@@ -105,6 +105,9 @@ where
                     && attempt + 1 < MAX_ATTEMPTS
                     && started.elapsed() < budget =>
             {
+                // Counted for the health model (SPEC-11 U5); a schema
+                // retry (code 17) is not a busy error and is not counted.
+                ax_utils::sqlite_busy::note(&e.to_string());
                 let backoff = Duration::from_millis(40 * (attempt as u64 + 1).min(25));
                 tokio::time::sleep(backoff).await;
             }

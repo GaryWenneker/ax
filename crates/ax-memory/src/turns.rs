@@ -367,7 +367,8 @@ pub async fn link_turn_conversations(
         return Ok(0);
     }
     write_backup(backup_dir, "turn-conversation-link", now_ms, &originals)?;
-    let mut tx = pool.begin().await.map_err(db_err)?;
+    // BEGIN IMMEDIATE: see `prune_turns`.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
     let mut changed = 0;
     for (id, body) in &updates {
         let result = sqlx::query("UPDATE memories SET body = ? WHERE id = ? AND kind = ?")
@@ -795,7 +796,11 @@ pub async fn prune_turns(
         return Ok(0);
     }
     write_backup(backup_dir, "turn-memories", now_ms, &expired)?;
-    let mut tx = pool.begin().await.map_err(db_err)?;
+    // The UPDATE fires the `memories_fts` triggers. On a connection that has
+    // not used that FTS5 table yet, opening it reads before the write, so a
+    // deferred transaction cannot upgrade to the write lock while another
+    // connection writes ("database is locked" at once). BEGIN IMMEDIATE waits.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_err)?;
     let mut archived = 0;
     for row in &expired {
         let result = sqlx::query(

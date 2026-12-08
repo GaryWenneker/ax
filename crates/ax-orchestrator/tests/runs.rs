@@ -28,7 +28,8 @@ async fn fixture(agent: serde_json::Value) -> Fixture {
     let global = open("global.db").await.unwrap();
     let pool = open("ax.db").await.unwrap();
     let registry = Registry::new(global, Some(pool.clone()))
-        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
+        .with_runtime("mock");
     let definition: AgentDefinition = serde_json::from_value(agent).unwrap();
     let id = definition.id.clone();
     registry
@@ -46,7 +47,7 @@ async fn fixture(agent: serde_json::Value) -> Fixture {
 fn open_agent() -> serde_json::Value {
     json!({ "id": "worker", "name": "Worker", "vendor": "mock",
             "permissions": { "filesystem": "write", "network": "any", "gitCommit": true,
-                             "gitPush": true, "deploy": true } })
+                             "gitPush": true, "deploy": true }, "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } })
 }
 
 fn manual(agent: &str) -> NewRun {
@@ -110,7 +111,7 @@ async fn a_run_goes_from_queued_to_completed_with_its_log_and_snapshot() {
     assert_eq!(run.state, RunState::Queued);
     assert_eq!(run.cost_usd, None);
     let runtime = shell(
-        "echo \"hello $AX_AGENT_ID: $AX_PROMPT\"; echo warn 1>&2",
+        "echo \"hello $AX_AGENT_ID: $(cat)\"; echo warn 1>&2",
         Enforced::default(),
     );
     let done = exec::work_once(&f.registry, &options(&f), Some(&runtime))
@@ -309,11 +310,14 @@ async fn an_agent_that_requires_approval_waits_for_a_person() {
         .unwrap()
         .is_none());
     assert_eq!(
-        runs::approve(&f.pool, &run.id, "gary").await.unwrap().state,
+        runs::approve(&f.pool, &run.id, "gary", &Default::default())
+            .await
+            .unwrap()
+            .state,
         RunState::Queued
     );
     assert!(matches!(
-        runs::approve(&f.pool, &run.id, "gary").await,
+        runs::approve(&f.pool, &run.id, "gary", &Default::default()).await,
         Err(Error::InvalidTransition { .. })
     ));
 }
@@ -360,7 +364,7 @@ async fn one_claim_wins_and_a_stale_worker_cannot_write() {
         Err(Error::StaleWorker(_))
     ));
     assert_eq!(
-        runs::retry(&f.pool, &run.id, "again", 0)
+        runs::retry(&f.pool, &run.id, "again", 0, &Default::default())
             .await
             .unwrap()
             .attempt,
@@ -389,7 +393,7 @@ async fn a_schedule_fires_once_per_fire_time_and_skips_while_a_run_is_going() {
         .await
         .unwrap()
         .is_empty());
-    let resumed = schedule::set_enabled(&f.pool, "tick", true, "gary")
+    let resumed = schedule::set_enabled(&f.registry, "tick", true, "gary")
         .await
         .unwrap();
     let due = resumed.next_run_at.unwrap();
@@ -412,7 +416,7 @@ async fn a_schedule_fires_once_per_fire_time_and_skips_while_a_run_is_going() {
         .next_run_at
         .unwrap();
     assert_eq!(next, due + 120_000);
-    let paused = schedule::set_enabled(&f.pool, "tick", false, "gary")
+    let paused = schedule::set_enabled(&f.registry, "tick", false, "gary")
         .await
         .unwrap();
     assert!(paused.next_run_at.is_none());
@@ -435,7 +439,7 @@ async fn missed_fire_times_follow_the_policy_and_catch_up_is_bounded() {
         schedule.missed = missed;
         schedule.overlap = Overlap::Queue;
         schedule::save(&f.registry, schedule, "gary").await.unwrap();
-        let due = schedule::set_enabled(&f.pool, "tick", true, "gary")
+        let due = schedule::set_enabled(&f.registry, "tick", true, "gary")
             .await
             .unwrap()
             .next_run_at
@@ -450,6 +454,61 @@ async fn missed_fire_times_follow_the_policy_and_catch_up_is_bounded() {
             .next_run_at
             .unwrap();
         assert!(next > later && next <= later + 60_000, "{missed:?}");
+    }
+}
+
+/// SPEC-09 U7 (G21): the catch-up fire times of one tick are queued behind
+/// each other, so with overlap `skip` (or `replace`) a later catch-up time
+/// is neither skipped nor cancelled by the run an earlier one just created.
+#[tokio::test]
+async fn catch_up_fires_are_not_skipped_or_cancelled_by_their_own_siblings() {
+    for overlap in [Overlap::Skip, Overlap::Replace, Overlap::Parallel] {
+        let f = fixture(open_agent()).await;
+        let mut schedule = every_minute("tick");
+        schedule.missed = Missed::CatchUp;
+        schedule.catch_up_limit = 3;
+        schedule.overlap = overlap;
+        schedule::save(&f.registry, schedule, "gary").await.unwrap();
+        let due = schedule::set_enabled(&f.registry, "tick", true, "gary")
+            .await
+            .unwrap()
+            .next_run_at
+            .unwrap();
+        let created = schedule::tick(&f.registry, due + 24 * 3600 * 1000)
+            .await
+            .unwrap();
+        let states: Vec<RunState> = {
+            let mut states = Vec::new();
+            for run in &created {
+                states.push(runs::get_run(&f.pool, &run.id).await.unwrap().state);
+            }
+            states
+        };
+        assert_eq!(created.len(), 3, "{overlap:?}");
+        assert!(
+            states.iter().all(|state| *state == RunState::Queued),
+            "{overlap:?}: {states:?}"
+        );
+        let mut refs: Vec<_> = created.iter().map(|run| run.trigger_ref.clone()).collect();
+        refs.dedup();
+        assert_eq!(refs.len(), 3, "one run per fire time: {refs:?}");
+        let fire = schedule::get(&f.pool, "tick")
+            .await
+            .unwrap()
+            .last_fire
+            .unwrap();
+        assert_eq!(fire.outcome, "started", "{overlap:?}: {fire:?}");
+        // The next tick is not a catch-up: the overlap policy holds again.
+        let next = schedule::get(&f.pool, "tick")
+            .await
+            .unwrap()
+            .next_run_at
+            .unwrap();
+        let after = schedule::tick(&f.registry, next).await.unwrap();
+        if overlap == Overlap::Skip {
+            assert_eq!(after.len(), 1);
+            assert_eq!(after[0].state, RunState::Skipped, "{after:?}");
+        }
     }
 }
 
@@ -468,7 +527,7 @@ async fn schedules_are_validated_and_versioned() {
     bad.agent = "ghost".into();
     assert!(matches!(
         schedule::save(&f.registry, bad, "gary").await,
-        Err(Error::NotFound(_))
+        Err(Error::NotFound { .. })
     ));
     assert_eq!(
         schedule::save(&f.registry, every_minute("tick"), "gary")
@@ -505,7 +564,7 @@ async fn schedules_are_validated_and_versioned() {
         schedule::next_times(&interval, 0, 10).unwrap(),
         [1_800_000, 3_600_000]
     );
-    schedule::delete(&f.pool, "tick", "gary").await.unwrap();
+    schedule::delete(&f.registry, "tick", "gary").await.unwrap();
     assert!(schedule::list(&f.pool).await.unwrap().is_empty());
 }
 
@@ -521,7 +580,7 @@ async fn period_limits_reserve_before_a_run_starts() {
     runs::set_period_limits(&f.pool, limits, "gary")
         .await
         .unwrap();
-    assert_eq!(runs::period_limits(&f.pool).await.unwrap(), limits);
+    assert_eq!(runs::period_limits(&f.pool).await.unwrap().limits, limits);
     // 4 + 4 fits in 10; the third reservation would make 12.
     for _ in 0..2 {
         let run = runs::create_run(&f.registry, manual("worker"))
@@ -534,7 +593,7 @@ async fn period_limits_reserve_before_a_run_starts() {
         .unwrap();
     assert_eq!(third.state, RunState::BudgetExceeded);
     let events = runs::events(&f.pool, &third.id).await.unwrap();
-    assert!(events.last().unwrap().message.contains("limit of $10.00"));
+    assert!(events.last().unwrap().message.contains("passes $10.00"));
     // A count limit binds too.
     let count = runs::PeriodLimits {
         max_runs_per_day: Some(2),
@@ -570,8 +629,12 @@ async fn an_agent_whose_cost_cannot_be_bounded_waits_for_approval_under_a_cost_l
         .await
         .unwrap();
     assert_eq!(run.state, RunState::WaitingForApproval);
-    let approved = runs::approve(&f.pool, &run.id, "gary").await.unwrap();
-    assert_eq!(approved.state, RunState::Queued);
+    // SPEC-11 U1: an approval reserves, so with nothing to reserve it is
+    // refused (tests/budget_ledger.rs has the rest).
+    assert!(matches!(
+        runs::approve(&f.pool, &run.id, "gary", &Default::default()).await,
+        Err(Error::Refused(_))
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -73,15 +73,101 @@ const PROVIDERS: &[(&str, &str)] = &[("azure_devops", "Azure DevOps"), ("github"
 /// One `set` at a time: each reads both files, changes them and writes them back.
 static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Runs `ax_settings` for the project at `root`.
-pub fn settings_tool(root: &Path, params: &Value) -> Result<Value, String> {
+/// Runs `ax_settings` for the project at `root`, for a caller with no
+/// project store open (`ax settings`). Who asks matters only for a change of
+/// an `orchestration.*` setting; for that, the store is opened read-only (no
+/// migration, no new file, a short wait for a lock), so a run is found the
+/// same way as on every other interface: its token, its process group (Unix)
+/// or its job (Windows). A store that exists but cannot be read refuses the
+/// change, never takes the caller for the owner.
+#[cfg(feature = "orchestration")]
+pub async fn settings_tool(root: &Path, params: &Value) -> Result<Value, String> {
+    let changes_orchestration = params.get("action").and_then(Value::as_str) == Some("set")
+        && params
+            .get("values")
+            .and_then(Value::as_object)
+            .is_some_and(|values| values.keys().any(|key| key.starts_with("orchestration.")));
+    if !changes_orchestration {
+        return settings_tool_as(root, params, &ax_orchestrator::gate::Identity::Owner);
+    }
+    let database = root.join(".ax").join("ax.db");
+    let identity = if database.is_file() {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&database)
+            .read_only(true)
+            .busy_timeout(std::time::Duration::from_secs(5));
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .map_err(|error| store_unreadable(&error.to_string()))?;
+        if let Err(error) = sqlx::query("SELECT count(*) FROM sqlite_master")
+            .fetch_one(&pool)
+            .await
+        {
+            pool.close().await;
+            return Err(store_unreadable(&error.to_string()));
+        }
+        let identity = ax_orchestrator::gate::detect_local(Some(&pool)).await;
+        pool.close().await;
+        identity
+    } else {
+        ax_orchestrator::gate::detect_local(None).await
+    };
+    settings_tool_as(root, params, &identity)
+}
+
+/// Runs `ax_settings` for the project at `root`. Built without the
+/// `orchestration` feature there are no agent runs, so the caller is the
+/// person at this machine; every `orchestration.*` change is refused.
+#[cfg(not(feature = "orchestration"))]
+pub async fn settings_tool(root: &Path, params: &Value) -> Result<Value, String> {
+    settings_tool_local(root, params)
+}
+
+/// `ax_settings` for the person at this machine, in a build without the
+/// `orchestration` feature (SPEC-12 V8).
+#[cfg(not(feature = "orchestration"))]
+pub fn settings_tool_local(root: &Path, params: &Value) -> Result<Value, String> {
+    let machine = Machine {
+        path: ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json")),
+        text: None,
+        in_run: false,
+    };
+    settings_with(root, params, &machine)
+}
+
+/// Why an `orchestration.*` key is refused in a build without the module.
+#[cfg(not(feature = "orchestration"))]
+fn not_built_in(key: &str) -> String {
+    format!("{key}: {NOT_BUILT_IN}")
+}
+
+#[cfg(not(feature = "orchestration"))]
+use crate::ORCHESTRATION_NOT_BUILT_IN as NOT_BUILT_IN;
+
+#[cfg(feature = "orchestration")]
+fn store_unreadable(error: &str) -> String {
+    format!(
+        "the project store cannot be read ({error}), so it cannot be told whether an agent run \
+         asks; the orchestration settings are not changed. Try again."
+    )
+}
+
+/// Runs `ax_settings` for `identity`. A run may read the settings but not
+/// change the orchestration module (SPEC-05 X13: an operator operation).
+#[cfg(feature = "orchestration")]
+pub fn settings_tool_as(
+    root: &Path,
+    params: &Value,
+    identity: &ax_orchestrator::gate::Identity,
+) -> Result<Value, String> {
     // The same home the enforcing code reads (`AX_HOME_DIR` first), so the
     // page shows and changes the config that actually applies.
     let machine = Machine {
         path: ax_utils::paths::home_dir().map(|home| home.join(".ax").join("config.json")),
         text: None,
-        // A process an agent run started (its MCP server, its CLI) carries AX_RUN_ID.
-        in_run: std::env::var_os("AX_RUN_ID").is_some(),
+        in_run: !identity.allows(ax_orchestrator::gate::Operation::ChangeModule.class()),
     };
     settings_with(root, params, &machine)
 }
@@ -153,15 +239,32 @@ fn get(root: &Path, global: Option<&str>) -> Result<Value, String> {
 
 /// The state of each optional module, as its own code reads it. The admin
 /// shows or hides a module's pages from this.
+#[cfg(feature = "orchestration")]
 fn add_module_status(out: &mut Value, ax_json: &Value, global: Option<&str>) {
     let project = serde_json::to_string(ax_json).ok();
     let status = ax_orchestrator::settings::status_from(global, project.as_deref());
     out["status"]["modules"] = json!({
         "orchestration": {
+            "builtIn": true,
             "enabled": status.enabled,
             "reason": status.reason,
             "maxConcurrency": status.max_concurrency,
             "notes": status.notes,
+        }
+    });
+}
+
+/// Built without the `orchestration` feature: the module is not built in,
+/// whatever the settings files say (SPEC-12 V8).
+#[cfg(not(feature = "orchestration"))]
+fn add_module_status(out: &mut Value, _ax_json: &Value, _global: Option<&str>) {
+    out["status"]["modules"] = json!({
+        "orchestration": {
+            "builtIn": false,
+            "enabled": false,
+            "reason": NOT_BUILT_IN,
+            "maxConcurrency": 0,
+            "notes": [],
         }
     });
 }
@@ -195,6 +298,10 @@ fn set(root: &Path, params: &Value, machine: &Machine) -> Result<Value, String> 
         Some(Value::Object(_)) | None | Some(Value::Null) => return Err("no settings given".into()),
         Some(_) => return Err("values must be an object of setting key to value".into()),
     };
+    #[cfg(not(feature = "orchestration"))]
+    if let Some(key) = values.keys().find(|key| key.starts_with("orchestration.")) {
+        return Err(not_built_in(key));
+    }
     if machine.in_run && values.keys().any(|key| key.starts_with("orchestration.")) {
         return Err("an agent run cannot change the orchestration settings; a person changes them under Settings > Optional modules".into());
     }
@@ -344,6 +451,7 @@ fn save_machine(
             refusal = Some(problem.clone());
             return Err(std::io::Error::other(problem));
         };
+        #[cfg(feature = "orchestration")]
         let was_on = section.get("enabled") == Some(&json!(true));
         for (key, field) in changed {
             match after.get(*key).cloned().unwrap_or(Value::Null) {
@@ -358,6 +466,7 @@ fn save_machine(
                 }
             }
         }
+        #[cfg(feature = "orchestration")]
         if !was_on && section.get("enabled") == Some(&json!(true)) {
             section.insert("enabledAt".into(), json!(ax_orchestrator::runs::now_ms()));
         }
@@ -449,6 +558,7 @@ fn save_ax_json(root: &Path, read: &str, text: String) -> Result<(), String> {
 }
 
 /// Validates one machine key and sets it in the `orchestration` object of `root`.
+#[cfg(feature = "orchestration")]
 fn apply_machine(key: &str, value: &Value, root: &mut Value) -> Result<(), String> {
     use ax_orchestrator::settings::{MAX_CONCURRENCY, MAX_COST_USD, MAX_TURNS, TIMEOUT_RANGE};
     let field = machine_field(key).ok_or_else(|| format!("unknown setting {key:?}"))?;
@@ -467,6 +577,14 @@ fn apply_machine(key: &str, value: &Value, root: &mut Value) -> Result<(), Strin
     Ok(())
 }
 
+/// Built without the `orchestration` feature every machine key is refused
+/// (they are all `orchestration.*`); `set` refuses them before this.
+#[cfg(not(feature = "orchestration"))]
+fn apply_machine(key: &str, _value: &Value, _root: &mut Value) -> Result<(), String> {
+    Err(not_built_in(key))
+}
+
+#[cfg(feature = "orchestration")]
 fn whole(key: &str, value: &Value, min: u64, max: u64) -> Result<u64, String> {
     value
         .as_u64()
@@ -475,6 +593,7 @@ fn whole(key: &str, value: &Value, min: u64, max: u64) -> Result<u64, String> {
 }
 
 /// An amount in US dollars: above 0, at most `max`, to the cent.
+#[cfg(feature = "orchestration")]
 fn money(key: &str, value: &Value, max: f64) -> Result<f64, String> {
     value
         .as_f64()
@@ -616,8 +735,20 @@ fn current(ship: &ShipConfig, ax_json: &Value, global: Option<&str>) -> Map<Stri
     map.insert(POLICY_REVIEW.into(), json!(review));
     map.insert(POLICY_STORAGE.into(), json!(storage.as_str()));
     map.insert(POLICY_DIR.into(), json!(agents_dir));
-    // The orchestration module, read by the same code that enforces it.
-    let module = ax_orchestrator::settings::status_from(global, project.as_deref());
+    // The orchestration module, read by the same code that enforces it. A
+    // build without it has no `orchestration.*` setting (SPEC-12 V8).
+    #[cfg(feature = "orchestration")]
+    current_orchestration(&mut map, global, project.as_deref());
+    map
+}
+
+#[cfg(feature = "orchestration")]
+fn current_orchestration(
+    map: &mut Map<String, Value>,
+    global: Option<&str>,
+    project: Option<&str>,
+) {
+    let module = ax_orchestrator::settings::status_from(global, project);
     let m = &module.machine;
     map.insert(ORCH_ENABLED.into(), json!(m.enabled));
     map.insert(ORCH_AUTO_START.into(), json!(m.auto_start));
@@ -638,7 +769,6 @@ fn current(ship: &ShipConfig, ax_json: &Value, global: Option<&str>) -> Map<Stri
         ORCH_PROJECT_MAX.into(),
         json!(module.project.max_concurrency),
     );
-    map
 }
 
 fn apply(
@@ -686,6 +816,7 @@ fn apply(
             let mode = one_of(key, value, STORAGES)?;
             object_at(ax_json, "policy")?.insert("storage".into(), json!(mode));
         }
+        #[cfg(feature = "orchestration")]
         ORCH_PROJECT => {
             let on = boolean(key, value)?;
             let section = object_at(ax_json, "orchestration")?;
@@ -695,6 +826,7 @@ fn apply(
             }
             section.insert("enabled".into(), json!(on));
         }
+        #[cfg(feature = "orchestration")]
         ORCH_PROJECT_MAX => {
             let limit = if value.is_null() {
                 Value::Null
@@ -901,6 +1033,8 @@ const SCHEMA: &[Def] = &[
 fn schema_json() -> Value {
     SCHEMA
         .iter()
+        // A build without the module has none of its settings (SPEC-12 V8).
+        .filter(|def| cfg!(feature = "orchestration") || !def.key.starts_with("orchestration."))
         .map(|def| {
             let mut entry = json!({
                 "key": def.key,
@@ -938,26 +1072,8 @@ fn schema_json() -> Value {
             } else {
                 "project"
             });
-            use ax_orchestrator::settings::{
-                MAX_CONCURRENCY, MAX_COST_USD, MAX_TURNS, TIMEOUT_RANGE,
-            };
-            let bounds = match def.key {
-                ORCH_MAX => Some((json!(1), json!(MAX_CONCURRENCY), "runs", None)),
-                ORCH_PROJECT_MAX => {
-                    Some((json!(1), json!(MAX_CONCURRENCY), "runs", Some(json!(1))))
-                }
-                ORCH_TIMEOUT => Some((
-                    json!(TIMEOUT_RANGE.0),
-                    json!(TIMEOUT_RANGE.1),
-                    "seconds",
-                    None,
-                )),
-                ORCH_TURNS => Some((json!(1), json!(MAX_TURNS), "turns", Some(json!(50)))),
-                ORCH_COST => Some((json!(0.01), json!(MAX_COST_USD), "USD", Some(json!(1.0)))),
-                ORCH_MONTHLY => Some((json!(0.01), json!(MAX_COST_USD), "USD", Some(json!(100.0)))),
-                _ => None,
-            };
-            if let Some((min, max, unit, initial)) = bounds {
+            #[cfg(feature = "orchestration")]
+            if let Some((min, max, unit, initial)) = orchestration_bounds(def.key) {
                 entry["min"] = min;
                 entry["max"] = max;
                 entry["unit"] = json!(unit);
@@ -973,6 +1089,27 @@ fn schema_json() -> Value {
             entry
         })
         .collect()
+}
+
+/// The bounds the admin shows for an orchestration setting: min, max, unit
+/// and the value a switched-on nullable setting starts at.
+#[cfg(feature = "orchestration")]
+fn orchestration_bounds(key: &str) -> Option<(Value, Value, &'static str, Option<Value>)> {
+    use ax_orchestrator::settings::{MAX_CONCURRENCY, MAX_COST_USD, MAX_TURNS, TIMEOUT_RANGE};
+    match key {
+        ORCH_MAX => Some((json!(1), json!(MAX_CONCURRENCY), "runs", None)),
+        ORCH_PROJECT_MAX => Some((json!(1), json!(MAX_CONCURRENCY), "runs", Some(json!(1)))),
+        ORCH_TIMEOUT => Some((
+            json!(TIMEOUT_RANGE.0),
+            json!(TIMEOUT_RANGE.1),
+            "seconds",
+            None,
+        )),
+        ORCH_TURNS => Some((json!(1), json!(MAX_TURNS), "turns", Some(json!(50)))),
+        ORCH_COST => Some((json!(0.01), json!(MAX_COST_USD), "USD", Some(json!(1.0)))),
+        ORCH_MONTHLY => Some((json!(0.01), json!(MAX_COST_USD), "USD", Some(json!(100.0)))),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -2056,6 +2193,34 @@ mod tests {
             &json!({ "action": "set", "values": { BRANCH: "develop" } }),
             &in_run,
         )
+        .unwrap();
+    }
+
+    /// Review round 6: `ax settings` finds a run through the project store.
+    /// A store that exists but cannot be opened is never the owner.
+    #[tokio::test]
+    async fn a_project_store_that_cannot_be_opened_is_never_the_owner() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join(".ax")).unwrap();
+        std::fs::write(root.path().join(".ax").join("ax.db"), "not a database").unwrap();
+        let problem = settings_tool(
+            root.path(),
+            &json!({ "action": "set", "values": { ORCH_PROJECT_MAX: 2 } }),
+        )
+        .await
+        .unwrap_err();
+        assert!(problem.contains("cannot be read"), "{problem}");
+        assert!(!root.path().join("ax.json").exists());
+        // Review round 7: reading the settings, and changing one that is not
+        // an orchestration setting, never open the store.
+        settings_tool(root.path(), &json!({ "action": "get" }))
+            .await
+            .unwrap();
+        settings_tool(
+            root.path(),
+            &json!({ "action": "set", "values": { BRANCH: "develop" } }),
+        )
+        .await
         .unwrap();
     }
 

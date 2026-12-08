@@ -1,0 +1,2 @@
+116 statements in 4 ticks, 4 write: {
+    "UPDATE orch_service_lease SET expires_at …": 4,

@@ -5480,6 +5480,31 @@ async fn orchestration_is_listed_and_callable_with_the_admin_grant_only() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// SPEC-05 X18: a change made over the remote API is audited as the
+/// credential that made it, not as a fixed "admin".
+#[tokio::test]
+async fn orchestration_changes_are_audited_as_the_credential() {
+    orchestration_on_for_the_machine();
+    let (dir, app) = fixture().await;
+    let session = open(&app, "alpha", ADMIN_KEY).await;
+    for args in [
+        json!({"action":"templateInstall","id":"code-reviewer"}),
+        json!({"action":"agentEnable","id":"code-reviewer"}),
+    ] {
+        let (_, body) = call(&app, "alpha", ADMIN_KEY, &session, "ax_orchestration", args).await;
+        assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    }
+    let db = ax_db::Database::open(&dir.path().join("alpha").join(".ax").join("ax.db"))
+        .await
+        .unwrap();
+    let actors: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT actor FROM orch_audit WHERE subject = 'code-reviewer'")
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+    assert_eq!(actors, vec!["key:adm".to_string()]);
+}
+
 /// The editor actions: a schedule and a workflow are checked before they are
 /// stored, and a template installs disabled.
 #[tokio::test]
@@ -5502,7 +5527,7 @@ async fn orchestration_previews_validates_and_installs_templates() {
         templates["structuredContent"]["templates"]
             .as_array()
             .map(Vec::len),
-        Some(15)
+        Some(16)
     );
     let preview = ask(json!({"action":"schedulePreview","body":{
         "id":"nightly","agent":"code-reviewer","trigger":{"kind":"cron","expression":"30 2 * * *"}}}))
@@ -5523,9 +5548,37 @@ async fn orchestration_previews_validates_and_installs_templates() {
         {"id":"a","kind":"approval","needs":["b"]},{"id":"b","kind":"approval","needs":["a"]}]}}),
     )
     .await;
-    assert_eq!(cycle["isError"], json!(true), "{cycle}");
-    let valid = ask(json!({"action":"workflowValidate","body":{"id":"f","nodes":[
+    // A verdict with every problem on its node (SPEC-10 U4), as agentValidate.
+    assert_eq!(cycle["isError"], json!(false), "{cycle}");
+    assert_eq!(cycle["structuredContent"]["valid"], json!(false), "{cycle}");
+    let problems = cycle["structuredContent"]["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 2, "{cycle}");
+    for (problem, node) in problems.iter().zip(["a", "b"]) {
+        assert_eq!(problem["node"], json!(node), "{cycle}");
+        assert!(
+            problem["message"].as_str().unwrap().contains("cycle"),
+            "{cycle}"
+        );
+    }
+    // The installed template is disabled: its node cannot run yet.
+    let unready = ask(json!({"action":"workflowValidate","body":{"id":"f","nodes":[
         {"id":"a","kind":"agent","agent":"code-reviewer"},{"id":"b","kind":"approval","needs":["a"]}]}}))
+    .await;
+    assert_eq!(
+        unready["structuredContent"]["valid"],
+        json!(false),
+        "{unready}"
+    );
+    assert!(
+        unready["structuredContent"]["problems"]
+            .to_string()
+            .contains("code-reviewer is disabled"),
+        "{unready}"
+    );
+    let valid = ask(
+        json!({"action":"workflowValidate","body":{"id":"f","nodes":[
+        {"id":"a","kind":"approval"},{"id":"b","kind":"wait","secs":60,"needs":["a"]}]}}),
+    )
     .await;
     assert_eq!(
         valid["structuredContent"]["order"],
@@ -5533,11 +5586,13 @@ async fn orchestration_previews_validates_and_installs_templates() {
         "{valid}"
     );
     let limits = ask(json!({"action":"limitsSet","body":{"maxRunsPerDay":5}})).await;
+    // Since 11-B: the project's limit per UTC day (SPEC-11 U3).
     assert_eq!(
-        limits["structuredContent"]["maxRunsPerDay"],
+        limits["structuredContent"]["limits"][0]["maxRuns"],
         json!(5),
         "{limits}"
     );
+    assert_eq!(limits["structuredContent"]["limits"][0]["scope"], "project");
 }
 
 /// Agent orchestration as an optional module (agent-orchestration-overhaul
@@ -5977,4 +6032,171 @@ async fn agents_need_the_admin_grant_to_change_and_not_to_read() {
     )
     .await;
     assert!(!is_error(&deleted), "{deleted}");
+}
+
+/// Review 08-6 (SPEC-05 X15, SPEC-08 scenario 10): remotely,
+/// `ax_policy_manage` needs the project admin grant (a credential without it
+/// is refused before the tool runs, see `e2_…`), and a grant change made with
+/// it is audited as that credential, not as "policy".
+#[tokio::test]
+async fn a_remote_grant_change_through_policy_manage_is_the_credentials() {
+    let (dir, app) = fixture().await;
+    let admin = open(&app, "alpha", ADMIN_KEY).await;
+    // The orchestration tables exist, so a grant change is audited.
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite:{}",
+        dir.path().join("alpha/.ax/ax.db").display()
+    ))
+    .await
+    .unwrap();
+    ax_orchestrator::ensure_schema(&pool).await.unwrap();
+    let save = |grants: Value| {
+        json!({"action":"save","kind":"agent","item":{
+            "frontmatter":{"name":"granted","description":"An agent","grants":grants},
+            "body":"Do the work."}})
+    };
+    // The admin grant is an operator: it may add the grant, as itself.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &admin,
+        "ax_policy_manage",
+        save(json!({"network":"unenforced-accepted"})),
+    )
+    .await;
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+    let actors: Vec<String> = sqlx::query_scalar(
+        "SELECT actor FROM orch_audit WHERE action = 'agent.grants' ORDER BY rowid",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(actors.len(), 1, "{actors:?}");
+    assert!(
+        actors[0] != "policy" && actors[0].contains("adm"),
+        "{actors:?}"
+    );
+}
+
+/// Opens a session that names its client, as ax-admin names itself.
+async fn open_as(app: &Router, project: &str, secret: &str, client: &str) -> String {
+    let (status, session, _) = send(
+        app,
+        project,
+        secret,
+        None,
+        common::initialize_request(client),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    session.expect("session id")
+}
+
+/// What a project's activity stores hold for one tool: MCP call rows in
+/// usage.db, session events in usage.db, and lines of the project's verbose
+/// log that name it.
+async fn activity(root: &std::path::Path, tool: &str) -> (i64, i64, usize) {
+    let usage = common::isolate_process().join("usage.db");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite:{}", usage.display()))
+        .await
+        .unwrap();
+    let scope = root.canonicalize().unwrap().to_string_lossy().into_owned();
+    let calls: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM mcp_call_log WHERE tool = ?1 AND (project = ?2 OR project = ?3)",
+    )
+    .bind(tool)
+    .bind(root.display().to_string())
+    .bind(&scope)
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(0);
+    let events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM mcp_session_index WHERE tool = ?1 AND project = ?2",
+    )
+    .bind(tool)
+    .bind(&scope)
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(0);
+    pool.close().await;
+    let mut lines = 0;
+    if let Ok(entries) = std::fs::read_dir(root.join(".ax")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.contains("verbose") || name.ends_with(".log") {
+                let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+                lines += text.lines().filter(|line| line.contains(tool)).count();
+            }
+        }
+    }
+    (calls, events, lines)
+}
+
+/// SPEC-11 U7, Q11-11, scenario 11: read calls of ax-admin made with the
+/// admin key write no MCP call row to usage.db, no session event and nothing
+/// to the project's verbose log; the same reads from another client with the
+/// same key are recorded as before. Each store is checked.
+#[tokio::test]
+async fn ax_admin_reads_with_the_admin_key_leave_no_project_activity() {
+    let (dir, app) = fixture().await;
+    let root = dir.path().join("alpha");
+    let admin = open_as(&app, "alpha", ADMIN_KEY, "ax-admin").await;
+    for (tool, arguments) in [
+        ("ax_search", json!({"query": "remote_fixture"})),
+        ("ax_cache_status", json!({})),
+        ("ax_logs", json!({})),
+    ] {
+        let (status, body) = call(&app, "alpha", ADMIN_KEY, &admin, tool, arguments).await;
+        assert_eq!(status, StatusCode::OK, "{tool}: {body}");
+        assert_ne!(body["result"]["isError"], json!(true), "{tool}: {body}");
+    }
+    // ax_orchestration is answered before the engine: it records no call either.
+    let (status, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &admin,
+        "ax_orchestration",
+        json!({"action": "module"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The same key from another client: recorded, which also shows the
+    // stores are written in this test.
+    let other = open_as(&app, "alpha", ADMIN_KEY, "admin-test").await;
+    call(&app, "alpha", ADMIN_KEY, &other, "ax_cycles", json!({})).await;
+    let deadline = std::time::Instant::now() + WAIT_DEADLINE;
+    loop {
+        let (calls, events, lines) = activity(&root, "ax_cycles").await;
+        if calls >= 1 && events >= 1 && lines >= 1 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the other client's call was not recorded: {calls} calls, {events} events, {lines} log lines"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The background writers of the earlier calls had their chance first.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for tool in [
+        "ax_search",
+        "ax_cache_status",
+        "ax_logs",
+        "ax_orchestration",
+    ] {
+        assert_eq!(activity(&root, tool).await, (0, 0, 0), "{tool}");
+    }
+    // A change is not a read: ax-admin's sync is still recorded.
+    let (status, body) = call(&app, "alpha", ADMIN_KEY, &admin, "ax_sync", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let deadline = std::time::Instant::now() + WAIT_DEADLINE;
+    while activity(&root, "ax_sync").await.0 < 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ax-admin's sync was not recorded"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

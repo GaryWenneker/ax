@@ -389,7 +389,9 @@ pub async fn turn_begin(
     )
     .await
     {
-        tracing::warn!("session registry: turn {turn_id} not recorded ({error}); run ax sessions repair");
+        tracing::warn!(
+            "session registry: turn {turn_id} not recorded ({error}); run ax sessions repair"
+        );
     }
     let _ = record_activity(
         root,

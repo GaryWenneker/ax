@@ -30,8 +30,16 @@ const SECRETS: [(&str, &str); 10] = [
         "abcDEF123456ghiJKL789",
     ),
     (
-        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAx3k9keymaterialQ\n-----END RSA PRIVATE KEY-----",
-        "MIIEowIBAAKCAQEAx3k9keymaterialQ",
+        // A key body in lines of base64 with `+` and `/`, as a real key is.
+        concat!(
+            "-----BEGIN RSA PRIV",
+            "ATE KEY-----\n",
+            "MIIEpAIBAAKCAQEA3Tz2mr7SZiAMfQyuvBjM2O3Dpw/aLKRj+ucHL3w7r0cT/5fF\n",
+            "q8Zz4mN+0yQ1x/9KbY3wP2hR7tLs6vUe4cXoA1dGfJ8kBnM5pQ2rS3tV4uW6xY7z\n",
+            "-----END RSA PRIV",
+            "ATE KEY-----"
+        ),
+        "Dpw/aLKRj+ucHL3w7r0cT",
     ),
     ("password=hunter2hunter2", "hunter2hunter2"),
     (
@@ -110,10 +118,12 @@ async fn no_secret_reaches_the_orchestrator_store() {
     };
     let pool = open("ax.db").await.unwrap();
     let registry = Registry::new(open("global.db").await.unwrap(), Some(pool.clone()))
-        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
+        .with_runtime("mock");
     let definition: AgentDefinition = serde_json::from_value(json!({
         "id": "leaky", "name": "leaky", "vendor": "mock",
-        "permissions": { "filesystem": "write", "network": "any" } }))
+        "permissions": { "filesystem": "write", "network": "any" },
+        "grants": { "git": "unenforced-accepted", "deploy": "unenforced-accepted" } }))
     .unwrap();
     registry
         .create(Scope::Project, definition, "gary")
@@ -124,6 +134,10 @@ async fn no_secret_reaches_the_orchestrator_store() {
     // A run: the secrets are in its prompt, its output, its stderr and the
     // failure message made from the last stderr line.
     let secrets = all_secrets();
+    // The vendor prints them from a file of its own: what an agent reads
+    // and prints never passed the redactor before.
+    let secrets_file = dir.path().join("secrets.txt");
+    std::fs::write(&secrets_file, format!("{secrets}\n")).unwrap();
     runs::create_run(
         &registry,
         NewRun {
@@ -137,9 +151,11 @@ async fn no_secret_reaches_the_orchestrator_store() {
     .unwrap();
     let runtime = ShellRuntime {
         vendor: "mock".into(),
-        script: "printf '%s\\n' \"$AX_PROMPT\"; printf '%s\\n' \"$AX_PROMPT\" >&2; \
-                 echo 'failed with password=hunter2hunter2' >&2; exit 1"
-            .into(),
+        script: format!(
+            "cat > /dev/null; cat '{file}'; cat '{file}' >&2; \
+             echo 'failed with password=hunter2hunter2' >&2; exit 1",
+            file = secrets_file.display()
+        ),
         enforced: Enforced::all(),
     };
     let options = ExecOptions {
@@ -204,4 +220,92 @@ async fn no_secret_reaches_the_orchestrator_store() {
 
     let found = leaks(&pool).await;
     assert!(found.is_empty(), "secrets stored: {found:#?}");
+}
+
+/// A runtime that reports its cost as Claude Code does: one JSON line with
+/// `total_cost_usd`.
+struct Costing(ShellRuntime);
+
+impl exec::VendorAdapter for Costing {
+    fn id(&self) -> &str {
+        self.0.id()
+    }
+    fn enforced(&self) -> Enforced {
+        self.0.enforced()
+    }
+    fn execute(
+        &self,
+        agent: &ax_orchestrator::ResolvedAgent,
+        prompt: &str,
+    ) -> ax_orchestrator::Result<exec::CommandSpec> {
+        self.0.execute(agent, prompt)
+    }
+    fn usage(&self, stdout: &str) -> ax_orchestrator::Result<ax_orchestrator::vendor::Usage> {
+        let cost_usd = serde_json::from_str::<serde_json::Value>(stdout.trim())
+            .ok()
+            .and_then(|value| value.get("total_cost_usd")?.as_f64());
+        Ok(ax_orchestrator::vendor::Usage {
+            cost_usd,
+            turns: None,
+        })
+    }
+}
+
+/// Review round 2, finding 1: redacting a key block in the logs must not
+/// hide the cost the runtime reports. A result that quotes a key header is
+/// still read for its cost, and the cost limit still holds.
+#[tokio::test]
+async fn a_quoted_key_header_does_not_hide_the_cost() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str| {
+        SqlitePoolOptions::new().connect_with(
+            SqliteConnectOptions::new()
+                .filename(dir.path().join(name))
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal),
+        )
+    };
+    let pool = open("ax.db").await.unwrap();
+    let registry = Registry::new(open("global.db").await.unwrap(), Some(pool.clone()))
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
+        .with_runtime("mock");
+    let definition: AgentDefinition = serde_json::from_value(json!({
+        "id": "pricey", "name": "pricey", "vendor": "mock",
+        "permissions": { "filesystem": "write", "network": "any" },
+        "budget": { "maxCostUsd": 0.1 } }))
+    .unwrap();
+    registry
+        .create(Scope::Project, definition, "gary")
+        .await
+        .unwrap();
+    registry.set_enabled("pricey", true).await.unwrap();
+    runs::create_run(
+        &registry,
+        NewRun {
+            agent_id: "pricey".into(),
+            prompt: "explain the fixture".into(),
+            trigger_kind: "manual".into(),
+            ..NewRun::default()
+        },
+    )
+    .await
+    .unwrap();
+    let header = concat!("-----BEGIN RSA PRIV", "ATE KEY-----");
+    let runtime = Costing(ShellRuntime {
+        vendor: "mock".into(),
+        script: format!(
+            "cat > /dev/null; echo '{{\"result\":\"the fixture starts with {header}\",\"total_cost_usd\":0.5}}'"
+        ),
+        enforced: Enforced::all(),
+    });
+    let options = ExecOptions {
+        poll: Duration::from_millis(50),
+        ..ExecOptions::local(dir.path(), true)
+    };
+    let done = exec::work_once(&registry, &options, Some(&runtime))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.cost_usd, Some(0.5), "{done:?}");
+    assert_eq!(done.state, RunState::BudgetExceeded, "{done:?}");
 }

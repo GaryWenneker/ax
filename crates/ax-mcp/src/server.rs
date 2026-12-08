@@ -255,6 +255,25 @@ pub async fn handle_request(engine: &mut McpEngine, method: &str, params: Value)
     outcome
 }
 
+tokio::task_local! {
+    /// Set for a read that ax-admin makes with the admin key (SPEC-11 U7,
+    /// Q11-11): its polling is not project activity, so it writes no MCP call
+    /// row and no session event to usage.db, and no verbose log line.
+    static UNRECORDED: bool;
+}
+
+/// Runs `call` with its activity recorded or, with `unrecorded`, not.
+pub async fn recording<F: std::future::Future>(unrecorded: bool, call: F) -> F::Output {
+    UNRECORDED.scope(unrecorded, call).await
+}
+
+/// Whether this call's activity is recorded (see [`recording`]).
+fn recorded() -> bool {
+    !UNRECORDED
+        .try_with(|unrecorded| *unrecorded)
+        .unwrap_or(false)
+}
+
 async fn dispatch(
     engine: &mut McpEngine,
     method: &str,
@@ -321,7 +340,8 @@ async fn dispatch(
                 }
             }
             // An observer's reads leave no trace: they are not AX activity.
-            let verbose = verbose_enabled(project_root.as_deref())
+            let verbose = recorded()
+                && verbose_enabled(project_root.as_deref())
                 && crate::event_source::records_activity(engine.event_source(), &name, &args);
             if verbose {
                 // Resolved once per call; remote callers never get the host's Cursor session.
@@ -545,7 +565,10 @@ async fn call_tool_and_wrap_as(
     // Whether this call is AX activity. A monitoring client's reads
     // (`EventSource::Observer`) write no call log row, session event,
     // transcript note or telemetry; its operations are recorded as usual.
-    let records = crate::event_source::records_activity(engine.event_source(), name, &args);
+    // An observer's reads (main) and an ax-admin read with the admin key
+    // (SPEC-11 U7) leave no trace.
+    let records =
+        recorded() && crate::event_source::records_activity(engine.event_source(), name, &args);
     if verbose {
         push_inbound(name, &args);
     }

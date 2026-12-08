@@ -120,6 +120,49 @@ const SEPARATORS: &[char] = &[
     '"', '\'', '`', ',', ';', '(', ')', '[', ']', '{', '}', '<', '>', ':', '=',
 ];
 
+/// What may close a value: a quote, a bracket, a comma or semicolon. Not `=`,
+/// which ends base64 padding.
+const CLOSERS: &[char] = &['"', '\'', '`', ',', ';', ')', ']', '}', '>'];
+
+/// Quotes that may open a token: `"Authorization: Basic …"`.
+const QUOTES: &[char] = &['"', '\'', '`'];
+
+/// A URL or query string with the value of every credential parameter
+/// replaced (`?page=1&client_secret=…`), or None when it holds none.
+fn query_without_secrets(token: &str) -> Option<String> {
+    let first = token.find(['?', '&'])?;
+    let mut out = String::with_capacity(token.len());
+    let mut changed = query_part(&token[..first], &mut out);
+    let mut rest = &token[first..];
+    while let Some(delimiter) = rest.chars().next() {
+        out.push(delimiter);
+        rest = &rest[delimiter.len_utf8()..];
+        let end = rest.find(['?', '&']).unwrap_or(rest.len());
+        changed |= query_part(&rest[..end], &mut out);
+        rest = &rest[end..];
+    }
+    changed.then_some(out)
+}
+
+/// One `key=value` part of a query: the value of a credential key becomes
+/// `[redacted]`, a fragment or closing quote after it stays. True when redacted.
+fn query_part(part: &str, out: &mut String) -> bool {
+    match part.split_once('=') {
+        Some((key, value)) if secret_key(key) && !value.is_empty() && !plain_number(value) => {
+            let value_end = value.find(['#', '"', '\'', '`']).unwrap_or(value.len());
+            out.push_str(key);
+            out.push('=');
+            out.push_str(REDACTED);
+            out.push_str(&value[value_end..]);
+            true
+        }
+        _ => {
+            out.push_str(part);
+            false
+        }
+    }
+}
+
 /// `8-4-4-4-12` hex digits.
 fn is_uuid(token: &str) -> bool {
     let groups: Vec<&str> = token.split('-').collect();
@@ -162,10 +205,21 @@ fn redact_token(token: &str, after_marker: bool, out: &mut String) -> bool {
             out.push_str(token);
             return true;
         }
-        if !plain_number(token) {
+        // The value goes; a closing quote or bracket after it stays.
+        let value = token.trim_end_matches(CLOSERS);
+        if value.is_empty() {
+            out.push_str(token);
+            return true;
+        }
+        if !plain_number(value) {
             out.push_str(REDACTED);
+            out.push_str(&token[value.len()..]);
             return false;
         }
+    }
+    if let Some(clean) = query_without_secrets(token) {
+        out.push_str(&clean);
+        return false;
     }
     if let Some((key, value)) = token.split_once('=') {
         if !value.is_empty() && secret_key(key) {
@@ -176,8 +230,14 @@ fn redact_token(token: &str, after_marker: bool, out: &mut String) -> bool {
         }
     }
     if let Some((key, value)) = token.split_once(':') {
-        if secret_marker(key) {
+        // `"Authorization:` as written in a quoted curl header is a marker too.
+        if secret_marker(key.trim_start_matches(QUOTES)) {
             if value.is_empty() {
+                out.push_str(token);
+                return true;
+            }
+            // `Authorization:Bearer <value>`: the scheme stays, the next word goes.
+            if matches!(value.to_ascii_lowercase().as_str(), "bearer" | "basic") {
                 out.push_str(token);
                 return true;
             }
@@ -254,6 +314,31 @@ fn redact_key_blocks(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
+/// Redacts a private key block that arrives one line at a time, as a
+/// process's output does: each line from a `-----BEGIN … PRIVATE KEY-----`
+/// line up to its `-----END` line is replaced. Keep one per stream.
+#[derive(Debug, Default)]
+pub struct KeyBlockLines {
+    inside: bool,
+}
+
+impl KeyBlockLines {
+    /// `line` as it may be stored: `[redacted]` inside a key block, else
+    /// the line itself (other secrets are left to [`redact_text`]).
+    pub fn line(&mut self, line: &str) -> String {
+        if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") {
+            self.inside = true;
+        }
+        if !self.inside {
+            return line.to_string();
+        }
+        if line.contains("-----END") {
+            self.inside = false;
+        }
+        REDACTED.to_string()
+    }
+}
+
 /// Replace secrets in `text` with `[redacted]`. Every separator between
 /// tokens (spaces, tabs, line breaks) is kept as it was.
 pub fn redact_text(text: &str) -> String {
@@ -303,6 +388,61 @@ pub fn redact_json(value: &Value) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn basic_credentials_in_a_quoted_curl_header_are_redacted() {
+        let out = redact_text(
+            r#"curl -H "Authorization: Basic dXNlcjpwYXNzd29yZA==" https://example.com"#,
+        );
+        assert!(!out.contains("dXNlcjpwYXNzd29yZA"), "{out}");
+        assert!(
+            out.contains(r#""Authorization: Basic [redacted]" https://example.com"#),
+            "{out}"
+        );
+        let single = redact_text("curl -H 'Authorization: Bearer abc123def' x");
+        assert_eq!(single, "curl -H 'Authorization: Bearer [redacted]' x");
+    }
+
+    #[test]
+    fn every_credential_parameter_in_a_query_is_redacted() {
+        assert_eq!(
+            redact_text("https://example.com/cb?page=1&client_secret=abc123#top"),
+            "https://example.com/cb?page=1&client_secret=[redacted]#top"
+        );
+        assert_eq!(
+            redact_text("https://example.com/login?user=ann&passwd=abc123"),
+            "https://example.com/login?user=ann&passwd=[redacted]"
+        );
+        assert_eq!(
+            redact_text("password=abc123&next=home&access_token=xyz789"),
+            "password=[redacted]&next=home&access_token=[redacted]"
+        );
+        // Counts and ordinary parameters stay readable.
+        assert_eq!(
+            redact_text("https://example.com/s?q=rust&page=2&max_tokens=100"),
+            "https://example.com/s?q=rust&page=2&max_tokens=100"
+        );
+    }
+
+    #[test]
+    fn a_scheme_glued_to_the_colon_keeps_the_next_word_redacted() {
+        assert_eq!(
+            redact_text("Authorization:Bearer abc123def"),
+            "Authorization:Bearer [redacted]"
+        );
+        assert_eq!(
+            redact_text("authorization:basic dXNlcjpwYXNz"),
+            "authorization:basic [redacted]"
+        );
+    }
+
+    #[test]
+    fn a_quote_after_a_marked_value_stays() {
+        assert_eq!(
+            redact_text(r#""X-Api-Key: abc123""#),
+            r#""X-Api-Key: [redacted]""#
+        );
+    }
 
     #[test]
     fn text_keeps_its_line_breaks_and_loses_its_secrets() {

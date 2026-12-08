@@ -26,7 +26,8 @@ async fn fixture() -> Fixture {
     };
     let pool = open("ax.db").await.unwrap();
     let registry = Registry::new(open("global.db").await.unwrap(), Some(pool.clone()))
-        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()))
+        .with_runtime("mock");
     let definition: AgentDefinition = serde_json::from_value(json!({
         "id": "worker", "name": "worker", "vendor": "mock",
         "permissions": { "filesystem": "write", "network": "any" } }))
@@ -76,7 +77,9 @@ async fn a_stale_worker_writes_nothing() {
     // The lease ran out: recovery takes the run, a person queues it again,
     // and worker B claims it with a higher token.
     assert_eq!(runs::recover_expired(&f.pool).await.unwrap().len(), 1);
-    runs::retry(&f.pool, &run.id, "again", 0).await.unwrap();
+    runs::retry(&f.pool, &run.id, "again", 0, &Default::default())
+        .await
+        .unwrap();
     let second = runs::claim(&f.pool, &run.id, "worker-b", 60_000)
         .await
         .unwrap();
@@ -96,7 +99,9 @@ async fn a_stale_worker_writes_nothing() {
         "transition",
     );
     refused(
-        runs::store_snapshot(&f.pool, &stale, "{}", "hash", "/tmp").await,
+        runs::store_snapshot(&f.pool, &stale, &serde_json::json!({}), "/tmp")
+            .await
+            .map(|_| ()),
         "snapshot",
     );
     refused(
@@ -113,6 +118,8 @@ async fn a_stale_worker_writes_nothing() {
                 exit_code: Some(0),
                 output: Some("stale output".into()),
                 cost_usd: None,
+                turns: None,
+                vendor_session: None,
             },
         )
         .await
@@ -120,7 +127,7 @@ async fn a_stale_worker_writes_nothing() {
         "finish",
     );
     refused(
-        runs::retry_fenced(&f.pool, &stale, "stale retry", 0)
+        runs::retry_fenced(&f.pool, &stale, "stale retry", 0, &Default::default())
             .await
             .map(|_| ()),
         "retry",
@@ -159,7 +166,7 @@ async fn a_person_who_ends_a_claimed_run_fences_its_worker_out() {
         .unwrap();
     let fence = Fence::of(&claimed).unwrap();
     runs::cancel(&f.pool, &run.id, "gary").await.unwrap();
-    let result = runs::store_snapshot(&f.pool, &fence, "{}", "hash", "/tmp").await;
+    let result = runs::store_snapshot(&f.pool, &fence, &serde_json::json!({}), "/tmp").await;
     assert!(matches!(result, Err(Error::StaleWorker(_))), "{result:?}");
 }
 
@@ -217,7 +224,11 @@ async fn a_failure_inside_create_retry_or_recovery_leaves_nothing_half_done() {
     .execute(&f.pool)
     .await
     .unwrap();
-    assert!(runs::retry(&f.pool, &run.id, "again", 0).await.is_err());
+    assert!(
+        runs::retry(&f.pool, &run.id, "again", 0, &Default::default())
+            .await
+            .is_err()
+    );
     assert_eq!(
         runs::get_run(&f.pool, &run.id).await.unwrap().state,
         RunState::Failed
@@ -252,11 +263,21 @@ async fn a_renewed_lease_is_not_taken() {
     let run = queue(&f).await;
     let claimed = runs::claim(&f.pool, &run.id, "w", 1).await.unwrap();
     tokio::time::sleep(Duration::from_millis(20)).await;
-    // The lease has run out, and the worker renews it before recovery runs.
-    runs::heartbeat(&f.pool, &run.id, "w", claimed.fencing, 60_000)
-        .await
-        .unwrap();
-    assert!(runs::recover_expired(&f.pool).await.unwrap().is_empty());
+    // The lease has run out when recovery reads the runs; the worker renews
+    // it after that read and before recovery's update.
+    let pool = f.pool.clone();
+    let fencing = claimed.fencing;
+    let recovered = runs::recover_expired_pausing(&f.pool, |id| {
+        let pool = pool.clone();
+        async move {
+            runs::heartbeat(&pool, &id, "w", fencing, 60_000)
+                .await
+                .unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert!(recovered.is_empty(), "{recovered:?}");
     let kept = runs::get_run(&f.pool, &run.id).await.unwrap();
     assert_eq!(kept.state, RunState::Preparing);
     assert_eq!(kept.fencing, claimed.fencing);
@@ -305,6 +326,25 @@ async fn a_stranded_pending_run_is_gated_again() {
         last.last().unwrap().message,
         "blocked: the kill switch is on"
     );
+
+    // A run whose vendor lost its runtime is blocked too, naming it.
+    runs::set_kill_switch(&f.pool, false, "gary").await.unwrap();
+    let orphan = queue(&f).await;
+    strand(&f, &orphan.id).await;
+    let global = SqlitePoolOptions::new()
+        .connect_with(SqliteConnectOptions::new().filename(f.dir.path().join("global.db")))
+        .await
+        .unwrap();
+    let without_runtime = Registry::new(global, Some(f.pool.clone()))
+        .with_module(std::sync::Arc::new(ax_orchestrator::ModuleStatus::on()));
+    runs::recover_stranded(&without_runtime).await.unwrap();
+    let run = runs::get_run(&f.pool, &orphan.id).await.unwrap();
+    assert_eq!(run.state, RunState::Cancelled, "{run:?}");
+    let last = runs::events(&f.pool, &orphan.id).await.unwrap();
+    assert_eq!(
+        last.last().unwrap().message,
+        "blocked: no runtime for vendor 'mock'"
+    );
 }
 
 /// Scenario 6: the process ends after a person cancelled: the run is
@@ -329,6 +369,8 @@ async fn cancel_wins_when_it_came_first() {
             exit_code: Some(0),
             output: Some("all done".into()),
             cost_usd: None,
+            turns: None,
+            vendor_session: None,
         },
     )
     .await
@@ -373,7 +415,7 @@ async fn a_stored_paused_run_is_interrupted_by_the_schema_step() {
         .execute(&f.pool)
         .await
         .unwrap();
-    ax_orchestrator::ensure_schema(&f.pool).await.unwrap();
+    ax_orchestrator::recheck_schema(&f.pool).await.unwrap();
     let moved = runs::get_run(&f.pool, &run.id).await.unwrap();
     assert_eq!(moved.state, RunState::Interrupted);
     let events = runs::events(&f.pool, &run.id).await.unwrap();
@@ -415,6 +457,48 @@ async fn logs_are_stored_whole_in_batches() {
             .unwrap();
     assert_eq!(seqs.len(), 20_000);
     assert!(seqs.iter().enumerate().all(|(i, seq)| *seq == i as i64 + 1));
+}
+
+/// SPEC.md performance target "Log writes": batched, at most 1 transaction
+/// per 250 ms per run, and no lost lines. A run that prints 10,000 lines in
+/// bursts over about a second: every batch shares one `at`, so the stored
+/// times are the transactions.
+#[tokio::test]
+async fn log_writes_are_at_most_one_transaction_per_250_ms() {
+    let f = fixture().await;
+    queue(&f).await;
+    let runtime = ShellRuntime {
+        vendor: "mock".into(),
+        script: "for i in 1 2 3 4 5 6 7 8 9 10; do seq 1 1000; sleep 0.1; done".into(),
+        enforced: Enforced::all(),
+    };
+    let done = exec::work_once(&f.registry, &options(&f), Some(&runtime))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.state, RunState::Completed, "{done:?}");
+    let seqs: Vec<i64> =
+        sqlx::query_scalar("SELECT seq FROM orch_run_logs WHERE run_id = ? ORDER BY seq")
+            .bind(&done.id)
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(seqs.len(), 10_000);
+    assert!(seqs.iter().enumerate().all(|(i, seq)| *seq == i as i64 + 1));
+    let stored: Vec<i64> =
+        sqlx::query_scalar("SELECT DISTINCT at FROM orch_run_logs WHERE run_id = ? ORDER BY at")
+            .bind(&done.id)
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    let gaps: Vec<i64> = stored.windows(2).map(|w| w[1] - w[0]).collect();
+    eprintln!("{} transactions, gaps in ms: {gaps:?}", stored.len());
+    // `at` is read inside the transaction, a few ms after it began.
+    assert!(
+        gaps.iter().all(|gap| *gap >= 240),
+        "{} transactions, gaps in ms: {gaps:?}",
+        stored.len()
+    );
 }
 
 /// Scenario 11: a log store that fails ends the run instead of losing lines.

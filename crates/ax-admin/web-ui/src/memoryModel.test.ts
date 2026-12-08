@@ -378,14 +378,14 @@ test('sessions carry registry status, title, links and warnings', () => {
       { id: 'b', status: 'weird', registered: false, warnings: ['Not in the session registry yet'], counts: {} },
     ],
   });
-  assert.equal(sessions[0].status, 'completed');
-  assert.equal(sessions[0].source, 'cli');
-  assert.equal(sessions[0].completedAt, 1_700_000_100_000);
-  assert.deepEqual(sessions[0].specIds, ['spec-1']);
-  assert.equal(sessionTitle(sessions[0]), 'Fix the login');
-  assert.equal(sessions[1].status, null);
-  assert.equal(sessions[1].registered, false);
-  assert.deepEqual(sessions[1].warnings, ['Not in the session registry yet']);
+  assert.equal(sessions[0]!.status, 'completed');
+  assert.equal(sessions[0]!.source, 'cli');
+  assert.equal(sessions[0]!.completedAt, 1_700_000_100_000);
+  assert.deepEqual(sessions[0]!.specIds, ['spec-1']);
+  assert.equal(sessionTitle(sessions[0]!), 'Fix the login');
+  assert.equal(sessions[1]!.status, null);
+  assert.equal(sessions[1]!.registered, false);
+  assert.deepEqual(sessions[1]!.warnings, ['Not in the session registry yet']);
   assert.equal(statusTone('interrupted'), 'warn');
   assert.equal(statusTone(null), undefined);
 });
@@ -399,6 +399,6 @@ test('a session detail keeps registry fields and failed turns', () => {
   assert.equal(detail.session.status, 'interrupted');
   assert.equal(detail.session.parentSessionId, 'p');
   assert.deepEqual(detail.session.warnings, ['A turn has been open']);
-  assert.equal(detail.turns[0].status, 'failed');
-  assert.equal(detail.turns[1].status, 'active');
+  assert.equal(detail.turns[0]!.status, 'failed');
+  assert.equal(detail.turns[1]!.status, 'active');
 });

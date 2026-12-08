@@ -176,6 +176,10 @@ pub struct RemoteState {
     client_db: Arc<tokio::sync::OnceCell<sqlx::SqlitePool>>,
     /// The REST `Idempotency-Key`s bound to their request (P12-R07 F06).
     idempotency: Arc<super::tools_rest::IdempotencyKeys>,
+    /// The orchestration services this process hosts, read from memory by
+    /// `/health` (SPEC-11 U5).
+    #[cfg(feature = "orchestration")]
+    orchestration: Arc<Vec<ax_orchestrator::service::HealthHandle>>,
 }
 
 impl RemoteState {
@@ -204,12 +208,24 @@ impl RemoteState {
             replication: None,
             client_db: Arc::new(tokio::sync::OnceCell::new()),
             idempotency: Arc::default(),
+            #[cfg(feature = "orchestration")]
+            orchestration: Arc::default(),
         }
     }
 
     /// The REST `Idempotency-Key`s this host bound to their request.
     pub(super) fn idempotency_keys(&self) -> &super::tools_rest::IdempotencyKeys {
         &self.idempotency
+    }
+
+    /// The orchestration services `/health` reports on.
+    #[cfg(feature = "orchestration")]
+    pub fn with_orchestration(
+        mut self,
+        services: Vec<ax_orchestrator::service::HealthHandle>,
+    ) -> Self {
+        self.orchestration = Arc::new(services);
+        self
     }
 
     /// Offers `ax_replication`: this process can run the replication service.
@@ -344,7 +360,7 @@ pub fn router(state: RemoteState) -> Router {
         .oauth_store()
         .map(|store| super::oauth::router(store, state.config.clone()));
     let app = Router::new()
-        .route("/health", get(|| async { Json(json!({"ready":true})) }))
+        .route("/health", get(health))
         .route("/.well-known/oauth-protected-resource", get(metadata))
         .route("/_ax/host/status", axum::routing::post(host_status))
         .route("/_ax/host/stop", axum::routing::post(host_stop))
@@ -578,6 +594,44 @@ fn control(state: &RemoteState, headers: &HeaderMap) -> bool {
     };
     expected.len() == candidate.len() && bool::from(expected.as_bytes().ct_eq(candidate.as_bytes()))
 }
+/// Runs a tool call as the credential's caller, so the agent checks inside
+/// policy tools judge it (review 08-6). A build without the `orchestration`
+/// feature has no such checks and runs the call as it is.
+#[cfg(feature = "orchestration")]
+macro_rules! as_caller {
+    ($caller:expr, $call:expr) => {
+        crate::orchestration_host::as_caller($caller, $call)
+    };
+}
+#[cfg(not(feature = "orchestration"))]
+macro_rules! as_caller {
+    ($caller:expr, $call:expr) => {
+        $call
+    };
+}
+
+/// Unauthenticated: `ready` says this server answers (ax-admin's discovery
+/// and probes read it so); `orchestration` is the readiness of the services
+/// it hosts from the health model (SPEC-11 U5), from their own reports in
+/// memory: counts by state only, no project, path, owner or error text, and
+/// no database read.
+/// Built without the `orchestration` feature (SPEC-12 V8) it hosts none.
+#[cfg(feature = "orchestration")]
+async fn health(State(state): State<RemoteState>) -> Response {
+    let reports: Vec<_> = state
+        .orchestration
+        .iter()
+        .map(|handle| handle.get())
+        .collect();
+    let orchestration = ax_orchestrator::health::services_summary(&reports);
+    no_store(Json(json!({"ready": true, "orchestration": orchestration})).into_response())
+}
+
+#[cfg(not(feature = "orchestration"))]
+async fn health(State(_state): State<RemoteState>) -> Response {
+    no_store(Json(json!({"ready": true})).into_response())
+}
+
 async fn host_status(State(state): State<RemoteState>, headers: HeaderMap) -> Response {
     if !control(&state, &headers) {
         return error(
@@ -1592,6 +1646,8 @@ async fn server_call(
 }
 
 /// Who may use `ax_orchestration`: a credential with the project admin grant.
+/// A build without the `orchestration` feature has no such tool (SPEC-12 V8).
+#[cfg(feature = "orchestration")]
 fn orchestration_allowed(
     client: Option<&ax_global_db::access::ClientPrincipal>,
     admin: bool,
@@ -1600,8 +1656,22 @@ fn orchestration_allowed(
 }
 
 /// Runs `ax_orchestration`. The server records; a scheduler on the machine executes.
-async fn orchestration_call(id: Option<Value>, project: &Project, args: Value) -> Response {
-    let result = match super::orchestration::tool(&project.root, &args, "admin").await {
+#[cfg(feature = "orchestration")]
+async fn orchestration_call(
+    id: Option<Value>,
+    project: &Project,
+    principal: &Principal,
+    args: Value,
+) -> Response {
+    // The credential's own identity is the actor (SPEC-05 X18): the member it
+    // was issued to, else the key's id.
+    let identity = ax_orchestrator::gate::Identity::ProjectAdmin {
+        actor: principal
+            .subject
+            .clone()
+            .unwrap_or_else(|| principal.id.clone()),
+    };
+    let result = match super::orchestration::remote_tool(&project.root, &args, &identity).await {
         Ok(mut value) => {
             let text = value
                 .as_object_mut()
@@ -1929,6 +1999,54 @@ async fn replication_call(
     rpc(id, Ok(result))
 }
 
+/// The client name ax-admin gives when it opens a session (`clientInfo`).
+const ADMIN_CLIENT: &str = "ax-admin";
+
+/// Tools that only read, whatever their arguments.
+const READ_TOOLS: &[&str] = &[
+    "ax_status",
+    "ax_rules",
+    "ax_skill",
+    "ax_agents",
+    "ax_explore",
+    "ax_search",
+    "ax_node",
+    "ax_callers",
+    "ax_callees",
+    "ax_impact",
+    "ax_path",
+    "ax_cycles",
+    "ax_api",
+    "ax_context",
+    "ax_affected",
+    "ax_insights",
+    "ax_report",
+    "ax_recall",
+    "ax_history",
+    "ax_expand",
+    "ax_cache_status",
+    "ax_files",
+    "ax_cost",
+    "ax_tool_economics",
+    "ax_optimization_advice",
+    "ax_logs",
+    "ax_sessions",
+    "ax_neural_status",
+];
+
+/// Whether a call only reads (SPEC-11 U7, Q11-11): a read tool, or an admin
+/// tool with a read action. A call that may change something, or a tool not
+/// named here, is recorded as before.
+fn admin_read(name: &str, args: &Value) -> bool {
+    match name {
+        "ax_policy_index" | "ax_policy_manage" | "ax_specs" | "ax_budget" => {
+            !admin_call_mutates(name, args)
+        }
+        "ax_memory_manage" => !memory_manage_writes(args),
+        _ => READ_TOOLS.contains(&name),
+    }
+}
+
 pub fn admin_tool_permitted(name: &str, admin: bool) -> bool {
     admin && capability::is_remote_admin(name)
 }
@@ -2068,6 +2186,7 @@ fn client_tool_permitted(
         // Decided by `plugins_allowed`.
         "ax_plugins" => return true,
         // Decided by `orchestration_allowed`.
+        #[cfg(feature = "orchestration")]
         "ax_orchestration" => return true,
         // Decided by `vault_folders_allowed`.
         "ax_vault_folders" => return true,
@@ -2300,6 +2419,8 @@ pub(super) async fn post_request(
     let owner: HandleOwner = (principal.id.clone(), project.id.clone());
     let mut settings_call = false;
     let mut capabilities_call = false;
+    // A read ax-admin makes with the admin key (SPEC-11 U7).
+    let mut unrecorded = false;
     if request.method == "tools/call" {
         let params = request.params.get_or_insert_with(|| json!({}));
         let name = params
@@ -2559,6 +2680,7 @@ pub(super) async fn post_request(
             }
             return vault_folders_call(&state, request.id, &principal, &project, args).await;
         }
+        #[cfg(feature = "orchestration")]
         if name == "ax_orchestration" {
             if !orchestration_allowed(client.as_ref(), admin) {
                 return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
@@ -2572,7 +2694,7 @@ pub(super) async fn post_request(
                     )),
                 );
             }
-            return orchestration_call(request.id, &project, args).await;
+            return orchestration_call(request.id, &project, &principal, args).await;
         }
         if name == "ax_plugins" {
             if !plugins_allowed(client.as_ref(), admin) {
@@ -2748,6 +2870,9 @@ pub(super) async fn post_request(
                 "Remote seeding changes must remain project-local",
             );
         }
+        unrecorded = admin
+            && admin_read(&name, &args)
+            && engine.engine.policy_sessions().client_name() == ADMIN_CLIENT;
         let mut args = match validated_call_args(&request.id, &project, &name, args) {
             Ok(args) => args,
             Err(response) => return *response,
@@ -2795,6 +2920,20 @@ pub(super) async fn post_request(
         }
     }
     let durable_branch = durable_branch(request.params.as_ref());
+    // The agent checks inside policy tools judge this credential (review 08-6):
+    // the project admin grant is an operator's, any other key a client's.
+    #[cfg(feature = "orchestration")]
+    let caller = {
+        let actor = principal
+            .subject
+            .clone()
+            .unwrap_or_else(|| principal.id.clone());
+        if admin {
+            ax_orchestrator::gate::Identity::ProjectAdmin { actor }
+        } else {
+            ax_orchestrator::gate::Identity::Client { actor }
+        }
+    };
     let method = request.method.clone();
     let params = request.params.take().unwrap_or(Value::Null);
     // A REST call names its client on every request; it must not become the
@@ -2813,7 +2952,7 @@ pub(super) async fn post_request(
             let outcome = crate::offline_tool::with_remote_caller(
                 submitter,
                 uploader,
-                handle_request(&mut engine.engine, &method, params),
+                as_caller!(caller, handle_request(&mut engine.engine, &method, params)),
             )
             .await;
             restore_client(&mut engine.engine, task_pinned);
@@ -2879,7 +3018,10 @@ pub(super) async fn post_request(
         let call = crate::offline_tool::with_remote_caller(
             submitter,
             uploader,
-            handle_request(&mut engine.engine, &method, params),
+            crate::server::recording(
+                unrecorded,
+                as_caller!(caller, handle_request(&mut engine.engine, &method, params)),
+            ),
         );
         let finished = tokio::time::timeout(timeout, call).await;
         restore_client(&mut engine.engine, pinned.clone());
@@ -3427,6 +3569,7 @@ fn rewrite_tool_list(
         if sign_ins_store(state, client, admin).is_some() {
             tools.push(super::sign_ins::definition());
         }
+        #[cfg(feature = "orchestration")]
         if orchestration_allowed(client, admin) {
             tools.push(super::orchestration::definition());
         }
@@ -3802,8 +3945,12 @@ async fn serve_with_launch(
         .collect();
     // Agent orchestration: one supervisor per project. It follows the module
     // setting itself and does nothing while the module is off.
-    let roots: Vec<_> = config.projects.iter().map(|p| p.root.clone()).collect();
-    let orchestration = crate::orchestration_host::Services::start(&roots, "remote-mcp").await;
+    #[cfg(feature = "orchestration")]
+    let orchestration = {
+        let roots: Vec<_> = config.projects.iter().map(|p| p.root.clone()).collect();
+        crate::orchestration_host::Services::start(&roots, "remote-mcp").await
+    };
+    #[cfg(feature = "orchestration")]
     let orchestration_stopper = orchestration.stopper();
     // Remote engines start no connect-time catch-up, so an empty memory vault
     // is seeded here, once per registered project.
@@ -3817,7 +3964,10 @@ async fn serve_with_launch(
     // Lets ax-admin on this computer find the server; removed again on stop.
     let announcement = super::runtime_file::RuntimeFile::announce(&snapshot, addr, launch.as_ref());
     let (shutdown, mut receiver) = tokio::sync::watch::channel(false);
-    let mut state = RemoteState::new(config, verifier).with_client_db(catalogue.clone());
+    let state = RemoteState::new(config, verifier).with_client_db(catalogue.clone());
+    #[cfg(feature = "orchestration")]
+    let state = state.with_orchestration(orchestration.health_handles());
+    let mut state = state;
     // A full build of ax can run the replication service: offer the tool, and
     // bring back the services saved for these projects, as `ax web` does.
     #[cfg(feature = "replication")]
@@ -3855,11 +4005,19 @@ async fn serve_with_launch(
             tokio::select! {_=tokio::signal::ctrl_c()=>{},_=terminate()=>{},_=receiver.changed()=>{}}
             // The orchestration service stops taking work at once, while open
             // connections are still being closed.
+            #[cfg(feature = "orchestration")]
             orchestration_stopper.signal();
+            // A `vendors` or `workers` action may be running version commands in
+            // their own process groups, which the signal did not reach. They are
+            // killed, and no new one starts, so the request ends instead of waiting
+            // out each command's time limit.
+            #[cfg(feature = "orchestration")]
+            ax_orchestrator::vendor::stop_version_checks();
         })
         .await
         .map_err(|e| e.to_string());
     // Running agent runs get their grace period; the service leases are released.
+    #[cfg(feature = "orchestration")]
     orchestration.stop().await;
     // Training jobs a remote admin started in this process are stopped and
     // recorded as interrupted before it ends, on a clean stop and when

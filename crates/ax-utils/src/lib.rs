@@ -5,6 +5,7 @@ pub mod debounce;
 pub mod errors;
 pub mod file_lock;
 pub mod fs_safe;
+pub mod group;
 pub mod logger;
 pub mod memory;
 pub mod mutex;
@@ -13,6 +14,7 @@ pub mod paths;
 pub mod process;
 pub mod redact;
 pub mod security;
+pub mod sqlite_busy;
 pub mod text;
 pub mod text_encoding;
 
