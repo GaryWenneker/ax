@@ -7,6 +7,8 @@ description = "Context-token savings metrics for ax MCP graph queries"
 
 [dependencies]
 ax-db = { workspace = true }
+ax-memory = { workspace = true }
+ax-offline = { workspace = true }
 tempfile = "3"
 hex = "0.4"
 serde = { workspace = true }
@@ -23,3 +25,6 @@ toml.workspace = true
 reqwest = { workspace = true }
 tracing = { workspace = true }
 sha2 = "0.11"
+
+[dev-dependencies]
+tempfile = "3"

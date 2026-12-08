@@ -27,6 +27,20 @@ macro_rules! memory_procedure {
 /// The memory procedure every MCP bootstrap surface teaches, verbatim.
 pub const MEMORY_PROCEDURE_SENTENCE: &str = memory_procedure!();
 
+/// The fallback when neither MCP nor the CLI works: write offline events
+/// (AX Resilient Memory, `crates/ax-offline`). Self-contained, so an agent
+/// can follow it without reaching ax.
+macro_rules! offline_procedure {
+    () => {
+        r#"**No MCP and no CLI:** If neither the ax MCP tools nor the `ax` command work, keep the work as offline events instead of losing it. Read `.ax/offline/protocol.md` when it exists. Take `project_id` from `.ax/offline/manifest.json` (use `offline:unresolved-project` when it is missing or null). For each decision, lesson, plan step, test result you actually ran, or session note, create `.ax/offline/pending/<uuid>.json` with `"protocol": "ax.offline"`, `"schema_version": 1`, `"event_id": "<uuid>"`, `"event_type"` (for example `decision.recorded`), `"publication": "marker"`, `project_id`, `"stream_id": "offline:<agent>-<random>"`, `"sequence"` counting from 0, `"source": {"agent": "<agent>"}` and `payload` (`body` for a decision), then create `.ax/offline/pending/<uuid>.ready.json` with `{"protocol": "ax.offline.ready", "schema_version": 1, "event_id": "<uuid>"}`. Reuse the session, turn, spec, plan and step ids you have; prefix an id you invent with `offline:`. Never put credentials in an event and never edit a published one. Report `AX: OFFLINE` once; if the folder cannot be written, report `AX: UNPERSISTED`. A policy or authorization refusal is `AX: BLOCKED` and never a reason to fall back. ax imports each event once when it runs again."#
+    };
+}
+
+/// The offline procedure every bootstrap surface teaches, verbatim.
+pub const OFFLINE_PROCEDURE_SENTENCE: &str = offline_procedure!();
+
+const MISSING_OFFLINE_PROCEDURE: &str = "missing offline procedure";
+
 const MISSING_MEMORY_PROCEDURE: &str = "missing memory procedure";
 
 const AX_SECTION_START: &str = "<!-- AX_START -->";
@@ -63,9 +77,13 @@ Call `ax_preflight` exactly once per turn **before all other work** whenever the
 
 **Version freshness:** Call `ax_status` at session start. If the index is stale or a newer version exists, warn the user and suggest `ax upgrade` or re-index.
 
-**CLI-only / MCP unavailable:** Prefer MCP when connected. When MCP is unavailable or the project is CLI-only, use CLI equivalents — do not skip the workflow: `ax preflight` (or `ax turn begin`), `ax explore` / `ax query` / `ax node`, `ax policy guard <path>`, `ax policy capture` / `ax policy skill`, `ax session` / `ax turn`, `ax sync`, `ax remember --trigger` / `ax recall --cue` / `ax history --depth archive` / `ax remember --confirm`. See `.agents/skills/ax-cli/SKILL.md` when present.
+**CLI-only / MCP unavailable:** Prefer MCP when connected. When MCP is unavailable or the project is CLI-only, use CLI equivalents — do not skip the workflow: `ax preflight` (or `ax turn begin`), `ax explore` / `ax query` / `ax node`, `ax policy guard <path>`, `ax policy capture` / `ax policy skill`, `ax session` / `ax turn`, `ax sync`, `ax remember --trigger` / `ax recall --cue` / `ax history --depth archive` / `ax remember --confirm`. See `.agents/skills/ax-cli/SKILL.md` when present. Any MCP tool is `ax tool <name> --args '<json>'` (`ax tool --list`). Every CLI call joins a registered session (its id is in `<ax_chat session=…>`), so logging, sessions and turns fill as they do over MCP; keep one chat in one session with `--session <id>` or `AX_SESSION=<id>`, `ax preflight` also closes the previous turn, writing its memory, and opens the next; `ax turn finish --outcome-stdin` adds the outcome.
 
-MCP unreachable → report `ax MCP unreachable: [error]`, state `Mode: DEGRADED`; continue with CLI graph/ops commands — do not proceed silently.
+MCP unreachable is a transport problem, not a degradation: report `ax MCP unreachable: [error]` once, state `Mode: CLI`, and continue with the CLI equivalents at full functionality. State `Mode: DEGRADED` only when a required ax capability fails through both MCP and CLI (the `ax` executable cannot be found, or the CLI command itself errors); `ax doctor --capabilities` shows which.
+
+"#,
+    offline_procedure!(),
+    r#"
 <!-- AX_END -->"#
 );
 
@@ -101,9 +119,13 @@ Call `ax_preflight` exactly once per turn **before all other work** whenever the
 
 **Tool reference:** `ax_explore`/`ax_search`/`ax_node` for code structure, `ax_impact`/`ax_callers`/`ax_callees` for change impact, `ax_affected` for test coverage, `ax_insights`/`ax_report` for whole-graph architecture, `ax_guard` before writes when CRITICAL rules exist, `ax_diagnostics` for IDE/linter correlation, `ax_policy_capture` for durable rules, `ax_context` for task context, **`ax_sync`** / **`ax_index({force:true})`** for re-index, **`ax_lsp`** for LSP status/enrich, **`ax_ship`** for quality-gate evaluate/ci, **`ax_policy_index`** to refresh rules from disk, **`ax_remember`/`ax_recall`** for memory (`triggers` / `--trigger`, `cue` / `--cue`, `depth=archive`, `action=confirm` / `--confirm`). Prefer these MCP tools over shelling out to the CLI when MCP is connected.
 
-**CLI-only / MCP unavailable:** Prefer MCP when connected. When MCP is unavailable or the project is CLI-only, use CLI equivalents — do not skip the workflow: `ax preflight` (or `ax turn begin`), `ax explore` / `ax query` / `ax node`, `ax policy guard <path>`, `ax policy capture` / `ax policy skill`, `ax session` / `ax turn`, `ax sync`, `ax remember --trigger` / `ax recall --cue` / `ax history --depth archive` / `ax remember --confirm`. See `.agents/skills/ax-cli/SKILL.md` when present.
+**CLI-only / MCP unavailable:** Prefer MCP when connected. When MCP is unavailable or the project is CLI-only, use CLI equivalents — do not skip the workflow: `ax preflight` (or `ax turn begin`), `ax explore` / `ax query` / `ax node`, `ax policy guard <path>`, `ax policy capture` / `ax policy skill`, `ax session` / `ax turn`, `ax sync`, `ax remember --trigger` / `ax recall --cue` / `ax history --depth archive` / `ax remember --confirm`. See `.agents/skills/ax-cli/SKILL.md` when present. Any MCP tool is `ax tool <name> --args '<json>'` (`ax tool --list`). Every CLI call joins a registered session (its id is in `<ax_chat session=…>`), so logging, sessions and turns fill as they do over MCP; keep one chat in one session with `--session <id>` or `AX_SESSION=<id>`, `ax preflight` also closes the previous turn, writing its memory, and opens the next; `ax turn finish --outcome-stdin` adds the outcome.
 
-Run preflight exactly once per turn. MCP unreachable → report `ax MCP unreachable: [error]`, state `Mode: DEGRADED`; continue with CLI graph/ops commands — do not proceed silently.
+Run preflight exactly once per turn. MCP unreachable is a transport problem, not a degradation: report `ax MCP unreachable: [error]` once, state `Mode: CLI`, and continue with the CLI equivalents at full functionality. State `Mode: DEGRADED` only when a required ax capability fails through both MCP and CLI (the `ax` executable cannot be found, or the CLI command itself errors); `ax doctor --capabilities` shows which.
+
+"#,
+    offline_procedure!(),
+    r#"
 <!-- AX_END -->"#
 );
 
@@ -688,6 +710,7 @@ fn verify_marked_instructions(path: &Path, expected_block: &str) -> Vec<String> 
     }
     let mut issues = crate::seed::verify_content(block);
     issues.extend(memory_procedure_issue(block));
+    issues.extend(offline_procedure_issue(block));
     issues
 }
 
@@ -695,9 +718,14 @@ fn memory_procedure_issue(content: &str) -> Option<String> {
     (!content.contains(MEMORY_PROCEDURE_SENTENCE)).then(|| MISSING_MEMORY_PROCEDURE.into())
 }
 
+fn offline_procedure_issue(content: &str) -> Option<String> {
+    (!content.contains(OFFLINE_PROCEDURE_SENTENCE)).then(|| MISSING_OFFLINE_PROCEDURE.into())
+}
+
 fn drift_issues(content: &str) -> Vec<String> {
     let mut issues = vec!["bootstrap content drifts from embedded template".to_string()];
     issues.extend(memory_procedure_issue(content));
+    issues.extend(offline_procedure_issue(content));
     issues
 }
 
@@ -996,6 +1024,63 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    /// Transport is not function: an unreachable MCP server means `Mode: CLI`
+    /// (full functionality through the CLI). `Mode: DEGRADED` is reserved for an
+    /// ax capability that fails through the CLI too.
+    #[test]
+    fn mcp_unreachable_means_cli_mode_not_degraded() {
+        let surfaces = [
+            ("cursor", CURSOR_RULE_BODY),
+            ("claude", CLAUDE_RULE_BODY),
+            ("continue", CONTINUE_RULE_BODY),
+            ("cline rules", CLINE_RULE_BODY),
+            ("cline block", CLINE_INSTRUCTIONS_BLOCK),
+            ("agents", AGENTS_INSTRUCTIONS_BLOCK),
+            ("claude block", CLAUDE_INSTRUCTIONS_BLOCK),
+            ("cursor callmcp", MCP_CALLMCP_SHAPE_BODY),
+            (
+                "degraded-continue",
+                include_str!("../templates/rules/degraded-continue.mdc"),
+            ),
+            (
+                "mcp-callmcp-shape",
+                include_str!("../templates/rules/mcp-callmcp-shape.mdc"),
+            ),
+            (
+                "prefer-mcp-ops",
+                include_str!("../templates/rules/prefer-mcp-ops.mdc"),
+            ),
+            (
+                "subagents rule",
+                include_str!("../templates/rules/subagents.mdc"),
+            ),
+            (
+                "startup skill",
+                include_str!("../templates/skills/startup/SKILL.md"),
+            ),
+            (
+                "subagents skill",
+                include_str!("../templates/skills/subagents/SKILL.md"),
+            ),
+        ];
+        for (name, body) in surfaces {
+            assert!(
+                body.contains("Mode: CLI"),
+                "{name}: MCP unreachable must state Mode: CLI"
+            );
+            for line in body.lines() {
+                if line.to_ascii_lowercase().contains("unreachable")
+                    && line.contains("Mode: DEGRADED")
+                {
+                    assert!(
+                        line.contains("Mode: CLI") && line.contains("only"),
+                        "{name}: MCP unreachable alone must not mean Mode: DEGRADED: {line}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Dual-path: every agent bootstrap names CLI fallback when MCP is unavailable.
     #[test]
     fn every_bootstrap_names_cli_fallback() {
@@ -1034,7 +1119,7 @@ mod tests {
         for (name, body) in surfaces {
             assert!(
                 body.contains("ax explore") || body.contains("`ax explore`"),
-                "{name}: must name ax explore for CLI-only / DEGRADED"
+                "{name}: must name ax explore for CLI-only / Mode: CLI"
             );
             assert!(
                 body.contains("ax preflight") || body.contains("`ax preflight`"),
@@ -1042,7 +1127,7 @@ mod tests {
             );
             assert!(
                 body.contains("ax policy guard") || body.contains("`ax policy guard`"),
-                "{name}: must name ax policy guard for CLI-only / DEGRADED writes"
+                "{name}: must name ax policy guard for CLI-only / Mode: CLI writes"
             );
         }
 
@@ -1311,6 +1396,77 @@ mod tests {
 
         seed_ide_agent_workflow_with_force(dir.path(), true).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), CONTINUE_MCP_BODY);
+    }
+
+    #[test]
+    fn every_bootstrap_surface_carries_the_offline_procedure_once() {
+        for (name, body) in [
+            ("cursor", CURSOR_RULE_BODY),
+            ("claude rule", CLAUDE_RULE_BODY),
+            ("claude block", CLAUDE_INSTRUCTIONS_BLOCK),
+            ("continue", CONTINUE_RULE_BODY),
+            ("cline rules", CLINE_RULE_BODY),
+            ("cline block", CLINE_INSTRUCTIONS_BLOCK),
+            (
+                "agents, gemini, copilot, windsurf",
+                AGENTS_INSTRUCTIONS_BLOCK,
+            ),
+            (
+                "startup skill",
+                include_str!("../templates/skills/startup/SKILL.md"),
+            ),
+            (
+                "degraded-continue rule",
+                include_str!("../templates/rules/degraded-continue.mdc"),
+            ),
+        ] {
+            assert_eq!(
+                body.matches(OFFLINE_PROCEDURE_SENTENCE).count(),
+                1,
+                "{name}: the offline procedure must appear exactly once"
+            );
+        }
+    }
+
+    #[test]
+    fn the_offline_procedure_names_a_complete_event_and_marker() {
+        for needle in [
+            ".ax/offline/pending/<uuid>.json",
+            ".ax/offline/pending/<uuid>.ready.json",
+            "\"protocol\": \"ax.offline\"",
+            "\"protocol\": \"ax.offline.ready\"",
+            "\"publication\": \"marker\"",
+            "offline:unresolved-project",
+            "AX: OFFLINE",
+            "AX: UNPERSISTED",
+            "AX: BLOCKED",
+            "credentials",
+        ] {
+            assert!(
+                OFFLINE_PROCEDURE_SENTENCE.contains(needle),
+                "missing {needle}"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_names_a_managed_block_that_lost_the_offline_procedure() {
+        let dir = tempdir().unwrap();
+        sync_ide_bootstrap(dir.path(), true).unwrap();
+        let agents = dir.path().join("AGENTS.md");
+        let seeded = std::fs::read_to_string(&agents).unwrap();
+        assert!(seeded.contains(OFFLINE_PROCEDURE_SENTENCE));
+        std::fs::write(&agents, seeded.replace(OFFLINE_PROCEDURE_SENTENCE, "")).unwrap();
+        let check = verify_ide_bootstrap(dir.path())
+            .into_iter()
+            .find(|c| c.label == "AGENTS.md")
+            .unwrap();
+        assert!(!check.ok);
+        assert_eq!(check.issues, vec![MISSING_OFFLINE_PROCEDURE.to_string()]);
+        sync_ide_bootstrap(dir.path(), true).unwrap();
+        assert!(std::fs::read_to_string(&agents)
+            .unwrap()
+            .contains(OFFLINE_PROCEDURE_SENTENCE));
     }
 
     #[test]

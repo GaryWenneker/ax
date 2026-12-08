@@ -21,6 +21,7 @@ import { AccessPanel, accessSections, type AccessSection } from './settingsAcces
 import { API_KEYS_SECTION, ApiKeysPanel } from './settingsApiKeys';
 import { KNOWLEDGE_SECTION, KnowledgePanel } from './settingsKnowledge';
 import { PLUGINS_SECTION, PluginsPanel } from './settingsPlugins';
+import { SEEDING_SECTION, SeedingPanel } from './settingsSeeding';
 import { SIGN_INS_SECTION, SignInsPanel } from './settingsSignIns';
 import { VAULT_SECTION, VaultPanel } from './settingsVault';
 import { REVIEW_SECTION, ReviewPanel } from './settingsReview';
@@ -349,6 +350,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const hasReplication = tools.some((tool) => tool.name === 'ax_replication');
   const hasKnowledge = tools.some((tool) => tool.name === 'ax_knowledge_export');
   const hasPlugins = tools.some((tool) => tool.name === 'ax_plugins');
+  const hasSeeding = tools.some((tool) => tool.name === 'ax_seeding');
   const hasSignIns = tools.some((tool) => tool.name === 'ax_sign_ins');
   const hasVault = tools.some((tool) => tool.name === 'ax_vault_folders');
   const hasReview = tools.some((tool) => tool.name === 'ax_policy_review');
@@ -612,6 +614,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
     ...(hasPack ? [{ id: PACK_SECTION, label: 'Policy pack', icon: 'package', count: 0 }] : []),
     ...(hasShare ? [{ id: SHARE_SECTION, label: 'Policy sharing', icon: 'organization', count: 0 }] : []),
     ...(hasKnowledge ? [{ id: KNOWLEDGE_SECTION, label: 'Knowledge export', icon: 'export', count: 0 }] : []),
+    ...(hasSeeding ? [{ id: SEEDING_SECTION, label: 'Skills & rules', icon: 'checklist', count: 0 }] : []),
     ...(hasPlugins ? [{ id: PLUGINS_SECTION, label: 'Plugins', icon: 'extensions', count: 0 }] : []),
     ...(hasVault ? [{ id: VAULT_SECTION, label: 'Vault folders', icon: 'folder-library', count: 0 }] : []),
     ...(hasSettings ? [{ id: STATUS, label: 'Status', icon: 'pulse', count: 0 }] : []),
@@ -684,6 +687,8 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             <SharePanel />
           ) : shownSection === KNOWLEDGE_SECTION ? (
             <KnowledgePanel />
+          ) : shownSection === SEEDING_SECTION ? (
+            <SeedingPanel />
           ) : shownSection === PLUGINS_SECTION ? (
             <PluginsPanel />
           ) : shownSection === VAULT_SECTION ? (

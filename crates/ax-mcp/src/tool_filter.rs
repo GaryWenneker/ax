@@ -122,6 +122,8 @@ pub const GATED_BY_DESIGN: &[&str] = &[
     "ax_ship",
     "ax_diagnostics",
     "ax_policy_index",
+    // Recovery of the offline spool: an operator tool, not a turn tool.
+    "ax_offline",
 ];
 
 /// Serialize env reads/writes so parallel tests don't race on `AX_MCP_TOOLS`.

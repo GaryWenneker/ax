@@ -11,6 +11,18 @@ Run `ax init` in your project directory first.
 
 Large committed directories (mobile apps, vendored SDKs, e2e test trees) bloat the index even when gitignored paths are skipped. Add them to `exclude` in `ax.json` at the project root — see [Configuration](/getting-started/configuration/). Use `--quiet` to reduce CLI output overhead.
 
+## Agent reports `Mode: CLI` or `Mode: DEGRADED`
+
+`Mode: CLI` means the agent could not reach the ax MCP server and uses the `ax` CLI instead. That is a transport change, not a fault: the CLI provides every feature (graph, memory, sessions, policy), and the agent keeps working at full functionality. `Mode: DEGRADED` means an ax capability failed through the CLI too: `ax` could not be found, or a CLI command returned an error.
+
+```bash
+ax doctor --capabilities
+```
+
+The report separates the transport (MCP), the executable and the features. `mode: full` with no MCP client configured is a normal CLI-only setup. A failed feature names its repair command.
+
+Instruction files written by an older ax may still say that an unreachable MCP server means `Mode: DEGRADED`. ax does not overwrite rules and skills you may have edited. `ax init` refreshes the marked ax block in `AGENTS.md`, `CLAUDE.md` and similar files. For a rule or skill under `.agents/`, compare it with the current wording and edit it by hand, or remove the file and run `ax init` to write the current one.
+
 ## MCP hits `database is locked` / agents go DEGRADED
 
 Cursor reports **DEGRADED** when the `user-ax` MCP stdio process fails tool discovery or returns `SQLITE_BUSY` (`database is locked`, code 5). This is common when **two IDEs both spawn `ax serve --mcp` against the same project** (same `.ax/ax.db`) without the shared daemon.
@@ -22,6 +34,9 @@ ax hardens this by default:
 - Writers **wait up to 180s** for `.ax/ax.lock` instead of failing immediately
 - Stale `ax.lock` / dead daemon PIDs are cleared on open and on `ax daemon restart`
 - Maintenance uses `wal_checkpoint(PASSIVE)` so optimize does not starve readers
+- `ax_status` is read-only: it never refreshes or imports policy, so admin polling cannot lock the database
+- Policy tools refresh policy only when a policy file, a config file or a stored rule changed. An unchanged policy takes no write lock; a changed one waits for other writers (`BEGIN IMMEDIATE`) instead of failing. `ax_preflight`, `ax_rules` and `ax_skill` wait at most **750 ms** for a refresh (`AX_POLICY_REFRESH_BUDGET_MS`, 50 to 30000) and then answer from the last verified policy with `policyFreshness.state = "refreshing"`; `ax_guard` and `ax_policy_capture` always wait. Policy is re-verified at least every **60 s** (`AX_POLICY_RECONCILE_SECS`, 0 to 3600)
+- A repeated warning is logged once a minute with how often it occurred; `ax_status` returns the counts and p50/p95/p99/max latency per tool in `performance` (structured content), including one series per preflight stage (`preflight.<stage>`) and the time a call queued behind another call on the same server (`tool.<name>.engine_wait`). Each `ax_preflight` reply carries `timings` with the milliseconds of every stage, and a preflight slower than one second logs its three slowest stages
 
 Healthy path: each IDE attaches as a thin **stdio proxy** to one **shared per-project daemon**. If the daemon fails to start within ~10s when the IDE first connects, ax falls back to an **embedded** MCP engine inside each client — multiple writers → locks → DEGRADED. Once attached, a proxy reconnects by itself when the daemon restarts.
 
@@ -88,6 +103,22 @@ irm https://getax.wenneker.io/install-slim.ps1 | iex
 
 An `ax` that does have `ax upgrade` is an older full ax. The full ax is no longer released; `ax upgrade` there installs headless ax. See [Existing installations](#existing-installations).
 
+## Install: "Cannot find the newest release" or a 403 from the GitHub API
+
+The installers ask the GitHub API which release is newest. A company proxy can block that API, and a shared office connection can use up GitHub's limit per address, which answers `403 Forbidden`. The installers then read the newest version from `https://getax.wenneker.io/releases/latest.txt`, and after that from GitHub's latest-release page, and install it. The download itself comes from `github.com`, not from the API.
+
+When neither can be read either, name the release yourself:
+
+```powershell
+$env:AX_VERSION = 'v2026.1.0'; irm https://getax.wenneker.io/install-admin.ps1 | iex
+```
+
+```bash
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v2026.1.0
+```
+
+The newest version is listed on [GitHub Releases](https://github.com/GaryWenneker/ax/releases/latest).
+
 ## Windows: "Access is denied" during install
 
 `install-slim.ps1` and `install-admin.ps1` run the downloaded program once (`version`) before they replace the installed one. They do that inside their install folder (`%LOCALAPPDATA%\ax-slim` or `%LOCALAPPDATA%\ax-admin`), not in `%TEMP%`, because device policy on managed computers (AppLocker, App Control for Business, attack surface reduction rules or the antivirus) often blocks programs in the temp folder.
@@ -102,6 +133,27 @@ $env:AX_SLIM_INSTALL_DIR = 'C:\Tools\ax'; irm https://getax.wenneker.io/install-
 The installed program is left as it was when the check fails.
 
 The full ax's own `ax upgrade` on Windows can stop with "park current install: Access is denied" while an agent or `ax web` still runs it from `%LOCALAPPDATA%\ax\current`. Run `install-slim.ps1` instead: it stops those programs, removes that folder and installs headless ax.
+
+## Windows: `ax` is installed but not found
+
+`install-slim.ps1` adds `%LOCALAPPDATA%\ax-slim\bin` (or `%AX_SLIM_INSTALL_DIR%\bin`) to your user `PATH` and to the current PowerShell session, then checks `Get-Command ax`. It needs no administrator rights and keeps the other entries, including `%VARIABLE%` entries, as written.
+
+An earlier version of the installer could merge the ax folder into the existing entry when the user `PATH` had exactly one entry (a new Windows account has one: `%USERPROFILE%\AppData\Local\Microsoft\WindowsApps`). Both entries then stopped working. Run the installer again; to check the result:
+
+```powershell
+(Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames') -split ';'
+Get-Command ax
+```
+
+Repair a merged entry by hand in **Edit environment variables for your account**: split it into `%USERPROFILE%\AppData\Local\Microsoft\WindowsApps` and the ax folder.
+
+When a device or group policy blocks the change, the installer says so, prints the full path of `ax.exe` and the command to add the folder yourself. ax works by its full path in the meantime. Agents can use it too:
+
+```powershell
+$env:AX_BIN = "$env:LOCALAPPDATA\ax-slim\bin\ax.exe"; ax init --all
+```
+
+A terminal that was open during the install does not see a `PATH` change; open a new one.
 
 ## Wrong or old version
 

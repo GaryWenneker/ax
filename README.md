@@ -17,6 +17,7 @@ Open source, MIT, native Rust. No cloud index and no API keys. The source stays 
 | **Knowledge graph** | Tree-sitter parsing into a SQLite index of symbols, calls, imports, and routes |
 | **Memory** | Working notes, named long-term memories, and a permanent archive bound to the code graph. [Memory](#memory) |
 | **Policy engine** | IDE-agnostic rules and skills in `.agents/`, matched and injected each turn; agent definitions in `.agents/agents/`, written to `.claude/agents/` for Claude Code (`ax policy agents`, MCP `ax_agents`) |
+| **Optional skills and rules** | Bundled skills and rules are opt-in: a new project starts clean. Pick a profile (clean, recommended, full) or items one by one in `ax init`, `ax configure`, `ax skills` / `ax rules`, ax-admin or MCP `ax_seeding`; switching off never deletes your own changes ([guide](https://getax.wenneker.io/guides/skills-and-rules/)) |
 | **Command Center** | Policy, memory, graph, quality gates, token savings, MCP Logging and Quality, draft PRs |
 | **CLI-only mode** | Same preflight/session/durable/turn engines without MCP, plugins, hooks, or daemons (`ax install --mode cli-only`) |
 
@@ -34,6 +35,9 @@ curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
 
 # ax-admin: macOS and Linux
 curl -fsSL https://getax.wenneker.io/install-admin.sh | sh
+
+# Or with Homebrew on macOS and Linux
+brew install garywenneker/ax/ax garywenneker/ax/ax-admin
 ```
 
 ```powershell
@@ -42,6 +46,9 @@ irm https://getax.wenneker.io/install-slim.ps1 | iex
 
 # ax-admin on Windows
 irm https://getax.wenneker.io/install-admin.ps1 | iex
+
+# Or with Chocolatey (each version after Chocolatey's moderation)
+choco install ax-agent ax-admin -y
 ```
 
 WSL2 uses the Linux command inside WSL. Each installer checks the download against the release's `SHA256SUMS`; run it again to upgrade.
@@ -216,6 +223,7 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax spec-plan` | Adds another plan under an existing specification. |
 | `ax spec-import` | Stores a specification that has no plan yet. |
 | `ax spec-classify` | Records an owner decision that documents are specifications or plans; older decisions stay as history. |
+| `ax offline status/list/inspect/validate/sync/retry/doctor/conflicts/resolve/prune/clients/config` | The offline event spool agents write to when MCP and the CLI are unreachable: inspect and filter it, import or upload it, decide conflicts, see what uploading clients last reported, and change its settings. ax-admin shows the same on its Offline & recovery page. Guide: [Offline memory](https://getax.wenneker.io/guides/offline-memory/). |
 | `ax settings get`, `ax settings set KEY=VALUE` | Project settings and the optional modules; `ax settings set orchestration.enabled=true` switches agent orchestration on (it is off by default). |
 | `ax agent create/list/show/update/…` | Agent definitions, stored as policy agents in `.agents/agents/<id>.md`: revisions, parents and overrides, YAML import and export. `ax agent migrate [--dry-run|--rollback]` moves agents from an older build's tables into policy. `ax agent preview` shows an agent or a draft (a definition or a policy agent `.md` file) as it would run (context, enforced controls, cost bound, readiness, and the unenforced controls a run would be refused on unless accepted). A run's context holds only what the agent names plus the always-apply rules (a CRITICAL rule only when matching is on or it always applies): `context.matching` is off by default for every agent, existing ones included, so set `matching: true` to have the task text pull in rules and memories again; `ax agent validate` makes the checks of a save; `ax agent context-options` lists what an agent can select; `ax agent restore --based-on` refuses a stale restore; `ax vendor readiness` shows per vendor whether it is installed and runnable here (authentication is not checked). `ax agent install <template>` adds one of 16 templates, disabled, with no permissions; its vendor is the machine's `orchestration.defaultRuntime` when set. |
 | `ax agent sync` | Writes vendor agent files (Claude Code today) through policy export, the one writer of `.claude/agents`; never overwrites a file ax does not own and never follows a symlink. `ax agent export --vendor claude` lists every property the file cannot hold, `memorySelectors: not representable` among them. |
@@ -225,6 +233,9 @@ Selecting a specification shows its plans. Documents with no stored parent wait 
 | `ax audit [--limit N] [--json]` | The orchestration audit trail, newest first: who changed, started or stopped what. |
 | `ax vendor …`, `ax worker status`, `ax worker health` | `ax worker health` (MCP `health`) says whether runs can execute here, from the service lease, component heartbeats, runtimes, database and run counts. The vendor capability matrix (a cell claims support only with a documentation URL or a recorded run as its source; Claude Code's tool restriction is labelled `claimed, not verified`), the agent CLIs found on this machine (through the installer catalog, with a version only where the CLI documents its version command), and what the local worker can run. |
 | `ax mcp remote init` | Writes a remote MCP configuration for a project, with the built-in sign-in and an API key it prints once; then `ax mcp remote serve --config …` starts the server ax-admin connects to. |
+| `ax session start/end/resume`, `ax sessions list/get` | Every session is registered when it starts and stays listed after it ends, with its status, turns in order and memories; `list` filters by status, agent, source, spec, plan and date. |
+| `ax sessions doctor`, `ax sessions repair [--dry-run]` | Finds sessions and turns that only older records know, and registers them with their original times after a backup; a second run adds nothing. |
+| `ax doctor --capabilities` | Reports transport (MCP), the `ax` executable agents run (on `PATH` or not) and the features exercised through the CLI, separately. Mode stays `full` with MCP down; agents then state `Mode: CLI`. |
 
 A separate hierarchy mode stays off until `ax spec-flag on`, and `ax spec-flag off` restores the current list and capture. The commands are in the [CLI reference](https://getax.wenneker.io/reference/cli/#specifications-and-plans).
 

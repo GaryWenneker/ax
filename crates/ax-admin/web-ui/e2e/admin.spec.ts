@@ -1138,6 +1138,140 @@ test('leaving a page before its list loads keeps the new address', async ({ page
   await page.unroute('**/remote/tools/ax_rules');
 });
 
+// docs/specs/architecture-restore: the Map view is the Command Center Graph page,
+// restored. These steps are the original graph e2e specs (graph-obsidian,
+// graph-selection-idle) on the real index of the alpha project, no mock data.
+const graphWrap = (page: Page) => visible(page).locator('.graph-canvas-wrap');
+async function settledGraphNodes(page: Page) {
+  const wrap = graphWrap(page);
+  await expect(wrap).toHaveAttribute('data-settled', 'true', { timeout: 30_000 });
+  return wrap.evaluate((el) => {
+    const probe = el as HTMLElement & { axGraphNodes?: () => { key: string; x: number; y: number }[] };
+    const canvas = el.querySelector('canvas');
+    return (probe.axGraphNodes?.() ?? []).filter((n) => document.elementFromPoint(n.x, n.y) === canvas);
+  });
+}
+
+test('architecture map R1-R9: the restored graph streams, lays out, hovers, selects, filters and exports', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.addInitScript(() => {
+    const w = window as Window & { axClears?: number };
+    w.axClears = 0;
+    const clear = CanvasRenderingContext2D.prototype.clearRect;
+    CanvasRenderingContext2D.prototype.clearRect = function (...args: Parameters<typeof clear>) {
+      // Only the map's canvas: the admin's animated grid backdrop clears its own.
+      if (this.canvas.classList.contains('graph-canvas')) w.axClears = (w.axClears ?? 0) + 1;
+      return clear.apply(this, args);
+    };
+  });
+  await page.goto('/#/code/architecture');
+  const view = visible(page);
+  // R1: Map is the first view, and Insights and Report stay available.
+  await expect(view.getByRole('radio', { name: 'Map' })).toBeChecked();
+  await expect(view.getByRole('radio', { name: 'Insights' })).toBeVisible();
+  await expect(view.getByRole('radio', { name: 'Report' })).toBeVisible();
+  // R2: the original toolbar, legend and canvas tools.
+  await expect(view.getByRole('tab', { name: 'Structure' })).toHaveAttribute('aria-selected', 'true');
+  await expect(view.getByRole('tab', { name: 'Domain' })).toBeVisible();
+  await expect(view.locator('.graph-meta').first()).toHaveText(/\d+ of \d+ nodes · \d+ edges/, { timeout: 30_000 });
+  await expect(view.locator('.graph-density-value').first()).toHaveText('100 nodes');
+  // The redesign: a communities rail named after folders, and a page that never scrolls.
+  const rail = view.getByRole('complementary', { name: 'Communities and hubs' });
+  await expect(rail.locator('.graph-rail-title').first()).toHaveText('Communities');
+  await expect(rail.locator('.graph-rail-row').first()).toBeVisible();
+  await rail.locator('summary', { hasText: 'Key' }).click();
+  for (const kind of ['extracted', 'inferred', 'ambiguous']) await expect(rail).toContainText(kind);
+  await rail.locator('summary', { hasText: 'Key' }).click();
+  expect(await page.evaluate(() => { const c = document.querySelector('.content')!; return c.scrollHeight - c.clientHeight; })).toBeLessThanOrEqual(1);
+  // R3: the force layout comes to rest with nodes on the canvas.
+  const found = await settledGraphNodes(page);
+  expect(found.length).toBeGreaterThan(0);
+  await shot(page, 'architecture-map');
+
+  // R4: hover marks the node and lights up its neighbourhood.
+  const node = found[0]!;
+  await page.mouse.move(node.x, node.y);
+  await expect(graphWrap(page)).toHaveAttribute('data-hover', node.key);
+  // R5: a click opens the detail blade with callers and callees; Show selection appears.
+  await page.mouse.down();
+  await page.mouse.up();
+  const blade = page.getByRole('complementary', { name: node.key });
+  await expect(blade).toBeVisible();
+  await expect(blade).toContainText('Callers');
+  await expect(blade).toContainText('Callees');
+  await expect(view.getByRole('button', { name: /Show selection/ })).toBeVisible();
+  await shot(page, 'architecture-map-selected');
+  // R6: the selection keeps moving while it lasts (08dced40), capped at about
+  // 30 frames a second; once it is closed the canvas stops redrawing.
+  const clears = () => page.evaluate(() => (window as Window & { axClears?: number }).axClears ?? 0);
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(1000);
+  const selectedFrom = await clears();
+  await page.waitForTimeout(1000);
+  expect(await clears() - selectedFrom).toBeLessThanOrEqual(35);
+  await blade.getByRole('button', { name: 'Close' }).click();
+  await expect(blade).toBeHidden();
+  await page.waitForTimeout(1000);
+  const closedFrom = await clears();
+  await page.waitForTimeout(1000);
+  expect(await clears() - closedFrom).toBeLessThan(5);
+
+  // R7: the Obsidian-style settings panel with its defaults; an outside click closes it.
+  await view.getByRole('button', { name: 'Graph settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Graph settings' });
+  await expect(settings).toBeVisible();
+  for (const title of ['Filters', 'Groups', 'Display', 'Forces']) await expect(settings.getByRole('button', { name: title, exact: false }).first()).toBeVisible();
+  await expect(settings.getByLabel('Repel force')).toHaveValue('10');
+  await expect(settings.getByLabel('Link distance')).toHaveValue('250');
+  // Outside the dialog but never on a node: a canvas corner can hold one,
+  // and selecting it would open a detail blade over the controls below.
+  await rail.locator('.graph-rail-hint').click();
+  await expect(settings).toHaveCount(0);
+
+  // R8: a community in the rail filters the canvas; the rail can be hidden and shown.
+  const railRow = rail.locator('.graph-rail-row').first();
+  await railRow.click();
+  await expect(railRow).toHaveAttribute('aria-pressed', 'true');
+  await expect(view.locator('.graph-meta').filter({ hasText: /match/ })).toBeVisible();
+  await railRow.click();
+  await expect(railRow).toHaveAttribute('aria-pressed', 'false');
+  // A one-node community selects its node, and the detail blade then covers
+  // the map's buttons: close it first.
+  const bladeClose = view.locator('.detail-close');
+  if (await bladeClose.count()) await bladeClose.first().click();
+  await view.getByRole('button', { name: 'Hide panel' }).click();
+  await expect(rail).toHaveCount(0);
+  await view.getByRole('button', { name: 'Communities' }).click();
+  await expect(rail).toBeVisible();
+
+  // R9: export downloads the density slice from the environment.
+  await view.locator('.graph-more > summary').click();
+  const download = page.waitForEvent('download');
+  await view.getByRole('button', { name: 'Download' }).click();
+  expect((await download).suggestedFilename()).toBe('graph.json');
+  await expect(view.locator('.graph-export-summary')).toHaveText(/\d+ nodes · \d+ edges · density limit 100/);
+
+  // R10: the domain view needs no agent: without a saved map with flows, ax
+  // builds one from the call graph. `ax init` seeds a responsibility model whose
+  // `symbol references symbol` edge the validator rejects; that file is skipped
+  // with a note instead of leaving the view empty.
+  await view.getByRole('tab', { name: 'Domain' }).click();
+  await expect(view.locator('.graph-legend-title').first()).toHaveText('Domain kinds');
+  await expect(view.locator('.graph-domain-source, .graph-overlay').first()).toContainText(/Built by ax|No entry points found/);
+  await view.getByRole('tab', { name: 'Structure' }).click();
+  await settledGraphNodes(page);
+
+  // R11: visual regression of the settled map, against the recorded baseline.
+  await expect(view.locator('.arch-graph')).toHaveScreenshot('architecture-map.png', { maxDiffPixelRatio: 0.02, animations: 'disabled' });
+
+  // R12: Insights keeps the newer lists, without a second graph canvas.
+  await view.getByRole('radio', { name: 'Insights' }).click();
+  await expect(view.getByRole('heading', { name: 'Most connected' })).toBeVisible();
+  await expect(view.getByRole('heading', { name: 'Surprising links' })).toBeVisible();
+  await expect(view.locator('canvas')).toHaveCount(0);
+  await view.getByRole('radio', { name: 'Map' }).click();
+});
+
 test('access: an admin adds a member and a client, sees a new token once, and takes it all back', async ({ page }) => {
   // docs/specs/remote-admin-access/SPEC.md, slice A.
   await page.goto('/#/system/settings');

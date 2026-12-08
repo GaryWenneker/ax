@@ -26,15 +26,46 @@ pub async fn run(args: PreflightArgs) -> Result<(), String> {
     } else {
         args.prompt.unwrap_or_default()
     };
-    let started = std::time::Instant::now();
+    // Bind this call to a registered chat, as the MCP server does for its
+    // connection: `--session`, `AX_SESSION`, the hook's turn, the project's
+    // current CLI session, or a new one. The id is printed in `<ax_chat>`.
+    let binding = ax_usage::cli_session::resolve(&root, args.session.as_deref()).await;
+    // The first prompt titles the session; a session that has a title keeps it.
+    {
+        if let Some(title) = ax_usage::provisional_title(&prompt) {
+            let _ = ax_usage::register_session(
+                &root,
+                ax_usage::RegisterSession {
+                    session_id: binding.session_id.clone(),
+                    source: "cli".into(),
+                    title: Some(title),
+                    ..ax_usage::RegisterSession::default()
+                },
+            )
+            .await;
+        }
+    }
+    // `ax preflight` runs once per turn, so in CLI mode it is the turn boundary:
+    // it finishes the previous turn (writing its memory) and opens this one. A turn
+    // an IDE hook opened is the hook's to close.
+    if binding.origin != "hook-turn"
+        && !prompt.trim().is_empty()
+        && crate::commands::turn_cmd::auto_turn_enabled()
+    {
+        let agent = ax_usage::detect_cli_agent();
+        if let Err(error) =
+            crate::commands::turn_cmd::begin_cli_turn(&root, &binding, &prompt, agent.as_deref())
+                .await
+        {
+            ax_usage::log_cli(Some(&root), format!("cli turn not opened ({error})"));
+        }
+    }
     let mut params = json!({
         "prompt": prompt,
         "files": args.files,
         "context_reset": args.context_reset,
+        "session": binding.session_id,
     });
-    if let Some(session) = &args.session {
-        params["session"] = json!(session);
-    }
     if let Some(mode) = &args.context_mode {
         params["contextMode"] = json!(mode);
     }
@@ -42,17 +73,9 @@ pub async fn run(args: PreflightArgs) -> Result<(), String> {
         params["known_context"] = json!(known);
     }
 
+    // The call log, activity and session event are written once for every CLI
+    // command in main (`record_cli_command` + `flush_cli_call`).
     let result = invoke_shared_tool(&root, "ax_preflight", params).await?;
-    let ms = started.elapsed().as_millis() as i64;
-    let _ = ax_usage::record_cli_command(
-        &root,
-        "preflight",
-        args.session.as_deref(),
-        true,
-        Some(ms),
-        "cli preflight",
-    )
-    .await;
 
     if args.json {
         println!(
@@ -78,9 +101,18 @@ fn read_stdin() -> Result<String, String> {
 /// Emits CLI-branded inbound/outbound lines so Logging shows the same
 /// directions as MCP without faking the `[ax-mcp]` brand.
 pub async fn invoke_shared_tool(root: &Path, name: &str, args: Value) -> Result<Value, String> {
+    let args = with_cli_session(name, args);
     let trace = ax_usage::ToolTrace::begin(Some(root), name, &args);
-    let mut engine = ax_mcp::McpEngine::with_project_root(root.to_path_buf());
-    match ax_mcp::call_tool(&mut engine, name, args).await {
+    let called = {
+        // Cleared before the caller prints the result.
+        let _spinner = crate::ui::SpinnerGuard::new(tool_activity(name), false);
+        let session = ax_usage::session_from_args(&args);
+        let mut engine = crate::commands::cli_engine::engine_for(root, session.as_deref());
+        let called = ax_mcp::call_tool(&mut engine, name, args).await;
+        crate::commands::cli_engine::save(&engine, root, session.as_deref());
+        called
+    };
+    match called {
         Ok(result) => {
             let preview = result
                 .get("text")
@@ -89,11 +121,40 @@ pub async fn invoke_shared_tool(root: &Path, name: &str, args: Value) -> Result<
                 .map(str::to_string)
                 .unwrap_or_else(|| ax_mcp::format_tool_result(&result));
             trace.finish_ok(&preview);
+            // Main's `flush_cli_call` logs this reply under the command's session.
+            ax_usage::stash_cli_result(name, &result, &preview);
             Ok(result)
         }
         Err(e) => {
             trace.finish_err(&e);
             Err(e)
         }
+    }
+}
+
+/// Tools that keep per-chat state get the CLI session when the caller named none,
+/// so a CLI call lands in the same chat as the rest of the command.
+fn with_cli_session(name: &str, mut args: Value) -> Value {
+    if !matches!(name, "ax_preflight" | "ax_session" | "ax_durable") {
+        return args;
+    }
+    if args.get("session").is_some() {
+        return args;
+    }
+    if let (Some(session), Some(map)) = (ax_usage::process_session(), args.as_object_mut()) {
+        map.insert("session".into(), json!(session));
+    }
+    args
+}
+
+/// What the spinner says ax is doing while `name` runs.
+fn tool_activity(name: &str) -> &'static str {
+    match name {
+        "ax_preflight" => "loading rules, skills and context",
+        "ax_session" => "updating the session",
+        "ax_durable" => "updating the transcript",
+        "ax_remember" => "saving the memory",
+        "ax_recall" => "recalling memories",
+        _ => "working",
     }
 }

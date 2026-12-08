@@ -129,7 +129,15 @@ To install to `/usr/local/bin` instead, which is on `PATH` already:
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sudo sh
 ```
 
-An older full ax in the install directory, in `~/.cargo/bin` or under `~/.ax/current` is replaced. One from Homebrew stays where it is. When it comes before the headless one on `PATH`, the installer names the `ax` your shell will run. Put the headless directory first, or remove the full ax (`brew uninstall ax` for Homebrew; otherwise delete its binary).
+With Homebrew instead of the installer:
+
+```bash
+brew install garywenneker/ax/ax
+```
+
+Homebrew puts `ax` on its own `PATH` (`/opt/homebrew/bin` on Apple silicon, `/usr/local/bin` on Intel) and upgrades it with `brew upgrade`. Use Homebrew or the installer on one Mac, not both.
+
+An older full ax in the install directory, in `~/.cargo/bin` or under `~/.ax/current` is replaced. An older full ax installed with Homebrew stays where it is. When it comes before the headless one on `PATH`, the installer names the `ax` your shell will run. Put the headless directory first, or remove the full ax (`brew uninstall ax` for Homebrew; otherwise delete its binary).
 
 The binary is not notarized. The installer downloads it with curl, which macOS does not quarantine. If you download the archive with a browser instead, remove the quarantine mark before the first run: `xattr -d com.apple.quarantine ax`.
 
@@ -363,7 +371,7 @@ A web service from `render.yaml` in the repository (plan `starter`). Render gene
 ### Koyeb
 
 <div class="ax-deploy-row">
-<a class="ax-deploy" data-provider="koyeb" href="https://app.koyeb.com/deploy?type=docker&amp;name=ax-mcp&amp;image=ghcr.io%2Fgarywenneker%2Fax-slim%3A2026.2.0-server&amp;ports=8080%3Bhttp%3B%2F&amp;env%5BPORT%5D=8080&amp;env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&amp;env%5BAX_API_KEY%5D=CHANGE_ME&amp;env%5BAX_PROJECT_ID%5D=project" target="_blank" rel="noopener noreferrer">Deploy to Koyeb</a>
+<a class="ax-deploy" data-provider="koyeb" href="https://app.koyeb.com/deploy?type=docker&amp;name=ax-mcp&amp;image=ghcr.io%2Fgarywenneker%2Fax-slim%3A2026.3.0-server&amp;ports=8080%3Bhttp%3B%2F&amp;env%5BPORT%5D=8080&amp;env%5BAX_REPO_URL%5D=https%3A%2F%2Fgithub.com%2FOWNER%2FREPO&amp;env%5BAX_API_KEY%5D=CHANGE_ME&amp;env%5BAX_PROJECT_ID%5D=project" target="_blank" rel="noopener noreferrer">Deploy to Koyeb</a>
 </div>
 
 A web service from the image. Replace `AX_REPO_URL` and `AX_API_KEY` in the form before you deploy; the placeholder key is rejected on purpose.

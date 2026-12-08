@@ -131,6 +131,10 @@ fn correlation(project_root: Option<&Path>) -> (Option<String>, Option<String>) 
     if let Some((session, turn)) = project_root.and_then(open_turn) {
         return (Some(session), Some(turn));
     }
+    // A CLI command bound to a session (`ax preflight`, `ax explore`, ...) logs under it.
+    if let Some((session, turn)) = crate::cli_session::log_correlation() {
+        return (Some(session), turn);
+    }
     (crate::read_active_cursor_session(), None)
 }
 

@@ -55,4 +55,4 @@ Include `## User prompt (verbatim)` with the user's full message.
 
 ## MCP failure / CLI-only
 
-Report `ax MCP unreachable`, state `Mode: DEGRADED` (skip unreachable wording for intentional CLI-only), then continue with the CLI turn order above — not Grep-first.
+Report `ax MCP unreachable`, state `Mode: CLI` (skip unreachable wording for intentional CLI-only), then continue with the CLI turn order above at full functionality — not Grep-first. State `Mode: DEGRADED` only when a required ax capability fails through the CLI too (`ax` not found, or the command errors).

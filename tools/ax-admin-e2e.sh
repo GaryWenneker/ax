@@ -104,7 +104,8 @@ for project in alpha beta; do
   mkdir -p "$WORK/$project"
   printf 'pub fn remote_fixture() -> u32 { 1 }\n' > "$WORK/$project/lib.rs"
   # No terminal input: from an interactive shell `ax init` would wait, unseen, on its agent installer.
-  (cd "$WORK/$project" && "$AX_BIN" init . </dev/null >/dev/null 2>&1 && "$AX_BIN" index . </dev/null >/dev/null 2>&1)
+  # `--profile full`: a new project starts clean since main's seeding change; the suites need the bundled rules and skills.
+  (cd "$WORK/$project" && "$AX_BIN" init . --profile full </dev/null >/dev/null 2>&1 && "$AX_BIN" index . </dev/null >/dev/null 2>&1)
   [[ -f "$WORK/$project/.ax/ax.db" ]] || { echo "ax init failed for $project" >&2; exit 1; }
 done
 

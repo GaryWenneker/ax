@@ -3,7 +3,7 @@
 
 When MCP is not available, use the AX CLI for preflight, sessions, turns, memory, and codegraph:
 
-- `ax preflight --prompt-stdin --session <id> --json`
+- `ax preflight --prompt-stdin --json` (bound to a registered session automatically; `--session <id>` or `AX_SESSION` picks one)
 - `ax session start|get|add|compact|…`
 - `ax turn begin|event|finish|fail|status`
 - `ax explore` / `ax query` / `ax node`

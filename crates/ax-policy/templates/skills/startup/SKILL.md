@@ -4,7 +4,7 @@ description: Runs the mandatory ax session-start sequence (ax_preflight with mat
 triggers: ["session start", "new message", "preflight", "startup", "turn start"]
 tags: ["workflow", "preflight"]
 priority: 100
-seedVersion: 7
+seedVersion: 8
 ---
 # ax Startup Protocol
 
@@ -23,8 +23,7 @@ ax_preflight({ "prompt": "<full user intent in English>", "files": ["<open or ch
 **CLI-only / MCP unavailable:** use the same engine via CLI (or the turn loop):
 
 ```bash
-ax session start --json   # or resume --session <id>
-printf '%s' "$PROMPT" | ax preflight --prompt-stdin --session <id> --json
+printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json   # joins the current CLI session; --session <id> / AX_SESSION pick one
 # preferred loop: ax turn begin … → work → ax turn finish
 ```
 
@@ -137,9 +136,12 @@ Shell `ax …` is also allowed for ops with no MCP tool (`install`, `upgrade`, `
 
 If the MCP **server is unreachable** (connection error, no tools listed) **or** the project is CLI-only:
 
-1. Report once: `ax MCP unreachable: [error]` and `Mode: DEGRADED` (skip the unreachable line for intentional CLI-only installs).
+1. Report once: `ax MCP unreachable: [error]` and `Mode: CLI` (skip the unreachable line for intentional CLI-only installs). Losing the MCP transport is not a degradation: the CLI gives the full workflow.
 2. Continue with the CLI table in SS-02c — **not** editor Grep/Read as the first choice for structural work.
 3. Prefer `ax explore` / `ax turn begin` over skipping graph/policy.
+4. State `Mode: DEGRADED` only when a required ax capability fails through the CLI too: the `ax` executable cannot be found, or the CLI command errors. `ax doctor --capabilities` separates transport, executable and features.
+
+**No MCP and no CLI:** If neither the ax MCP tools nor the `ax` command work, keep the work as offline events instead of losing it. Read `.ax/offline/protocol.md` when it exists. Take `project_id` from `.ax/offline/manifest.json` (use `offline:unresolved-project` when it is missing or null). For each decision, lesson, plan step, test result you actually ran, or session note, create `.ax/offline/pending/<uuid>.json` with `"protocol": "ax.offline"`, `"schema_version": 1`, `"event_id": "<uuid>"`, `"event_type"` (for example `decision.recorded`), `"publication": "marker"`, `project_id`, `"stream_id": "offline:<agent>-<random>"`, `"sequence"` counting from 0, `"source": {"agent": "<agent>"}` and `payload` (`body` for a decision), then create `.ax/offline/pending/<uuid>.ready.json` with `{"protocol": "ax.offline.ready", "schema_version": 1, "event_id": "<uuid>"}`. Reuse the session, turn, spec, plan and step ids you have; prefix an id you invent with `offline:`. Never put credentials in an event and never edit a published one. Report `AX: OFFLINE` once; if the folder cannot be written, report `AX: UNPERSISTED`. A policy or authorization refusal is `AX: BLOCKED` and never a reason to fall back. ax imports each event once when it runs again.
 
 If `ax_preflight` **returns a payload** (including empty inject or `policyError`): continue the turn. Graph and memory tools remain available. Do **not** invent `Mode: PARTIAL` or skip `ax_explore` / `ax explore` because policy files failed to parse.
 

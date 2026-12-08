@@ -579,6 +579,10 @@ pub async fn record_cli_command(
     summary: &str,
 ) -> Result<ActivityEvent, String> {
     let key = format!("cli:{}:{}:{}", command, session_id.unwrap_or("-"), now_ms());
+    // The CLI turn open in this command's session, as MCP-side events carry it.
+    let turn_id = crate::cli_session::process_binding()
+        .filter(|b| Some(b.session_id.as_str()) == session_id)
+        .and_then(|b| b.turn_id);
     record_activity(
         root,
         ActivityRecord {
@@ -593,6 +597,8 @@ pub async fn record_cli_command(
             duration_ms,
             summary: summary.to_string(),
             session_id: session_id.map(str::to_owned),
+            turn_id,
+            agent: crate::cli_session::detect_cli_agent(),
             ..ActivityRecord::default()
         },
     )

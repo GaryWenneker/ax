@@ -3,7 +3,7 @@
 Deployment Center: <https://getax.wenneker.io/deploy/>
 
 [`playbook.yml`](playbook.yml) installs the ax remote MCP server on Linux hosts (bare metal
-or VMs): Podman, the Quadlet units for ax (`ghcr.io/garywenneker/ax-slim:2026.2.0-server`)
+or VMs): Podman, the Quadlet units for ax (`ghcr.io/garywenneker/ax-slim:2026.3.0-server`)
 and Caddy, the Caddyfile, and `/etc/ax-mcp/ax.env` (mode 600). It copies the unit files
 from [`../podman/quadlet/`](../podman/quadlet/) and the Caddyfile from
 [`../docker/`](../docker/), then runs [`../scripts/install-host.sh`](../scripts/install-host.sh)

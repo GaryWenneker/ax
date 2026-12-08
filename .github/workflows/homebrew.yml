@@ -1,0 +1,181 @@
+name: Homebrew
+
+run-name: Homebrew ${{ inputs.tag }} (push=${{ inputs.push }})
+
+# Writes the Homebrew formulas for a published GitHub release:
+#   ax        the headless ax  (ax-slim-{darwin,linux}-{x64,arm64}.tar.gz)
+#   ax-admin  the admin app    (ax-admin-{darwin,linux}-{x64,arm64}.tar.gz)
+# audits and installs both on macOS and Linux, and with push=true commits them to
+# the tap repository GaryWenneker/homebrew-ax (`brew install garywenneker/ax/ax`).
+# Pushing needs the secret HOMEBREW_TAP_TOKEN: a token with contents write access
+# to that repository. Without it the push step is skipped with a warning.
+# The Release workflow calls this after it publishes; run it by hand to
+# rewrite the formulas for an existing release.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      push:
+        type: boolean
+        required: false
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published GitHub release tag, e.g. v2026.3.0"
+        required: true
+        type: string
+      push:
+        description: "Commit both formulas to GaryWenneker/homebrew-ax"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAP_REPO: GaryWenneker/homebrew-ax
+
+jobs:
+  formulas:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      # The workflow's own commit: the release tag when Release calls it.
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check the release and write the formulas
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$(printf '%s' "$TAG_INPUT" | tr -d '[:space:]')"
+          [[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid tag: $tag" >&2; exit 1; }
+          tag="v${tag#v}"
+          draft="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)"
+          [ "$draft" = false ] || { echo "Release $tag is still a draft; its assets cannot be downloaded" >&2; exit 1; }
+          python -m unittest discover -s scripts -p 'test_homebrew_formula.py'
+          python scripts/homebrew_formula.py --tag "$tag" --repo "$GITHUB_REPOSITORY" --out tap
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: homebrew-formulas
+          path: tap/Formula/*.rb
+          if-no-files-found: error
+
+  install-test:
+    needs: formulas
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+    steps:
+      - name: Set up Homebrew
+        if: runner.os == 'Linux'
+        uses: Homebrew/actions/setup-homebrew@10669e71e42bc61dc512fc78f7e9ef0b089d5e09 # main, 2026-12-04
+      - uses: actions/download-artifact@v4
+        with:
+          name: homebrew-formulas
+          path: formulas
+      - name: Audit, install, test and uninstall both formulas
+        run: |
+          set -euo pipefail
+          brew tap-new axci/test --no-git
+          cp formulas/*.rb "$(brew --repository axci/test)/Formula/"
+          brew trust axci/test 2>/dev/null || true
+          brew audit --strict --online axci/test/ax axci/test/ax-admin
+          brew install --formula axci/test/ax axci/test/ax-admin
+          brew test axci/test/ax axci/test/ax-admin
+          ax version
+          ax-admin --version
+          brew uninstall --formula axci/test/ax axci/test/ax-admin
+          brew untap axci/test
+
+  publish:
+    needs: [formulas, install-test]
+    if: ${{ inputs.push }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for the tap token
+        id: token
+        env:
+          TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set; the formulas were not pushed to $TAP_REPO"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      # Says what the token is and whether it may push to the tap, without
+      # printing it, so a 403 points at the token setting to change.
+      - name: Check the tap token's access
+        if: steps.token.outputs.present == 'true'
+        env:
+          TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -uo pipefail
+          case "$TOKEN" in
+            github_pat_*) kind="fine-grained personal access token" ;;
+            ghp_*) kind="classic personal access token" ;;
+            gho_*|ghu_*|ghs_*) kind="OAuth or app token" ;;
+            *) kind="unknown token type" ;;
+          esac
+          echo "Token type: $kind"
+          headers=$(mktemp)
+          login=$(curl -sS -D "$headers" -H "Authorization: Bearer $TOKEN" https://api.github.com/user | jq -r '.login // "none"')
+          echo "Token user: $login"
+          echo "Classic scopes: $(grep -i '^x-oauth-scopes:' "$headers" | cut -d' ' -f2- | tr -d '\r' || true)"
+          echo "Expires: $(grep -i '^github-authentication-token-expiration:' "$headers" | cut -d' ' -f2- | tr -d '\r' || true)"
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -u "x-access-token:$TOKEN" \
+            "https://github.com/$TAP_REPO.git/info/refs?service=git-receive-pack")
+          if [ "$code" = "200" ]; then
+            echo "The token may push to $TAP_REPO"
+          else
+            echo "::error::The token may not push to $TAP_REPO (HTTP $code). A fine-grained token needs $TAP_REPO under Repository access and Contents: Read and write; a classic token needs the public_repo or repo scope."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          repository: ${{ env.TAP_REPO }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - uses: actions/download-artifact@v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          name: homebrew-formulas
+          path: tap/Formula
+      - name: Commit and push the formulas
+        if: steps.token.outputs.present == 'true'
+        working-directory: tap
+        env:
+          TAG: ${{ needs.formulas.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git add Formula/ax.rb Formula/ax-admin.rb
+          if git diff --cached --quiet; then
+            echo "The tap already has the formulas of $TAG"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "ax and ax-admin ${TAG#v}"
+          git push origin HEAD

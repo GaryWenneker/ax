@@ -1,0 +1,670 @@
+//! Transport selection, failure classification and operating modes (SPEC.md
+//! section 3.1 of the request, Phase C steps C.1, C.2, C.6, C.7).
+//!
+//! MCP comes first, the CLI second, the offline spool third. A transport is
+//! skipped only when it is *unavailable*; a refusal (policy, authorization,
+//! validation, wrong project) stops the chain, because falling back would
+//! bypass the refusal. A write whose outcome is unknown is never retried on
+//! another transport under a new identity.
+
+use std::time::{Duration, Instant};
+
+/// The persistence mechanisms, in priority order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Transport {
+    Mcp,
+    Cli,
+    Spool,
+}
+
+impl Transport {
+    pub const PRIORITY: [Transport; 3] = [Self::Mcp, Self::Cli, Self::Spool];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mcp => "mcp",
+            Self::Cli => "cli",
+            Self::Spool => "offline",
+        }
+    }
+
+    /// The operating mode reached when this transport acknowledged a write.
+    pub fn acknowledged_mode(self) -> Mode {
+        match self {
+            Self::Mcp => Mode::Connected,
+            Self::Cli => Mode::Degraded,
+            Self::Spool => Mode::Offline,
+        }
+    }
+}
+
+/// Why one attempt on one transport did not persist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// Not installed, not running, connection refused, socket missing.
+    Unavailable(String),
+    /// The `ax` executable is not on the path or cannot be started.
+    MissingExecutable,
+    /// The transport answered but has no such operation (older ax).
+    UnsupportedOperation(String),
+    /// The protocol version is not one this side speaks.
+    IncompatibleVersion(String),
+    /// The database is locked or busy; the same transport may work shortly.
+    Busy,
+    /// The write was sent but no answer came back: it may have committed.
+    Ambiguous(String),
+    /// Organizational or project policy forbids this operation.
+    PolicyDenied(String),
+    /// Authentication or authorization failed.
+    Unauthorized(String),
+    /// The request itself is invalid.
+    Invalid(String),
+    /// The transport is bound to another project.
+    WrongProject,
+}
+
+/// What the caller does after a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Disposition {
+    /// Try the next transport in priority order.
+    FallBack,
+    /// Try the same transport again after a pause, within the retry budget.
+    RetrySame,
+    /// Keep the operation id and reconcile; never write it elsewhere under a
+    /// different identity.
+    Reconcile,
+    /// Stop: falling back would bypass the refusal.
+    Stop,
+}
+
+impl Failure {
+    pub fn disposition(&self) -> Disposition {
+        match self {
+            Self::Unavailable(_)
+            | Self::MissingExecutable
+            | Self::UnsupportedOperation(_)
+            | Self::IncompatibleVersion(_) => Disposition::FallBack,
+            Self::Busy => Disposition::RetrySame,
+            Self::Ambiguous(_) => Disposition::Reconcile,
+            Self::PolicyDenied(_)
+            | Self::Unauthorized(_)
+            | Self::Invalid(_)
+            | Self::WrongProject => Disposition::Stop,
+        }
+    }
+
+    /// The mode a stop leaves the agent in.
+    pub fn stop_mode(&self) -> Mode {
+        match self {
+            Self::PolicyDenied(_) | Self::Unauthorized(_) | Self::WrongProject => Mode::Blocked,
+            _ => Mode::Unpersisted,
+        }
+    }
+
+    /// Classify a CLI exit: no process (spawn error `NotFound`), a known exit
+    /// text, or a plain failure. Stderr text is matched case-insensitively and
+    /// never stored.
+    pub fn from_cli(spawn_error: Option<std::io::ErrorKind>, stderr: &str) -> Self {
+        if let Some(kind) = spawn_error {
+            return match kind {
+                std::io::ErrorKind::NotFound => Self::MissingExecutable,
+                std::io::ErrorKind::PermissionDenied => {
+                    Self::PolicyDenied("cli not executable".into())
+                }
+                _ => Self::Unavailable("cli could not start".into()),
+            };
+        }
+        let lower = stderr.to_ascii_lowercase();
+        if lower.contains("database is locked") || lower.contains("index is busy") {
+            Self::Busy
+        } else if lower.contains("unrecognized subcommand") || lower.contains("unexpected argument")
+        {
+            Self::UnsupportedOperation("cli has no such command".into())
+        } else if lower.contains("not authorized")
+            || lower.contains("unauthorized")
+            || lower.contains("forbidden")
+        {
+            Self::Unauthorized("cli refused".into())
+        } else if lower.contains("policy")
+            && (lower.contains("denied") || lower.contains("blocked"))
+        {
+            Self::PolicyDenied("cli policy".into())
+        } else if lower.contains("not initialized") || lower.contains("no .ax") {
+            Self::Unavailable("project not initialized".into())
+        } else {
+            Self::Unavailable("cli failed".into())
+        }
+    }
+
+    /// A short label for logs; never contains payload or error text.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Unavailable(_) => "unavailable",
+            Self::MissingExecutable => "missing_executable",
+            Self::UnsupportedOperation(_) => "unsupported_operation",
+            Self::IncompatibleVersion(_) => "incompatible_version",
+            Self::Busy => "busy",
+            Self::Ambiguous(_) => "ambiguous_outcome",
+            Self::PolicyDenied(_) => "policy_denied",
+            Self::Unauthorized(_) => "unauthorized",
+            Self::Invalid(_) => "invalid",
+            Self::WrongProject => "wrong_project",
+        }
+    }
+}
+
+/// The operating modes the agent reports (SPEC.md section 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Connected,
+    Degraded,
+    Offline,
+    Recovering,
+    Unpersisted,
+    Blocked,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connected => "CONNECTED",
+            Self::Degraded => "DEGRADED",
+            Self::Offline => "OFFLINE",
+            Self::Recovering => "RECOVERING",
+            Self::Unpersisted => "UNPERSISTED",
+            Self::Blocked => "BLOCKED",
+        }
+    }
+
+    /// The status lines shown to the user, once per change of mode.
+    pub fn status_lines(self) -> [&'static str; 2] {
+        match self {
+            Self::Connected => ["AX: CONNECTED", "Memory persistence: acknowledged via MCP."],
+            Self::Degraded => ["AX: DEGRADED", "Memory persistence: acknowledged via CLI."],
+            Self::Offline => [
+                "AX: OFFLINE",
+                "Memory persistence: local event published. Synchronization: pending.",
+            ],
+            Self::Recovering => ["AX: RECOVERING", "Offline events are being reconciled."],
+            Self::Unpersisted => ["AX: UNPERSISTED", "Memory could not be persisted."],
+            Self::Blocked => [
+                "AX: BLOCKED",
+                "Persistence prevented by authorization or policy.",
+            ],
+        }
+    }
+}
+
+/// Which transports a project permits. Policy wins over agent preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Permissions {
+    pub mcp: bool,
+    pub cli: bool,
+    pub spool: bool,
+}
+
+impl Default for Permissions {
+    fn default() -> Self {
+        Self {
+            mcp: true,
+            cli: true,
+            spool: true,
+        }
+    }
+}
+
+impl Permissions {
+    pub fn allows(self, t: Transport) -> bool {
+        match t {
+            Transport::Mcp => self.mcp,
+            Transport::Cli => self.cli,
+            Transport::Spool => self.spool,
+        }
+    }
+}
+
+/// Retry and availability budget for one turn (C.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// Attempts on a busy transport before it counts as unavailable.
+    pub busy_attempts: u32,
+    /// First pause after a busy answer; doubles each time.
+    pub initial_backoff: Duration,
+    pub max_backoff: Duration,
+    /// How long an unavailable transport is skipped before it is probed again.
+    pub unavailable_for: Duration,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        Self {
+            busy_attempts: 3,
+            initial_backoff: Duration::from_millis(100),
+            max_backoff: Duration::from_secs(2),
+            unavailable_for: Duration::from_secs(60),
+        }
+    }
+}
+
+impl RetryPolicy {
+    /// Pause before busy attempt `n` (1-based).
+    pub fn backoff(&self, attempt: u32) -> Duration {
+        let factor = 1u32 << attempt.saturating_sub(1).min(16);
+        self.initial_backoff
+            .saturating_mul(factor)
+            .min(self.max_backoff)
+    }
+}
+
+/// Remembers, for one agent turn or process, which transports failed so a
+/// dead transport is not probed again on every write, and which mode was last
+/// reported so the status lines appear only when the mode changes.
+#[derive(Debug, Clone)]
+pub struct Availability {
+    policy: RetryPolicy,
+    down_since: [Option<Instant>; 3],
+    reported: Option<Mode>,
+}
+
+impl Availability {
+    pub fn new(policy: RetryPolicy) -> Self {
+        Self {
+            policy,
+            down_since: [None; 3],
+            reported: None,
+        }
+    }
+
+    pub fn policy(&self) -> &RetryPolicy {
+        &self.policy
+    }
+
+    fn slot(t: Transport) -> usize {
+        match t {
+            Transport::Mcp => 0,
+            Transport::Cli => 1,
+            Transport::Spool => 2,
+        }
+    }
+
+    /// False while `t` is inside its skip window after a failure.
+    pub fn should_try(&self, t: Transport, now: Instant) -> bool {
+        match self.down_since[Self::slot(t)] {
+            None => true,
+            Some(since) => now.duration_since(since) >= self.policy.unavailable_for,
+        }
+    }
+
+    pub fn mark_down(&mut self, t: Transport, now: Instant) {
+        self.down_since[Self::slot(t)] = Some(now);
+    }
+
+    /// A transport answered again (C.6.3 recovery detection). Returns true
+    /// when it had been down.
+    pub fn mark_up(&mut self, t: Transport) -> bool {
+        self.down_since[Self::slot(t)].take().is_some()
+    }
+
+    /// The status lines to show for `mode`, or `None` when that mode was
+    /// already reported (no repeated transport errors, request section 7.3).
+    pub fn report(&mut self, mode: Mode) -> Option<[&'static str; 2]> {
+        if self.reported == Some(mode) {
+            return None;
+        }
+        self.reported = Some(mode);
+        Some(mode.status_lines())
+    }
+}
+
+impl Default for Availability {
+    fn default() -> Self {
+        Self::new(RetryPolicy::default())
+    }
+}
+
+/// One attempt's record, for diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempt {
+    pub transport: Transport,
+    pub failure: Option<&'static str>,
+}
+
+/// The result of persisting one operation through the chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub mode: Mode,
+    /// The transport that acknowledged, if any.
+    pub acknowledged_by: Option<Transport>,
+    pub attempts: Vec<Attempt>,
+    /// Set when the outcome is ambiguous: the operation id to reconcile.
+    pub reconcile: bool,
+}
+
+/// Run `attempt` against each permitted transport in priority order and
+/// apply the failure rules. `attempt` receives the transport and must reuse
+/// the same operation id on every call; `sleep` is injected for tests.
+pub fn persist<F, S>(
+    permissions: Permissions,
+    availability: &mut Availability,
+    mut attempt: F,
+    mut sleep: S,
+) -> Outcome
+where
+    F: FnMut(Transport) -> Result<(), Failure>,
+    S: FnMut(Duration),
+{
+    let mut attempts = Vec::new();
+    for transport in Transport::PRIORITY {
+        if !permissions.allows(transport) {
+            continue;
+        }
+        if !availability.should_try(transport, Instant::now()) {
+            attempts.push(Attempt {
+                transport,
+                failure: Some("skipped_recently_unavailable"),
+            });
+            continue;
+        }
+        let mut busy = 0;
+        loop {
+            match attempt(transport) {
+                Ok(()) => {
+                    availability.mark_up(transport);
+                    attempts.push(Attempt {
+                        transport,
+                        failure: None,
+                    });
+                    return Outcome {
+                        mode: transport.acknowledged_mode(),
+                        acknowledged_by: Some(transport),
+                        attempts,
+                        reconcile: false,
+                    };
+                }
+                Err(failure) => {
+                    attempts.push(Attempt {
+                        transport,
+                        failure: Some(failure.code()),
+                    });
+                    match failure.disposition() {
+                        Disposition::RetrySame
+                            if busy + 1 < availability.policy().busy_attempts =>
+                        {
+                            busy += 1;
+                            sleep(availability.policy().backoff(busy));
+                        }
+                        Disposition::RetrySame | Disposition::FallBack => {
+                            availability.mark_down(transport, Instant::now());
+                            break;
+                        }
+                        Disposition::Reconcile => {
+                            // The write may have landed. Do not repeat it
+                            // anywhere under a new identity; the caller keeps
+                            // the operation id and reconciles.
+                            return Outcome {
+                                mode: Mode::Unpersisted,
+                                acknowledged_by: None,
+                                attempts,
+                                reconcile: true,
+                            };
+                        }
+                        Disposition::Stop => {
+                            return Outcome {
+                                mode: failure.stop_mode(),
+                                acknowledged_by: None,
+                                attempts,
+                                reconcile: false,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mode = if permissions
+        == (Permissions {
+            mcp: false,
+            cli: false,
+            spool: false,
+        }) {
+        Mode::Blocked
+    } else {
+        Mode::Unpersisted
+    };
+    Outcome {
+        mode,
+        acknowledged_by: None,
+        attempts,
+        reconcile: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn run(
+        permissions: Permissions,
+        answers: &[(Transport, Result<(), Failure>)],
+    ) -> (Outcome, Vec<Transport>, Vec<Duration>) {
+        let calls = RefCell::new(Vec::new());
+        let mut queue: Vec<(Transport, Result<(), Failure>)> = answers.to_vec();
+        let mut sleeps = Vec::new();
+        let mut availability = Availability::default();
+        let outcome = persist(
+            permissions,
+            &mut availability,
+            |t| {
+                calls.borrow_mut().push(t);
+                let i = queue
+                    .iter()
+                    .position(|(qt, _)| *qt == t)
+                    .expect("unexpected transport call");
+                queue.remove(i).1
+            },
+            |d| sleeps.push(d),
+        );
+        (outcome, calls.into_inner(), sleeps)
+    }
+
+    #[test]
+    fn mcp_first_when_it_works() {
+        let (o, calls, _) = run(Permissions::default(), &[(Transport::Mcp, Ok(()))]);
+        assert_eq!(o.mode, Mode::Connected);
+        assert_eq!(calls, vec![Transport::Mcp]);
+    }
+
+    #[test]
+    fn cli_when_mcp_is_unavailable() {
+        let (o, calls, _) = run(
+            Permissions::default(),
+            &[
+                (Transport::Mcp, Err(Failure::Unavailable("down".into()))),
+                (Transport::Cli, Ok(())),
+            ],
+        );
+        assert_eq!(o.mode, Mode::Degraded);
+        assert_eq!(calls, vec![Transport::Mcp, Transport::Cli]);
+    }
+
+    #[test]
+    fn spool_when_both_are_unavailable() {
+        let (o, _, _) = run(
+            Permissions::default(),
+            &[
+                (Transport::Mcp, Err(Failure::Unavailable("down".into()))),
+                (Transport::Cli, Err(Failure::MissingExecutable)),
+                (Transport::Spool, Ok(())),
+            ],
+        );
+        assert_eq!(o.mode, Mode::Offline);
+        assert_eq!(o.acknowledged_by, Some(Transport::Spool));
+    }
+
+    #[test]
+    fn nothing_works_is_unpersisted_not_silence() {
+        let (o, _, _) = run(
+            Permissions::default(),
+            &[
+                (Transport::Mcp, Err(Failure::Unavailable("down".into()))),
+                (Transport::Cli, Err(Failure::MissingExecutable)),
+                (
+                    Transport::Spool,
+                    Err(Failure::Unavailable("read-only".into())),
+                ),
+            ],
+        );
+        assert_eq!(o.mode, Mode::Unpersisted);
+        assert_eq!(o.attempts.len(), 3);
+    }
+
+    #[test]
+    fn a_refusal_never_falls_back() {
+        for (failure, mode) in [
+            (Failure::PolicyDenied("org".into()), Mode::Blocked),
+            (Failure::Unauthorized("token".into()), Mode::Blocked),
+            (Failure::WrongProject, Mode::Blocked),
+            (Failure::Invalid("bad".into()), Mode::Unpersisted),
+        ] {
+            let (o, calls, _) = run(Permissions::default(), &[(Transport::Mcp, Err(failure))]);
+            assert_eq!(o.mode, mode);
+            assert_eq!(calls, vec![Transport::Mcp], "fell back after a refusal");
+        }
+    }
+
+    #[test]
+    fn an_ambiguous_write_is_reconciled_not_repeated() {
+        let (o, calls, _) = run(
+            Permissions::default(),
+            &[(
+                Transport::Mcp,
+                Err(Failure::Ambiguous("timeout after send".into())),
+            )],
+        );
+        assert!(o.reconcile);
+        assert_eq!(calls, vec![Transport::Mcp]);
+    }
+
+    #[test]
+    fn busy_retries_with_backoff_then_falls_back() {
+        let (o, calls, sleeps) = run(
+            Permissions::default(),
+            &[
+                (Transport::Mcp, Err(Failure::Busy)),
+                (Transport::Mcp, Err(Failure::Busy)),
+                (Transport::Mcp, Err(Failure::Busy)),
+                (Transport::Cli, Ok(())),
+            ],
+        );
+        assert_eq!(o.mode, Mode::Degraded);
+        assert_eq!(calls.iter().filter(|t| **t == Transport::Mcp).count(), 3);
+        assert_eq!(
+            sleeps,
+            vec![Duration::from_millis(100), Duration::from_millis(200)]
+        );
+    }
+
+    #[test]
+    fn a_forbidden_transport_is_not_tried() {
+        let perms = Permissions {
+            mcp: true,
+            cli: false,
+            spool: true,
+        };
+        let (o, calls, _) = run(
+            perms,
+            &[
+                (Transport::Mcp, Err(Failure::Unavailable("down".into()))),
+                (Transport::Spool, Ok(())),
+            ],
+        );
+        assert_eq!(calls, vec![Transport::Mcp, Transport::Spool]);
+        assert_eq!(o.mode, Mode::Offline);
+        let none = Permissions {
+            mcp: false,
+            cli: false,
+            spool: false,
+        };
+        let (o, calls, _) = run(none, &[]);
+        assert!(calls.is_empty());
+        assert_eq!(o.mode, Mode::Blocked);
+    }
+
+    #[test]
+    fn a_dead_transport_is_skipped_for_the_rest_of_the_window() {
+        let mut availability = Availability::default();
+        let mut mcp_calls = 0;
+        for _ in 0..5 {
+            persist(
+                Permissions::default(),
+                &mut availability,
+                |t| match t {
+                    Transport::Mcp => {
+                        mcp_calls += 1;
+                        Err(Failure::Unavailable("down".into()))
+                    }
+                    _ => Ok(()),
+                },
+                |_| {},
+            );
+        }
+        assert_eq!(mcp_calls, 1, "MCP probed again inside its skip window");
+        assert!(availability.should_try(Transport::Mcp, Instant::now() + Duration::from_secs(61)));
+        assert!(availability.mark_up(Transport::Mcp));
+        assert!(!availability.mark_up(Transport::Mcp));
+    }
+
+    #[test]
+    fn status_lines_appear_once_per_mode_change() {
+        let mut availability = Availability::default();
+        assert_eq!(
+            availability.report(Mode::Offline),
+            Some([
+                "AX: OFFLINE",
+                "Memory persistence: local event published. Synchronization: pending."
+            ])
+        );
+        assert_eq!(availability.report(Mode::Offline), None);
+        assert!(availability.report(Mode::Recovering).is_some());
+        for m in [
+            Mode::Connected,
+            Mode::Degraded,
+            Mode::Offline,
+            Mode::Recovering,
+            Mode::Unpersisted,
+            Mode::Blocked,
+        ] {
+            assert_eq!(m.status_lines()[0], format!("AX: {}", m.as_str()));
+        }
+    }
+
+    #[test]
+    fn cli_failures_are_classified() {
+        use std::io::ErrorKind;
+        assert_eq!(
+            Failure::from_cli(Some(ErrorKind::NotFound), ""),
+            Failure::MissingExecutable
+        );
+        assert_eq!(
+            Failure::from_cli(None, "Error: database is locked"),
+            Failure::Busy
+        );
+        assert!(matches!(
+            Failure::from_cli(None, "error: unrecognized subcommand 'offline'"),
+            Failure::UnsupportedOperation(_)
+        ));
+        assert!(matches!(
+            Failure::from_cli(None, "403 Forbidden"),
+            Failure::Unauthorized(_)
+        ));
+        assert!(matches!(
+            Failure::from_cli(None, "write denied by policy"),
+            Failure::PolicyDenied(_)
+        ));
+        assert_eq!(
+            Failure::from_cli(None, "boom").disposition(),
+            Disposition::FallBack
+        );
+    }
+}

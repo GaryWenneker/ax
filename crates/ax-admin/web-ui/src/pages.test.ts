@@ -6,7 +6,7 @@ import { MODES, NAV_GROUPS, PAGES, firstRowAddress, hasAdminAccess, hashFor, mod
 const MANAGEMENT_TOOLS = [
   'ax_sync', 'ax_index', 'ax_policy_index', 'ax_files',
   'ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice', 'ax_logs',
-  'ax_policy_manage', 'ax_sessions', 'ax_specs', 'ax_settings',
+  'ax_policy_manage', 'ax_sessions', 'ax_specs', 'ax_settings', 'ax_offline',
 ];
 const tool = (name: string, admin = false) => ({ name, admin });
 
@@ -23,7 +23,7 @@ test('a context-only server shows the pillars it has tools for and no environmen
 
 test('an admin grant adds the environment pages', () => {
   const pages = visiblePages([...CONTEXT, ...MANAGEMENT_TOOLS]);
-  for (const id of ['system-operations', 'code-files', 'activity-usage', 'activity-logs', 'policy-specs'] as const) assert.ok(pages.some((p) => p.id === id), id);
+  for (const id of ['system-operations', 'system-offline', 'code-files', 'activity-usage', 'activity-logs', 'policy-specs'] as const) assert.ok(pages.some((p) => p.id === id), id);
   assert.ok(visibleSections(pages).some((s) => s.id === 'environment'));
 });
 
@@ -204,4 +204,15 @@ test('a page that opens its first row after the user has left it does not take t
   assert.equal(firstRowAddress('#/shared/rules/author-skill-rule', 'shared-rules', 'author-skill-rule', pages), null);
   // Another row of the same page is open in the address: a page-level replace still applies to its own page.
   assert.equal(firstRowAddress('#/shared/rules/other', 'shared-rules', null, pages), '#/shared/rules');
+});
+
+test('G.1: Offline & recovery is a System page of the memory pillar, for an admin in Pro mode', () => {
+  assert.deepEqual(visiblePages(['ax_offline'], 'pro').map((p) => p.id), ['system-offline']);
+  assert.deepEqual(visiblePages(['ax_offline'], 'novice').map((p) => p.id), []);
+  assert.equal(visiblePages(CONTEXT, 'hardcore').some((p) => p.id === 'system-offline'), false);
+  const page = PAGES.find((p) => p.id === 'system-offline');
+  assert.equal(page?.group, 'system');
+  assert.equal(page?.section, 'memory');
+  assert.equal(hashFor('system-offline'), '#/system/offline');
+  assert.equal(routeFromHash('#/system/offline', visiblePages(['ax_offline'])).page, 'system-offline');
 });

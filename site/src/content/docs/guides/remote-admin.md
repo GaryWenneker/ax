@@ -39,6 +39,14 @@ Windows (PowerShell):
 irm https://getax.wenneker.io/install-admin.ps1 | iex
 ```
 
+Homebrew (macOS and Linux):
+
+```bash
+brew install garywenneker/ax/ax-admin
+```
+
+Homebrew installs the same release archive in its own prefix and upgrades it with `brew upgrade`; `brew uninstall ax-admin` removes it.
+
 The installer puts one binary, `ax-admin`, in `/usr/local/bin` (as root) or `~/.local/bin`, and on Windows in `%LOCALAPPDATA%\ax-admin\bin`. It verifies the download against the release's `SHA256SUMS`. It never installs, replaces or removes `ax`.
 
 Options for `install-admin.sh`: `--version vX.Y.Z`, `--bin-dir DIR` and `--uninstall`. For `install-admin.ps1`: `-Version vX.Y.Z` and `-Uninstall`. Run the installer again to upgrade. Uninstalling removes the binary and leaves saved connections and keys in place.
@@ -83,6 +91,26 @@ ax-admin --port 0 --no-open
 ```
 
 Port `0` picks a free port; the address is printed. Stop the application with Ctrl+C.
+
+### What ax-admin leaves in Ax
+
+`ax-admin` watches Ax; it does not add to what it watches. Opening it, signing in, leaving a page open, and refreshing a dashboard write nothing to the call log on the **Logging** page, the session index, transcripts or telemetry of the environment. Each request carries the header `x-ax-event-source: observer`, and the server leaves that client's read-only calls out of its activity storage.
+
+An operation you start from `ax-admin` (sync, rebuild, reload policy, saving a memory, rule, setting or budget) is Ax activity: it appears once, as that tool call, exactly as it would for an agent. Security audit rows (access, API keys, sign-ins) are written as before.
+
+`ax-admin` keeps its own diagnostics on standard error and never in Ax. By default it reports warnings and errors only. Turn on debug output while troubleshooting:
+
+```bash
+ax-admin --verbose
+```
+
+`AX_ADMIN_LOG` takes a full filter and wins over `--verbose`:
+
+```bash
+AX_ADMIN_LOG=ax_admin=trace ax-admin
+```
+
+Calls ax-admin made before this behaviour existed stay in the call log. Ax stored no client name with them, so they cannot be told apart from an agent's calls and are not removed.
 
 ## First start: connect to an environment
 
@@ -176,7 +204,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | Code | Search | `ax_search` | Symbol search with kinds and files; a result opens the symbol |
 | | Symbol | `ax_node`, `ax_callers`, `ax_callees`, `ax_impact` | Source, callers, callees and impact of one symbol |
 | | Explore | `ax_explore` | Ask how something works |
-| | Architecture | `ax_insights`, `ax_report` | The graph of subsystems and their links, the most connected symbols and the architecture report |
+| | Architecture | `ax_graph`, `ax_insights`, `ax_report` | Map: the code graph as a live force layout (hover, select, filter, density, as-of, domain overlay, export); Insights: subsystems, the most connected symbols and surprising links; Report: the architecture report |
 | | Files | `ax_files` (admin) | The indexed files as a tree, with language, size, symbols and parse problems per file |
 | Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | The memories kept on purpose, newest first, each with the icon and name of its kind. **Scope** switches to the records ax writes by itself (turns, graph changes, file changes) or to everything; the kind menu lists every kind with its count, next to filters by text and on/off, and a memory opens with its full text; a memory names the session it was stored in, with jumps to that session, to its other memories and to its calls; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question; an open memory shows "Context per recall": its tokens split into title, text, tags and files |
 | | Sessions | `ax_sessions` (admin), else `ax_session`, `ax_durable` | With the admin grant: every agent session of the project with its objective, agent, model, decisions, open questions, files and the memories it left behind. A session opens with "Context from ax": the tokens ax put into the agent's context, as a total, one stacked bar and a row per part (policy, code graph, memory, session notes, cache reads, specs, other) that opens to its tools; turns and list rows carry the same count as a badge. A session also shows its own rows of the call log, with a jump to the Call log and to its memories in the Vault. Without it: this connection's own working context |
@@ -184,6 +212,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Stats | `ax_status`, `ax_cache_status` | Index size, languages, symbol and link kinds, freshness, unresolved references and cache counts, on one screen |
 | | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | One-screen dashboard: savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date spend (from twice the budget the ring shows the multiple, such as 12x, and the amount over), and in Pro mode an Edit budget form (amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation, plus Reset and Undo reset, which restart or restore budget counting with `action: "reset"` after a confirmation and delete nothing; tokens and cost for this month (model calls, tokens split by input, output, cache read and cache write, and cost per model) with the latest Pi session below it when there is one; the busiest tools; and savings advice that names the tool called, what to use instead, one sentence of advice and the avoidable tokens |
 | System | Index & sync | `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files` with `action: "exclusions"` (admin) | Sync, rebuild the index, reload policy, with the outcome of each run. Each one asks first and names the environment. The card Excluded from the index shows the folders that are always skipped, your `exclude` patterns with the file that sets them (`ax.json` or `~/.ax/config.json`), whether git ignore applies and which ignore files it reads, and the dot folders that are indexed anyway |
+| | Offline & recovery | `ax_offline` (admin) | The offline event spool of the project (memory an agent wrote while ax could not be reached). State: pending, processing, conflicts, rejected and synced counts, the oldest pending event, storage against its limit, snapshot age and the project. Imports: the last try and the last success, outcome, duration, trigger, how many failed in a row and the last error, and which triggers are on. Recovery: **Sync now**, **Validate**, **Prune acknowledged** (asks first, names how many) and **Export diagnostics** (a JSON file without payloads or credentials). Events: one tab per folder with filters by type, status, agent, session, turn, spec, plan, step and project; a row opens the event with its reason in plain words, its receipt and its payload (withheld when it holds a credential). Conflicts and rejected events can be retried or dismissed with a note; a delete is applied only on the server machine with the `ax offline resolve … --apply --yes` command the page shows. Decisions lists the audit trail; Doctor names problems. Clients shows the last state each uploading client reported and how old it is: a number nobody reported reads UNKNOWN, never 0. Settings edits the `"offline"` section of the project's `ax.json` and says which keys the user file also sets. Pro mode |
 | | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship and PR provider. Access: users and roles, clients and tokens, replication nodes, API keys and browser sign-ins. The entry an IDE needs to connect. And the theme, accent color and experience mode of this browser |
 | | Tools | always | Every tool the server offers, with a form built from its input schema |
 
@@ -216,7 +245,7 @@ The detail has five tabs. **Definition** shows the text; **Show source** shows t
 
 With orchestration on, **From a template** installs one of the templates (disabled), and **Global agents** lists the machine's global agents. A global agent can be read and run from here; it is changed on the machine (`ax agent …`), so it offers no edit.
 
-Files in `.claude/agents` that no agent is named after are listed under **Found in the IDE folder**. **Import** copies one into policy and makes Ax its owner; nothing is imported without that action. On a server that does not offer `ax_agents` yet, the page says it needs a newer Ax.
+Files in `.claude/agents` that no agent is named after are listed under **Found in the IDE folder**. **Import** copies one into policy and makes Ax its owner; nothing is imported without that action. Policy files Ax could not use (a file that cannot be read, one changed both in the database and on disk, a symbolic link) are listed under **Files Ax could not use**, each with the reason. When a delete leaves a file in place, the message names it. On a server that does not offer `ax_agents` yet, the page says it needs a newer Ax.
 
 ### Select several rows
 

@@ -1697,7 +1697,7 @@ mod tests {
         save_agent(&pool, dir.path(), validator(), "B")
             .await
             .unwrap();
-        // As migration 51 leaves a project whose file changed by hand before:
+        // As migration 54 leaves a project whose file changed by hand before:
         // the newest saved revision is "A" as version 1, the row holds "B".
         sqlx::query("DELETE FROM policy_revisions WHERE kind = 'agent' AND version = 2")
             .execute(&pool)

@@ -8,6 +8,7 @@ import { SearchPage } from './search';
 import { SymbolPage } from './symbol';
 import { AgentSessionsPage, VaultPage } from './memory';
 import { FilesPage } from './files';
+import { OfflinePage } from './offline';
 import { OperationsPage } from './operations';
 import { StatsPage } from './stats';
 import { LogsPage } from './logs';
@@ -36,6 +37,7 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'policy-specs': return <SpecsPage tools={tools} />;
     case 'shared-capture': return <CapturePage tools={tools} />;
     case 'system-operations': return <OperationsPage tools={tools} />;
+    case 'system-offline': return <OfflinePage />;
     case 'system-settings': return <SettingsPage tools={tools} />;
     case 'code-files': return <FilesPage />;
     case 'activity-usage': return <UsagePage tools={tools} />;

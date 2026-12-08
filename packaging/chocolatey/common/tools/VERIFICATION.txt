@@ -1,0 +1,20 @@
+VERIFICATION
+Verification is intended to assist the Chocolatey moderators and community
+in verifying that this package's contents are trustworthy.
+
+The package contains no binaries. chocolateyInstall.ps1 downloads the
+official release archive for version __AX_VERSION__ from:
+
+  https://github.com/GaryWenneker/ax/releases/tag/v__AX_VERSION__
+
+  __AX_BUNDLE__-win32-x64.zip    SHA256 __AX_SHA256_X64__
+  __AX_BUNDLE__-win32-arm64.zip  SHA256 __AX_SHA256_ARM64__
+
+and checks it against the checksum above before unpacking.
+
+To verify manually:
+
+  1. Download SHA256SUMS and the archive from the release page above.
+  2. Check that the archive's SHA-256 matches both SHA256SUMS and this file.
+     Each release asset also has a Sigstore bundle (<asset>.sigstore.json).
+  3. Run "__AX_EXE__ version"; it prints __AX_VERSION__.

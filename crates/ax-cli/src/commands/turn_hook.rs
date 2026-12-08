@@ -76,8 +76,12 @@ pub async fn run(phase: TurnPhase) -> Result<(), String> {
                     .root
                     .clone()
                     .unwrap_or_else(|| super::resolve_project_root(None));
+                let (dir, hook) = (root.clone(), input.clone());
                 // A missing snapshot only means this turn writes no memory.
-                let _ = tokio::task::spawn_blocking(move || start_turn(&root, &input)).await;
+                let started = tokio::task::spawn_blocking(move || start_turn(&dir, &hook)).await;
+                if matches!(started, Ok(Some(()))) {
+                    register_hook_turn_start(&root, &input).await;
+                }
             }
         }
         TurnPhase::End => end_from_input(&value).await,
@@ -111,7 +115,58 @@ pub(crate) async fn end_from_input(value: &serde_json::Value) {
         .root
         .unwrap_or_else(|| super::resolve_project_root(None));
     // Memory capture must never fail or block the turn; a lost turn memory is acceptable.
-    let _ = end_turn(&root, &input.conversation, input.reply, now_ms()).await;
+    let memory = end_turn(&root, &input.conversation, input.reply, now_ms()).await;
+    register_hook_turn_end(&root, &input.conversation, memory.as_deref()).await;
+}
+
+/// The agent that sent a hook: Cursor sends a `generation_id`, Claude Code does not.
+fn hook_agent(input: &HookInput) -> Option<String> {
+    if input.generation.is_some() {
+        return Some("cursor".into());
+    }
+    ax_usage::detect_cli_agent().or_else(|| Some("claude".into()))
+}
+
+/// Add the hook turn to the session registry, as a CLI or MCP turn is: the agent's
+/// chat becomes a registered session with this turn open. Registry trouble never
+/// blocks the turn.
+pub(crate) async fn register_hook_turn_start(root: &Path, input: &HookInput) {
+    let Some(snapshot) = read_snapshot(root, &input.conversation) else {
+        return;
+    };
+    let start = ax_usage::TurnStart {
+        session_id: input.conversation.clone(),
+        turn_id: snapshot.turn,
+        prompt: input.prompt.clone(),
+        agent: hook_agent(input),
+        agent_turn_id: input.generation.clone(),
+        source: "hook".into(),
+        started_at_ms: now_ms(),
+        origin: None,
+    };
+    if let Err(error) = ax_usage::record_turn_start(root, start).await {
+        ax_usage::log_cli(Some(root), format!("hook turn not registered ({error})"));
+    }
+}
+
+/// Mark the conversation's hook turn finished in the session registry, with the
+/// turn memory when one was written.
+pub(crate) async fn register_hook_turn_end(root: &Path, conversation: &str, memory: Option<&str>) {
+    let turn = match read_snapshot(root, conversation) {
+        Some(snapshot) => snapshot.turn,
+        None => match current_ids(root) {
+            Some((session, turn)) if session == conversation => turn,
+            _ => return,
+        },
+    };
+    if let Err(error) =
+        ax_usage::record_turn_end(root, conversation, &turn, "finished", memory, now_ms()).await
+    {
+        ax_usage::log_cli(
+            Some(root),
+            format!("hook turn end not registered ({error})"),
+        );
+    }
 }
 
 /// The chat id for `~/.ax/active-cursor-session`, in the session hook's order.
@@ -761,6 +816,47 @@ mod tests {
             reply: None,
             event: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_hook_turn_is_a_registered_turn_of_the_agents_chat() {
+        // The registry lives in the usage database; this test gets its own.
+        let usage = tempfile::tempdir().unwrap();
+        let db = usage.path().join("usage.db");
+        let _env = crate::test_env::scoped_env(&[("AX_USAGE_DB", db.as_os_str())]).await;
+        let dir = repo();
+        let root = dir.path();
+        drop(ax_core::Ax::init(root).await.unwrap());
+        let mut hook = input("Fix the cache bug", None);
+        hook.conversation = "hook-chat-registry".into();
+        start_turn(root, &hook).unwrap();
+        register_hook_turn_start(root, &hook).await;
+
+        let turns = ax_usage::session_turn_records(root, "hook-chat-registry")
+            .await
+            .unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(
+            (turns[0].turn_id.as_str(), turns[0].state.as_str()),
+            ("1", "open")
+        );
+        assert_eq!(turns[0].source, "hook");
+        assert_eq!(turns[0].prompt_summary, "Fix the cache bug");
+
+        write(root, "src/a.rs", "fn a() { fixed() }\n");
+        let memory = end_turn(root, "hook-chat-registry", None, NOW).await;
+        assert!(memory.is_some(), "the turn changed a file");
+        register_hook_turn_end(root, "hook-chat-registry", memory.as_deref()).await;
+        let turns = ax_usage::session_turn_records(root, "hook-chat-registry")
+            .await
+            .unwrap();
+        assert_eq!(turns[0].state, "finished");
+        assert_eq!(turns[0].memory_id, memory);
+        let session = ax_usage::get_session(root, "hook-chat-registry")
+            .await
+            .unwrap()
+            .expect("the chat is a registered session");
+        assert_eq!(session.source, "hook");
     }
 
     #[test]

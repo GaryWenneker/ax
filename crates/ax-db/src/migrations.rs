@@ -4,7 +4,7 @@ use sqlx::{Connection, SqlitePool};
 
 use ax_utils::errors::{AxError, DatabaseError};
 
-pub const CURRENT_SCHEMA_VERSION: i32 = 51;
+pub const CURRENT_SCHEMA_VERSION: i32 = 56;
 
 struct Migration {
     version: i32,
@@ -713,13 +713,44 @@ const MIGRATIONS: &[Migration] = &[
     },
     Migration {
         version: 50,
+        description: "Indexed memory paths: memory_files kept in step with memories.files",
+        sql: include_str!("memory_files.sql"),
+    },
+    Migration {
+        version: 51,
+        description: "Turn full-text index: memories_turns_fts kept in step with turn memories",
+        sql: include_str!("memories_turns_fts.sql"),
+    },
+    Migration {
+        version: 52,
+        description: "Hot kind filter: idx_memories_tier_kind",
+        // The hot recall queries (preflight's injectable set, its vector scan,
+        // the PMI sample) select one tier and leave out change-record kinds.
+        // With idx_memories_tier alone SQLite read every hot row to check its
+        // kind: 37k file changes for 57 durable memories, ~25 ms per query
+        // at 428k memories. With the kind in the index it checks the index
+        // entry and reads only the rows it keeps: ~3 ms.
+        sql: "CREATE INDEX IF NOT EXISTS idx_memories_tier_kind ON memories(tier, kind);",
+    },
+    Migration {
+        version: 53,
         description: "Agent definitions: a version that goes up when the content changes",
         sql: include_str!("policy_agents_version.sql"),
     },
     Migration {
-        version: 51,
+        version: 54,
         description: "Agent revisions: the agent version each one holds",
         sql: include_str!("policy_revisions_version.sql"),
+    },
+    Migration {
+        version: 55,
+        description: "Offline events: which spool events were applied, for idempotent import",
+        sql: include_str!("offline_applied.sql"),
+    },
+    Migration {
+        version: 56,
+        description: "Offline events: canonical ids for provisional offline ids",
+        sql: include_str!("offline_id_map.sql"),
     },
 ];
 

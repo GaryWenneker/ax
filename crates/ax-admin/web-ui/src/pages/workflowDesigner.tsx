@@ -5,7 +5,7 @@
 // or edge. Every action has a focusable control and a key. Live run states
 // on the canvas come later (SPEC-10 part 2).
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { fitView, zoomAt, type View } from '../forceLayout';
+import { fitView, zoomAt, type View } from '../viewport';
 import {
   addNode, connect, designEdges, designNodes, GUARD_OPS, guardMode, guardOp, guardValueProblem, guardValueText, moveNode, nodeSummary, outputFields, problemText, readGuardValue, related, removeEdge, removeNode, renameNode,
   setGuard, setNodeField, withLayout, type DesignNode, type Guard, type GuardMode, type NodeKind, type Problem, type WorkflowDoc,

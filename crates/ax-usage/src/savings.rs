@@ -678,7 +678,7 @@ pub fn format_mcp_call_log(entries: &[McpCallLogEntry]) -> String {
 }
 
 pub fn spawn_record_mcp_call(record: McpCallRecord) {
-    tokio::spawn(async move {
+    crate::background::spawn_write(async move {
         if let Err(err) = record_mcp_call(record).await {
             tracing::warn!("savings log insert failed: {err}");
         }
@@ -754,6 +754,28 @@ pub async fn flush_cli_call(
     };
     let est = estimate_savings(&tool, &structured, &text, project);
     let eligible = ok && est.savings_eligible;
+    // The chat this command ran under: the CLI binding (`--session`, `AX_SESSION`,
+    // the current CLI session), else the turn a hook opened.
+    let session_id = crate::cli_session::process_session()
+        .or_else(|| project.and_then(crate::mcp_verbose_log::open_turn_session));
+    if let Some(session) = session_id.as_deref() {
+        // Same per-call trail an MCP call leaves: a session event with the reply
+        // and a line in the session's durable transcript when one is open.
+        if ok && !text.trim().is_empty() {
+            let _ = crate::context_cache::note_session_event(
+                Some(session),
+                &tool,
+                &text,
+                None,
+                project,
+            )
+            .await;
+        }
+        if let (true, Some(root)) = (ok && tool != "ax_durable", project) {
+            let summary: String = text.chars().take(160).collect();
+            let _ = crate::durable::note_project_tool_if_open(root, session, &tool, &summary).await;
+        }
+    }
     record_mcp_call(McpCallRecord {
         tool,
         project: project.map(|p| p.display().to_string()),
@@ -769,7 +791,7 @@ pub async fn flush_cli_call(
         response_preview: est.response_preview,
         counterfactual_preview: eligible.then_some(est.counterfactual_preview).flatten(),
         transport: "cli".into(),
-        session_id: project.and_then(crate::mcp_verbose_log::open_turn_session),
+        session_id,
     })
     .await
 }

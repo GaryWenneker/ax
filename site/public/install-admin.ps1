@@ -95,7 +95,7 @@ if ($Uninstall) {
     Say "nothing to remove at $exe"
   }
   if ($onWindows) {
-    $entries = Get-UserPathEntries
+    $entries = @(Get-UserPathEntries)
     $kept = @($entries | Where-Object { $_.TrimEnd('\') -ne $binDir.TrimEnd('\') })
     if ($kept.Count -ne $entries.Count) {
       Set-UserPathEntries $kept
@@ -118,6 +118,25 @@ function Get-ReleaseTagsWithAsset($releases) {
   }
 }
 
+# Without the GitHub API (a proxy blocks it, or a shared company connection used up its
+# limit per address): the version the website points at, then GitHub's latest-release page.
+$latestUrl = if ($env:AX_LATEST_URL) { $env:AX_LATEST_URL } else { 'https://getax.wenneker.io/releases/latest.txt' }
+function Resolve-TagWithoutApi {
+  try {
+    $text = (Invoke-WebRequest -Uri $latestUrl -Headers $headers -UseBasicParsing).Content
+    if ($text -is [byte[]]) { $text = [Text.Encoding]::UTF8.GetString($text) }
+    $tag = "$text".Trim()
+    if ($tag -match '^v\d+\.\d+\.\d+$') { return $tag }
+  } catch { }
+  try {
+    $page = ($downloadBase -replace '/download$', '') + '/latest'
+    $response = Invoke-WebRequest -Uri $page -Headers $headers -UseBasicParsing
+    $final = if ($response.BaseResponse.ResponseUri) { $response.BaseResponse.ResponseUri.AbsoluteUri } else { $response.BaseResponse.RequestMessage.RequestUri.AbsoluteUri }
+    if ($final -match '/releases/tag/(v\d+\.\d+\.\d+)$') { return $Matches[1] }
+  } catch { }
+  return $null
+}
+
 function Resolve-Tag {
   if ($Version) {
     if ($Version -notmatch '^v') { $script:Version = "v$Version" }
@@ -133,7 +152,13 @@ function Resolve-Tag {
       Select-Object -First 1
     if ($tag) { return $tag }
   } catch {
-    throw "Cannot reach the GitHub API to find the newest release. Pass -Version vX.Y.Z. ($($_.Exception.Message))"
+    $apiError = $_.Exception.Message
+    $tag = Resolve-TagWithoutApi
+    if ($tag) {
+      Say "the GitHub API is not reachable ($apiError); installing $tag, the newest release the website names"
+      return $tag
+    }
+    throw "Cannot find the newest release: the GitHub API refused ($apiError) and $latestUrl could not be read. Set AX_VERSION to a release, for example `$env:AX_VERSION = 'v2026.1.0', and run the installer again."
   }
   throw "No published release of $repo contains $asset yet."
 }
@@ -233,10 +258,18 @@ if (-not $onWindows) {
   Say "run it as: $exe"
   return
 }
-$entries = Get-UserPathEntries
+# @(): PowerShell unrolls a returned array, so a user PATH with one entry came back
+# as a string and `string + string` glued the new folder onto it without a ';'.
+$entries = @(Get-UserPathEntries)
 if (-not ($entries | Where-Object { $_.TrimEnd('\') -eq $binDir.TrimEnd('\') })) {
-  Set-UserPathEntries ($entries + $binDir)
-  Say "added $binDir to the user PATH; open a new terminal, then run: ax-admin"
-} else {
-  Say 'start it with: ax-admin'
+  try {
+    Set-UserPathEntries ($entries + $binDir)
+    Say "added $binDir to the user PATH (new terminals see it)"
+  } catch {
+    Say "the user PATH could not be changed ($($_.Exception.Message)); run ax-admin by its full path: $exe"
+  }
 }
+if (-not (@($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -eq $binDir.TrimEnd('\') })) {
+  $env:Path = $binDir + ';' + $env:Path
+}
+Say 'start it with: ax-admin'

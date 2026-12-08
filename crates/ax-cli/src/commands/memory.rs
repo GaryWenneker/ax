@@ -14,6 +14,7 @@ pub struct RememberArgs {
     pub confirm: Option<String>,
     pub purge: Option<String>,
     pub when: Option<String>,
+    pub operation_id: Option<String>,
     pub json: bool,
 }
 
@@ -28,6 +29,7 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         confirm,
         purge,
         when,
+        operation_id,
         json,
     } = args;
     let root = resolve_project_root(None);
@@ -47,7 +49,11 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         }),
     );
     ax_usage::log_memory(Some(&root), "remember start");
-    let ax = match ax_core::Ax::open(&root).await {
+    let opened = {
+        let _spinner = crate::ui::SpinnerGuard::new("opening the memory store", json);
+        ax_core::Ax::open(&root).await
+    };
+    let ax = match opened {
         Ok(ax) => ax,
         Err(e) => {
             ax_usage::log_memory(Some(&root), "remember fail stage=open");
@@ -101,21 +107,44 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         trace.finish_err(&msg);
         return Err(msg);
     }
-    let row = match ax_memory::remember_with_triggers(
-        ax.db_pool(),
-        ax_memory::RememberInput {
-            title: title.unwrap_or_default(),
-            body: text,
-            kind,
-            tags,
-            files,
-            source: Some("manual".into()),
-        },
-        &triggers,
-    )
-    .await
+    let input = ax_memory::RememberInput {
+        title: title.unwrap_or_default(),
+        body: text,
+        kind,
+        tags,
+        files,
+        source: Some("manual".into()),
+    };
+    let stored = match operation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     {
-        Ok(row) => row,
+        Some(op) => {
+            ax_memory::offline::remember_operation(ax.db_pool(), op, input, &triggers).await
+        }
+        None => ax_memory::remember_with_triggers(ax.db_pool(), input, &triggers)
+            .await
+            .map(|row| (row, false)),
+    };
+    let row = match stored {
+        Ok((row, true)) => {
+            ax_usage::log_memory(Some(&root), format!("remember replayed id={}", row.id));
+            trace.finish_ok("operation already stored");
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({ "ok": true, "id": row.id, "title": row.title, "kind": row.kind, "replayed": true })
+                );
+            } else {
+                println!(
+                    "Already stored [{}] {} (id {})",
+                    row.kind, row.title, row.id
+                );
+            }
+            return Ok(());
+        }
+        Ok((row, false)) => row,
         Err(e) => {
             ax_usage::log_memory(Some(&root), "remember fail");
             trace.finish_err(&e.to_string());
@@ -292,6 +321,7 @@ pub async fn run_recall(
         &serde_json::json!({ "query": query, "cue": cue, "id": id, "depth": depth, "limit": limit }),
     );
     ax_usage::log_memory(Some(&root), format!("recall start q_len={q_len}"));
+    let spinner = crate::ui::SpinnerGuard::new("recalling memories", json);
     let ax = match ax_core::Ax::open(&root).await {
         Ok(ax) => ax,
         Err(e) => {
@@ -329,6 +359,7 @@ pub async fn run_recall(
         trace.finish_err(&msg);
         return Err(msg);
     }
+    drop(spinner);
     ax_usage::log_memory(
         Some(&root),
         format!("recall ok hits={} limit={limit}", matches.len()),

@@ -1,4 +1,5 @@
-//! CLI-only install: rules, skills, and agent instructions — no MCP, plugins, or hooks.
+//! CLI-only install: rules, skills, agent instructions and the same agent hooks an MCP
+//! install gets (turn memory, prompt hook, read guard) — no MCP server, plugins or daemon.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -63,6 +64,36 @@ fn cli_only_section(content: &str) -> Option<&str> {
     section.contains("AX CLI-only").then_some(section)
 }
 
+const HOOKS_NOTE: &str = "Agent hooks installed as for MCP: each prompt opens a turn and each stop writes its memory through the ax CLI (AX_CLI_ONLY_NO_HOOKS=1 skips them).";
+
+#[cfg(test)]
+thread_local! {
+    /// Home folder the tests let CLI-only install hooks into (none by default).
+    static TEST_HOOKS_HOME: std::cell::RefCell<Option<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Where the agent hooks go (the user's home), or `None` to skip them.
+fn hooks_home() -> Option<std::path::PathBuf> {
+    if matches!(
+        std::env::var("AX_CLI_ONLY_NO_HOOKS")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1" | "true" | "yes")
+    ) {
+        return None;
+    }
+    #[cfg(test)]
+    {
+        TEST_HOOKS_HOME.with(|h| h.borrow().clone())
+    }
+    #[cfg(not(test))]
+    {
+        ax_utils::paths::home_dir()
+    }
+}
+
 /// Distinct instruction surfaces installed when `--target` is omitted.
 const DEFAULT_CLI_ONLY_TARGETS: &[&str] = &[
     "vscode", "cursor", "windsurf", "continue", "claude", "gemini", "cline",
@@ -74,7 +105,9 @@ const SHARED_ONLY_TARGETS: &[&str] = &["zed", "jetbrains", "kiro", "codex", "her
 /// Install CLI-only agent integration for the requested targets.
 ///
 /// Empty `selected` installs every distinct IDE instruction surface plus shared files.
-/// Never writes MCP server configs, plugins, daemons, or IDE hooks.
+/// Never writes MCP server configs, plugins or daemons. Claude Code and Cursor get the
+/// same agent hooks as an MCP install (they call the `ax` CLI); `AX_CLI_ONLY_NO_HOOKS=1`
+/// leaves them out.
 pub fn install_cli_only(
     project_root: &Path,
     selected: &[String],
@@ -133,7 +166,7 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
         _ => ("other", "Other"),
     };
     let mut report = TargetReport::new(id, label);
-    report.note("CLI-only mode: no MCP config, plugin, daemon, or IDE hooks installed.");
+    report.note("CLI-only mode: no MCP config, plugin or daemon installed.");
 
     match id {
         "vscode" => {
@@ -161,6 +194,13 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
                     .join("ax-cli.mdc"),
                 CURSOR_RULE,
             )?;
+            if let Some(home) = hooks_home() {
+                crate::targets::install_cursor_agent_hooks(
+                    &mut report,
+                    home.join(".cursor").join("hooks.json"),
+                );
+                report.note(HOOKS_NOTE);
+            }
         }
         "windsurf" => {
             upsert_marked_file(
@@ -187,6 +227,13 @@ fn install_one(project_root: &Path, target: &str) -> Result<TargetReport, String
                 project_root.join(".claude").join("rules").join("ax-cli.md"),
                 CLAUDE_RULE,
             )?;
+            if let Some(home) = hooks_home() {
+                crate::targets::install_claude_agent_hooks(
+                    &mut report,
+                    &home.join(".claude").join("settings.json"),
+                )?;
+                report.note(HOOKS_NOTE);
+            }
             upsert_marked_file(
                 project_root.join(".claude").join("CLAUDE.md"),
                 &format!("{AX_CLI_START}\n{AGENTS_SNIPPET}\n{AX_CLI_END}\n"),
@@ -594,5 +641,31 @@ mod tests {
         let second = fs::read_to_string(root.join("AGENTS.md")).unwrap();
         assert_eq!(first, second);
         assert_eq!(first.matches(AX_CLI_START).count(), 1);
+    }
+
+    #[test]
+    fn cli_only_installs_the_same_agent_hooks_as_mcp() {
+        let dir = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        TEST_HOOKS_HOME.with(|h| *h.borrow_mut() = Some(home.path().to_path_buf()));
+        let result = install_cli_only(dir.path(), &["claude".into(), "cursor".into()]);
+        TEST_HOOKS_HOME.with(|h| *h.borrow_mut() = None);
+        result.unwrap();
+        let claude = fs::read_to_string(home.path().join(".claude/settings.json")).unwrap();
+        for hook in ["prompt-hook", "turn-hook start", "stop-hook", "read-guard"] {
+            assert!(
+                claude.contains(hook),
+                "claude settings miss {hook}: {claude}"
+            );
+        }
+        assert!(claude.contains("UserPromptSubmit") && claude.contains("SubagentStop"));
+        let cursor = fs::read_to_string(home.path().join(".cursor/hooks.json")).unwrap();
+        for hook in ["turn-hook start", "turn-hook response", "turn-hook end"] {
+            assert!(cursor.contains(hook), "cursor hooks miss {hook}: {cursor}");
+        }
+        // Still no MCP server anywhere.
+        assert!(!home.path().join(".cursor/mcp.json").exists());
+        assert!(!home.path().join(".claude.json").exists());
+        assert!(!dir.path().join(".mcp.json").exists());
     }
 }

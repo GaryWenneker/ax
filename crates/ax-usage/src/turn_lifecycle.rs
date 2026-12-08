@@ -372,6 +372,27 @@ pub async fn turn_begin(
         dirty_at_begin,
     };
     create_snapshot(root, &snap)?;
+    // The snapshot is written first and stays the source of truth; the registry row
+    // makes the turn visible to every session query.
+    if let Err(error) = crate::session_registry::record_turn_start(
+        root,
+        crate::session_registry::TurnStart {
+            session_id: session_id.to_string(),
+            turn_id: turn_id.clone(),
+            prompt: snap.prompt.clone(),
+            agent: agent.map(str::to_owned),
+            agent_turn_id: None,
+            source: "cli".into(),
+            started_at_ms: snap.started_at_ms,
+            origin: None,
+        },
+    )
+    .await
+    {
+        tracing::warn!(
+            "session registry: turn {turn_id} not recorded ({error}); run ax sessions repair"
+        );
+    }
     let _ = record_activity(
         root,
         ActivityRecord {
@@ -533,6 +554,8 @@ pub async fn turn_finish(
 ) -> Result<TurnFinishReceipt, String> {
     let mut snap = read_snapshot(root, session_id, turn_id)?;
     if snap.state == TurnState::Finished {
+        // A retry after a crash between the snapshot and the registry write heals it.
+        sync_registry(root, &snap).await;
         if let Some(receipt) = snap.finish_receipt.clone() {
             let mut parsed: TurnFinishReceipt =
                 serde_json::from_value(receipt).map_err(|e| e.to_string())?;
@@ -648,6 +671,7 @@ pub async fn turn_finish(
         receipt = Some(made);
         Ok(())
     })?;
+    sync_registry(root, &snap).await;
     let Some(receipt) = receipt else {
         let mut parsed: TurnFinishReceipt = match already {
             Some(value) => serde_json::from_value(value).map_err(|e| e.to_string())?,
@@ -913,6 +937,63 @@ async fn save_semantic_memory(
     Ok((id, result.rows_affected() > 0))
 }
 
+/// Mirror a finished or failed snapshot into the session registry. The snapshot is
+/// authoritative: a registry write that fails is logged, and a retried finish or
+/// `ax sessions repair` reconciles it. A turn whose begin never reached the registry
+/// is added here as recovered, without reopening its session.
+async fn sync_registry(root: &Path, snap: &TurnSnapshot) {
+    let state = match snap.state {
+        TurnState::Open => return,
+        TurnState::Finished => "finished",
+        TurnState::Failed => "failed",
+    };
+    let ended = now_ms();
+    let result = async {
+        let row = crate::session_registry::record_turn_end(
+            root,
+            &snap.session_id,
+            &snap.turn_id,
+            state,
+            snap.memory_id.as_deref(),
+            ended,
+        )
+        .await?;
+        if row.is_none() {
+            crate::session_registry::record_turn_start(
+                root,
+                crate::session_registry::TurnStart {
+                    session_id: snap.session_id.clone(),
+                    turn_id: snap.turn_id.clone(),
+                    prompt: snap.prompt.clone(),
+                    agent: None,
+                    agent_turn_id: None,
+                    source: "cli".into(),
+                    started_at_ms: snap.started_at_ms,
+                    origin: Some("recovered".into()),
+                },
+            )
+            .await?;
+            crate::session_registry::record_turn_end(
+                root,
+                &snap.session_id,
+                &snap.turn_id,
+                state,
+                snap.memory_id.as_deref(),
+                ended,
+            )
+            .await?;
+        }
+        Ok::<(), String>(())
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(
+            "session registry: turn {} not updated ({error}); run ax sessions repair",
+            snap.turn_id
+        );
+    }
+}
+
 /// Mark a turn failed without writing a successful memory.
 pub async fn turn_fail(
     root: &Path,
@@ -928,6 +1009,7 @@ pub async fn turn_fail(
         snap.outcome = Some(clip(&crate::redact::redact_text(reason), 4_000));
         Ok(())
     })?;
+    sync_registry(root, &snap).await;
     let _ = record_activity(
         root,
         ActivityRecord {

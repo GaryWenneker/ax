@@ -89,6 +89,31 @@ pub async fn import_policy_from_files(
         .map(|(d, _)| d.frontmatter.name.clone())
         .collect();
 
+    // Decide with reads only whether anything changes. An unchanged policy, the
+    // common case, takes no write lock at all: a deferred transaction that read
+    // first and then ran the prune `DELETE` got SQLITE_BUSY (code 5) at once,
+    // without the busy handler, whenever any other connection was writing.
+    {
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))?;
+        let changes = import_changes(
+            &mut conn,
+            &rules,
+            &skills,
+            (mode == ImportMode::Replace).then_some((&seen_rules, &seen_skills, &kept_paths)),
+        )
+        .await?;
+        if !changes {
+            return Ok(PolicyIndexResult {
+                rules_indexed,
+                skills_indexed,
+                skipped,
+            });
+        }
+    }
+
     // One transaction: a reader never sees a half-updated policy, and rows whose content did
     // not change are not rewritten (so the matcher cache generation stays the same).
     // BEGIN IMMEDIATE: the transaction reads the stored rows before it writes, and
@@ -1039,19 +1064,53 @@ impl PruneTable {
     }
 }
 
-/// Delete file-backed rows not on disk; keep `storage = 'database'` overrides and rows whose
-/// source file (or stub) is in `kept_paths` because it exists but could not be parsed.
-async fn prune_hybrid(
+/// True when an import would write: a row to upsert, or (with `prune`) a row to delete.
+/// Reads only, so it takes no write lock.
+async fn import_changes(
     conn: &mut sqlx::SqliteConnection,
-    table: PruneTable,
-    keep: &[String],
-    kept_paths: &[String],
-) -> Result<(), AxError> {
-    let (table_name, key) = table.names();
+    rules: &[(PolicyRuleDoc, String)],
+    skills: &[(PolicySkillDoc, String)],
+    prune: Option<(&Vec<String>, &Vec<String>, &Vec<String>)>,
+) -> Result<bool, AxError> {
+    let stored_rules = stored_state(conn, PruneTable::Rules).await?;
+    for (doc, hash) in rules {
+        let current = StoredState::of(
+            hash,
+            &doc.frontmatter.scope,
+            &doc.source_path,
+            &doc.stub_path,
+        );
+        if stored_rules.get(&doc.frontmatter.id) != Some(&current) {
+            return Ok(true);
+        }
+    }
+    let stored_skills = stored_state(conn, PruneTable::Skills).await?;
+    for (doc, hash) in skills {
+        let current = StoredState::of(
+            hash,
+            &doc.frontmatter.scope,
+            &doc.source_path,
+            &doc.stub_path,
+        );
+        if stored_skills.get(&doc.frontmatter.name) != Some(&current) {
+            return Ok(true);
+        }
+    }
+    if let Some((seen_rules, seen_skills, kept_paths)) = prune {
+        if prune_count(conn, PruneTable::Rules, seen_rules, kept_paths).await? > 0
+            || prune_count(conn, PruneTable::Skills, seen_skills, kept_paths).await? > 0
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The `WHERE` clause shared by [`prune_hybrid`] and [`prune_count`], with its binds.
+fn prune_filter(table: PruneTable, keep: &[String], kept_paths: &[String]) -> String {
+    let (_, key) = table.names();
     let placeholders = |n: usize| vec!["?"; n].join(",");
-    let mut sql = format!(
-        "DELETE FROM {table_name} WHERE COALESCE(NULLIF(storage, ''), 'files') != 'database'"
-    );
+    let mut sql = "WHERE COALESCE(NULLIF(storage, ''), 'files') != 'database'".to_string();
     if !keep.is_empty() {
         sql.push_str(&format!(" AND {key} NOT IN ({})", placeholders(keep.len())));
     }
@@ -1061,6 +1120,48 @@ async fn prune_hybrid(
             " AND source_path NOT IN ({p}) AND COALESCE(stub_path, '') NOT IN ({p})"
         ));
     }
+    sql
+}
+
+/// How many rows [`prune_hybrid`] would delete. Reads only.
+async fn prune_count(
+    conn: &mut sqlx::SqliteConnection,
+    table: PruneTable,
+    keep: &[String],
+    kept_paths: &[String],
+) -> Result<i64, AxError> {
+    let (table_name, _) = table.names();
+    let sql = format!(
+        "SELECT COUNT(*) FROM {table_name} {}",
+        prune_filter(table, keep, kept_paths)
+    );
+    let mut q = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
+    for id in keep {
+        q = q.bind(id);
+    }
+    for _ in 0..2 {
+        for path in kept_paths {
+            q = q.bind(path);
+        }
+    }
+    q.fetch_one(&mut *conn)
+        .await
+        .map_err(|e| AxError::Database(DatabaseError::new(e.to_string())))
+}
+
+/// Delete file-backed rows not on disk; keep `storage = 'database'` overrides and rows whose
+/// source file (or stub) is in `kept_paths` because it exists but could not be parsed.
+async fn prune_hybrid(
+    conn: &mut sqlx::SqliteConnection,
+    table: PruneTable,
+    keep: &[String],
+    kept_paths: &[String],
+) -> Result<(), AxError> {
+    let (table_name, _) = table.names();
+    let sql = format!(
+        "DELETE FROM {table_name} {}",
+        prune_filter(table, keep, kept_paths)
+    );
     let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
     for id in keep {
         q = q.bind(id);

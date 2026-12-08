@@ -2,9 +2,11 @@
 
 mod activity;
 mod advice;
+mod background;
 mod budget;
 pub mod budget_limits;
 mod cache_status;
+pub mod cli_session;
 pub mod context_authority;
 mod context_cache;
 mod context_export;
@@ -18,6 +20,7 @@ mod durable;
 mod log_brand;
 mod mcp_audit;
 mod mcp_verbose_log;
+pub mod offline;
 mod output_format;
 mod period;
 mod pricing;
@@ -32,6 +35,8 @@ pub mod replication;
 mod retention;
 mod reuse_cache;
 mod savings;
+mod session_recovery;
+mod session_registry;
 mod session_turns;
 mod spec_documents;
 mod spec_hierarchy;
@@ -51,6 +56,7 @@ pub use advice::{
     advise_calls, call_log_advice, sort_advice, tool_call_stats_in, AdviceItem, ToolCallStats,
     ADVICE_WINDOW_DAYS, LARGE_ANSWER_TOKENS, MIN_FAILED_CALLS, SOURCE_CALL_LOG, SOURCE_READ_GUARD,
 };
+pub use background::{track_background_writes, wait_for_background_writes};
 pub use budget::{
     banner, budget_month_json, budget_reset_message, budget_reset_now_ms, cycle_stats, daily_plan,
     display_amount, effective_reset, format_money, fx_known, global_config_path, level_for,
@@ -64,6 +70,9 @@ pub use budget::{
 pub use cache_status::{
     cache_group_key, format_cache_status_lines, format_context_store_line, load_cache_status,
     CacheStatusSnapshot,
+};
+pub use cli_session::{
+    detect_cli_agent, mint_cli_session_id, process_binding, process_session, CliBinding,
 };
 pub use context_cache::{
     cache_enabled, cache_project_reply, cache_threshold, expand_project_cached, format_catalog,
@@ -154,6 +163,15 @@ pub use savings::{
     SavingsEstimate, SavingsQuery, SavingsSummary, MCP_CALL_LOG_DEFAULT_LIMIT,
     MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
 };
+pub use session_recovery::{
+    session_doctor, session_repair, RecoveryAction, RecoveryFinding, RecoveryReport, REPAIR_VERSION,
+};
+pub use session_registry::{
+    checked_session_id, derive_status, end_session, get_session, link_session_spec, list_sessions,
+    matches_filter, provisional_title, record_turn_end, record_turn_start, register_session,
+    resume_session, session_json, session_turn_records, RegisterSession, SessionFilter,
+    SessionRecord, SessionStatus, TurnRecord, TurnStart, ABANDONED_AFTER_MS, INTERRUPTED_AFTER_MS,
+};
 pub use session_turns::{
     context_part_of, group_session_calls, group_session_turns, session_calls, session_calls_many,
     session_context, session_index_events, session_turns, session_turns_many, ContextPart,
@@ -183,7 +201,7 @@ pub use spec_registry::{
 pub use store::{open_pool, usage_db_path};
 pub use tokenizer::{
     count_file_tokens, count_tokens, token_cache_status, tokenize_text, tokenizer_available,
-    truncate_utf8, TokenCacheStatus, TokenizeResult, FILE_TOKEN_CACHE_CAPACITY,
+    truncate_utf8, warm_tokenizer, TokenCacheStatus, TokenizeResult, FILE_TOKEN_CACHE_CAPACITY,
     TOKENIZE_MAX_INPUT_BYTES, TOKENIZE_MAX_TOKENS,
 };
 pub use tool_trace::{log_tool_error, log_tool_inbound, log_tool_outbound, ToolTrace};

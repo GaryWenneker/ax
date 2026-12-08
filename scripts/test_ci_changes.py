@@ -27,7 +27,11 @@ class ChangeClassification(unittest.TestCase):
         self.assertEqual(module.classify(['site/public/screenshots/cc-settings.png', 'site/src/content/docs/guides/command-center.md']), {'backend': False, 'frontend': False, 'installers': False})
 
     def test_ci_configuration_validates_frontend(self):
-        self.assertEqual(module.classify(['.github/workflows/ci.yml', 'scripts/ci-changes.py']), {'backend': False, 'frontend': True, 'installers': True})
+        self.assertEqual(module.classify(['scripts/ci-changes.py']), {'backend': False, 'frontend': True, 'installers': True})
+
+    def test_ci_workflow_and_nextest_config_run_rust_tests(self):
+        self.assertEqual(module.classify(['.github/workflows/ci.yml']), {'backend': True, 'frontend': True, 'installers': True})
+        self.assertEqual(module.classify(['.config/nextest.toml']), {'backend': True, 'frontend': True, 'installers': False})
 
     def test_website_change_runs_nothing(self):
         paths = ['site/src/components/MinimalDownload.astro', 'site/src/styles/minimal-home.css',

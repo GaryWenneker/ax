@@ -377,9 +377,9 @@ pub async fn recorded_orphans(pool: &sqlx::SqlitePool) -> Result<Vec<String>> {
 }
 
 /// After a run's lease expired (its process crashed): stop the process group
-/// it left behind, when that group was started on this machine and, where the
-/// system shows it (Linux), still belongs to that run. Returns whether a
-/// group was stopped.
+/// it left behind, when that group was started on this machine and its leader
+/// (or a member) still belongs to that run (Linux /proc, macOS sysctl, other
+/// Unix `ps -E`). Returns whether a group was stopped.
 pub async fn stop_orphan(pool: &sqlx::SqlitePool, run_id: &str) -> Result<bool> {
     // Take the record in one statement, and only while the run is still
     // recovered: a run retried meanwhile belongs to its new attempt, whose
@@ -405,8 +405,9 @@ pub async fn stop_orphan(pool: &sqlx::SqlitePool, run_id: &str) -> Result<bool> 
         return Ok(false);
     }
     // A reused pid must not be signalled: the leader's environment must still
-    // name the run it was started for. Linux reads /proc; macOS and the other
-    // Unix systems ask `ps -E`; where neither can tell, nothing is signalled.
+    // name the run it was started for. Linux reads /proc, macOS asks sysctl
+    // (KERN_PROCARGS2), the other Unix systems ask `ps -E`; where none can
+    // tell, nothing is signalled.
     let wanted = format!("AX_RUN_ID={run_id}");
     if !leader_belongs_to(pid, &wanted).await {
         return Ok(false);
@@ -475,9 +476,44 @@ async fn leader_belongs_to(pid: u32, wanted: &str) -> bool {
             in_group && carries(&name)
         });
     }
+    #[cfg(target_os = "macos")]
+    {
+        // macOS: `ps -E` prints no environment on current releases, so read
+        // it with sysctl(KERN_PROCARGS2): the leader, or (when it is gone, as
+        // after a crash) any live member of its process group. macOS hides
+        // the environment of its own binaries (`/bin/sh`, ...), so a group of
+        // only those cannot be confirmed and is left alone; a vendor CLI can.
+        let carries = |id: u32| {
+            ax_utils::process::process_environment(id)
+                .is_some_and(|env| env.iter().any(|entry| entry == wanted.as_bytes()))
+        };
+        if carries(pid) {
+            return true;
+        }
+        if let Ok(out) = tokio::process::Command::new("ps")
+            .args(["-A", "-o", "pid=,pgid="])
+            .stderr(Stdio::null())
+            .output()
+            .await
+        {
+            let members = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|line| {
+                    let mut fields = line.split_whitespace();
+                    let member = fields.next()?.parse::<u32>().ok()?;
+                    let group = fields.next()?.parse::<u32>().ok()?;
+                    (group == pid && member != pid).then_some(member)
+                })
+                .collect::<Vec<_>>();
+            if members.into_iter().any(carries) {
+                return true;
+            }
+        }
+    }
     #[cfg(unix)]
     {
-        // BSD `ps -E` (macOS) appends the environment to the command.
+        // BSD `ps -E` appends the environment to the command (older macOS
+        // and the other BSDs).
         if let Ok(out) = tokio::process::Command::new("ps")
             .args(["-E", "-ww", "-o", "command=", "-p", &pid.to_string()])
             .stderr(Stdio::null())

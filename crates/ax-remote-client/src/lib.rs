@@ -3,6 +3,7 @@
 //! `ax-admin` can sign in to a remote Ax without linking it.
 pub mod client;
 pub mod credentials;
+pub mod mcp_versions;
 
 use url::Url;
 

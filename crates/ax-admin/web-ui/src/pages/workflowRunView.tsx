@@ -9,7 +9,7 @@ import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { QueryView } from '../components/QueryView';
-import { fitView, zoomAt, type View } from '../forceLayout';
+import { fitView, zoomAt, type View } from '../viewport';
 import { useQuery, useStore, useToast } from '../store/hooks';
 import { useOnce } from '../useOnce';
 import { designEdges, designNodes, type DesignNode } from '../workflowDesign';

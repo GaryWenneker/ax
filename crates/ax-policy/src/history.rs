@@ -312,21 +312,17 @@ mod tests {
         .execute(db.pool())
         .await
         .unwrap();
+        crate::seeding::select_profile(
+            &crate::seeding::Target::project(project),
+            crate::seeding::Profile::Recommended,
+        )
+        .unwrap();
         crate::seed::seed_default_policy(&project.join(".ax")).unwrap();
         let nodes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nodes")
             .fetch_one(db.pool())
             .await
             .unwrap();
         assert_eq!(nodes, 1);
-        let startup = project
-            .join(".agents")
-            .join("skills")
-            .join("startup")
-            .join("SKILL.md");
-        assert!(
-            !startup.exists(),
-            "an existing database must not grow deleted templates"
-        );
         let mirrored = mirror_project(db.pool(), project).await.unwrap();
         assert!(mirrored > 0);
         let archived: i64 =

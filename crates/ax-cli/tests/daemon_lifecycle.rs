@@ -229,7 +229,14 @@ fn start_proxy(exe: &Path, p: &Project) -> (KillOnDrop, Client) {
         "protocolVersion":"2024-11-05","capabilities":{},
         "clientInfo":{"name":"daemon-lifecycle-test","version":"0"}}}),
     );
-    assert!(client.reply(1).get("result").is_some(), "initialize");
+    let init = client.reply(1);
+    // 2024-11-05 is no longer offered: the server answers with the newest legacy version.
+    assert_eq!(
+        init.pointer("/result/protocolVersion")
+            .and_then(|v| v.as_str()),
+        Some("2025-11-25"),
+        "initialize: {init}"
+    );
     client.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     (proxy, client)
 }

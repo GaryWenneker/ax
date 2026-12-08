@@ -86,7 +86,7 @@ Interactive installer — writes MCP config for detected AI agents (Cursor, Clau
 | `--all` | flag | Configure every supported agent, not only detected ones |
 | `--target <id>` | string | Wire a single agent (e.g. `vscode`, `cursor`); ids are case-insensitive |
 | `--path <dir>` | string | Project root for workspace MCP files (default: current directory). |
-| `--mode <mode>` | `full` \| `cli-only` | `full` (default) wires MCP/hooks; `cli-only` (also `cli_only`, any case) seeds IDE instruction files without MCP, plugins, IDE hooks, or daemons (all supported IDEs — see [CLI-only mode](/guides/cli-only/)). Any other value is rejected |
+| `--mode <mode>` | `full` \| `cli-only` | `full` (default) wires MCP/hooks; `cli-only` (also `cli_only`, any case) seeds IDE instruction files and the same Claude/Cursor agent hooks as `full` (opt out with `AX_CLI_ONLY_NO_HOOKS=1`), without MCP server configs, plugins or daemons (all supported IDEs — see [CLI-only mode](/guides/cli-only/)). Any other value is rejected |
 
 Agent configs and hooks get the first `ax` on your `PATH`, exactly as found there: a shim such as `~/.local/bin/ax` stays the shim, so a later upgrade of the binary behind it needs no reinstall. With no `ax` on `PATH`, the binary running the install is written, and the report says so. When the two differ, the report names both. A Claude Code hook whose `ax` path is stale is repaired in place; your own hooks stay as they are.
 
@@ -133,6 +133,13 @@ On **first init**, runs a full index. If `.ax/ax.db` already exists, runs an inc
 | `path` | optional | Project root (default: current directory). Not used with `--all`. |
 | `--workspace` | flag | Discover monorepo members (Cargo workspace + nested `.ax/`), write `members` to `ax.json`, and init each member |
 | `--all` | flag | Initialize every project discovered under the home directory, without prompts |
+| `--clean` | flag | Start with no optional skills or rules (the default for a new project) |
+| `--profile <p>` | string | Skills and rules profile: `clean`, `recommended`, `full`, `custom`, `existing` |
+| `--select <ids>` | list | Enable these skills and rules (comma-separated); with `--profile`, on top of it |
+| `--import <file>` | path | Apply a selection saved with `ax configure --export` |
+| `--non-interactive` | flag | Never prompt. A new project without other options starts clean |
+
+**Optional skills and rules.** Bundled skills and rules are optional; see [Optional skills and rules](/guides/skills-and-rules/). On a terminal, a new project is asked for a profile (Custom opens a checklist) and shown the plan before anything is written. Without a terminal a new project is clean. An existing project keeps its selection unless `--profile`, `--select` or `--import` is given.
 
 **Choosing IDEs.** After the stack question, `ax init` asks which IDEs and agents ax should connect, in the same menu (arrow keys or j/k, space toggles, enter confirms, esc keeps the defaults). IDEs installed on this machine are marked "found": the CLI is on PATH, or the app is installed (`/Applications` on macOS, `%LOCALAPPDATA%\Programs` on Windows, the binary or `/usr/share` on Linux; Continue by its VS Code or Cursor extension). A config folder alone does not count, because ax creates those itself.
 
@@ -145,6 +152,52 @@ ax init
 ax init ./services/api
 ax init --workspace
 ax init --all
+```
+
+### `ax configure [path]`
+
+Choose which optional bundled skills and rules a project (or, with `--machine`, this machine) uses. Without options on a terminal it opens the same picker as `ax init`; without a terminal it lists the state. Every change is shown as a plan first. See [Optional skills and rules](/guides/skills-and-rules/).
+
+| Argument / flag | Type | Description |
+|---|---|---|
+| `path` | optional | Project root (default: the current project) |
+| `--profile <p>` | string | `clean`, `recommended`, `full`, `custom` or `existing` |
+| `--select <ids>` | list | Exactly these ids enabled; everything else switched off |
+| `--enable <ids>` / `--disable <ids>` | list | Switch these on or off, keeping the rest |
+| `--with-deps` | flag | Also enable what newly enabled items need |
+| `--cascade` | flag | Also switch off what needs an item that is switched off |
+| `--dry-run` | flag | Print the plan; change nothing |
+| `--yes`, `-y` | flag | Apply without asking |
+| `--json` | flag | Machine-readable plan and result |
+| `--machine` | flag | `~/.ax/global_policy` (and `~/.cursor/skills`, `~/.ax/global.db`) instead of a project |
+| `--export <file>` | path | Write the selection as JSON (`-` for stdout) |
+| `--import <file>` | path | Apply a selection written by `--export` |
+| `--non-interactive` | flag | Never prompt |
+
+```bash
+ax configure
+ax configure --profile recommended --dry-run
+ax configure --enable tdd --disable kubernetes-safety --yes
+ax configure --export team.json
+ax configure --machine --profile clean --yes
+```
+
+### `ax skills` / `ax rules`
+
+List, enable and disable optional bundled skills (`ax skills`) or rules (`ax rules`). Bare ids are resolved within that kind.
+
+| Subcommand | Flags | Description |
+|---|---|---|
+| `list` | `--enabled`, `--disabled`, `--available`, `--json`, `--machine`, `--path <dir>` | Every bundled item with its state (`[x]` on, `[-]` off, `[ ]` never selected, `[!]` enabled but its file was deleted), category, description, dependencies and whether you changed it |
+| `enable <ids…>` | `--all`, `--with-deps`, `--dry-run`, `--json`, `--machine`, `--path <dir>` | Write the items' files and re-index |
+| `disable <ids…>` | `--all`, `--cascade`, `--dry-run`, `--json`, `--machine`, `--path <dir>` | Remove files ax wrote; move a file you changed to `.ax/policy-inactive/` |
+
+```bash
+ax skills list
+ax rules list --disabled --json
+ax skills enable systematic-debugging tdd
+ax rules disable utf8-no-bom
+ax rules enable old-coder-mandatory --machine --with-deps
 ```
 
 ### `ax bootstrap [path]`
@@ -573,6 +626,7 @@ Store a durable project memory (decision, fix, convention). Flags similar existi
 | `--confirm` | string | Confirm a candidate memory by id. Same as `ax_remember` `action=confirm` |
 | `--purge` | string | Purge a memory by id (row, cues, links, vectors, tombstone). Same as `ax_remember` `action=purge` |
 | `--when` | string | Prospective trigger (`file:glob` \| `symbol:name` \| `error:pat` \| `command:pat`). Stored as a `when:` tag. A file glob matches the whole project-relative path: `*` stays within one folder, `**` spans folders, and a pattern without `/` (`*.sql`, `Cargo.toml`) matches the file name in any folder. For the other kinds, a glob must match the whole value and plain text matches anywhere in it |
+| `--operation-id` | string | Idempotency key, also the memory id (letters, digits, `.`, `_`, `-`; at most 128). A retry with the same id stores nothing new and answers `replayed`. An offline event with this `event_id` is later counted as already imported. Same as `ax_remember` `operationId` |
 | `--json` | flag | JSON output, including `suggested_triggers` on a saved memory |
 
 ```bash
@@ -703,6 +757,43 @@ ax memory prune-file-changes --json
 ax memory prune-file-changes --apply
 ```
 
+### `ax offline`
+
+Inspect and recover the offline event spool (`.ax/offline/`), where agents write their memory when neither the MCP tools nor the CLI work. Every subcommand takes `--json`. Output names event ids, types and reason codes; payload text appears only in `inspect`, and never when it holds something that looks like a credential.
+
+| Subcommand | What it does |
+|---|---|
+| `status` | Counts per folder, storage used and its limit, whether the context snapshot is current, the last import (when, outcome, duration, trigger, last success, failures in a row) and warnings about the `"offline"` settings |
+| `list [FOLDER] [--limit N]` | Events of `pending` (default), `processing`, `conflicts`, `rejected` or `synced`, oldest first, metadata only. Narrow with `--project`, `--agent`, `--session`, `--turn`, `--spec`, `--plan`, `--step`, `--type` and `--status` (exact values); a filtered list reads at most the oldest 5,000 files and says so |
+| `inspect ID` | One event: envelope, payload, receipt and reason |
+| `validate [--limit N]` | Checks pending events without importing or moving them; exits 1 when one is invalid |
+| `sync` | Imports pending events now, refreshes the snapshot when it is due, then prunes acknowledged events past retention |
+| `sync --remote URL [--key-env VAR]` | Uploads pending events to a remote ax (its MCP endpoint for this project) with the API key in `$AX_REMOTE_KEY` (or `VAR`), and applies the receipts it returns. The key needs the write grant |
+| `retry ID`, `retry --all [--from rejected\|conflicts]` | Sends events back to `pending/` for another attempt |
+| `doctor` | Folder safety, project identity, storage pressure, stale claims, old events, conflicts, snapshot age; exits 1 on an error |
+| `conflicts` | Conflicts waiting for a person, with the latest resolutions |
+| `resolve ID --retry \| --dismiss \| --apply --yes` | Decides a conflict. `--dismiss` keeps ax as it is (the event moves to `rejected/` with reason `dismissed`). `--apply --yes` authorizes a destructive event (`memory.deleted`) for exactly its bytes and queues it. `--note` is kept in `.ax/offline/resolutions.jsonl` |
+| `prune [--dry-run]` | Deletes imported events past `retention_days`; only events whose receipt is `accepted` or `already_imported` |
+| `clients` | On a server: the last state each uploading client reported (pending, conflicts, rejected, oldest pending), with its age. A client that never uploaded is not listed; its state is unknown, not zero |
+| `config [--set KEY=VALUE]... [--unset KEY]...` | Shows the `"offline"` settings in force, what the project file sets and which keys the user file sets; `--set` and `--unset` change the project's `ax.json`. Every value is checked first and nothing is written when one is wrong |
+
+```bash
+ax offline status
+ax offline list conflicts --json
+ax offline inspect 3f1c2a9e-7d4b-4c55-9a51-0e7f0a6b1c2d
+ax offline doctor
+ax offline resolve 3f1c2a9e-7d4b-4c55-9a51-0e7f0a6b1c2d --dismiss --note "kept the newer memory"
+AX_REMOTE_KEY=... ax offline sync --remote https://ax.example.com/mcp/my-project
+ax offline prune --dry-run
+ax offline list synced --session 7d0c2f8e --plan ax-plan-resilient-memory-g
+ax offline clients
+ax offline config --set retention_days=60 --unset sync_interval_seconds
+```
+
+`ax offline sync --remote` also tells the server this client's own counts, under an id derived from the spool (no host name or path). `AX_CLIENT_NAME` adds a label.
+
+Settings live under `"offline"` in `ax.json` (see the [memory guide](/guides/memory/#offline-events)).
+
 ### `ax docs-catalog sync`
 
 Build `documentation-catalog` memories from an optional git wiki, `.docs/`, agent skills, and script READMEs, import them into `ax.db`, and run `ax sync`.
@@ -767,22 +858,36 @@ printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json
 
 ### `ax session`
 
-Working-context notes for a conversation (`add`, `get`, `update`, `compact`, `clear`, `fork`, `handoff`).
+Working-context notes for a conversation (`add`, `get`, `update`, `compact`, `clear`, `fork`, `handoff`) and the session's lifecycle (`start`, `end`, `resume`).
+
+`ax session start` registers the session at once, so `ax sessions list` and `ax sessions get` show it before it has an objective, notes or turns. `--agent`, `--external-chat`, `--title` and `--parent` are optional and stored with it; without `--title` the first turn's prompt becomes a provisional title. `ax session end` marks the session `completed`: its notes, turns and memories stay and it stays listed. Running `end` twice changes nothing. `ax session resume` makes a completed session `active` again; a new turn in a completed session does the same. `ax session clear` only deletes the notes, never the session.
 
 ```bash
-SESSION=$(ax session start --json | jq -r .session)
+SESSION=$(ax session start --agent claude --title "Fix auth refresh" --json | jq -r .session)
 printf '%s' '{"action":"add","facts":["Auth uses SameSite=Lax"]}' \
   | ax session add --session "$SESSION" --stdin
 ax session get --session "$SESSION"
+ax session end --session "$SESSION"
+ax session resume --session "$SESSION"
 ```
 
-### `ax sessions list|get`
+### `ax sessions list|get|doctor|repair`
 
-Every agent session of this project, newest first, with its objective, agent, model and counts (`list`), also a session that only ran CLI turns (`ax turn begin`) and has no objective, or one session with its working context, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
+Every session of this project, by last activity, with its status, source, title or objective, agent, model and counts (`list`), or one session with its working context, its turns in order, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
+
+Every session is kept in a registry in the usage store (`~/.ax/usage.db`): sessions started with `ax session start`, by an agent's first ax MCP call, or by `ax turn begin`. A registered session is never pruned, also after it is completed. Its status is `active`, `completed`, `interrupted` (a turn has been open for more than 6 hours) or `abandoned` (no activity for 7 days while still active). Each turn has a sequence number in its session; a retried `ax turn begin` with the same turn id adds nothing.
+
+`list` filters: `--status`, `--agent`, `--source` (`cli`, `mcp`, `hook`, `replica`, or `recovered` when repair could not tell), `--spec`, `--plan`, `--since` (last activity on or after) and `--until` (started on or before). Times are `YYYY-MM-DD` or Unix milliseconds.
+
+`doctor` compares the registry with the older records (working-context notes, the activity log, the MCP call index, durable transcripts, turn snapshots under `.ax/cli-turns/` and turn memories) and lists what is missing or does not agree. It writes nothing. `repair --dry-run` lists the changes `repair` would make. `repair` first copies this project's registry rows to `backups/sessions-<hash>-<run>.db` beside the usage store (`~/.ax/backups/` by default), then registers the missing sessions and turns with their original times (`origin: recovered`), records the run, and runs the check again. A second `repair` adds nothing. Conflicts it cannot settle (a snapshot in the wrong folder, a turn memory that no longer exists) are reported and left alone.
 
 ```bash
 ax sessions list --limit 20
+ax sessions list --status completed --source cli --since 2026-11-01
 ax sessions get axs_870896cd466d482f --json
+ax sessions doctor
+ax sessions repair --dry-run --json
+ax sessions repair
 ```
 
 ### `ax specs list|get|plan|save|import|approve`
@@ -853,6 +958,25 @@ ax doctor --mode all --json
 `--mode` takes `cli` (the default) or `all`; any other value is rejected.
 
 `ax doctor` also runs a quick integrity check of `.ax/ax.db` and names `ax db repair` when that check finds a problem. When an older MCP build is registered, it names that process and says to restart the MCP server in Cursor. It does not stop the server.
+
+`--capabilities` reports what this machine can actually do, in three separate parts, and changes nothing:
+
+```bash
+ax doctor --capabilities
+ax doctor --capabilities --json
+```
+
+- **Transport**: which agents have an ax MCP server configured, and whether the project's MCP daemon runs and answers. No MCP client and no daemon is fine: an MCP client starts the daemon on demand, and CLI-only setups are fully supported.
+- **Executable**: the `ax` that agent hooks and MCP configurations run, where it came from (`override`, `path`, `running`, `install_location` or `bare`), whether `ax` is on `PATH`, and the command that adds its folder to `PATH` when it is not.
+- **Features**: checks that run the real code: a graph query on the index, the memory store, the session registry and the policy engine. Each failure names its repair command.
+
+`mode` is `full` when every feature works through the CLI, also when MCP is down. It is `degraded` only when a feature check fails or agents cannot find `ax` at all. `agent_mode` is what an agent states: `MCP`, `CLI` (MCP unreachable, CLI works: full functionality) or `DEGRADED`.
+
+Agent hooks and MCP configurations name the first `ax` on `PATH` (on Windows every `PATHEXT` extension is tried; a `.cmd` or `.bat` shim is not written because agents start programs without a shell). Without one, they name the running binary, unless it is a build output (`target*/…/debug` or `release*`): then a standard install location (`~/.local/bin/ax`, `%LOCALAPPDATA%\ax-slim\bin\ax.exe`, `~/.cargo/bin`, Homebrew) is used. Set `AX_BIN` to an absolute path to choose the program yourself, for example where policy allows programs only in one folder:
+
+```bash
+AX_BIN=/opt/tools/ax ax init --all
+```
 
 ### `ax db`
 
@@ -1316,6 +1440,12 @@ ax mcp remote proxy --url https://ax.example.com/projects/my-project/mcp
 ax mcp remote logout --url https://ax.example.com/projects/my-project/mcp
 ```
 
+`--config` accepts an absolute path, a path relative to the current folder, or a path that starts with `~`. `~/` and `~\` expand to your home folder on every platform, also in PowerShell and cmd, which pass `~` to programs unexpanded. Drive letters, UNC paths, spaces and non-ASCII names work as given. An error names the resolved path.
+
+```bash
+ax mcp remote serve --config ~/.ax/remote-mcp.json --port 0
+```
+
 `register` saves validated public project export metadata without starting the server or signing in. `serve` registers metadata automatically. `key` creates an API key: it prints the token once and its SHA-256, and with `--config` adds the hash to that configuration under `--id` (default `admin`). `--grant` is `read`, `write` or `admin` (default `admin`, what [ax-admin](/guides/remote-admin/) needs for its management pages); `--project` limits the key to the named projects, and without it the key covers every project in the configuration. The file is changed only when the result is a configuration `serve` accepts; restart `serve` to load the key. Without `--config` nothing is written and the entry to paste is printed. The optional Unix socket supports macOS/Linux. `login --write` requests additional memory/policy permissions; the server must also grant them. Configure your OAuth issuer and client registrations before connecting. See [Remote MCP and browser login](/guides/remote-mcp/) for configuration, Cloudflare routing, ChatGPT registration and deployment limits.
 
 ### `ax mcp audit`
@@ -1633,11 +1763,11 @@ ax policy skill startup
 
 ### `ax policy agents [path]`
 
-List the project's agent definitions: the files in `.agents/agents/`, the third kind of policy next to rules and skills. Each line says whether the agent is disabled and whether its copy in `.claude/agents/` was written by Ax or is in conflict with a file Ax did not write. Files in `.claude/agents/` that no agent is named after are listed as `not managed`.
+List the project's agent definitions: the files in `.agents/agents/`, the third kind of policy next to rules and skills. Each line says whether the agent is disabled and whether its copy in `.claude/agents/` was written by Ax or is in conflict with a file Ax did not write. Files in `.claude/agents/` that no agent is named after are listed as `not managed`. Policy files Ax could not use are listed on standard error as `not used`, with the reason.
 
 | Flag | Description |
 |---|---|
-| `--json` | `{ agents, unmanaged }`, the same rows as the MCP tool `ax_agents` |
+| `--json` | `{ agents, unmanaged, problems }`, the same rows as the MCP tool `ax_agents` |
 
 ```bash
 ax policy agents

@@ -19,7 +19,8 @@ pub enum TurnAction {
 
 pub struct TurnArgs {
     pub action: TurnAction,
-    pub session: String,
+    /// `--session`; without it, the project's CLI session (see `ax_usage::cli_session`).
+    pub session: Option<String>,
     pub turn: Option<String>,
     pub path: Option<String>,
     pub prompt_stdin: bool,
@@ -30,8 +31,15 @@ pub struct TurnArgs {
     pub json: bool,
 }
 
-pub async fn run(args: TurnArgs) -> Result<(), String> {
+pub async fn run(mut args: TurnArgs) -> Result<(), String> {
     let root = resolve_project_root(args.path.clone());
+    // Bind to the named session, else AX_SESSION / the current CLI session / a new
+    // one; registered either way. Without --turn, the turn `ax turn begin` opened.
+    let binding = ax_usage::cli_session::resolve(&root, args.session.as_deref()).await;
+    let session = binding.session_id.clone();
+    if args.turn.is_none() && !matches!(args.action, TurnAction::Begin | TurnAction::Status) {
+        args.turn = ax_usage::cli_session::open_cli_turn(&root, &session);
+    }
     match args.action {
         TurnAction::Begin => {
             let prompt = if args.prompt_stdin {
@@ -39,8 +47,8 @@ pub async fn run(args: TurnArgs) -> Result<(), String> {
             } else {
                 String::new()
             };
-            let snap =
-                ax_usage::turn_begin(&root, &args.session, &prompt, args.agent.as_deref()).await?;
+            let agent = args.agent.clone().or_else(ax_usage::detect_cli_agent);
+            let snap = begin_cli_turn(&root, &binding, &prompt, agent.as_deref()).await?;
 
             // Shared preflight after turn begin.
             let preflight = invoke_shared_tool(
@@ -48,7 +56,7 @@ pub async fn run(args: TurnArgs) -> Result<(), String> {
                 "ax_preflight",
                 json!({
                     "prompt": prompt,
-                    "session": args.session,
+                    "session": session,
                 }),
             )
             .await
@@ -59,7 +67,7 @@ pub async fn run(args: TurnArgs) -> Result<(), String> {
                 ax_usage::ActivityRecord {
                     idempotency_key: format!("cli.context.loaded:{}", snap.turn_id),
                     source: Some(ax_usage::ActivitySource::Cli),
-                    session_id: Some(args.session.clone()),
+                    session_id: Some(session.clone()),
                     turn_id: Some(snap.turn_id.clone()),
                     operation: "context.loaded".into(),
                     status: Some(ax_usage::ActivityStatus::Success),
@@ -86,7 +94,7 @@ pub async fn run(args: TurnArgs) -> Result<(), String> {
         TurnAction::Event => {
             let turn_id = require_turn(&args)?;
             let input = parse_event_input(args.input_stdin)?;
-            let snap = ax_usage::turn_event(&root, &args.session, &turn_id, input).await?;
+            let snap = ax_usage::turn_event(&root, &session, &turn_id, input).await?;
             print_json_or(
                 args.json,
                 &serde_json::to_value(&snap).map_err(|e| e.to_string())?,
@@ -100,7 +108,7 @@ pub async fn run(args: TurnArgs) -> Result<(), String> {
             } else {
                 String::new()
             };
-            let snap = ax_usage::turn_checkpoint(&root, &args.session, &turn_id, &note).await?;
+            let snap = ax_usage::turn_checkpoint(&root, &session, &turn_id, &note).await?;
             print_json_or(
                 args.json,
                 &serde_json::to_value(&snap).map_err(|e| e.to_string())?,
@@ -110,9 +118,12 @@ pub async fn run(args: TurnArgs) -> Result<(), String> {
         TurnAction::Finish => {
             let turn_id = require_turn(&args)?;
             let finish = parse_finish_input(args.outcome_stdin || args.input_stdin)?;
-            let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
-            let receipt =
-                ax_usage::turn_finish(&root, ax.db_pool(), &args.session, &turn_id, finish).await?;
+            let receipt = {
+                let _spinner = crate::ui::SpinnerGuard::new("writing the turn memory", false);
+                let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
+                ax_usage::turn_finish(&root, ax.db_pool(), &session, &turn_id, finish).await?
+            };
+            clear_open_turn(&root, &session, &turn_id);
             print_json_or(
                 args.json,
                 &serde_json::to_value(&receipt).map_err(|e| e.to_string())?,
@@ -132,7 +143,8 @@ pub async fn run(args: TurnArgs) -> Result<(), String> {
             } else {
                 "failed".into()
             };
-            let snap = ax_usage::turn_fail(&root, &args.session, &turn_id, &reason).await?;
+            let snap = ax_usage::turn_fail(&root, &session, &turn_id, &reason).await?;
+            clear_open_turn(&root, &session, &turn_id);
             print_json_or(
                 args.json,
                 &serde_json::to_value(&snap).map_err(|e| e.to_string())?,
@@ -140,7 +152,7 @@ pub async fn run(args: TurnArgs) -> Result<(), String> {
             )?;
         }
         TurnAction::Status => {
-            let status = ax_usage::turn_status(&root, &args.session, args.turn.as_deref())?;
+            let status = ax_usage::turn_status(&root, &session, args.turn.as_deref())?;
             print_json_or(args.json, &status, &status.to_string())?;
         }
     }
@@ -150,7 +162,98 @@ pub async fn run(args: TurnArgs) -> Result<(), String> {
 fn require_turn(args: &TurnArgs) -> Result<String, String> {
     args.turn
         .clone()
-        .ok_or_else(|| "--turn <id> is required".into())
+        .ok_or_else(|| "--turn <id> is required (no open turn: run ax turn begin first)".into())
+}
+
+/// Outcome recorded on a turn ax closes itself because no `ax turn finish` came.
+const AUTO_CLOSED: &str =
+    "Closed by ax: the next turn began (or the session ended) without `ax turn finish`.";
+
+/// Whether `ax preflight` opens and closes CLI turns itself (`AX_CLI_AUTO_TURN=0` turns it off).
+pub(crate) fn auto_turn_enabled() -> bool {
+    !matches!(
+        std::env::var("AX_CLI_AUTO_TURN")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("0" | "false" | "off" | "no")
+    )
+}
+
+/// Open a CLI turn for `prompt` in the binding's session. A turn still open for the
+/// same prompt is reused; a turn still open for another prompt (or left open by an
+/// idle session) is finished first, so every turn ends with its memory written.
+pub(crate) async fn begin_cli_turn(
+    root: &std::path::Path,
+    binding: &ax_usage::CliBinding,
+    prompt: &str,
+    agent: Option<&str>,
+) -> Result<ax_usage::TurnSnapshot, String> {
+    let session = binding.session_id.as_str();
+    if let Some((old_session, old_turn)) = &binding.previous_open_turn {
+        auto_finish(root, old_session, old_turn).await;
+    }
+    if let Some(open) = ax_usage::cli_session::open_cli_turn(root, session) {
+        let snap = ax_usage::turn_status(root, session, Some(&open))
+            .ok()
+            .and_then(|v| serde_json::from_value::<ax_usage::TurnSnapshot>(v).ok());
+        match snap {
+            Some(snap)
+                if snap.state == ax_usage::TurnState::Open
+                    && (prompt.trim().is_empty() || snap.prompt.trim() == prompt.trim()) =>
+            {
+                return Ok(snap);
+            }
+            Some(snap) if snap.state == ax_usage::TurnState::Open => {
+                auto_finish(root, session, &open).await;
+            }
+            _ => ax_usage::cli_session::set_open_turn(root, session, None),
+        }
+    }
+    let snap = ax_usage::turn_begin(root, session, prompt, agent).await?;
+    ax_usage::cli_session::set_open_turn(root, session, Some(&snap.turn_id));
+    Ok(snap)
+}
+
+/// Finish the open CLI turn of `session` (if any), e.g. before `ax session end`.
+pub(crate) async fn finish_open_cli_turn(root: &std::path::Path, session: &str) {
+    if let Some(open) = ax_usage::cli_session::open_cli_turn(root, session) {
+        auto_finish(root, session, &open).await;
+    }
+}
+
+/// Finish a turn nobody finished, writing its turn memory. Never fails the caller.
+async fn auto_finish(root: &std::path::Path, session: &str, turn_id: &str) {
+    let _spinner = crate::ui::SpinnerGuard::new("closing the previous turn", false);
+    let finished = match ax_core::Ax::open(root).await {
+        Ok(ax) => ax_usage::turn_finish(
+            root,
+            ax.db_pool(),
+            session,
+            turn_id,
+            ax_usage::TurnFinishInput {
+                outcome: AUTO_CLOSED.into(),
+                ..ax_usage::TurnFinishInput::default()
+            },
+        )
+        .await
+        .map(|_| ()),
+        Err(e) => Err(e.to_string()),
+    };
+    if let Err(error) = finished {
+        ax_usage::log_cli(
+            Some(root),
+            format!("turn {turn_id} not auto-finished ({error})"),
+        );
+    }
+    clear_open_turn(root, session, turn_id);
+}
+
+/// The CLI turn is no longer open once it finished or failed.
+fn clear_open_turn(root: &std::path::Path, session: &str, turn_id: &str) {
+    if ax_usage::cli_session::open_cli_turn(root, session).as_deref() == Some(turn_id) {
+        ax_usage::cli_session::set_open_turn(root, session, None);
+    }
 }
 
 fn parse_event_input(from_stdin: bool) -> Result<ax_usage::TurnEventInput, String> {
@@ -263,7 +366,7 @@ fn read_stdin() -> Result<String, String> {
 pub enum TurnCliAction {
     Begin {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "prompt-stdin", action = clap::ArgAction::SetTrue)]
@@ -275,9 +378,9 @@ pub enum TurnCliAction {
     },
     Event {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
-        turn: String,
+        turn: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "input-stdin", action = clap::ArgAction::SetTrue)]
@@ -287,9 +390,9 @@ pub enum TurnCliAction {
     },
     Checkpoint {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
-        turn: String,
+        turn: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "input-stdin", action = clap::ArgAction::SetTrue)]
@@ -299,9 +402,9 @@ pub enum TurnCliAction {
     },
     Finish {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
-        turn: String,
+        turn: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "outcome-stdin", action = clap::ArgAction::SetTrue)]
@@ -313,9 +416,9 @@ pub enum TurnCliAction {
     },
     Fail {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
-        turn: String,
+        turn: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long = "reason-stdin", action = clap::ArgAction::SetTrue)]
@@ -325,7 +428,7 @@ pub enum TurnCliAction {
     },
     Status {
         #[arg(long)]
-        session: String,
+        session: Option<String>,
         #[arg(long)]
         turn: Option<String>,
         #[arg(long)]
@@ -365,7 +468,7 @@ impl From<TurnCliAction> for TurnArgs {
             } => TurnArgs {
                 action: TurnAction::Event,
                 session,
-                turn: Some(turn),
+                turn,
                 path,
                 prompt_stdin: false,
                 input_stdin,
@@ -383,7 +486,7 @@ impl From<TurnCliAction> for TurnArgs {
             } => TurnArgs {
                 action: TurnAction::Checkpoint,
                 session,
-                turn: Some(turn),
+                turn,
                 path,
                 prompt_stdin: false,
                 input_stdin,
@@ -402,7 +505,7 @@ impl From<TurnCliAction> for TurnArgs {
             } => TurnArgs {
                 action: TurnAction::Finish,
                 session,
-                turn: Some(turn),
+                turn,
                 path,
                 prompt_stdin: false,
                 input_stdin,
@@ -420,7 +523,7 @@ impl From<TurnCliAction> for TurnArgs {
             } => TurnArgs {
                 action: TurnAction::Fail,
                 session,
-                turn: Some(turn),
+                turn,
                 path,
                 prompt_stdin: false,
                 input_stdin: false,
