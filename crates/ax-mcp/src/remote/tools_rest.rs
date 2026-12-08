@@ -160,11 +160,8 @@ fn no_store(mut response: Response) -> Response {
 
 /// Whether a Cargo feature the registry names is built into this crate.
 pub fn feature_built(feature: &str) -> bool {
-    match feature {
-        "intelligence" => cfg!(feature = "intelligence"),
-        "replication" => cfg!(feature = "replication"),
-        _ => false,
-    }
+    (feature == "intelligence" && cfg!(feature = "intelligence"))
+        || (feature == "replication" && cfg!(feature = "replication"))
 }
 
 /// The tools a remote host of this build serves, in registry order.

@@ -608,12 +608,12 @@ fn cli_operations(part: LearnedPart) -> String {
     let reads: Vec<String> = actions
         .iter()
         .filter(|a| !a.writes_state())
-        .filter_map(|a| command(*a))
+        .filter_map(|a| command(a))
         .collect();
     let writes: Vec<String> = actions
         .iter()
         .filter(|a| a.writes_state())
-        .filter_map(|a| command(*a))
+        .filter_map(|a| command(a))
         .collect();
     let label = match part {
         LearnedPart::Base => "Operations",
@@ -643,7 +643,7 @@ fn cli_operations(part: LearnedPart) -> String {
         let Some((_, note)) = ACTION_NOTES.iter().find(|(n, _)| *n == action.name) else {
             continue;
         };
-        if let Some(cmd) = command(*action) {
+        if let Some(cmd) = command(action) {
             out.push(format!("{cmd} {note}."));
         }
     }
@@ -1480,7 +1480,7 @@ mod tests {
             .chain(ACTION_NOTES.iter().map(|(n, _)| n))
         {
             assert!(
-                action(*name),
+                action(name),
                 "{name} is not an action of {LEARNED_MEMORY_TOOL}"
             );
         }

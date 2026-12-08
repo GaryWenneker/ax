@@ -1451,7 +1451,10 @@ mod tests {
             ("ax --json learned-memory --json models list", "models_list"),
         ] {
             let message = deferred_message(&line(text)).unwrap_or_else(|| panic!("{text}"));
-            assert!(message.contains(&format!("`{action}`")), "{text}: {message}");
+            assert!(
+                message.contains(&format!("`{action}`")),
+                "{text}: {message}"
+            );
             assert!(message.contains("deferred to"), "{message}");
         }
         // P12-SV-F02: `doctor` is unsupported, not deferred, and still

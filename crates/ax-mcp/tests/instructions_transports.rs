@@ -344,7 +344,11 @@ fn the_tool_a_route_template_is_filled_with_is_served_generically() {
     assert!(cap.served_remotely() && cap.feature.is_none() && cap.rest.is_none());
     assert_eq!(
         cap.rest_route().as_deref(),
-        Some(concrete(registry::GENERIC_TOOL_ROUTE).replace("/alpha/", "/{project}/").as_str())
+        Some(
+            concrete(registry::GENERIC_TOOL_ROUTE)
+                .replace("/alpha/", "/{project}/")
+                .as_str()
+        )
     );
     assert!(ax_mcp::remote::tools_rest::generic_capability(SERVED_TOOL).is_ok());
 }
@@ -460,7 +464,10 @@ async fn every_route_the_rest_texts_name_is_served_with_its_methods() {
         registry::CAPABILITIES_ROUTE,
         registry::OPENAPI_ROUTE,
     ] {
-        assert!(routes.contains_key(route), "{route} is not named: {routes:?}");
+        assert!(
+            routes.contains_key(route),
+            "{route} is not named: {routes:?}"
+        );
     }
 
     // Each registry REST route is named exactly when its feature is built,

@@ -118,7 +118,7 @@ pub fn tier_groups_for(feature_enabled: &dyn Fn(&str) -> bool) -> Vec<TierGroup>
     tiers()
         .iter()
         .map(|(in_tier, needs)| TierGroup {
-            needs: *needs,
+            needs,
             tools: CAPABILITIES
                 .iter()
                 .filter(|c| in_tier(c.remote) && built(c, feature_enabled))
@@ -135,11 +135,7 @@ pub fn not_built(feature_enabled: &dyn Fn(&str) -> bool) -> Vec<(&'static str, &
     CAPABILITIES
         .iter()
         .filter(|c| c.served_remotely())
-        .filter_map(|c| {
-            c.feature
-                .filter(|f| !feature_enabled(*f))
-                .map(|f| (c.id, f))
-        })
+        .filter_map(|c| c.feature.filter(|f| !feature_enabled(f)).map(|f| (c.id, f)))
         .collect()
 }
 

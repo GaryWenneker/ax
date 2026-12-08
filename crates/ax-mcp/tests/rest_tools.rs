@@ -533,8 +533,12 @@ async fn tools_no_remote_host_serves_answer_404_unsupported_before_the_token() {
         .iter()
         .find(|c| !c.served_remotely())
         .expect("a NotRemote tool");
+    #[cfg_attr(feature = "intelligence", allow(unused_mut))]
     let mut cases = vec![
-        (local.id.to_string(), "not served by a remote host".to_string()),
+        (
+            local.id.to_string(),
+            "not served by a remote host".to_string(),
+        ),
         ("ax_no_such_tool".to_string(), "Not an ax tool".to_string()),
         ("not-a-tool".to_string(), "Not an ax tool".to_string()),
     ];
@@ -609,7 +613,11 @@ async fn an_idempotency_key_replays_a_write_once_and_a_conflicting_key_is_invali
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{first}");
-    assert_eq!(first["id"], json!(key), "the key is the operation id: {first}");
+    assert_eq!(
+        first["id"],
+        json!(key),
+        "the key is the operation id: {first}"
+    );
     assert!(first.get("replayed").is_none(), "{first}");
 
     let (status, _, again) = post_tool(
@@ -735,7 +743,13 @@ async fn a_chat_started_over_mcp_continues_over_rest_under_its_aliases() {
         .as_str()
         .unwrap_or_else(|| panic!("missing preflight session: {preflight}"))
         .to_owned();
-    for alias in ["session", "sessionId", "conversation", "conversationId", "chatId"] {
+    for alias in [
+        "session",
+        "sessionId",
+        "conversation",
+        "conversationId",
+        "chatId",
+    ] {
         let (status, _, body) = post_tool(
             &app,
             "ax_preflight",
@@ -768,8 +782,14 @@ async fn a_chat_started_over_mcp_continues_over_rest_under_its_aliases() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(code(&body), "invalid");
     // Another principal does not get the chat.
-    let (status, _, body) =
-        post_tool(&app, "ax_preflight", WRITE_KEY, &[], json!({"session": chat})).await;
+    let (status, _, body) = post_tool(
+        &app,
+        "ax_preflight",
+        WRITE_KEY,
+        &[],
+        json!({"session": chat}),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(code(&body), "invalid");
 }
@@ -1174,7 +1194,8 @@ async fn a_rest_call_keeps_the_mcp_clients_reply_mode() {
 
     // REST on the same principal and project, so the same engine: its own
     // client gets the structured answer.
-    let (status, _, body) = post_tool(&app, "ax_learned_memory", CONTEXT_KEY, &[], args.clone()).await;
+    let (status, _, body) =
+        post_tool(&app, "ax_learned_memory", CONTEXT_KEY, &[], args.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["enabled"], json!(false), "{body}");
 

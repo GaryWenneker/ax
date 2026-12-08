@@ -494,8 +494,8 @@ mod tests {
     }
 
     /// P06-R06-F04: a stated REST exception is discoverable in the REST
-    /// reference, and the tool stays reachable over REST. P12 (OD-30 answer
-    /// 1) retired the learned-memory exception: `ax_learned_memory` is
+    /// reference, and the tool stays reachable over REST. P12 (answer one of
+    /// OD-30) retired the learned-memory exception: `ax_learned_memory` is
     /// reached through the generic route, and no text says otherwise.
     #[test]
     fn stated_rest_exceptions_are_rendered_with_their_reason() {

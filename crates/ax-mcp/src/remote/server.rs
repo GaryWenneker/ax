@@ -3029,9 +3029,8 @@ pub(super) fn rest_permitted(root: &std::path::Path) -> bool {
 /// names this project is written here.
 fn remote_instructions(base: &str, project: &str) -> String {
     let discovery = capability::CAPABILITIES_ROUTE.replace("{project}", project);
-    let note = ax_policy::instructions::remote_note::remote_note_for(
-        &super::tools_rest::feature_built,
-    );
+    let note =
+        ax_policy::instructions::remote_note::remote_note_for(&super::tools_rest::feature_built);
     format!("{base}\nRemote project: {project} (discovery: `GET {discovery}`). {note}")
 }
 
