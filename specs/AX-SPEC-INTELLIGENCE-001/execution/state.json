@@ -829,7 +829,7 @@
     },
     "P14": {
       "title": "Security, replication and model revocation",
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "steps": {
         "A": "NOT_STARTED",
         "B": "NOT_STARTED",
@@ -839,7 +839,16 @@
         "F": "NOT_STARTED",
         "G": "NOT_STARTED",
         "H": "NOT_STARTED"
-      }
+      },
+      "plan": "plans/P14-plan.md",
+      "owner_decisions": [
+        "OD-33",
+        "OD-34",
+        "OD-37"
+      ],
+      "open_existing": [
+        "F01 (P2): ordinary replication drops memory status, trust and author; guarded in ax-knowledge only; follow-up under the replication spec (OD-37 q1)"
+      ]
     },
     "P15": {
       "title": "Benchmarking, optimisation and release gates",

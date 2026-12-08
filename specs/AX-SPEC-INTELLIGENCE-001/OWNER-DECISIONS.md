@@ -171,3 +171,27 @@ No P13 work touches `crates/ax-web` or `crates/ax-desktop-client`.
 ## OD-36 (2026-12-08): machine-wide switches only from the CLI on the server
 
 P13-R10 audit finding F03: the machine-wide switches (`memoryProviders.enabled`, `memoryProviders.providers.learned`, `learnedMemory.training.enabled`) change behaviour for every project on the server. Yet the admin of one project could flip them through AX Admin, and the audit row landed only in that project's log. The owner decided that these switches can be flipped only with `ax settings set` on the server itself. AX Admin and every other remote caller see them as read-only, with that reason. A project can still switch learned memory and training off for itself through AX Admin, using the project restriction rows. This narrows OD-35 answer 1: remotely, the admin grant may set the project restrictions only.
+
+## OD-37 (2026-12-08): P14 plan questions
+
+The owner took every recommendation in `plans/P14-plan.md`:
+1. **Replica-origin memories.** ax-knowledge treats them as unverified at most (guard for F01). Ordinary replication still loses a memory's status, trust and author. That is an open P2 in the existing replication, left for a follow-up under the replication spec, because the fix changes the wire format. It is not fixed in P14.
+2. **Peer code graphs** (`ax-replica/` ids) are excluded from knowledge.
+3. **Revoked nodes.** Their contributions are left out of the merge. The rows are kept, so a re-grant restores them.
+4. **Deletion between nodes.** It is documented as a limitation. Learned memory relies on the lease. Tombstones wait for a later replication protocol.
+5. **The lease.** The setting is `learnedMemory.replication.leaseDays`, default 30. The machine sets it, and a project may only shorten it. It applies to learned memory only, and it ends at once on a 401 or 403. It is not a settings row in AX Admin.
+6. **The binding.** The knowledge key stays the offline identity. The replication id is recorded as a verified alias, and the stores are not re-keyed.
+7. **Training on a Replica** is refused. It is also refused when the node's role cannot be read.
+8. **Sources are re-checked at read time.**
+9. **On purge,** the project's context and reuse caches are cleared. Logs follow their retention, and this is documented.
+10. **No encryption at rest in P14.** The stores use 0700 and 0600 file modes, and the docs recommend full-disk encryption.
+11. **Per-user access inside a project** stays fail-closed. Memory authors are not recorded.
+12. **External transfer** stays closed, and there is no consent switch.
+13. **`affected` and `sweep`** are admin-only actions on all three transports.
+14. **The adapter content check and the revocation marker** are built now, as plumbing on the stub trainer's output.
+15. **The combined OD-33 build adds the P14 crates and the replication feature set.**
+    - The P14 crates are ax-capability, ax-db, ax-global-db, ax-knowledge, ax-training, ax-mcp and ax-cli, plus ax-usage if R08 runs.
+    - The replication feature set runs as CI does: `--no-default-features --features "ax-cli/replication ax-cli/intelligence"`, for tests and clippy.
+    - The build also runs the slim check with `minimal-grammars mimalloc replication orchestration intelligence`, the default check (which compiles ax-web), and one `PARITY.md` regeneration, under the OD-34 disk rule.
+
+No P14 work touches `crates/ax-web` or `crates/ax-desktop-client`. Public changes in the crates ax-web depends on are additive only.

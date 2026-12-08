@@ -1,6 +1,6 @@
 # P14 plan: Security, replication and model revocation (model-free parts; model-specific parts deferred)
 
-Status: DRAFT, awaiting owner answers.
+Status: APPROVED with owner answers (OD-37, all recommendations taken). Implemented and audited without a build (OD-33).
 
 Spec: rev 1.1, P14.A–H, the critical deletion contract and the P14 acceptance criteria; §0.1 (no silent transfer, isolation during training, storage, retrieval, replication, logs and revocation; preserve ordinary systems); §2 (learned answers are hypotheses, inaccessible sources are never returned); §3 ("protect the offline queue and apply current access/revocation policy on sync"); §5.1 (source permissions and invalidation apply to every derived record); §5.3 (recheck permissions and source validity before use; rollback never reactivates revoked knowledge); §6.2 (`[learned_memory.replication]` `sync_manifests`, `sync_model_artifacts = false`); §6.3 (protected storage, atomic writes, retention); §7 (zero cross-project leakage, no retrieval of revoked test knowledge).
 
