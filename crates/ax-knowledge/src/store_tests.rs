@@ -1040,3 +1040,348 @@ async fn summary_counts_training_eligible_records() {
     let old: StoreSummary = serde_json::from_value(value).expect("older summary");
     assert_eq!(old.training_eligible, 0);
 }
+
+// ---- P14-R03: secure delete, vacuum, lineage readers, file modes ----
+
+/// `PRAGMA secure_delete` on `connections` connections of `pool`, all held
+/// at once so that each one is a separate connection.
+async fn secure_delete_flags(pool: &SqlitePool, connections: usize) -> Vec<i64> {
+    let mut held = Vec::with_capacity(connections);
+    for _ in 0..connections {
+        held.push(pool.acquire().await.expect("connection"));
+    }
+    let mut flags = Vec::with_capacity(connections);
+    for conn in &mut held {
+        let flag: i64 = sqlx::query_scalar("PRAGMA secure_delete")
+            .fetch_one(&mut **conn)
+            .await
+            .expect("pragma");
+        flags.push(flag);
+    }
+    flags
+}
+
+/// Whether `needle` occurs in the file at `path` (false when it is missing).
+fn file_holds(path: &Path, needle: &[u8]) -> bool {
+    match std::fs::read(path) {
+        Ok(bytes) => bytes.windows(needle.len()).any(|window| window == needle),
+        Err(_) => false,
+    }
+}
+
+/// `path` with `suffix` appended to its file name (`-wal`, `-shm`).
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+#[tokio::test]
+async fn secure_delete_is_on_for_every_store_connection() {
+    use crate::reflection::model::tests::sample;
+    use crate::reflection::store::{ReflectionStore, REFLECTIONS_DIR};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    // The knowledge store, opened for writing (four pooled connections).
+    let store = open(&dir).await;
+    assert_eq!(secure_delete_flags(store.pool(), 4).await, vec![1; 4]);
+    store.close().await;
+    // Read-only and unchanged (dry-run) opens.
+    let knowledge_dir = dir.path().join("knowledge");
+    let read =
+        KnowledgeStore::open_read_only_at(&knowledge_dir, &project(), StoreLimits::default())
+            .await
+            .expect("read only")
+            .expect("present");
+    assert_eq!(secure_delete_flags(read.pool(), 4).await, vec![1; 4]);
+    read.close().await;
+    let unchanged =
+        KnowledgeStore::open_unchanged_at(&knowledge_dir, &project(), StoreLimits::default())
+            .await
+            .expect("unchanged")
+            .expect("present");
+    assert_eq!(secure_delete_flags(unchanged.pool(), 4).await, vec![1; 4]);
+    unchanged.close().await;
+
+    // The reflections store, for writing and read-only.
+    let reflections_dir = dir.path().join(REFLECTIONS_DIR);
+    let reflections = ReflectionStore::open_at(&reflections_dir, &project())
+        .await
+        .expect("open reflections");
+    reflections
+        .upsert(&sample("Is secure delete on?"))
+        .await
+        .expect("upsert");
+    assert_eq!(secure_delete_flags(reflections.pool(), 4).await, vec![1; 4]);
+    reflections.close().await;
+    let read = ReflectionStore::open_read_only_at(&reflections_dir, &project())
+        .await
+        .expect("read only reflections")
+        .expect("present");
+    assert_eq!(secure_delete_flags(read.pool(), 4).await, vec![1; 4]);
+    read.close().await;
+}
+
+#[tokio::test]
+async fn vacuum_after_purge_leaves_no_statement_bytes() {
+    const MARKER: &str = "P14-R03 vacuum marker 7f3c9a statement text";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open(&dir).await;
+    let rec = record(MARKER);
+    store
+        .upsert(&rec, &[lineage(&rec, "m-vacuum", "blake3:1")])
+        .await
+        .expect("insert");
+    let db = store.db_path();
+    let wal = sidecar(&db, "-wal");
+    // The control: the committed statement is on disk, in the file or the log.
+    assert!(
+        file_holds(&db, MARKER.as_bytes()) || file_holds(&wal, MARKER.as_bytes()),
+        "the statement was written"
+    );
+
+    assert!(store
+        .mark_invalidated(&rec.knowledge_id, InvalidationReason::SourceDeleted, 1_000)
+        .await
+        .expect("invalidate"));
+    let later = now_ms() + store.limits().retention_ms() + 1;
+    assert_eq!(store.purge_expired(later).await.expect("purge"), 1);
+    assert!(store
+        .record_unchecked(&rec.knowledge_id)
+        .await
+        .expect("read")
+        .is_none());
+
+    let report = store.vacuum().await.expect("vacuum");
+    assert!(report.wal_truncated, "no reader held the log: {report:?}");
+    assert!(report.bytes_after > 0, "{report:?}");
+    // Searched while the store is still open: the file and its log.
+    assert!(!file_holds(&db, MARKER.as_bytes()), "database file");
+    assert!(!file_holds(&wal, MARKER.as_bytes()), "write-ahead log");
+    assert_eq!(
+        std::fs::metadata(&wal).map(|meta| meta.len()).unwrap_or(0),
+        0,
+        "the log is truncated"
+    );
+    // The store still works after the rewrite.
+    let next = record("Written after the vacuum");
+    store
+        .upsert(&next, &[lineage(&next, "m-next", "blake3:1")])
+        .await
+        .expect("insert after vacuum");
+    store.close().await;
+    assert!(!file_holds(&db, MARKER.as_bytes()), "after close");
+
+    // A read-only store cannot vacuum.
+    let read = KnowledgeStore::open_read_only_at(
+        &dir.path().join("knowledge"),
+        &project(),
+        StoreLimits::default(),
+    )
+    .await
+    .expect("read only")
+    .expect("present");
+    assert!(read.vacuum().await.is_err());
+    read.close().await;
+}
+
+#[tokio::test]
+async fn records_by_source_returns_ids_only() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = open(&dir).await;
+    let first = record("First statement derived from m1");
+    let second = record("Second statement derived from m1");
+    let mut private = record("Owner-only statement derived from m1");
+    private.access.owner_only = Some("ann".into());
+    let other = record("Statement derived from m2 only");
+    for rec in [&first, &second, &private] {
+        store
+            .upsert(rec, &[lineage(rec, "m1", "blake3:1")])
+            .await
+            .expect("insert");
+    }
+    store
+        .upsert(&other, &[lineage(&other, "m2", "blake3:2")])
+        .await
+        .expect("insert other");
+    let m1 = SourceRef::new(SourceKind::Memory, "m1");
+
+    let mut expected = vec![
+        first.knowledge_id.clone(),
+        second.knowledge_id.clone(),
+        private.knowledge_id.clone(),
+    ];
+    expected.sort();
+    let ids: Vec<String> = store.records_by_source(&m1).await.expect("by source");
+    assert_eq!(ids, expected, "every live record, owner-only included");
+    for id in &ids {
+        for rec in [&first, &second, &private, &other] {
+            let statement = rec.statement.as_deref().expect("statement");
+            assert!(!id.contains(statement), "an id never carries text");
+        }
+    }
+
+    // An invalidated record no longer depends on its source.
+    assert!(store
+        .mark_invalidated(
+            &second.knowledge_id,
+            InvalidationReason::SourceDeleted,
+            5_000
+        )
+        .await
+        .expect("invalidate"));
+    let mut live = vec![first.knowledge_id.clone(), private.knowledge_id.clone()];
+    live.sort();
+    assert_eq!(store.records_by_source(&m1).await.expect("by source"), live);
+    // The engine's reader still sees it until the retention purge.
+    assert_eq!(
+        store
+            .records_for_source(&m1)
+            .await
+            .expect("for source")
+            .len(),
+        3
+    );
+
+    // Unknown sources and other kinds give nothing.
+    assert!(store
+        .records_by_source(&SourceRef::new(SourceKind::Memory, "unknown"))
+        .await
+        .expect("unknown")
+        .is_empty());
+    assert!(store
+        .records_by_source(&SourceRef::new(SourceKind::SpecRevision, "m1"))
+        .await
+        .expect("other kind")
+        .is_empty());
+    assert_eq!(
+        store
+            .records_by_source(&SourceRef::new(SourceKind::Memory, "m2"))
+            .await
+            .expect("m2"),
+        vec![other.knowledge_id.clone()]
+    );
+
+    // Once every dependent record is invalidated the answer is empty.
+    for id in &live {
+        assert!(store
+            .mark_invalidated(id, InvalidationReason::SourceDeleted, 6_000)
+            .await
+            .expect("invalidate"));
+    }
+    assert!(store
+        .records_by_source(&m1)
+        .await
+        .expect("by source")
+        .is_empty());
+}
+
+/// Every directory under `root` (root included) that is not 0700 and
+/// every file that is not 0600, with its mode.
+#[cfg(unix)]
+fn not_private(root: &Path) -> Vec<(PathBuf, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut wrong = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let meta = std::fs::symlink_metadata(&path).expect("metadata");
+        let mode = meta.permissions().mode() & 0o777;
+        if meta.is_dir() {
+            if mode != 0o700 {
+                wrong.push((path.clone(), mode));
+            }
+            for entry in std::fs::read_dir(&path).expect("read dir") {
+                pending.push(entry.expect("entry").path());
+            }
+        } else if mode != 0o600 {
+            wrong.push((path, mode));
+        }
+    }
+    wrong
+}
+
+/// Plan decision 8 (OD-37 answer 10): every directory of a populated
+/// learned-memory root is 0700 and every file 0600 (Unix). Windows relies
+/// on the user profile's ACL.
+#[cfg(unix)]
+#[tokio::test]
+async fn learned_memory_files_are_private() {
+    use crate::reflection::model::tests::sample;
+    use crate::reflection::store::{ReflectionStore, REFLECTIONS_DIR};
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().expect("tempdir");
+    let root = home.path().join(LEARNED_MEMORY_DIR);
+    let project_dir = root.join(project().directory_name());
+
+    // A populated root: a knowledge store with a finished run and a
+    // reflections store with a finished build, both still open (so the
+    // `-wal` and `-shm` files exist).
+    let store = KnowledgeStore::open_at(
+        &project_dir.join("knowledge"),
+        &project(),
+        StoreLimits::default(),
+    )
+    .await
+    .expect("open knowledge");
+    let run = store.begin_run(false).await.expect("begin run");
+    let rec = record("A statement in a private store");
+    store
+        .upsert(&rec, &[lineage(&rec, "m1", "blake3:1")])
+        .await
+        .expect("insert");
+    store
+        .finish_run(run, RunState::Finished, &serde_json::json!({}))
+        .await
+        .expect("finish run");
+    let reflections = ReflectionStore::open_at(&project_dir.join(REFLECTIONS_DIR), &project())
+        .await
+        .expect("open reflections");
+    reflections
+        .upsert(&sample("Is the root private?"))
+        .await
+        .expect("upsert");
+    let build = reflections
+        .begin_build(false, 1)
+        .await
+        .expect("begin build");
+    reflections
+        .finish_build(
+            build,
+            RunState::Finished,
+            None,
+            None,
+            &serde_json::json!({}),
+        )
+        .await
+        .expect("finish build");
+
+    let db = store.db_path();
+    assert!(sidecar(&db, "-wal").is_file(), "the store runs in WAL mode");
+    assert!(store.dir().join("ax.lock").is_file());
+    assert!(reflections.dir().join("ax.lock").is_file());
+    assert_eq!(not_private(&root), Vec::new(), "while open");
+
+    store.vacuum().await.expect("vacuum");
+    reflections.vacuum().await.expect("vacuum reflections");
+    assert_eq!(not_private(&root), Vec::new(), "after vacuum");
+    store.close().await;
+    reflections.close().await;
+    assert_eq!(not_private(&root), Vec::new(), "after close");
+
+    // A store an older build left with default modes is made private again
+    // when it is opened and run.
+    let loose = std::fs::Permissions::from_mode(0o644);
+    std::fs::set_permissions(&db, loose.clone()).expect("loosen db");
+    std::fs::set_permissions(store.dir().join("ax.lock"), loose).expect("loosen lock");
+    let again = KnowledgeStore::open_at(store.dir(), &project(), StoreLimits::default())
+        .await
+        .expect("reopen");
+    let run = again.begin_run(false).await.expect("begin run");
+    again
+        .finish_run(run, RunState::Finished, &serde_json::json!({}))
+        .await
+        .expect("finish run");
+    assert_eq!(not_private(&root), Vec::new(), "after reopen");
+    again.close().await;
+}

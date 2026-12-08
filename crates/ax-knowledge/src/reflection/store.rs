@@ -5,7 +5,13 @@
 //! (`<project dir>/datasets/`, [`default_datasets_dir`]). Not replicated,
 //! not under git, not in the project `ax.db`.
 //!
-//! - Directories are created 0700 and the database file is 0600 on Unix.
+//! - Directories are created 0700 and the database file is 0600 on Unix,
+//!   created so before SQLite opens it, so its `-wal` and `-shm` files are
+//!   0600 too; the build lock file is created 0600 (P14 decision 8).
+//! - Every connection runs with `PRAGMA secure_delete = ON`, and
+//!   [`ReflectionStore::vacuum`] rewrites the file and truncates the
+//!   write-ahead log, so dropped question and answer text does not survive
+//!   on disk (P14 decision 8).
 //! - Writes go through a [`ReflectionBatch`]: one `BEGIN IMMEDIATE`
 //!   transaction that commits all or nothing; dropping it rolls back.
 //! - The store keeps its invariants whatever the caller asks: every
@@ -42,7 +48,10 @@ use super::schema;
 use crate::error::{KnowledgeError, Result};
 use crate::model::{now_ms, AccessScope, Classification, RunState, VerificationStatus};
 use crate::project::ProjectKey;
-use crate::store::{learned_memory_root, UpsertOutcome};
+use crate::store::{
+    learned_memory_root, make_private_file, make_private_sidecars, vacuum_pool, with_secure_delete,
+    UpsertOutcome, VacuumReport,
+};
 
 /// File name of the database inside the reflections directory.
 pub const DB_FILE: &str = "reflections.db";
@@ -89,20 +98,6 @@ pub(crate) fn make_private_dir(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 pub(crate) fn make_private_dir(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path)?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn make_private_file(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    if path.exists() {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn make_private_file(_path: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -201,13 +196,15 @@ impl ReflectionStore {
     pub async fn open_at(dir: &Path, project: &ProjectKey) -> Result<Self> {
         make_private_dir(dir)?;
         let path = dir.join(DB_FILE);
+        make_private_file(&path)?;
+        let options = with_secure_delete(ax_db::connect_options(&path, true));
         let pool = ax_db::with_busy_retry(|| {
             SqlitePoolOptions::new()
                 .max_connections(4)
-                .connect_with(ax_db::connect_options(&path, true))
+                .connect_with(options.clone())
         })
         .await?;
-        make_private_file(&path)?;
+        make_private_sidecars(&path)?;
         let store = Self {
             pool,
             dir: dir.to_path_buf(),
@@ -243,12 +240,14 @@ impl ReflectionStore {
         if !path.is_file() {
             return Ok(None);
         }
-        let options = SqliteConnectOptions::new()
-            .filename(&path)
-            .create_if_missing(false)
-            .read_only(true)
-            .busy_timeout(ax_db::busy_timeout())
-            .disable_statement_logging();
+        let options = with_secure_delete(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(false)
+                .read_only(true)
+                .busy_timeout(ax_db::busy_timeout())
+                .disable_statement_logging(),
+        );
         let pool = ax_db::with_busy_retry(|| {
             SqlitePoolOptions::new()
                 .max_connections(4)
@@ -501,6 +500,30 @@ impl ReflectionStore {
         datasets_containing(&mut conn, reflection_ids).await
     }
 
+    /// Versions of the `built` datasets that list any of `reflection_ids`,
+    /// whatever the reflections' status, sorted and deduplicated: the
+    /// dataset step of `affected` (P14 decision 4), fed with
+    /// [`ReflectionStore::reflections_citing`]. Ids only. One query
+    /// whatever the number of ids. A revoked dataset is left out: its
+    /// items files are deleted and nothing may train on it, so once a
+    /// `sweep` has revoked it the answer is empty.
+    pub async fn datasets_holding(&self, reflection_ids: &[String]) -> Result<Vec<String>> {
+        if reflection_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = serde_json::to_string(reflection_ids)?;
+        Ok(sqlx::query_scalar(
+            "SELECT DISTINCT i.dataset_version FROM dataset_items i
+               JOIN dataset_state s ON s.dataset_version = i.dataset_version
+              WHERE s.state = 'built'
+                AND i.reflection_id IN (SELECT value FROM json_each(?1))
+              ORDER BY i.dataset_version",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// The ids of the reflections in `status`. Ids only: one query, no row
     /// or evidence reads (P07-R06-F12).
     pub async fn ids_with_status(&self, status: ReflectionStatus) -> Result<BTreeSet<String>> {
@@ -650,6 +673,15 @@ impl ReflectionStore {
         Ok(changed)
     }
 
+    /// Rewrite the database file so that no dropped question or answer
+    /// text survives in it or in its write-ahead log: `VACUUM`, then a
+    /// `TRUNCATE` checkpoint (P14 decision 8; the last step of `sweep`,
+    /// after the knowledge store's). Run it while holding the knowledge
+    /// run lock, never in a dry run. `storage` on a store opened read-only.
+    pub async fn vacuum(&self) -> Result<VacuumReport> {
+        vacuum_pool(&self.pool).await
+    }
+
     // ---- builds ----
 
     /// Take the project's build lock and start a build. `busy` when another
@@ -674,6 +706,9 @@ impl ReflectionStore {
                 lock,
             });
         }
+        // Created 0600 here (only a real build reaches this with no file):
+        // the lock would create it with the default mode.
+        make_private_file(lock.path())?;
         lock.acquire_wait_async(Duration::ZERO)
             .await
             .map_err(|error| {
@@ -1673,5 +1708,199 @@ mod tests {
             1
         );
         assert_eq!(read.datasets_dir(), dir.path().join(DATASETS_DIR));
+    }
+
+    /// A valid reflection citing `knw_c` and `knw_d` only.
+    fn citing_c_and_d(question: &str) -> Reflection {
+        use crate::reflection::model::tests::evidence;
+        use crate::reflection::model::CandidateParts;
+        let c = evidence("knw_c", "blake3:cc");
+        let d = evidence("knw_d", "blake3:dd");
+        let records = [&c, &d];
+        Reflection::candidate(CandidateParts {
+            project_key: KEY,
+            category: ReflectionCategory::MultiHop,
+            answer_kind: AnswerKind::Answer,
+            question,
+            answer: "They are kept apart",
+            evidence: &records,
+            generator_revision: "templates/v1+blake3:00",
+            seed: u64::MAX,
+            created_at_ms: 1_700_000_000_000,
+        })
+    }
+
+    fn sorted(mut ids: Vec<String>) -> Vec<String> {
+        ids.sort();
+        ids
+    }
+
+    #[tokio::test]
+    async fn reflections_citing_and_datasets_holding_follow_lineage() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open(&dir).await;
+        let one = sample("first?");
+        let two = sample("second?");
+        let three = citing_c_and_d("third?");
+        for reflection in [&one, &two, &three] {
+            assert!(reflection.check().is_ok());
+            store.upsert(reflection).await.expect("upsert");
+        }
+        let a = vec!["knw_a".to_string()];
+        let c = vec!["knw_c".to_string()];
+
+        // Records to reflections: ids only, sorted, deduplicated.
+        let citing_a = store.reflections_citing(&a).await.expect("citing a");
+        assert_eq!(
+            citing_a,
+            sorted(vec![one.reflection_id.clone(), two.reflection_id.clone()])
+        );
+        assert_eq!(
+            store.reflections_citing(&c).await.expect("citing c"),
+            vec![three.reflection_id.clone()]
+        );
+        assert_eq!(
+            store
+                .reflections_citing(&[
+                    "knw_a".to_string(),
+                    "knw_b".to_string(),
+                    "knw_c".to_string()
+                ])
+                .await
+                .expect("citing all"),
+            sorted(vec![
+                one.reflection_id.clone(),
+                two.reflection_id.clone(),
+                three.reflection_id.clone()
+            ])
+        );
+        assert!(store
+            .reflections_citing(&["knw_none".to_string()])
+            .await
+            .expect("citing none")
+            .is_empty());
+
+        // Reflections to built datasets.
+        store
+            .record_dataset(
+                "ds_1",
+                &[
+                    (one.reflection_id.clone(), Partition::Train),
+                    (three.reflection_id.clone(), Partition::Test),
+                ],
+            )
+            .await
+            .expect("ds_1");
+        store
+            .record_dataset("ds_2", &[(two.reflection_id.clone(), Partition::Train)])
+            .await
+            .expect("ds_2");
+        assert_eq!(
+            store.datasets_holding(&citing_a).await.expect("holding a"),
+            vec!["ds_1".to_string(), "ds_2".to_string()]
+        );
+        assert_eq!(
+            store
+                .datasets_holding(&store.reflections_citing(&c).await.expect("citing c"))
+                .await
+                .expect("holding c"),
+            vec!["ds_1".to_string()]
+        );
+        assert!(store
+            .datasets_holding(&[])
+            .await
+            .expect("no ids")
+            .is_empty());
+        assert!(store
+            .datasets_holding(&["ref_missing".to_string()])
+            .await
+            .expect("unknown id")
+            .is_empty());
+        // The same versions as the engine's reader.
+        assert_eq!(
+            store.datasets_holding(&citing_a).await.expect("holding"),
+            store
+                .datasets_containing(&citing_a)
+                .await
+                .expect("containing")
+        );
+
+        // An invalidated reflection no longer cites, but the built dataset
+        // listing it still holds it until it is revoked.
+        store
+            .invalidate(
+                std::slice::from_ref(&one.reflection_id),
+                ReflectionInvalidationReason::EvidenceInvalidated,
+            )
+            .await
+            .expect("invalidate");
+        assert_eq!(
+            store.reflections_citing(&a).await.expect("citing a"),
+            vec![two.reflection_id.clone()]
+        );
+        assert_eq!(
+            store
+                .datasets_holding(std::slice::from_ref(&one.reflection_id))
+                .await
+                .expect("holding one"),
+            vec!["ds_1".to_string()]
+        );
+        assert!(store
+            .revoke_dataset("ds_1", RevocationReason::ReflectionInvalidated)
+            .await
+            .expect("revoke"));
+        assert!(store
+            .datasets_holding(&[one.reflection_id.clone(), three.reflection_id.clone()])
+            .await
+            .expect("after revoke")
+            .is_empty());
+        assert_eq!(
+            store.datasets_holding(&citing_a).await.expect("holding a"),
+            vec!["ds_2".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn vacuum_drops_invalidated_text_from_the_file() {
+        const MARKER: &str = "P14-R03 reflection marker 51ac0e question?";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = open(&dir).await;
+        let reflection = sample(MARKER);
+        store.upsert(&reflection).await.expect("upsert");
+        let db = store.db_path();
+        let mut wal = db.as_os_str().to_os_string();
+        wal.push("-wal");
+        let wal = PathBuf::from(wal);
+        let holds = |path: &Path| {
+            std::fs::read(path)
+                .map(|bytes| {
+                    bytes
+                        .windows(MARKER.len())
+                        .any(|window| window == MARKER.as_bytes())
+                })
+                .unwrap_or(false)
+        };
+        assert!(holds(&db) || holds(&wal), "the question was written");
+
+        store
+            .invalidate(
+                std::slice::from_ref(&reflection.reflection_id),
+                ReflectionInvalidationReason::EvidencePurged,
+            )
+            .await
+            .expect("invalidate");
+        let report = store.vacuum().await.expect("vacuum");
+        assert!(report.wal_truncated, "{report:?}");
+        assert!(!holds(&db), "database file");
+        assert!(!holds(&wal), "write-ahead log");
+        // The row stays, without text.
+        let kept = store
+            .get(&reflection.reflection_id)
+            .await
+            .expect("get")
+            .expect("kept");
+        assert_eq!(kept.question, None);
+        store.close().await;
+        assert!(!holds(&db), "after close");
     }
 }

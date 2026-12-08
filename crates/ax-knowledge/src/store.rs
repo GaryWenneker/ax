@@ -5,6 +5,14 @@
 //! git, not in the project `ax.db`.
 //!
 //! - Directories are created 0700 and the database file is 0600 on Unix.
+//!   The database file and the lock file are created 0600 before SQLite or
+//!   the lock opens them, so the `-wal` and `-shm` files SQLite derives
+//!   from the database file are 0600 too; an existing store's files are
+//!   set to 0600 on open (P14 decision 8).
+//! - Every connection runs with `PRAGMA secure_delete = ON`, so deleted
+//!   content is overwritten with zeros instead of lingering in free pages.
+//!   [`KnowledgeStore::vacuum`] then rewrites the file and truncates the
+//!   write-ahead log, so the old page images there go too (P14 decision 8).
 //! - Writes go through a [`Batch`]: one `BEGIN IMMEDIATE` transaction that
 //!   commits all or nothing. Dropping a batch without [`Batch::commit`]
 //!   rolls it back, which is also how a dry run discards its work.
@@ -132,18 +140,110 @@ fn make_private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Create `path` as an empty 0600 file if it is missing, and set an
+/// existing one to 0600 (Unix). Used for a store's database file before
+/// SQLite opens it (SQLite gives the `-wal` and `-shm` files the database
+/// file's mode) and for its lock file before the lock opens it. An empty
+/// file is a valid new SQLite database.
 #[cfg(unix)]
-fn make_private_file(path: &Path) -> Result<()> {
+pub(crate) fn make_private_file(path: &Path) -> Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if !path.exists() {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+/// Windows relies on the user profile's ACL; nothing to do.
+#[cfg(not(unix))]
+pub(crate) fn make_private_file(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Set the `-wal` and `-shm` files of the database at `db_path` to 0600
+/// when they exist (Unix): a store created before P14 may have left them
+/// with the default mode.
+#[cfg(unix)]
+pub(crate) fn make_private_sidecars(db_path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    if path.exists() {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    for suffix in ["-wal", "-shm"] {
+        let mut name = db_path.as_os_str().to_os_string();
+        name.push(suffix);
+        let path = PathBuf::from(name);
+        if path.is_file() {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
     }
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn make_private_file(_path: &Path) -> Result<()> {
+pub(crate) fn make_private_sidecars(_db_path: &Path) -> Result<()> {
     Ok(())
+}
+
+/// `options` with `PRAGMA secure_delete = ON`, which sqlx runs on every
+/// connection it opens: deleted rows are overwritten with zeros, not left
+/// in free pages (P14 decision 8). Every learned-memory store connects
+/// through this, read-only connections included.
+pub(crate) fn with_secure_delete(options: SqliteConnectOptions) -> SqliteConnectOptions {
+    options.pragma("secure_delete", "ON")
+}
+
+/// What a store's `vacuum` did. Sizes only.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VacuumReport {
+    /// The database file's size (pages times page size) before.
+    pub bytes_before: u64,
+    /// The database file's size after.
+    pub bytes_after: u64,
+    /// Whether the write-ahead log was checkpointed and truncated to zero
+    /// bytes. False when a reader held it: its old frames are then
+    /// overwritten by a later checkpoint, not now.
+    pub wal_truncated: bool,
+}
+
+/// `VACUUM` the database of `pool`, then checkpoint and truncate its
+/// write-ahead log. `VACUUM` rebuilds the file, so no free page keeps
+/// deleted content; the `TRUNCATE` checkpoint copies the rebuilt pages into
+/// the file and empties the log, which still held the page images from
+/// before the delete. Must not run inside a transaction or on a read-only
+/// pool (`storage`).
+pub(crate) async fn vacuum_pool(pool: &SqlitePool) -> Result<VacuumReport> {
+    let bytes_before = file_bytes(pool).await?;
+    ax_db::with_busy_retry(|| sqlx::query("VACUUM").execute(pool)).await?;
+    // Columns: busy, frames in the log, frames checkpointed. A `TRUNCATE`
+    // checkpoint that is not busy has emptied the log.
+    let (busy, _log, _checkpointed): (i64, i64, i64) = ax_db::with_busy_retry(|| {
+        sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)").fetch_one(pool)
+    })
+    .await?;
+    Ok(VacuumReport {
+        bytes_before,
+        bytes_after: file_bytes(pool).await?,
+        wal_truncated: busy == 0,
+    })
+}
+
+/// Pages times page size: the database file's size, free pages included.
+async fn file_bytes(pool: &SqlitePool) -> Result<u64> {
+    let pages: i64 = sqlx::query_scalar("PRAGMA page_count")
+        .fetch_one(pool)
+        .await?;
+    let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
+        .fetch_one(pool)
+        .await?;
+    Ok(u64::try_from(pages.saturating_mul(page_size)).unwrap_or(0))
 }
 
 /// Who is reading: the memory caller scope of `ax_memory::provider` plus
@@ -346,13 +446,15 @@ impl KnowledgeStore {
     pub async fn open_at(dir: &Path, project: &ProjectKey, limits: StoreLimits) -> Result<Self> {
         make_private_dir(dir)?;
         let path = dir.join(DB_FILE);
+        make_private_file(&path)?;
+        let options = with_secure_delete(ax_db::connect_options(&path, true));
         let pool = ax_db::with_busy_retry(|| {
             SqlitePoolOptions::new()
                 .max_connections(4)
-                .connect_with(ax_db::connect_options(&path, true))
+                .connect_with(options.clone())
         })
         .await?;
-        make_private_file(&path)?;
+        make_private_sidecars(&path)?;
         schema::migrate(&pool).await?;
         let store = Self {
             pool,
@@ -424,12 +526,14 @@ impl KnowledgeStore {
         if !path.is_file() {
             return Ok(Opened::Missing);
         }
-        let options = SqliteConnectOptions::new()
-            .filename(&path)
-            .create_if_missing(false)
-            .read_only(read_only)
-            .busy_timeout(ax_db::busy_timeout())
-            .disable_statement_logging();
+        let options = with_secure_delete(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(false)
+                .read_only(read_only)
+                .busy_timeout(ax_db::busy_timeout())
+                .disable_statement_logging(),
+        );
         let pool = ax_db::with_busy_retry(|| {
             SqlitePoolOptions::new()
                 .max_connections(4)
@@ -748,6 +852,16 @@ impl KnowledgeStore {
         Ok(ids.len() as u64)
     }
 
+    /// Rewrite the database file so that no deleted content survives in it
+    /// or in its write-ahead log: `VACUUM`, then a `TRUNCATE` checkpoint
+    /// (P14 decision 8; the last step of `sweep`). Run it after
+    /// [`KnowledgeStore::purge_expired`], while holding the project lock
+    /// ([`KnowledgeStore::begin_run`]), never in a dry run. Not subject to
+    /// the size limit. `storage` on a store opened read-only.
+    pub async fn vacuum(&self) -> Result<VacuumReport> {
+        vacuum_pool(&self.pool).await
+    }
+
     // ---- engine reads (no access check) ----
 
     /// A record by id. No access check: engine use only.
@@ -786,6 +900,27 @@ impl KnowledgeStore {
         Ok(sqlx::query_scalar(
             "SELECT knowledge_id FROM lineage WHERE source_kind = ? AND source_id = ?
              ORDER BY knowledge_id",
+        )
+        .bind(source.kind.as_str())
+        .bind(&source.id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// The ids of the records derived from `source` that are not
+    /// invalidated, sorted: the record step of `affected` (P14 decision 4).
+    /// Ids only, never text. Unlike [`KnowledgeStore::records_for_source`]
+    /// an invalidated record is left out: it holds no statement and depends
+    /// on nothing any more, so once a `sweep` has invalidated them the
+    /// answer is empty. Owner-only records are included (their ids, not
+    /// their text), so the surface must require the admin grant first. No
+    /// access check.
+    pub async fn records_by_source(&self, source: &SourceRef) -> Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT DISTINCT l.knowledge_id FROM lineage l
+               JOIN records r ON r.knowledge_id = l.knowledge_id
+              WHERE l.source_kind = ? AND l.source_id = ? AND r.status != 'invalidated'
+              ORDER BY l.knowledge_id",
         )
         .bind(source.kind.as_str())
         .bind(&source.id)
@@ -1142,6 +1277,8 @@ impl KnowledgeStore {
     /// row and resumes nothing.
     pub async fn begin_run(&self, dry_run: bool) -> Result<RunHandle> {
         let mut lock = FileLock::new(&self.dir);
+        // Created 0600 here: the lock would create it with the default mode.
+        make_private_file(lock.path())?;
         // A held lock is `busy` with [`BUSY_TEXT`]; the lock path and the
         // holder's PID go to the local debug log only (`KnowledgeError`'s
         // `From<AxError>`).
