@@ -241,3 +241,201 @@ export function stateLabel(row: SeedingRow): string {
   if (row.state === 'disabled' && row.modified) return 'off, your changes kept';
   return row.state === 'available' ? 'not selected' : row.state === 'enabled' ? 'on' : 'off';
 }
+
+// Agent instruction files (P13 decision 2): `ax_seeding` `instructions` checks
+// them like `ax policy sync`, `repair` fixes what it may like
+// `ax policy sync --fix`, and never forces an edited block or file.
+
+/** The transports the server reports for an `ax_seeding` action, in this order. */
+export type TransportId = 'mcp' | 'cli' | 'rest';
+export const TRANSPORTS: readonly { id: TransportId; label: string }[] = [
+  { id: 'mcp', label: 'MCP' },
+  { id: 'cli', label: 'CLI' },
+  { id: 'rest', label: 'REST' },
+];
+
+/** One agent instruction file the project selected, as the server checked it. */
+export interface InstructionSurface {
+  label: string;
+  /** Relative to the project; `null` when the file is not inside it. */
+  path: string | null;
+  ok: boolean;
+  issues: string[];
+  optional: boolean;
+  /** The file lies outside the project: ax never writes it. */
+  outside: boolean;
+}
+
+/** The state of the action on one transport, from discovery (`ax_capabilities`). */
+export interface TransportState {
+  id: TransportId;
+  label: string;
+  /** `available`, `disabled`, `unsupported`, `deferred`, `unavailable` or `prohibited`; `unknown` when not reported. */
+  state: string;
+  reason: string;
+  /** The CLI command or REST route that reaches it, when there is one. */
+  via: string;
+}
+
+export interface InstructionsAnswer {
+  action: 'instructions' | 'repair';
+  text: string;
+  ok: boolean;
+  failCount: number;
+  surfaces: InstructionSurface[];
+  transports: TransportState[];
+  /** After a repair: the files it wrote. */
+  fixed: string[];
+  /** After a repair: the files it left as they are, each `<path> (<reason>)`. */
+  kept: string[];
+  /** Always false: the repair never forces. */
+  forced: boolean;
+}
+
+/** The issue of a file that does not exist. */
+const MISSING = 'missing';
+/** The issue of an unchanged ax block that is older than this Ax's text. */
+const DRIFTS = 'bootstrap content drifts from embedded template';
+
+function parseTransports(raw: unknown): TransportState[] {
+  const all: Record<string, unknown> = isRecord(raw) ? raw : {};
+  return TRANSPORTS.map(({ id, label }) => {
+    const entry = all[id];
+    if (typeof entry === 'string') return { id, label, state: entry, reason: '', via: '' };
+    if (!isRecord(entry)) return { id, label, state: 'unknown', reason: '', via: '' };
+    return { id, label, state: text(entry.state) || 'unknown', reason: text(entry.reason), via: text(entry.command) || text(entry.route) };
+  });
+}
+
+/** Reads an `ax_seeding` `instructions` or `repair` answer. `null` when it is not one. */
+export function parseInstructions(raw: unknown): InstructionsAnswer | null {
+  if (!isRecord(raw) || !Array.isArray(raw.surfaces)) return null;
+  const action = raw.action;
+  if (action !== 'instructions' && action !== 'repair') return null;
+  const surfaces = raw.surfaces
+    .filter(isRecord)
+    .filter((s) => text(s.label))
+    .map((s): InstructionSurface => ({
+      label: text(s.label),
+      path: typeof s.path === 'string' && s.path ? s.path : null,
+      ok: s.ok === true,
+      issues: strings(s.issues),
+      optional: s.optional === true,
+      outside: s.outside === true,
+    }));
+  return {
+    action,
+    text: text(raw.text),
+    ok: raw.ok === true,
+    failCount: typeof raw.failCount === 'number' ? raw.failCount : surfaces.filter((s) => !s.ok && !s.optional).length,
+    surfaces,
+    transports: parseTransports(raw.transports),
+    fixed: strings(raw.fixed),
+    kept: strings(raw.kept),
+    // Shown as the server says; the UI never asks for a forced repair.
+    forced: raw.forced === true,
+  };
+}
+
+/** What a repair does with one surface, read from the check. */
+export type SurfaceFate = 'current' | 'create' | 'update' | 'kept-edited' | 'outside';
+
+/**
+ * What the repair (`sync_ide_bootstrap` with fix, never force) does with a
+ * surface: a missing file is created, an unchanged older ax block is updated,
+ * a file outside the project is never written, and any other failing file has
+ * a block or file you edited, which is kept and still reported.
+ */
+export function surfaceFate(surface: InstructionSurface): SurfaceFate {
+  if (surface.ok) return 'current';
+  if (surface.outside) return 'outside';
+  if (surface.issues.includes(MISSING)) return 'create';
+  if (surface.issues.includes(DRIFTS)) return 'update';
+  return 'kept-edited';
+}
+
+/** A short state label for a surface. */
+export function surfaceLabel(surface: InstructionSurface): string {
+  switch (surfaceFate(surface)) {
+    case 'current': return 'current';
+    case 'create': return 'missing';
+    case 'update': return 'out of date';
+    case 'kept-edited': return 'edited, needs attention';
+    case 'outside': return 'outside the project';
+  }
+}
+
+export interface RepairPlan {
+  create: string[];
+  update: string[];
+  /** Edited blocks or files the repair leaves as they are, with why. */
+  notForced: { label: string; why: string }[];
+}
+
+/** What a repair would do, from an `instructions` answer. */
+export function repairPlan(answer: InstructionsAnswer): RepairPlan {
+  const plan: RepairPlan = { create: [], update: [], notForced: [] };
+  for (const surface of answer.surfaces) {
+    const name = surface.path ?? surface.label;
+    switch (surfaceFate(surface)) {
+      case 'create': plan.create.push(name); break;
+      case 'update': plan.update.push(name); break;
+      case 'kept-edited':
+        plan.notForced.push({ label: name, why: `you edited it: ${surface.issues.join('; ') || 'changed by hand'}` });
+        break;
+      case 'outside':
+        plan.notForced.push({ label: name, why: 'it lies outside the project' });
+        break;
+      case 'current': break;
+    }
+  }
+  return plan;
+}
+
+/** True when a repair would write something. */
+export function repairHasWork(plan: RepairPlan): boolean {
+  return plan.create.length + plan.update.length > 0;
+}
+
+/** What repair covers, said wherever repair is offered. */
+export const REPAIR_SCOPE =
+  'Repair covers the IDE bootstrap only: the agent instruction files of this project. ax policy sync --fix on the machine also refreshes the .agents templates.';
+
+/** How to replace edited ax blocks anyway: on the machine, by a person. */
+export const FORCE_HINT = 'To replace edited ax blocks anyway, run ax policy sync --fix --force-ide on the machine.';
+
+/** One sentence per part of a repair plan, for the confirmation. Blocks it will not force come last. */
+export function repairLines(plan: RepairPlan): string[] {
+  const lines: string[] = [];
+  if (plan.create.length > 0) lines.push(`Create ${plan.create.join(', ')}.`);
+  if (plan.update.length > 0) lines.push(`Update the ax block in ${plan.update.join(', ')}.`);
+  if (lines.length === 0) lines.push('Nothing to create or update.');
+  if (plan.notForced.length > 0) {
+    lines.push(`Not forced, left as they are: ${plan.notForced.map((n) => `${n.label} (${n.why})`).join(', ')}.`);
+    lines.push(FORCE_HINT);
+  }
+  return lines;
+}
+
+/** One sentence per part of a repair answer, for the result. */
+export function repairResultLines(answer: InstructionsAnswer): string[] {
+  const lines: string[] = [answer.fixed.length > 0 ? `Wrote ${answer.fixed.join(', ')}.` : 'No file was written.'];
+  if (answer.kept.length > 0) lines.push(`Kept as they are: ${answer.kept.join(', ')}.`);
+  const left = answer.surfaces.filter((s) => !s.ok && !s.optional).length;
+  if (left > 0) lines.push(`${left} file${left === 1 ? '' : 's'} still need${left === 1 ? 's' : ''} attention.`);
+  return lines;
+}
+
+/**
+ * True when a refusal only says the server has no `instructions` action (an
+ * older Ax): the section is left out instead of shown as an error.
+ */
+export function instructionsUnsupported(message: string | null): boolean {
+  return message !== null && /unknown action '?instructions'?|'?instructions'? is not (one of|a valid|an allowed)/i.test(message);
+}
+
+/** "Available" / "Prohibited: <reason>" for one transport. */
+export function transportLabel(t: TransportState): string {
+  const state = t.state.charAt(0).toUpperCase() + t.state.slice(1);
+  return t.reason && t.state !== 'available' ? `${state}: ${t.reason}` : state;
+}

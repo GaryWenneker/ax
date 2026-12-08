@@ -50,7 +50,21 @@ export interface SettingsData {
   remote: RemoteFacts | null;
   warnings: string[];
   /** The optional modules as the server enforces them; `null` from an older server. */
-  modules: { orchestration: ModuleFacts | null };
+  modules: { orchestration: ModuleFacts | null; learnedMemory: LearnedMemoryFacts | null };
+}
+
+/**
+ * `status.modules.learnedMemory` of `ax_settings`: learned memory and training
+ * as their own gate code reads them on the server (P13 decision 1).
+ */
+export interface LearnedMemoryFacts {
+  enabled: boolean;
+  /** Why learned memory is off; empty when on. */
+  reason: string;
+  training: { enabled: boolean; reason: string };
+  /** The memory provider layer, which also routes recall (OD-35 answer 2). */
+  providers: { enabled: boolean; kinds: string[]; order: string[]; timeoutMs: number | null };
+  warnings: string[];
 }
 
 export interface RemoteFacts {
@@ -77,6 +91,7 @@ export const SECTIONS: readonly SectionDef[] = [
   { id: 'ship', label: 'Ship', icon: 'rocket', about: 'The quality gate that runs before work is shipped.' },
   { id: 'provider', label: 'PR provider', icon: 'git-pull-request', about: 'Where ship opens and updates pull requests.' },
   { id: 'policy', label: 'Policy', icon: 'law', about: 'How rules and skills are kept and shared for this project.' },
+  { id: 'learned', label: 'Learned memory', icon: 'library', about: 'Derived knowledge records and training on the server machine, advisory only. The machine decides; a project can only switch them off for itself. Limits and the trainer are set in the machine config file only.' },
   { id: 'modules', label: 'Optional modules', icon: 'extensions', about: 'Parts of Ax that are off until you switch them on. A machine setting applies to every project on that machine; a project can only restrict it.' },
   // Sent by a full Ax only; a headless Ax keeps these two rows under Ship.
   { id: 'command-center', label: 'Dashboard (full Ax)', icon: 'dashboard', about: 'Settings of the dashboard that a full Ax runs on its machine. A headless Ax has none.' },
@@ -166,13 +181,127 @@ export function parseSettings(raw: unknown): SettingsData | null {
     warnings: Array.isArray(raw.warnings) ? raw.warnings.filter((w): w is string => typeof w === 'string') : [],
     modules: {
       orchestration: isRecord(raw.status) && isRecord(raw.status.modules) ? parseModule(raw.status.modules.orchestration) : null,
+      learnedMemory: isRecord(raw.status) && isRecord(raw.status.modules) ? parseLearnedMemory(raw.status.modules.learnedMemory) : null,
     },
   };
 }
 
-/** True when a save changed a setting of the orchestration module: the navigation must look again. */
+/** Prefixes of the keys whose change switches a module, and so its pages, on or off. */
+const MODULE_PREFIXES: readonly string[] = ['orchestration.', 'memoryProviders.', 'learnedMemory.'];
+
+/**
+ * True when a save changed a setting of an optional module (orchestration,
+ * the memory provider layer, learned memory or training): the navigation must
+ * look again.
+ */
 export function touchesModules(changed: readonly string[]): boolean {
-  return changed.some((key) => key.startsWith('orchestration.'));
+  return changed.some((key) => MODULE_PREFIXES.some((prefix) => key.startsWith(prefix)));
+}
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
+
+/** `status.modules.learnedMemory`, or `null` when it is not one (an older server sends none). */
+export function parseLearnedMemory(raw: unknown): LearnedMemoryFacts | null {
+  if (!isRecord(raw) || typeof raw.enabled !== 'boolean') return null;
+  const training: Record<string, unknown> = isRecord(raw.training) ? raw.training : {};
+  const providers: Record<string, unknown> = isRecord(raw.providers) ? raw.providers : {};
+  return {
+    enabled: raw.enabled,
+    reason: raw.enabled ? '' : text(raw.reason),
+    training: {
+      // Training never runs while learned memory is off, whatever the answer says.
+      enabled: raw.enabled && training.enabled === true,
+      reason: training.enabled === true && raw.enabled ? '' : text(training.reason),
+    },
+    providers: {
+      enabled: providers.enabled === true,
+      kinds: strings(providers.kinds),
+      order: strings(providers.order),
+      timeoutMs: typeof providers.timeoutMs === 'number' && Number.isFinite(providers.timeoutMs) ? providers.timeoutMs : null,
+    },
+    warnings: strings(raw.warnings),
+  };
+}
+
+/** The banner above the Learned memory rows: what the server enforces, in words. */
+export interface LearnedBanner {
+  tone: 'ok' | 'info';
+  title: string;
+  lines: string[];
+}
+
+/** The banner for `status.modules.learnedMemory`; `null` when the server does not report it. */
+export function learnedBanner(facts: LearnedMemoryFacts | null): LearnedBanner | null {
+  if (!facts) return null;
+  const lines: string[] = [];
+  lines.push(facts.enabled
+    ? 'Its pages are in the navigation. Records are derived and advisory: they never count as verified evidence.'
+    : `Off: ${facts.reason || 'it is switched off'}. Its pages, except the overview, are hidden. Stored records are kept.`);
+  lines.push(facts.training.enabled
+    ? 'Training is on: jobs may run on the server machine within the limits below.'
+    : `Training is off: ${facts.training.reason || 'it is switched off'}.`);
+  if (facts.providers.enabled) {
+    const order = facts.providers.order.length > 0 ? facts.providers.order : facts.providers.kinds;
+    const kinds = order.length > 0 ? ` (${order.join(', ')})` : '';
+    lines.push(`The memory provider layer is on, so recall is routed through the providers${kinds}, not only learned memory.`);
+  } else {
+    lines.push('The memory provider layer is off: recall is not routed through providers, and learned memory cannot be on.');
+  }
+  for (const warning of facts.warnings) lines.push(`Warning: ${warning}`);
+  return {
+    tone: facts.enabled ? 'ok' : 'info',
+    title: `Learned memory is ${facts.enabled ? 'on' : 'off'}`,
+    lines,
+  };
+}
+
+/** The switch that turns on the memory provider layer, and with it recall routing (P12.E). */
+export const PROVIDER_LAYER = 'memoryProviders.enabled';
+const EXTERNAL_TRAINING = 'learnedMemory.training.allowExternalTraining';
+/** The machine-file rows that name a process the server would run. */
+const TRAINER_PROCESS: readonly string[] = ['learnedMemory.training.trainer.command', 'learnedMemory.training.trainer.workingDir'];
+
+/** False for a row the server shows but refuses to change. */
+export function isEditable(def: SettingDef): boolean {
+  return def.readOnly !== true;
+}
+
+/**
+ * Why a read-only row cannot be changed here, as a sentence for the row.
+ * `null` for a row that can be changed.
+ */
+export function readOnlyReason(def: SettingDef): string | null {
+  if (isEditable(def)) return null;
+  if (def.key === EXTERNAL_TRAINING) return 'Not permitted in this release: training runs on the server machine only, whatever its config file says.';
+  if (TRAINER_PROCESS.includes(def.key)) {
+    return 'Set only in ~/.ax/config.json on the server machine. It is never changed from here: a trainer command or folder written remotely would run programs on that machine.';
+  }
+  if (def.group === 'learned') {
+    return 'Set only in ~/.ax/config.json on the server machine; only the on/off switches are changed from here. A project may lower a limit in its ax.json.';
+  }
+  return 'The server reports this value and does not let it be changed here.';
+}
+
+/**
+ * Extra sentences a row needs beyond the server's description: the reason a
+ * read-only row is disabled, and for the provider layer that it also routes
+ * recall (OD-35 answer 2), whatever an older server's description says.
+ */
+export function rowNotes(def: SettingDef): string[] {
+  const notes: string[] = [];
+  const locked = readOnlyReason(def);
+  if (locked) notes.push(locked);
+  if (def.key === PROVIDER_LAYER) {
+    notes.push('Switching it on also turns on recall routing through the memory providers for every project on this machine, not only learned memory.');
+  }
+  return notes;
+}
+
+/** How a read-only value is shown: on/off, a number with its unit, or the text. */
+export function readOnlyText(def: SettingDef, value: SettingValue): string {
+  if (typeof value === 'boolean') return value ? 'On' : 'Off';
+  if (typeof value === 'number') return def.unit ? `${value} ${def.unit}` : String(value);
+  return value ?? '';
 }
 
 /** The sections that have at least one setting, each with its rows in schema order. */

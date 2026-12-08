@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   renameAsk, moduleOffAsk, parseModule, touchesModules,
+  isEditable, learnedBanner, parseLearnedMemory, readOnlyReason, readOnlyText, rowNotes, PROVIDER_LAYER,
   changedKeys, check, errorDetail, errorKey, isVisible, matches, parseSettings, payload, problems, sectionsOf, unsavedLabel,
   type SettingDef,
 } from './settingsModel.ts';
@@ -316,4 +317,153 @@ test('a save that changed a module setting tells the navigation', () => {
   assert.equal(touchesModules(['orchestration.project.enabled', 'ui.timezone']), true);
   assert.equal(touchesModules(['ui.timezone', 'policy.sync']), false);
   assert.equal(touchesModules([]), false);
+  // P13-R05: switching learned memory or the provider layer shows or hides the learned pages.
+  assert.equal(touchesModules(['memoryProviders.enabled']), true);
+  assert.equal(touchesModules(['memoryProviders.providers.learned']), true);
+  assert.equal(touchesModules(['memoryProviders.project.learned']), true);
+  assert.equal(touchesModules(['learnedMemory.training.enabled']), true);
+  assert.equal(touchesModules(['learnedMemory.training.project.enabled']), true);
+  assert.equal(touchesModules(['ui.memoryProviders.enabled']), false);
+});
+
+// Learned memory and training (P13 decision 1, OD-35 answers 1 and 2).
+
+const LEARNED_ANSWER = {
+  text: '6 settings',
+  settings: {
+    'memoryProviders.enabled': true,
+    'memoryProviders.providers.learned': false,
+    'learnedMemory.training.enabled': false,
+    'memoryProviders.project.learned': true,
+    'learnedMemory.training.trainer.command': 'trainer\n--run',
+    'learnedMemory.training.allowExternalTraining': false,
+    'learnedMemory.training.maxMemoryMb': 4096,
+  },
+  schema: [
+    { key: 'memoryProviders.enabled', group: 'learned', label: 'Memory provider layer', description: 'The memory provider layer on this machine.', type: 'boolean', default: false, scope: 'machine' },
+    { key: 'memoryProviders.providers.learned', group: 'learned', label: 'Learned memory', description: 'Derived knowledge records.', type: 'boolean', default: false, scope: 'machine' },
+    { key: 'learnedMemory.training.enabled', group: 'learned', label: 'Training', description: 'Training jobs may run.', type: 'boolean', default: false, scope: 'machine' },
+    { key: 'memoryProviders.project.learned', group: 'learned', label: 'Allow learned memory in this project', description: 'Switch it off for this project only.', type: 'boolean', default: true, scope: 'project' },
+    { key: 'learnedMemory.training.trainer.command', group: 'learned', label: 'Trainer command', description: 'Set only in ~/.ax/config.json.', type: 'text', default: '', readOnly: true, scope: 'machine' },
+    { key: 'learnedMemory.training.allowExternalTraining', group: 'learned', label: 'External training', description: 'Not permitted.', type: 'boolean', default: false, readOnly: true, scope: 'machine' },
+    { key: 'learnedMemory.training.maxMemoryMb', group: 'learned', label: 'Memory per training job', description: 'Most memory.', type: 'integer', default: 8192, readOnly: true, unit: 'MB', scope: 'machine' },
+  ],
+  status: {
+    modules: {
+      orchestration: { enabled: false, reason: 'off', maxConcurrency: 1, notes: [] },
+      learnedMemory: {
+        enabled: false,
+        reason: 'learned memory is off on this machine: switch on memoryProviders.providers.learned',
+        training: { enabled: false, reason: 'learned memory is off, so training is off too' },
+        providers: { enabled: true, kinds: ['lexical', 'vector'], order: ['vector', 'lexical'], timeoutMs: 250 },
+        warnings: ['ax.json: memoryProviders.timeoutMs is not a number; the default is used'],
+      },
+    },
+  },
+};
+
+const learned = () => {
+  const parsed = parseSettings(LEARNED_ANSWER);
+  assert.ok(parsed);
+  return parsed;
+};
+const learnedDef = (key: string): SettingDef => {
+  const found = learned().schema.find((d) => d.key === key);
+  assert.ok(found, key);
+  return found;
+};
+
+test('learned banner reads status.modules.learnedMemory', () => {
+  const parsed = learned();
+  assert.deepEqual(parsed.modules.learnedMemory, {
+    enabled: false,
+    reason: 'learned memory is off on this machine: switch on memoryProviders.providers.learned',
+    training: { enabled: false, reason: 'learned memory is off, so training is off too' },
+    providers: { enabled: true, kinds: ['lexical', 'vector'], order: ['vector', 'lexical'], timeoutMs: 250 },
+    warnings: ['ax.json: memoryProviders.timeoutMs is not a number; the default is used'],
+  });
+  assert.deepEqual(sectionsOf(parsed.schema).map((s) => s.section.label), ['Learned memory']);
+  const off = learnedBanner(parsed.modules.learnedMemory);
+  assert.ok(off);
+  assert.equal(off.tone, 'info');
+  assert.equal(off.title, 'Learned memory is off');
+  assert.deepEqual(off.lines, [
+    'Off: learned memory is off on this machine: switch on memoryProviders.providers.learned. Its pages, except the overview, are hidden. Stored records are kept.',
+    'Training is off: learned memory is off, so training is off too.',
+    'The memory provider layer is on, so recall is routed through the providers (vector, lexical), not only learned memory.',
+    'Warning: ax.json: memoryProviders.timeoutMs is not a number; the default is used',
+  ]);
+  const on = learnedBanner(parseLearnedMemory({
+    enabled: true, reason: null,
+    training: { enabled: true, reason: null },
+    providers: { enabled: true, kinds: ['learned'], order: [], timeoutMs: 250 },
+    warnings: [],
+  }));
+  assert.equal(on?.tone, 'ok');
+  assert.equal(on?.title, 'Learned memory is on');
+  assert.match(on?.lines[0] ?? '', /advisory/);
+  assert.match(on?.lines[1] ?? '', /^Training is on/);
+  assert.match(on?.lines[2] ?? '', /\(learned\)/);
+  // Training never shows on while learned memory is off, whatever the answer says.
+  const odd = parseLearnedMemory({ enabled: false, reason: 'off', training: { enabled: true, reason: null } });
+  assert.equal(odd?.training.enabled, false);
+  assert.equal(odd?.providers.enabled, false);
+  assert.match(learnedBanner(odd)?.lines[2] ?? '', /layer is off/);
+  // An older server sends none: no banner.
+  assert.equal(parseSettings(ANSWER)?.modules.learnedMemory, null);
+  assert.equal(learnedBanner(null), null);
+  for (const raw of [null, 'on', {}, { enabled: 'yes' }]) assert.equal(parseLearnedMemory(raw), null);
+});
+
+test('read-only machine rows are not editable', () => {
+  const parsed = learned();
+  const command = learnedDef('learnedMemory.training.trainer.command');
+  const external = learnedDef('learnedMemory.training.allowExternalTraining');
+  const memory = learnedDef('learnedMemory.training.maxMemoryMb');
+  for (const def of [command, external, memory]) {
+    assert.equal(def.readOnly, true, def.key);
+    assert.equal(def.scope, 'machine', def.key);
+    assert.equal(isEditable(def), false, def.key);
+    assert.ok(readOnlyReason(def), def.key);
+  }
+  assert.match(readOnlyReason(command) ?? '', /~\/\.ax\/config\.json on the server machine/);
+  assert.match(readOnlyReason(command) ?? '', /would run programs/);
+  assert.match(readOnlyReason(memory) ?? '', /only the on\/off switches are changed from here/);
+  assert.match(readOnlyReason(external) ?? '', /Not permitted in this release/);
+  // The switches are editable and carry no lock reason.
+  for (const key of ['memoryProviders.providers.learned', 'learnedMemory.training.enabled', 'memoryProviders.project.learned']) {
+    assert.equal(isEditable(learnedDef(key)), true, key);
+    assert.equal(readOnlyReason(learnedDef(key)), null, key);
+  }
+  // A draft that touches them is never changed, sent or checked.
+  const draft = {
+    ...parsed.settings,
+    'learnedMemory.training.trainer.command': 'other-trainer',
+    'learnedMemory.training.allowExternalTraining': true,
+    'learnedMemory.training.maxMemoryMb': 1,
+    'memoryProviders.providers.learned': true,
+  };
+  assert.deepEqual(changedKeys(parsed.schema, parsed.settings, draft), ['memoryProviders.providers.learned']);
+  assert.deepEqual(payload(parsed.schema, parsed.settings, draft), { 'memoryProviders.providers.learned': true });
+  assert.deepEqual(problems(parsed.schema, parsed.settings, draft), {});
+  // Shown as values, not as editable text.
+  assert.equal(readOnlyText(external, false), 'Off');
+  assert.equal(readOnlyText(memory, 4096), '4096 MB');
+  assert.equal(readOnlyText(command, 'trainer\n--run'), 'trainer\n--run');
+  assert.equal(readOnlyText(command, null), '');
+  // Another read-only row keeps a generic reason.
+  assert.match(readOnlyReason({ ...command, group: 'command-center', key: 'ship.git_roots' }) ?? '', /does not let it be changed/);
+});
+
+test('layer row explains recall routing', () => {
+  const layer = learnedDef(PROVIDER_LAYER);
+  assert.equal(isEditable(layer), true);
+  const notes = rowNotes(layer);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0] ?? '', /recall routing/);
+  assert.match(notes[0] ?? '', /every project on this machine/);
+  // The note does not depend on the server's description (an older text says less).
+  assert.deepEqual(rowNotes({ ...layer, description: '' }), notes);
+  assert.deepEqual(rowNotes(learnedDef('memoryProviders.providers.learned')), []);
+  assert.equal(rowNotes(learnedDef('learnedMemory.training.trainer.command')).length, 1);
 });

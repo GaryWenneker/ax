@@ -8,7 +8,8 @@ import { setLeaveGuard } from '../leaveGuard';
 import { MODES, modeAllows, type Mode } from '../pages';
 import {
   changedKeys, errorDetail, errorKey, isVisible, matches, moduleOffAsk, parseSettings, payload, problems, renameAsk, sectionsOf, touchesModules, unsavedLabel,
-  type ModuleFacts, type SettingDef, type SettingValue, type SettingsData, type Values,
+  learnedBanner, readOnlyText, rowNotes,
+  type LearnedMemoryFacts, type ModuleFacts, type SettingDef, type SettingValue, type SettingsData, type Values,
 } from '../settingsModel';
 import { announceModulesChanged, orchestrationNotBuiltIn } from '../modulesModel';
 import AccentPicker from '../components/AccentPicker';
@@ -60,9 +61,9 @@ function zones(): string[] {
   }
 }
 
-function Switch({ id, checked, onChange, describedBy }: { id: string; checked: boolean; onChange: (next: boolean) => void; describedBy: string }) {
+function Switch({ id, checked, onChange, describedBy, disabled }: { id: string; checked: boolean; onChange: (next: boolean) => void; describedBy: string; disabled?: boolean }) {
   return (
-    <button id={id} type="button" role="switch" aria-checked={checked} aria-describedby={describedBy} className="stg-switch" onClick={() => onChange(!checked)}>
+    <button id={id} type="button" role="switch" aria-checked={checked} aria-describedby={describedBy} className="stg-switch" disabled={disabled} onClick={() => onChange(!checked)}>
       <span className="stg-switch-track" aria-hidden="true"><span className="stg-switch-thumb" /></span>
       <span className="stg-switch-text">{checked ? 'On' : 'Off'}</span>
     </button>
@@ -81,7 +82,9 @@ function Control({ def, value, onChange, id, describedBy, invalid }: {
   const timeZones = useMemo(() => (def.type === 'timezone' ? zones() : []), [def.type]);
   const common = { id, 'aria-describedby': describedBy, 'aria-invalid': invalid || undefined };
   if (def.readOnly) {
-    const shown = typeof value === 'string' ? value : value === null ? '' : String(value);
+    // Shown, never changed: a switch is disabled, any other value read-only text.
+    if (def.type === 'boolean') return <Switch id={id} checked={value === true} onChange={() => undefined} describedBy={describedBy} disabled />;
+    const shown = readOnlyText(def, value);
     return <textarea id={id} aria-describedby={describedBy} className="stg-input stg-input--mono stg-readonly" readOnly rows={Math.min(8, Math.max(2, shown.split('\n').length))} value={shown} placeholder="None found yet" />;
   }
   switch (def.type) {
@@ -145,11 +148,18 @@ function Row({ def, value, saved, problem, onChange }: {
   const id = useId();
   const changed = value !== saved;
   const isDefault = value === def.default;
+  const notes = rowNotes(def);
+  const describedBy = `${id}-about${notes.length > 0 ? ` ${id}-notes` : ''}${problem ? ` ${id}-problem` : ''}`;
   return (
     <div className={`stg-row${changed ? ' stg-row--changed' : ''}${problem ? ' stg-row--error' : ''}`} data-setting={def.key}>
       <div className="stg-row-text">
         <label className="stg-row-label" htmlFor={id}>{def.label}</label>
         <p className="stg-row-about" id={`${id}-about`}>{def.description}</p>
+        {notes.length > 0 && (
+          <p className="stg-row-about" id={`${id}-notes`} data-testid="setting-notes">
+            {notes.map((note) => <span key={note} className="stg-banner-note">{note}</span>)}
+          </p>
+        )}
         <div className="stg-row-meta">
           <code className="stg-key">{def.key}</code>
           {def.scope === 'machine' && <Badge icon="server" label="whole machine" tone="info" />}
@@ -159,7 +169,7 @@ function Row({ def, value, saved, problem, onChange }: {
         </div>
       </div>
       <div className="stg-row-control">
-        <Control def={def} value={value} onChange={onChange} id={id} describedBy={`${id}-about${problem ? ` ${id}-problem` : ''}`} invalid={Boolean(problem)} />
+        <Control def={def} value={value} onChange={onChange} id={id} describedBy={describedBy} invalid={Boolean(problem)} />
         {!isDefault && !def.readOnly && (
           <button type="button" className="stg-reset" onClick={() => onChange(def.default)} title="Back to the default" aria-label={`Set ${def.label} back to the default`}>
             <Icon name="discard" />
@@ -323,7 +333,7 @@ function ConnectPanel({ url }: { url: string }) {
   );
 }
 
-const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, remote: null, warnings: [], modules: { orchestration: null } };
+const NO_SETTINGS: SettingsData = { settings: {}, schema: [], embeddings: null, remote: null, warnings: [], modules: { orchestration: null, learnedMemory: null } };
 
 /** The state the server enforces for Agent orchestration, above its rows. */
 function ModuleState({ facts }: { facts: ModuleFacts | null }) {
@@ -338,6 +348,21 @@ function ModuleState({ facts }: { facts: ModuleFacts | null }) {
           : `: ${facts.reason || 'it is switched off'}. Its pages are hidden and nothing starts. Stored data is kept.`}
         {facts.notes.map((note) => <span key={note} className="stg-banner-note">Ignored: {note}</span>)}
       </span>}
+    </div>
+  );
+}
+
+/** The state the server enforces for Learned memory and training, above their rows (P13 decision 1). */
+function LearnedState({ facts }: { facts: LearnedMemoryFacts | null }) {
+  const banner = learnedBanner(facts);
+  if (!banner) return null;
+  return (
+    <div className={`stg-banner stg-banner--${banner.tone}`} role="status" aria-label="Learned memory state" data-testid="module-learned-memory">
+      <Icon name={banner.tone === 'ok' ? 'pass' : 'circle-slash'} />
+      <span>
+        <strong>{banner.title}</strong>
+        {banner.lines.map((line) => <span key={line} className="stg-banner-note">{line}</span>)}
+      </span>
     </div>
   );
 }
@@ -726,6 +751,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
               <h2 className="stg-panel-title"><Icon name={current.section.icon} /> {current.section.label}</h2>
               <p className="stg-panel-about">{current.section.about}</p>
               {current.section.id === 'modules' && <ModuleState facts={data.modules.orchestration} />}
+              {current.section.id === 'learned' && <LearnedState facts={data.modules.learnedMemory} />}
               <div className="stg-rows">{rows(current.defs)}</div>
             </section>
           )}

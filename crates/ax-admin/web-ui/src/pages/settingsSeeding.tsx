@@ -4,11 +4,118 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import {
   draftChanges, enabledKeys, filterRows, groupCount, groupRows, hasChanges, originLabel, toggleGroup, parsePlan, parseStatus, planLines, profileKeys, requestFor,
   stateLabel, statusSummary, type ProfileId, type SeedingRow, type SeedingStatus,
+  REPAIR_SCOPE, instructionsUnsupported, parseInstructions, repairHasWork, repairLines, repairPlan, repairResultLines, surfaceFate, surfaceLabel, transportLabel,
+  type InstructionsAnswer,
 } from '../seedingModel';
 import { useToast } from '../store/hooks';
 import { Head, Problem, useAccess } from './settingsAccess';
 
 export const SEEDING_SECTION = 'seeding';
+
+interface RepairAsk {
+  lines: string[];
+  /** True when the repair would write something; otherwise the dialog only tells what it leaves. */
+  work: boolean;
+}
+
+/**
+ * The agent instruction files of this project (P13 decision 2): their state
+ * per surface and the state of the check per transport (`ax_seeding`
+ * `instructions`), and a repair that never forces (`repair`). The repair is
+ * planned from a fresh check and confirmed first; the confirmation names the
+ * edited blocks it leaves as they are.
+ */
+function InstructionsPanel() {
+  const { call, busy, error, environment } = useAccess('ax_seeding');
+  const toast = useToast();
+  const [answer, setAnswer] = useState<InstructionsAnswer | null>(null);
+  const [ask, setAsk] = useState<RepairAsk | null>(null);
+
+  const check = async (): Promise<InstructionsAnswer | null> => {
+    const next = parseInstructions(await call({ action: 'instructions' }));
+    if (next) setAnswer(next);
+    return next;
+  };
+  useEffect(() => { void check(); }, [call]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Check again, then show what a repair would do before it runs. */
+  const plan = async () => {
+    const fresh = await check();
+    if (!fresh) return;
+    const planned = repairPlan(fresh);
+    if (!repairHasWork(planned) && planned.notForced.length === 0) {
+      toast('ok', 'Every instruction file is current. Nothing to repair.');
+      return;
+    }
+    setAsk({ lines: repairLines(planned), work: repairHasWork(planned) });
+  };
+
+  const repair = async () => {
+    const done = parseInstructions(await call({ action: 'repair' }));
+    if (!done) return;
+    setAnswer(done);
+    toast(done.ok ? 'ok' : 'warn', `Repair on ${environment}: ${repairResultLines(done).join(' ')}`);
+  };
+
+  // An older Ax has no such action: leave the part out instead of showing an error.
+  if (instructionsUnsupported(error)) return null;
+
+  return (
+    <section aria-label="Agent instruction files" data-testid="seeding-instructions">
+      <h3 className="stg-panel-title">Agent instruction files</h3>
+      <p className="stg-panel-about">
+        The files that tell each agent of this project to use Ax, as <code>ax policy sync</code> checks them. {REPAIR_SCOPE} An edited ax block or file is never replaced.
+      </p>
+      <Problem message={error} />
+      {answer && (
+        <>
+          <p className="stg-panel-about" role="status">{answer.text}</p>
+          <table className="stg-table" aria-label="Instruction files per surface">
+            <thead><tr><th scope="col">Surface</th><th scope="col">File</th><th scope="col">State</th><th scope="col">Issues</th></tr></thead>
+            <tbody>
+              {answer.surfaces.map((surface) => {
+                const fate = surfaceFate(surface);
+                return (
+                  <tr key={surface.label}>
+                    <th scope="row">{surface.label}{surface.optional && <span className="chip">optional</span>}</th>
+                    <td>{surface.path ? <code>{surface.path}</code> : <span className="stg-cap-detail">outside the project</span>}</td>
+                    <td><Badge icon={fate === 'current' ? 'check' : 'warning'} label={surfaceLabel(surface)} tone={fate === 'current' ? 'ok' : 'warn'} /></td>
+                    <td>{surface.issues.length > 0 ? surface.issues.join('; ') : <span className="stg-cap-detail">none</span>}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <table className="stg-table" aria-label="Instruction check per transport">
+            <thead><tr><th scope="col">Transport</th><th scope="col">State</th><th scope="col">Reached by</th></tr></thead>
+            <tbody>
+              {answer.transports.map((transport) => (
+                <tr key={transport.id}>
+                  <th scope="row">{transport.label}</th>
+                  <td><Badge icon={transport.state === 'available' ? 'check' : 'circle-slash'} label={transportLabel(transport)} tone={transport.state === 'available' ? 'ok' : 'warn'} /></td>
+                  <td>{transport.via ? <code>{transport.via}</code> : <span className="stg-cap-detail">ax_seeding</span>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      <div className="seed-actions">
+        <button type="button" className="stg-btn" disabled={busy} onClick={() => void check()}>Check again</button>
+        <button type="button" className="stg-btn stg-btn--primary" disabled={busy || !answer} onClick={() => void plan()}>Repair…</button>
+      </div>
+      {ask && (
+        <ConfirmDialog
+          title={ask.work ? `Repair the instruction files of ${environment}?` : 'Nothing to repair without forcing'}
+          message={ask.lines.join(' ')}
+          confirmLabel={ask.work ? 'Repair' : 'Close'}
+          onCancel={() => setAsk(null)}
+          onConfirm={() => { const a = ask; setAsk(null); if (a.work) void repair(); }}
+        />
+      )}
+    </section>
+  );
+}
 
 const PROFILES: readonly { id: ProfileId; label: string; about: string }[] = [
   { id: 'clean', label: 'Clean', about: 'No optional skills or rules' },
@@ -158,6 +265,7 @@ export function SeedingPanel() {
           <p className="stg-panel-about">On the machine itself: <code>ax configure</code>, <code>ax skills list</code>, <code>ax rules disable &lt;id&gt;</code>.</p>
         </>
       )}
+      <InstructionsPanel />
       {pending && (
         <ConfirmDialog
           title={pending.blocked ? 'This selection cannot be applied' : 'Apply this selection?'}

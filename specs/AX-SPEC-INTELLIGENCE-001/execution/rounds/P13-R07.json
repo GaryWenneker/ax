@@ -1,0 +1,50 @@
+{
+  "round": "P13-R07",
+  "phase": "P13",
+  "step": "A (UI: settings and seeding)",
+  "base": "a3cc5e74",
+  "status": "implemented, not built (OD-33)",
+  "agent_commits": [
+    "P13-R07: settings and seeding for learned memory"
+  ],
+  "integrated": [],
+  "content": "Decision 1 in Settings: settingsModel gains section `learned` ('Learned memory', before Optional modules) for R02's group `learned`; LearnedMemoryFacts + parseLearnedMemory read status.modules.learnedMemory {enabled, reason, training {enabled, reason}, providers {enabled, kinds, order, timeoutMs}, warnings} into SettingsData.modules.learnedMemory (null from an older server); learnedBanner puts it in words (on/off and why, training and why, whether the provider layer routes recall, warnings); isEditable, readOnlyReason (trainer command/folder: never changed remotely, would run programs; other learned rows: machine file only; external training: not permitted in this release; other read-only rows: generic), rowNotes (the lock reason, and for memoryProviders.enabled that switching it on also turns on recall routing for every project on the machine, OD-35 answer 2, independent of the server's description), readOnlyText (On/Off, number with unit, text). touchesModules now also returns true for memoryProviders.* and learnedMemory.* keys (R05 note). settings.tsx: LearnedState banner (role status, aria-label 'Learned memory state') above the learned rows; a read-only boolean row is a disabled switch, other read-only rows show readOnlyText; every row renders rowNotes and lists them in aria-describedby. Decision 2 in Skills & rules: seedingModel parseInstructions reads the ax_seeding instructions/repair answer (surfaces, transports mcp/cli/rest with state, reason and command or route, fixed, kept, forced); surfaceFate/surfaceLabel (current, missing -> create, drifted unchanged block -> update, outside the project, other failing -> edited and kept); repairPlan/repairLines (create, update, then 'Not forced, left as they are' with each edited block and FORCE_HINT `ax policy sync --fix --force-ide` on the machine); repairResultLines; transportLabel; REPAIR_SCOPE ('Repair covers the IDE bootstrap only ... ax policy sync --fix on the machine also refreshes the .agents templates'); instructionsUnsupported (older Ax: section left out). settingsSeeding.tsx: InstructionsPanel (own useAccess, so its errors do not clobber the list) with a per-surface table, a per-transport table, 'Check again', and 'Repair…' which re-runs instructions as the plan and asks in a ConfirmDialog before calling repair; with only edited blocks the dialog says nothing is repaired without forcing and only closes.",
+  "decided": {
+    "settings_tsx_scope": "the plan says settings.tsx 'learned banner only'; disabled read-only rows with reasons needed two small changes in the same file: Control renders a read-only boolean as a disabled switch (and other read-only values through readOnlyText), and Row renders rowNotes. The orchestration banner, save flow and other rows are unchanged",
+    "learned_section": "a new SECTIONS entry `learned` placed before `modules`; without it the 19 rows would land in Other",
+    "training_never_on_while_learned_off": "parseLearnedMemory reports training off whenever learned memory is off, even if an answer says otherwise (the server's gate does the same)",
+    "repair_plan_source": "there is no repair dry run; the plan is a fresh `instructions` answer. A surface is 'create' when its issues hold 'missing', 'update' when they hold 'bootstrap content drifts from embedded template' (an unchanged older ax block, which the fix refreshes), 'outside' when outside is true, and otherwise an edited block or file the fix keeps (KeptModified/KeptNewer in ax-policy verify). The repair answer's own fixed/kept lists are then shown as the result",
+    "force": "the UI never sends a force argument (the tool has none). The confirmation names the machine command `ax policy sync --fix --force-ide` for a person who wants the edited blocks replaced",
+    "older_server": "an ax_seeding without `instructions` answers 'unknown action ...'; instructionsUnsupported hides the part instead of showing an error. learnedMemory null hides the banner",
+    "rest_wording": "transport state is shown as the server reports it (state and reason); 'unknown' when an entry is missing, never assumed available"
+  },
+  "tests_added": [
+    "learned banner reads status.modules.learnedMemory (settingsModel.test.ts)",
+    "read-only machine rows are not editable (settingsModel.test.ts)",
+    "layer row explains recall routing (settingsModel.test.ts)",
+    "instruction status per surface and transport (seedingModel.test.ts)",
+    "repair plan lists blocked edited blocks (seedingModel.test.ts)"
+  ],
+  "tests_changed": [
+    "a save that changed a module setting tells the navigation (memoryProviders.* and learnedMemory.* keys now count)"
+  ],
+  "for_next_rounds": {
+    "shared_files": "none needed: both test files are already in the package.json test list; Shell already re-reads modules on MODULES_CHANGED, which settings.tsx announces through touchesModules",
+    "R09": "e2e/learnedMemory.spec.ts can find the banner by role status and name 'Learned memory state' (data-testid module-learned-memory), the layer row by [data-setting=\"memoryProviders.enabled\"] getByRole('switch', { name: 'Memory provider layer' }), a read-only switch as disabled, and the instruction part by section name 'Agent instruction files' with tables 'Instruction files per surface' and 'Instruction check per transport' and the button 'Repair…'",
+    "R10": "read-only rows outside the learned group (ship.git_roots) now also show a generic lock sentence under their description"
+  },
+  "files": [
+    "crates/ax-admin/web-ui/src/settingsModel.ts",
+    "crates/ax-admin/web-ui/src/settingsModel.test.ts",
+    "crates/ax-admin/web-ui/src/pages/settings.tsx",
+    "crates/ax-admin/web-ui/src/seedingModel.ts",
+    "crates/ax-admin/web-ui/src/seedingModel.test.ts",
+    "crates/ax-admin/web-ui/src/pages/settingsSeeding.tsx",
+    "specs/AX-SPEC-INTELLIGENCE-001/execution/rounds/P13-R07.json"
+  ],
+  "checks": {
+    "static": "by reading: every new import resolves to an export of settingsModel/seedingModel; SettingsData.modules has one constructor outside the parser (NO_SETTINGS in settings.tsx), updated; record narrowing uses explicit Record<string, unknown> annotations; exhaustive switches over SurfaceFate; no new dependency; nothing under crates/ax-web, crates/ax-desktop-client or .github/workflows"
+  },
+  "unverified": "no npm typecheck or test run (OD-33)",
+  "builds_run": []
+}
