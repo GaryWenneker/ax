@@ -1,6 +1,6 @@
 # P13 plan: AX Admin, settings and management interface (model-free parts; Learned Memory model management deferred)
 
-Status: DRAFT, awaiting owner answers (questions 1–9 below).
+Status: APPROVED with owner answers (OD-35, all recommendations taken). Implemented and audited without a build (OD-33).
 
 Spec: rev 1.1, P13.A–H and the P13 acceptance criteria; §0.1 (opt-in, no silent transfer, isolation, discoverable mappings); §3 (distinct states, administrative access permission-controlled on every transport); §5.1–5.3 (provenance, conflicts, lifecycle states); §6.1 (the AX Admin profile); §6.2 (logical configuration); §6.5 (AX Admin design); §1.6 (Pink Gate PAUSED).
 

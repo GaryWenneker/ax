@@ -152,3 +152,18 @@ The P12 boundary build under OD-32 is finished first. After that, P13, P14 and t
 ## OD-34 (2026-12-08): free disk space before every build
 
 Every build first makes sure there is enough free disk space. At the start of a build, at least 45 GB must be free. Before each build step, at least 30 GB must be free. If there is too little, stale test binaries and examples in that build's own target directory are deleted first. If there is still too little, the build does not start, and the shortfall is reported. Test binaries are deleted after each test step; the logs are kept. The rule came from the P12 boundary run, where the disk filled up and three daemon lifecycle tests failed with `No space left on device`. It applies to every later build, including the combined build under OD-33.
+
+## OD-35 (2026-12-08): P13 plan questions
+
+The owner took every recommendation in `plans/P13-plan.md`:
+1. Only the `ax` CLI and AX Admin (the remote admin grant) may switch learned memory and training on or off. The local stdio MCP server and agent runs are refused.
+2. `memoryProviders.enabled` still turns on recall routing too. The admin shows it as two rows and explains the effect.
+3. The admin log and governance view are read through a new read-only `ax_admin` capability with the actions `log` and `governance`: on remote MCP, as `ax admin` on the CLI, and on REST through the generic route.
+4. Audit rows are written for `ax_settings set` (keys only), `ax_seeding` writes, the six admin actions of `ax_learned_memory`, and refusals. Values and arguments are never stored.
+5. The governance view is opt-in through `ax.json` `governance.stateFile`, and Pink Gate is shown as a constant PAUSED from code. This repository's `ax.json` stays unchanged in P13.
+6. AX Admin may start a training job only while the training gate is open, after a dry-run plan. Otherwise the button is disabled and shows the reason. Cancel is always offered.
+7. The combined OD-33 build also runs the ax-admin and ax-global-db tests and the web UI's `npm ci && npm run typecheck && npm test`. The 10 known typecheck errors (P02-I-F009) count as the baseline. The Playwright spec is written but not run, and is recorded as NOT_RUN.
+8. Accessibility is covered by role and label assertions plus a static checklist in the audit, with no new dependency.
+9. Deferred sections are kept as data (`DEFERRED_SECTIONS`) in `ax-capability`.
+
+No P13 work touches `crates/ax-web` or `crates/ax-desktop-client`.
