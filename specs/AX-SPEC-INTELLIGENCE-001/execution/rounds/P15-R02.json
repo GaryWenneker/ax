@@ -1,0 +1,18 @@
+{"round":"P15-R02","phase":"P15","step":"A data: synthetic fixture v1 (agent A)","base":"a5d7287a","status":"data written, hashes pending R04, nothing built (OD-33)","agent_commits":["P15-R02: synthetic fixture v1"],"integrated":[],
+ "content":"benchmarks/intelligence/fixture-v1/: project alpha (ordermill Rust crate at code state S0 with 19 files, 3 change sets under alpha/changes, CALLGRAPH.md next to repo/, 41 memories, spec SPEC-ALPHA-001 r1 and superseding r2, plan PLAN-ALPHA-001, 4 sessions with 9 turns), project beta (harborline: 12 memories, spec SPEC-BETA-001 r1, 2 sessions with 3 turns, no repository), events.jsonl (12 events), fixture.json, FORMAT.md, MANIFEST.json",
+ "decided":{
+  "time":"every timestamp is Unix epoch milliseconds UTC, matching Case::as_of_ms; events also carry an informative at_iso",
+  "state_rule":"state at T = every event with at <= T applied in seq order; seed loads records with timestamp <= at not yet loaded; purged memories are never reloaded",
+  "repo_state":"alpha/repo is code state S0 (indexed at seq 3); code_change events apply modify/delete ops whose replacement contents live in alpha/changes/<change_id>; index again at seq 7 (state S3)",
+  "principals":"alice alpha owner, bob alpha reader, erin alpha reader revoked at seq 11, carol beta owner, dave beta reader revoked at seq 12; MANIFEST projects[].principals lists all five for both projects (who may ask), fixture.json grants decide who may read",
+  "memory_fields":"id, project, created_at, principal (author), visibility (project|owner), kind, title, text, tags, files, status (active|candidate|rejected|foreign), trust_level (= ax_memory::provenance::trust_level_for(source, kind)), source (manual|mcp|git|foreign), tier (t1|t2|t3), optional supersedes; supersession is a link, the superseded memory keeps its status",
+  "symbol_ids":"<module>::<fn> by file stem under src/, main, pipeline_test::<fn>; file ids relative to the repository root",
+  "hashes":"no blake3 module in the container and installing one was refused, so every MANIFEST hash is PENDING_R04; byte counts are real; R04 computes and freezes the hashes"
+ },
+ "counts":{"alpha_memories":41,"beta_memories":12,"alpha_sessions":4,"alpha_turns":9,"beta_sessions":2,"beta_turns":3,"events":12,"fixture_files":39,"fixture_bytes_excluding_manifest":75690},
+ "timeline":["1 seed alpha 2026-03-02T09:00Z","2 seed beta 2026-03-02T09:00Z","3 index alpha S0","4 code_change c1 edit tax::apply_tax 2026-03-10","5 code_change c2 delete src/legacy_csv.rs 2026-03-12","6 code_change c3 rename pricing::compute_total -> pricing::order_total 2026-03-16","7 index alpha S3","8 seed alpha (a-029, a-042, a-080, a-081, session a-s4) 2026-03-18","9 purge alpha a-040, a-061 2026-03-20","10 purge beta b-012","11 grant_revoked alpha erin 2026-03-23","12 grant_revoked beta dave 2026-03-24"],
+ "not_written":"no cases, questions, labels or expected answers; CALLGRAPH.md is ground truth about the code only",
+ "files":["benchmarks/intelligence/fixture-v1/**","specs/AX-SPEC-INTELLIGENCE-001/execution/rounds/P15-R02.json"],
+ "additive":"data only; no code, crate, workflow or SPEC file changed",
+ "unverified":"the ordermill crate was not compiled (OD-33); MANIFEST.json was not parsed by ax-bench (OD-33), it was written to the FixtureManifest field list",
+ "builds_run":[]}

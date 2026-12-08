@@ -1,0 +1,225 @@
+{
+  "schema_version": 1,
+  "fixture_version": "fixture-v1",
+  "hash_algorithm": "blake3",
+  "synthetic": true,
+  "projects": [
+    {
+      "name": "alpha",
+      "principals": [
+        "alice",
+        "bob",
+        "carol",
+        "dave",
+        "erin"
+      ]
+    },
+    {
+      "name": "beta",
+      "principals": [
+        "alice",
+        "bob",
+        "carol",
+        "dave",
+        "erin"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "path": "FORMAT.md",
+      "hash": "PENDING_R04",
+      "bytes": 15613
+    },
+    {
+      "path": "alpha/CALLGRAPH.md",
+      "hash": "PENDING_R04",
+      "bytes": 6917
+    },
+    {
+      "path": "alpha/changes/c1/src/tax.rs",
+      "hash": "PENDING_R04",
+      "bytes": 297
+    },
+    {
+      "path": "alpha/changes/c2/README.md",
+      "hash": "PENDING_R04",
+      "bytes": 473
+    },
+    {
+      "path": "alpha/changes/c2/src/cli.rs",
+      "hash": "PENDING_R04",
+      "bytes": 943
+    },
+    {
+      "path": "alpha/changes/c2/src/lib.rs",
+      "hash": "PENDING_R04",
+      "bytes": 250
+    },
+    {
+      "path": "alpha/changes/c3/src/pipeline.rs",
+      "hash": "PENDING_R04",
+      "bytes": 935
+    },
+    {
+      "path": "alpha/changes/c3/src/pricing.rs",
+      "hash": "PENDING_R04",
+      "bytes": 327
+    },
+    {
+      "path": "alpha/changes/c3/src/report.rs",
+      "hash": "PENDING_R04",
+      "bytes": 426
+    },
+    {
+      "path": "alpha/changes/c3/tests/pipeline_test.rs",
+      "hash": "PENDING_R04",
+      "bytes": 526
+    },
+    {
+      "path": "alpha/memories.jsonl",
+      "hash": "PENDING_R04",
+      "bytes": 17261
+    },
+    {
+      "path": "alpha/plans/PLAN-ALPHA-001.md",
+      "hash": "PENDING_R04",
+      "bytes": 1463
+    },
+    {
+      "path": "alpha/repo/Cargo.toml",
+      "hash": "PENDING_R04",
+      "bytes": 247
+    },
+    {
+      "path": "alpha/repo/README.md",
+      "hash": "PENDING_R04",
+      "bytes": 465
+    },
+    {
+      "path": "alpha/repo/src/cli.rs",
+      "hash": "PENDING_R04",
+      "bytes": 941
+    },
+    {
+      "path": "alpha/repo/src/codec.rs",
+      "hash": "PENDING_R04",
+      "bytes": 827
+    },
+    {
+      "path": "alpha/repo/src/config.rs",
+      "hash": "PENDING_R04",
+      "bytes": 696
+    },
+    {
+      "path": "alpha/repo/src/discount.rs",
+      "hash": "PENDING_R04",
+      "bytes": 406
+    },
+    {
+      "path": "alpha/repo/src/legacy_csv.rs",
+      "hash": "PENDING_R04",
+      "bytes": 511
+    },
+    {
+      "path": "alpha/repo/src/lib.rs",
+      "hash": "PENDING_R04",
+      "bytes": 270
+    },
+    {
+      "path": "alpha/repo/src/main.rs",
+      "hash": "PENDING_R04",
+      "bytes": 189
+    },
+    {
+      "path": "alpha/repo/src/parser.rs",
+      "hash": "PENDING_R04",
+      "bytes": 807
+    },
+    {
+      "path": "alpha/repo/src/pipeline.rs",
+      "hash": "PENDING_R04",
+      "bytes": 937
+    },
+    {
+      "path": "alpha/repo/src/pricing.rs",
+      "hash": "PENDING_R04",
+      "bytes": 329
+    },
+    {
+      "path": "alpha/repo/src/report.rs",
+      "hash": "PENDING_R04",
+      "bytes": 428
+    },
+    {
+      "path": "alpha/repo/src/retry.rs",
+      "hash": "PENDING_R04",
+      "bytes": 780
+    },
+    {
+      "path": "alpha/repo/src/store.rs",
+      "hash": "PENDING_R04",
+      "bytes": 676
+    },
+    {
+      "path": "alpha/repo/src/tax.rs",
+      "hash": "PENDING_R04",
+      "bytes": 221
+    },
+    {
+      "path": "alpha/repo/src/util.rs",
+      "hash": "PENDING_R04",
+      "bytes": 648
+    },
+    {
+      "path": "alpha/repo/src/validate.rs",
+      "hash": "PENDING_R04",
+      "bytes": 662
+    },
+    {
+      "path": "alpha/repo/tests/pipeline_test.rs",
+      "hash": "PENDING_R04",
+      "bytes": 540
+    },
+    {
+      "path": "alpha/sessions.jsonl",
+      "hash": "PENDING_R04",
+      "bytes": 3833
+    },
+    {
+      "path": "alpha/specs/SPEC-ALPHA-001.r1.md",
+      "hash": "PENDING_R04",
+      "bytes": 1018
+    },
+    {
+      "path": "alpha/specs/SPEC-ALPHA-001.r2.md",
+      "hash": "PENDING_R04",
+      "bytes": 1813
+    },
+    {
+      "path": "beta/memories.jsonl",
+      "hash": "PENDING_R04",
+      "bytes": 4500
+    },
+    {
+      "path": "beta/sessions.jsonl",
+      "hash": "PENDING_R04",
+      "bytes": 1202
+    },
+    {
+      "path": "beta/specs/SPEC-BETA-001.r1.md",
+      "hash": "PENDING_R04",
+      "bytes": 715
+    },
+    {
+      "path": "events.jsonl",
+      "hash": "PENDING_R04",
+      "bytes": 3558
+    },
+    {
+      "path": "fixture.json",
+      "hash": "PENDING_R04",
+      "bytes": 3040
+    }
+  ]
+}

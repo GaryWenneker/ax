@@ -1,0 +1,15 @@
+[package]
+name = "ordermill"
+version = "0.3.0"
+edition = "2021"
+publish = false
+description = "Synthetic benchmark fixture: a small order-batch pipeline."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ordermill"
+path = "src/main.rs"
+
+[dependencies]

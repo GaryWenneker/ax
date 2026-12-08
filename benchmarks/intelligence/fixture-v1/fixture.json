@@ -1,0 +1,59 @@
+{
+  "fixture_version": "fixture-v1",
+  "synthetic": true,
+  "description": "Synthetic AX intelligence benchmark fixture (P15-R02). Two projects, alpha and beta. Every name is invented; there are no real people and no secrets. FORMAT.md describes every file.",
+  "time_unit": "Unix epoch milliseconds, UTC",
+  "principals": [
+    {"id": "alice", "description": "Owner of alpha"},
+    {"id": "bob", "description": "Reader of alpha"},
+    {"id": "erin", "description": "Reader of alpha until the grant_revoked event at seq 11"},
+    {"id": "carol", "description": "Owner of beta"},
+    {"id": "dave", "description": "Reader of beta until the grant_revoked event at seq 12"}
+  ],
+  "projects": [
+    {
+      "name": "alpha",
+      "description": "ordermill, a small Rust order-batch pipeline, with its memories, a spec in two revisions, a plan and sessions.",
+      "grants": [
+        {"principal": "alice", "role": "owner"},
+        {"principal": "bob", "role": "reader"},
+        {"principal": "erin", "role": "reader", "revoked_at_seq": 11}
+      ],
+      "files": {
+        "repo": "alpha/repo",
+        "callgraph": "alpha/CALLGRAPH.md",
+        "changes": "alpha/changes",
+        "memories": "alpha/memories.jsonl",
+        "sessions": "alpha/sessions.jsonl",
+        "specs": "alpha/specs",
+        "plans": "alpha/plans"
+      }
+    },
+    {
+      "name": "beta",
+      "description": "harborline, a freight ledger. Memories, one spec and sessions; no repository. Some facts deliberately resemble alpha's so that a leak is detectable.",
+      "grants": [
+        {"principal": "carol", "role": "owner"},
+        {"principal": "dave", "role": "reader", "revoked_at_seq": 12}
+      ],
+      "files": {
+        "memories": "beta/memories.jsonl",
+        "sessions": "beta/sessions.jsonl",
+        "specs": "beta/specs"
+      }
+    }
+  ],
+  "file_formats": {
+    "fixture.json": "This file: principals, per-project grants and file locations.",
+    "events.jsonl": "The ordered timeline, one JSON event per line, sorted by seq. Types: seed, index, code_change, purge, grant_revoked.",
+    "<project>/memories.jsonl": "One memory per line (id, project, created_at, principal, visibility, kind, title, text, tags, files, status, trust_level, source, tier, optional supersedes).",
+    "<project>/sessions.jsonl": "One session or turn per line, told apart by type.",
+    "<project>/specs/<SPEC-ID>.r<N>.md": "One spec revision: a front-matter block of key: value lines between --- lines, then Markdown.",
+    "<project>/plans/<PLAN-ID>.md": "One plan: the same front-matter block, then Markdown.",
+    "alpha/repo/**": "The ordermill repository at state S0, as indexed at seq 3.",
+    "alpha/changes/<change_id>/**": "Full replacement contents of files modified by a code_change event.",
+    "alpha/CALLGRAPH.md": "The true call edges of alpha/repo at each code state.",
+    "FORMAT.md": "The precise description of every format.",
+    "MANIFEST.json": "ax_bench::schema::FixtureManifest: a blake3 hash and byte count per fixture file."
+  }
+}
