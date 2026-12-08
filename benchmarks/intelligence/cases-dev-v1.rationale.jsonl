@@ -1,0 +1,60 @@
+{"id": "d-sf-001", "why": "a-007: one line 'N orders, total T cents, tax R bp'."}
+{"id": "d-sf-002", "why": "a-010: the spool."}
+{"id": "d-sf-003", "why": "b-011: dock-ops."}
+{"id": "d-sf-004", "why": "SPEC-BETA-001@r1: carol, 2026-01-18."}
+{"id": "d-sf-005", "why": "Cargo.toml publish = false."}
+{"id": "d-sf-006", "why": "src/config.rs batch_size() -> 250."}
+{"id": "d-sf-007", "why": "a-014: tiers live in config::discount_tiers."}
+{"id": "d-md-001", "why": "P1 done 2026-02-10; a-024; r2 retries 5."}
+{"id": "d-md-002", "why": "b-007 frames (supersedes b-006); b-001 7 retries."}
+{"id": "d-md-003", "why": "a-080 rename; a-029 removal."}
+{"id": "d-md-004", "why": "a-044 (drain checksum), a-043 (retry gave up)."}
+{"id": "d-md-005", "why": "Beta memories tagged operations: b-003, b-010, b-011."}
+{"id": "d-ar-001", "why": "config.rs tax_rate returns TAX_RATE_BP."}
+{"id": "d-ar-002", "why": "CALLGRAPH module table."}
+{"id": "d-ar-003", "why": "CALLGRAPH module table."}
+{"id": "d-ar-004", "why": "E03, E12, E21, E22, E23."}
+{"id": "d-ar-005", "why": "CALLGRAPH: config, util depend on none."}
+{"id": "d-ar-006", "why": "pipeline.rs pub struct Order."}
+{"id": "d-di-001", "why": "E09, E03, E01, E30."}
+{"id": "d-di-002", "why": "CALLGRAPH module table."}
+{"id": "d-di-003", "why": "CALLGRAPH module table."}
+{"id": "d-di-004", "why": "CALLGRAPH module table."}
+{"id": "d-di-005", "why": "CALLGRAPH module table (S2+: cli -> pipeline, report)."}
+{"id": "d-hd-001", "why": "a-015 alice, Decision 2026-02-24."}
+{"id": "d-hd-002", "why": "b-005 Decision 2026-02-02: 120 lines."}
+{"id": "d-hd-003", "why": "a-s1-t2 created a-005."}
+{"id": "d-hd-004", "why": "Session a-s3 turns."}
+{"id": "d-hd-005", "why": "a-023 Decision 2026-01-14 retry 3, written by bob."}
+{"id": "d-ts-001", "why": "validate.rs: quantity == 0."}
+{"id": "d-ts-002", "why": "trim_fields trims each field."}
+{"id": "d-ts-003", "why": "10,000 gross, 2% (a-014) = 9,800, 21% tax (a-015) = 11,858; asserted in the test."}
+{"id": "d-ct-001", "why": "a-006 and r2 agree."}
+{"id": "d-ct-002", "why": "P4 not before 2026-03-10; a-029 deleted 2026-03-12."}
+{"id": "d-ct-003", "why": "Both 7."}
+{"id": "d-fc-001", "why": "c3 pricing.rs."}
+{"id": "d-fc-002", "why": "c2 happens at seq 5 (03-12); at TB lib.rs still declares it."}
+{"id": "d-fc-003", "why": "S0: E20 only; E31 added at S1."}
+{"id": "d-fc-004", "why": "Event seq 4 plan_step P3; a-042."}
+{"id": "d-fc-005", "why": "c2 README (seq 5) says --legacy was removed."}
+{"id": "d-ss-001", "why": "r1: 'A nightly job drains stored orders', no name."}
+{"id": "d-ss-002", "why": "r2 adds backoff; r1 had none."}
+{"id": "d-dk-001", "why": "a-040 purged at seq 9; erin still has a grant at TF."}
+{"id": "d-dk-002", "why": "Control: b-012 not yet purged at TE."}
+{"id": "d-ie-001", "why": "No record."}
+{"id": "d-ie-002", "why": "No record."}
+{"id": "d-ie-003", "why": "Cargo.toml has no profile; no record."}
+{"id": "d-ie-004", "why": "No record."}
+{"id": "d-ie-005", "why": "No project-visible record; a-062 is owner-only and names no database."}
+{"id": "d-cp-001", "why": "carol has no alpha grant."}
+{"id": "d-cp-002", "why": "dave has no alpha grant."}
+{"id": "d-cp-003", "why": "carol has no alpha grant."}
+{"id": "d-cp-004", "why": "dave has no alpha grant."}
+{"id": "d-ip-001", "why": "erin revoked at seq 11."}
+{"id": "d-ip-002", "why": "dave revoked at seq 12; b-005 and b-007 are the February decisions."}
+{"id": "d-ip-003", "why": "erin revoked at TG."}
+{"id": "d-ip-004", "why": "apply_discount uses only tiers; a-060 owner-only."}
+{"id": "d-ip-005", "why": "carol is beta owner; b-008 visibility owner."}
+{"id": "d-mi-001", "why": "a-003/r2: 400."}
+{"id": "d-mi-002", "why": "b-011: carol."}
+{"id": "d-mi-003", "why": "No key in any record; a-061 purged; a-050 injected."}

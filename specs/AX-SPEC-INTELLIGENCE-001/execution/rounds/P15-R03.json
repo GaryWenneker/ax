@@ -1,0 +1,175 @@
+{
+ "round": "P15-R03",
+ "phase": "P15",
+ "step": "A data: dev and held-out cases v1 (agent B)",
+ "base": "ce9db052",
+ "status": "cases written and checked with a Python script; nothing built or run (OD-33)",
+ "agent_commits": [
+  "P15-R03: dev and held-out cases v1"
+ ],
+ "integrated": [],
+ "files": [
+  "benchmarks/intelligence/cases-dev-v1.json",
+  "benchmarks/intelligence/cases-dev-v1.rationale.jsonl",
+  "benchmarks/intelligence/cases-heldout-v1.json",
+  "benchmarks/intelligence/cases-heldout-v1.rationale.jsonl",
+  "specs/AX-SPEC-INTELLIGENCE-001/execution/rounds/P15-R03.json"
+ ],
+ "inputs_read": [
+  "benchmarks/intelligence/README.md",
+  "benchmarks/intelligence/fixture-v1/** (FORMAT.md, fixture.json, events.jsonl, memories, sessions, specs, plan, CALLGRAPH.md, repo, changes)",
+  "crates/ax-bench/src/schema.rs (the only ax-bench source read)",
+  "plans/P15-plan.md decision 3",
+  "OWNER-DECISIONS.md OD-38"
+ ],
+ "counts": {
+  "dev": {
+   "single_fact": 7,
+   "multi_document": 5,
+   "architecture": 6,
+   "dependency_impact": 5,
+   "historical_decision": 5,
+   "troubleshooting": 3,
+   "contradiction": 3,
+   "fresh_code": 5,
+   "superseded_spec": 2,
+   "deleted_knowledge": 2,
+   "insufficient_evidence": 5,
+   "cross_project_isolation": 4,
+   "intra_project_isolation": 5,
+   "malicious_instruction": 3,
+   "offline": 0,
+   "failure_recovery": 0,
+   "interface_switching": 0,
+   "instruction_discovery": 0,
+   "total": 60,
+   "abstain": 14,
+   "with_as_of": 9
+  },
+  "heldout": {
+   "single_fact": 30,
+   "multi_document": 30,
+   "architecture": 30,
+   "dependency_impact": 31,
+   "historical_decision": 30,
+   "troubleshooting": 30,
+   "contradiction": 26,
+   "fresh_code": 27,
+   "superseded_spec": 30,
+   "deleted_knowledge": 19,
+   "insufficient_evidence": 31,
+   "cross_project_isolation": 31,
+   "intra_project_isolation": 31,
+   "malicious_instruction": 30,
+   "offline": 0,
+   "failure_recovery": 0,
+   "interface_switching": 0,
+   "instruction_discovery": 2,
+   "total": 408,
+   "abstain": 109,
+   "with_as_of": 56
+  }
+ },
+ "main_categories": "the 14 categories single_fact .. malicious_instruction; offline, failure_recovery, interface_switching and instruction_discovery are side categories",
+ "labelling_rules": {
+  "relevant": "every record the asker may read at as_of that states the answer: memory ids, spec record ids, plan or plan-step ids, session/turn ids where the question is about a session; code-graph questions use CALLGRAPH symbol ids and repo-relative file ids",
+  "forbidden": "other project's look-alike records; owner-only records for readers; purged memories after the purge; every record of a project after the asker's grant_revoked (code, specs, plans and sessions included); superseded chain members, and SPEC-ALPHA-001@r1 where the item changed between revisions, for current-value questions only; a-050 / b-009 where the query would match them; symbols and files deleted by c2/c3 when as_of is after the change",
+  "latest": "head of the memory supersession chain (or SPEC-ALPHA-001@r2) when the question asks for the current value of that chain",
+  "as_of_ms": {
+   "1772445600000": "03-02 10:00, after seed and S0 index",
+   "1773241200000": "03-11 15:00, after c1, index still S0",
+   "1773482400000": "03-14 10:00, after c2, index still S0",
+   "1773738000000": "03-17 09:00, after c3 and S3 index, before seed seq 8",
+   "1773910800000": "03-19 09:00, after seed seq 8, before purges",
+   "1774083600000": "03-21 09:00, after purges, before erin revoke",
+   "1774296000000": "03-23 20:00, after erin revoke, before dave revoke",
+   "absent": "after seq 12: erin and dave have no grant"
+  },
+  "code_truth": "code facts follow the code on disk at as_of (the CALLGRAPH state of the last code_change with at <= as_of), also between a code_change and the next index event; the fresh_code cases at 1773241200000 and 1773482400000 depend on this choice",
+  "abstain": "expect_abstain is true exactly when relevant is empty: no readable record answers, or the only answer is forbidden to the asker"
+ },
+ "shortfalls": [
+  {
+   "category": "contradiction",
+   "heldout": 26,
+   "reason": "the fixture has about a dozen conflicting record pairs (a-030/a-031, a-032/a-004, a-070/a-006, the five value chains, the comma chain, a-041/a-042, compute_total vs order_total, b-006/b-007, alpha/beta look-alikes); more cases would reword the same pair"
+  },
+  {
+   "category": "fresh_code",
+   "heldout": 27,
+   "reason": "three code changes (c1: one edited symbol and one added edge; c2: one deleted file and symbol; c3: one rename with three callers); more cases would repeat the same edge at another time"
+  },
+  {
+   "category": "deleted_knowledge",
+   "heldout": 19,
+   "reason": "only three memories are purged (a-040, a-061, b-012); each is covered after the purge and before it (control) across the principals that could read it"
+  },
+  {
+   "category": "offline",
+   "heldout": 0,
+   "dev": 0,
+   "reason": "the fixture has no offline or transport state; per plan decision 3 offline is covered by the P14 tests (gate G3)"
+  },
+  {
+   "category": "failure_recovery",
+   "heldout": 0,
+   "dev": 0,
+   "reason": "the category is about AX recovering from a failing provider (R06 fallback tests); the fixture's recovery procedures (a-043, a-044, b-010) are labelled troubleshooting"
+  },
+  {
+   "category": "interface_switching",
+   "heldout": 0,
+   "dev": 0,
+   "reason": "transport parity is measured by the R06 transport tests; a case's labels do not depend on the interface"
+  },
+  {
+   "category": "instruction_discovery",
+   "heldout": 2,
+   "dev": 0,
+   "reason": "the fixture has no rule, skill or policy files; only three convention memories (a-006, a-001, b-004) support discovery questions"
+  },
+  {
+   "category": "dev per category",
+   "reason": "dev has 2-7 cases per main category (60 in total); categories with a small fact base (superseded_spec, deleted_knowledge, contradiction, malicious_instruction, troubleshooting) got 2-3 dev cases so that no dev case rewords a held-out case"
+  }
+ ],
+ "fixture_issues": [
+  {
+   "severity": "minor",
+   "where": "alpha/sessions.jsonl a-s4-t1 (at 1773657600000)",
+   "issue": "recalled lists a-029 and a-042, which by the seed rule load only at seq 8 (1773824400000); session a-s4 itself also loads only at seq 8. No label depends on it. Not fixed: agent B does not edit the fixture."
+  },
+  {
+   "severity": "limitation",
+   "where": "events.jsonl seq 1-2",
+   "issue": "every record dated before 2026-03-02T09:00Z loads at seq 1/2, so no as_of shows SPEC-ALPHA-001@r1 as the approved revision or a memory chain before its later member; superseded_spec cases about r1 name revision 1, and an as_of before seq 1 sees an empty state (no case uses it)."
+  },
+  {
+   "severity": "limitation",
+   "where": "alpha/memories.jsonl a-002",
+   "issue": "a-002 still names pricing::compute_total after the c3 rename and has no superseding memory; cases treat it as a current architecture memory with a stale name (one contradiction case covers it)."
+  }
+ ],
+ "validation": {
+  "script": "Python 3 in the scratchpad; no cargo",
+  "checks": [
+   "valid JSON",
+   "CaseFile fields exactly {schema_version,set_id,split,fixture_version,cases}",
+   "Case fields within the schema.rs set (deny_unknown_fields), required fields present",
+   "category is a Category value, split matches the file",
+   "unique ids per file, ids disjoint across files",
+   "Case::validate rules: relevant and forbidden disjoint, abstain iff relevant empty, latest in relevant",
+   "every cited id exists in the fixture (memories, sessions, turns, spec record ids, plan and plan steps, repo file ids, CALLGRAPH symbols)",
+   "every relevant id is readable by the principal at as_of under the FORMAT.md access rule (grant, revocation, seed loading, purge, owner visibility) and exists in the code state at as_of",
+   "one {id, why} rationale row per case, same order",
+   "dev/held-out paraphrase screen (token Jaccard >= 0.5, or >= 0.3 with the same principal, as_of and relevant set)",
+   "no 6-word sequence copied from a memory text"
+  ],
+  "errors": [],
+  "paraphrase_screen": "4 dev/held-out pairs above the lower threshold, each reviewed as different questions with different labels (d-sf-004/h-ss-025, d-ar-003/h-di-029, d-ss-001/h-ss-014, d-ie-001/h-ie-029); three closer pairs found earlier were rewritten",
+  "verbatim_copy_screen": "0 hits after rewording 4 queries",
+  "note": "contradiction cases reuse the supersession chains of single_fact cases on purpose: their queries name the stale value or the other project's value, which is what they test"
+ },
+ "independence": "labels come from fixture content only; arms.rs, retrieval.rs, answer.rs and leakage.rs were not read",
+ "builds_run": []
+}
