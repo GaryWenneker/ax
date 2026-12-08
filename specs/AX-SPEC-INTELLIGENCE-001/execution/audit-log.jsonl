@@ -184,3 +184,4 @@
 {"ts":"2026-12-08T22:30:00Z","event":"round.integrated","round":"P14-C01","commits":["bdbc9971"],"note":"fmt drift in ax-mcp remote/server.rs already present at f57b76ca (9th drift file)"}
 {"ts":"2026-12-08T23:15:00Z","event":"audit","round":"P14-C01","kind":"re-audit","verdict":"PASS","commit":"b08be737","findings":{"P5":4}}
 {"ts":"2026-12-08T23:20:00Z","event":"phase.status","phase":"P14","status":"IMPLEMENTED_AUDITED_NOT_BUILT"}
+{"ts":"2026-12-08T23:50:00Z","event":"round.integrated","round":"P15-R01","commits":["99f6cea3"]}
