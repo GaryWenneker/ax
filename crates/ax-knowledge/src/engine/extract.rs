@@ -1,8 +1,9 @@
 //! From a [`SourceRecord`] to a candidate [`KnowledgeRecord`] (P06.B, P06.C,
 //! decisions 5, 7 and 8).
 //!
-//! - **Withdrawals.** A disabled or rejected source, or one whose statement
-//!   is empty, produces no record. Records it supported lose it from their
+//! - **Withdrawals.** A disabled, rejected or revoked (replica lease ended,
+//!   `source_revoked`) source, or one whose statement is empty, produces no
+//!   record. Records it supported lose it from their
 //!   lineage ([`super::invalidate`]).
 //! - **Identity.** The statement is normalised
 //!   ([`crate::canonical::normalise_statement`]) and the knowledge id is
@@ -59,6 +60,14 @@ pub enum Extraction {
 
 /// The candidate for `source` in `project_key`.
 pub fn extract(project_key: &str, source: &SourceRecord) -> Extraction {
+    // P14 decision 5: a replica-origin source past its lease supports
+    // nothing, whatever else it states.
+    if source.authority == Authority::Revoked {
+        return Extraction::Withdraw {
+            reason: InvalidationReason::SourceRevoked,
+            skip: "revoked",
+        };
+    }
     if !source.enabled {
         return Extraction::Withdraw {
             reason: InvalidationReason::SourceDisabled,

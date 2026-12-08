@@ -5,7 +5,7 @@
 //!
 //! | Adapter | Kind | Reads |
 //! |---|---|---|
-//! | [`MemorySource`] | `memory` | `memories`, `memory_links`, `memory_anchors`, `memory_tombstones` |
+//! | [`MemorySource`] | `memory` | `memories`, `memory_links`, `memory_anchors`, `memory_tombstones`, `ax_replica_memory_ledger` (when present) |
 //! | [`SpecRevisionSource`] | `spec_revision` | `spec_revisions`, `specs`, `approval_events` |
 //! | [`PlanRevisionSource`] | `plan_revision` | `plan_revisions`, `plans`, `approval_events` |
 //! | [`CodeRelationshipSource`] | `code_relationship` | `edges`, `nodes` |
@@ -26,11 +26,19 @@
 //! ([`SourceOptions::max_graph_edges`]): the first current edges of the
 //! kinds `calls`, `imports`, `extends`, `implements`, `overrides` and
 //! `instantiates`, in edge id order; see [`CodeRelationshipSource`].
+//!
+//! **Replica-origin data (P14 decisions 1 and 5).** Replicated memories are
+//! never authoritative, and are served as revoked once the checkout's
+//! replica lease ([`SourceOptions::replica_lease`]) has ended; a replica
+//! copy of a memory this node holds natively is not served at all (F10).
+//! Peer code graphs projected under `ax-replica/` ids are not sources. See
+//! [`MemorySource`] and [`CodeRelationshipSource`].
 
 use sqlx::SqlitePool;
 
 use crate::config::{StoreLimits, DEFAULT_BATCH_SIZE};
 use crate::error::Result;
+use crate::project::ReplicaLease;
 use crate::sources::graph::CodeRelationshipSource;
 use crate::sources::memory::MemorySource;
 use crate::sources::session::SessionOutcomeSource;
@@ -51,6 +59,12 @@ pub struct SourceOptions {
     /// Current code-graph edges served at most (the first ones in edge id
     /// order).
     pub max_graph_edges: usize,
+    /// The replica lease of this checkout (P14 decision 5), from
+    /// [`crate::project::read_replica_binding`]. While it does not admit
+    /// replica-origin sources, the memory source serves them as
+    /// [`crate::sources::Authority::Revoked`]. Defaults to
+    /// [`ReplicaLease::Unbound`] (the lease does not apply).
+    pub replica_lease: ReplicaLease,
 }
 
 impl Default for SourceOptions {
@@ -58,6 +72,7 @@ impl Default for SourceOptions {
         Self {
             batch_size: usize::try_from(DEFAULT_BATCH_SIZE).unwrap_or(200),
             max_graph_edges: DEFAULT_MAX_GRAPH_EDGES,
+            replica_lease: ReplicaLease::Unbound,
         }
     }
 }
@@ -77,6 +92,14 @@ impl SourceOptions {
     /// The rows one page may hold: at least 1, at most `batch_size`.
     pub fn page_rows(&self, limit: usize) -> usize {
         limit.min(self.batch_size).max(1)
+    }
+
+    /// These options with the checkout's replica lease (P14 decision 5).
+    pub fn with_replica_lease(self, replica_lease: ReplicaLease) -> Self {
+        Self {
+            replica_lease,
+            ..self
+        }
     }
 }
 
@@ -204,7 +227,15 @@ mod tests {
         let options = SourceOptions {
             batch_size: 5,
             max_graph_edges: 10,
+            ..SourceOptions::default()
         };
+        assert_eq!(options.replica_lease, ReplicaLease::Unbound);
+        assert_eq!(
+            options
+                .with_replica_lease(ReplicaLease::Refused)
+                .replica_lease,
+            ReplicaLease::Refused
+        );
         assert_eq!(options.page_rows(0), 1);
         assert_eq!(options.page_rows(3), 3);
         assert_eq!(options.page_rows(50), 5);

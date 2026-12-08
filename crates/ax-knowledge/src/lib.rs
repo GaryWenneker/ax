@@ -31,6 +31,12 @@
 //!   is never training-eligible (T3), secrets put a record in quarantine
 //!   without its text, reads check the caller's scope (T1), and no record may
 //!   leave the machine ([`transfer`], T2).
+//! - **Replica-origin data is never verified (P14).** Memories replicated
+//!   from another node are at most unverified, peer code graphs are not
+//!   sources, and once this checkout's replica lease ends (expired, or the
+//!   primary refused this node) what replicated memories supported is
+//!   invalidated with `source_revoked` ([`project::ReplicaLease`],
+//!   [`config::ReplicationLimits`]). Ordinary replication is not changed.
 //!
 //! Layout:
 //! - [`model`]: the §5.1 record and its vocabulary.
@@ -60,7 +66,9 @@ pub mod sources;
 pub mod store;
 pub mod transfer;
 
-pub use config::{enabled, gate, DatasetLimits, Gate, StoreLimits};
+pub use config::{
+    enabled, gate, load_replication_limits, DatasetLimits, Gate, ReplicationLimits, StoreLimits,
+};
 pub use dataset::{
     build_dataset, BuildOptions, BuildOutcome, BuildStatus, DatasetConfiguration, DatasetManifest,
     ManifestHeader, ManifestItem, QualityReport, RegenerationReport,
@@ -73,7 +81,9 @@ pub use model::{
     NearDuplicate, QualityFlag, QuarantineReason, RunState, SourceKind, SourceRef,
     VerificationStatus, KNOWLEDGE_SCHEMA_VERSION,
 };
-pub use project::{resolve_project_key, KeySource, ProjectKey};
+pub use project::{
+    read_replica_binding, resolve_project_key, KeySource, ProjectKey, ReplicaBinding, ReplicaLease,
+};
 pub use reflection::model::{
     AnswerKind, DatasetState, Partition, Reflection, ReflectionCategory,
     ReflectionInvalidationReason, ReflectionStatus, RevocationReason, REFLECTION_SCHEMA_VERSION,

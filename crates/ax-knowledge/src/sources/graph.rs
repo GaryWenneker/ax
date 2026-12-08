@@ -22,6 +22,13 @@
 //! `covers` (test coverage, owned by the test-impact features) and
 //! `documents` (documentation mentions).
 //!
+//! **Peer graphs (P14 decision 1, finding F02).** Node replication projects
+//! other nodes' code graphs into the same tables under `ax-replica/<origin>/`
+//! node ids ([`ax_db::replication::PREFIX`]). They describe another
+//! checkout, possibly another branch, so an edge whose source or target id
+//! starts with [`PEER_GRAPH_PREFIX`] is never a source. The prefix is
+//! compared exactly, as the projection writes it.
+//!
 //! **Id:** `<source key>|<edge kind>|<target key>`.
 //!
 //! **Statement:** `` `A` calls `B` `` — both names in backticks and the edge
@@ -79,6 +86,11 @@ pub const RELATIONSHIP_EDGE_KINDS: [&str; 6] = [
     "instantiates",
 ];
 
+/// The node id prefix of projected peer graphs; edges touching it are not
+/// sources. Kept equal to `ax_db::replication::PREFIX` and to the 11-byte
+/// `substr` of the queries below (a unit test checks both).
+pub const PEER_GRAPH_PREFIX: &str = "ax-replica/";
+
 /// The capped set of current relationships (`?1` is the cap), first in id
 /// order. `$history` is the optional join on `graph_edge_versions` and
 /// `$valid_from` the expression it contributes.
@@ -105,6 +117,8 @@ macro_rules! current_edges {
             "
                 WHERE e.kind IN ('calls', 'imports', 'extends', 'implements', 'overrides',
                                  'instantiates')
+                  AND substr(e.source, 1, 11) != 'ax-replica/'
+                  AND substr(e.target, 1, 11) != 'ax-replica/'
                 ORDER BY id
                 LIMIT ?1
              )"
@@ -333,5 +347,123 @@ mod tests {
         }
         assert!(WITH_HISTORY.contains("graph_edge_versions"));
         assert!(!WITHOUT_HISTORY.contains("graph_edge_versions"));
+    }
+
+    async fn graph_db() -> (tempfile::TempDir, ax_db::Database) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(dir.path().join(".ax")).expect("ax dir");
+        let db = ax_db::Database::open(&dir.path().join(".ax").join("ax.db"))
+            .await
+            .expect("open ax.db");
+        sqlx::query(
+            "INSERT INTO nodes (id, kind, name, qualified_name, file_path, language,
+                                start_line, end_line, start_column, end_column, updated_at) VALUES
+               ('a', 'function', 'run', 'app::run', 'src/a.rs', 'rust', 1, 2, 0, 0, 10),
+               ('b', 'struct', 'Loader', 'app::Loader', 'src/b.rs', 'rust', 1, 2, 0, 0, 20),
+               ('ax-replica/peer-1/a', 'function', 'run', 'app::run', 'src/a.rs', 'rust',
+                1, 2, 0, 0, 30),
+               ('ax-replica/peer-1/b', 'struct', 'Loader', 'app::Loader', 'src/b.rs', 'rust',
+                1, 2, 0, 0, 30),
+               ('ax-replica/peer-1/c', 'trait', 'Load', 'app::Load', 'src/c.rs', 'rust',
+                1, 2, 0, 0, 30)",
+        )
+        .execute(db.pool())
+        .await
+        .expect("nodes");
+        (dir, db)
+    }
+
+    async fn edge(pool: &SqlitePool, source: &str, target: &str, kind: &str) {
+        sqlx::query(
+            "INSERT INTO edges (source, target, kind, line, col) VALUES (?1, ?2, ?3, 1, 0)",
+        )
+        .bind(source)
+        .bind(target)
+        .bind(kind)
+        .execute(pool)
+        .await
+        .expect("edge");
+    }
+
+    async fn served(source: &CodeRelationshipSource) -> Vec<SourceRecord> {
+        let page = source.page(None, 100).await.expect("page");
+        assert!(page.next.is_none());
+        page.records
+    }
+
+    /// F02 (P14 decision 1): edges of a projected peer graph, or edges that
+    /// reach into one, are neither paged nor listed, and do not use the cap.
+    #[tokio::test]
+    async fn peer_graph_edges_are_not_sources() {
+        assert_eq!(PEER_GRAPH_PREFIX, ax_db::replication::PREFIX);
+        assert_eq!(PEER_GRAPH_PREFIX.len(), 11);
+        for sql in [WITH_HISTORY, WITHOUT_HISTORY] {
+            assert!(sql.contains("substr(e.source, 1, 11) != 'ax-replica/'"));
+            assert!(sql.contains("substr(e.target, 1, 11) != 'ax-replica/'"));
+        }
+
+        let (_dir, db) = graph_db().await;
+        let pool = db.pool();
+        edge(pool, "ax-replica/peer-1/a", "ax-replica/peer-1/b", "calls").await;
+        edge(
+            pool,
+            "ax-replica/peer-1/b",
+            "ax-replica/peer-1/c",
+            "implements",
+        )
+        .await;
+        edge(pool, "a", "ax-replica/peer-1/c", "calls").await;
+        edge(pool, "ax-replica/peer-1/a", "b", "imports").await;
+
+        let source = CodeRelationshipSource::new(
+            pool.clone(),
+            SourceOptions {
+                max_graph_edges: 1,
+                ..SourceOptions::default()
+            },
+        );
+        assert!(served(&source).await.is_empty());
+        assert!(source.revisions().await.expect("revisions").is_empty());
+
+        // A local edge added after them is served despite the cap of one:
+        // peer edges never take its place.
+        edge(pool, "a", "b", "calls").await;
+        let records = served(&source).await;
+        let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["a|calls|b"]);
+    }
+
+    /// The filter leaves the local graph as it was: same ids, statements,
+    /// authority and revisions as before P14.
+    #[tokio::test]
+    async fn local_graph_edges_still_are() {
+        let (_dir, db) = graph_db().await;
+        let pool = db.pool();
+        edge(pool, "a", "b", "calls").await;
+        edge(pool, "ax-replica/peer-1/a", "ax-replica/peer-1/b", "calls").await;
+
+        let source = CodeRelationshipSource::new(pool.clone(), SourceOptions::default());
+        let records = served(&source).await;
+        assert_eq!(records.len(), 1);
+        let local = &records[0];
+        assert_eq!(local.id, "a|calls|b");
+        assert_eq!(local.statement, "`app::run` calls `app::Loader`");
+        assert_eq!(local.authority, Authority::Authoritative);
+        assert!(local.is_authoritative());
+        assert_eq!(
+            local.revision,
+            revision_hash(&[
+                ("id", "a|calls|b"),
+                ("source_key", "a"),
+                ("target_key", "b"),
+                ("source_name", "app::run"),
+                ("target_name", "app::Loader"),
+                ("kind", "calls"),
+            ])
+        );
+        assert_eq!(
+            source.revisions().await.expect("revisions"),
+            vec![(local.id.clone(), local.revision.clone())]
+        );
     }
 }

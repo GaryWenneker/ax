@@ -186,6 +186,10 @@ string_enum! {
         SourceRejected => "source_rejected",
         /// The source no longer appears in the source's id/revision listing.
         SourceMissing => "source_missing",
+        /// A replica-origin source no longer counts: this node's replication
+        /// lease expired, or the primary refused this node (P14 plan
+        /// decision 5). Ordinary replicated data is left as it is.
+        SourceRevoked => "source_revoked",
     }
 }
 

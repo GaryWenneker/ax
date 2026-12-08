@@ -10,9 +10,20 @@
 //!
 //! The local checkout path is recorded as an alias only. It is never the
 //! key, so moving a checkout keeps its knowledge.
+//!
+//! **Replication binding (P14 decisions 5 and 6).** The node process
+//! records which replication project this checkout is bound to
+//! (`ax_db::replication_binding`). Learned memory reads it with
+//! [`read_replica_binding`] only, and accepts it only while its offline
+//! identity and canonical root equal the current ones. The binding gives the
+//! [`ReplicaLease`]: once it is expired or refused, replica-origin sources
+//! no longer count and the records they supported are invalidated with
+//! `source_revoked` at the next run. The knowledge key stays the offline
+//! identity; the replication id is an alias of it.
 
 use std::path::{Path, PathBuf};
 
+use ax_db::replication_binding::{Binding, LeaseState};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
@@ -107,6 +118,115 @@ pub fn canonical_root(root: &Path) -> PathBuf {
     root.canonicalize().unwrap_or_else(|_| root.to_path_buf())
 }
 
+// ---- the replication binding, reader side (P14 decisions 5 and 6) ----
+
+/// Whether replica-origin sources (replicated memories, P14 decision 1)
+/// still count in learned memory, as this checkout's verified replication
+/// binding says (`ax_db::replication_binding`, decision 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplicaLease {
+    /// No binding for this checkout: none was ever written, or it was made
+    /// for another offline identity or root (a moved or copied checkout).
+    /// The lease does not apply (decision 5); replica-origin sources are
+    /// still never authoritative (decision 1).
+    #[default]
+    Unbound,
+    /// The last successful sync is younger than the lease and the primary
+    /// did not refuse this node after it.
+    Live,
+    /// The last successful sync is older than the lease, or there was none.
+    Expired,
+    /// The primary refused this node (HTTP 401 or 403) after its last
+    /// success. Takes effect at once, whatever the clock says.
+    Refused,
+}
+
+impl ReplicaLease {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReplicaLease::Unbound => "unbound",
+            ReplicaLease::Live => "live",
+            ReplicaLease::Expired => "expired",
+            ReplicaLease::Refused => "refused",
+        }
+    }
+
+    /// Whether replica-origin sources may still support records. `false`
+    /// detaches them with `source_revoked` at the next run.
+    pub fn admits_replica_sources(self) -> bool {
+        matches!(self, ReplicaLease::Unbound | ReplicaLease::Live)
+    }
+
+    /// The lease of `binding` (as [`ax_db::replication_binding::read`]
+    /// returned it) at `now_ms` for a lease of `lease_ms`.
+    pub fn of(binding: Option<&Binding>, now_ms: i64, lease_ms: i64) -> Self {
+        match binding.map(|binding| binding.lease(now_ms, lease_ms)) {
+            None => ReplicaLease::Unbound,
+            Some(LeaseState::Live) => ReplicaLease::Live,
+            Some(LeaseState::Expired) => ReplicaLease::Expired,
+            Some(LeaseState::Refused) => ReplicaLease::Refused,
+        }
+    }
+}
+
+/// This checkout's verified binding and its lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplicaBinding {
+    /// The binding, only when it was made for this checkout's offline
+    /// identity and canonical root.
+    pub binding: Option<Binding>,
+    pub lease: ReplicaLease,
+}
+
+/// Read this checkout's binding with `ax_db::replication_binding::read`
+/// (the only reader learned memory uses) and judge its lease at `now_ms`.
+///
+/// The offline identity is the store key when the key is one; otherwise
+/// it is read from `project_metadata` without creating it. The canonical
+/// root is the key's alias. Without either there is nothing to verify, so
+/// the checkout is unbound. Reads only: never creates the binding table.
+pub async fn read_replica_binding(
+    pool: &SqlitePool,
+    project: &ProjectKey,
+    lease_ms: i64,
+    now_ms: i64,
+) -> Result<ReplicaBinding> {
+    let identity = match project.source {
+        KeySource::OfflineIdentity => Some(project.key.clone()),
+        KeySource::Replication => stored_offline_identity(pool).await?,
+    };
+    let (Some(identity), Some(root)) = (identity, project.local_alias.as_deref()) else {
+        return Ok(ReplicaBinding {
+            binding: None,
+            lease: ReplicaLease::Unbound,
+        });
+    };
+    let binding = ax_db::replication_binding::read(pool, &identity, root)
+        .await
+        .map_err(|error| KnowledgeError::Storage(format!("replication binding: {error}")))?;
+    let lease = ReplicaLease::of(binding.as_ref(), now_ms, lease_ms);
+    Ok(ReplicaBinding { binding, lease })
+}
+
+/// The offline identity already stored in `project_metadata`, if any.
+/// Never writes.
+async fn stored_offline_identity(pool: &SqlitePool) -> Result<Option<String>> {
+    let table: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_metadata'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    if table.is_none() {
+        return Ok(None);
+    }
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM project_metadata WHERE key = 'offline_project_id'")
+            .fetch_optional(pool)
+            .await?;
+    Ok(value.filter(|value| usable(value)))
+}
+
 /// Resolve the key of the project whose `ax.db` is behind `pool`.
 ///
 /// `replication_id` is the id the server resolved for this project, if any
@@ -185,5 +305,310 @@ mod tests {
         }
         assert!(ProjectKey::new("", KeySource::Replication, None).is_err());
         assert!(ProjectKey::new(" a", KeySource::Replication, None).is_err());
+    }
+
+    // ---- the replica lease (P14 decisions 5 and 6) ----
+
+    use crate::config::StoreLimits;
+    use crate::model::{KnowledgeRecord, KnowledgeStatus, VerificationStatus};
+    use crate::sources::adapters::SourceOptions;
+    use crate::sources::memory::MemorySource;
+    use crate::sources::Source;
+    use crate::store::{KnowledgeStore, RecordFilter};
+    use crate::{consolidate, RunOptions};
+    use ax_db::replication_binding::{
+        write_refused, write_success, BindingRole, BindingTarget, DAY_MS,
+    };
+
+    const LEASE_MS: i64 = 30 * DAY_MS;
+    const BOUND_AT: i64 = 1_800_000_000_000;
+
+    /// A project `ax.db`, its key (offline identity, canonical root as the
+    /// alias), a knowledge store, one native and one replica memory.
+    struct Node {
+        _dir: tempfile::TempDir,
+        db: ax_db::Database,
+        key: ProjectKey,
+        store: KnowledgeStore,
+    }
+
+    async fn node() -> Node {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join(".ax")).expect("ax dir");
+        let db = ax_db::Database::open(&dir.path().join(".ax").join("ax.db"))
+            .await
+            .expect("open ax.db");
+        let key = resolve_project_key(db.pool(), None, dir.path())
+            .await
+            .expect("key");
+        assert_eq!(key.source, KeySource::OfflineIdentity);
+        let store =
+            KnowledgeStore::open_at(&dir.path().join("knowledge"), &key, StoreLimits::default())
+                .await
+                .expect("store");
+        for (id, source, title) in [
+            (
+                "m-native",
+                "manual",
+                "Use runtime SQLx queries, not compile-time macros",
+            ),
+            (
+                "replica:0a1b",
+                "ax-replica:cluster-1:project_a:node-1",
+                "The node snapshot keeps schema three with exactly four files",
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO memories
+                   (id, kind, title, body, tags, source, created_at, updated_at,
+                    status, enabled, trust_level, instruction_like, author)
+                 VALUES (?1, 'decision', ?2, '', '[]', ?3, 10, 10, 'active', 1, 'trusted', 0, '')",
+            )
+            .bind(id)
+            .bind(title)
+            .bind(source)
+            .execute(db.pool())
+            .await
+            .expect("memory");
+        }
+        Node {
+            _dir: dir,
+            db,
+            key,
+            store,
+        }
+    }
+
+    impl Node {
+        fn target(&self) -> BindingTarget {
+            BindingTarget {
+                cluster_id: "cluster-1".into(),
+                project_id: "project_a".into(),
+                node_id: "node-2".into(),
+                role: BindingRole::Replica,
+                offline_identity: self.key.key.clone(),
+                canonical_root: self.key.local_alias.clone().expect("alias"),
+            }
+        }
+
+        async fn lease_at(&self, now_ms: i64) -> ReplicaBinding {
+            read_replica_binding(self.db.pool(), &self.key, LEASE_MS, now_ms)
+                .await
+                .expect("binding")
+        }
+
+        /// One consolidation with the lease judged at `now_ms`.
+        async fn run_at(&self, now_ms: i64) -> ReplicaLease {
+            let lease = self.lease_at(now_ms).await.lease;
+            let sources: Vec<Box<dyn Source>> = vec![Box::new(MemorySource::new(
+                self.db.pool().clone(),
+                SourceOptions::default().with_replica_lease(lease),
+            ))];
+            consolidate(&self.store, &sources, RunOptions::default())
+                .await
+                .expect("consolidate");
+            lease
+        }
+
+        async fn record_of(&self, source_id: &str) -> KnowledgeRecord {
+            let qualified = format!("memory:{source_id}");
+            self.store
+                .records_unchecked(&RecordFilter {
+                    limit: 1000,
+                    ..RecordFilter::default()
+                })
+                .await
+                .expect("records")
+                .into_iter()
+                .find(|record| record.source_ids.contains(&qualified))
+                .unwrap_or_else(|| panic!("no record from {source_id}"))
+        }
+
+        async fn record_id_of(&self, source_id: &str) -> String {
+            self.record_of(source_id).await.knowledge_id
+        }
+
+        async fn record(&self, knowledge_id: &str) -> KnowledgeRecord {
+            self.store
+                .record_unchecked(knowledge_id)
+                .await
+                .expect("read")
+                .expect("record")
+        }
+    }
+
+    fn assert_live_unverified(record: &KnowledgeRecord) {
+        assert_eq!(record.status, KnowledgeStatus::Active);
+        assert!(record.statement.is_some());
+        assert_eq!(record.verification_status, VerificationStatus::Unverified);
+        assert!(!record.training_eligible);
+    }
+
+    fn assert_revoked(record: &KnowledgeRecord) {
+        assert_eq!(record.status, KnowledgeStatus::Invalidated);
+        assert_eq!(record.status_reason.as_deref(), Some("source_revoked"));
+        assert!(record.statement.is_none());
+        assert!(!record.training_eligible);
+    }
+
+    async fn assert_native_untouched(node: &Node) {
+        let native = node.record_of("m-native").await;
+        assert_eq!(native.status, KnowledgeStatus::Active);
+        assert_eq!(native.verification_status, VerificationStatus::Verified);
+        assert!(native.training_eligible);
+    }
+
+    #[test]
+    fn lease_states_follow_the_binding() {
+        assert_eq!(
+            ReplicaLease::of(None, BOUND_AT, LEASE_MS),
+            ReplicaLease::Unbound
+        );
+        assert_eq!(ReplicaLease::default(), ReplicaLease::Unbound);
+        assert!(ReplicaLease::Unbound.admits_replica_sources());
+        assert!(ReplicaLease::Live.admits_replica_sources());
+        assert!(!ReplicaLease::Expired.admits_replica_sources());
+        assert!(!ReplicaLease::Refused.admits_replica_sources());
+        let names: Vec<&str> = [
+            ReplicaLease::Unbound,
+            ReplicaLease::Live,
+            ReplicaLease::Expired,
+            ReplicaLease::Refused,
+        ]
+        .iter()
+        .map(|lease| lease.as_str())
+        .collect();
+        assert_eq!(names, ["unbound", "live", "expired", "refused"]);
+    }
+
+    /// Decision 5: within the lease a replica memory supports an unverified
+    /// record; once the last successful sync is older than the lease, the
+    /// next run invalidates it with `source_revoked`. Native knowledge and
+    /// the replicated memory row itself are untouched.
+    #[tokio::test]
+    async fn lease_expired_detaches_replica_sources_with_source_revoked() {
+        let node = node().await;
+        write_success(node.db.pool(), &node.target(), BOUND_AT)
+            .await
+            .expect("bind");
+
+        let live = node.lease_at(BOUND_AT + LEASE_MS - 1).await;
+        assert_eq!(live.lease, ReplicaLease::Live);
+        assert_eq!(
+            live.binding.as_ref().map(|b| b.project_id.as_str()),
+            Some("project_a")
+        );
+        assert_eq!(node.run_at(BOUND_AT + DAY_MS).await, ReplicaLease::Live);
+        let replica_record = node.record_id_of("replica:0a1b").await;
+        assert_live_unverified(&node.record(&replica_record).await);
+        assert_native_untouched(&node).await;
+
+        assert_eq!(
+            node.run_at(BOUND_AT + LEASE_MS).await,
+            ReplicaLease::Expired
+        );
+        assert_revoked(&node.record(&replica_record).await);
+        assert_native_untouched(&node).await;
+
+        // Ordinary replication is not touched: the memory row is still there.
+        let rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM memories WHERE id = 'replica:0a1b'")
+                .fetch_one(node.db.pool())
+                .await
+                .expect("count");
+        assert_eq!(rows, 1);
+    }
+
+    /// Decision 5: a refusal (HTTP 401 or 403) after a success ends the
+    /// lease at once, however young the success is.
+    #[tokio::test]
+    async fn refused_binding_detaches_at_once() {
+        let node = node().await;
+        write_success(node.db.pool(), &node.target(), BOUND_AT)
+            .await
+            .expect("bind");
+        assert_eq!(node.run_at(BOUND_AT + 1).await, ReplicaLease::Live);
+        let replica_record = node.record_id_of("replica:0a1b").await;
+        assert_live_unverified(&node.record(&replica_record).await);
+
+        write_refused(node.db.pool(), &node.target(), BOUND_AT + 2)
+            .await
+            .expect("refused");
+        assert_eq!(node.run_at(BOUND_AT + 3).await, ReplicaLease::Refused);
+        assert_revoked(&node.record(&replica_record).await);
+        assert_native_untouched(&node).await;
+    }
+
+    /// Decision 6: only a binding made for this offline identity and this
+    /// canonical root counts. With none (no table, another root, another
+    /// identity, no alias) the lease does not apply, and replica memories
+    /// stay unverified rather than revoked. Reading never creates the table.
+    #[tokio::test]
+    async fn unbound_or_moved_checkout_ignores_the_binding() {
+        let node = node().await;
+        let unbound = node.lease_at(BOUND_AT).await;
+        assert_eq!(unbound.lease, ReplicaLease::Unbound);
+        assert!(unbound.binding.is_none());
+        let table: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ax_replica_binding'",
+        )
+        .fetch_optional(node.db.pool())
+        .await
+        .expect("schema");
+        assert!(table.is_none(), "a read never creates the binding table");
+
+        // A refused binding of the same identity at another root: the
+        // checkout was moved or copied, so it is not bound here.
+        let moved = BindingTarget {
+            canonical_root: "/somewhere/else".into(),
+            ..node.target()
+        };
+        write_refused(node.db.pool(), &moved, BOUND_AT)
+            .await
+            .expect("refused elsewhere");
+        let read = node.lease_at(BOUND_AT + 1).await;
+        assert_eq!(read.lease, ReplicaLease::Unbound);
+        assert!(read.binding.is_none());
+
+        assert_eq!(node.run_at(BOUND_AT + 1).await, ReplicaLease::Unbound);
+        let replica = node.record_of("replica:0a1b").await;
+        assert_live_unverified(&replica);
+        assert_native_untouched(&node).await;
+
+        // Another identity's binding does not count for this one.
+        let other = ProjectKey::new(
+            "another-identity",
+            KeySource::OfflineIdentity,
+            node.key.local_alias.clone(),
+        )
+        .expect("key");
+        let foreign = read_replica_binding(node.db.pool(), &other, LEASE_MS, BOUND_AT)
+            .await
+            .expect("read");
+        assert_eq!(foreign.lease, ReplicaLease::Unbound);
+
+        // Without the canonical root there is nothing to verify against.
+        let no_alias =
+            ProjectKey::new(node.key.key.clone(), KeySource::OfflineIdentity, None).expect("key");
+        let read = read_replica_binding(node.db.pool(), &no_alias, LEASE_MS, BOUND_AT)
+            .await
+            .expect("read");
+        assert_eq!(read.lease, ReplicaLease::Unbound);
+
+        // A replication-keyed store reads the stored offline identity, so
+        // the binding of this checkout still applies to it.
+        write_refused(node.db.pool(), &node.target(), BOUND_AT + 2)
+            .await
+            .expect("refused here");
+        let by_replication_id = ProjectKey::new(
+            "project_a",
+            KeySource::Replication,
+            node.key.local_alias.clone(),
+        )
+        .expect("key");
+        let read = read_replica_binding(node.db.pool(), &by_replication_id, LEASE_MS, BOUND_AT + 3)
+            .await
+            .expect("read");
+        assert_eq!(read.lease, ReplicaLease::Refused);
     }
 }

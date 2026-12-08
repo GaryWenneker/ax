@@ -75,6 +75,10 @@ pub enum Authority {
     Unverified,
     /// Rejected by a person or by policy. Derived records are invalidated.
     Rejected,
+    /// A replica-origin source whose replication lease ended: it expired, or
+    /// the primary refused this node (P14 plan decision 5). Derived records
+    /// are invalidated with `source_revoked`.
+    Revoked,
 }
 
 /// Who may read a source (F105: project-level, plus private/local tags).

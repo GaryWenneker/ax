@@ -21,6 +21,10 @@
 //! | `batchSize` | 200 | Source rows per transaction during a run. |
 //!
 //! The values are starting points (spec §6.2) to validate against real use.
+//!
+//! **Replica lease (P14 decision 5).** `learnedMemory.replication.leaseDays`
+//! (default 30, 0 to 3650): the machine sets it, the project may only
+//! shorten it; see [`ReplicationLimits`].
 
 use std::path::{Path, PathBuf};
 
@@ -243,6 +247,128 @@ pub fn load_limits(machine: Option<&Path>, root: &Path) -> LoadedLimits {
     let machine_value = machine.and_then(|path| read_document(path, "config.json", &mut warnings));
     let project_value = read_document(&root.join("ax.json"), "ax.json", &mut warnings);
     let mut loaded = resolve_limits(machine_value.as_ref(), project_value.as_ref());
+    warnings.append(&mut loaded.warnings);
+    loaded.warnings = warnings;
+    loaded
+}
+
+// ---- replication lease (P14 decision 5) ----
+//
+// Under `learnedMemory.replication` of the same two files (camelCase).
+//
+// | Key | Default | Meaning |
+// |---|---|---|
+// | `leaseDays` | 30 | Days after this node's last successful sync with its primary during which replica-origin sources (replicated memories) still count in learned memory. After it, or at once when the primary refused this node, the next run invalidates what they supported (`source_revoked`). 0 to 3650; 0 means replica-origin sources never count. |
+//
+// The machine sets it; the project may only shorten it (ADR-007). A value
+// of the wrong type or out of range is ignored with a warning. Learned
+// memory only: ordinary replicated memories, graphs and logs are not
+// affected.
+
+/// Default `leaseDays`.
+pub const DEFAULT_LEASE_DAYS: u64 = 30;
+/// Largest accepted `leaseDays` (ten years).
+pub const MAX_LEASE_DAYS: u64 = 3650;
+
+/// The replica lease of learned memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplicationLimits {
+    pub lease_days: u64,
+}
+
+impl Default for ReplicationLimits {
+    fn default() -> Self {
+        Self {
+            lease_days: DEFAULT_LEASE_DAYS,
+        }
+    }
+}
+
+impl ReplicationLimits {
+    /// The lease in milliseconds.
+    pub fn lease_ms(&self) -> i64 {
+        let days = i64::try_from(self.lease_days).unwrap_or(i64::MAX);
+        days.saturating_mul(ax_db::replication_binding::DAY_MS)
+    }
+}
+
+/// Replication limits and what was ignored on the way.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LoadedReplicationLimits {
+    pub limits: ReplicationLimits,
+    pub warnings: Vec<String>,
+}
+
+fn apply_replication_limits(
+    limits: &mut ReplicationLimits,
+    value: &Value,
+    label: &str,
+    project: bool,
+    warnings: &mut Vec<String>,
+) {
+    let Some(replication) = value.get(LIMITS_KEY).and_then(|v| v.get("replication")) else {
+        return;
+    };
+    let Some(object) = replication.as_object() else {
+        warnings.push(format!(
+            "{label}: {LIMITS_KEY}.replication is not an object; ignored"
+        ));
+        return;
+    };
+    let Some(value) = object.get("leaseDays") else {
+        return;
+    };
+    let Some(days) = value.as_u64().filter(|days| *days <= MAX_LEASE_DAYS) else {
+        warnings.push(format!(
+            "{label}: {LIMITS_KEY}.replication.leaseDays must be an integer from 0 to {MAX_LEASE_DAYS}; ignored"
+        ));
+        return;
+    };
+    if project && days > limits.lease_days {
+        warnings.push(format!(
+            "{label}: {LIMITS_KEY}.replication.leaseDays would lengthen the machine's lease; ignored"
+        ));
+    } else {
+        limits.lease_days = days;
+    }
+}
+
+/// Combine the machine's and the project's whole config documents into the
+/// replication lease. Pure. The project may only shorten it.
+pub fn resolve_replication_limits(
+    machine: Option<&Value>,
+    project: Option<&Value>,
+) -> LoadedReplicationLimits {
+    let mut loaded = LoadedReplicationLimits::default();
+    if let Some(value) = machine {
+        apply_replication_limits(
+            &mut loaded.limits,
+            value,
+            "config.json",
+            false,
+            &mut loaded.warnings,
+        );
+    }
+    if let Some(value) = project {
+        apply_replication_limits(
+            &mut loaded.limits,
+            value,
+            "ax.json",
+            true,
+            &mut loaded.warnings,
+        );
+    }
+    loaded
+}
+
+/// Read the replication lease from `machine` and `<root>/ax.json`. Reads
+/// only; an unusable file is skipped with a warning, so an unusable project
+/// file leaves the machine's lease in force.
+pub fn load_replication_limits(machine: Option<&Path>, root: &Path) -> LoadedReplicationLimits {
+    let mut warnings = Vec::new();
+    let machine_value = machine.and_then(|path| read_document(path, "config.json", &mut warnings));
+    let project_value = read_document(&root.join("ax.json"), "ax.json", &mut warnings);
+    let mut loaded = resolve_replication_limits(machine_value.as_ref(), project_value.as_ref());
     warnings.append(&mut loaded.warnings);
     loaded.warnings = warnings;
     loaded
@@ -558,6 +684,70 @@ mod tests {
         );
         assert_eq!(loaded.warnings.len(), 2, "{:?}", loaded.warnings);
         assert_eq!(StoreLimits::default().retention_ms(), 90 * 86_400_000);
+    }
+
+    /// P14 decision 5 (ADR-007): the machine sets the lease, the project may
+    /// only shorten it, and bad values keep the previous one.
+    #[test]
+    fn project_may_only_shorten_the_lease() {
+        let loaded = resolve_replication_limits(None, None);
+        assert_eq!(loaded.limits.lease_days, DEFAULT_LEASE_DAYS);
+        assert_eq!(loaded.limits.lease_ms(), 30 * 86_400_000);
+        assert!(loaded.warnings.is_empty());
+
+        let machine = json!({ "learnedMemory": { "replication": { "leaseDays": 10 } } });
+        let longer = json!({ "learnedMemory": { "replication": { "leaseDays": 60 } } });
+        let loaded = resolve_replication_limits(Some(&machine), Some(&longer));
+        assert_eq!(loaded.limits.lease_days, 10);
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+
+        let shorter = json!({ "learnedMemory": { "replication": { "leaseDays": 3 } } });
+        let loaded = resolve_replication_limits(Some(&machine), Some(&shorter));
+        assert_eq!(loaded.limits.lease_days, 3);
+        assert!(loaded.warnings.is_empty());
+
+        // Without a machine value the project may still shorten the default.
+        let loaded = resolve_replication_limits(None, Some(&shorter));
+        assert_eq!(loaded.limits.lease_days, 3);
+        let loaded = resolve_replication_limits(None, Some(&longer));
+        assert_eq!(loaded.limits.lease_days, DEFAULT_LEASE_DAYS);
+        assert_eq!(loaded.warnings.len(), 1);
+
+        // The machine may lengthen it up to the bound; 0 is allowed.
+        let long = json!({ "learnedMemory": { "replication": { "leaseDays": 365 } } });
+        assert_eq!(
+            resolve_replication_limits(Some(&long), None)
+                .limits
+                .lease_days,
+            365
+        );
+        let zero = json!({ "learnedMemory": { "replication": { "leaseDays": 0 } } });
+        assert_eq!(
+            resolve_replication_limits(Some(&zero), None)
+                .limits
+                .lease_days,
+            0
+        );
+
+        for bad in [
+            json!({ "learnedMemory": { "replication": { "leaseDays": "x" } } }),
+            json!({ "learnedMemory": { "replication": { "leaseDays": -1 } } }),
+            json!({ "learnedMemory": { "replication": { "leaseDays": MAX_LEASE_DAYS + 1 } } }),
+            json!({ "learnedMemory": { "replication": 7 } }),
+        ] {
+            let loaded = resolve_replication_limits(Some(&bad), None);
+            assert_eq!(loaded.limits.lease_days, DEFAULT_LEASE_DAYS, "{bad}");
+            assert_eq!(loaded.warnings.len(), 1, "{bad}");
+        }
+
+        // From files, with a broken project file leaving the machine's lease.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let machine_path = dir.path().join("config.json");
+        write(&machine_path, &machine);
+        std::fs::write(dir.path().join("ax.json"), b"{ not json").expect("write");
+        let loaded = load_replication_limits(Some(machine_path.as_path()), dir.path());
+        assert_eq!(loaded.limits.lease_days, 10);
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
     }
 
     #[test]
