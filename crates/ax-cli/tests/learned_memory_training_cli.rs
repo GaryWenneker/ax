@@ -131,7 +131,9 @@ fn sh_stub(home: &Path) -> Vec<String> {
             "printf '%s\\n' '{\"type\":\"hello\",\"protocol_version\":1,\"runtime\":\"sh-stub\",\"runtime_version\":\"1\",\"methods\":[\"lora\"]}'\n",
             "printf 'checkpoint' > checkpoints/step-1\n",
             "printf '%s\\n' '{\"type\":\"checkpoint\",\"step\":1,\"path\":\"step-1\"}'\n",
-            "printf 'adapter' > output/adapter.bin\n",
+            // A valid safetensors file (P14-R05 checks the content): the
+            // 8-byte little-endian header length 2, then the header `{}`.
+            "printf '\\002\\000\\000\\000\\000\\000\\000\\000{}' > output/adapter.bin\n",
             "printf '%s\\n' '{\"type\":\"artifact\",\"path\":\"adapter.bin\",\"format\":\"safetensors\"}'\n",
             "printf '%s\\n' '{\"type\":\"done\",\"steps\":1}'\n",
         ),

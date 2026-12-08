@@ -49,6 +49,12 @@
 //! | F02 one job per machine | `one_training_job_runs_per_machine_across_projects` |
 //! | F03 revoked datasets lose their job files | `a_revoked_dataset_loses_the_files_of_its_finished_jobs` |
 //! | SV-F03 artifact format allow-list | `an_artifact_format_off_the_allow_list_fails_packaging` |
+//!
+//! Round P14-R05 adds:
+//!
+//! | Finding | Test |
+//! |---|---|
+//! | P14-F07 adapter content checked against its format | `a_pickle_labelled_safetensors_fails_packaging` |
 //! | F07/F08 closed error codes and metric names | `error_codes_and_metric_names_are_closed_sets` |
 //! | F18 marker scan in recovery | `recovery_kills_marked_processes_whose_leader_is_gone` |
 //!
@@ -669,12 +675,16 @@ fn entry_names(dir: &Path) -> Vec<String> {
 }
 
 /// The stub's artifact: the request it got, its environment names, TMPDIR.
+/// The artifact is a `safetensors` file; the document is its header.
 fn artifact_document(store: &JobStore, job_id: &str) -> Value {
     let path = store
         .output_dir(job_id)
         .expect("output dir")
         .join("adapter.bin");
-    serde_json::from_slice(&std::fs::read(path).expect("artifact")).expect("artifact JSON")
+    let bytes = std::fs::read(path).expect("artifact");
+    let length: [u8; 8] = bytes[..8].try_into().expect("header length");
+    let end = 8 + usize::try_from(u64::from_le_bytes(length)).expect("length");
+    serde_json::from_slice(&bytes[8..end]).expect("artifact header JSON")
 }
 
 fn assert_failed(outcome: &JobOutcome, reason: FailureReason) {
@@ -2152,6 +2162,33 @@ async fn an_artifact_format_off_the_allow_list_fails_packaging() {
     );
     let job_dir = store.job_dir(&outcome.record.job_id).expect("job dir");
     assert!(!job_dir.join("output").exists());
+    store.close().await;
+}
+
+/// P14-R05 (P14-F07): a pickle the trainer reports as `safetensors` is
+/// refused by the content check; no manifest is written.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pickle_labelled_safetensors_fails_packaging() {
+    let world = World::new().await;
+    let store = world.store().await;
+    let outcome = run_job(
+        &store,
+        &world.gate(),
+        &world.datasets(),
+        &world.request(46),
+        &options("pickle_as_safetensors"),
+        &RunHooks::default(),
+    )
+    .await
+    .expect("the job runs");
+    assert_failed(&outcome, FailureReason::PackagingFailed);
+    let error = outcome.record.error.clone().expect("an error text");
+    assert!(error.contains("executable payload"), "{error}");
+    let output = store
+        .output_dir(&outcome.record.job_id)
+        .expect("output dir");
+    assert!(!output.join("adapter.json").exists());
     store.close().await;
 }
 

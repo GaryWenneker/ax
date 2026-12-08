@@ -53,6 +53,22 @@
 //! the MCP tool uses, always runs with [`RunOptions::default`], so no
 //! remote caller can set it.
 //!
+//! **Replica refusal** (P14-R05, plan decision 10, OD-37 answer 7).
+//! [`refuse_on_replica`] is the pure rule the surfaces apply to `train`
+//! (and its dry run) before anything else: a Replica is refused
+//! `prohibited`, and so is a node whose role cannot be read or is not a
+//! known role (fail closed, as the orchestrator's `require_primary`). The
+//! surfaces read `local_replication_status.role` from the machine store
+//! and pass it through [`role_for_refusal`]. `consolidate`, `dataset_build`
+//! and reads stay allowed on a Replica: they use this node's own store.
+//!
+//! **Adapter revocation** (P14-R05, plan decisions 4 and 9).
+//! [`revoked_dataset_versions_in`] lists the datasets revoked on disk and
+//! [`revoke_adapters_in`] marks the draft adapters trained on them
+//! (`revocation.json`); together they are the adapter step of `sweep`,
+//! which the surface passes to the knowledge layer, so ax-knowledge keeps
+//! no ax-training dependency. Ids and counts only.
+//!
 //! **No local paths for remote callers.** Results that carry a local path
 //! name it in a `*_path` field (or, for the dry run, inside the request),
 //! which the MCP surface removes for remote callers. Job records, events,
@@ -87,6 +103,7 @@ use crate::hardware::{self, HardwareReport, MethodSupport};
 use crate::jobs::model::{is_job_id, JobEvent, JobEventKind, JobRecord, JobSpec, JobState};
 use crate::jobs::store::{JobFilter, JobStore, CHECKPOINTS_DIR, DB_FILE, JOBS_DIR, OUTPUT_DIR};
 use crate::models;
+use crate::package::{revoke_adapters_for, AdapterRevocationReport};
 use crate::protocol::{
     DatasetInputs, Hyperparameters, RequestLimits, TrainRequest, TrainingMethod, PROTOCOL_VERSION,
 };
@@ -1037,6 +1054,96 @@ pub async fn feasibility_in(
     Ok(result)
 }
 
+// ---- replica refusal (P14-R05, plan decision 10) ----
+
+/// `local_replication_status.role` of a Replica.
+pub const REPLICA_ROLE: &str = "replica";
+/// `local_replication_status.role` of a Primary.
+pub const PRIMARY_ROLE: &str = "primary";
+/// The role [`role_for_refusal`] gives a machine with no replication set
+/// up (no `local_replication_status` row).
+pub const STANDALONE_ROLE: &str = "standalone";
+/// The refusal on a Replica.
+pub const REPLICA_REFUSAL_TEXT: &str =
+    "this node is a Replica: training runs only on a Primary or a node without replication";
+/// The refusal when the role cannot be read or is not known.
+pub const ROLE_UNKNOWN_TEXT: &str =
+    "the replication role of this node cannot be read; training is refused until it can";
+
+/// The rule of plan decision 10: `Ok` only for a node proven not to be a
+/// Replica, that is [`PRIMARY_ROLE`] or [`STANDALONE_ROLE`] (ASCII case
+/// and surrounding spaces ignored). [`REPLICA_ROLE`] is `prohibited`
+/// ([`REPLICA_REFUSAL_TEXT`]); `None` (the role could not be read) and any
+/// other text are `prohibited` too ([`ROLE_UNKNOWN_TEXT`], fail closed).
+pub fn refuse_on_replica(role: Option<&str>) -> Result<()> {
+    let Some(role) = role.map(str::trim) else {
+        return Err(TrainingError::Prohibited(ROLE_UNKNOWN_TEXT.into()));
+    };
+    if role.eq_ignore_ascii_case(REPLICA_ROLE) {
+        return Err(TrainingError::Prohibited(REPLICA_REFUSAL_TEXT.into()));
+    }
+    if role.eq_ignore_ascii_case(PRIMARY_ROLE) || role.eq_ignore_ascii_case(STANDALONE_ROLE) {
+        return Ok(());
+    }
+    Err(TrainingError::Prohibited(ROLE_UNKNOWN_TEXT.into()))
+}
+
+/// The argument of [`refuse_on_replica`] from a read of this machine's
+/// replication role (for example `ax_global_db::access::
+/// local_replication_status(pool).await.map(|row| row.map(|row| row.role))`):
+/// a role is itself, no row (no replication set up) is [`STANDALONE_ROLE`],
+/// and a read error is `None` (refused).
+pub fn role_for_refusal<E>(read: std::result::Result<Option<String>, E>) -> Option<String> {
+    match read {
+        Ok(Some(role)) => Some(role),
+        Ok(None) => Some(STANDALONE_ROLE.to_string()),
+        Err(_) => None,
+    }
+}
+
+// ---- adapter revocation (P14-R05, plan decisions 4 and 9) ----
+
+/// The dataset versions of `key` that are revoked on disk (manifest kept,
+/// train items gone: the P07 revocation), sorted. A project without a
+/// datasets directory has none.
+pub fn revoked_dataset_versions_in(
+    locations: &Locations,
+    key: &ProjectKey,
+) -> Result<BTreeSet<String>> {
+    let datasets_dir = project_dir(locations, key)?.join(DATASETS_DIR);
+    let entries = match std::fs::read_dir(&datasets_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut revoked = BTreeSet::new();
+    for entry in entries {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if is_dataset_version(&name)
+            && crate::runner::recover::dataset_revoked_on_disk(&datasets_dir, &name)
+        {
+            revoked.insert(name);
+        }
+    }
+    Ok(revoked)
+}
+
+/// Mark the draft adapters of `key` trained on one of `datasets` revoked
+/// (`revocation.json`, [`crate::package::revoke_adapters_for`]); with
+/// `dry_run`, only count them. The surface has checked the admin grant.
+pub fn revoke_adapters_in(
+    locations: &Locations,
+    key: &ProjectKey,
+    datasets: &BTreeSet<String>,
+    dry_run: bool,
+) -> Result<AdapterRevocationReport> {
+    let jobs_dir = project_dir(locations, key)?.join(JOBS_DIR);
+    revoke_adapters_for(&jobs_dir, datasets, ax_knowledge::model::now_ms(), dry_run)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1373,5 +1480,66 @@ mod tests {
             require_read(&caller).expect_err("no").code(),
             "unauthorised"
         );
+    }
+
+    /// P14-R05 (plan decision 10, OD-37 answer 7).
+    #[test]
+    fn replica_role_refuses_training_and_unknown_role_fails_closed() {
+        for role in ["primary", "Primary", " primary ", "standalone"] {
+            refuse_on_replica(Some(role)).expect(role);
+        }
+        for role in ["replica", "REPLICA", " replica\n"] {
+            let error = refuse_on_replica(Some(role)).expect_err(role);
+            assert_eq!(error.code(), "prohibited");
+            assert_eq!(error.message(), REPLICA_REFUSAL_TEXT);
+        }
+        for role in [None, Some(""), Some("secondary"), Some("replica-ish")] {
+            let error = refuse_on_replica(role).expect_err("unknown");
+            assert_eq!(error.code(), "prohibited", "{role:?}");
+            assert_eq!(error.message(), ROLE_UNKNOWN_TEXT, "{role:?}");
+        }
+        // From a read of the machine store.
+        let read = |result: std::result::Result<Option<String>, String>| {
+            refuse_on_replica(role_for_refusal(result).as_deref())
+        };
+        assert!(read(Ok(None)).is_ok(), "no replication set up");
+        assert!(read(Ok(Some("primary".into()))).is_ok());
+        assert!(read(Ok(Some("replica".into()))).is_err());
+        assert!(read(Err("database is locked".into())).is_err());
+    }
+
+    #[test]
+    fn revoked_datasets_are_found_on_disk_and_their_adapters_marked() {
+        use ax_knowledge::dataset::manifest::{ITEMS_FILE, MANIFEST_FILE};
+        let home = tempfile::tempdir().expect("home");
+        let locations = locations(home.path(), None);
+        let key = ProjectKey::new("proj-r05", KeySource::OfflineIdentity, None).expect("key");
+        assert!(revoked_dataset_versions_in(&locations, &key)
+            .expect("none yet")
+            .is_empty());
+        let datasets = project_dir(&locations, &key)
+            .expect("dir")
+            .join(DATASETS_DIR);
+        let train = ax_knowledge::Partition::Train.as_str();
+        for (c, items) in [('a', false), ('b', true)] {
+            let dir = datasets.join(version(c));
+            std::fs::create_dir_all(dir.join(train)).expect("dirs");
+            std::fs::write(dir.join(MANIFEST_FILE), b"{}").expect("manifest");
+            if items {
+                std::fs::write(dir.join(train).join(ITEMS_FILE), b"").expect("items");
+            }
+        }
+        std::fs::create_dir_all(datasets.join("not-a-dataset")).expect("other");
+        let revoked = revoked_dataset_versions_in(&locations, &key).expect("revoked");
+        assert_eq!(revoked, BTreeSet::from([version('a')]));
+        // No jobs yet: nothing to mark.
+        let report = revoke_adapters_in(&locations, &key, &revoked, false).expect("sweep");
+        assert!(report.revoked.is_empty() && !report.dry_run);
+        // Without a home there is nowhere to look.
+        let homeless = Locations {
+            machine_config: None,
+            learned_memory_root: None,
+        };
+        assert!(revoke_adapters_in(&homeless, &key, &revoked, true).is_err());
     }
 }

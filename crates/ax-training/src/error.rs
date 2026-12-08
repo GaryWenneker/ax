@@ -1,6 +1,10 @@
 //! Errors of the training layer. The codes are the ones
 //! `ax_knowledge::KnowledgeError` uses, so the surfaces (P08-R04) map both
-//! the same way (ADR-002 taxonomy).
+//! the same way (ADR-002 taxonomy), plus `revoked` (P14-R05): a draft
+//! adapter whose dataset was revoked is refused on read. Only
+//! [`crate::package::read_adapter_manifest`] returns it, and no surface
+//! reads adapters yet; a surface that does maps it as `prohibited`
+//! ([`TrainingError::surface_code`]).
 
 use std::fmt;
 
@@ -30,6 +34,8 @@ pub enum TrainingError {
     Busy(String),
     /// A configured limit would be exceeded.
     Quota(String),
+    /// The adapter carries a revocation marker (P14-R05, plan decision 9).
+    Revoked(String),
     /// SQLite failed.
     Storage(String),
     /// The file system or a process failed.
@@ -46,8 +52,19 @@ impl TrainingError {
             TrainingError::NotFound(_) => "not_found",
             TrainingError::Busy(_) => "busy",
             TrainingError::Quota(_) => "quota",
+            TrainingError::Revoked(_) => "revoked",
             TrainingError::Storage(_) => "storage",
             TrainingError::Io(_) => "io",
+        }
+    }
+
+    /// The code in the knowledge layer's set, for surfaces that map codes
+    /// with `ErrorCode::from_knowledge_code`: `revoked` is `prohibited`
+    /// (the adapter may not be used); every other code is itself.
+    pub fn surface_code(&self) -> &'static str {
+        match self {
+            TrainingError::Revoked(_) => "prohibited",
+            other => other.code(),
         }
     }
 
@@ -60,6 +77,7 @@ impl TrainingError {
             | TrainingError::NotFound(m)
             | TrainingError::Busy(m)
             | TrainingError::Quota(m)
+            | TrainingError::Revoked(m)
             | TrainingError::Storage(m)
             | TrainingError::Io(m) => m,
         }
@@ -149,5 +167,15 @@ mod tests {
         let busy = TrainingError::from(AxError::LockUnavailable("/secret/path/ax.lock".into()));
         assert_eq!(busy.code(), "busy");
         assert!(!busy.to_string().contains("/secret"));
+    }
+
+    #[test]
+    fn revoked_is_its_own_code_and_surfaces_as_prohibited() {
+        let revoked = TrainingError::Revoked("the adapter is revoked".into());
+        assert_eq!(revoked.code(), "revoked");
+        assert_eq!(revoked.surface_code(), "prohibited");
+        assert_eq!(revoked.message(), "the adapter is revoked");
+        let busy = TrainingError::Busy("x".into());
+        assert_eq!(busy.surface_code(), busy.code());
     }
 }

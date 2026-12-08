@@ -5,6 +5,15 @@
 //! replicated, not under git, not in the project `ax.db`.
 //!
 //! - Directories are created 0700 and the database file is 0600 on Unix.
+//!   The file is created 0600 before SQLite opens it, so SQLite gives its
+//!   `-wal` and `-shm` files the same mode; an existing file and its
+//!   `-wal`/`-shm` are set to 0600 on open (P14-R05, as the knowledge
+//!   stores in P14-R03). The run and machine lock files (`ax.lock`) are
+//!   created 0600 too.
+//! - **`secure_delete`** (P14-R05, finding F06): every writing connection
+//!   sets `PRAGMA secure_delete = ON`, so SQLite overwrites the content of
+//!   deleted rows with zeros instead of leaving it in free pages. It does
+//!   not scrub copies already in the WAL or in backups.
 //! - Every write is one `BEGIN IMMEDIATE` transaction that changes the job
 //!   row and appends to `job_events` together; the events table is
 //!   append-only (triggers).
@@ -105,18 +114,62 @@ pub(crate) fn make_private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Create `path` 0600 when it does not exist, and set it to 0600 (Unix).
+/// Creating it first makes SQLite give the `-wal` and `-shm` files the
+/// same mode.
 #[cfg(unix)]
 fn make_private_file(path: &Path) -> Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if !path.exists() {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+/// Set the `-wal` and `-shm` files of the database at `db_path` to 0600
+/// when they exist (Unix): a store created before P14 may have left them
+/// with the default mode.
+#[cfg(unix)]
+fn make_private_sidecars(db_path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    if path.exists() {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    for suffix in ["-wal", "-shm"] {
+        let mut name = db_path.as_os_str().to_os_string();
+        name.push(suffix);
+        let path = PathBuf::from(name);
+        if path.is_file() {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
     }
     Ok(())
 }
 
 #[cfg(not(unix))]
+fn make_private_sidecars(_db_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// The lock file `FileLock::new(dir)` uses.
+const LOCK_FILE: &str = "ax.lock";
+
+#[cfg(not(unix))]
 fn make_private_file(_path: &Path) -> Result<()> {
     Ok(())
+}
+
+/// The options of a writing connection: the workspace defaults plus
+/// `PRAGMA secure_delete = ON` (F06).
+fn writer_options(path: &Path) -> SqliteConnectOptions {
+    ax_db::connect_options(path, true).pragma("secure_delete", "ON")
 }
 
 fn corrupt(column: &str) -> TrainingError {
@@ -230,13 +283,16 @@ impl JobStore {
     pub async fn open_at(dir: &Path, project: &ProjectKey) -> Result<Self> {
         make_private_dir(dir)?;
         let path = dir.join(DB_FILE);
+        make_private_file(&path)?;
+        make_private_sidecars(&path)?;
         let pool = ax_db::with_busy_retry(|| {
             SqlitePoolOptions::new()
                 .max_connections(4)
-                .connect_with(ax_db::connect_options(&path, true))
+                .connect_with(writer_options(&path))
         })
         .await?;
         make_private_file(&path)?;
+        make_private_sidecars(&path)?;
         let store = Self {
             pool,
             dir: dir.to_path_buf(),
@@ -399,6 +455,7 @@ impl JobStore {
     /// Take the project's run lock without waiting. `busy` when another
     /// process holds it.
     pub async fn lock_run(&self) -> Result<RunLock> {
+        make_private_file(&self.dir.join(LOCK_FILE))?;
         let mut lock = FileLock::new(&self.dir);
         lock.acquire_wait_async(Duration::ZERO).await?;
         Ok(RunLock { lock })
@@ -425,6 +482,7 @@ impl JobStore {
     pub async fn lock_machine(&self) -> Result<MachineLock> {
         let dir = self.machine_lock_dir();
         make_private_dir(&dir)?;
+        make_private_file(&dir.join(LOCK_FILE))?;
         let mut lock = FileLock::new(&dir);
         match lock.acquire_wait_async(Duration::ZERO).await {
             Ok(()) => Ok(MachineLock { lock }),
@@ -1123,6 +1181,84 @@ mod tests {
 
     fn adapter_id() -> String {
         format!("adp_{}", "e".repeat(32))
+    }
+
+    /// P14-R05 (F06): every pooled writing connection zeroes deleted
+    /// content.
+    #[tokio::test]
+    async fn jobs_store_uses_secure_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir).await;
+        let mut connections = Vec::new();
+        for _ in 0..2 {
+            connections.push(store.pool().acquire().await.expect("connection"));
+        }
+        for connection in &mut connections {
+            let on: i64 = sqlx::query_scalar("PRAGMA secure_delete")
+                .fetch_one(&mut **connection)
+                .await
+                .expect("pragma");
+            assert_eq!(on, 1);
+        }
+        drop(connections);
+        store.close().await;
+    }
+
+    /// P14-R05: `jobs.db`, its `-wal` and `-shm` files and the lock files
+    /// are 0600, also when a store from before P14 left them wider.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn jobs_db_and_its_sidecars_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| {
+            std::fs::metadata(path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = store(&dir).await;
+        store.create(&spec()).await.expect("a write");
+        let db = store.db_path();
+        let sidecar = |suffix: &str| {
+            let mut name = db.as_os_str().to_os_string();
+            name.push(suffix);
+            PathBuf::from(name)
+        };
+        assert_eq!(mode(&db), 0o600);
+        for suffix in ["-wal", "-shm"] {
+            let path = sidecar(suffix);
+            if path.exists() {
+                assert_eq!(mode(&path), 0o600, "{suffix}");
+            }
+        }
+        let run = store.lock_run().await.expect("run lock");
+        assert_eq!(mode(&store.dir().join(LOCK_FILE)), 0o600);
+        run.release().expect("release");
+        let machine = store.lock_machine().await.expect("machine lock");
+        assert_eq!(mode(&store.machine_lock_dir().join(LOCK_FILE)), 0o600);
+        drop(machine);
+        store.close().await;
+
+        // Wider modes left by an older build are tightened on open.
+        for path in [db.clone(), sidecar("-wal"), sidecar("-shm")] {
+            if path.exists() {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+                    .expect("widen");
+            }
+        }
+        let again = super::JobStore::open_at(store.dir(), store.project())
+            .await
+            .expect("reopen");
+        assert_eq!(mode(&db), 0o600);
+        for suffix in ["-wal", "-shm"] {
+            let path = sidecar(suffix);
+            if path.exists() {
+                assert_eq!(mode(&path), 0o600, "{suffix} after reopen");
+            }
+        }
+        again.close().await;
     }
 
     #[tokio::test]

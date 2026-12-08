@@ -30,9 +30,26 @@
 //!   the trainer reports must be one of `safetensors`, `gguf` or `mlx`;
 //!   any other format is refused, and the runner fails the job as
 //!   `packaging_failed`.
+//! - **Content** ([`check_artifact_content`], P14-R05, plan decision 9,
+//!   finding F07). [`package_adapter`] also checks the declared format
+//!   against the bytes before the manifest is written: a `safetensors`
+//!   file starts with an 8-byte little-endian header length followed by a
+//!   JSON object; a `gguf` file starts with `GGUF`; an `mlx` directory
+//!   holds only `*.safetensors` files (each checked the same way, at least
+//!   one) and `*.json` files that parse. A pickle (`0x80` and a protocol
+//!   byte 2-5) or zip (`PK\x03\x04`) payload is refused by name. A failed
+//!   check fails packaging, so the job fails as `packaging_failed`.
+//! - **Revocation** (P14-R05, plan decision 9, finding F08).
+//!   [`revoke_adapters_for`] writes `revocation.json`
+//!   ([`REVOCATION_FILE`]) once beside the `adapter.json` of every draft
+//!   adapter trained on a revoked dataset; the write-once manifest is not
+//!   touched. [`read_adapter_manifest`] refuses an adapter with that
+//!   marker, or with the recovery sweep's
+//!   [`crate::runner::recover::ARTIFACT_REVOKED_FILE`], as `revoked`,
+//!   before it reads anything else.
 
-use std::collections::BTreeMap;
-use std::io::Write;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -59,6 +76,26 @@ pub const ADAPTER_FORMATS: &[&str] = &["safetensors", "gguf", "mlx"];
 /// Whether `format` is one of [`ADAPTER_FORMATS`] (exact match).
 pub fn is_allowed_adapter_format(format: &str) -> bool {
     ADAPTER_FORMATS.contains(&format)
+}
+
+/// File name of the revocation marker, beside `adapter.json`.
+pub const REVOCATION_FILE: &str = "revocation.json";
+/// Largest `safetensors` JSON header accepted (the format's own limit).
+pub const MAX_SAFETENSORS_HEADER_BYTES: u64 = 100 * 1024 * 1024;
+/// The first bytes of a `gguf` file.
+pub const GGUF_MAGIC: &[u8; 4] = b"GGUF";
+/// The first bytes of a zip archive (PyTorch `.pt`/`.bin` checkpoints are
+/// zipped pickles).
+pub const ZIP_MAGIC: &[u8; 4] = b"PK\x03\x04";
+/// The pickle `PROTO` opcode; a pickle of protocol 2-5 starts with it.
+pub const PICKLE_PROTO: u8 = 0x80;
+
+string_enum! {
+    /// Why a draft adapter was revoked.
+    pub enum RevocationReason {
+        /// The dataset it was trained on was revoked.
+        DatasetRevoked => "dataset_revoked",
+    }
 }
 
 string_enum! {
@@ -502,48 +539,57 @@ fn sync_dir(path: &Path) {
     }
 }
 
-/// Write `manifest` as `dir/adapter.json`, atomically (temporary file,
-/// flush, rename) and only once: `invalid` when it already exists or the
-/// manifest fails [`AdapterManifest::verify`]. Returns the path.
-pub fn write_adapter_manifest(dir: &Path, manifest: &AdapterManifest) -> Result<PathBuf> {
-    manifest.verify()?;
-    let target = dir.join(ADAPTER_MANIFEST_FILE);
-    if target.exists() {
-        return Err(invalid(
-            "adapter.json already exists; a manifest is never rewritten",
-        ));
+/// Create `dir/name` with `bytes`, atomically (temporary file, flush,
+/// rename) and only once. `Ok(false)` when it already exists.
+fn write_once(dir: &Path, name: &str, bytes: &[u8]) -> Result<bool> {
+    let target = dir.join(name);
+    if std::fs::symlink_metadata(&target).is_ok() {
+        return Ok(false);
     }
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
-    let temp = dir.join(format!(
-        ".{ADAPTER_MANIFEST_FILE}.tmp-{}-{nanos}",
-        std::process::id()
-    ));
-    let mut text = serde_json::to_vec_pretty(manifest)?;
-    text.push(b'\n');
-    if let Err(error) = write_new_file(&temp, &text) {
+    let temp = dir.join(format!(".{name}.tmp-{}-{nanos}", std::process::id()));
+    if let Err(error) = write_new_file(&temp, bytes) {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }
-    if target.exists() {
+    if std::fs::symlink_metadata(&target).is_ok() {
         let _ = std::fs::remove_file(&temp);
-        return Err(invalid(
-            "adapter.json already exists; a manifest is never rewritten",
-        ));
+        return Ok(false);
     }
     if let Err(error) = std::fs::rename(&temp, &target) {
         let _ = std::fs::remove_file(&temp);
         return Err(error.into());
     }
     sync_dir(dir);
-    Ok(target)
+    Ok(true)
 }
 
-/// Build the draft manifest of `input` and write it next to the artifact.
-/// Returns the manifest and its path.
+/// Write `manifest` as `dir/adapter.json`, atomically (temporary file,
+/// flush, rename) and only once: `invalid` when it already exists or the
+/// manifest fails [`AdapterManifest::verify`]. Returns the path.
+pub fn write_adapter_manifest(dir: &Path, manifest: &AdapterManifest) -> Result<PathBuf> {
+    manifest.verify()?;
+    let mut text = serde_json::to_vec_pretty(manifest)?;
+    text.push(b'\n');
+    if !write_once(dir, ADAPTER_MANIFEST_FILE, &text)? {
+        return Err(invalid(
+            "adapter.json already exists; a manifest is never rewritten",
+        ));
+    }
+    Ok(dir.join(ADAPTER_MANIFEST_FILE))
+}
+
+/// Check the artifact's content against its declared format
+/// ([`check_artifact_content`]), build the draft manifest of `input` and
+/// write it next to the artifact. Returns the manifest and its path.
 pub fn package_adapter(input: &AdapterInput) -> Result<(AdapterManifest, PathBuf)> {
+    if !input.artifact_path.is_absolute() {
+        return Err(invalid("the artifact path must be absolute"));
+    }
+    check_artifact_content(&input.artifact_path, &input.artifact_format)?;
     let manifest = AdapterManifest::draft(input)?;
     let dir = input
         .artifact_path
@@ -555,8 +601,15 @@ pub fn package_adapter(input: &AdapterInput) -> Result<(AdapterManifest, PathBuf
 
 /// Read `dir/adapter.json` and verify it: the document
 /// ([`AdapterManifest::verify`]) and the artifact's checksum and size.
-/// `not_found` when there is no manifest; `invalid` on any mismatch.
+/// `revoked` when the adapter carries a revocation marker
+/// ([`is_adapter_revoked`], checked first); `not_found` when there is no
+/// manifest; `invalid` on any mismatch.
 pub fn read_adapter_manifest(dir: &Path) -> Result<AdapterManifest> {
+    if is_adapter_revoked(dir) {
+        return Err(TrainingError::Revoked(
+            "the adapter is revoked: the dataset it was trained on was revoked".into(),
+        ));
+    }
     let path = dir.join(ADAPTER_MANIFEST_FILE);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -585,10 +638,316 @@ pub fn read_adapter_manifest(dir: &Path) -> Result<AdapterManifest> {
     Ok(manifest)
 }
 
+// ---- content check (P14-R05, plan decision 9) ----
+
+/// Whether `prefix` (the first bytes of a file) starts like an executable
+/// payload: a pickle of protocol 2-5 or a zip archive.
+pub fn is_executable_payload(prefix: &[u8]) -> bool {
+    let pickle = prefix.len() >= 2 && prefix[0] == PICKLE_PROTO && (2..=5).contains(&prefix[1]);
+    pickle || prefix.starts_with(ZIP_MAGIC)
+}
+
+/// The refusal for content that is not `format`. The text names the
+/// allow-listed format only, never file content or a path.
+fn not_format(prefix: &[u8], format: &str) -> TrainingError {
+    if is_executable_payload(prefix) {
+        invalid(format!(
+            "the artifact holds an executable payload (pickle or zip), not {format}"
+        ))
+    } else {
+        invalid(format!("the artifact content is not {format}"))
+    }
+}
+
+/// Open `path` if it is a regular file (not a symlink), with its size.
+fn open_regular(path: &Path, format: &str) -> Result<(std::fs::File, u64)> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        return Err(invalid(format!(
+            "a {format} artifact must be a regular file"
+        )));
+    }
+    let file = std::fs::File::open(path)?;
+    Ok((file, meta.len()))
+}
+
+/// Up to `n` first bytes of `file`.
+fn read_prefix(file: &mut std::fs::File, n: u64) -> Result<Vec<u8>> {
+    let mut prefix = Vec::new();
+    file.by_ref().take(n).read_to_end(&mut prefix)?;
+    Ok(prefix)
+}
+
+/// A `safetensors` file: an 8-byte little-endian header length `n`
+/// (1 <= `n` <= [`MAX_SAFETENSORS_HEADER_BYTES`], within the file), then
+/// `n` bytes that parse as one JSON object. The structure decides: a
+/// pickle or zip cannot pass it, and a real header length whose low byte
+/// is `0x80` is not mistaken for a pickle.
+fn check_safetensors(path: &Path) -> Result<()> {
+    const FORMAT: &str = "safetensors";
+    let (mut file, size) = open_regular(path, FORMAT)?;
+    let prefix = read_prefix(&mut file, 8)?;
+    let Ok(length) = <[u8; 8]>::try_from(prefix.as_slice()) else {
+        return Err(not_format(&prefix, FORMAT));
+    };
+    let length = u64::from_le_bytes(length);
+    if length == 0 || length > MAX_SAFETENSORS_HEADER_BYTES || length > size.saturating_sub(8) {
+        return Err(not_format(&prefix, FORMAT));
+    }
+    let mut header = Vec::new();
+    file.by_ref().take(length).read_to_end(&mut header)?;
+    match serde_json::from_slice::<serde_json::Value>(&header) {
+        Ok(serde_json::Value::Object(_)) => Ok(()),
+        _ => Err(not_format(&prefix, FORMAT)),
+    }
+}
+
+/// A `gguf` file: starts with [`GGUF_MAGIC`].
+fn check_gguf(path: &Path) -> Result<()> {
+    const FORMAT: &str = "gguf";
+    let (mut file, _) = open_regular(path, FORMAT)?;
+    let prefix = read_prefix(&mut file, 8)?;
+    if is_executable_payload(&prefix) || !prefix.starts_with(GGUF_MAGIC) {
+        return Err(not_format(&prefix, FORMAT));
+    }
+    Ok(())
+}
+
+/// A JSON file of an `mlx` adapter: no executable payload, and it parses.
+fn check_json(path: &Path) -> Result<()> {
+    const FORMAT: &str = "json";
+    let (mut file, _) = open_regular(path, FORMAT)?;
+    let prefix = read_prefix(&mut file, 8)?;
+    if is_executable_payload(&prefix) {
+        return Err(not_format(&prefix, FORMAT));
+    }
+    let file = std::fs::File::open(path)?;
+    serde_json::from_reader::<_, serde::de::IgnoredAny>(std::io::BufReader::new(file))
+        .map(|_| ())
+        .map_err(|_| not_format(&prefix, FORMAT))
+}
+
+/// An `mlx` adapter: a directory (no symlinks or special files) holding
+/// only `*.safetensors` files, at least one, each passing the
+/// `safetensors` check, and `*.json` files that parse.
+fn check_mlx(path: &Path) -> Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.file_type().is_dir() {
+        return Err(invalid("an mlx artifact must be a directory"));
+    }
+    let mut files = Vec::new();
+    collect_files(path, path, &mut files)?;
+    files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut weights = 0usize;
+    for (relative, file) in &files {
+        if relative.ends_with(".safetensors") {
+            check_safetensors(file)?;
+            weights += 1;
+        } else if relative.ends_with(".json") {
+            check_json(file)?;
+        } else {
+            return Err(invalid(
+                "an mlx artifact may hold only .safetensors and .json files",
+            ));
+        }
+    }
+    if weights == 0 {
+        return Err(invalid(
+            "an mlx artifact needs at least one .safetensors file",
+        ));
+    }
+    Ok(())
+}
+
+/// Check that the artifact at `path` is what `format` declares (see the
+/// module documentation). `invalid` for a format off the allow-list, for
+/// content that does not match, and for any pickle or zip payload.
+pub fn check_artifact_content(path: &Path, format: &str) -> Result<()> {
+    match format {
+        "safetensors" => check_safetensors(path),
+        "gguf" => check_gguf(path),
+        "mlx" => check_mlx(path),
+        _ => Err(invalid(format!(
+            "the artifact format is not one of {}",
+            ADAPTER_FORMATS.join(", ")
+        ))),
+    }
+}
+
+// ---- revocation (P14-R05, plan decision 9) ----
+
+/// The `revocation.json` document, written once beside `adapter.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdapterRevocation {
+    pub adapter_id: String,
+    pub reason: RevocationReason,
+    pub dataset_version: String,
+    pub revoked_at_ms: i64,
+}
+
+/// Whether the adapter in `dir` carries a revocation marker: this
+/// module's [`REVOCATION_FILE`] or the recovery sweep's
+/// [`crate::runner::recover::ARTIFACT_REVOKED_FILE`]. Any entry by either
+/// name counts, so a damaged marker still revokes (fail closed).
+pub fn is_adapter_revoked(dir: &Path) -> bool {
+    [
+        REVOCATION_FILE,
+        crate::runner::recover::ARTIFACT_REVOKED_FILE,
+    ]
+    .iter()
+    .any(|name| std::fs::symlink_metadata(dir.join(name)).is_ok())
+}
+
+/// Write `revocation` as `dir/revocation.json`, atomically and only once.
+/// `Ok(false)` when a marker is already there (it is never rewritten).
+pub fn write_revocation(dir: &Path, revocation: &AdapterRevocation) -> Result<bool> {
+    if !is_adapter_id(&revocation.adapter_id) {
+        return Err(invalid("not an adapter id"));
+    }
+    let mut text = serde_json::to_vec_pretty(revocation)?;
+    text.push(b'\n');
+    write_once(dir, REVOCATION_FILE, &text)
+}
+
+/// What [`revoke_adapters_for`] did. Ids and counts only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct AdapterRevocationReport {
+    /// Adapters newly marked revoked (or, in a dry run, that would be),
+    /// sorted.
+    pub revoked: Vec<String>,
+    /// Adapters of a listed dataset that were already marked.
+    pub already_revoked: usize,
+    /// Job outputs with an `adapter.json` that could not be read; left as
+    /// they are.
+    pub unreadable: usize,
+    pub dry_run: bool,
+}
+
+/// What an adapter's manifest says about its lineage.
+enum Lineage {
+    /// No `adapter.json`.
+    Missing,
+    /// The manifest cannot be read or lacks an id or dataset version.
+    Unreadable,
+    /// The adapter id and dataset version.
+    Found(String, String),
+}
+
+/// The adapter id and dataset version of the manifest in `output`, read
+/// loosely (no checksum: the artifact may already be deleted).
+fn adapter_lineage(output: &Path) -> Lineage {
+    let bytes = match std::fs::read(output.join(ADAPTER_MANIFEST_FILE)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Lineage::Missing,
+        Err(_) => return Lineage::Unreadable,
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Lineage::Unreadable;
+    };
+    match (
+        value["adapter_id"].as_str(),
+        value["dataset"]["dataset_version"].as_str(),
+    ) {
+        (Some(id), Some(version)) if is_adapter_id(id) => {
+            Lineage::Found(id.to_string(), version.to_string())
+        }
+        _ => Lineage::Unreadable,
+    }
+}
+
+/// Mark every draft adapter under `jobs_dir` (`<job id>/output/
+/// adapter.json`) whose dataset version is in `datasets` with
+/// `revocation.json` (reason `dataset_revoked`, `now_ms`). Adapters of
+/// other datasets are not touched; an existing marker is kept. With
+/// `dry_run`, nothing is written and the report says what would be. A
+/// missing `jobs_dir` has no adapters.
+pub fn revoke_adapters_for(
+    jobs_dir: &Path,
+    datasets: &BTreeSet<String>,
+    now_ms: i64,
+    dry_run: bool,
+) -> Result<AdapterRevocationReport> {
+    let mut report = AdapterRevocationReport {
+        dry_run,
+        ..AdapterRevocationReport::default()
+    };
+    if datasets.is_empty() {
+        return Ok(report);
+    }
+    let entries = match std::fs::read_dir(jobs_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(report),
+        Err(error) => return Err(error.into()),
+    };
+    let mut job_dirs = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let is_job = entry
+            .file_name()
+            .to_str()
+            .is_some_and(crate::jobs::model::is_job_id);
+        if is_job && entry.file_type()?.is_dir() {
+            job_dirs.push(entry.path());
+        }
+    }
+    job_dirs.sort();
+    for job_dir in job_dirs {
+        let output = job_dir.join(crate::jobs::store::OUTPUT_DIR);
+        let (adapter_id, dataset_version) = match adapter_lineage(&output) {
+            Lineage::Found(id, version) => (id, version),
+            Lineage::Missing => continue,
+            Lineage::Unreadable => {
+                report.unreadable += 1;
+                continue;
+            }
+        };
+        if !datasets.contains(&dataset_version) {
+            continue;
+        }
+        if std::fs::symlink_metadata(output.join(REVOCATION_FILE)).is_ok() {
+            report.already_revoked += 1;
+            continue;
+        }
+        if !dry_run {
+            let revocation = AdapterRevocation {
+                adapter_id: adapter_id.clone(),
+                reason: RevocationReason::DatasetRevoked,
+                dataset_version,
+                revoked_at_ms: now_ms,
+            };
+            if !write_revocation(&output, &revocation)? {
+                report.already_revoked += 1;
+                continue;
+            }
+        }
+        report.revoked.push(adapter_id);
+    }
+    report.revoked.sort();
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    /// A minimal valid `safetensors` file: the header length, a JSON
+    /// header naming one tensor, and its bytes.
+    fn safetensors_bytes(marker: &str) -> Vec<u8> {
+        let header = json!({
+            "__metadata__": {"marker": marker},
+            "w": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}
+        })
+        .to_string();
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(header.as_bytes());
+        bytes.extend_from_slice(&[0, 0, 128, 63]);
+        bytes
+    }
+
+    /// The start of a protocol-4 pickle (`PROTO 4`, `FRAME`, ...).
+    const PICKLE: &[u8] = b"\x80\x04\x95\x10\x00\x00\x00\x00\x00\x00\x00}\x94.";
 
     fn input(dir: &Path, artifact: PathBuf) -> AdapterInput {
         AdapterInput {
@@ -653,8 +1012,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let out = dir.path().join("output");
         std::fs::create_dir_all(out.join("adapter")).expect("dirs");
-        std::fs::write(out.join("adapter").join("weights.bin"), b"weights").expect("w");
-        let input = input(dir.path(), out.join("adapter"));
+        std::fs::write(
+            out.join("adapter").join("weights.safetensors"),
+            safetensors_bytes("w"),
+        )
+        .expect("w");
+        let mut input = input(dir.path(), out.join("adapter"));
+        input.artifact_format = "mlx".into();
         let (manifest, path) = package_adapter(&input).expect("package");
         assert_eq!(path, out.join(ADAPTER_MANIFEST_FILE));
         assert_eq!(manifest.state, AdapterState::Draft);
@@ -694,17 +1058,17 @@ mod tests {
         let out = dir.path().join("output");
         std::fs::create_dir_all(&out).expect("dir");
         let artifact = out.join("adapter.safetensors");
-        std::fs::write(&artifact, b"weights").expect("w");
+        std::fs::write(&artifact, safetensors_bytes("one")).expect("w");
         package_adapter(&input(dir.path(), artifact.clone())).expect("package");
         assert!(read_adapter_manifest(&out).is_ok());
 
         // The artifact changes.
-        std::fs::write(&artifact, b"WEIGHTS").expect("tamper");
+        std::fs::write(&artifact, safetensors_bytes("two")).expect("tamper");
         assert_eq!(
             read_adapter_manifest(&out).expect_err("artifact").code(),
             "invalid"
         );
-        std::fs::write(&artifact, b"weights").expect("restore");
+        std::fs::write(&artifact, safetensors_bytes("one")).expect("restore");
 
         let path = out.join(ADAPTER_MANIFEST_FILE);
         let original: Value =
@@ -764,5 +1128,317 @@ mod tests {
             ok.artifact_format = (*format).into();
             assert!(AdapterManifest::draft(&ok).is_ok(), "{format}");
         }
+    }
+
+    // ---- P14-R05: content check and revocation ----
+
+    fn write(path: &Path, bytes: &[u8]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("dirs");
+        }
+        std::fs::write(path, bytes).expect("write");
+    }
+
+    fn refused(path: &Path, format: &str) -> String {
+        let error = check_artifact_content(path, format).expect_err(format);
+        assert_eq!(error.code(), "invalid", "{error}");
+        error.message().to_string()
+    }
+
+    #[test]
+    fn pickle_labelled_safetensors_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("output");
+        let artifact = out.join("adapter.safetensors");
+        write(&artifact, PICKLE);
+        let message = refused(&artifact, "safetensors");
+        assert!(message.contains("executable payload"), "{message}");
+        // Packaging refuses it before any manifest exists.
+        let input = input(dir.path(), artifact.clone());
+        assert_eq!(
+            package_adapter(&input).expect_err("pickle").code(),
+            "invalid"
+        );
+        assert!(!out.join(ADAPTER_MANIFEST_FILE).exists());
+
+        // Other content that is not safetensors.
+        for bytes in [
+            &b""[..],
+            b"short",
+            b"{\"not\": \"length-prefixed\"}",
+            &[2u8, 0, 0, 0, 0, 0, 0, 0, b'[', b']'],
+            &[200u8, 0, 0, 0, 0, 0, 0, 0, b'{', b'}'],
+            &[0u8; 8],
+        ] {
+            write(&artifact, bytes);
+            refused(&artifact, "safetensors");
+        }
+        // A directory is not a safetensors file.
+        refused(&out, "safetensors");
+
+        // A valid file passes, also when its header length starts with the
+        // bytes a pickle starts with (0x80 0x02: a 640-byte header).
+        write(&artifact, &safetensors_bytes("ok"));
+        check_artifact_content(&artifact, "safetensors").expect("valid");
+        let mut header = json!({"__metadata__": {"m": "x"}}).to_string();
+        while header.len() < 0x280 {
+            header.push(' ');
+        }
+        let mut padded = (header.len() as u64).to_le_bytes().to_vec();
+        assert_eq!(&padded[..2], &[0x80u8, 0x02]);
+        padded.extend_from_slice(header.as_bytes());
+        write(&artifact, &padded);
+        check_artifact_content(&artifact, "safetensors").expect("padded header");
+
+        // The valid file packages.
+        write(&artifact, &safetensors_bytes("ok"));
+        package_adapter(&input).expect("package");
+        assert!(read_adapter_manifest(&out).is_ok());
+    }
+
+    #[test]
+    fn zip_payload_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let zip = b"PK\x03\x04\x14\x00\x00\x00\x08\x00archive/data.pkl";
+        let file = dir.path().join("adapter.bin");
+        write(&file, zip);
+        for format in ["safetensors", "gguf"] {
+            let message = refused(&file, format);
+            assert!(
+                message.contains("executable payload"),
+                "{format}: {message}"
+            );
+        }
+        for name in ["weights.safetensors", "config.json"] {
+            let mlx = dir.path().join(format!("mlx-{name}"));
+            write(&mlx.join("weights.safetensors"), &safetensors_bytes("w"));
+            write(&mlx.join("config.json"), b"{}");
+            check_artifact_content(&mlx, "mlx").expect("valid mlx");
+            write(&mlx.join(name), zip);
+            let message = refused(&mlx, "mlx");
+            assert!(message.contains("executable payload"), "{name}: {message}");
+        }
+        // A format off the allow-list is refused whatever the content.
+        write(&file, &safetensors_bytes("ok"));
+        for format in ["pickle", "pt", "zip", "", "SAFETENSORS"] {
+            refused(&file, format);
+        }
+    }
+
+    #[test]
+    fn gguf_needs_its_magic() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("adapter.gguf");
+        write(&file, b"GGUF\x03\x00\x00\x00\x00\x00\x00\x00");
+        check_artifact_content(&file, "gguf").expect("gguf");
+        for bytes in [&b""[..], b"GGU", b"GGML\x01\x00", b"gguf\x03\x00", PICKLE] {
+            write(&file, bytes);
+            refused(&file, "gguf");
+        }
+        // A gguf file is not a safetensors file, nor the other way round.
+        write(&file, b"GGUF\x03\x00\x00\x00\x00\x00\x00\x00");
+        refused(&file, "safetensors");
+        write(&file, &safetensors_bytes("ok"));
+        refused(&file, "gguf");
+        // A directory is not a gguf file.
+        refused(dir.path(), "gguf");
+    }
+
+    #[test]
+    fn mlx_dir_allows_only_safetensors_and_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mlx = dir.path().join("adapter");
+        write(&mlx.join("adapters.safetensors"), &safetensors_bytes("a"));
+        write(&mlx.join("adapter_config.json"), b"{\"rank\": 8}");
+        write(
+            &mlx.join("sub").join("more.safetensors"),
+            &safetensors_bytes("b"),
+        );
+        check_artifact_content(&mlx, "mlx").expect("mlx");
+
+        // Any other file is refused, whatever its content.
+        for name in [
+            "model.bin",
+            "data.pkl",
+            "weights.pt",
+            "README",
+            "x.safetensors.bak",
+        ] {
+            write(&mlx.join(name), &safetensors_bytes("c"));
+            refused(&mlx, "mlx");
+            std::fs::remove_file(mlx.join(name)).expect("remove");
+        }
+        // Each file must match its extension.
+        write(&mlx.join("bad.safetensors"), b"not safetensors");
+        refused(&mlx, "mlx");
+        std::fs::remove_file(mlx.join("bad.safetensors")).expect("remove");
+        write(&mlx.join("bad.json"), b"{ not json");
+        refused(&mlx, "mlx");
+        std::fs::remove_file(mlx.join("bad.json")).expect("remove");
+        check_artifact_content(&mlx, "mlx").expect("clean again");
+
+        // At least one weights file; a directory, not a file.
+        let only_json = dir.path().join("only-json");
+        write(&only_json.join("adapter_config.json"), b"{}");
+        refused(&only_json, "mlx");
+        refused(&mlx.join("adapters.safetensors"), "mlx");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                mlx.join("adapters.safetensors"),
+                mlx.join("link.safetensors"),
+            )
+            .expect("link");
+            assert!(check_artifact_content(&mlx, "mlx").is_err());
+        }
+    }
+
+    /// A packaged adapter of `dataset` in `jobs/<job>/output`.
+    fn packaged(home: &Path, jobs: &Path, job: char, dataset: char) -> AdapterManifest {
+        let output = jobs
+            .join(format!("job_{}", job.to_string().repeat(32)))
+            .join(crate::jobs::store::OUTPUT_DIR);
+        let artifact = output.join("adapter.safetensors");
+        write(&artifact, &safetensors_bytes(&job.to_string()));
+        let mut input = input(home, artifact);
+        input.job_id = format!("job_{}", job.to_string().repeat(32));
+        input.dataset_version = format!("ds_{}", dataset.to_string().repeat(32));
+        package_adapter(&input).expect("package").0
+    }
+
+    #[test]
+    fn revoked_adapter_manifest_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let jobs = dir.path().join("jobs");
+        let manifest = packaged(dir.path(), &jobs, 'a', 'b');
+        let output = jobs
+            .join(&manifest.job_id)
+            .join(crate::jobs::store::OUTPUT_DIR);
+        assert_eq!(read_adapter_manifest(&output).expect("read"), manifest);
+        assert!(!is_adapter_revoked(&output));
+
+        let revocation = AdapterRevocation {
+            adapter_id: manifest.adapter_id.clone(),
+            reason: RevocationReason::DatasetRevoked,
+            dataset_version: manifest.dataset.dataset_version.clone(),
+            revoked_at_ms: 1_700_000_000_000,
+        };
+        assert!(write_revocation(&output, &revocation).expect("mark"));
+        let error = read_adapter_manifest(&output).expect_err("revoked");
+        assert_eq!(error.code(), "revoked", "{error}");
+        assert_eq!(error.surface_code(), "prohibited");
+        // Written once; the manifest is untouched and the marker parses.
+        assert!(!write_revocation(&output, &revocation).expect("again"));
+        let marker: AdapterRevocation =
+            serde_json::from_slice(&std::fs::read(output.join(REVOCATION_FILE)).expect("marker"))
+                .expect("marker JSON");
+        assert_eq!(marker, revocation);
+        let text: Value = serde_json::from_slice(
+            &std::fs::read(output.join(ADAPTER_MANIFEST_FILE)).expect("manifest"),
+        )
+        .expect("manifest JSON");
+        assert_eq!(text["state"], json!("draft"));
+        assert_eq!(
+            serde_json::to_value(&marker).expect("value")["reason"],
+            json!("dataset_revoked")
+        );
+
+        // A damaged marker still revokes (fail closed), and so does the
+        // recovery sweep's marker.
+        std::fs::write(output.join(REVOCATION_FILE), b"").expect("damage");
+        assert_eq!(
+            read_adapter_manifest(&output).expect_err("damaged").code(),
+            "revoked"
+        );
+        std::fs::remove_file(output.join(REVOCATION_FILE)).expect("remove");
+        assert!(read_adapter_manifest(&output).is_ok());
+        std::fs::write(
+            output.join(crate::runner::recover::ARTIFACT_REVOKED_FILE),
+            b"{}",
+        )
+        .expect("sweep marker");
+        assert_eq!(
+            read_adapter_manifest(&output).expect_err("swept").code(),
+            "revoked"
+        );
+
+        // Not an adapter id: no marker.
+        let mut bad = revocation;
+        bad.adapter_id = "adp_x".into();
+        assert!(write_revocation(dir.path(), &bad).is_err());
+    }
+
+    #[test]
+    fn revoke_adapters_for_marks_only_matching_datasets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let jobs = dir.path().join("jobs");
+        let revoked_one = packaged(dir.path(), &jobs, 'a', 'b');
+        let revoked_two = packaged(dir.path(), &jobs, 'c', 'b');
+        let kept = packaged(dir.path(), &jobs, 'd', 'e');
+        // A job without an adapter, a damaged manifest and a directory that
+        // is not a job are skipped.
+        std::fs::create_dir_all(jobs.join(format!("job_{}", "f".repeat(32))).join("output"))
+            .expect("no adapter");
+        write(
+            &jobs
+                .join(format!("job_{}", "9".repeat(32)))
+                .join("output")
+                .join(ADAPTER_MANIFEST_FILE),
+            b"{ damaged",
+        );
+        write(
+            &jobs
+                .join("not-a-job")
+                .join("output")
+                .join(ADAPTER_MANIFEST_FILE),
+            b"{}",
+        );
+        let output = |manifest: &AdapterManifest| {
+            jobs.join(&manifest.job_id)
+                .join(crate::jobs::store::OUTPUT_DIR)
+        };
+        let datasets = BTreeSet::from([format!("ds_{}", "b".repeat(32))]);
+        let mut expected = vec![
+            revoked_one.adapter_id.clone(),
+            revoked_two.adapter_id.clone(),
+        ];
+        expected.sort();
+
+        // A dry run writes nothing.
+        let dry = revoke_adapters_for(&jobs, &datasets, 5, true).expect("dry run");
+        assert!(dry.dry_run);
+        assert_eq!(dry.revoked, expected);
+        assert_eq!(dry.unreadable, 1);
+        for manifest in [&revoked_one, &revoked_two, &kept] {
+            assert!(read_adapter_manifest(&output(manifest)).is_ok());
+        }
+
+        let report = revoke_adapters_for(&jobs, &datasets, 5, false).expect("revoke");
+        assert_eq!(report.revoked, expected);
+        assert_eq!((report.already_revoked, report.unreadable), (0, 1));
+        for manifest in [&revoked_one, &revoked_two] {
+            assert_eq!(
+                read_adapter_manifest(&output(manifest))
+                    .expect_err("revoked")
+                    .code(),
+                "revoked"
+            );
+        }
+        assert_eq!(read_adapter_manifest(&output(&kept)).expect("kept"), kept);
+        assert!(!output(&kept).join(REVOCATION_FILE).exists());
+
+        // Again: nothing new.
+        let again = revoke_adapters_for(&jobs, &datasets, 6, false).expect("again");
+        assert!(again.revoked.is_empty());
+        assert_eq!(again.already_revoked, 2);
+
+        // No datasets, or no jobs directory: nothing.
+        assert_eq!(
+            revoke_adapters_for(&jobs, &BTreeSet::new(), 7, false).expect("none"),
+            AdapterRevocationReport::default()
+        );
+        let missing =
+            revoke_adapters_for(&dir.path().join("absent"), &datasets, 7, false).expect("absent");
+        assert!(missing.revoked.is_empty() && missing.unreadable == 0);
     }
 }

@@ -25,15 +25,18 @@
 //! | `sleep_forever` | hello, then nothing (for the wall-time limit) |
 //! | `error` | hello, then an `error` event whose message is `AX_TRAINER_STUB_MESSAGE` and whose code is `AX_TRAINER_STUB_CODE` (default `internal_error`) |
 //! | `bad_format` | as `ok`, but the artifact's format is not on the allow-list |
+//! | `pickle_as_safetensors` | as `ok`, but the artifact is a pickle reported as `safetensors` (P14-R05) |
 //! | `bad_metric` | hello, then a metric whose name is not a metric name |
 //! | `many_metrics` | hello, then more distinct metric names than the cap |
 //! | `crash_after_checkpoint` | without `resume_from`: a checkpoint, then exit 3; with it: checks that the checkpoint exists, then as `ok` |
 //! | `print_env` | as `ok`; the artifact also lists every environment variable name |
 //!
-//! The artifact of the `ok`-like modes is a JSON document with the request
+//! The artifact of the `ok`-like modes is a valid `safetensors` file
+//! (P14-R05: packaging checks the content against the format): an 8-byte
+//! little-endian header length, then a JSON header object with the request
 //! the stub received (`request`), the names of its environment variables
 //! (`env_names`) and its `TMPDIR`, so a test can assert what the trainer
-//! was given. `AX_TRAINER_STUB_GO_FILE`, when set, makes the `ok`-like modes
+//! was given. It holds no tensor data. `AX_TRAINER_STUB_GO_FILE`, when set, makes the `ok`-like modes
 //! wait for that file before they write the artifact. Every loop ends
 //! after [`MAX_RUN`], so a stub the runner failed to kill still exits.
 
@@ -56,6 +59,26 @@ const BYTES_ENV: &str = "AX_TRAINER_STUB_BYTES";
 const MAX_RUN: Duration = Duration::from_secs(120);
 const TICK: Duration = Duration::from_millis(25);
 const ARTIFACT: &str = "adapter.bin";
+/// The start of a protocol-4 pickle: what a mislabelled PyTorch checkpoint
+/// begins with. Never loaded; the runner must refuse it.
+const PICKLE: &[u8] = b"\x80\x04\x95\x10\x00\x00\x00\x00\x00\x00\x00}\x94.";
+
+/// The artifact's bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Payload {
+    /// A valid `safetensors` file whose header is the stub's document.
+    Safetensors,
+    /// A pickle, whatever the reported format.
+    Pickle,
+}
+
+/// `document` as a `safetensors` file: the header length, then the header.
+fn safetensors(document: &Value) -> Vec<u8> {
+    let header = document.to_string();
+    let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+    bytes.extend_from_slice(header.as_bytes());
+    bytes
+}
 
 fn emit(event: Value) {
     let mut out = std::io::stdout().lock();
@@ -119,11 +142,24 @@ fn wait(cancelled: Option<&AtomicBool>, mut tick: impl FnMut() -> bool) -> bool 
 
 /// The `ok` path: checkpoints, a metric, the artifact and done.
 fn succeed(request: &Value, raw_request: &str, cancelled: &AtomicBool) {
-    succeed_as(request, raw_request, cancelled, "safetensors");
+    succeed_as(
+        request,
+        raw_request,
+        cancelled,
+        "safetensors",
+        Payload::Safetensors,
+    );
 }
 
-/// [`succeed`], with the artifact reported in `format`.
-fn succeed_as(request: &Value, raw_request: &str, cancelled: &AtomicBool, format: &str) {
+/// [`succeed`], with the artifact reported in `format` and holding
+/// `payload`.
+fn succeed_as(
+    request: &Value,
+    raw_request: &str,
+    cancelled: &AtomicBool,
+    format: &str,
+    payload: Payload,
+) {
     let output = path_field(request, "output_dir");
     let checkpoints = path_field(request, "checkpoint_dir");
     progress(1, 4);
@@ -155,7 +191,11 @@ fn succeed_as(request: &Value, raw_request: &str, cancelled: &AtomicBool, format
         "env_names": env_names,
         "tmpdir": std::env::var("TMPDIR").ok(),
     });
-    write_file(&output.join(ARTIFACT), document.to_string().as_bytes());
+    let bytes = match payload {
+        Payload::Safetensors => safetensors(&document),
+        Payload::Pickle => PICKLE.to_vec(),
+    };
+    write_file(&output.join(ARTIFACT), &bytes);
     emit(json!({"type": "artifact", "path": ARTIFACT, "format": format}));
     progress(4, 4);
     emit(json!({"type": "done", "steps": 4, "nondeterminism": ["the stub is deterministic"]}));
@@ -203,7 +243,23 @@ fn main() {
         }
         "bad_format" => {
             hello();
-            succeed_as(&request, &raw_request, &cancelled, "pickle");
+            succeed_as(
+                &request,
+                &raw_request,
+                &cancelled,
+                "pickle",
+                Payload::Safetensors,
+            );
+        }
+        "pickle_as_safetensors" => {
+            hello();
+            succeed_as(
+                &request,
+                &raw_request,
+                &cancelled,
+                "safetensors",
+                Payload::Pickle,
+            );
         }
         "bad_metric" => {
             hello();
