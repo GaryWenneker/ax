@@ -2,7 +2,7 @@
 
 Spec: [SPEC.md](SPEC.md) (N2, N3) · Detail spec: [SPEC-02.md](SPEC-02.md) · Evidence: [EVIDENCE-02.md](EVIDENCE-02.md) · Previous: [PLAN-01](PLAN-01.md) · Next: [PLAN-03](PLAN-03.md)
 
-Plan id in ax: `aoo-plan-02`. Depends on: PLAN-01.
+Plan id in ax: `aoo-plan-02`. Depends on: PLAN-01. Approved by the owner on 2026-12-08, together with [SPEC.md](SPEC.md) (AOO-01-12).
 
 Fixes: OD-08, OD-17 (both halves for an off module), OD-18 (CLI half), OD-23, OD-59, OD-60, OD-61. Partly fixes OA-08.
 

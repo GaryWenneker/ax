@@ -15,7 +15,7 @@ SPEC-12 V10 keeps the decision at "not ready" while a critical defect, an unveri
 1. **AOO-12-03 is not verified.** No run with a real supported vendor runtime exists. Every end-to-end run used a stand-in `claude` script; the last one passes 11 of 11 steps on `0c706d84` ([evidence/12/record-e2e-stand-in.log](evidence/12/record-e2e-stand-in.log)). The vendor matrix cells for Claude Code stay `not_verified` (AOO-06-04, AOO-06-05).
 2. **AOO-12-05 is partly verified.** The orchestration crates build and their tests pass on Windows, macOS and Linux CI runners (run 47832147107, [evidence/12/windows-ci.md](evidence/12/windows-ci.md)). No vendor runtime ran on any of them, and the lifecycle script ran on Linux only.
 3. **AOO-12-07 is done.** Coverage, every mutation group and the final gate run on Linux ([EVIDENCE-12.md](EVIDENCE-12.md), 12-H), and CI green on Windows, macOS and Linux with the 12-H tests and the no-orchestration line (runs 47931961764 and 47955239957).
-4. **The master spec is still a draft.** The revision notes of SPEC-09, SPEC-10 and SPEC-11 record the owner's approval of 2026-12-07. [SPEC.md](SPEC.md) and PLAN-02 (AOO-01-12) are still marked draft; that approval is the owner's to give.
+4. ~~The master spec is still a draft.~~ The owner approved [SPEC.md](SPEC.md) and PLAN-02 on 2026-12-08 (AOO-01-12). The revision notes of SPEC-09, SPEC-10 and SPEC-11 were approved on 2026-12-07.
 
 No critical defect is known to be open in the code. RD-1 to RD-5, RD-7 (a secret could reach storage unredacted in three header and query shapes), RD-8 (ax-memory writes failed at once beside another writer), D1 and W2/W3 are fixed, tested and committed. The scripted checks ran again after the fixes: lifecycle 9 of 9 on Linux, stand-in E2E 11 of 11. Open lower-priority items are in the pink gate of [EVIDENCE-12.md](EVIDENCE-12.md), among them the browser flakes 12-P1 to 12-P6.
 
@@ -25,7 +25,7 @@ Each item names who does it. All must hold.
 
 1. **The real run (AOO-12-03).** The owner runs `bash docs/specs/agent-orchestration-overhaul/evidence/12/record-e2e.sh --yes` on their own machine, with the default cap of USD 5 (an installation money limit per calendar month, a per-run `maxCostUsd` of at most 0.25 and 30 runs per day). The owner sends back the redacted log. The 11 steps (create, sync, manual, scheduled, event, parallel workflow, approval, budget, cancel, timeout, replay) must each end as expected, with their run ids. From that log the Claude Code cells of the vendor matrix are updated (AOO-06-04, AOO-06-05) and AOO-11-13 is closed. (Owner, paid.)
 2. ~~A green CI run on the final commit~~ Done: run 47955239957 on `1524af26`. (Session.)
-3. **Record the owner's approval** of the master SPEC.md and PLAN-02 (AOO-01-12), and the decision on each open row of earlier plans (listed below). (Owner, then session.)
+3. ~~Record the owner's approval of the master SPEC.md and PLAN-02~~ Done on 2026-12-08 (AOO-01-12). Still open: the decision on each open row of earlier plans (listed below). (Owner, then session.)
 4. **State the platforms as they are**, or extend them. Without more logs, the report says: execution verified on Linux with stand-ins; Windows and macOS builds and tests on CI runners only. A claim beyond that needs a log from the owner's machine on that platform (Q12-4 (b)). (Owner.)
 5. ~~The release build~~ Done locally, not published ([evidence/12/release-build.md](evidence/12/release-build.md)). A release from the merged `main` is the owner's. (Session, then owner.)
 

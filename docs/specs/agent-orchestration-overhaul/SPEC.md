@@ -1,6 +1,6 @@
 # Agent orchestration overhaul: master specification
 
-Spec id in ax: `agent-orchestration-overhaul`. Status: **draft, not approved.** Written on 2026-12-02 in phase 01. Capturing this spec is not an approval of it. No phase after 01 starts until a person approves this spec and that phase's plan.
+Spec id in ax: `agent-orchestration-overhaul`. Status: **approved by the owner on 2026-12-08** ("Goedgekeurd", in the session after the merge of pull request #493). Written on 2026-12-02 in phase 01 as a draft; the later changes are in the revision notes of SPEC-09, SPEC-10 and SPEC-11, approved on 2026-12-07.
 
 Audit: [AUDIT.md](AUDIT.md) (defects `OD-*`, architecture problems `OA-*`). Plans: [PLANS.md](PLANS.md) and `PLAN-01.md` … `PLAN-12.md`. Earlier spec, still the record of the original request: [../agent-orchestration/SPEC.md](../agent-orchestration/SPEC.md) (requirements `AO-*`), with the approved revision [SPEC-1B](../agent-orchestration/SPEC-1B.md).
 
