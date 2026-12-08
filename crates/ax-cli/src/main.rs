@@ -17,6 +17,8 @@ use ax_replication_setup::server_config;
 #[cfg(feature = "replication")]
 mod server_apply;
 #[cfg(feature = "replication")]
+mod server_binding;
+#[cfg(feature = "replication")]
 mod server_cli;
 #[cfg(feature = "replication")]
 mod server_data;

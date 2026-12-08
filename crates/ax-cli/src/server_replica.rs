@@ -26,6 +26,10 @@ const STALE_STAGING: Duration = Duration::from_secs(3600);
 
 const MAX_WIRE_BYTES: usize = server_snapshot::MAX_SNAPSHOT_BYTES + 1024 * 1024;
 
+/// The `x-ax-replication-protocol` value both sides send and accept. P14
+/// changes no wire format: it stays 3 (tested in `server_exchange`).
+pub(crate) const PROTOCOL: &str = "3";
+
 fn safe_dir(path: &Path) -> Result<(), String> {
     match fs::create_dir(path) {
         Ok(()) => return Ok(()),
@@ -261,7 +265,7 @@ pub(crate) fn peer_warning(headers: &reqwest::header::HeaderMap) -> Result<Optio
         })
         .unwrap_or("unknown");
     if let Some(protocol) = headers.get("x-ax-replication-protocol") {
-        if protocol != "3" {
+        if protocol != PROTOCOL {
             let value = protocol
                 .to_str()
                 .ok()
@@ -296,6 +300,14 @@ pub(crate) fn refused(what: &str, status: reqwest::StatusCode) -> String {
     }
 }
 
+/// Whether a replication error is the primary refusing this node: an HTTP
+/// 401 or 403 answer, as [`refused`] words it (snapshot, exchange and chunk
+/// requests). The binding records it (P14 plan decision 6); every other
+/// error leaves the binding as it is.
+pub(crate) fn primary_refused(error: &str) -> bool {
+    error.contains(" returned HTTP 401") || error.contains(" returned HTTP 403")
+}
+
 pub(crate) async fn fetch_snapshot(
     client: &reqwest::Client,
     config: &ServerConfig,
@@ -315,7 +327,7 @@ pub(crate) async fn fetch_snapshot(
         .bearer_auth(&token)
         .header("x-ax-node-id", &config.node_id)
         .header("x-ax-version", env!("CARGO_PKG_VERSION"))
-        .header("x-ax-replication-protocol", "3")
+        .header("x-ax-replication-protocol", PROTOCOL)
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -346,7 +358,7 @@ pub(crate) async fn fetch_snapshot(
         .bearer_auth(&token)
         .header("x-ax-node-id", &config.node_id)
         .header("x-ax-version", env!("CARGO_PKG_VERSION"))
-        .header("x-ax-replication-protocol", "3")
+        .header("x-ax-replication-protocol", PROTOCOL)
         .json(&local)
         .send()
         .await
@@ -466,6 +478,22 @@ pub async fn sync_with_apply(config_path: &Path, apply_memories: bool) -> Result
             }
             Err(error) => Err(error),
         };
+        // The verified binding (P14 plan decision 6): a success binds and
+        // clears a refusal, a 401 or 403 marks the binding refused, other
+        // errors write nothing. Staged and applied data are never touched.
+        if let Err(error) = crate::server_binding::after_sync(
+            &config,
+            project,
+            &result,
+            crate::server_binding::now_ms(),
+        )
+        .await
+        {
+            eprintln!(
+                "Project {}: replication binding not recorded: {}",
+                project.id, error
+            );
+        }
         let recorded = record_attempt(&config, project, &result, warning.as_deref());
         match (result, recorded) {
             (Ok((status, _)), Ok(())) => println!("Project {}: {}", project.id, status),
@@ -667,6 +695,148 @@ mod tests {
         assert_eq!(names, expected);
         // The selected revision still verifies.
         assert_eq!(stage(&config, &project, &third).unwrap(), "unchanged");
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+    use crate::server_binding::{after_sync, canonical_root, Outcome};
+    use ax_db::replication_binding::{self, LeaseState};
+
+    /// P14 plan decision 6: a 401 or 403 from the primary marks the binding
+    /// refused at once, keeps its last success, and leaves every staged and
+    /// applied record where it was. The next success clears the refusal.
+    #[tokio::test]
+    async fn refused_sync_sets_refused_at_and_keeps_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ax = ax_core::Ax::init(tmp.path()).await.unwrap();
+        let project = ProjectRegistration {
+            id: "project".into(),
+            path: tmp.path().into(),
+            token_env: "AX_TEST_UNUSED_REFUSAL_TOKEN".into(),
+        };
+        let config = ServerConfig {
+            schema_version: 1,
+            cluster_id: "cluster".into(),
+            node_id: "replica".into(),
+            role: NodeRole::Replica,
+            primary_url: Some("https://example.test".into()),
+            projects: vec![project.clone()],
+        };
+        let memory = ax_memory::store::remember(
+            ax.db_pool(),
+            ax_memory::types::RememberInput {
+                title: "Replicated decision".into(),
+                body: "Kept after a refusal".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let mut item = Snapshot {
+            schema_version: 2,
+            cluster_id: "cluster".into(),
+            primary_node_id: "primary".into(),
+            project_id: "project".into(),
+            revision: String::new(),
+            files: std::collections::BTreeMap::from([
+                ("state/memories.json".to_string(), "[]".to_string()),
+                ("state/rules.json".to_string(), "[]".to_string()),
+                ("state/skills.json".to_string(), "[]".to_string()),
+            ]),
+        };
+        item.revision = server_snapshot::revision(&item).unwrap();
+        stage(&config, &project, &item).unwrap();
+        let ok: Result<(String, String), String> =
+            Ok(("staged_only".to_string(), item.revision.clone()));
+        assert_eq!(
+            after_sync(&config, &project, &ok, 1_000).await.unwrap(),
+            Some(Outcome::Success)
+        );
+        record_attempt(&config, &project, &ok, None).unwrap();
+
+        // The primary revoked this node: the exchange answers 401.
+        let refusal: Result<(String, String), String> = Err(format!(
+            "{}; local data was preserved",
+            refused("node exchange", reqwest::StatusCode::UNAUTHORIZED)
+        ));
+        assert!(primary_refused(refusal.as_ref().unwrap_err()));
+        assert_eq!(
+            after_sync(&config, &project, &refusal, 2_000)
+                .await
+                .unwrap(),
+            Some(Outcome::Refused)
+        );
+        record_attempt(&config, &project, &refusal, None).unwrap();
+        let identity = ax_memory::offline::project_identity(ax.db_pool())
+            .await
+            .unwrap();
+        let root = canonical_root(&project);
+        let bound = replication_binding::read(ax.db_pool(), &identity, &root)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bound.refused_at_ms, Some(2_000));
+        assert_eq!(bound.last_success_ms, Some(1_000));
+        assert_eq!(bound.lease(2_001, i64::MAX), LeaseState::Refused);
+
+        // Nothing was deleted: the memory, the staged mirror and the last
+        // successful revision are all still there.
+        let body: String = sqlx::query_scalar("SELECT body FROM memories WHERE id=?")
+            .bind(&memory.id)
+            .fetch_one(ax.db_pool())
+            .await
+            .unwrap();
+        assert_eq!(body, "Kept after a refusal");
+        let mirror = tmp
+            .path()
+            .join(".ax/server/replicas/cluster/project/primary");
+        assert!(mirror.join("current.json").is_file());
+        assert!(mirror.join(&item.revision).is_dir());
+        assert_eq!(status(&config, &project)["status"], "failed");
+        assert_eq!(
+            status(&config, &project)["last_success_revision"],
+            item.revision.as_str()
+        );
+
+        // A 403 on a chunk request is a refusal too; it moves the time.
+        let forbidden: Result<(String, String), String> =
+            Err(refused("chunk check", reqwest::StatusCode::FORBIDDEN));
+        assert_eq!(
+            after_sync(&config, &project, &forbidden, 3_000)
+                .await
+                .unwrap(),
+            Some(Outcome::Refused)
+        );
+        // Other HTTP errors are not refusals and write nothing.
+        let unavailable: Result<(String, String), String> = Err(refused(
+            "snapshot request",
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        ));
+        assert!(!primary_refused(unavailable.as_ref().unwrap_err()));
+        assert_eq!(
+            after_sync(&config, &project, &unavailable, 4_000)
+                .await
+                .unwrap(),
+            None
+        );
+        let bound = replication_binding::read(ax.db_pool(), &identity, &root)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bound.refused_at_ms, Some(3_000));
+        assert_eq!(bound.last_success_ms, Some(1_000));
+
+        // A re-grant: the next success clears the refusal.
+        after_sync(&config, &project, &ok, 5_000).await.unwrap();
+        let bound = replication_binding::read(ax.db_pool(), &identity, &root)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bound.refused_at_ms, None);
+        assert_eq!(bound.last_success_ms, Some(5_000));
+        assert_eq!(bound.lease(5_001, 10_000), LeaseState::Live);
     }
 }
 

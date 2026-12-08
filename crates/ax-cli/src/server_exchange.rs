@@ -3,6 +3,13 @@
 //! absent records retain their last value and different origins retain both.
 //! Per node, the history is kept as its latest revision plus one compacted
 //! revision that holds the last value of every older record.
+//!
+//! Revocation (AX-SPEC-INTELLIGENCE-001 P14 plan decision 2): the retained
+//! contributions of a node whose project access or whose node is revoked
+//! leave the published merge, its memories, rules, skills and datasets
+//! alike. Its rows stay, so a re-grant restores them. The Primary's own
+//! contributions are never left out. Every publish also binds the project
+//! on this node (decision 6, [`crate::server_binding`]).
 use crate::{
     server_config::{NodeRole, ServerConfig},
     server_snapshot::{self, Snapshot},
@@ -16,8 +23,8 @@ pub struct ExchangeReply {
     pub contributed_revision: String,
     pub memory_conflicts: usize,
 }
-use sqlx::{Sqlite, Transaction};
-use std::collections::BTreeMap;
+use sqlx::{Sqlite, SqlitePool, Transaction};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const ORIGIN: &str = "axNodeOrigin";
 pub const CONTENT: &str = "axNodeContentHash";
@@ -300,16 +307,74 @@ async fn apply_compaction(
     Ok(())
 }
 
+fn require_primary(config: &ServerConfig) -> Result<(), String> {
+    if config.role != NodeRole::Primary {
+        return Err("only primaries coordinate node exchange".into());
+    }
+    Ok(())
+}
+
+/// The revoked nodes of `project_id` in this machine's access database. No
+/// access database means no node was ever paired, so none is revoked; a
+/// database that cannot be read fails the publish (fail closed).
+async fn machine_revocations(project_id: &str) -> Result<Vec<String>, String> {
+    let path = ax_global_db::global_db_path().map_err(|e| e.to_string())?;
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let pool = ax_global_db::open_pool(&path, false)
+        .await
+        .map_err(|e| e.to_string())?;
+    let revoked = ax_global_db::access::revoked_nodes_for_project(&pool, project_id).await;
+    pool.close().await;
+    revoked.map_err(|e| format!("cannot read node revocations: {e}"))
+}
+
 /// Only the authenticated Primary calls this. Incoming identity is separately
 /// bound to the authorized node header by the HTTP handler before this point.
+/// Revoked nodes are read from this machine's access database; the HTTP
+/// server passes its own pool to [`publish_with_access`].
 pub async fn publish(
     config: &ServerConfig,
     project_id: &str,
     incoming: Option<&Snapshot>,
 ) -> Result<Snapshot, String> {
-    if config.role != NodeRole::Primary {
-        return Err("only primaries coordinate node exchange".into());
-    }
+    require_primary(config)?;
+    let revoked = machine_revocations(project_id).await?;
+    publish_excluding(config, project_id, incoming, &revoked).await
+}
+
+/// [`publish`] with the revoked nodes read from `access_db`, the access
+/// database the server authenticates nodes against.
+pub async fn publish_with_access(
+    config: &ServerConfig,
+    project_id: &str,
+    incoming: Option<&Snapshot>,
+    access_db: &SqlitePool,
+) -> Result<Snapshot, String> {
+    require_primary(config)?;
+    let revoked = ax_global_db::access::revoked_nodes_for_project(access_db, project_id)
+        .await
+        .map_err(|e| format!("cannot read node revocations: {e}"))?;
+    publish_excluding(config, project_id, incoming, &revoked).await
+}
+
+/// The merge and retention of [`publish`]. Contributions of the nodes in
+/// `revoked` are retained and compacted as before but left out of the
+/// published memories, rules, skills and datasets. The Primary's own node
+/// id is never left out.
+async fn publish_excluding(
+    config: &ServerConfig,
+    project_id: &str,
+    incoming: Option<&Snapshot>,
+    revoked: &[String],
+) -> Result<Snapshot, String> {
+    require_primary(config)?;
+    let excluded: BTreeSet<String> = revoked
+        .iter()
+        .filter(|node| **node != config.node_id)
+        .cloned()
+        .collect();
     if let Some(snapshot) = incoming {
         server_snapshot::validate(snapshot, &config.cluster_id, project_id)?;
         if snapshot.primary_node_id == config.node_id {
@@ -356,8 +421,14 @@ pub async fn publish(
     // never dropped to make space; only superseded values of the same record are.
     let merge_config = config.clone();
     let merge_project = project_id.to_owned();
+    let merge_excluded = excluded.clone();
     let (mut result, compactions) = tokio::task::spawn_blocking(move || {
-        let snapshots: Vec<Snapshot> = histories.iter().map(|(_, s)| s.clone()).collect();
+        // Revoked nodes leave the merge; their rows are still compacted and kept.
+        let snapshots: Vec<Snapshot> = histories
+            .iter()
+            .filter(|(_, s)| !merge_excluded.contains(&s.primary_node_id))
+            .map(|(_, s)| s.clone())
+            .collect();
         let merged = merge(&snapshots, &merge_config, &merge_project)?;
         let compactions = plan_compaction(&histories)?;
         Ok::<_, String>((merged, compactions))
@@ -372,10 +443,12 @@ pub async fn publish(
     if bytes > MAX_ARCHIVE_BYTES || nodes > MAX_NODES {
         return Err("node retention capacity reached; existing history was preserved, no contribution was accepted".into());
     }
-    let raw:Vec<String>=sqlx::query_scalar("SELECT manifest FROM ax_node_datasets WHERE cluster_id=? AND project_id=? ORDER BY node_id").bind(&config.cluster_id).bind(project_id).fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
+    let raw: Vec<(String, String)> = sqlx::query_as("SELECT node_id, manifest FROM ax_node_datasets WHERE cluster_id=? AND project_id=? ORDER BY node_id")
+        .bind(&config.cluster_id).bind(project_id).fetch_all(&mut *tx).await.map_err(|e| e.to_string())?;
     let items: Vec<ax_db::replication::Dataset> = raw
         .iter()
-        .map(|s| serde_json::from_str(s).map_err(|e| e.to_string()))
+        .filter(|(node, _)| !excluded.contains(node))
+        .map(|(_, s)| serde_json::from_str(s).map_err(|e| e.to_string()))
         .collect::<Result<_, _>>()?;
     result.schema_version = 3;
     result.files.insert(
@@ -385,6 +458,19 @@ pub async fn publish(
     result.revision = server_snapshot::revision(&result)?;
     server_snapshot::validate(&result, &config.cluster_id, project_id)?;
     tx.commit().await.map_err(|e| e.to_string())?;
+    // Decision 6: every publish binds this project on the Primary. Ordinary
+    // replication never depends on it, so a failed write is only reported.
+    if let Err(error) = crate::server_binding::record_in(
+        pool,
+        config,
+        project,
+        crate::server_binding::Outcome::Success,
+        crate::server_binding::now_ms(),
+    )
+    .await
+    {
+        tracing::warn!(project = %project_id, "replication binding not recorded: {}", error);
+    }
     Ok(result)
 }
 
@@ -903,5 +989,285 @@ mod tests {
         let rows: Vec<MemoryRow> =
             serde_json::from_str(&result.files["state/memories.json"]).unwrap();
         assert_eq!(rows.len(), server_snapshot::MAX_RECORDS_PER_KIND);
+    }
+
+    async fn access_db(dir: &std::path::Path, nodes: &[&str]) -> SqlitePool {
+        let db = ax_global_db::open_and_init(&dir.join("access.db"))
+            .await
+            .unwrap();
+        for node in nodes {
+            ax_global_db::access::register_trusted_replica(&db, node, node, None, "project")
+                .await
+                .unwrap();
+        }
+        db
+    }
+
+    fn bodies(snapshot: &Snapshot) -> BTreeSet<String> {
+        memories(snapshot).into_iter().map(|row| row.body).collect()
+    }
+
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|item| (*item).to_string()).collect()
+    }
+
+    fn origins(snapshot: &Snapshot) -> Vec<String> {
+        crate::server_data::manifests(snapshot)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.origin)
+            .collect()
+    }
+
+    async fn retained_rows(ax: &ax_core::Ax, table: &str, node: &str) -> i64 {
+        sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} WHERE node_id=?"))
+            .bind(node)
+            .fetch_one(ax.db_pool())
+            .await
+            .unwrap()
+    }
+
+    /// A retained dataset manifest for `node`, as an earlier exchange of
+    /// that node would have left it (a copy of the Primary's own manifest).
+    async fn retain_dataset_of(ax: &ax_core::Ax, published: &Snapshot, node: &str) {
+        let mut item = crate::server_data::manifests(published)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.origin == "primary")
+            .unwrap();
+        item.origin = node.into();
+        sqlx::query("INSERT INTO ax_node_datasets VALUES ('team','project',?,?)")
+            .bind(node)
+            .bind(serde_json::to_string(&item).unwrap())
+            .execute(ax.db_pool())
+            .await
+            .unwrap();
+    }
+
+    /// P14 plan decision 2 (finding F03): after `revoke_node_project` or
+    /// `revoke_node`, the node's retained memories and datasets leave the
+    /// published merge. Its rows stay.
+    #[tokio::test]
+    async fn revoked_node_contributions_leave_the_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let ax = ax_core::Ax::init(dir.path()).await.unwrap();
+        let c = config(dir.path());
+        let db = access_db(dir.path(), &["replica", "other"]).await;
+        let first = publish_with_access(
+            &c,
+            "project",
+            Some(&snapshot("replica", Some("Replica decision"))),
+            &db,
+        )
+        .await
+        .unwrap();
+        retain_dataset_of(&ax, &first, "replica").await;
+        let both = publish_with_access(
+            &c,
+            "project",
+            Some(&snapshot("other", Some("Other decision"))),
+            &db,
+        )
+        .await
+        .unwrap();
+        assert_eq!(bodies(&both), set(&["Replica decision", "Other decision"]));
+        assert_eq!(origins(&both), vec!["primary", "replica"]);
+
+        // The project grant of `replica` is revoked.
+        assert!(
+            ax_global_db::access::revoke_node_project(&db, "replica", "project")
+                .await
+                .unwrap()
+        );
+        let without_replica = publish_with_access(&c, "project", None, &db).await.unwrap();
+        assert_eq!(bodies(&without_replica), set(&["Other decision"]));
+        assert_eq!(origins(&without_replica), vec!["primary"]);
+
+        // The node `other` is revoked everywhere.
+        assert!(ax_global_db::access::revoke_node(&db, "other")
+            .await
+            .unwrap());
+        let neither = publish_with_access(&c, "project", None, &db).await.unwrap();
+        assert!(bodies(&neither).is_empty());
+        assert_eq!(origins(&neither), vec!["primary"]);
+
+        // Nothing was deleted: the retained contributions and the dataset
+        // manifest are still there.
+        assert_eq!(
+            retained_rows(&ax, "ax_node_contributions", "replica").await,
+            1
+        );
+        assert_eq!(
+            retained_rows(&ax, "ax_node_contributions", "other").await,
+            1
+        );
+        assert_eq!(retained_rows(&ax, "ax_node_datasets", "replica").await, 1);
+    }
+
+    /// A re-grant restores what revocation left out, because the rows were
+    /// kept.
+    #[tokio::test]
+    async fn regranted_node_contributions_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let ax = ax_core::Ax::init(dir.path()).await.unwrap();
+        let c = config(dir.path());
+        let db = access_db(dir.path(), &["replica"]).await;
+        let first = publish_with_access(
+            &c,
+            "project",
+            Some(&snapshot("replica", Some("Months of work"))),
+            &db,
+        )
+        .await
+        .unwrap();
+        retain_dataset_of(&ax, &first, "replica").await;
+        ax_global_db::access::revoke_node_project(&db, "replica", "project")
+            .await
+            .unwrap();
+        let revoked = publish_with_access(&c, "project", None, &db).await.unwrap();
+        assert!(bodies(&revoked).is_empty());
+        assert_eq!(origins(&revoked), vec!["primary"]);
+
+        ax_global_db::access::grant_node_project(&db, "replica", "project")
+            .await
+            .unwrap();
+        let restored = publish_with_access(&c, "project", None, &db).await.unwrap();
+        assert_eq!(bodies(&restored), set(&["Months of work"]));
+        assert_eq!(origins(&restored), vec!["primary", "replica"]);
+
+        // The same holds for a node revoke followed by re-enrollment.
+        ax_global_db::access::revoke_node(&db, "replica")
+            .await
+            .unwrap();
+        assert!(bodies(&publish_with_access(&c, "project", None, &db).await.unwrap()).is_empty());
+        assert!(
+            ax_global_db::access::allow_node_reenrollment(&db, "replica")
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            bodies(&publish_with_access(&c, "project", None, &db).await.unwrap()),
+            set(&["Months of work"])
+        );
+    }
+
+    /// The Primary's own contributions stay in the merge even when its node
+    /// id is on the revoked list of its own access database.
+    #[tokio::test]
+    async fn primary_contribution_is_never_excluded() {
+        let dir = tempfile::tempdir().unwrap();
+        let ax = ax_core::Ax::init(dir.path()).await.unwrap();
+        let c = config(dir.path());
+        ax_memory::store::remember(
+            ax.db_pool(),
+            ax_memory::types::RememberInput {
+                title: "Primary knowledge".into(),
+                body: "The primary's own decision".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let db = access_db(dir.path(), &["primary"]).await;
+        ax_global_db::access::revoke_node_project(&db, "primary", "project")
+            .await
+            .unwrap();
+        ax_global_db::access::revoke_node(&db, "primary")
+            .await
+            .unwrap();
+        assert_eq!(
+            ax_global_db::access::revoked_nodes_for_project(&db, "project")
+                .await
+                .unwrap(),
+            vec!["primary".to_string()]
+        );
+        let published = publish_with_access(&c, "project", None, &db).await.unwrap();
+        assert_eq!(bodies(&published), set(&["The primary's own decision"]));
+        assert_eq!(origins(&published), vec!["primary"]);
+        // The direct form agrees.
+        let direct = publish_excluding(&c, "project", None, &["primary".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(bodies(&direct), bodies(&published));
+    }
+
+    /// AC06: P14 changes no wire format. A published snapshot is schema 3
+    /// with exactly its four files and the same JSON fields, the exchange
+    /// reply keeps its fields, and the protocol header stays 3.
+    #[tokio::test]
+    async fn snapshot_wire_format_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let _ax = ax_core::Ax::init(dir.path()).await.unwrap();
+        let c = config(dir.path());
+        let db = access_db(dir.path(), &["replica"]).await;
+        let published = publish_with_access(
+            &c,
+            "project",
+            Some(&snapshot("replica", Some("Wire format"))),
+            &db,
+        )
+        .await
+        .unwrap();
+        assert_eq!(published.schema_version, 3);
+        assert_eq!(server_snapshot::MAX_SNAPSHOT_FILES, 4);
+        assert_eq!(
+            published
+                .files
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec![
+                "state/datasets.json",
+                "state/memories.json",
+                "state/rules.json",
+                "state/skills.json"
+            ]
+        );
+        assert_eq!(ax_db::replication::DATA_PATH, "state/datasets.json");
+        assert_eq!(published.primary_node_id, "primary");
+        assert_eq!(
+            published.revision,
+            server_snapshot::revision(&published).unwrap()
+        );
+        server_snapshot::validate(&published, "team", "project").unwrap();
+        let fields = |value: Value| -> Vec<String> {
+            let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(
+            fields(serde_json::to_value(&published).unwrap()),
+            vec![
+                "cluster_id",
+                "files",
+                "primary_node_id",
+                "project_id",
+                "revision",
+                "schema_version"
+            ]
+        );
+        let reply = ExchangeReply {
+            snapshot: published.clone(),
+            contributed_revision: "revision".into(),
+            memory_conflicts: 0,
+        };
+        assert_eq!(
+            fields(serde_json::to_value(&reply).unwrap()),
+            vec!["contributed_revision", "memory_conflicts", "snapshot"]
+        );
+        // A published memory row has exactly the MemoryRow fields plus none
+        // added by P14.
+        let row = serde_json::from_str::<Vec<Value>>(&published.files["state/memories.json"])
+            .unwrap()
+            .remove(0);
+        let template = serde_json::to_value(&memories(&published)[0]).unwrap();
+        assert_eq!(fields(row), fields(template));
+        // The protocol header both sides send and accept.
+        assert_eq!(crate::server_replica::PROTOCOL, "3");
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("x-ax-replication-protocol", "3".parse().unwrap());
+        assert!(crate::server_replica::peer_warning(&headers).is_ok());
+        headers.insert("x-ax-replication-protocol", "4".parse().unwrap());
+        assert!(crate::server_replica::peer_warning(&headers).is_err());
     }
 }

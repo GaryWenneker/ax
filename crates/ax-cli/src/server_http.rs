@@ -312,12 +312,15 @@ async fn snapshot(
         .acquire()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let result = server_snapshot::export(&state.config, &id)
-        .await
-        .map_err(|error| {
-            tracing::warn!(project = %id, "snapshot export failed: {}", error);
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
+    // The published merge leaves out nodes revoked in this server's access
+    // database (P14 plan decision 2).
+    let result =
+        crate::server_exchange::publish_with_access(&state.config, &id, None, &state.access_db)
+            .await
+            .map_err(|error| {
+                tracing::warn!(project = %id, "snapshot export failed: {}", error);
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
     sqlx::query("UPDATE replication_nodes SET last_seen_at = CURRENT_TIMESTAMP WHERE id = ? AND trust_state = 'trusted'")
         .bind(node_id).execute(&state.access_db).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(result))
@@ -361,7 +364,13 @@ async fn exchange(
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let outcome = async {
-        let snapshot = crate::server_exchange::publish(&state.config, &id, Some(&incoming)).await?;
+        let snapshot = crate::server_exchange::publish_with_access(
+            &state.config,
+            &id,
+            Some(&incoming),
+            &state.access_db,
+        )
+        .await?;
         crate::server_data::apply(&state.config, &snapshot).await?;
         let report = crate::server_apply::apply(&state.config, &snapshot).await?;
         Ok::<_, String>((snapshot, report))
@@ -541,7 +550,7 @@ fn public_routes() -> Router<Arc<StateData>> {
                 );
                 response.headers_mut().insert(
                     "x-ax-replication-protocol",
-                    axum::http::HeaderValue::from_static("3"),
+                    axum::http::HeaderValue::from_static(crate::server_replica::PROTOCOL),
                 );
                 response
             },

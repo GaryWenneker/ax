@@ -1267,6 +1267,28 @@ pub async fn revoke_node(pool: &SqlitePool, node_id: &str) -> Result<bool> {
     Ok(result.rows_affected() == 1)
 }
 
+/// The nodes whose retained contributions to `project_id` leave the
+/// published merge (AX-SPEC-INTELLIGENCE-001 P14 plan decision 2): every
+/// node revoked machine-wide (`revoke_node`) and every node whose access to
+/// this project is revoked (`revoke_node_project`). Sorted and unique.
+///
+/// It only reads. Nothing is deleted on revocation, so a re-grant
+/// (`grant_node_project`, or re-enrollment after `allow_node_reenrollment`)
+/// takes the node off this list and its retained contributions return.
+pub async fn revoked_nodes_for_project(pool: &SqlitePool, project_id: &str) -> Result<Vec<String>> {
+    let nodes: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM replication_nodes WHERE trust_state = 'revoked'
+         UNION
+         SELECT node_id FROM node_project_access
+         WHERE project_id = ? AND revoked_at IS NOT NULL
+         ORDER BY 1",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(nodes)
+}
+
 pub async fn allow_node_reenrollment(pool: &SqlitePool, node_id: &str) -> Result<bool> {
     let mut tx = pool.begin().await?;
     let result = sqlx::query(
@@ -2366,5 +2388,55 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(capped.rows.len(), 3);
+    }
+
+    /// P14 plan decision 2: both kinds of revocation are listed, per
+    /// project, and a re-grant or re-enrollment takes the node off the list.
+    #[tokio::test]
+    async fn revoked_nodes_for_project_lists_both_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = open_and_init(&dir.path().join("global.db")).await.unwrap();
+        assert!(revoked_nodes_for_project(&pool, "p1")
+            .await
+            .unwrap()
+            .is_empty());
+        for node in ["n1", "n2", "n3"] {
+            register_trusted_replica(&pool, node, "Replica", None, "p1")
+                .await
+                .unwrap();
+        }
+        register_trusted_replica(&pool, "n1", "Replica", None, "p2")
+            .await
+            .unwrap();
+        // n1: project access to p1 revoked; n2: the node revoked everywhere.
+        assert!(revoke_node_project(&pool, "n1", "p1").await.unwrap());
+        assert!(revoke_node(&pool, "n2").await.unwrap());
+        assert_eq!(
+            revoked_nodes_for_project(&pool, "p1").await.unwrap(),
+            vec!["n1".to_string(), "n2".to_string()]
+        );
+        // A per-project revoke stays in its project; a node revoke is global.
+        assert_eq!(
+            revoked_nodes_for_project(&pool, "p2").await.unwrap(),
+            vec!["n2".to_string()]
+        );
+        // Both kinds at once are listed once.
+        assert!(revoke_node(&pool, "n1").await.unwrap());
+        assert_eq!(
+            revoked_nodes_for_project(&pool, "p1").await.unwrap(),
+            vec!["n1".to_string(), "n2".to_string()]
+        );
+        // Re-grant and re-enrollment take nodes off the list; rows stay.
+        assert!(allow_node_reenrollment(&pool, "n1").await.unwrap());
+        grant_node_project(&pool, "n1", "p1").await.unwrap();
+        assert_eq!(
+            revoked_nodes_for_project(&pool, "p1").await.unwrap(),
+            vec!["n2".to_string()]
+        );
+        assert!(allow_node_reenrollment(&pool, "n2").await.unwrap());
+        assert!(revoked_nodes_for_project(&pool, "p1")
+            .await
+            .unwrap()
+            .is_empty());
     }
 }
