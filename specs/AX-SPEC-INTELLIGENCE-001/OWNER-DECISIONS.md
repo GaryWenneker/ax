@@ -167,3 +167,7 @@ The owner took every recommendation in `plans/P13-plan.md`:
 9. Deferred sections are kept as data (`DEFERRED_SECTIONS`) in `ax-capability`.
 
 No P13 work touches `crates/ax-web` or `crates/ax-desktop-client`.
+
+## OD-36 (2026-12-08): machine-wide switches only from the CLI on the server
+
+P13-R10 audit finding F03: the machine-wide switches (`memoryProviders.enabled`, `memoryProviders.providers.learned`, `learnedMemory.training.enabled`) change behaviour for every project on the server. Yet the admin of one project could flip them through AX Admin, and the audit row landed only in that project's log. The owner decided that these switches can be flipped only with `ax settings set` on the server itself. AX Admin and every other remote caller see them as read-only, with that reason. A project can still switch learned memory and training off for itself through AX Admin, using the project restriction rows. This narrows OD-35 answer 1: remotely, the admin grant may set the project restrictions only.
