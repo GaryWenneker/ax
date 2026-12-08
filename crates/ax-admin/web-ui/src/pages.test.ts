@@ -42,8 +42,8 @@ test('one listed tool is enough for its page, and Tools is always there', () => 
   assert.deepEqual(visiblePages(['ax_future_tool']).map((p) => p.id), ['tools']);
 });
 
-test('the sidebar follows the Command Center: policy, agents, code, reference, activity, intelligence, system', () => {
-  assert.deepEqual(NAV_GROUPS.map((g) => g.id), ['home', 'policy', 'agents', 'code', 'reference', 'activity', 'intelligence', 'system']);
+test('the sidebar follows the Command Center: policy, agents, code, reference, activity, intelligence, learned memory, system', () => {
+  assert.deepEqual(NAV_GROUPS.map((g) => g.id), ['home', 'policy', 'agents', 'code', 'reference', 'activity', 'intelligence', 'learned', 'system']);
   // Pages are listed group by group, so the sidebar order is the page order.
   const order = PAGES.map((p) => NAV_GROUPS.findIndex((g) => g.id === p.group));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
@@ -85,11 +85,12 @@ test('hashFor and routeFromHash round-trip', () => {
 });
 
 test('modes show more as they go up, and every page is reachable in hardcore', () => {
-  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status', 'ax_orchestration', 'ax_intelligence'];
+  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status', 'ax_orchestration', 'ax_intelligence', 'ax_learned_memory', 'ax_admin'];
   const novice = visiblePages(all, 'novice').map((p) => p.id);
   // Every page, the optional modules' pages included, is reachable with the modules on.
-  const pro = visiblePages(all, 'pro', { orchestration: true }).map((p) => p.id);
-  const hardcore = visiblePages(all, 'hardcore', { orchestration: true }).map((p) => p.id);
+  const on = { orchestration: true, learnedMemory: true, governance: true } as const;
+  const pro = visiblePages(all, 'pro', on).map((p) => p.id);
+  const hardcore = visiblePages(all, 'hardcore', on).map((p) => p.id);
   assert.ok(novice.length < pro.length && pro.length < hardcore.length);
   for (const id of novice) assert.ok(pro.includes(id), id);
   for (const id of pro) assert.ok(hardcore.includes(id), id);
@@ -230,4 +231,78 @@ test('the Intelligence section is one group of seventeen pages, shown only when 
   assert.ok(!visiblePages(['ax_intelligence'], 'novice').some((p) => p.group === 'intelligence'), 'not in the novice mode');
   assert.equal(routeFromHash('#/intelligence/budgets', withTool).page, 'intelligence-budgets');
   assert.equal(hashFor('intelligence-proposals'), '#/intelligence/proposals');
+});
+
+const LEARNED_MODULE_PAGES = ['learned-knowledge', 'learned-conflicts', 'learned-datasets', 'learned-training', 'learned-evaluations'];
+
+test('learned pages hidden while the module is off', () => {
+  const tools = ['ax_status', 'ax_settings', 'ax_learned_memory'];
+  for (const modules of [{}, { learnedMemory: false }, { orchestration: true }]) {
+    const pages = visiblePages(tools, 'hardcore', modules);
+    assert.ok(!pages.some((p) => LEARNED_MODULE_PAGES.includes(p.id)), JSON.stringify(modules));
+    // A direct address of a hidden page opens the first page instead.
+    for (const hash of ['#/learned/knowledge', '#/learned/knowledge/rec-1', '#/learned/conflicts', '#/learned/datasets', '#/learned/training', '#/learned/evaluations']) {
+      assert.equal(routeFromHash(hash, pages).page, 'overview', hash);
+    }
+  }
+  const on = visiblePages(tools, 'pro', { learnedMemory: true });
+  assert.deepEqual(on.filter((p) => p.group === 'learned').map((p) => p.label), ['Overview', 'Knowledge', 'Conflicts', 'Datasets', 'Training', 'Evaluations']);
+  assert.deepEqual(routeFromHash('#/learned/knowledge/rec-1', on), { page: 'learned-knowledge', item: 'rec-1' });
+  // On, but a server without the tool: none of them.
+  assert.equal(visiblePages(['ax_status', 'ax_settings'], 'hardcore', { learnedMemory: true }).filter((p) => p.group === 'learned').length, 0);
+  // Not in the novice mode.
+  assert.equal(visiblePages(tools, 'novice', { learnedMemory: true }).filter((p) => p.group === 'learned').length, 0);
+  // Every page of the module names it; no other page does.
+  for (const page of PAGES) assert.equal(page.module === 'learnedMemory', LEARNED_MODULE_PAGES.includes(page.id), page.id);
+  assert.ok(PAGES.filter((p) => p.group === 'learned').every((p) => p.path.startsWith('/learned/') && p.tools.length === 1 && p.tools[0] === 'ax_learned_memory'));
+});
+
+test('learned overview visible to a reader while off', () => {
+  // A reader: no admin tools, only the learned memory tool.
+  const reader = ['ax_status', 'ax_search', 'ax_learned_memory'];
+  const pages = visiblePages(reader, 'pro', {});
+  assert.deepEqual(pages.filter((p) => p.group === 'learned').map((p) => p.id), ['learned-overview']);
+  assert.ok(visibleGroups(pages).some((g) => g.id === 'learned'));
+  assert.equal(NAV_GROUPS.find((g) => g.id === 'learned')?.label, 'Learned memory');
+  assert.equal(routeFromHash('#/learned/overview', pages).page, 'learned-overview');
+  assert.equal(hashFor('learned-overview'), '#/learned/overview');
+  assert.equal(PAGES.find((p) => p.id === 'learned-overview')?.module, undefined);
+  // Without the tool there is no group at all.
+  assert.ok(!visibleGroups(visiblePages(['ax_status'], 'pro', {})).some((g) => g.id === 'learned'));
+});
+
+test('admin log page needs ax_admin', () => {
+  assert.ok(!visiblePages([...CONTEXT, ...MANAGEMENT_TOOLS], 'hardcore').some((p) => p.id === 'activity-admin-log'), 'ax_logs alone is the Call log only');
+  assert.deepEqual(visiblePages(['ax_admin'], 'pro').map((p) => p.id), ['activity-admin-log']);
+  assert.deepEqual(visiblePages(['ax_admin'], 'novice').map((p) => p.id), []);
+  const page = PAGES.find((p) => p.id === 'activity-admin-log');
+  assert.equal(page?.group, 'activity');
+  assert.deepEqual(page?.tools, ['ax_admin']);
+  assert.equal(page?.module, undefined);
+  // It sits beside the unchanged Call log, which keeps its own tool.
+  const activity = PAGES.filter((p) => p.group === 'activity').map((p) => p.id);
+  assert.equal(activity.indexOf('activity-admin-log'), activity.indexOf('activity-logs') + 1);
+  assert.deepEqual(PAGES.find((p) => p.id === 'activity-logs')?.tools, ['ax_logs']);
+  const pages = visiblePages(['ax_logs', 'ax_admin'], 'pro');
+  assert.equal(routeFromHash('#/activity/admin-log', pages).page, 'activity-admin-log');
+  assert.equal(routeFromHash('#/activity/logs', pages).page, 'activity-logs');
+  assert.equal(hashFor('activity-admin-log'), '#/activity/admin-log');
+});
+
+test('governance route resolves', () => {
+  const tools = ['ax_status', 'ax_admin'];
+  const shown = visiblePages(tools, 'pro', { governance: true });
+  assert.deepEqual(routeFromHash('#/system/governance', shown), { page: 'system-governance', item: null });
+  assert.equal(hashFor('system-governance'), '#/system/governance');
+  const page = PAGES.find((p) => p.id === 'system-governance');
+  assert.equal(page?.group, 'system');
+  assert.deepEqual(page?.tools, ['ax_admin']);
+  // A project that did not opt in (or an unknown answer) has no governance page and no route.
+  for (const modules of [{}, { governance: false }]) {
+    const pages = visiblePages(tools, 'pro', modules);
+    assert.ok(!pages.some((p) => p.id === 'system-governance'), JSON.stringify(modules));
+    assert.notEqual(routeFromHash('#/system/governance', pages).page, 'system-governance');
+  }
+  // The admin grant is needed as well.
+  assert.ok(!visiblePages(['ax_status'], 'hardcore', { governance: true }).some((p) => p.id === 'system-governance'));
 });

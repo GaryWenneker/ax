@@ -12,7 +12,8 @@ import {
   type Mode, type PageId,
 } from './pages';
 import { PageView } from './pages/index';
-import { MODULES_CHANGED, orchestrationOn, type Modules } from './modulesModel';
+import { MODULES_CHANGED, learnedMemoryModule, orchestrationOn, type Modules } from './modulesModel';
+import { GOVERNANCE_ARGS, governanceShown } from './governanceModel';
 
 /** One stable "no module known" value, so memos keyed on it do not recompute. */
 const NO_MODULES: Modules = {};
@@ -125,23 +126,46 @@ export default function Shell(props: Props) {
   // save that changed one. No polling: an off module costs nothing here.
   const [modules, setModules] = useState<{ env: string | null; state: Modules }>({ env: null, state: NO_MODULES });
   const offersOrchestration = names.includes('ax_orchestration');
+  // Learned memory (P13): an admin reads the module from `ax_settings`; a reader is listed the tool only while it is on.
+  const offersLearned = names.includes('ax_learned_memory');
+  const offersSettings = names.includes('ax_settings');
+  // Governance (P13): shown only for a project that opted in, from `ax_admin` `governance`.
+  const offersAdmin = names.includes('ax_admin');
   useEffect(() => {
-    if (!connectionId || !offersOrchestration) {
+    if (!connectionId || (!offersOrchestration && !offersLearned && !offersAdmin)) {
       setModules({ env: connectionId, state: NO_MODULES });
       return undefined;
     }
     let current = true;
     // Only the newest read may set the state: an older answer that arrives later is dropped.
     let latest = 0;
+    /** One module answer, or null when the tool is not listed, refuses or fails. */
+    const ask = (name: string, args: Record<string, unknown>): Promise<unknown> =>
+      callTool(connectionId, name, args)
+        .then((result) => (result.isError ? null : result.structuredContent))
+        .catch(() => null);
     const read = () => {
       const mine = ++latest;
       const fresh = () => current && mine === latest;
-      callTool(connectionId, 'ax_orchestration', { action: 'module' })
-        .then((result) => {
-          const on = result.isError ? null : orchestrationOn(result.structuredContent);
-          if (fresh()) setModules({ env: connectionId, state: { orchestration: on === true } });
-        })
-        .catch(() => { if (fresh()) setModules({ env: connectionId, state: NO_MODULES }); });
+      const toolNames = [
+        ...(offersLearned ? ['ax_learned_memory'] : []),
+        ...(offersSettings ? ['ax_settings'] : []),
+      ];
+      void Promise.all([
+        offersOrchestration ? ask('ax_orchestration', { action: 'module' }) : Promise.resolve(null),
+        offersLearned && offersSettings ? ask('ax_settings', {}) : Promise.resolve(null),
+        offersAdmin ? ask('ax_admin', GOVERNANCE_ARGS) : Promise.resolve(null),
+      ]).then(([orchestration, settings, governance]) => {
+        if (!fresh()) return;
+        setModules({
+          env: connectionId,
+          state: {
+            orchestration: orchestrationOn(orchestration) === true,
+            learnedMemory: learnedMemoryModule(toolNames, settings),
+            governance: governanceShown(governance) === true,
+          },
+        });
+      });
     };
     read();
     window.addEventListener(MODULES_CHANGED, read);
@@ -149,7 +173,7 @@ export default function Shell(props: Props) {
       current = false;
       window.removeEventListener(MODULES_CHANGED, read);
     };
-  }, [connectionId, offersOrchestration]);
+  }, [connectionId, offersOrchestration, offersLearned, offersSettings, offersAdmin]);
   const moduleState = modules.env === connectionId ? modules.state : NO_MODULES;
   const pages = useMemo(() => visiblePages(names, mode, moduleState), [names, mode, moduleState]);
   const pageIds = useMemo(() => pages.map((p) => p.id), [pages]);

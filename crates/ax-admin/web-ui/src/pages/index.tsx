@@ -21,6 +21,9 @@ import { ToolsPage } from './tools';
 import { AuditPage, BudgetsPage, OverviewPage as AgentOverviewPage, RunsPage, VendorsPage, WorkersPage, WorkflowsPage } from './orchestration';
 import { EventsPage, SchedulesPage } from './orchestrationScheduling';
 import { IntelligencePage } from './intelligence';
+import { LearnedMemoryPage } from './learnedMemory';
+import { AdminLogPage } from './adminLog';
+import { GovernancePage } from './governance';
 
 export function PageView({ page, tools, pages }: { page: PageId; tools: readonly Tool[]; pages: readonly PageId[] }) {
   switch (page) {
@@ -43,6 +46,14 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
     case 'code-files': return <FilesPage />;
     case 'activity-usage': return <UsagePage tools={tools} />;
     case 'activity-logs': return <LogsPage pages={pages} />;
+    case 'activity-admin-log': return <AdminLogPage tools={tools} pages={pages} />;
+    case 'learned-overview': return <LearnedMemoryPage view="overview" tools={tools} pages={pages} />;
+    case 'learned-knowledge': return <LearnedMemoryPage view="knowledge" tools={tools} pages={pages} />;
+    case 'learned-conflicts': return <LearnedMemoryPage view="conflicts" tools={tools} pages={pages} />;
+    case 'learned-datasets': return <LearnedMemoryPage view="datasets" tools={tools} pages={pages} />;
+    case 'learned-training': return <LearnedMemoryPage view="training" tools={tools} pages={pages} />;
+    case 'learned-evaluations': return <LearnedMemoryPage view="evaluations" tools={tools} pages={pages} />;
+    case 'system-governance': return <GovernancePage tools={tools} />;
     case 'intelligence-overview': return <IntelligencePage view="overview" />;
     case 'intelligence-providers': return <IntelligencePage view="providers" />;
     case 'intelligence-models': return <IntelligencePage view="models" />;

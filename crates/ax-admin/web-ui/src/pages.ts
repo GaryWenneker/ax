@@ -11,11 +11,12 @@ export type PageId =
   | 'shared-rules' | 'shared-skills' | 'shared-agents' | 'policy-specs' | 'shared-capture'
   | 'code-search' | 'code-symbol' | 'code-explore' | 'code-architecture' | 'code-files'
   | 'memory-vault' | 'memory-sessions'
-  | 'activity-logs' | 'activity-stats' | 'activity-usage'
+  | 'activity-logs' | 'activity-admin-log' | 'activity-stats' | 'activity-usage'
   | 'agent-overview' | 'agent-schedules' | 'agent-workflows' | 'agent-runs' | 'agent-events'
   | 'agent-workers' | 'agent-vendors' | 'agent-budgets' | 'agent-audit'
   | 'intelligence-overview' | 'intelligence-providers' | 'intelligence-models' | 'intelligence-credentials' | 'intelligence-capabilities' | 'intelligence-routing' | 'intelligence-policies' | 'intelligence-budgets' | 'intelligence-usage' | 'intelligence-cache' | 'intelligence-jobs' | 'intelligence-schedules' | 'intelligence-evaluations' | 'intelligence-learning' | 'intelligence-proposals' | 'intelligence-audit' | 'intelligence-settings'
-  | 'system-operations' | 'system-offline' | 'system-settings' | 'tools';
+  | 'learned-overview' | 'learned-knowledge' | 'learned-conflicts' | 'learned-datasets' | 'learned-training' | 'learned-evaluations'
+  | 'system-operations' | 'system-offline' | 'system-settings' | 'system-governance' | 'tools';
 
 export type SectionId = 'home' | 'memory' | 'code' | 'specs' | 'shared' | 'independence' | 'intelligence' | 'environment' | 'system';
 
@@ -42,7 +43,7 @@ export const SECTIONS: readonly SectionDef[] = [
 ];
 
 /** The sidebar groups, in the order of the Command Center: what a person manages first. */
-export type NavGroupId = 'home' | 'policy' | 'agents' | 'code' | 'reference' | 'activity' | 'intelligence' | 'system';
+export type NavGroupId = 'home' | 'policy' | 'agents' | 'code' | 'reference' | 'activity' | 'intelligence' | 'learned' | 'system';
 
 export interface NavGroupDef {
   id: NavGroupId;
@@ -57,6 +58,7 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
   { id: 'reference', label: 'Reference' },
   { id: 'activity', label: 'Activity' },
   { id: 'intelligence', label: 'Intelligence' },
+  { id: 'learned', label: 'Learned memory' },
   { id: 'system', label: 'System' },
 ];
 
@@ -137,6 +139,8 @@ export const PAGES: readonly PageDef[] = [
   { id: 'memory-vault', mode: 'novice', label: 'Vault', icon: 'database', section: 'memory', group: 'reference', path: '/memory/vault', tools: ['ax_memory_manage', 'ax_recall', 'ax_history', 'ax_remember'], hint: 'Everything the agents remember' },
   { id: 'memory-sessions', mode: 'pro', label: 'Sessions', icon: 'comment-discussion', section: 'memory', group: 'reference', path: '/memory/sessions', tools: ['ax_sessions', 'ax_session', 'ax_durable'], hint: 'What every agent is working on' },
   { id: 'activity-logs', mode: 'pro', label: 'Call log', icon: 'output', section: 'environment', group: 'activity', path: '/activity/logs', tools: ['ax_logs'], hint: 'What was called, never the content' },
+  // P13 decision 9: AX administrative actions only, beside the operational Call log.
+  { id: 'activity-admin-log', mode: 'pro', label: 'Admin log', icon: 'shield', section: 'environment', group: 'activity', path: '/activity/admin-log', tools: ['ax_admin'], hint: 'Who changed settings, seeding and learned memory' },
   { id: 'activity-stats', mode: 'pro', label: 'Stats', icon: 'pulse', section: 'code', group: 'activity', path: '/activity/stats', tools: ['ax_status', 'ax_cache_status'], hint: 'Index size, languages and caches' },
   { id: 'activity-usage', mode: 'pro', label: 'Usage', icon: 'dashboard', section: 'independence', group: 'activity', path: '/activity/usage', tools: ['ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice'], hint: 'Budget, cost and savings' },
   { id: 'intelligence-overview', mode: 'pro', label: 'Overview', icon: 'dashboard', section: 'intelligence', group: 'intelligence', path: '/intelligence/overview', tools: ['ax_intelligence'], hint: 'Level, budgets and schema' },
@@ -156,9 +160,18 @@ export const PAGES: readonly PageDef[] = [
   { id: 'intelligence-proposals', mode: 'pro', label: 'Proposals', icon: 'git-pull-request', section: 'intelligence', group: 'intelligence', path: '/intelligence/proposals', tools: ['ax_intelligence'], hint: 'Changes waiting for a decision' },
   { id: 'intelligence-audit', mode: 'pro', label: 'Audit', icon: 'checklist', section: 'intelligence', group: 'intelligence', path: '/intelligence/audit', tools: ['ax_intelligence'], hint: 'One row per request' },
   { id: 'intelligence-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'intelligence', group: 'intelligence', path: '/intelligence/settings', tools: ['ax_intelligence'], hint: 'On, off, level, offline' },
+  // P13 decision 8: the Overview is shown to anyone who sees the tool; the other pages only while learned memory is on.
+  { id: 'learned-overview', mode: 'pro', label: 'Overview', icon: 'dashboard', section: 'memory', group: 'learned', path: '/learned/overview', tools: ['ax_learned_memory'], hint: 'On or off and why, counts, providers and deferred parts' },
+  { id: 'learned-knowledge', mode: 'pro', label: 'Knowledge', icon: 'library', section: 'memory', group: 'learned', path: '/learned/knowledge', tools: ['ax_learned_memory'], hint: 'Derived records with their lineage', module: 'learnedMemory' },
+  { id: 'learned-conflicts', mode: 'pro', label: 'Conflicts', icon: 'git-merge', section: 'memory', group: 'learned', path: '/learned/conflicts', tools: ['ax_learned_memory'], hint: 'Records that disagree', module: 'learnedMemory' },
+  { id: 'learned-datasets', mode: 'pro', label: 'Datasets', icon: 'table', section: 'memory', group: 'learned', path: '/learned/datasets', tools: ['ax_learned_memory'], hint: 'Manifests, quality and evidence', module: 'learnedMemory' },
+  { id: 'learned-training', mode: 'pro', label: 'Training', icon: 'mortar-board', section: 'memory', group: 'learned', path: '/learned/training', tools: ['ax_learned_memory'], hint: 'Training jobs, progress and cancel', module: 'learnedMemory' },
+  { id: 'learned-evaluations', mode: 'pro', label: 'Evaluations', icon: 'beaker', section: 'memory', group: 'learned', path: '/learned/evaluations', tools: ['ax_learned_memory'], hint: 'Stored evaluations, read only', module: 'learnedMemory' },
   { id: 'system-operations', mode: 'pro', label: 'Index & sync', icon: 'server-process', section: 'environment', group: 'system', path: '/system/operations', tools: ['ax_sync', 'ax_index', 'ax_policy_index'], hint: 'Re-index and reload policy' },
   { id: 'system-offline', mode: 'pro', label: 'Offline & recovery', icon: 'debug-disconnect', section: 'memory', group: 'system', path: '/system/offline', tools: ['ax_offline'], hint: 'Offline events: state, inspection, recovery, conflicts and clients' },
   { id: 'system-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'environment', group: 'system', path: '/system/settings', tools: ['ax_settings', 'ax_access', 'ax_api_keys', 'ax_seeding'], hint: 'Project settings, optional skills and rules, people, tokens and keys' },
+  // P13 decision 9: only for a project that opted in (`governance.stateFile`); Pink Gate is shown PAUSED.
+  { id: 'system-governance', mode: 'pro', label: 'Governance', icon: 'milestone', section: 'specs', group: 'system', path: '/system/governance', tools: ['ax_admin'], hint: 'Phases, owner decisions and the Pink Gate', module: 'governance' },
   { id: 'tools', mode: 'hardcore', label: 'Tools', icon: 'tools', section: 'system', group: 'system', path: '/tools', tools: [], hint: 'Run any tool' },
 ];
 
