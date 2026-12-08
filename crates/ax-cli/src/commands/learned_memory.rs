@@ -1651,6 +1651,7 @@ mod tests {
             next: Some("knw_a".into()),
             hidden: 2,
             limit: 1,
+            stale_sources: 0,
         };
         let value = serde_json::to_value(&page).expect("json");
         let mut keys: Vec<&str> = value
@@ -1660,7 +1661,10 @@ mod tests {
             .map(String::as_str)
             .collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["hidden", "limit", "next", "records"]);
+        assert_eq!(
+            keys,
+            ["hidden", "limit", "next", "records", "stale_sources"]
+        );
         assert_eq!(value["records"][0]["knowledge_id"], "knw_a");
         assert_eq!(value["next"], "knw_a");
         assert_eq!(value["hidden"], 2);

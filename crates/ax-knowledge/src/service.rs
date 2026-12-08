@@ -16,6 +16,29 @@
 //! | [`dataset_validate`] | required | reflections and knowledge stores opened read-only | nothing: it counts orphan dataset directories, which the next build sweeps (P07-C01-F04) |
 //! | [`dataset_build`] | required | the existing knowledge store; the reflections store created when missing | reflections, dataset state, build log, `datasets/<version>/` |
 //! | [`dataset_build`], dry run | required | the knowledge store opened unchanged; the reflections store read-only, else a temporary one, deleted afterwards | nothing: no reflections directory, no lock file (P07-R06-F17) |
+//! | [`affected`] | required | both stores opened read-only when they exist | nothing: ids only (P14 decision 4) |
+//! | [`sweep`] | required | both stores, only when they exist | consolidation, dataset revocation, the surface's adapter markers, retention, `VACUUM` |
+//! | [`sweep`], dry run | required | the knowledge store opened unchanged; the reflections store read-only | nothing; no `VACUUM` |
+//!
+//! **Read-time source re-check (P14 decision 3, finding F05).** `show`,
+//! `list` and `dataset_show` check every source of a record they would
+//! return with its statement against the project `ax.db`
+//! (`SourceCheck`): a memory that is gone or tombstoned, a spec or plan
+//! revision that is gone, a code-graph edge that vanished, a session turn
+//! that is gone. A record with any such source (fail closed: one is enough)
+//! is returned as `invalidated` with `status_reason: source_missing` and no
+//! statement, and a dataset item whose evidence has such a record is
+//! withheld. The store is not written: the next `consolidate` or `sweep`
+//! invalidates the record for good. Cost: one indexed lookup per distinct
+//! source of the returned records.
+//!
+//! **Replica lease (P14 decision 5).** Every run of the sources
+//! (`consolidate`, its dry run, the refresh after `resolve_conflict`, and
+//! `sweep`) judges this checkout's replication binding
+//! ([`crate::project::read_replica_binding`]) against
+//! `learnedMemory.replication.leaseDays` at the time of the run, so an
+//! expired or refused lease detaches replica-origin sources with
+//! `source_revoked`. `status` reports the binding and the lease.
 //!
 //! **Datasets (P07).** Reflection datasets are built from the knowledge
 //! store by `crate::dataset::build` under the project's build lock. The
@@ -93,7 +116,12 @@ use ax_memory::provider::CallerScope;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
-use crate::config::{self, Gate, LoadedDatasetLimits, LoadedLimits, StoreLimits};
+use crate::config::{
+    self, Gate, LoadedDatasetLimits, LoadedLimits, LoadedReplicationLimits, StoreLimits,
+};
+use crate::dataset::regenerate::{
+    delete_revoked_items, purge_expired_reflections, regenerate, RegenerationReport,
+};
 use crate::dataset::{
     build_dataset, is_dataset_version, read_items, read_manifest, BuildOptions, BuildOutcome,
     DatasetConfiguration, DatasetManifest, DEFAULT_SEED, ITEMS_FILE,
@@ -102,17 +130,21 @@ use crate::engine::secrets;
 use crate::engine::{consolidate as run_consolidation, RunOptions, RunReport};
 use crate::error::{KnowledgeError, Result};
 use crate::model::{
-    now_ms, Classification, Conflict, ConflictState, KnowledgeRecord, KnowledgeStatus,
-    KnowledgeType, LineageEntry, NearDuplicate,
+    now_ms, Classification, Conflict, ConflictState, InvalidationReason, KnowledgeRecord,
+    KnowledgeStatus, KnowledgeType, LineageEntry, NearDuplicate, RunState, SourceKind, SourceRef,
 };
-use crate::project::{canonical_root, resolve_project_key, KeySource, ProjectKey};
+use crate::project::{
+    canonical_root, read_replica_binding, resolve_project_key, KeySource, ProjectKey, ReplicaLease,
+};
 use crate::reflection::model::{
     AnswerKind, DatasetState, Partition, Reflection, ReflectionCategory, ReflectionStatus,
     RevocationReason,
 };
-use crate::reflection::store::{DatasetStateRow, ReflectionStore, REFLECTIONS_DIR};
+use crate::reflection::store::{BuildHandle, DatasetStateRow, ReflectionStore, REFLECTIONS_DIR};
 use crate::sources::adapters::{all as all_sources, SourceOptions};
-use crate::store::{KnowledgeCaller, KnowledgeStore, RecordFilter, StoreSummary, DB_FILE};
+use crate::store::{
+    KnowledgeCaller, KnowledgeStore, RecordFilter, StoreSummary, VacuumReport, DB_FILE,
+};
 
 /// Longest conflict resolution note, in characters.
 pub const MAX_RESOLUTION_CHARS: usize = 2000;
@@ -169,6 +201,12 @@ impl Locations {
     /// The store limits for the project at `root`.
     pub fn limits(&self, root: &Path) -> LoadedLimits {
         config::load_limits(self.machine_config.as_deref(), root)
+    }
+
+    /// The replica lease for the project at `root`
+    /// (`learnedMemory.replication.leaseDays`, P14 decision 5).
+    pub fn replication_limits(&self, root: &Path) -> LoadedReplicationLimits {
+        config::load_replication_limits(self.machine_config.as_deref(), root)
     }
 }
 
@@ -270,6 +308,26 @@ pub struct StatusReport {
     /// shown; 0 when there is no store.
     #[serde(default)]
     pub hidden_records: u64,
+    /// This checkout's replication binding and replica lease (P14
+    /// decisions 5 and 6); `None` when the project has no identity yet.
+    #[serde(default)]
+    pub replication: Option<ReplicationView>,
+}
+
+/// The replication binding as `status` reports it. Ids and states only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicationView {
+    /// The cluster id of the verified binding; `None` when unbound.
+    pub cluster: Option<String>,
+    /// The replication project id this checkout is bound to (an alias of
+    /// the offline identity, which stays the knowledge key).
+    pub project: Option<String>,
+    /// `primary` or `replica`.
+    pub role: Option<String>,
+    /// `unbound`, `live`, `expired` or `refused`.
+    pub lease: ReplicaLease,
+    /// The lease in force, in days.
+    pub lease_days: u64,
 }
 
 /// What `consolidate` did (or, for a dry run, would do).
@@ -419,6 +477,7 @@ pub async fn status_in(
         summary: None,
         note: None,
         hidden_records: 0,
+        replication: None,
     };
     let Some(pool) = pool else {
         report.note = Some("the project is not initialised (ax init); it has no store".into());
@@ -430,6 +489,9 @@ pub async fn status_in(
     };
     report.project_key = Some(key.key.clone());
     report.key_source = Some(key.source);
+    let (replication, mut lease_warnings) = replication_view(locations, root, pool, &key).await;
+    report.replication = replication;
+    report.warnings.append(&mut lease_warnings);
     let Ok(dir) = locations.knowledge_dir(&key) else {
         report.note = Some("no home directory; no store can exist".into());
         return Ok(report);
@@ -461,6 +523,75 @@ pub async fn status_in(
         }
     }
     Ok(report)
+}
+
+/// The binding and lease of the checkout at `root`, and the warnings that
+/// go with them: the lease config's own, an ended lease, and a binding that
+/// was recorded for another identity or root. Reads only; a binding that
+/// cannot be read is a warning (status never fails on it), without the
+/// error text.
+async fn replication_view(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    key: &ProjectKey,
+) -> (Option<ReplicationView>, Vec<String>) {
+    let loaded = locations.replication_limits(root);
+    let mut warnings = loaded.warnings.clone();
+    let binding = match read_replica_binding(pool, key, loaded.limits.lease_ms(), now_ms()).await {
+        Ok(binding) => binding,
+        Err(_) => {
+            warnings.push("the replication binding could not be read".into());
+            return (None, warnings);
+        }
+    };
+    match binding.lease {
+        ReplicaLease::Expired => warnings.push(
+            "the replication lease expired: replica-origin memories no longer count in learned memory until the next successful sync"
+                .into(),
+        ),
+        ReplicaLease::Refused => warnings.push(
+            "the primary refused this node: replica-origin memories no longer count in learned memory"
+                .into(),
+        ),
+        ReplicaLease::Unbound => {
+            // `read_recorded` is unverified: used for this text only.
+            let recorded = ax_db::replication_binding::read_recorded(pool).await;
+            if matches!(recorded, Ok(Some(_))) {
+                warnings.push(
+                    "the replication binding was recorded for another checkout or identity; it applies again after the next sync binds this one"
+                        .into(),
+                );
+            }
+        }
+        ReplicaLease::Live => {}
+    }
+    let view = ReplicationView {
+        cluster: binding.binding.as_ref().map(|b| b.cluster_id.clone()),
+        project: binding.binding.as_ref().map(|b| b.project_id.clone()),
+        role: binding
+            .binding
+            .as_ref()
+            .map(|b| b.role.as_str().to_string()),
+        lease: binding.lease,
+        lease_days: loaded.limits.lease_days,
+    };
+    (Some(view), warnings)
+}
+
+/// The source options of one run for `key`: the store's batch size and
+/// this checkout's replica lease, judged now (P14 decision 5). A binding
+/// that cannot be read fails the run (fail closed).
+async fn run_source_options(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    key: &ProjectKey,
+    limits: &StoreLimits,
+) -> Result<SourceOptions> {
+    let replication = locations.replication_limits(root).limits;
+    let binding = read_replica_binding(pool, key, replication.lease_ms(), now_ms()).await?;
+    Ok(SourceOptions::from_limits(limits).with_replica_lease(binding.lease))
 }
 
 /// Records the store holds that `caller` may not read. Only access fields
@@ -518,9 +649,10 @@ pub async fn consolidate_in(
         return dry_run_in(locations, root, pool, options, limits).await;
     }
     let key = resolve_project_key(pool, None, root).await?;
+    let source_options = run_source_options(locations, root, pool, &key, &limits).await?;
     let dir = locations.knowledge_dir(&key)?;
     let store = KnowledgeStore::open_at(&dir, &key, limits).await?;
-    let sources = all_sources(pool, SourceOptions::from_limits(&limits));
+    let sources = all_sources(pool, source_options);
     let outcome = run_consolidation(&store, &sources, options).await;
     store.close().await;
     Ok(ConsolidateResult {
@@ -635,7 +767,16 @@ async fn dry_run_in(
             None,
         ),
     };
-    let sources = all_sources(pool, SourceOptions::from_limits(&limits));
+    let source_options = match run_source_options(locations, root, pool, &key, &limits).await {
+        Ok(source_options) => source_options,
+        Err(error) => {
+            if let Some(store) = existing {
+                store.close().await;
+            }
+            return Err(error);
+        }
+    };
+    let sources = all_sources(pool, source_options);
     let outcome = match existing {
         Some(store) => {
             let outcome = run_consolidation(&store, &sources, options).await;
@@ -690,7 +831,7 @@ pub async fn show_in(
     let Some((key, store)) = readable_store(locations, root, pool, limits).await? else {
         return Err(not_found_record(knowledge_id));
     };
-    let result = show_from(&store, &caller.for_project(&key), knowledge_id).await;
+    let result = show_from(&store, pool, &caller.for_project(&key), knowledge_id).await;
     store.close().await;
     result
 }
@@ -701,6 +842,7 @@ fn not_found_record(knowledge_id: &str) -> KnowledgeError {
 
 async fn show_from(
     store: &KnowledgeStore,
+    pool: &SqlitePool,
     caller: &KnowledgeCaller,
     knowledge_id: &str,
 ) -> Result<ShowResult> {
@@ -711,6 +853,8 @@ async fn show_from(
     // The store already drops the text of these; never rely on it alone.
     if !record.status.keeps_statement() {
         record.statement = None;
+    } else if !SourceCheck::new(pool).holds(&record).await? {
+        hide_unsupported(&mut record);
     }
     let lineage = store.lineage(caller, knowledge_id).await?;
     let conflicts = store
@@ -770,6 +914,11 @@ pub struct ListResult {
     pub hidden: u64,
     /// The page size used.
     pub limit: u32,
+    /// Records of this page returned without their statement because a
+    /// source of theirs is gone from the project `ax.db` (P14 decision 3);
+    /// the next `consolidate` or `sweep` invalidates them.
+    #[serde(default)]
+    pub stale_sources: u64,
 }
 
 /// `list` with the machine's own [`Locations`].
@@ -810,6 +959,7 @@ pub async fn list_in(
             next: None,
             hidden: 0,
             limit,
+            stale_sources: 0,
         });
     };
     let filter = RecordFilter {
@@ -821,10 +971,15 @@ pub async fn list_in(
     let page = store.list_page(&caller.for_project(&key), &filter).await;
     store.close().await;
     let mut page = page?;
-    // The store already drops the text of these; never rely on it alone.
+    let mut check = SourceCheck::new(pool);
+    let mut stale_sources = 0;
     for record in &mut page.records {
+        // The store already drops the text of these; never rely on it alone.
         if !record.status.keeps_statement() {
             record.statement = None;
+        } else if !check.holds(record).await? {
+            hide_unsupported(record);
+            stale_sources += 1;
         }
     }
     Ok(ListResult {
@@ -832,6 +987,7 @@ pub async fn list_in(
         next: page.next,
         hidden: page.hidden,
         limit,
+        stale_sources,
     })
 }
 
@@ -928,7 +1084,19 @@ pub async fn resolve_conflict_in(
     let Some((key, store)) = existing_store(locations, root, pool, limits).await? else {
         return Err(not_found_conflict(conflict_id));
     };
-    let outcome = resolve_on(&store, &key, pool, limits, conflict_id, resolution, caller).await;
+    // A binding that cannot be read stops only the refresh, as any other
+    // refresh failure does: the resolution is still recorded.
+    let refresh_sources = run_source_options(locations, root, pool, &key, &limits).await;
+    let outcome = resolve_on(
+        &store,
+        &key,
+        pool,
+        refresh_sources,
+        conflict_id,
+        resolution,
+        caller,
+    )
+    .await;
     store.close().await;
     outcome
 }
@@ -941,7 +1109,7 @@ async fn resolve_on(
     store: &KnowledgeStore,
     key: &ProjectKey,
     pool: &SqlitePool,
-    limits: StoreLimits,
+    refresh_sources: Result<SourceOptions>,
     conflict_id: &str,
     resolution: &str,
     caller: &ServiceCaller,
@@ -959,13 +1127,18 @@ async fn resolve_on(
         .await?;
     batch.commit().await?;
 
-    let sources = all_sources(pool, SourceOptions::from_limits(&limits));
     let refresh_options = RunOptions {
         refresh_all: true,
         ..RunOptions::default()
     };
-    let (refresh, refresh_error) = match run_consolidation(store, &sources, refresh_options).await {
-        Ok(report) => (Some(report), None),
+    let (refresh, refresh_error) = match refresh_sources {
+        Ok(source_options) => {
+            let sources = all_sources(pool, source_options);
+            match run_consolidation(store, &sources, refresh_options).await {
+                Ok(report) => (Some(report), None),
+                Err(error) => (None, Some(error.to_string())),
+            }
+        }
         Err(error) => (None, Some(error.to_string())),
     };
     Ok(ResolveResult {
@@ -1355,10 +1528,13 @@ pub async fn dataset_show_in(
     };
     let limits = locations.limits(root).limits;
     let shown = show_dataset(
-        locations,
-        &key,
-        &store,
-        limits,
+        DatasetReader {
+            locations,
+            key: &key,
+            store: &store,
+            pool,
+            limits,
+        },
         dataset_version,
         items.min(MAX_SHOWN_ITEMS),
         caller,
@@ -1368,15 +1544,29 @@ pub async fn dataset_show_in(
     shown
 }
 
-async fn show_dataset(
-    locations: &Locations,
-    key: &ProjectKey,
-    store: &ReflectionStore,
+/// What `dataset_show` reads from: the project, its reflections store, the
+/// project `ax.db` for the read-time source check, and the store limits.
+struct DatasetReader<'a> {
+    locations: &'a Locations,
+    key: &'a ProjectKey,
+    store: &'a ReflectionStore,
+    pool: &'a SqlitePool,
     limits: StoreLimits,
+}
+
+async fn show_dataset(
+    reader: DatasetReader<'_>,
     dataset_version: &str,
     limit: u32,
     caller: &ServiceCaller,
 ) -> Result<DatasetShowResult> {
+    let DatasetReader {
+        locations,
+        key,
+        store,
+        pool,
+        limits,
+    } = reader;
     let principal = caller.principal.as_deref();
     let Some(state) = store.dataset_state(dataset_version).await? else {
         return Err(not_found_dataset(dataset_version));
@@ -1423,13 +1613,23 @@ async fn show_dataset(
     let knowledge =
         KnowledgeStore::open_read_only_at(&locations.knowledge_dir(key)?, key, limits).await?;
     let store_caller = caller.for_project(key);
+    let mut check = SourceCheck::new(pool);
     let mut shown: Result<()> = Ok(());
     'items: for (partition, list) in &partitions {
         for item in list {
             if result.items.len() >= limit as usize {
                 break 'items;
             }
-            match item_readable(item, store, knowledge.as_ref(), &store_caller, principal).await {
+            let readable = item_readable(
+                item,
+                store,
+                knowledge.as_ref(),
+                &store_caller,
+                principal,
+                &mut check,
+            )
+            .await;
+            match readable {
                 Ok(true) => result.items.push(ShownItem {
                     reflection_id: item.reflection_id.clone(),
                     partition: *partition,
@@ -1461,13 +1661,15 @@ async fn show_dataset(
 }
 
 /// Whether the text of the dataset item `item` may be returned to
-/// `caller`.
+/// `caller`: also never when an evidence record has a source that is gone
+/// from the project `ax.db` (P14 decision 3).
 async fn item_readable(
     item: &Reflection,
     store: &ReflectionStore,
     knowledge: Option<&KnowledgeStore>,
     caller: &KnowledgeCaller,
     principal: Option<&str>,
+    check: &mut SourceCheck<'_>,
 ) -> Result<bool> {
     if !item.access.owner_permits(principal) || item.question.is_none() || item.answer.is_none() {
         return Ok(false);
@@ -1490,7 +1692,12 @@ async fn item_readable(
                     && !matches!(
                         record.status,
                         KnowledgeStatus::Invalidated | KnowledgeStatus::Quarantined
-                    ) => {}
+                    ) =>
+            {
+                if !check.holds(&record).await? {
+                    return Ok(false);
+                }
+            }
             _ => return Ok(false),
         }
     }
@@ -1817,6 +2024,659 @@ async fn dry_run_build(
     reflections.close().await;
     drop(scratch);
     outcome
+}
+
+// ---- Read-time source re-check (P14 decision 3, finding F05) ----
+
+/// The code-graph edge kinds the graph source serves (`sources::graph`):
+/// an edge source id is `<source>|<kind>|<target>`.
+const GRAPH_EDGE_KINDS: [&str; 6] = [
+    "calls",
+    "imports",
+    "extends",
+    "implements",
+    "overrides",
+    "instantiates",
+];
+
+/// Checks the sources of records against the project `ax.db` (module
+/// documentation). Reads only; each distinct source is looked up once per
+/// check, with one indexed query, and each table's existence once.
+struct SourceCheck<'a> {
+    pool: &'a SqlitePool,
+    tables: HashMap<&'static str, bool>,
+    present: HashMap<String, bool>,
+}
+
+impl<'a> SourceCheck<'a> {
+    fn new(pool: &'a SqlitePool) -> Self {
+        Self {
+            pool,
+            tables: HashMap::new(),
+            present: HashMap::new(),
+        }
+    }
+
+    /// Whether every source of `record` is still present. A record without
+    /// sources, or with a source id that does not parse, does not hold
+    /// (fail closed: the engine invalidates a record that lost its last
+    /// source, so a record with text always has one).
+    async fn holds(&mut self, record: &KnowledgeRecord) -> Result<bool> {
+        if record.source_ids.is_empty() {
+            return Ok(false);
+        }
+        for qualified in &record.source_ids {
+            if !self.source_present(qualified).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    async fn source_present(&mut self, qualified: &str) -> Result<bool> {
+        if let Some(found) = self.present.get(qualified) {
+            return Ok(*found);
+        }
+        let found = match SourceRef::parse_qualified(qualified) {
+            Some(source) => self.lookup(&source).await?,
+            None => false,
+        };
+        self.present.insert(qualified.to_string(), found);
+        Ok(found)
+    }
+
+    async fn table(&mut self, name: &'static str) -> Result<bool> {
+        if let Some(found) = self.tables.get(name) {
+            return Ok(*found);
+        }
+        let found: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")
+                .bind(name)
+                .fetch_optional(self.pool)
+                .await?;
+        self.tables.insert(name, found.is_some());
+        Ok(found.is_some())
+    }
+
+    /// One indexed lookup. A source whose table does not exist is missing.
+    async fn lookup(&mut self, source: &SourceRef) -> Result<bool> {
+        let id = source.id.as_str();
+        match source.kind {
+            SourceKind::Memory => {
+                if !self.table("memories").await? {
+                    return Ok(false);
+                }
+                let sql = if self.table("memory_tombstones").await? {
+                    "SELECT 1 FROM memories m WHERE m.id = ?1
+                        AND NOT EXISTS (SELECT 1 FROM memory_tombstones t WHERE t.memory_id = ?1)"
+                } else {
+                    "SELECT 1 FROM memories WHERE id = ?1"
+                };
+                self.exists(sql, &[id]).await
+            }
+            SourceKind::SpecRevision => {
+                self.revision_exists(
+                    "spec_revisions",
+                    "SELECT 1 FROM spec_revisions WHERE spec_id = ?1 AND version = ?2",
+                    id,
+                )
+                .await
+            }
+            SourceKind::PlanRevision => {
+                self.revision_exists(
+                    "plan_revisions",
+                    "SELECT 1 FROM plan_revisions WHERE plan_id = ?1 AND version = ?2",
+                    id,
+                )
+                .await
+            }
+            SourceKind::CodeRelationship => {
+                if !self.table("edges").await? {
+                    return Ok(false);
+                }
+                for kind in GRAPH_EDGE_KINDS {
+                    let needle = format!("|{kind}|");
+                    for (at, _) in id.match_indices(needle.as_str()) {
+                        let (from, to) = (&id[..at], &id[at + needle.len()..]);
+                        if self
+                            .exists(
+                                "SELECT 1 FROM edges WHERE source = ?1 AND kind = ?2 AND target = ?3",
+                                &[from, kind, to],
+                            )
+                            .await?
+                        {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
+            SourceKind::SessionOutcome => {
+                if !self.table("agent_turns").await? {
+                    return Ok(false);
+                }
+                self.exists(
+                    "SELECT 1 FROM agent_turns
+                      WHERE id = ?1 AND outcome IS NOT NULL AND TRIM(outcome) != ''",
+                    &[id],
+                )
+                .await
+            }
+        }
+    }
+
+    /// `<artifact id>@<version>` in `table`.
+    async fn revision_exists(
+        &mut self,
+        table: &'static str,
+        sql: &'static str,
+        id: &str,
+    ) -> Result<bool> {
+        let Some((artifact, version)) = id.rsplit_once('@') else {
+            return Ok(false);
+        };
+        let Ok(version) = version.parse::<i64>() else {
+            return Ok(false);
+        };
+        if artifact.is_empty() || !self.table(table).await? {
+            return Ok(false);
+        }
+        let found: Option<i64> = sqlx::query_scalar(sql)
+            .bind(artifact.to_string())
+            .bind(version)
+            .fetch_optional(self.pool)
+            .await?;
+        Ok(found.is_some())
+    }
+
+    async fn exists(&self, sql: &'static str, binds: &[&str]) -> Result<bool> {
+        let mut query = sqlx::query_scalar::<_, i64>(sql);
+        for value in binds {
+            query = query.bind(value.to_string());
+        }
+        Ok(query.fetch_optional(self.pool).await?.is_some())
+    }
+}
+
+/// The answer for a record whose source is gone: no statement, `invalidated`
+/// with `source_missing`, not eligible. Only the answer changes; the store
+/// is not written.
+fn hide_unsupported(record: &mut KnowledgeRecord) {
+    record.statement = None;
+    record.status = KnowledgeStatus::Invalidated;
+    record.status_reason = Some(InvalidationReason::SourceMissing.as_str().to_string());
+    record.training_eligible = false;
+}
+
+// ---- affected and sweep (P14 decision 4) ----
+
+/// Longest `sourceId` `affected` accepts, in bytes.
+pub const MAX_SOURCE_ID_BYTES: usize = 1024;
+
+/// What `sweep` answers for its model step: there is no model to retrain or
+/// erase yet (OD-26).
+pub const SWEEP_MODEL_STEP: &str = "deferred (OD-26)";
+
+/// The adapter step of `affected` and `sweep`, passed in by the surface so
+/// ax-knowledge keeps no ax-training dependency. Ids and counts only.
+pub trait AdapterStep: Sync {
+    /// The ids of the draft adapters trained on one of `datasets` that are
+    /// not revoked yet, sorted. Writes nothing.
+    fn adapters_for(
+        &self,
+        project: &ProjectKey,
+        datasets: &BTreeSet<String>,
+    ) -> Result<Vec<String>>;
+
+    /// Mark the draft adapters trained on one of `datasets` revoked; a dry
+    /// run reports what it would mark and writes nothing.
+    fn revoke(
+        &self,
+        project: &ProjectKey,
+        datasets: &BTreeSet<String>,
+        dry_run: bool,
+    ) -> Result<AdapterSweep>;
+}
+
+/// What the adapter step of `sweep` did (or would do).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterSweep {
+    /// Adapters newly marked revoked (in a dry run: that would be), sorted.
+    pub revoked: Vec<String>,
+    /// Adapters of a revoked dataset that were already marked.
+    pub already_revoked: u64,
+    /// Adapter manifests that could not be read; left as they are.
+    pub unreadable: u64,
+}
+
+/// What depends on one source: ids only, never text (P14 decision 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AffectedResult {
+    /// The source, qualified (`<kind>:<id>`).
+    pub source_id: String,
+    /// The project key, when the project has one.
+    pub project_key: Option<String>,
+    /// Records derived from the source that are not invalidated.
+    pub records: Vec<String>,
+    /// Reflections citing a record derived from the source that are not
+    /// invalidated.
+    pub reflections: Vec<String>,
+    /// `built` datasets listing a reflection of such a record, whatever
+    /// the reflection's status (one invalidated but not yet revoked from
+    /// its dataset counts).
+    pub datasets: Vec<String>,
+    /// Draft adapters trained on one of `datasets`, not revoked yet.
+    pub adapters: Vec<String>,
+    /// Whether the surface passed an adapter step; without one `adapters`
+    /// is empty because nobody looked.
+    pub adapters_checked: bool,
+}
+
+/// What `sweep` did (or, for a dry run, would do). Counts and ids only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SweepResult {
+    pub dry_run: bool,
+    /// The project key, when the project has one.
+    pub project_key: Option<String>,
+    /// Step 1: the consolidation run.
+    pub consolidate: Option<RunReport>,
+    /// Step 2: reflection invalidation and dataset revocation, without a
+    /// build. `None` when the project has no reflections store.
+    pub regeneration: Option<RegenerationReport>,
+    /// Step 2: partition directories of revoked datasets deleted.
+    pub revoked_items_deleted: u64,
+    /// Step 2: invalidated and rejected reflections past retention deleted.
+    pub reflections_purged: u64,
+    /// Step 3: adapter revocation markers; `None` when the surface passed no
+    /// adapter step.
+    pub adapters: Option<AdapterSweep>,
+    /// Step 4: invalidated records past retention deleted (in a dry run:
+    /// that would be).
+    pub records_purged: u64,
+    /// Step 5: `VACUUM` of both stores; `None` in a dry run.
+    pub vacuum: Option<SweepVacuum>,
+    /// The model step: always [`SWEEP_MODEL_STEP`].
+    pub model: String,
+    /// Why nothing was swept, when nothing was.
+    pub note: Option<String>,
+}
+
+/// The `VACUUM` of the two stores. Sizes only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SweepVacuum {
+    pub knowledge: VacuumReport,
+    /// `None` when the project has no reflections store.
+    pub reflections: Option<VacuumReport>,
+}
+
+/// `affected` with the machine's own [`Locations`].
+pub async fn affected(
+    root: &Path,
+    pool: &SqlitePool,
+    source_id: &str,
+    adapters: Option<&dyn AdapterStep>,
+    caller: &ServiceCaller,
+) -> Result<AffectedResult> {
+    affected_in(
+        &Locations::current(),
+        root,
+        pool,
+        source_id,
+        adapters,
+        caller,
+    )
+    .await
+}
+
+/// The ids of the records, reflections, datasets and draft adapters that
+/// depend on `source_id` (`memory:<id>`, `spec_revision:<spec>@<n>`, ...).
+/// Ids only, never text. `prohibited` while learned memory is off;
+/// `invalid` for a source id that does not parse. Empty lists when the
+/// project has no store. Writes nothing.
+///
+/// Records are the live records of the lineage (`records_by_source`).
+/// Reflections are those that are not invalidated and cite any record the
+/// lineage still names, invalidated records included (`records_for_source`),
+/// so what the next regeneration would invalidate is found. Datasets are
+/// the `built` ones listing a reflection of those records whatever its
+/// status: `reflections_citing` leaves invalidated reflections out, so a
+/// dataset whose reflection is invalidated but not yet revoked would be
+/// missed otherwise (P14-R03 note).
+///
+/// `_caller` is not consulted: the surface requires the admin grant
+/// (`affected` is admin-only, because the ids of owner-only records would
+/// disclose their existence).
+pub async fn affected_in(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    source_id: &str,
+    adapters: Option<&dyn AdapterStep>,
+    _caller: &ServiceCaller,
+) -> Result<AffectedResult> {
+    locations.gate(root).require()?;
+    let source = parse_source_id(source_id)?;
+    let mut result = AffectedResult {
+        source_id: source.qualified(),
+        project_key: None,
+        records: Vec::new(),
+        reflections: Vec::new(),
+        datasets: Vec::new(),
+        adapters: Vec::new(),
+        adapters_checked: adapters.is_some(),
+    };
+    let Some(key) = existing_key(pool, root).await? else {
+        return Ok(result);
+    };
+    result.project_key = Some(key.key.clone());
+    let limits = locations.limits(root).limits;
+    let knowledge_dir = locations.knowledge_dir(&key)?;
+    let Some(knowledge) = KnowledgeStore::open_read_only_at(&knowledge_dir, &key, limits).await?
+    else {
+        return Ok(result);
+    };
+    let records = knowledge.records_by_source(&source).await;
+    let lineage = knowledge.records_for_source(&source).await;
+    knowledge.close().await;
+    result.records = records?;
+    let lineage = lineage?;
+    let reflections_dir = locations.reflections_dir(&key)?;
+    let Some(reflections) = ReflectionStore::open_read_only_at(&reflections_dir, &key).await?
+    else {
+        return Ok(result);
+    };
+    let citing = reflections.reflections_citing(&lineage).await;
+    let any_status = reflections_citing_any_status(&reflections, &lineage).await;
+    let datasets = match &any_status {
+        Ok(ids) => reflections.datasets_holding(ids).await,
+        Err(_) => Ok(Vec::new()),
+    };
+    reflections.close().await;
+    any_status?;
+    result.reflections = citing?;
+    result.datasets = datasets?;
+    if let Some(step) = adapters {
+        if !result.datasets.is_empty() {
+            let datasets: BTreeSet<String> = result.datasets.iter().cloned().collect();
+            result.adapters = step.adapters_for(&key, &datasets)?;
+        }
+    }
+    Ok(result)
+}
+
+/// A caller's `sourceId`, parsed. `invalid` when it is empty, padded, holds
+/// a control character, is longer than [`MAX_SOURCE_ID_BYTES`] or is not
+/// `<kind>:<id>`.
+fn parse_source_id(source_id: &str) -> Result<SourceRef> {
+    let usable = !source_id.is_empty()
+        && source_id.trim() == source_id
+        && source_id.len() <= MAX_SOURCE_ID_BYTES
+        && !source_id.chars().any(char::is_control);
+    let parsed = if usable {
+        SourceRef::parse_qualified(source_id)
+    } else {
+        None
+    };
+    parsed.ok_or_else(|| {
+        KnowledgeError::Invalid(format!(
+            "sourceId must be <kind>:<id> of at most {MAX_SOURCE_ID_BYTES} bytes, with kind \
+             memory, spec_revision, plan_revision, code_relationship or session_outcome"
+        ))
+    })
+}
+
+/// The reflections citing any of `knowledge_ids`, whatever their status,
+/// sorted. Ids only; one query.
+async fn reflections_citing_any_status(
+    store: &ReflectionStore,
+    knowledge_ids: &[String],
+) -> Result<Vec<String>> {
+    if knowledge_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = serde_json::to_string(knowledge_ids)?;
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT reflection_id FROM reflection_evidence
+          WHERE knowledge_id IN (SELECT value FROM json_each(?1))
+          ORDER BY reflection_id",
+    )
+    .bind(ids)
+    .fetch_all(store.pool())
+    .await?)
+}
+
+/// `sweep` with the machine's own [`Locations`].
+pub async fn sweep(
+    root: &Path,
+    pool: &SqlitePool,
+    dry_run: bool,
+    adapters: Option<&dyn AdapterStep>,
+    caller: &ServiceCaller,
+) -> Result<SweepResult> {
+    sweep_in(&Locations::current(), root, pool, dry_run, adapters, caller).await
+}
+
+/// Apply the deletion contract to what is derived from the project's
+/// sources (P14 decision 4), in this order:
+///
+/// 1. `consolidate`: deleted, purged, disabled, rejected and revoked
+///    sources invalidate what they supported (the run takes and releases
+///    the knowledge run lock itself);
+/// 2. then, holding the knowledge run lock and the reflections build lock
+///    until the end: regeneration without a build (reflections citing
+///    invalidated records are invalidated, the `built` datasets holding
+///    them are revoked and their items deleted), the items of revoked
+///    datasets an earlier deletion left, and the reflections' retention;
+/// 3. the surface's adapter step with every revoked dataset;
+/// 4. the knowledge store's retention purge;
+/// 5. `VACUUM` of the knowledge store, then of the reflections store, so no
+///    dropped page keeps deleted text.
+///
+/// The model step is [`SWEEP_MODEL_STEP`]: nothing is trained yet. A dry
+/// run writes nothing: it runs a dry consolidation on the store opened
+/// unchanged, plans regeneration on the current state (so a dataset that
+/// only this sweep's consolidation would revoke is not counted), passes
+/// `dry_run` to the adapter step, counts what retention would purge, and
+/// never vacuums. Empty, with a note, when the project has no identity or
+/// no knowledge store. `prohibited` while off; `busy` while a run or a
+/// build holds a lock.
+///
+/// `_caller` is not consulted: the surface requires the admin grant.
+pub async fn sweep_in(
+    locations: &Locations,
+    root: &Path,
+    pool: &SqlitePool,
+    dry_run: bool,
+    adapters: Option<&dyn AdapterStep>,
+    _caller: &ServiceCaller,
+) -> Result<SweepResult> {
+    locations.gate(root).require()?;
+    let limits = locations.limits(root).limits;
+    let mut result = SweepResult {
+        dry_run,
+        project_key: None,
+        consolidate: None,
+        regeneration: None,
+        revoked_items_deleted: 0,
+        reflections_purged: 0,
+        adapters: None,
+        records_purged: 0,
+        vacuum: None,
+        model: SWEEP_MODEL_STEP.to_string(),
+        note: None,
+    };
+    let Some(key) = existing_key(pool, root).await? else {
+        result.note = Some("the project has no identity yet; it has no store to sweep".into());
+        return Ok(result);
+    };
+    result.project_key = Some(key.key.clone());
+    let source_options = run_source_options(locations, root, pool, &key, &limits).await?;
+    let knowledge_dir = locations.knowledge_dir(&key)?;
+    let knowledge = if dry_run {
+        KnowledgeStore::open_unchanged_at(&knowledge_dir, &key, limits).await?
+    } else {
+        KnowledgeStore::open_existing_at(&knowledge_dir, &key, limits).await?
+    };
+    let Some(knowledge) = knowledge else {
+        result.note =
+            Some("no consolidation has run for this project yet; nothing to sweep".into());
+        return Ok(result);
+    };
+    let sweep = Sweep {
+        locations,
+        key: &key,
+        pool,
+        dry_run,
+        adapters,
+    };
+    let swept = sweep.run(&knowledge, source_options, &mut result).await;
+    knowledge.close().await;
+    swept.map(|()| result)
+}
+
+/// One `sweep` of one project.
+struct Sweep<'a> {
+    locations: &'a Locations,
+    key: &'a ProjectKey,
+    pool: &'a SqlitePool,
+    dry_run: bool,
+    adapters: Option<&'a dyn AdapterStep>,
+}
+
+impl Sweep<'_> {
+    async fn run(
+        &self,
+        knowledge: &KnowledgeStore,
+        source_options: SourceOptions,
+        result: &mut SweepResult,
+    ) -> Result<()> {
+        let sources = all_sources(self.pool, source_options);
+        let options = RunOptions {
+            dry_run: self.dry_run,
+            ..RunOptions::default()
+        };
+        result.consolidate = Some(run_consolidation(knowledge, &sources, options).await?);
+
+        // From here on a real sweep holds the knowledge run lock (a dry run
+        // writes nothing, so it excludes nobody). A dry handle has no run
+        // row: it is the lock alone.
+        let run_lock = if self.dry_run {
+            None
+        } else {
+            Some(knowledge.begin_run(true).await?)
+        };
+        let reflections_dir = self.locations.reflections_dir(self.key)?;
+        let reflections = if self.dry_run {
+            ReflectionStore::open_read_only_at(&reflections_dir, self.key).await
+        } else {
+            ReflectionStore::open_existing_at(&reflections_dir, self.key).await
+        };
+        let mut build = None;
+        let swept = match &reflections {
+            Ok(reflections) => {
+                self.steps(knowledge, reflections.as_ref(), &mut build, result)
+                    .await
+            }
+            Err(_) => Ok(()),
+        };
+
+        // Release the build lock, then the run lock. The sweep's own error
+        // wins over a failure to record its end.
+        let mut ended: Result<()> = Ok(());
+        if let (Ok(Some(store)), Some(handle)) = (reflections.as_ref(), build) {
+            let (state, seq, summary) = match &swept {
+                Ok(()) => (
+                    RunState::Finished,
+                    result.regeneration.as_ref().map(|report| report.to_seq),
+                    serde_json::json!({ "sweep": true, "regeneration": result.regeneration }),
+                ),
+                Err(_) => (
+                    RunState::Failed,
+                    None,
+                    serde_json::json!({ "sweep": true, "reason": "failed" }),
+                ),
+            };
+            ended = store.finish_build(handle, state, seq, None, &summary).await;
+        }
+        let reflections = match reflections {
+            Ok(Some(store)) => {
+                store.close().await;
+                Ok(())
+            }
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Some(handle) = run_lock {
+            let released = knowledge
+                .finish_run(handle, RunState::Finished, &serde_json::json!({}))
+                .await;
+            if ended.is_ok() {
+                ended = released;
+            }
+        }
+        reflections?;
+        swept?;
+        ended
+    }
+
+    /// Steps 2 to 5 of [`sweep_in`].
+    async fn steps(
+        &self,
+        knowledge: &KnowledgeStore,
+        reflections: Option<&ReflectionStore>,
+        build: &mut Option<BuildHandle>,
+        result: &mut SweepResult,
+    ) -> Result<()> {
+        let now = now_ms();
+        let cutoff = now.saturating_sub(knowledge.limits().retention_ms());
+        let mut revoked: BTreeSet<String> = BTreeSet::new();
+        if let Some(reflections) = reflections {
+            *build = Some(reflections.begin_build(self.dry_run, DEFAULT_SEED).await?);
+            let (plan, report) = regenerate(knowledge, reflections, self.dry_run, now).await?;
+            if self.dry_run {
+                revoked.extend(plan.datasets.iter().cloned());
+            } else {
+                result.revoked_items_deleted = delete_revoked_items(reflections).await?;
+                result.reflections_purged = purge_expired_reflections(reflections, cutoff).await?;
+            }
+            revoked.extend(
+                reflections
+                    .datasets(Some(DatasetState::Revoked))
+                    .await?
+                    .into_iter()
+                    .map(|row| row.dataset_version),
+            );
+            result.regeneration = Some(report);
+        }
+        if let Some(step) = self.adapters {
+            result.adapters = Some(if revoked.is_empty() {
+                AdapterSweep::default()
+            } else {
+                step.revoke(self.key, &revoked, self.dry_run)?
+            });
+        }
+        if self.dry_run {
+            let expired: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM records WHERE status = 'invalidated' AND updated_at_ms < ?1",
+            )
+            .bind(cutoff)
+            .fetch_one(knowledge.pool())
+            .await?;
+            result.records_purged = u64::try_from(expired).unwrap_or(0);
+            return Ok(());
+        }
+        result.records_purged = knowledge.purge_expired(now).await?;
+        let knowledge_vacuum = knowledge.vacuum().await?;
+        let reflections_vacuum = match reflections {
+            Some(reflections) => Some(reflections.vacuum().await?),
+            None => None,
+        };
+        result.vacuum = Some(SweepVacuum {
+            knowledge: knowledge_vacuum,
+            reflections: reflections_vacuum,
+        });
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -2551,5 +3411,785 @@ mod tests {
         assert_eq!(refused.code(), "unauthorised");
         // Nothing was created.
         assert!(!f.dir.path().join("home").exists());
+    }
+
+    // ---- P14-R04: read-time source re-check, affected, sweep, status ----
+
+    /// Verified decision memories without a title (the statement is the
+    /// body), enough for a dataset build (the P07 statements).
+    const ELIGIBLE: [(&str, &str); 6] = [
+        (
+            "m-store",
+            "The reflections store lives beside the knowledge store on this machine",
+        ),
+        (
+            "m-manifest",
+            "Dataset manifests list every item hash together with its lineage",
+        ),
+        (
+            "m-shares",
+            "Partition shares come from a seeded hash of the group id",
+        ),
+        (
+            "m-lock",
+            "The build lock keeps one dataset build per project at a time",
+        ),
+        (
+            "m-revoked",
+            "Revoked datasets keep their manifest while their items files are deleted",
+        ),
+        (
+            "m-templates",
+            "Template answers are rendered from verified statements without a model",
+        ),
+    ];
+
+    impl Fixture {
+        async fn eligible(&self) {
+            for (n, (id, body)) in ELIGIBLE.iter().enumerate() {
+                sqlx::query(
+                    "INSERT INTO memories
+                       (id, kind, title, body, tags, source, created_at, updated_at,
+                        status, enabled, trust_level, instruction_like, author)
+                     VALUES (?1, 'decision', '', ?2, '[]', 'manual', ?3, ?3,
+                             'active', 1, 'trusted', 0, '')",
+                )
+                .bind(*id)
+                .bind(*body)
+                .bind(10 + n as i64)
+                .execute(self.pool())
+                .await
+                .expect("insert memory");
+            }
+        }
+
+        /// What `ax memory purge` leaves: a tombstone (the row may stay).
+        async fn purge(&self, id: &str) {
+            sqlx::query("INSERT INTO memory_tombstones (memory_id, purged_at) VALUES (?1, 1)")
+                .bind(id)
+                .execute(self.pool())
+                .await
+                .expect("tombstone");
+        }
+
+        async fn delete_memory(&self, id: &str) {
+            sqlx::query("DELETE FROM memories WHERE id = ?1")
+                .bind(id)
+                .execute(self.pool())
+                .await
+                .expect("delete memory");
+        }
+
+        async fn consolidate(&self) -> ConsolidateResult {
+            consolidate_in(
+                &self.locations,
+                &self.root(),
+                self.pool(),
+                RunOptions::default(),
+                &ServiceCaller::local(),
+            )
+            .await
+            .expect("consolidate")
+        }
+
+        /// A real dataset build; its version.
+        async fn build(&self) -> String {
+            let built = dataset_build_in(
+                &self.locations,
+                &self.root(),
+                self.pool(),
+                None,
+                false,
+                &ServiceCaller::local(),
+            )
+            .await
+            .expect("build");
+            built.outcome.dataset_version.expect("a built dataset")
+        }
+
+        async fn key(&self) -> ProjectKey {
+            existing_key(self.pool(), &self.root())
+                .await
+                .expect("key")
+                .expect("identity")
+        }
+
+        async fn dataset(&self, version: &str) -> DatasetEntry {
+            dataset_list_in(
+                &self.locations,
+                &self.root(),
+                self.pool(),
+                &ServiceCaller::local(),
+            )
+            .await
+            .expect("dataset list")
+            .datasets
+            .into_iter()
+            .find(|entry| entry.dataset_version == version)
+            .expect("listed")
+        }
+    }
+
+    /// An adapter step that names one adapter per dataset and records how
+    /// it was called.
+    #[derive(Default)]
+    struct FakeAdapters {
+        calls: std::sync::Mutex<Vec<(BTreeSet<String>, bool)>>,
+    }
+
+    fn adapter_of(dataset: &str) -> String {
+        format!("adp_{dataset}")
+    }
+
+    impl AdapterStep for FakeAdapters {
+        fn adapters_for(
+            &self,
+            _project: &ProjectKey,
+            datasets: &BTreeSet<String>,
+        ) -> Result<Vec<String>> {
+            Ok(datasets
+                .iter()
+                .map(|dataset: &String| adapter_of(dataset.as_str()))
+                .collect())
+        }
+
+        fn revoke(
+            &self,
+            _project: &ProjectKey,
+            datasets: &BTreeSet<String>,
+            dry_run: bool,
+        ) -> Result<AdapterSweep> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push((datasets.clone(), dry_run));
+            Ok(AdapterSweep {
+                revoked: datasets
+                    .iter()
+                    .map(|dataset: &String| adapter_of(dataset.as_str()))
+                    .collect(),
+                ..AdapterSweep::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn show_hides_the_statement_of_a_purged_source_before_consolidate() {
+        let f = Fixture::new().await;
+        f.enable();
+        let caller = ServiceCaller::local();
+        f.memory("m1", "[]", "").await;
+        f.memory("m2", "[]", "").await;
+        f.consolidate().await;
+        let records = f.records().await;
+        let gone = statement_of(&records, "m1 are issued").knowledge_id.clone();
+        let kept = statement_of(&records, "m2 are issued").knowledge_id.clone();
+        let before = show_in(&f.locations, &f.root(), f.pool(), &gone, &caller)
+            .await
+            .expect("show");
+        assert!(before.record.statement.is_some());
+
+        // Purged (a tombstone; the row is still there), no consolidate yet.
+        f.purge("m1").await;
+        let shown = show_in(&f.locations, &f.root(), f.pool(), &gone, &caller)
+            .await
+            .expect("still found");
+        assert_eq!(shown.record.status, KnowledgeStatus::Invalidated);
+        assert_eq!(
+            shown.record.status_reason.as_deref(),
+            Some("source_missing")
+        );
+        assert_eq!(shown.record.statement, None);
+        assert!(!shown.record.training_eligible);
+        let text = serde_json::to_string(&shown).expect("json");
+        assert!(!text.contains("m1 are issued"), "{text}");
+
+        // The other record is untouched, and the store was not written.
+        let other = show_in(&f.locations, &f.root(), f.pool(), &kept, &caller)
+            .await
+            .expect("kept");
+        assert!(other.record.statement.is_some());
+        let stored = f
+            .records()
+            .await
+            .into_iter()
+            .find(|record| record.knowledge_id == gone)
+            .expect("stored");
+        assert_eq!(stored.status, KnowledgeStatus::Active);
+        assert!(stored.statement.is_some());
+
+        // The next consolidate invalidates it for good.
+        let run = f.consolidate().await;
+        assert!(run.report.invalidated >= 1, "{:?}", run.report);
+        let shown = show_in(&f.locations, &f.root(), f.pool(), &gone, &caller)
+            .await
+            .expect("invalidated");
+        assert_eq!(shown.record.status, KnowledgeStatus::Invalidated);
+        assert_eq!(shown.record.statement, None);
+    }
+
+    #[tokio::test]
+    async fn list_counts_stale_sources_and_never_returns_their_text() {
+        let f = Fixture::new().await;
+        f.enable();
+        let caller = ServiceCaller::local();
+        for id in ["kept", "gone"] {
+            f.memory(id, "[]", "").await;
+        }
+        f.consolidate().await;
+        let records = f.records().await;
+        let gone = statement_of(&records, "gone are issued")
+            .knowledge_id
+            .clone();
+        let kept = statement_of(&records, "kept are issued")
+            .knowledge_id
+            .clone();
+        let fresh = list_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            &ListOptions::default(),
+            &caller,
+        )
+        .await
+        .expect("list");
+        assert_eq!(fresh.stale_sources, 0);
+
+        f.delete_memory("gone").await;
+        let page = list_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            &ListOptions::default(),
+            &caller,
+        )
+        .await
+        .expect("list");
+        assert_eq!(page.stale_sources, 1);
+        let by_id = |id: &str| {
+            page.records
+                .iter()
+                .find(|record| record.knowledge_id == id)
+                .unwrap_or_else(|| panic!("{id} is listed"))
+        };
+        assert_eq!(by_id(&gone).status, KnowledgeStatus::Invalidated);
+        assert_eq!(
+            by_id(&gone).status_reason.as_deref(),
+            Some("source_missing")
+        );
+        assert_eq!(by_id(&gone).statement, None);
+        assert!(by_id(&kept).statement.is_some());
+        let text = serde_json::to_string(&page).expect("json");
+        assert!(!text.contains("gone are issued"), "{text}");
+        assert!(text.contains("\"stale_sources\":1"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn dataset_show_hides_items_citing_a_deleted_source() {
+        let f = Fixture::new().await;
+        f.enable();
+        let caller = ServiceCaller::local();
+        f.eligible().await;
+        f.consolidate().await;
+        let version = f.build().await;
+        let records = f.records().await;
+        let gone = statement_of(&records, "reflections store lives beside")
+            .knowledge_id
+            .clone();
+        let before = dataset_show_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            &version,
+            MAX_SHOWN_ITEMS,
+            &caller,
+        )
+        .await
+        .expect("dataset show");
+        assert!(
+            before
+                .items
+                .iter()
+                .any(|item| item.evidence_ids.contains(&gone)),
+            "an item cites the record"
+        );
+
+        f.delete_memory("m-store").await;
+        let after = dataset_show_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            &version,
+            MAX_SHOWN_ITEMS,
+            &caller,
+        )
+        .await
+        .expect("dataset show");
+        assert!(after
+            .items
+            .iter()
+            .all(|item| !item.evidence_ids.contains(&gone)));
+        assert!(after.items_withheld > before.items_withheld);
+        let text = serde_json::to_string(&after).expect("json");
+        assert!(!text.contains(ELIGIBLE[0].1), "{text}");
+        // Nothing was written: the dataset is still built with its items.
+        let entry = f.dataset(&version).await;
+        assert_eq!(entry.state, DatasetState::Built);
+        assert!(entry.items_present);
+    }
+
+    #[tokio::test]
+    async fn affected_lists_records_reflections_datasets_and_adapters() {
+        let f = Fixture::new().await;
+        let caller = ServiceCaller::local();
+        let refused = affected_in(&f.locations, &f.root(), f.pool(), "memory:x", None, &caller)
+            .await
+            .expect_err("off");
+        assert_eq!(refused.code(), "prohibited");
+
+        f.enable();
+        let none = affected_in(&f.locations, &f.root(), f.pool(), "memory:x", None, &caller)
+            .await
+            .expect("no identity yet");
+        assert!(none.project_key.is_none() && none.records.is_empty());
+
+        f.eligible().await;
+        f.consolidate().await;
+        let version = f.build().await;
+        let records = f.records().await;
+        let gone = statement_of(&records, "reflections store lives beside")
+            .knowledge_id
+            .clone();
+
+        let adapters = FakeAdapters::default();
+        let found = affected_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            "memory:m-store",
+            Some(&adapters),
+            &caller,
+        )
+        .await
+        .expect("affected");
+        assert_eq!(found.source_id, "memory:m-store");
+        assert_eq!(found.records, vec![gone.clone()]);
+        assert!(!found.reflections.is_empty());
+        assert!(found
+            .reflections
+            .iter()
+            .all(|id| !id.is_empty() && !id.contains(' ')));
+        assert_eq!(found.datasets, vec![version.clone()]);
+        assert_eq!(found.adapters, vec![adapter_of(&version)]);
+        assert!(found.adapters_checked);
+        // Ids only, never text.
+        let text = serde_json::to_string(&found).expect("json");
+        for (_, statement) in ELIGIBLE {
+            assert!(!text.contains(statement), "{text}");
+        }
+        // Without an adapter step nobody looked.
+        let unchecked = affected_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            "memory:m-store",
+            None,
+            &caller,
+        )
+        .await
+        .expect("affected");
+        assert!(unchecked.adapters.is_empty() && !unchecked.adapters_checked);
+        assert_eq!(unchecked.datasets, found.datasets);
+        // A source nothing derives from.
+        let unknown = affected_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            "spec_revision:s9@1",
+            Some(&adapters),
+            &caller,
+        )
+        .await
+        .expect("affected");
+        assert!(unknown.records.is_empty() && unknown.datasets.is_empty());
+        assert!(unknown.adapters.is_empty());
+        // Malformed source ids.
+        for bad in [
+            "m-store",
+            " memory:m-store",
+            "memory:",
+            "nokind:x",
+            "memory:a\nb",
+        ] {
+            let error = affected_in(&f.locations, &f.root(), f.pool(), bad, None, &caller)
+                .await
+                .expect_err("malformed");
+            assert_eq!(error.code(), "invalid", "{bad:?}");
+        }
+        let long = format!("memory:{}", "x".repeat(MAX_SOURCE_ID_BYTES));
+        let error = affected_in(&f.locations, &f.root(), f.pool(), &long, None, &caller)
+            .await
+            .expect_err("too long");
+        assert_eq!(error.code(), "invalid");
+    }
+
+    #[tokio::test]
+    async fn sweep_dry_run_writes_nothing() {
+        let f = Fixture::new().await;
+        f.enable();
+        let caller = ServiceCaller::local();
+        f.eligible().await;
+        f.consolidate().await;
+        let version = f.build().await;
+        f.purge("m-store").await;
+        let before = f.records().await;
+
+        let adapters = FakeAdapters::default();
+        let dry = sweep_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            true,
+            Some(&adapters),
+            &caller,
+        )
+        .await
+        .expect("dry sweep");
+        assert!(dry.dry_run);
+        let consolidated = dry.consolidate.as_ref().expect("consolidate step");
+        assert!(consolidated.dry_run);
+        assert!(consolidated.invalidated >= 1, "{consolidated:?}");
+        assert!(dry.regeneration.as_ref().expect("regeneration").dry_run);
+        assert_eq!(dry.vacuum, None);
+        assert_eq!(dry.model, SWEEP_MODEL_STEP);
+        assert_eq!(dry.revoked_items_deleted, 0);
+        assert!(dry.adapters.is_some());
+        assert!(adapters
+            .calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .all(|(_, dry_run)| *dry_run));
+
+        // Nothing changed: the records, the dataset and its items.
+        assert_eq!(f.records().await, before);
+        let entry = f.dataset(&version).await;
+        assert_eq!(entry.state, DatasetState::Built);
+        assert!(entry.items_present);
+        let still = affected_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            "memory:m-store",
+            None,
+            &caller,
+        )
+        .await
+        .expect("affected");
+        assert_eq!(still.datasets, vec![version]);
+    }
+
+    #[tokio::test]
+    async fn sweep_revokes_datasets_and_reports_model_deferred() {
+        let f = Fixture::new().await;
+        let caller = ServiceCaller::local();
+        let refused = sweep_in(&f.locations, &f.root(), f.pool(), false, None, &caller)
+            .await
+            .expect_err("off");
+        assert_eq!(refused.code(), "prohibited");
+
+        f.enable();
+        let nothing = sweep_in(&f.locations, &f.root(), f.pool(), false, None, &caller)
+            .await
+            .expect("no store yet");
+        assert!(nothing.note.is_some() && nothing.consolidate.is_none());
+        assert_eq!(nothing.model, SWEEP_MODEL_STEP);
+
+        f.eligible().await;
+        f.consolidate().await;
+        let version = f.build().await;
+        let gone = statement_of(&f.records().await, "reflections store lives beside")
+            .knowledge_id
+            .clone();
+        f.purge("m-store").await;
+
+        let adapters = FakeAdapters::default();
+        let swept = sweep_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            false,
+            Some(&adapters),
+            &caller,
+        )
+        .await
+        .expect("sweep");
+        assert!(!swept.dry_run);
+        let consolidated = swept.consolidate.as_ref().expect("consolidate step");
+        assert!(consolidated.invalidated >= 1, "{consolidated:?}");
+        let regeneration = swept.regeneration.as_ref().expect("regeneration");
+        assert_eq!(regeneration.datasets_revoked, vec![version.clone()]);
+        assert!(regeneration.reflections_invalidated >= 1);
+        assert!(regeneration.item_dirs_deleted >= 1);
+        assert_eq!(
+            swept.adapters.as_ref().map(|step| step.revoked.clone()),
+            Some(vec![adapter_of(&version)])
+        );
+        assert_eq!(
+            *adapters.calls.lock().expect("calls"),
+            vec![(BTreeSet::from([version.clone()]), false)]
+        );
+        let vacuum = swept.vacuum.as_ref().expect("vacuumed");
+        assert!(vacuum.reflections.is_some());
+        assert_eq!(swept.model, "deferred (OD-26)");
+        let text = serde_json::to_string(&swept).expect("json");
+        assert!(text.contains("deferred (OD-26)"));
+        for (_, statement) in ELIGIBLE {
+            assert!(!text.contains(statement), "{text}");
+        }
+
+        // The dataset is revoked and its items are gone; nothing depends on
+        // the purged memory any more; the record is invalidated in the store.
+        let entry = f.dataset(&version).await;
+        assert_eq!(entry.state, DatasetState::Revoked);
+        assert!(!entry.items_present);
+        let after = affected_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            "memory:m-store",
+            Some(&adapters),
+            &caller,
+        )
+        .await
+        .expect("affected");
+        assert!(after.records.is_empty());
+        assert!(after.reflections.is_empty());
+        assert!(after.datasets.is_empty());
+        assert!(after.adapters.is_empty());
+        let stored = f
+            .records()
+            .await
+            .into_iter()
+            .find(|record| record.knowledge_id == gone)
+            .expect("kept until retention");
+        assert_eq!(stored.status, KnowledgeStatus::Invalidated);
+        assert_eq!(stored.statement, None);
+
+        // A second sweep revokes nothing new.
+        let again = sweep_in(&f.locations, &f.root(), f.pool(), false, None, &caller)
+            .await
+            .expect("second sweep");
+        let regeneration = again.regeneration.expect("regeneration");
+        assert!(regeneration.datasets_revoked.is_empty());
+        assert_eq!(again.adapters, None);
+    }
+
+    #[tokio::test]
+    async fn status_reports_binding_and_lease() {
+        use ax_db::replication_binding::{
+            write_refused, write_success, BindingRole, BindingTarget,
+        };
+
+        let f = Fixture::new().await;
+        f.enable();
+        let caller = ServiceCaller::local();
+        let without = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+            .await
+            .expect("status");
+        assert_eq!(without.replication, None, "no identity yet");
+
+        f.memory("m1", "[]", "").await;
+        f.consolidate().await;
+        let status = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+            .await
+            .expect("status");
+        let unbound = status.replication.expect("replication");
+        assert_eq!(unbound.lease, ReplicaLease::Unbound);
+        assert_eq!(unbound.cluster, None);
+        assert_eq!(unbound.lease_days, crate::config::DEFAULT_LEASE_DAYS);
+        assert!(
+            !status
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("replication") || warning.contains("refused")),
+            "{:?}",
+            status.warnings
+        );
+
+        let key = f.key().await;
+        let target = BindingTarget {
+            cluster_id: "cluster-1".into(),
+            project_id: "project_a".into(),
+            node_id: "node-2".into(),
+            role: BindingRole::Replica,
+            offline_identity: key.key.clone(),
+            canonical_root: key.local_alias.clone().expect("alias"),
+        };
+        write_success(f.pool(), &target, now_ms())
+            .await
+            .expect("bind");
+        let status = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+            .await
+            .expect("status");
+        let live = status.replication.clone().expect("replication");
+        assert_eq!(live.lease, ReplicaLease::Live);
+        assert_eq!(live.cluster.as_deref(), Some("cluster-1"));
+        assert_eq!(live.project.as_deref(), Some("project_a"));
+        assert_eq!(live.role.as_deref(), Some("replica"));
+        assert!(
+            !status
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("replication") || warning.contains("refused")),
+            "{:?}",
+            status.warnings
+        );
+        let json = serde_json::to_value(&status).expect("json");
+        assert_eq!(json["replication"]["lease"], "live");
+        assert_eq!(json["replication"]["cluster"], "cluster-1");
+
+        write_refused(f.pool(), &target, now_ms())
+            .await
+            .expect("refuse");
+        let status = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+            .await
+            .expect("status");
+        assert_eq!(
+            status.replication.expect("replication").lease,
+            ReplicaLease::Refused
+        );
+        assert!(
+            status
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("refused this node")),
+            "{:?}",
+            status.warnings
+        );
+
+        // A project may only shorten the lease; a longer one is a warning.
+        std::fs::write(
+            f.root().join("ax.json"),
+            r#"{ "learnedMemory": { "replication": { "leaseDays": 400 } } }"#,
+        )
+        .expect("ax.json");
+        let status = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+            .await
+            .expect("status");
+        assert_eq!(
+            status.replication.expect("replication").lease_days,
+            crate::config::DEFAULT_LEASE_DAYS
+        );
+        assert!(
+            status
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("lengthen")),
+            "{:?}",
+            status.warnings
+        );
+
+        // Bound for another root: unbound here, with a warning.
+        let moved = BindingTarget {
+            canonical_root: "/elsewhere/checkout".into(),
+            ..target
+        };
+        write_success(f.pool(), &moved, now_ms())
+            .await
+            .expect("bind elsewhere");
+        let status = status_in(&f.locations, &f.root(), Some(f.pool()), &caller)
+            .await
+            .expect("status");
+        assert_eq!(
+            status.replication.expect("replication").lease,
+            ReplicaLease::Unbound
+        );
+        assert!(
+            status
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("another checkout")),
+            "{:?}",
+            status.warnings
+        );
+    }
+
+    /// The lease reaches every run of the sources: a refused binding
+    /// invalidates what a replica-origin memory supported at the next
+    /// `consolidate` (`source_revoked`), and `sweep` runs with it too.
+    #[tokio::test]
+    async fn consolidate_and_sweep_apply_the_replica_lease() {
+        use ax_db::replication_binding::{
+            write_refused, write_success, BindingRole, BindingTarget,
+        };
+
+        let f = Fixture::new().await;
+        f.enable();
+        sqlx::query(
+            "INSERT INTO memories
+               (id, kind, title, body, tags, source, created_at, updated_at,
+                status, enabled, trust_level, instruction_like, author)
+             VALUES ('replica:0a1b', 'decision',
+                     'The node snapshot keeps schema three with exactly four files', '',
+                     '[]', 'ax-replica:cluster-1:project_a:node-1', 10, 10,
+                     'active', 1, 'trusted', 0, '')",
+        )
+        .execute(f.pool())
+        .await
+        .expect("replica memory");
+        f.memory("m1", "[]", "").await;
+        f.consolidate().await;
+        let key = f.key().await;
+        let target = BindingTarget {
+            cluster_id: "cluster-1".into(),
+            project_id: "project_a".into(),
+            node_id: "node-2".into(),
+            role: BindingRole::Replica,
+            offline_identity: key.key.clone(),
+            canonical_root: key.local_alias.clone().expect("alias"),
+        };
+        write_success(f.pool(), &target, now_ms())
+            .await
+            .expect("bind");
+        f.consolidate().await;
+        let replica = |records: &[KnowledgeRecord]| {
+            records
+                .iter()
+                .find(|record| {
+                    record
+                        .source_ids
+                        .contains(&"memory:replica:0a1b".to_string())
+                })
+                .cloned()
+        };
+        let live = replica(&f.records().await).expect("a record of the replica memory");
+        assert_eq!(live.status, KnowledgeStatus::Active);
+        assert!(!live.training_eligible);
+
+        write_refused(f.pool(), &target, now_ms())
+            .await
+            .expect("refuse");
+        let swept = sweep_in(
+            &f.locations,
+            &f.root(),
+            f.pool(),
+            false,
+            None,
+            &ServiceCaller::local(),
+        )
+        .await
+        .expect("sweep");
+        assert!(swept.consolidate.expect("consolidate").invalidated >= 1);
+        let revoked = f
+            .records()
+            .await
+            .into_iter()
+            .find(|record| record.knowledge_id == live.knowledge_id)
+            .expect("kept until retention");
+        assert_eq!(revoked.status, KnowledgeStatus::Invalidated);
+        assert_eq!(revoked.status_reason.as_deref(), Some("source_revoked"));
+        let native = statement_of(&f.records().await, "m1 are issued").clone();
+        assert_eq!(native.status, KnowledgeStatus::Active);
     }
 }
