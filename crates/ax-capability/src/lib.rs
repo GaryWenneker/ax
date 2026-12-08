@@ -22,6 +22,10 @@
 //! the local stdio MCP server), the `ax_learned_memory` action `list`, the
 //! `ax_seeding` action table with `instructions` and `repair`, and the
 //! deferred admin sections ([`DEFERRED_SECTIONS`]).
+//!
+//! P14 (plan `P14-plan.md` round R01) adds the `ax_learned_memory` actions
+//! `affected` (an admin read) and `sweep` (an admin write) of the deletion
+//! contract, and the deferred section `learned_artifact_replication`.
 
 use serde_json::{json, Value};
 
@@ -1281,9 +1285,10 @@ mod tests {
         );
     }
 
-    /// The 16 actions of the `ax_learned_memory` schema, in schema order; the
-    /// read actions are those of `ax_mcp::tools::LEARNED_MEMORY_READ_ACTIONS`
-    /// (`list` from P13-R03 on).
+    /// The 18 actions of the `ax_learned_memory` schema, in schema order; the
+    /// read actions with any project grant are those of
+    /// `ax_mcp::tools::LEARNED_MEMORY_READ_ACTIONS` (`list` from P13-R03 on).
+    /// `affected` (P14) reads with the admin grant only.
     #[test]
     fn learned_memory_actions_match_the_schema_and_the_read_list() {
         let c = get("ax_learned_memory").expect("registered");
@@ -1307,8 +1312,13 @@ mod tests {
                 "evaluate",
                 "feasibility",
                 "list",
+                "affected",
+                "sweep",
             ]
         );
+        // Reads with the admin grant: the ids of owner-only records would
+        // disclose that they exist (P14 plan decision 4).
+        let admin_reads = ["affected"];
         let reads = [
             "status",
             "show",
@@ -1323,7 +1333,13 @@ mod tests {
         ];
         for a in c.actions {
             let read = reads.contains(&a.name);
-            assert_eq!(a.writes == ActionWrites::Never, read, "{}", a.name);
+            let admin_read = admin_reads.contains(&a.name);
+            assert_eq!(
+                a.writes == ActionWrites::Never,
+                read || admin_read,
+                "{}",
+                a.name
+            );
             let grant = if read {
                 RemoteGrant::Read
             } else {
@@ -1434,7 +1450,7 @@ mod tests {
         assert_eq!(get("ax_specs").unwrap().actions.len(), 6);
         assert_eq!(get("ax_session").unwrap().actions.len(), 9);
         assert_eq!(get("ax_sessions").unwrap().actions.len(), 7);
-        assert_eq!(get("ax_learned_memory").unwrap().actions.len(), 16);
+        assert_eq!(get("ax_learned_memory").unwrap().actions.len(), 18);
         assert_eq!(get("ax_seeding").unwrap().actions.len(), 9);
         assert_eq!(get("ax_admin").unwrap().actions.len(), 2);
     }

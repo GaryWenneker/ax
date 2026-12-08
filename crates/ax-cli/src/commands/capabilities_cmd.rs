@@ -310,8 +310,9 @@ mod tests {
         let text = summary_text(&answer);
         let sections = answer["deferredSections"].as_array().unwrap();
         // models_and_approval, evaluation_comparison, scheduling,
-        // learned_routing, benchmarks (ax_capability::DEFERRED_SECTIONS).
-        assert_eq!(sections.len(), 5);
+        // learned_routing, benchmarks, learned_artifact_replication (P14)
+        // (ax_capability::DEFERRED_SECTIONS).
+        assert_eq!(sections.len(), 6);
         assert!(
             text.contains(&format!("Deferred sections ({};", sections.len())),
             "{text}"

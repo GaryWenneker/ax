@@ -276,7 +276,8 @@ async fn discovery_goes_through_the_proxy_for_a_reader() {
     let sections = answer["deferredSections"]
         .as_array()
         .unwrap_or_else(|| panic!("deferredSections: {answer}"));
-    assert_eq!(sections.len(), 5, "{answer}");
+    // Five P13 sections and `learned_artifact_replication` (P14).
+    assert_eq!(sections.len(), 6, "{answer}");
     assert_eq!(
         answer["caller"]["grants"]["admin"],
         json!(false),

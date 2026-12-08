@@ -18,7 +18,10 @@
 //! The sections of AX Admin that a learned model would need
 //! ([`DEFERRED_SECTIONS`], P13 plan decision 3) are records of the same
 //! kind: discovery reports them, and the admin draws its deferred rows from
-//! that answer only. None of them is an action, a CLI word or a route.
+//! that answer only. None of them is an action, a CLI word or a route. P14
+//! (plan decision 7) adds `learned_artifact_replication`: the
+//! `[learned_memory.replication]` `sync_manifests` and
+//! `sync_model_artifacts` of spec section 6.2 are not built.
 //!
 //! Pure data: no I/O, no dependency.
 
@@ -29,6 +32,12 @@ pub const DEFERRED_ERROR: ErrorCode = ErrorCode::Unsupported;
 
 /// The reason of the operations that wait for a measured learned model.
 pub const FEASIBILITY_NOT_MEASURED: &str = "feasibility not measured (OD-26)";
+
+/// Why learned manifests and model artifacts are not replicated (P14 plan
+/// decision 7): there is no registered model to sync, and nothing else of
+/// the learned layer may leave the machine (threat T2).
+pub const NEEDS_REGISTERED_MODEL: &str =
+    "needs a registered model (P09) and measured feasibility (OD-26)";
 
 /// One operation that is not built, with why and where it is planned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,6 +313,17 @@ pub static DEFERRED_SECTIONS: &[DeferredSection] = &[
         reason: FEASIBILITY_NOT_MEASURED,
         operations: &["benchmark"],
     },
+    // P14 plan decision 7: manifest and model artifact sync
+    // (`sync_manifests`, `sync_model_artifacts`). The knowledge store,
+    // reflections and datasets are never replicated by design (T2); no
+    // model artifact may exist (OD-26). No operation is proposed for it.
+    DeferredSection {
+        id: "learned_artifact_replication",
+        title: "Replication of learned manifests and model artifacts",
+        step: "P14.D",
+        reason: NEEDS_REGISTERED_MODEL,
+        operations: &[],
+    },
 ];
 
 /// The deferred section of this id, if it is one.
@@ -331,7 +351,11 @@ mod tests {
             );
             assert!(!s.title.trim().is_empty(), "{}", s.id);
             assert!(s.step.starts_with('P'), "{}: {}", s.id, s.step);
-            assert_eq!(s.reason, FEASIBILITY_NOT_MEASURED, "{}", s.id);
+            let reason = match s.id {
+                "learned_artifact_replication" => NEEDS_REGISTERED_MODEL,
+                _ => FEASIBILITY_NOT_MEASURED,
+            };
+            assert_eq!(s.reason, reason, "{}", s.id);
             assert!(s.message().contains(s.step), "{}", s.id);
             assert!(s.message().contains(s.reason), "{}", s.id);
             assert_eq!(deferred_section(s.id), Some(s));
@@ -356,9 +380,35 @@ mod tests {
                 ("scheduling", "P11"),
                 ("learned_routing", "P10"),
                 ("benchmarks", "P15"),
+                ("learned_artifact_replication", "P14.D"),
             ]
         );
         assert_eq!(deferred_section("no_such_section"), None);
+    }
+
+    /// P14 plan decision 7: manifest and model artifact sync is a deferred
+    /// section with its own reason and no operation, last in admin order,
+    /// so the older sections keep theirs.
+    #[test]
+    fn learned_artifact_replication_is_a_deferred_section() {
+        let s = deferred_section("learned_artifact_replication").expect("section");
+        assert_eq!(s.step, "P14.D");
+        assert_eq!(s.reason, NEEDS_REGISTERED_MODEL);
+        assert!(s.reason.contains("P09") && s.reason.contains("OD-26"));
+        assert!(s.operations.is_empty());
+        assert_eq!(DEFERRED_SECTIONS.last(), Some(s));
+        assert_eq!(
+            s.message(),
+            "Replication of learned manifests and model artifacts is deferred to P14.D and has no page: needs a registered model (P09) and measured feasibility (OD-26)"
+        );
+        // The spec's config words are no capability, action or CLI word.
+        for word in ["sync_manifests", "sync_model_artifacts"] {
+            assert!(crate::get(word).is_none(), "{word}");
+            for c in crate::CAPABILITIES {
+                assert!(c.action(word).is_none(), "{}.{word}", c.id);
+            }
+            assert!(refused_by_cli(word).is_none(), "{word}");
+        }
     }
 
     /// No deferred section is a capability, an action, a native command
@@ -397,6 +447,18 @@ mod tests {
                 s.id
             );
             assert!(refused_by_cli(s.id).is_none(), "{}", s.id);
+            // An operation a section names is not built: no tool has it as
+            // an action (P14 adds `affected` and `sweep`, which are built and
+            // so in no section).
+            for op in s.operations {
+                for c in crate::CAPABILITIES {
+                    assert!(c.action(op).is_none(), "{}: {}.{op}", s.id, c.id);
+                }
+            }
+            for built in ["affected", "sweep"] {
+                assert!(!s.operations.contains(&built), "{}: {built}", s.id);
+                assert_ne!(s.id, built);
+            }
         }
     }
 }

@@ -129,11 +129,14 @@ use RemoteGrant::{Admin, Read, Write};
 /// Why `train` has a CLI-only flag (P12 decision 6).
 pub const ALLOW_UNSUPPORTED_HARDWARE_EXCEPTION: &str = "`--allow-unsupported-hardware` is CLI-only by design: an operator override of the hardware report, given on the machine that runs the trainer; MCP and REST callers cannot pass it, and a dry run (`dryRun`, `--dry-run`) checks a job on every transport";
 
-/// `ax_learned_memory` (P06–P08, P13): the 16 actions of the MCP schema.
-/// Reads need any project grant remotely (`LEARNED_MEMORY_READ_ACTIONS`);
-/// the others need the admin grant (`learned_memory_admin`). `list` (P13
-/// plan decision 4) is the paged record list of AX Admin's knowledge
-/// inspection; it is last, so the order of the older actions is kept.
+/// `ax_learned_memory` (P06–P08, P13, P14): the 18 actions of the MCP
+/// schema. Reads need any project grant remotely
+/// (`LEARNED_MEMORY_READ_ACTIONS`), except `affected`; the others need the
+/// admin grant (`learned_memory_admin`). `list` (P13 plan decision 4) is
+/// the paged record list of AX Admin's knowledge inspection. `affected` and
+/// `sweep` (P14 plan decision 4, owner decision OD-37 answer 13) are the
+/// deletion contract's lineage read and run. New actions are appended, so
+/// the order of the older actions is kept.
 pub const LEARNED_MEMORY_ACTIONS: &[ActionSpec] = &[
     read("status", Read, Some("learned-memory status")),
     write(
@@ -177,6 +180,15 @@ pub const LEARNED_MEMORY_ACTIONS: &[ActionSpec] = &[
     write("evaluate", Admin, false, Some("learned-memory evaluate")),
     read("feasibility", Read, Some("learned-memory feasibility")),
     read("list", Read, Some("learned-memory list")),
+    // P14 decision 4: the ids (never the text) of the records, reflections,
+    // datasets and draft adapters that depend on one source. A read, but
+    // the admin grant: the ids of owner-only records would disclose that
+    // they exist.
+    read("affected", Admin, Some("learned-memory affected")),
+    // P14 decision 4: consolidate, dataset and adapter revocation, the
+    // retention purge and `VACUUM` in one run lock; `dryRun` /
+    // `--dry-run` writes nothing. Not idempotent, as `consolidate` is not.
+    write("sweep", Admin, false, Some("learned-memory sweep")),
 ];
 
 /// Why `ax_offline` `import` has no CLI command.
@@ -313,10 +325,80 @@ mod tests {
         assert_eq!(list.exception, None);
         assert!(!crate::is_refused_learned_memory_action("list"));
         assert_eq!(crate::refused_by_cli("learned-memory list"), None);
-        // The older actions keep their order; `list` is appended.
-        assert_eq!(LEARNED_MEMORY_ACTIONS.len(), 16);
-        assert_eq!(LEARNED_MEMORY_ACTIONS.last().map(|a| a.name), Some("list"));
+        // The older actions keep their order; `list` was appended in P13,
+        // `affected` and `sweep` after it in P14.
+        assert_eq!(LEARNED_MEMORY_ACTIONS.len(), 18);
+        assert_eq!(LEARNED_MEMORY_ACTIONS[15].name, "list");
         assert_eq!(c.actions, LEARNED_MEMORY_ACTIONS);
+    }
+
+    /// P14 plan decision 4 (OD-37 answer 13): `affected` is a read and
+    /// `sweep` a write, both with the admin grant on every remote transport
+    /// (MCP and REST by the generic route), both on the MCP schema and with
+    /// their own `ax learned-memory` words, appended after `list`. Neither
+    /// is a deferred or unsupported operation, and neither has a transport
+    /// exception.
+    #[test]
+    fn affected_and_sweep_are_admin_actions_with_cli_words() {
+        let c = crate::get("ax_learned_memory").expect("registered");
+        let names: Vec<&str> = LEARNED_MEMORY_ACTIONS[15..]
+            .iter()
+            .map(|a| a.name)
+            .collect();
+        assert_eq!(names, ["list", "affected", "sweep"]);
+
+        let affected = c.action("affected").expect("affected");
+        assert_eq!(affected.writes, Never);
+        assert!(!affected.writes_state());
+        assert!(affected.idempotent);
+        assert_eq!(affected.remote, RemoteGrant::Admin);
+        assert_eq!(affected.cli, Some("learned-memory affected"));
+
+        let sweep = c.action("sweep").expect("sweep");
+        assert_eq!(sweep.writes, Always);
+        assert!(sweep.writes_state());
+        assert!(!sweep.idempotent);
+        assert_eq!(sweep.remote, RemoteGrant::Admin);
+        assert_eq!(sweep.cli, Some("learned-memory sweep"));
+
+        for a in [affected, sweep] {
+            assert!(a.mcp, "{}", a.name);
+            assert_eq!(a.exception, None, "{}", a.name);
+            assert!(
+                !crate::is_refused_learned_memory_action(a.name),
+                "{}",
+                a.name
+            );
+            let words = a.cli.expect("CLI words");
+            assert_eq!(crate::refused_by_cli(words), None, "{}", a.name);
+            // The CLI words are under the native command and are no other
+            // action's words.
+            assert!(words.starts_with("learned-memory "), "{words}");
+            assert_eq!(
+                LEARNED_MEMORY_ACTIONS
+                    .iter()
+                    .filter(|other| other.cli == Some(words))
+                    .count(),
+                1,
+                "{words}"
+            );
+        }
+        // Remotely served on the admin tier, over REST by the generic route.
+        assert!(c.remote.is_admin());
+        assert_eq!(
+            crate::rest_route(c).as_deref(),
+            Some("/v1/projects/{project}/tools/ax_learned_memory")
+        );
+        // The client scope follows the write: `memory:read` for `affected`,
+        // `memory:write` for `sweep`.
+        assert_eq!(
+            c.client_scope_for(affected.writes_state()),
+            Some("memory:read")
+        );
+        assert_eq!(
+            c.client_scope_for(sweep.writes_state()),
+            Some("memory:write")
+        );
     }
 
     /// P13 plan decision 2: the action table of `ax_seeding` is the schema's

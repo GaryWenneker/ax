@@ -1687,7 +1687,9 @@ mod tests {
                 "evaluation_comparison",
                 "scheduling",
                 "learned_routing",
-                "benchmarks"
+                "benchmarks",
+                // P14 plan decision 7.
+                "learned_artifact_replication"
             ]
         );
     }

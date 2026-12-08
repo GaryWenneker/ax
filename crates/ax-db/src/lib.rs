@@ -8,6 +8,7 @@ pub mod integrity;
 pub mod migrations;
 pub mod queries;
 pub mod replication;
+pub mod replication_binding;
 pub mod schema;
 pub mod sync_strategy;
 pub mod vec_ext;
