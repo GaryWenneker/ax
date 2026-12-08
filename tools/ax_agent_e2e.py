@@ -211,9 +211,9 @@ def agent_calls(run):
       expect=["invoice_total", "items.iter().sum()"])
     c("context for a task", "ax_context", dict(s, task="change how invoice_total sums items"),
       expect=["invoice_total"])
-    c("callers", "ax_callers", dict(s, symbol="invoice_total"), expect=["taxed_total"])
-    c("callers through a macro argument", "ax_callers", dict(s, symbol="invoice_total"),
-      expect=["print_invoice"])
+    # One call: a repeated identical call in the same chat answers with a cache hit.
+    c("callers, also through a macro argument", "ax_callers", dict(s, symbol="invoice_total"),
+      expect=["taxed_total", "print_invoice"])
     c("callees", "ax_callees", dict(s, symbol="taxed_total"), expect=["add_tax"])
     c("impact", "ax_impact", dict(s, symbol="invoice_total"), expect=["taxed_total"])
     c("path between symbols", "ax_path", dict(s, **{"from": "taxed_total", "to": "add_tax"}),
