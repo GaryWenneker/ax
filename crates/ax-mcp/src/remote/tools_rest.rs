@@ -37,7 +37,8 @@
 //! `Idempotency-Key` header becomes the `operationId` argument of a tool
 //! whose schema has one. A key is bound to the first request it succeeded
 //! with: the same key with another request is 409 `conflict`
-//! ([`IdempotencyKeys`]).
+//! ([`IdempotencyKeys`]); `action=status` with the key only reads the
+//! state of that operation.
 //!
 //! The host enforces the transports setting of the project: when it
 //! forbids REST, every route of this surface (and the dedicated REST routes)
@@ -85,6 +86,12 @@ pub const DISCOVERY_TOOL: &str = "ax_capabilities";
 
 /// The argument names of an operation id, as `ax_mcp::tools` reads them.
 const OPERATION_ID_KEYS: [&str; 2] = ["operationId", "operation_id"];
+
+/// The `action` that reads the state of the operation an id names
+/// (`ax_remember` `action=status`: did the write take effect?). It asks
+/// about the request a key is bound to, so it neither meets nor makes that
+/// binding.
+const OPERATION_STATUS_ACTION: &str = "status";
 
 /// The start of the tool replies `post_request` gives for a chat or cache
 /// id this caller was not issued: a wrong argument (`invalid`).
@@ -221,7 +228,8 @@ pub fn generic_capability(tool: &str) -> Result<&'static Capability, RestError> 
 
 /// Whether a call with these arguments only reads, so `GET` may run it: the
 /// tool never writes, or its `action` is a read in the registry's action
-/// table. A deferred action reads nothing either: it answers `unsupported`.
+/// table. An operation that is not built (deferred, or unsupported such as
+/// `doctor`) reads nothing either: it answers 501 `unsupported`.
 pub fn read_only_call(cap: &Capability, args: &Value) -> bool {
     if matches!(cap.action_writes, ActionWrites::Never) {
         return true;
@@ -231,7 +239,7 @@ pub fn read_only_call(cap: &Capability, args: &Value) -> bool {
     };
     match cap.action(action) {
         Some(spec) => !spec.writes_state(),
-        None => capability::deferred(cap.id, action).is_some(),
+        None => capability::refused_operation(cap.id, action).is_some(),
     }
 }
 
@@ -714,9 +722,11 @@ fn prepare(
     let key = idempotency_header(headers)?;
     apply_idempotency_key(cap, takes_operation_id, &mut args, key)?;
     // Only a key that became the operation id is bound to its request; a
-    // key a call of an idempotent tool ignores binds nothing.
+    // key a call of an idempotent tool ignores binds nothing, and a read of
+    // the key's operation state is not a request under that key.
+    let status_read = args.get("action").and_then(Value::as_str) == Some(OPERATION_STATUS_ACTION);
     let idempotency = key
-        .filter(|_| takes_operation_id)
+        .filter(|_| takes_operation_id && !status_read)
         .map(|key| (key.trim().to_owned(), request_fingerprint(cap.id, &args)));
     let version = modern_version().ok_or_else(RestError::internal)?;
     let request = serde_json::to_vec(&tools_call(cap.id, args, version))
@@ -1685,6 +1695,8 @@ mod tests {
         assert!(!read_only_call(learned, &json!({})));
         // A deferred action answers `unsupported` and reads nothing.
         assert!(read_only_call(learned, &json!({"action":"models_list"})));
+        // So does an unsupported one (P5 N01).
+        assert!(read_only_call(learned, &json!({"action":"doctor"})));
         assert!(!read_only_call(
             learned,
             &json!({"action":"no_such_action"})

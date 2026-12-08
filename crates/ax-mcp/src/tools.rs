@@ -3254,9 +3254,12 @@ mod provider_routing_tests {
         let today = ax_memory::recall_for_prompt_near(ax.db_pool(), PROMPT, &[], 3)
             .await
             .unwrap();
+        // Before P12.E preflight put the matches into its `json!` reply as it
+        // still does: the wire form is that `Value`, whose keys serde_json
+        // writes sorted (no `preserve_order`), not the struct's field order.
         assert_eq!(
             serde_json::to_string(&out["memories"]).unwrap(),
-            serde_json::to_string(&today).unwrap()
+            serde_json::to_string(&json!(today)).unwrap()
         );
         assert_eq!(out["matchedMemories"], json!(today.len()));
     }

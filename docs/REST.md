@@ -78,8 +78,13 @@ curl -sS "$AX_BASE_URL/v1/projects/<project>/capabilities" \
 Pass the session id that preflight returns in the `session` argument, as
 over MCP, on every call of the chat. The host also accepts `sessionId`,
 `conversation`, `conversationId` or `chatId` (one per call) and reads it as
-`session`. A preflight without it starts a new chat. Keep the agent,
-session and turn ids you have when you switch to REST from MCP or the CLI.
+`session`. A tool whose own arguments declare one of these names (for
+example `sessionId` of `ax_tool_economics` and `ax_optimization_advice`)
+gets it as that argument: there it is not a chat alias, and only `session`
+names the chat. A preflight without it starts a new chat. A REST call
+without a chat id starts a new chat too: each REST call is stateless and
+never continues the chat of another call. Keep the agent, session and turn
+ids you have when you switch to REST from MCP or the CLI.
 
 ### Idempotency-Key
 
@@ -93,9 +98,11 @@ served). A retry with the same key and the same request then takes effect
 once. The host binds a key to the first request that succeeded with it,
 per credential and project. The same key with a different request is
 refused with 409 `conflict`, and an `operationId` in the body that differs
-from the key with 400 `invalid`. The binding is kept in memory for the
-last 4096 keys; after a restart of the host a reused key replays the first
-result, as the operation ledger records it.
+from the key with 400 `invalid`. A call with `"action": "status"` and the
+key only reads whether the write took effect, so it is not a different
+request. The binding is kept in memory for the last 4096 keys; after a
+restart of the host a reused key replays the first result, as the operation
+ledger records it.
 
 A tool without an `operationId` accepts the key only for a call that is
 idempotent anyway. On any other call it answers 400 `invalid`: the header

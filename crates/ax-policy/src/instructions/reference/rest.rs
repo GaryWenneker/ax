@@ -113,7 +113,7 @@ const ROUTE_NOTES: &[(&str, &str)] = &[
 /// taxonomy status.
 const INTELLIGENCE_STATUS: &[(u16, &str)] = &[
     (400, "`config_invalid`, `config_escalation`, `unsupported_schema_version`"),
-    (403, "`permission_denied` (no `ax:admin` or admin grant)"),
+    (403, "`prohibited` (the project's transports setting forbids REST), `permission_denied` (no `ax:admin` or admin grant)"),
     (404, "`not_found` (not an action)"),
     (405, "`method_not_allowed` (a write action over `GET`)"),
     (409, "`budget_exceeded`, `price_unknown`, `currency_rate_missing`, `budget_coordination_unavailable`"),
@@ -305,8 +305,11 @@ pub fn invocation_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     out.push_str(&format!(
-        "- Session and chat: pass the session id preflight returns in the `{}` argument, as over MCP, on every call of the chat; the host also accepts {chat} (one per call) and reads it as `{}`. Keep the agent, session and turn ids you have when you switch to REST from MCP or the CLI.\n",
-        CHAT_ID_ARGUMENTS[0], CHAT_ID_ARGUMENTS[0]
+        "- Session and chat: pass the session id preflight returns in the `{}` argument, as over MCP, on every call of the chat; the host also accepts {chat} (one per call) and reads it as `{}`. A tool whose own arguments declare one of those names (`{alias}` of `ax_tool_economics`, for example) gets it as that argument, not as a chat alias: name the chat with `{}` there. A REST call without a chat id starts a new chat; it never continues the chat of another call. Keep the agent, session and turn ids you have when you switch to REST from MCP or the CLI.\n",
+        CHAT_ID_ARGUMENTS[0],
+        CHAT_ID_ARGUMENTS[0],
+        CHAT_ID_ARGUMENTS[0],
+        alias = CHAT_ID_ARGUMENTS[1]
     ));
     let with_operation_id: Vec<String> = OPERATION_ID_TOOLS
         .iter()
@@ -316,7 +319,7 @@ pub fn invocation_text_for(feature_enabled: &dyn Fn(&str) -> bool) -> String {
         .collect();
     if !with_operation_id.is_empty() {
         out.push_str(&format!(
-            "- `{IDEMPOTENCY_HEADER}: <key>` on the generic route: 1 to {MAX_IDEMPOTENCY_KEY} letters, digits, `.`, `_` or `-` (the rule of an operation id; any other key is 400 `{invalid}`). For a tool whose arguments have an `operationId` ({}), the host passes the key as `operationId`, so a retry with the same key and the same request takes effect once; the same key with a different request is refused with 409 `{}`, and an `operationId` in the body that differs from the key with 400 `{invalid}`. Another tool accepts the key only for a call that is idempotent anyway and refuses it with 400 `{invalid}` on any other call: the header gives no replay protection there, so never retry a write automatically.\n",
+            "- `{IDEMPOTENCY_HEADER}: <key>` on the generic route: 1 to {MAX_IDEMPOTENCY_KEY} letters, digits, `.`, `_` or `-` (the rule of an operation id; any other key is 400 `{invalid}`). For a tool whose arguments have an `operationId` ({}), the host passes the key as `operationId`, so a retry with the same key and the same request takes effect once; the same key with a different request is refused with 409 `{}` (a call with `\"action\": \"status\"` and the key only reads whether the write took effect, so it is not a different request), and an `operationId` in the body that differs from the key with 400 `{invalid}`. Another tool accepts the key only for a call that is idempotent anyway and refuses it with 400 `{invalid}` on any other call: the header gives no replay protection there, so never retry a write automatically.\n",
             with_operation_id.join(", "),
             ErrorCode::Conflict.as_str(),
             invalid = ErrorCode::Invalid.as_str()
@@ -618,7 +621,7 @@ mod tests {
             );
         }
         assert!(text.contains(&format!(
-            "a deferred action {} `{}`",
+            "a deferred or unsupported action {} `{}`",
             DEFERRED_ERROR.http_status(),
             DEFERRED_ERROR.as_str()
         )));

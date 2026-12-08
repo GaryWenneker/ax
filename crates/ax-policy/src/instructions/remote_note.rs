@@ -412,13 +412,27 @@ mod tests {
             "{unbuilt}"
         );
         assert!(!note.contains("Served only by a host built"), "{note}");
-        let served_ids: BTreeSet<&str> = ids(served).into_iter().collect();
+        // The note counts the served tools instead of naming them (P12-R07
+        // F12): the groups it counts hold exactly the tools without a feature.
+        assert!(ids(served).is_empty(), "{served}");
+        let groups = tier_groups_for(&none);
+        let grouped: BTreeSet<&str> = groups
+            .iter()
+            .flat_map(|g| g.tools.iter().copied())
+            .collect();
         let expected: BTreeSet<&str> = CAPABILITIES
             .iter()
             .filter(|c| c.served_remotely() && c.feature.is_none())
             .map(|c| c.id)
             .collect();
-        assert_eq!(served_ids, expected);
+        assert_eq!(grouped, expected);
+        for group in &groups {
+            assert!(
+                served.contains(&format!("{}: {}", group.needs, tools(group.tools.len()))),
+                "{}: {served}",
+                group.needs
+            );
+        }
         // Every feature built: the same text as the build-independent note.
         assert_eq!(remote_note_for(&|_| true), remote_note());
         assert!(!remote_note().contains("Not built into this host"));

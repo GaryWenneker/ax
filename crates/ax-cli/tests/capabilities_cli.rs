@@ -40,6 +40,8 @@ fn ids(list: &Value) -> Vec<String> {
 
 #[test]
 fn the_json_answer_is_the_discovery_answer_with_the_cli_surface() {
+    // In-process MCP code reads the home of this process: keep it temporary.
+    common::isolated_home();
     let dir = tempfile::tempdir().unwrap();
     let answer = ax_json(dir.path(), &["capabilities", "--json"]);
     let expected = capabilities::build(&Facts::defaults(Surface::Cli), &Filter::default()).unwrap();

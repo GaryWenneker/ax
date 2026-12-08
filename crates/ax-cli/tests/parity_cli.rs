@@ -35,6 +35,8 @@ fn ax_json(root: &std::path::Path, args: &[&str]) -> Value {
 /// unsupported ones (`UNSUPPORTED_OPERATIONS`, P12-SV-F02), as discovery
 /// lists them.
 fn deferred() -> Vec<(String, String)> {
+    // In-process MCP code reads the home of this process: keep it temporary.
+    common::isolated_home();
     let list: Vec<(String, String)> = capabilities::deferred_operations()
         .iter()
         .chain(capabilities::unsupported_operations().iter())
@@ -59,6 +61,8 @@ fn project() -> tempfile::TempDir {
 
 #[test]
 fn the_parity_json_is_the_mcp_parity_matrix() {
+    // In-process MCP code reads the home of this process: keep it temporary.
+    common::isolated_home();
     let dir = tempfile::tempdir().unwrap();
     let answer = ax_json(dir.path(), &["instructions", "--parity", "--json"]);
     assert_eq!(answer["transports"], json!(["mcp", "cli", "rest"]));
@@ -92,6 +96,8 @@ fn command_words(text: &str) -> Vec<String> {
 
 #[test]
 fn every_cli_mapping_of_the_matrix_is_a_command() {
+    // In-process MCP code reads the home of this process: keep it temporary.
+    common::isolated_home();
     let dir = tempfile::tempdir().unwrap();
     let mut checked = 0;
     for op in capabilities::parity_matrix() {

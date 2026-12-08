@@ -914,6 +914,20 @@ async fn a_deferred_learned_memory_action_is_501_unsupported_over_rest() {
             assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{action}: {body}");
             assert_eq!(code(&body), "unsupported", "{body}");
             assert!(message(&body).contains(expected), "{action}: {body}");
+            // It reads nothing, so `GET` gets the same answer, not 405
+            // (P5 N01: an unsupported operation such as `doctor` included).
+            let (status, _, body) = rest(
+                &app,
+                "GET",
+                &format!("/v1/projects/alpha/tools/{tool}?action={action}"),
+                Some(secret),
+                &[],
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "GET {action}: {body}");
+            assert_eq!(code(&body), "unsupported", "{body}");
+            assert!(message(&body).contains(expected), "GET {action}: {body}");
             // The same answer over MCP.
             let (status, mcp) = mcp_call(&app, secret, tool, json!({"action": action})).await;
             assert_eq!(status, StatusCode::OK, "{action}: {mcp}");

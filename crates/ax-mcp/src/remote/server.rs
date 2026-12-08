@@ -2199,7 +2199,8 @@ pub(super) async fn post_request(
     // F13): a REST call to a project that forbids REST is refused before it
     // runs, so behaviour agrees with discovery, which reports REST
     // `prohibited` there.
-    if is_rest_call(&request) && !rest_permitted(&project.root) {
+    let rest_call = is_rest_call(&request);
+    if rest_call && !rest_permitted(&project.root) {
         return error(StatusCode::FORBIDDEN, super::tools_rest::REST_FORBIDDEN);
     }
     let modern = request
@@ -2769,7 +2770,11 @@ pub(super) async fn post_request(
                 );
             }
             id
-        } else if name == "ax_preflight" || engine.current_chat.is_none() {
+        } else if rest_call || name == "ax_preflight" || engine.current_chat.is_none() {
+            // A REST call is stateless (P12-C03, F11): without a chat of its
+            // own it gets a new one, never the chat the engine keeps for the
+            // MCP traffic it shares, so it neither reads nor fills that
+            // chat's policy and conversation caches.
             let id = crate::chat_session::mint_session();
             with_handles(&state, &owner, |h| h.chats.insert(&id));
             id
@@ -2780,7 +2785,10 @@ pub(super) async fn post_request(
             args.as_object_mut().expect("object checked").remove(key);
         }
         args["session"] = json!(chat);
-        engine.current_chat = Some(chat);
+        // Only MCP traffic moves the chat a later call without one continues.
+        if !rest_call {
+            engine.current_chat = Some(chat);
+        }
         params["arguments"] = args;
         if mutation.is_none() {
             shared = Some(project_lock(&state, &project.id).await);
