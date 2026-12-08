@@ -1,0 +1,127 @@
+{
+  "round": "P15-R09",
+  "phase": "P15",
+  "step": "P15.H report; run wiring (R08-F01, R07-F02/F03); fixture-v1 format (R05-F10); G5 arm (R08-F07)",
+  "base": "4a2fbd0d",
+  "status": "implemented, not built (OD-33)",
+  "ax_mode": "DEGRADED (no offline events written, as instructed)",
+  "agent_commits": [
+    "P15-R09: report, run wiring and fixture format"
+  ],
+  "files": [
+    "crates/ax-bench/src/report/mod.rs",
+    "crates/ax-bench/src/report/json.rs",
+    "crates/ax-bench/src/report/markdown.rs",
+    "crates/ax-bench/src/report/tests.rs (new; `mod tests;` of report/mod.rs)",
+    "crates/ax-bench/src/main.rs",
+    "crates/ax-bench/src/retrieval.rs",
+    "crates/ax-bench/src/load.rs",
+    "crates/ax-bench/src/gates.rs (G5 key names and G5_ARM only)",
+    "benchmarks/intelligence/gates-v1.json (G5 inputs only)",
+    "benchmarks/intelligence/README.md",
+    "scripts/release-gates.sh (one header comment line)",
+    "specs/AX-SPEC-INTELLIGENCE-001/execution/rounds/P15-R09.json"
+  ],
+  "not_touched": "Cargo.toml, Cargo.lock, lib.rs, other ax-bench modules, other crates, crates/ax-web, crates/ax-desktop-client, .github/workflows, SPEC files. No held-out case file, no *.rationale.jsonl and no *.verify* file was read.",
+  "report": {
+    "command": "ax-bench report --run <dir> [--out <dir>] [--coding <path>] [--gates <path>]",
+    "outputs": ["report.json (BenchReport, schema 1)", "REPORT.md"],
+    "contents": [
+      "environment (environment.json from the run; else captured at report time, marked environment_source=report and listed as not measured), config, dataset hashes (manifest, cases, gate file)",
+      "per-arm, per-category table with n, answer n, MRR, recall@5, evidence coverage, abstention precision/recall (bootstrap CIs) and P50/P95; a non-code-graph arm on a category whose answer cases all have code-only evidence is applicable=false with no metrics, shown as 'not applicable', never 0 (R05-F09)",
+      "answer-level metrics per arm (answer::summarize)",
+      "strongest baseline per category: max MRR among applicable PREREGISTERED_ARMS, ties by pre-registered order, lead over the runner-up as a paired bootstrap difference; inconclusive when the lead CI includes 0 or there is no runner-up; dev split marked indicative",
+      "differences: strongest leads plus routed vs hybrid, hybrid+files vs hybrid, hybrid vs bm25-ref; paired per-case reciprocal-rank deltas, bootstrap 95% CI (run seed), verdict inconclusive when the CI includes 0 or is absent",
+      "previously-seen sets in their own section: coding.json scored from memory-bench.json (memory_bench_ax, memory_bench_bm25 via compute_retrieval_metrics); graph-discovery-independent.json NOT_MEASURED here (it is a test outcome)",
+      "overhead, fallback (injected faults) and the routed arm's fallback frequency from the run diagnostics; parity, REST forbidden, leakage",
+      "resources: run span (ResourceMeter with the temporary HOME's stores and the binary), per-case wall P50/P95, CPU total, max RSS; external spend $0",
+      "gate verdicts from gates-verdict.json when present",
+      "Not measured and why: P15.D (DEFERRED, OD-26), the six executive-model metrics, model approval (P09), public sets, ONNX embeddings, point-in-time retrieval (R05-F01), pre-spec regression (P15-F05), 100k-row overhead, graph-discovery, every absent artefact, every category without cases, every unmeasured resource field, unread artefacts",
+      "nondeterminism notes, reproduction commands from the recorded config, bottlenecks (top-5 P95 share of arm-category cells, error mass per category of the G5 arm, positive overhead P95 deltas), each with a proposed corrective item and no fix",
+      "caveats: synthetic data, one model family (OD-03), small n, no answer quality, zero leakage is not proof, R05-F01/F02/F03/F04/F09, R06-F1/F2/F3, R07-F01/F05, wall-clock latency, never pooled"
+    ]
+  },
+  "run_outputs": {
+    "command": "ax-bench run --split <dev|heldout> --cases <file> --fixture <dir> --out <dir> [--ax-bin <ax>] [--no-parity] [--no-overhead] [--no-fallback]",
+    "files": {
+      "run.json": "RunOutput (+ serde-default fields case_resources: Vec<CaseResource{case_id, resources: ResourceSample}>, case_scores: Vec<CaseScore{case_id, arm, category, expect_abstain, abstained, covered, reciprocal_rank, code_only_evidence, forbidden_hits}>, answers: Vec<AnswerMetrics>, run_resources: Option<ResourceSample>); config gains cases_path, fixture_path, parity/overhead/fallback = measured|skipped, overhead_pairs, overhead_repetitions, ax_bin",
+      "environment.json": "env::Environment",
+      "leakage.json": "gates::LeakageArtefact {arms: leakage::count_arms(cases, outcomes, retrieval::delivered_text, retrieval::denied_texts), transports: leakage::count_transports over the parity answers (empty with --no-parity)}",
+      "parity.json": "transport::ParityReport of run_parity(ParityFixture::build(dev_seeds), dev_read_set, --ax-bin); absent with --no-parity",
+      "rest-forbidden.json": "transport::RestForbiddenOutcome of check_rest_forbidden(alpha, control beta); absent with --no-parity",
+      "overhead.json": "Vec<overhead::AbSummary> = run_all(pool, root, DEFAULT_PAIRS=20, DEFAULT_REPETITIONS=5).map(summarise) on the fixture materialised at its end state, project alpha; absent with --no-overhead",
+      "fallback.json": "Vec<fallback::FallbackMeasurement> = measure_all(pool, root, FallbackConfig::default()) on the same project; absent with --no-fallback"
+    },
+    "shapes_match": "gates::collect_inputs reads ParityReport, Vec<AbSummary> and LeakageArtefact from PARITY_FILE, OVERHEAD_FILE, LEAKAGE_FILE (gates.rs read_artefact); run.json stays a RunOutput"
+  },
+  "g5_arm": "run.routed.* -> run.hybrid.* in gates-v1.json and gates.rs (G5_ARM = ArmId::Hybrid). Reason: provider routing is off by default in the product, so `hybrid` is the production recall and `routed` is not what users get (R08-F07). Changed before any run, so still pre-registration; routed vs hybrid remains a reported comparison. Recorded in README (Gates).",
+  "fixture_mismatches_fixed": [
+    "M1 grants: taken from the manifest's askers, so every principal read both projects (isolation broken). Now from fixture.json projects[].grants[] {principal, role}, with roles kept; no manifest fallback in v1",
+    "M2 sessions: session lines had no text and were dropped; turn lines lost their prompt. Session text = title + its turns' prompts; turn text = prompt + summary; started_at/at as time",
+    "M3 spec ids collided on the shared front-matter `id`; `record_id` is now the id key",
+    "M4 spec `approved_at` was not read as the record time",
+    "M5 `supersedes: none` was not filtered",
+    "M6 spec/plan status was written into memories.status; it is now document_status only",
+    "M7 plan steps `<PLAN-ID>#Pn` were missing; parsed from the plan table (text = plan title + labelled cells, files = back-quoted paths)",
+    "M8 seed `sources` were ignored and seeds used the cut instead of the event's `at`",
+    "M9 the completion pass loaded records no seed covered and indexed outside events; removed in v1",
+    "M10 code_change `ops` were unsupported (the event errored); `content` is a fixture path",
+    "M11 code was re-indexed after each code_change; FORMAT says the index stays stale until the next index event",
+    "M12 visibility was not recorded; now recorded (not enforced, R05-F04)",
+    "M13 code symbol ids differed (`src/x.rs::f` vs `x::f`); canonical_code_id maps code-graph output in retrieval",
+    "M14 memory anchors were missing because memories are seeded before the index; reattach_anchors (ax_memory::auto_attach_memory on live records) runs after each index event",
+    "M15 a v1 project without repo/ produced a warning; suppressed in v1 (beta has no repository by design)"
+  ],
+  "external_apis_checked": [
+    "ax_training::evaluation: bootstrap_interval<F: Fn(&[usize]) -> Option<f64>>(n, BootstrapConfig, F) -> Option<Interval> (metrics.rs:231), compute_retrieval_metrics(&[RankingOutcome], &[AbstentionOutcome], BootstrapConfig) -> RetrievalMetrics (:306), summarise_latency(&[f64]) -> LatencySummary (:366), RetrievalMetrics::recall(k) -> Option<&MetricValue> (:128), MetricValue/Interval/LatencySummary/BootstrapConfig Copy, MAX_K: u32 = 10, ItemCounts Copy+Default (contract.rs:207), SystemResult::not_measured(&str, &str) (:242), LEARNED_NOT_MEASURED_REASON re-exported (evaluation/mod.rs:52)",
+    "ax_bench::transport: ParityFixture::build(&[ProjectSeed]) (:526), root(&str) -> Option<&Path> (:624), projects() (:632), dev_seeds (:350), dev_read_set (:406), run_parity(&mut, &[ParityRead], Option<&Path>) -> Result<ParityReport> (:862), check_rest_forbidden(&mut, &str, Option<&str>) -> Result<RestForbiddenOutcome> (:1010), isolate_process() -> &'static Path (:474), Transport Copy + as_str(self), SkippedTransport {transport, reason}, TransportAnswer {read, transport, answer: NormalisedAnswer {ok, ids, error}}, ParityReport/RestForbiddenOutcome Clone+PartialEq+Deserialize",
+    "ax_bench::overhead: run_all(&SqlitePool, &Path, usize, u32) -> Result<Vec<AbRun>> (:231), summarise(&AbRun) -> AbSummary (:352), DEFAULT_PAIRS: usize = 20, DEFAULT_REPETITIONS: u32 = 5, AbSummary {toggle, read, interleaved, off, on, delta_p95_ms, delta_p95_spread: Spread {range}}, AbToggle {LearnedMemory, Routing}, AbRead {Recall, Preflight}",
+    "ax_bench::fallback: measure_all(&SqlitePool, &Path, &FallbackConfig) -> Result<Vec<FallbackMeasurement>> (:354), FallbackConfig: Default, FallbackMeasurement {outcome: FallbackOutcome {fault, calls, fell_back, errors}, fallback_rate, same_answer_as_off, added_p50_ms, added_p95_ms}",
+    "ax_bench::leakage: count_arms(&[Case], &[CaseOutcome], &BTreeMap<ArmId, BTreeMap<String,String>>, &[DeniedText]) (:154), count_transports(&[Case], &[TransportOutput], &[DeniedText]) (:190), total_leaks (:236), DeniedText {id, project, text} (pub fields, not Serialize), TransportOutput {transport, read, case_id, asking_project, ids, text}, denied_text_hits filters d.project != asking project",
+    "ax_bench::resources: ResourceMeter::start / finish(Option<&Path>, Option<&Path>) -> ResourceSample (:138), ResourceSample Clone+Default+PartialEq+Serde with wall_seconds, not_measured(&ResourceSample) -> Vec<(&'static str, &'static str)> (:152)",
+    "ax_bench::env::capture() -> Environment (Default, PartialEq, Eq, Serde)",
+    "ax_bench::answer: summarize(ArmId, &[Case], &[CaseOutcome], usize) -> AnswerMetrics (:259), score_case(&Case, &CaseOutcome, usize) -> CaseAnswer {covered: Option<bool>} (:89), EXECUTIVE_METRICS [&str; 6], EXECUTIVE_NOT_MEASURED_REASON",
+    "ax_bench::load: load_fixture(&Path, &FixtureManifest) -> Result<Fixture, LoadError> (:375), materialise(&Fixture, Option<i64>) -> Result<Materialised> (:1471), MaterialisedProject {root, pool()}, bench_home() -> Result<&'static Path> (:1279), is_heldout_path(&Path) -> bool (:116), Fixture::record_ids (:365)",
+    "ax_bench::gates: RUN_FILE, PARITY_FILE, OVERHEAD_FILE, LEAKAGE_FILE, MEMORY_BENCH_FILE, VERDICT_FILE, LeakageArtefact (Clone, Default, PartialEq, Eq, Serde), GatesReport {gates_version, gates: Vec<GateOutcome {id, kind, verdict, blocks, checks}>, blocked}, GateId/Verdict Display, read_artefact shapes",
+    "ax_bench::arms: ArmId variants and Display, system_name() -> &'static str, PREREGISTERED_ARMS: [ArmSpec; 8] with pub id, ArmSpec::applies_to(Category)",
+    "ax_bench::schema: Category::ALL [Category; 18], Category/Split Display + as_str, hash_bytes(&[u8]) -> String",
+    "ax_db::Database::open(&Path) -> Result<Database, AxError> (lib.rs:178), Database::pool() -> &SqlitePool (:276); memories table columns id, title, body (migrations.rs:133); sqlx::query_as with tuple rows as already used in load.rs:1402"
+  ],
+  "tests_added": [
+    "report::tests::report_lists_every_not_measured_item_with_reason",
+    "report::tests::ci_including_zero_is_inconclusive",
+    "report::tests::strongest_baseline_is_per_category_max_of_preregistered_arms (incl. not-applicable memory arm on code-only evidence through build_report)",
+    "report::tests::report_records_env_config_and_hashes (incl. report.json round trip)",
+    "report::tests::previously_seen_sets_never_pooled",
+    "load::real_fixture_tests::real_fixture_v1_loads_and_materialises_dev_cut_points (loads benchmarks/intelligence/fixture-v1 and cases-dev-v1.json; grants, roles, 81 records (alpha 63, beta 18), event seqs, spec/turn/session/step fields, every dev case id is a record or code, per-cut applied events and live counts 74/74/74/81/78/78/78, stale index, purges, revocations)",
+    "load::real_fixture_tests::code_ids_map_from_file_qualified_names_to_module_names"
+  ],
+  "checks_run": [
+    "rustfmt --edition 2021 (write) on main.rs, report/*.rs, retrieval.rs, gates.rs, load.rs; rustfmt --check --edition 2021 lib.rs main.rs (recurses into every module): clean",
+    "bash -n scripts/release-gates.sh: OK",
+    "offline Python model of the fixture timeline (scratchpad, not committed) cross-checked the live counts per cut and that every relevant id of each dev case is live in its project at its cut",
+    "No cargo build, test or script run (OD-33)"
+  ],
+  "findings": [
+    "R09-F01: fixture-v1/MANIFEST.json still lists PENDING_R04 hashes (39 files), so load::verify_manifest fails and `ax-bench run` refuses the real fixture until the hashes are filled. The real-fixture test loads without verify_manifest",
+    "R09-F02: visibility is recorded per record but not enforced; owner-only records inside a readable project reach readers (R05-F04 still open)",
+    "R09-F03: reattaching anchors after each index event is a benchmark choice to follow FORMAT's intent (memories seeded before the graph exists); the product attaches at remember time only",
+    "R09-F04: every dev case has empty `files`, so the structural and hybrid+files arms get no file signal; the report notes it on every structural row",
+    "R09-F05: transport leakage text is read back from the parity projects' databases (SELECT id, title, body FROM memories), because ParityReport carries ids only; preflight `memory:` prefixes are stripped, rule ids have no text",
+    "R09-F06: when parity runs, isolate_process is called after bench_home, so AX_HOME_DIR and the global database point at the parity base for the whole run (both temporary); both are set before the runtime starts (R06-F6). run_resources.store_bytes measures bench_home, which then holds only what bench_home itself created",
+    "R09-F07: the overhead A/B and the fallback run on the fixture materialised at its end state (project alpha), not at 100k rows; the 100k-row A/B stays the ignored test and is listed as not measured",
+    "R09-F08: the previously-seen coding.json result needs memory-bench.json in the run directory (release-gates.sh writes it); without it the report lists coding.json as not measured. graph-discovery-independent.json is a test outcome, not scored by the report",
+    "R09-F09: the strongest baseline uses the run's own split; on a dev run it is marked indicative and 'strongest baseline on held-out MRR' is listed as not measured",
+    "R09-F10: retrieval::run is no longer used by the binary (main loads the fixture itself to reuse it for leakage, overhead and fallback); it stays as the library entry point"
+  ],
+  "compile_risks": [
+    "report/mod.rs: `let empty_run;` deferred initialisation borrowed in a match arm (valid, but unusual)",
+    "report/mod.rs relies on Option::is_none_or (Rust 1.82+; already used in resources.rs tests)",
+    "markdown.rs: format precision by captured identifier `{v:.digits$}`",
+    "main.rs: local variable `leakage` (LeakageArtefact) shares its name with the `leakage` module; paths `leakage::...` resolve in the type namespace, so they still name the module",
+    "main.rs: sqlx::query_as::<_, (String, String, String)> inferred from the annotated Vec type, as load.rs does",
+    "tests.rs: `use super::*` plus explicit imports of the same ax_training names (explicit imports shadow the glob)",
+    "retrieval.rs: CaseScore/forbidden sets collect `&String` from a chain of Vec<String> iterators; `contains(id)` with `&&String` relies on deref coercion",
+    "Nothing was compiled (OD-33): type inference in closures (difference's `mean` moved into bootstrap_interval after a first call) is unverified"
+  ]
+}

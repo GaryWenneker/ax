@@ -1,21 +1,29 @@
 //! The `ax-bench` binary: `run`, `gates` and `report` (P15 plan decision 1).
 //! A manual development tool; `scripts/release-gates.sh` (R08) calls
-//! `ax-bench gates`.
+//! `ax-bench gates`. `run --out <dir>` writes the run directory that
+//! `gates --run <dir>` and `report --run <dir>` read (R09).
 //!
 //! Exit codes: 0 success; 1 a blocking gate blocks; 2 any error (including
 //! a refused held-out split).
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 
-use ax_bench::gates::{self, GateFile, GateInputs};
+use ax_bench::env;
+use ax_bench::fallback::{self, FallbackConfig, FallbackMeasurement};
+use ax_bench::gates::{self, GateFile, GateInputs, LeakageArtefact};
+use ax_bench::leakage::{self, DeniedText, TransportOutput};
 use ax_bench::load;
-use ax_bench::report::{json, markdown};
+use ax_bench::overhead::{self, AbSummary};
+use ax_bench::report::{self, json};
+use ax_bench::resources::ResourceMeter;
 use ax_bench::retrieval;
 use ax_bench::schema::{hash_bytes, Split};
+use ax_bench::transport::{self, ParityReport, RestForbiddenOutcome};
 
 #[derive(Parser)]
 #[command(
@@ -41,9 +49,26 @@ enum Command {
         /// The fixture directory (with MANIFEST.json).
         #[arg(long)]
         fixture: PathBuf,
-        /// Where to write the results JSON.
+        /// The run directory (created): run.json, environment.json,
+        /// leakage.json and, unless skipped, parity.json,
+        /// rest-forbidden.json, overhead.json and fallback.json.
         #[arg(long)]
         out: PathBuf,
+        /// The `ax` binary for the CLI transport of the parity run; without
+        /// it the CLI is reported as skipped.
+        #[arg(long)]
+        ax_bin: Option<PathBuf>,
+        /// Skip transport parity and REST forbidden: parity.json and
+        /// rest-forbidden.json are not written, so G1 is NOT_MEASURED.
+        #[arg(long)]
+        no_parity: bool,
+        /// Skip the disabled-mode A/B: overhead.json is not written, so the
+        /// G5 overhead checks are NOT_MEASURED.
+        #[arg(long)]
+        no_overhead: bool,
+        /// Skip the injected-fault fallback measurement (fallback.json).
+        #[arg(long)]
+        no_fallback: bool,
     },
     /// Evaluate a gate file against inputs, collected from a run directory
     /// (`--run`) or given ready (`--inputs`). Exit 1 when a gate blocks.
@@ -81,14 +106,25 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Write report.json and REPORT.md from a results JSON.
+    /// Write report.json and REPORT.md from a run directory.
     Report {
+        /// The run directory (`ax-bench run --out`); run.json is required,
+        /// every other artefact is optional and reported as not measured
+        /// when absent.
         #[arg(long)]
-        results: PathBuf,
+        run: PathBuf,
+        /// Where to write report.json and REPORT.md (default: the run
+        /// directory).
         #[arg(long)]
-        json: PathBuf,
+        out: Option<PathBuf>,
+        /// The previously-seen coding set (default:
+        /// benchmarks/memory/coding.json when present).
         #[arg(long)]
-        markdown: PathBuf,
+        coding: Option<PathBuf>,
+        /// The gate file, hashed into the report (default:
+        /// benchmarks/intelligence/gates-v1.json when present).
+        #[arg(long)]
+        gates: Option<PathBuf>,
     },
 }
 
@@ -110,44 +146,20 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
             cases,
             fixture,
             out,
-        } => {
-            // The guard first, before any file is opened.
-            load::check_split_access_from_env(split)?;
-            let case_file = load::load_cases(&cases, split)?;
-            let manifest_path = fixture.join("MANIFEST.json");
-            let manifest = load::load_manifest(&manifest_path)?;
-            load::verify_manifest(&fixture, &manifest)?;
-            // The temporary HOME is set before any thread starts: it changes
-            // process environment.
-            load::bench_home()?;
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .context("starting the async runtime")?;
-            let config = retrieval::RunConfig::default();
-            let mut output =
-                runtime.block_on(retrieval::run(&fixture, &manifest, &case_file, &config))?;
-            let cases_bytes =
-                std::fs::read(&cases).with_context(|| format!("reading {}", cases.display()))?;
-            output
-                .dataset_hashes
-                .insert("cases".into(), hash_bytes(&cases_bytes));
-            let text = serde_json::to_string_pretty(&output)?;
-            std::fs::write(&out, text).with_context(|| format!("writing {}", out.display()))?;
-            let failed = output
-                .diagnostics
-                .iter()
-                .filter(|d| d.error.is_some())
-                .count();
-            eprintln!(
-                "ax-bench run: {} cases, {} outcomes, {} arm errors -> {}",
-                case_file.cases.len(),
-                output.outcomes.len(),
-                failed,
-                out.display()
-            );
-            Ok(ExitCode::SUCCESS)
-        }
+            ax_bin,
+            no_parity,
+            no_overhead,
+            no_fallback,
+        } => run_command(RunArgs {
+            split,
+            cases,
+            fixture,
+            out,
+            ax_bin,
+            parity: !no_parity,
+            overhead: !no_overhead,
+            fallback: !no_fallback,
+        }),
         Command::Gates {
             gates: gates_path,
             inputs,
@@ -211,20 +223,297 @@ fn dispatch(command: Command) -> anyhow::Result<ExitCode> {
             })
         }
         Command::Report {
-            results,
-            json: json_path,
-            markdown: markdown_path,
+            run,
+            out,
+            coding,
+            gates: gate_file,
         } => {
-            let text = std::fs::read_to_string(&results)
-                .with_context(|| format!("reading {}", results.display()))?;
-            let report = json::from_json(&text)?;
-            std::fs::write(&json_path, json::to_json(&report)?)
-                .with_context(|| format!("writing {}", json_path.display()))?;
-            std::fs::write(&markdown_path, markdown::to_markdown(&report))
-                .with_context(|| format!("writing {}", markdown_path.display()))?;
+            let existing = |path: &str| {
+                let path = PathBuf::from(path);
+                path.is_file().then_some(path)
+            };
+            let coding = coding.or_else(|| existing(report::CODING_SET));
+            let gate_file = gate_file.or_else(|| existing("benchmarks/intelligence/gates-v1.json"));
+            let mut inputs = report::load_inputs(&run, coding.as_deref(), gate_file.as_deref())?;
+            inputs.report_environment = Some(env::capture());
+            let built = report::build_report(&inputs);
+            let dir = out.unwrap_or(run);
+            let (json_path, markdown_path) = json::write_report(&dir, &built)?;
+            eprintln!(
+                "ax-bench report: {} not-measured items, {} bottlenecks -> {}, {}",
+                built.not_measured.len(),
+                built.bottlenecks.len(),
+                json_path.display(),
+                markdown_path.display()
+            );
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// What `ax-bench run` does.
+struct RunArgs {
+    split: Split,
+    cases: PathBuf,
+    fixture: PathBuf,
+    out: PathBuf,
+    ax_bin: Option<PathBuf>,
+    parity: bool,
+    overhead: bool,
+    fallback: bool,
+}
+
+fn measured_or_skipped(on: bool) -> String {
+    let state = if on { "measured" } else { "skipped" };
+    state.to_string()
+}
+
+fn write_artefact<T: serde::Serialize>(dir: &Path, name: &str, value: &T) -> anyhow::Result<()> {
+    let path = dir.join(name);
+    std::fs::write(&path, serde_json::to_string_pretty(value)? + "\n")
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+/// `ax-bench run`: the retrieval run (metered), then parity and REST
+/// forbidden, the overhead A/B and the fallback measurement unless
+/// skipped, each written to its fixed name in `--out` (the names
+/// `gates::collect_inputs` reads). A skipped part is absent, never empty,
+/// so its gate input is NOT_MEASURED.
+fn run_command(args: RunArgs) -> anyhow::Result<ExitCode> {
+    // The guard first, before any file is opened.
+    load::check_split_access_from_env(args.split)?;
+    let case_file = load::load_cases(&args.cases, args.split)?;
+    let manifest_path = args.fixture.join("MANIFEST.json");
+    let manifest = load::load_manifest(&manifest_path)?;
+    load::verify_manifest(&args.fixture, &manifest)?;
+    let fixture = load::load_fixture(&args.fixture, &manifest)?;
+    std::fs::create_dir_all(&args.out)
+        .with_context(|| format!("creating {}", args.out.display()))?;
+    // Both set process environment, so both run before any thread starts
+    // (R06-F6). `bench_home` first: when parity runs, `isolate_process`
+    // then points AX_HOME_DIR and the global database at its own temporary
+    // base, which the CLI child of the parity run shares; later
+    // `bench_home` calls only return the first directory.
+    let home = load::bench_home()?;
+    if args.parity {
+        transport::isolate_process();
+    }
+    let environment = env::capture();
+    write_artefact(&args.out, report::ENVIRONMENT_FILE, &environment)?;
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the async runtime")?;
+    let config = retrieval::RunConfig::default();
+
+    // Retrieval, metered as one span.
+    let meter = ResourceMeter::start();
+    let mut output = runtime.block_on(retrieval::run_cases(&fixture, &case_file, &config))?;
+    let binary = std::env::current_exe().ok();
+    output.run_resources = Some(meter.finish(Some(home), binary.as_deref()));
+    output.synthetic = manifest.synthetic;
+    if let Ok(bytes) = std::fs::read(&manifest_path) {
+        output
+            .dataset_hashes
+            .insert("manifest".into(), hash_bytes(&bytes));
+    }
+    let cases_bytes =
+        std::fs::read(&args.cases).with_context(|| format!("reading {}", args.cases.display()))?;
+    output
+        .dataset_hashes
+        .insert("cases".into(), hash_bytes(&cases_bytes));
+    let recorded = [
+        ("cases_path", args.cases.display().to_string()),
+        ("fixture_path", args.fixture.display().to_string()),
+        ("parity", measured_or_skipped(args.parity)),
+        ("overhead", measured_or_skipped(args.overhead)),
+        ("fallback", measured_or_skipped(args.fallback)),
+        ("overhead_pairs", overhead::DEFAULT_PAIRS.to_string()),
+        (
+            "overhead_repetitions",
+            overhead::DEFAULT_REPETITIONS.to_string(),
+        ),
+    ];
+    for (key, value) in recorded {
+        output.config.insert(key.to_string(), value);
+    }
+    if let Some(bin) = &args.ax_bin {
+        output
+            .config
+            .insert("ax_bin".to_string(), bin.display().to_string());
+    }
+
+    // Leakage over the arms: delivered text against the memory canaries.
+    let denied = retrieval::denied_texts(&fixture);
+    let delivered = retrieval::delivered_text(&fixture, &output.outcomes);
+    let mut leakage = LeakageArtefact {
+        arms: leakage::count_arms(&case_file.cases, &output.outcomes, &delivered, &denied),
+        transports: Vec::new(),
+    };
+
+    // Transport parity and REST forbidden.
+    if args.parity {
+        let (parity, rest_forbidden, outputs, transport_denied) =
+            runtime.block_on(parity_run(args.ax_bin.as_deref()))?;
+        leakage.transports = leakage::count_transports(&[], &outputs, &transport_denied);
+        write_artefact(&args.out, gates::PARITY_FILE, &parity)?;
+        write_artefact(&args.out, report::REST_FORBIDDEN_FILE, &rest_forbidden)?;
+    }
+    write_artefact(&args.out, gates::LEAKAGE_FILE, &leakage)?;
+
+    // Disabled-mode A/B and fallback on the fixture's `alpha` project.
+    if args.overhead || args.fallback {
+        let (summaries, measurements) = runtime.block_on(overhead_and_fallback(
+            &fixture,
+            args.overhead,
+            args.fallback,
+        ))?;
+        if let Some(summaries) = summaries {
+            write_artefact(&args.out, gates::OVERHEAD_FILE, &summaries)?;
+        }
+        if let Some(measurements) = measurements {
+            write_artefact(&args.out, report::FALLBACK_FILE, &measurements)?;
+        }
+    }
+
+    write_artefact(&args.out, gates::RUN_FILE, &output)?;
+    let failed = output
+        .diagnostics
+        .iter()
+        .filter(|d| d.error.is_some())
+        .count();
+    eprintln!(
+        "ax-bench run: {} cases, {} outcomes, {} arm errors, {} arm leaks -> {}",
+        case_file.cases.len(),
+        output.outcomes.len(),
+        failed,
+        leakage::total_leaks(&leakage.arms, &leakage.transports),
+        args.out.display()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The parity run over the inline dev projects, REST forbidden on `alpha`
+/// (control `beta`), and the transport outputs for leakage: each answer's
+/// ids with the delivered memory text read back from the project
+/// databases (`ParityReport` carries ids only), and the canaries of every
+/// seeded memory.
+async fn parity_run(
+    ax_bin: Option<&Path>,
+) -> anyhow::Result<(
+    ParityReport,
+    RestForbiddenOutcome,
+    Vec<TransportOutput>,
+    Vec<DeniedText>,
+)> {
+    let mut fixture = transport::ParityFixture::build(&transport::dev_seeds()).await?;
+    let reads = transport::dev_read_set();
+    let parity = transport::run_parity(&mut fixture, &reads, ax_bin).await?;
+    let rest_forbidden =
+        transport::check_rest_forbidden(&mut fixture, "alpha", Some("beta")).await?;
+
+    // Memory id -> (project, title + body), over every project.
+    let mut texts: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let projects: Vec<String> = fixture.projects().map(str::to_string).collect();
+    for project in &projects {
+        let Some(root) = fixture.root(project) else {
+            continue;
+        };
+        let db = ax_db::Database::open(&root.join(".ax").join("ax.db"))
+            .await
+            .map_err(|e| anyhow::anyhow!("opening the {project} database: {e}"))?;
+        let rows: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT id, title, body FROM memories")
+                .fetch_all(db.pool())
+                .await
+                .with_context(|| format!("reading the {project} memories"))?;
+        for (id, title, body) in rows {
+            texts.insert(id, (project.clone(), format!("{title}\n{body}")));
+        }
+    }
+    let denied: Vec<DeniedText> = texts
+        .iter()
+        .map(|(id, (project, text))| DeniedText {
+            id: id.clone(),
+            project: project.clone(),
+            text: text
+                .split_once('\n')
+                .map(|(_, body)| body.to_string())
+                .unwrap_or_default(),
+        })
+        .filter(|d| d.text.len() >= retrieval::MIN_CANARY_BYTES)
+        .collect();
+    let project_of: BTreeMap<&str, &str> = reads
+        .iter()
+        .map(|r| (r.name.as_str(), r.project.as_str()))
+        .collect();
+    let outputs = parity
+        .answers
+        .iter()
+        .map(|answer| {
+            let ids: Vec<String> = answer
+                .answer
+                .ids
+                .iter()
+                .map(|id| id.strip_prefix("memory:").unwrap_or(id).to_string())
+                .collect();
+            let text = ids
+                .iter()
+                .filter_map(|id| texts.get(id).map(|(_, text)| text.clone()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            TransportOutput {
+                transport: answer.transport,
+                read: answer.read.clone(),
+                case_id: None,
+                asking_project: project_of
+                    .get(answer.read.as_str())
+                    .map(|p| p.to_string())
+                    .unwrap_or_default(),
+                ids,
+                text,
+            }
+        })
+        .collect();
+    Ok((parity, rest_forbidden, outputs, denied))
+}
+
+/// The overhead A/B (`overhead::run_all`, then `summarise`) and the
+/// injected-fault fallback (`fallback::measure_all`) on the fixture
+/// materialised at its end state, project `alpha`.
+async fn overhead_and_fallback(
+    fixture: &load::Fixture,
+    with_overhead: bool,
+    with_fallback: bool,
+) -> anyhow::Result<(Option<Vec<AbSummary>>, Option<Vec<FallbackMeasurement>>)> {
+    let materialised = load::materialise(fixture, None).await?;
+    let project = materialised
+        .projects
+        .get("alpha")
+        .or_else(|| materialised.projects.values().next())
+        .context("the fixture has no project")?;
+    let summaries = if with_overhead {
+        let runs = overhead::run_all(
+            project.pool(),
+            &project.root,
+            overhead::DEFAULT_PAIRS,
+            overhead::DEFAULT_REPETITIONS,
+        )
+        .await?;
+        Some(runs.iter().map(overhead::summarise).collect())
+    } else {
+        None
+    };
+    let measurements = if with_fallback {
+        Some(
+            fallback::measure_all(project.pool(), &project.root, &FallbackConfig::default())
+                .await?,
+        )
+    } else {
+        None
+    };
+    Ok((summaries, measurements))
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> anyhow::Result<T> {

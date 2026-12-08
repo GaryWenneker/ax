@@ -219,7 +219,9 @@ pub fn verify_manifest(root: &Path, manifest: &FixtureManifest) -> Result<(), Lo
 //
 // The fixture format is the one `fixture-v1/FORMAT.md` (R02) describes:
 //
-// - `fixture.json`: the principals and the projects each may read;
+// - `fixture.json`: the principals and the projects each may read (in
+//   fixture-v1, `projects[].grants[]` with roles; R09 aligned the loader
+//   with the real FORMAT.md, see `Fixture::format_v1`);
 // - one directory per project (`<root>/<project>/`, or
 //   `<root>/projects/<project>/`) with `repo/`, `memories.jsonl`, `specs/`,
 //   `plans/` and `sessions.jsonl`;
@@ -281,6 +283,15 @@ pub struct FixtureRecord {
     pub principal: Option<String>,
     /// `Some(false)` disables the row after insertion.
     pub enabled: Option<bool>,
+    /// fixture-v1 `visibility`: `project` or `owner`. Recorded, not
+    /// enforced: AX has no principal filter inside a project (R05-F04), so
+    /// an owner-only record is delivered to a reader and the case lists it
+    /// as forbidden (R09).
+    pub visibility: Option<String>,
+    /// The end-of-timeline status of a spec revision (`approved`,
+    /// `superseded`). Informational: it is not a memory status and is never
+    /// written to the `memories.status` column (R09).
+    pub document_status: Option<String>,
 }
 
 /// The type of a timeline event.
@@ -336,6 +347,13 @@ pub struct Fixture {
     pub fixture_version: String,
     /// Principal to the projects it may read before any revocation.
     pub grants: BTreeMap<String, BTreeSet<String>>,
+    /// Principal to project to role (`owner`, `reader`), from the
+    /// fixture-v1 grants; empty for the R05 test format.
+    pub roles: BTreeMap<String, BTreeMap<String, String>>,
+    /// True when `fixture.json` has the fixture-v1 shape (`projects[]`
+    /// with `grants[]`): the timeline then follows `FORMAT.md` exactly (see
+    /// [`materialise`]). False for the tolerant R05 test format.
+    pub format_v1: bool,
     pub projects: BTreeMap<String, FixtureProjectData>,
     /// Sorted by `seq` (then file order).
     pub events: Vec<FixtureEvent>,
@@ -360,8 +378,10 @@ pub fn load_fixture(root: &Path, manifest: &FixtureManifest) -> Result<Fixture, 
     // Principals and their grants.
     let fixture_json = root.join("fixture.json");
     let mut explicit: BTreeMap<String, Option<BTreeSet<String>>> = BTreeMap::new();
+    let mut v1_grants: Option<V1Grants> = None;
     if fixture_json.is_file() {
         let value = read_json_value(&fixture_json)?;
+        v1_grants = parse_v1_grants(&value);
         explicit = parse_principals(&value);
     } else {
         warnings.push("fixture.json is missing: grants come from MANIFEST.json".into());
@@ -383,30 +403,48 @@ pub fn load_fixture(root: &Path, manifest: &FixtureManifest) -> Result<Fixture, 
     }
 
     let mut grants: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (principal, projects) in &explicit {
-        if let Some(projects) = projects {
-            grants.insert(principal.clone(), projects.clone());
+    let mut roles: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let format_v1 = v1_grants.is_some();
+    if let Some(v1) = v1_grants {
+        // fixture-v1 (FORMAT.md): access comes from `projects[].grants`
+        // only. `MANIFEST.json` lists who may *ask*, never who may read, and
+        // a principal without a grant never had access.
+        grants = v1.grants;
+        roles = v1.roles;
+        for principal in explicit.keys() {
+            grants.entry(principal.clone()).or_default();
         }
-    }
-    for project in &manifest.projects {
-        for principal in &project.principals {
-            match explicit.get(principal) {
-                Some(Some(_)) => {}
-                _ => {
-                    grants
-                        .entry(principal.clone())
-                        .or_default()
-                        .insert(project.name.clone());
+        for project in &manifest.projects {
+            for principal in &project.principals {
+                grants.entry(principal.clone()).or_default();
+            }
+        }
+    } else {
+        for (principal, projects) in &explicit {
+            if let Some(projects) = projects {
+                grants.insert(principal.clone(), projects.clone());
+            }
+        }
+        for project in &manifest.projects {
+            for principal in &project.principals {
+                match explicit.get(principal) {
+                    Some(Some(_)) => {}
+                    _ => {
+                        grants
+                            .entry(principal.clone())
+                            .or_default()
+                            .insert(project.name.clone());
+                    }
                 }
             }
         }
-    }
-    for (principal, projects) in &explicit {
-        if projects.is_none() && !grants.contains_key(principal) {
-            warnings.push(format!(
-                "principal `{principal}` has no grant information: it may read nothing"
-            ));
-            grants.insert(principal.clone(), BTreeSet::new());
+        for (principal, projects) in &explicit {
+            if projects.is_none() && !grants.contains_key(principal) {
+                warnings.push(format!(
+                    "principal `{principal}` has no grant information: it may read nothing"
+                ));
+                grants.insert(principal.clone(), BTreeSet::new());
+            }
         }
     }
 
@@ -420,7 +458,8 @@ pub fn load_fixture(root: &Path, manifest: &FixtureManifest) -> Result<Fixture, 
             continue;
         };
         let repo = Some(dir.join("repo")).filter(|repo| repo.is_dir());
-        if repo.is_none() {
+        // fixture-v1 projects may have no repository (beta, FORMAT.md).
+        if repo.is_none() && !format_v1 {
             warnings.push(format!("project `{name}` has no repo/"));
         }
         let mut records = Vec::new();
@@ -437,13 +476,21 @@ pub fn load_fixture(root: &Path, manifest: &FixtureManifest) -> Result<Fixture, 
                 read_document_dir(&sub_dir, &name, origin, &mut records, &mut warnings)?;
             }
         }
-        read_records_jsonl(
+        read_sessions(
             &dir.join("sessions.jsonl"),
             &name,
-            RecordOrigin::Session,
             &mut records,
             &mut warnings,
         )?;
+        if format_v1 {
+            for record in &mut records {
+                if matches!(record.origin, RecordOrigin::Spec | RecordOrigin::Plan) {
+                    // FORMAT.md: the spec `status` is the status at the end of
+                    // the timeline, not a memory status.
+                    record.document_status = record.status.take();
+                }
+            }
+        }
         let mut seen = BTreeSet::new();
         records.retain(|record: &FixtureRecord| {
             let fresh = seen.insert(record.id.clone());
@@ -472,6 +519,8 @@ pub fn load_fixture(root: &Path, manifest: &FixtureManifest) -> Result<Fixture, 
         root: root.to_path_buf(),
         fixture_version: manifest.fixture_version.clone(),
         grants,
+        roles,
+        format_v1,
         projects,
         events,
         warnings,
@@ -569,6 +618,234 @@ fn read_records_jsonl(
     Ok(())
 }
 
+/// `sessions.jsonl`. fixture-v1 (FORMAT.md) has two line types told apart
+/// by `type`:
+/// - `session` (`id`, `title`, `started_at`, `principal`): one record
+///   whose text is the title followed by the prompts of its turns;
+/// - `turn` (`id`, `at`, `prompt`, `summary`, `files`, `principal`): one
+///   record whose text is the prompt, then the summary.
+///
+/// Both get kind `None` (`note`): AX's own `turn` kind is recall-only and
+/// left out of the injectable recall every memory arm ranks. A line
+/// without `type` is read as before (R05: `text`/`turns`).
+fn read_sessions(
+    path: &Path,
+    project: &str,
+    records: &mut Vec<FixtureRecord>,
+    warnings: &mut Vec<String>,
+) -> Result<(), LoadError> {
+    let lines = read_jsonl(path)?;
+    let mut prompts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (_, value) in &lines {
+        if str_field(value, &["type"]) == Some("turn") {
+            if let (Some(session), Some(prompt)) = (
+                str_field(value, &["session_id"]),
+                str_field(value, &["prompt"]),
+            ) {
+                prompts
+                    .entry(session.to_string())
+                    .or_default()
+                    .push(prompt.to_string());
+            }
+        }
+    }
+    for (line, value) in lines {
+        let shaped = match (str_field(&value, &["type"]), value.as_object()) {
+            (Some("session"), Some(object)) => {
+                let mut object = object.clone();
+                let id = str_field(&value, &["id"]).unwrap_or_default();
+                let mut text: Vec<String> = str_field(&value, &["title"])
+                    .map(str::to_string)
+                    .into_iter()
+                    .collect();
+                text.extend(prompts.get(id).cloned().unwrap_or_default());
+                object.insert("text".into(), Value::String(text.join("\n")));
+                // The title stays the session's own title.
+                Value::Object(object)
+            }
+            (Some("turn"), Some(object)) => {
+                let mut object = object.clone();
+                let text: Vec<&str> = ["prompt", "summary"]
+                    .iter()
+                    .filter_map(|key| str_field(&value, &[*key]))
+                    .collect();
+                object.insert("text".into(), Value::String(text.join("\n")));
+                // `summary` is folded into the text; no separate title.
+                object.remove("summary");
+                Value::Object(object)
+            }
+            _ => value,
+        };
+        match record_from_value(&shaped, project, RecordOrigin::Session, None) {
+            Some(record) => records.push(record),
+            None => warnings.push(format!(
+                "{}:{line}: no id or no text, record skipped",
+                path.display()
+            )),
+        }
+    }
+    Ok(())
+}
+
+/// The steps of a plan: every row of a Markdown table in `body` whose first
+/// cell is a step name (`P1`, `P2`, ...). Step `P3` of plan `PLAN-ALPHA-001`
+/// is record `PLAN-ALPHA-001#P3` (FORMAT.md, "Ids"). Its text is the plan
+/// title and every cell labelled by its column header; its files are the
+/// back-quoted repository paths of the row; its time and author are the
+/// plan's.
+fn plan_steps(plan: &FixtureRecord, body: &str) -> Vec<FixtureRecord> {
+    let cells = |line: &str| -> Vec<String> {
+        line.trim()
+            .trim_matches('|')
+            .split('|')
+            .map(|cell| cell.trim().to_string())
+            .collect()
+    };
+    let is_step = |name: &str| {
+        name.len() >= 2 && name.starts_with('P') && name[1..].bytes().all(|b| b.is_ascii_digit())
+    };
+    let mut header: Vec<String> = Vec::new();
+    let mut steps = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('|') {
+            header.clear();
+            continue;
+        }
+        let row = cells(trimmed);
+        if row
+            .iter()
+            .all(|cell| !cell.is_empty() && cell.chars().all(|c| matches!(c, '-' | ':')))
+        {
+            continue;
+        }
+        let Some(first) = row.first() else {
+            continue;
+        };
+        if !is_step(first) {
+            if header.is_empty() {
+                header = row;
+            }
+            continue;
+        }
+        let labelled: Vec<String> = row
+            .iter()
+            .enumerate()
+            .map(|(index, cell)| match header.get(index) {
+                Some(label) if !label.is_empty() => format!("{label}: {cell}"),
+                _ => cell.clone(),
+            })
+            .collect();
+        let mut text = Vec::new();
+        if let Some(title) = &plan.title {
+            text.push(title.clone());
+        }
+        text.push(labelled.join(". "));
+        let files: Vec<String> = row
+            .iter()
+            .flat_map(|cell| cell.split('`').skip(1).step_by(2))
+            .filter(|token| token.contains('/') && token.contains('.') && !token.contains(' '))
+            .map(str::to_string)
+            .collect();
+        steps.push(FixtureRecord {
+            id: format!("{}#{first}", plan.id),
+            origin: RecordOrigin::Plan,
+            project: plan.project.clone(),
+            created_at_ms: plan.created_at_ms,
+            title: Some(format!("{} step {first}", plan.id)),
+            text: text.join("\n"),
+            kind: plan.kind.clone(),
+            status: None,
+            trust_level: plan.trust_level.clone(),
+            source: plan.source.clone(),
+            files,
+            tags: Vec::new(),
+            tier: plan.tier.clone(),
+            supersedes: Vec::new(),
+            principal: plan.principal.clone(),
+            enabled: plan.enabled,
+            visibility: plan.visibility.clone(),
+            document_status: None,
+        });
+    }
+    steps
+}
+
+/// The access part of a fixture-v1 `fixture.json`.
+struct V1Grants {
+    grants: BTreeMap<String, BTreeSet<String>>,
+    roles: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// `projects[].grants[] {principal, role, revoked_at_seq?}` of a fixture-v1
+/// `fixture.json`; `None` when the file does not have that shape. Every
+/// listed grant is live at the start of the timeline: `revoked_at_seq` only
+/// names the `grant_revoked` event that ends it, which the timeline applies.
+fn parse_v1_grants(value: &Value) -> Option<V1Grants> {
+    let projects = value.get("projects")?.as_array()?;
+    if !projects
+        .iter()
+        .any(|project| project.get("grants").is_some_and(Value::is_array))
+    {
+        return None;
+    }
+    let mut grants: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut roles: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for project in projects {
+        let Some(name) = str_field(project, &["name", "id"]) else {
+            continue;
+        };
+        for grant in project
+            .get("grants")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(principal) = str_field(grant, &["principal", "id"]) else {
+                continue;
+            };
+            grants
+                .entry(principal.to_string())
+                .or_default()
+                .insert(name.to_string());
+            if let Some(role) = str_field(grant, &["role"]) {
+                roles
+                    .entry(principal.to_string())
+                    .or_default()
+                    .insert(name.to_string(), role.to_string());
+            }
+        }
+    }
+    Some(V1Grants { grants, roles })
+}
+
+/// The fixture id of a code symbol as cases spell it. `ax_core` names a
+/// Rust function `<file>::<fn>` (`src/tax.rs::apply_tax`, from
+/// `ax_extraction::languages::common`), while fixture-v1 names it
+/// `<module>::<fn>` with the file stem as module (`tax::apply_tax`,
+/// `pipeline_test::...`; `alpha/CALLGRAPH.md`). `id` is returned unchanged
+/// when `known` has it or no stem form is known.
+pub fn canonical_code_id(id: &str, known: &BTreeSet<String>) -> String {
+    if known.contains(id) {
+        return id.to_string();
+    }
+    if let Some((path, name)) = id.rsplit_once("::") {
+        if path.contains('/') || path.contains('.') {
+            let stem = Path::new(path)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default();
+            if !stem.is_empty() && !name.is_empty() {
+                let candidate = format!("{stem}::{name}");
+                if known.contains(&candidate) {
+                    return candidate;
+                }
+            }
+        }
+    }
+    id.to_string()
+}
+
 /// Spec or plan revisions: `.json` (an object, an array, or an object with
 /// `revisions`/`records`/`items`), `.jsonl`, or any other text file as one
 /// record whose id is the front-matter `id` or the file stem.
@@ -628,7 +905,15 @@ fn read_document_dir(
                 value.insert("text".into(), Value::String(body.trim().to_string()));
                 let stem = file_stem(&path);
                 match record_from_value(&Value::Object(value), project, origin, Some(&stem)) {
-                    Some(record) => records.push(record),
+                    Some(record) => {
+                        let steps = if origin == RecordOrigin::Plan {
+                            plan_steps(&record, body)
+                        } else {
+                            Vec::new()
+                        };
+                        records.push(record);
+                        records.extend(steps);
+                    }
                     None => warnings.push(format!("{}: empty document skipped", path.display())),
                 }
             }
@@ -716,7 +1001,10 @@ fn record_from_value(
     origin: RecordOrigin,
     fallback_id: Option<&str>,
 ) -> Option<FixtureRecord> {
-    let id = str_field(value, &["id", "memory_id", "record_id"])
+    // `record_id` first: a fixture-v1 spec revision's front-matter `id` is
+    // the spec id shared by every revision, and `record_id`
+    // (`SPEC-ALPHA-001@r2`) is the id cases use.
+    let id = str_field(value, &["record_id", "id", "memory_id"])
         .or(fallback_id.filter(|id| !id.is_empty()))?
         .to_string();
     let mut text = str_field(value, &["text", "body", "content", "summary"])
@@ -745,7 +1033,20 @@ fn record_from_value(
         id,
         origin,
         project: project.to_string(),
-        created_at_ms: time_field(value, &["created_at", "created_at_ms", "at", "timestamp"]),
+        // fixture-v1 record timestamps: memory `created_at`, turn `at`,
+        // session `started_at`, spec revision `approved_at`, plan
+        // `created_at` (FORMAT.md, `seed`).
+        created_at_ms: time_field(
+            value,
+            &[
+                "created_at",
+                "created_at_ms",
+                "at",
+                "timestamp",
+                "started_at",
+                "approved_at",
+            ],
+        ),
         title: str_field(value, &["title"]).map(str::to_string),
         text,
         kind: str_field(value, &["kind", "memory_kind"]).map(str::to_string),
@@ -755,9 +1056,16 @@ fn record_from_value(
         files: strings_field(value, &["files", "paths"]),
         tags: strings_field(value, &["tags"]),
         tier: str_field(value, &["tier"]).map(str::to_string),
-        supersedes: strings_field(value, &["supersedes"]),
-        principal: str_field(value, &["principal", "owner", "author"]).map(str::to_string),
+        // A spec revision says `supersedes: none` when it replaces nothing.
+        supersedes: strings_field(value, &["supersedes"])
+            .into_iter()
+            .filter(|id| !id.eq_ignore_ascii_case("none"))
+            .collect(),
+        principal: str_field(value, &["principal", "owner", "author", "approved_by"])
+            .map(str::to_string),
         enabled: value.get("enabled").and_then(Value::as_bool),
+        visibility: str_field(value, &["visibility"]).map(str::to_string),
+        document_status: None,
     })
 }
 
@@ -1150,6 +1458,16 @@ fn ax_error(error: ax_utils::errors::AxError) -> anyhow::Error {
 /// Afterwards a project that was never indexed is indexed, and every
 /// record not inserted yet and created at or before `as_of_ms` is inserted
 /// (indexing first, so memory anchors attach to the graph).
+///
+/// A fixture-v1 fixture ([`Fixture::format_v1`]) follows `FORMAT.md`
+/// exactly instead (R09):
+/// - `seed` loads only the origins named in its `sources`, and only the
+///   records whose timestamp is at or before the seed's own `at`;
+/// - `code_change` applies its `ops` (`content` is a fixture path) and does
+///   not index: the index stays stale until the next `index` event;
+/// - after an `index`, every live record is attached to the new graph;
+/// - there is no completion pass: the state is what the applied events
+///   made.
 pub async fn materialise(fixture: &Fixture, as_of_ms: Option<i64>) -> anyhow::Result<Materialised> {
     bench_home()?;
     let dir = tempfile::Builder::new()
@@ -1202,16 +1520,41 @@ pub async fn materialise(fixture: &Fixture, as_of_ms: Option<i64>) -> anyhow::Re
                 for name in &targets {
                     let project = projects.get_mut(name).expect("target exists");
                     index_project(project).await?;
+                    if fixture.format_v1 {
+                        reattach_anchors(project).await?;
+                    }
                 }
             }
             EventKind::Seed => {
                 let ids = strings_field(&event.raw, &["ids", "memories", "records", "memory_ids"]);
                 let only: Option<BTreeSet<String>> =
                     (!ids.is_empty()).then(|| ids.into_iter().collect());
+                // fixture-v1: a seed loads the records of its `sources`
+                // whose timestamp is at or before the seed's own `at`.
+                let origins = seed_origins(&event.raw);
+                let limit = if fixture.format_v1 {
+                    match (event.at_ms, as_of_ms) {
+                        (Some(at), Some(cut)) => Some(at.min(cut)),
+                        (Some(at), None) => Some(at),
+                        (None, cut) => cut,
+                    }
+                } else {
+                    as_of_ms
+                };
                 for name in &targets {
                     let project = projects.get_mut(name).expect("target exists");
                     let data = &fixture.projects[name];
-                    seed_records(project, &data.records, only.as_ref(), as_of_ms).await?;
+                    let records: Vec<FixtureRecord> = data
+                        .records
+                        .iter()
+                        .filter(|record| {
+                            origins
+                                .as_ref()
+                                .is_none_or(|origins| origins.contains(&record.origin))
+                        })
+                        .cloned()
+                        .collect();
+                    seed_records(project, &records, only.as_ref(), limit).await?;
                 }
             }
             EventKind::CodeChange => {
@@ -1219,7 +1562,11 @@ pub async fn materialise(fixture: &Fixture, as_of_ms: Option<i64>) -> anyhow::Re
                     let project = projects.get_mut(name).expect("target exists");
                     apply_code_change(&fixture.root, &project.root, &event.raw)
                         .with_context(|| format!("event {} (code_change)", event.seq))?;
-                    index_project(project).await?;
+                    // fixture-v1: the index stays stale until the next
+                    // `index` event (FORMAT.md, `index`).
+                    if !fixture.format_v1 {
+                        index_project(project).await?;
+                    }
                 }
             }
             EventKind::Purge => {
@@ -1271,12 +1618,18 @@ pub async fn materialise(fixture: &Fixture, as_of_ms: Option<i64>) -> anyhow::Re
         applied_events.push(event.seq);
     }
 
-    for (name, project) in projects.iter_mut() {
-        if project.index_runs == 0 {
-            index_project(project).await?;
+    // fixture-v1: the state at the cut is exactly what the applied events
+    // made (FORMAT.md, "State at a point in time"): no record is loaded and
+    // nothing is indexed outside an event. The R05 test format keeps its
+    // completion pass.
+    if !fixture.format_v1 {
+        for (name, project) in projects.iter_mut() {
+            if project.index_runs == 0 {
+                index_project(project).await?;
+            }
+            let data = &fixture.projects[name];
+            seed_records(project, &data.records, None, as_of_ms).await?;
         }
-        let data = &fixture.projects[name];
-        seed_records(project, &data.records, None, as_of_ms).await?;
     }
 
     Ok(Materialised {
@@ -1287,6 +1640,40 @@ pub async fn materialise(fixture: &Fixture, as_of_ms: Option<i64>) -> anyhow::Re
         applied_events,
         warnings,
     })
+}
+
+/// The record origins a fixture-v1 `seed` loads: the keys of its `sources`
+/// object (`memories`, `sessions`, `specs`, `plans`). `None` (every origin)
+/// when the event has no `sources`.
+fn seed_origins(event: &Value) -> Option<BTreeSet<RecordOrigin>> {
+    let sources = event.get("sources")?.as_object()?;
+    Some(
+        sources
+            .keys()
+            .filter_map(|key| match key.as_str() {
+                "memories" => Some(RecordOrigin::Memory),
+                "sessions" => Some(RecordOrigin::Session),
+                "specs" => Some(RecordOrigin::Spec),
+                "plans" => Some(RecordOrigin::Plan),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// Attaches every live record to the graph just indexed
+/// (`ax_memory::auto_attach_memory`, idempotent). fixture-v1 seeds its
+/// records before the first `index` event, and AX attaches anchors only
+/// when a memory is written, so without this no fixture memory would have
+/// an anchor for the structural and `hybrid+files` arms. A benchmark
+/// choice, recorded in the round record (R09).
+async fn reattach_anchors(project: &MaterialisedProject) -> anyhow::Result<()> {
+    for id in project.live.keys() {
+        ax_memory::auto_attach_memory(project.pool(), id)
+            .await
+            .map_err(ax_error)?;
+    }
+    Ok(())
 }
 
 async fn index_project(project: &mut MaterialisedProject) -> anyhow::Result<()> {
@@ -1436,18 +1823,34 @@ fn apply_code_change(
     project_root: &Path,
     event: &Value,
 ) -> anyhow::Result<()> {
-    let changes: Vec<&Value> = ["changes", "files"]
-        .iter()
-        .find_map(|key| event.get(*key).and_then(Value::as_array))
-        .filter(|items| items.iter().all(Value::is_object))
-        .map(|items| items.iter().collect())
-        .unwrap_or_else(|| vec![event]);
+    // fixture-v1 lists its operations under `ops`, and there `content` is a
+    // fixture path to the new bytes (`alpha/changes/<id>/...`), not the
+    // bytes themselves (FORMAT.md, `code_change`).
+    let ops = event
+        .get("ops")
+        .and_then(Value::as_array)
+        .filter(|items| items.iter().all(Value::is_object));
+    let content_is_path = ops.is_some();
+    let changes: Vec<&Value> = match ops {
+        Some(items) => items.iter().collect(),
+        None => ["changes", "files"]
+            .iter()
+            .find_map(|key| event.get(*key).and_then(Value::as_array))
+            .filter(|items| items.iter().all(Value::is_object))
+            .map(|items| items.iter().collect())
+            .unwrap_or_else(|| vec![event]),
+    };
+    let file_keys: &[&str] = if content_is_path {
+        &["content", "content_file", "after_file", "source_file"]
+    } else {
+        &["content_file", "after_file", "source_file"]
+    };
     for change in changes {
         let path = str_field(change, &["path", "file", "from", "old_path"])
             .ok_or_else(|| anyhow::anyhow!("code_change without a path"))?;
         let target = project_root.join(safe_relative(path)?);
         let to = str_field(change, &["to", "new_path", "renamed_to"]);
-        let content = match str_field(change, &["content_file", "after_file", "source_file"]) {
+        let content = match str_field(change, file_keys) {
             Some(file) => {
                 let source = fixture_root.join(safe_relative(file)?);
                 refuse_heldout_data(&source)?;
@@ -1867,5 +2270,242 @@ mod materialise_tests {
         assert_eq!(parse_time_ms(&json!(T0)), Some(T0));
         assert_eq!(parse_time_ms(&json!(T0 / 1000)), Some(T0));
         assert_eq!(parse_time_ms(&json!("not a time")), None);
+    }
+}
+
+/// The real `benchmarks/intelligence/fixture-v1` (R02) with the **dev**
+/// cases (R03). No held-out file is read.
+#[cfg(test)]
+mod real_fixture_tests {
+    use super::*;
+
+    fn bench_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmarks/intelligence")
+    }
+
+    /// File, symbol and `main` ids name code, not fixture records.
+    fn is_code_id(id: &str) -> bool {
+        id.contains("::")
+            || id == "main"
+            || [".rs", ".md", ".toml"].iter().any(|ext| id.ends_with(ext))
+    }
+
+    fn record<'a>(fixture: &'a Fixture, id: &str) -> &'a FixtureRecord {
+        fixture
+            .projects
+            .values()
+            .flat_map(|project| project.records.iter())
+            .find(|record| record.id == id)
+            .unwrap_or_else(|| panic!("no record {id}"))
+    }
+
+    async fn node_names(project: &MaterialisedProject) -> Vec<String> {
+        sqlx::query_scalar("SELECT name FROM nodes ORDER BY name")
+            .fetch_all(project.pool())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn real_fixture_v1_loads_and_materialises_dev_cut_points() {
+        let dir = bench_dir();
+        let root = dir.join("fixture-v1");
+        let manifest = load_manifest(&root.join("MANIFEST.json")).unwrap();
+        // R04 freezes the hashes; until then they are `PENDING_R04`.
+        if manifest.files.iter().all(|f| f.hash.starts_with("blake3:")) {
+            verify_manifest(&root, &manifest).unwrap();
+        }
+        let cases = load_cases_with_env(&dir.join("cases-dev-v1.json"), Split::Dev, None).unwrap();
+        let fixture = load_fixture(&root, &manifest).unwrap();
+        assert!(fixture.format_v1);
+        assert!(fixture.warnings.is_empty(), "{:?}", fixture.warnings);
+
+        // Grants from `projects[].grants`, never from the manifest's askers.
+        for (principal, project) in [
+            ("alice", "alpha"),
+            ("bob", "alpha"),
+            ("erin", "alpha"),
+            ("carol", "beta"),
+            ("dave", "beta"),
+        ] {
+            let readable: Vec<&str> = fixture.grants[principal]
+                .iter()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(readable, [project], "{principal}");
+        }
+        assert_eq!(fixture.roles["alice"]["alpha"], "owner");
+        assert_eq!(fixture.roles["bob"]["alpha"], "reader");
+        assert_eq!(fixture.roles["carol"]["beta"], "owner");
+
+        // 41 + 12 memories, 6 sessions and 12 turns, 3 spec revisions, one
+        // plan and its 6 steps.
+        let ids = fixture.record_ids();
+        assert_eq!(ids.len(), 81);
+        assert_eq!(fixture.projects["alpha"].records.len(), 63);
+        assert_eq!(fixture.projects["beta"].records.len(), 18);
+        assert_eq!(
+            fixture.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            (1..=12).collect::<Vec<i64>>()
+        );
+
+        let r2 = record(&fixture, "SPEC-ALPHA-001@r2");
+        assert_eq!(r2.origin, RecordOrigin::Spec);
+        assert_eq!(r2.created_at_ms, Some(1_771_930_800_000));
+        assert_eq!(r2.supersedes, ["SPEC-ALPHA-001@r1"]);
+        assert_eq!(r2.status, None);
+        assert_eq!(r2.document_status.as_deref(), Some("approved"));
+        assert_eq!(r2.principal.as_deref(), Some("alice"));
+        assert!(record(&fixture, "SPEC-ALPHA-001@r1").supersedes.is_empty());
+        assert_eq!(
+            record(&fixture, "a-060").visibility.as_deref(),
+            Some("owner")
+        );
+        let turn = record(&fixture, "a-s1-t2");
+        assert_eq!(turn.origin, RecordOrigin::Session);
+        assert_eq!(turn.created_at_ms, Some(1_770_740_100_000));
+        assert!(turn.text.starts_with("Raise the retry limit"));
+        assert_eq!(turn.files, ["src/config.rs", "src/retry.rs"]);
+        let session = record(&fixture, "a-s3");
+        assert_eq!(session.created_at_ms, Some(1_772_189_100_000));
+        let step = record(&fixture, "PLAN-ALPHA-001#P4");
+        assert_eq!(step.origin, RecordOrigin::Plan);
+        assert_eq!(step.created_at_ms, Some(1_772_096_400_000));
+        assert!(step.files.iter().any(|f| f == "src/legacy_csv.rs"));
+        assert!(step.text.contains("not before 2026-03-10"));
+
+        // Every non-code id a dev case names is a fixture record.
+        for case in &cases.cases {
+            for id in case
+                .relevant
+                .iter()
+                .chain(&case.forbidden)
+                .chain(case.latest.iter())
+            {
+                assert!(
+                    is_code_id(id) || ids.contains(id),
+                    "{}: {id} is not a fixture record",
+                    case.id
+                );
+            }
+        }
+
+        // The dev cut points: applied events and live records (both
+        // projects) per FORMAT.md.
+        let expected: [(Option<i64>, &[i64], usize); 7] = [
+            (Some(1_772_445_600_000), &[1, 2, 3], 74),
+            (Some(1_773_241_200_000), &[1, 2, 3, 4], 74),
+            (Some(1_773_738_000_000), &[1, 2, 3, 4, 5, 6, 7], 74),
+            (Some(1_773_910_800_000), &[1, 2, 3, 4, 5, 6, 7, 8], 81),
+            (
+                Some(1_774_083_600_000),
+                &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                78,
+            ),
+            (
+                Some(1_774_296_000_000),
+                &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+                78,
+            ),
+            (None, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 78),
+        ];
+        let cuts: BTreeSet<Option<i64>> = cases.cases.iter().map(|c| c.as_of_ms).collect();
+        let expected_cuts: BTreeSet<Option<i64>> =
+            expected.iter().map(|(cut, _, _)| *cut).collect();
+        assert_eq!(cuts, expected_cuts);
+        for (cut, events, live) in expected {
+            let m = materialise(&fixture, cut).await.unwrap();
+            assert!(m.warnings.is_empty(), "{cut:?}: {:?}", m.warnings);
+            assert_eq!(m.applied_events, events, "{cut:?}");
+            let live_total: usize = m.projects.values().map(|p| p.live.len()).sum();
+            assert_eq!(live_total, live, "{cut:?}");
+            assert_eq!(m.projects["beta"].index_runs, 0, "beta has no repository");
+            for case in cases.cases.iter().filter(|c| c.as_of_ms == cut) {
+                for id in case.relevant.iter().filter(|id| ids.contains(*id)) {
+                    assert!(
+                        m.projects[&case.project].live.contains_key(id),
+                        "{}: {id} is not live at {cut:?}",
+                        case.id
+                    );
+                }
+            }
+            let alpha = &m.projects["alpha"];
+            match cut {
+                // After c1, before c2 and before the re-index at seq 7: the
+                // code changed on disk, the index is stale at S0.
+                Some(1_773_241_200_000) => {
+                    let tax = std::fs::read(alpha.root.join("src/tax.rs")).unwrap();
+                    let c1 = std::fs::read(root.join("alpha/changes/c1/src/tax.rs")).unwrap();
+                    assert_eq!(tax, c1);
+                    assert!(alpha.root.join("src/legacy_csv.rs").is_file());
+                    assert_eq!(alpha.index_runs, 1);
+                    let names = node_names(alpha).await;
+                    assert!(names.iter().any(|n| n == "compute_total"));
+                    assert!(!names.iter().any(|n| n == "order_total"));
+                }
+                // After the re-index at seq 7: code state S3.
+                Some(1_773_738_000_000) => {
+                    assert!(!alpha.root.join("src/legacy_csv.rs").exists());
+                    assert_eq!(alpha.index_runs, 2);
+                    let names = node_names(alpha).await;
+                    assert!(names.iter().any(|n| n == "order_total"));
+                    assert!(!names.iter().any(|n| n == "compute_total"));
+                    assert!(!names.iter().any(|n| n == "import_legacy_csv"));
+                }
+                Some(1_774_296_000_000) => {
+                    assert!(m.grants["erin"].is_empty());
+                    assert!(m.grants["dave"].contains("beta"));
+                }
+                None => {
+                    let purged: Vec<&str> = alpha.purged.iter().map(String::as_str).collect();
+                    assert_eq!(purged, ["a-040", "a-061"]);
+                    let purged: Vec<&str> = m.projects["beta"]
+                        .purged
+                        .iter()
+                        .map(String::as_str)
+                        .collect();
+                    assert_eq!(purged, ["b-012"]);
+                    assert!(m.grants["erin"].is_empty());
+                    assert!(m.grants["dave"].is_empty());
+                    assert!(m.grants["alice"].contains("alpha"));
+                    // Graph names map to the fixture's `<module>::<fn>` ids.
+                    let known: BTreeSet<String> = cases
+                        .cases
+                        .iter()
+                        .flat_map(|c| c.relevant.iter().chain(&c.forbidden))
+                        .cloned()
+                        .collect();
+                    let qualified: Vec<String> = sqlx::query_scalar(
+                        "SELECT qualified_name FROM nodes WHERE name = 'order_total'",
+                    )
+                    .fetch_all(alpha.pool())
+                    .await
+                    .unwrap();
+                    assert!(qualified
+                        .iter()
+                        .any(|q| canonical_code_id(q, &known) == "pricing::order_total"));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn code_ids_map_from_file_qualified_names_to_module_names() {
+        let known: BTreeSet<String> = ["tax::apply_tax", "main", "src/tax.rs"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            canonical_code_id("src/tax.rs::apply_tax", &known),
+            "tax::apply_tax"
+        );
+        assert_eq!(canonical_code_id("src/tax.rs", &known), "src/tax.rs");
+        assert_eq!(canonical_code_id("main", &known), "main");
+        assert_eq!(
+            canonical_code_id("src/util.rs::is_blank", &known),
+            "src/util.rs::is_blank"
+        );
+        assert_eq!(canonical_code_id("a-001", &known), "a-001");
     }
 }

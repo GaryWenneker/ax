@@ -235,27 +235,27 @@
         },
         {
           "id": "g5-evidence-coverage",
-          "input": "run.routed.evidence_coverage",
+          "input": "run.hybrid.evidence_coverage",
           "rule": { "type": "value_at_least", "min": 0.95 },
-          "description": "Evidence coverage of the routed arm over the run's split"
+          "description": "Evidence coverage of the hybrid arm (production recall; routing is off by default) over the run's split"
         },
         {
           "id": "g5-accuracy-reported",
-          "input": "run.routed.accuracy",
+          "input": "run.hybrid.accuracy",
           "rule": { "type": "value_at_least", "min": 0.0 },
-          "description": "Decision accuracy of the routed arm, reported next to coverage (needs --cases; no target)"
+          "description": "Decision accuracy of the hybrid arm (production recall; routing is off by default), reported next to coverage (needs --cases; no target)"
         },
         {
           "id": "g5-abstention-precision-reported",
-          "input": "run.routed.abstention_precision",
+          "input": "run.hybrid.abstention_precision",
           "rule": { "type": "value_at_least", "min": 0.0 },
-          "description": "Abstention precision of the routed arm, reported next to coverage (no target)"
+          "description": "Abstention precision of the hybrid arm (production recall; routing is off by default), reported next to coverage (no target)"
         },
         {
           "id": "g5-abstention-recall-reported",
-          "input": "run.routed.abstention_recall",
+          "input": "run.hybrid.abstention_recall",
           "rule": { "type": "value_at_least", "min": 0.0 },
-          "description": "Abstention recall of the routed arm, reported next to coverage (no target)"
+          "description": "Abstention recall of the hybrid arm (production recall; routing is off by default), reported next to coverage (no target)"
         },
         {
           "id": "g5-fresh-fact",

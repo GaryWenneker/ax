@@ -91,6 +91,7 @@ Gates G1–G6 are data in `gates-v1.json`, written before the run. A pure evalua
 
 - **Blocking gates** (binary): G1 contract, G2 seeding, G3 security, G4 functional non-regression and G6 model-approval invariant.
 - **WATCH gate:** G5 holds the numeric §7 targets. It is report-only and never blocks.
+- **G5 reads the `hybrid` arm** (`run.hybrid.*`): the production recall. Provider routing is off by default in the product, so the `routed` arm is not what users get. This was changed from `routed` in round R09, before any run, so it is still pre-registration (R08-F07). `routed` vs `hybrid` stays a reported comparison.
 - **Making a gate blocking:** a WATCH gate becomes blocking only with the owner's approval.
 
 Verdicts: PASS, FAIL, WATCH, NOT_MEASURED, NOT_APPLICABLE. A blocking gate with missing input is NOT_MEASURED, and NOT_MEASURED blocks (fail closed). No threshold is changed to turn a FAIL into a PASS.
@@ -131,10 +132,38 @@ Under OD-33 nothing is built or run during the P15 rounds. The measurement is th
 ```bash
 cargo build --release -p ax-bench
 ax-bench run --split dev --cases benchmarks/intelligence/cases-dev-v1.json \
-  --fixture benchmarks/intelligence/fixture-v1 --out /tmp/dev.json
+  --fixture benchmarks/intelligence/fixture-v1 --out /tmp/ax-bench-dev
 AX_BENCH_HELDOUT=1 ax-bench run --split heldout \
   --cases benchmarks/intelligence/cases-heldout-v1.json \
-  --fixture benchmarks/intelligence/fixture-v1 --out /tmp/heldout.json
-ax-bench gates --gates benchmarks/intelligence/gates-v1.json --inputs /tmp/gate-inputs.json
-ax-bench report --results /tmp/heldout.json --json report.json --markdown REPORT.md
+  --fixture benchmarks/intelligence/fixture-v1 --out /tmp/ax-bench-heldout \
+  --ax-bin target/release/ax
+scripts/release-gates.sh --run /tmp/ax-bench-heldout
+ax-bench report --run /tmp/ax-bench-heldout
 ```
+
+`ax-bench run` refuses the fixture while `MANIFEST.json` still lists `PENDING_R04` hashes; the hashes are filled in before the measurement.
+
+### The run directory
+
+`ax-bench run --out <dir>` writes, under the fixed names `ax-bench gates --run` reads:
+
+| File | Content | Skipped by |
+|---|---|---|
+| `run.json` | `RunOutput`: outcomes, per-arm and per-category `SystemResult`s, `case_scores`, `case_resources`, `answers` (`answer::summarize` per arm), `run_resources`, config and dataset hashes | — |
+| `environment.json` | `env::capture()` at run time | — |
+| `leakage.json` | `LeakageArtefact`: `count_arms` over the delivered text, `count_transports` over the parity answers | (transports empty with `--no-parity`) |
+| `parity.json` | `ParityReport` of the dev read set; the CLI runs only with `--ax-bin` | `--no-parity` |
+| `rest-forbidden.json` | `RestForbiddenOutcome` (alpha forbidden, beta control) | `--no-parity` |
+| `overhead.json` | `Vec<AbSummary>`: every toggle on every read, 20 pairs × 5 repetitions, interleaved | `--no-overhead` |
+| `fallback.json` | `Vec<FallbackMeasurement>` under the injected faults | `--no-fallback` |
+
+A skipped artefact is absent, never empty, so its gate inputs are NOT_MEASURED. `scripts/release-gates.sh` adds `tests.json`, `memory-bench.json`, `gate-inputs.json` and `gates-verdict.json`. `ax-bench report --run <dir>` then writes `report.json` and `REPORT.md` from whatever is there; every absent artefact is listed under "Not measured and why".
+
+### Fixture-v1 loading
+
+The loader follows `fixture-v1/FORMAT.md` (round R09):
+
+- Grants and roles come from `fixture.json` `projects[].grants[]`; a principal reads only the projects it is granted.
+- Records are memories, sessions (title plus turn prompts), turns (prompt plus summary), specs (by `record_id`), plans and plan steps (`<PLAN-ID>#Pn`). A spec's or plan's status is a document status, not a memory status. Visibility is recorded but AX does not enforce it (R05-F04).
+- A `seed` event loads the records of its `sources` created up to the event's time. A `code_change` applies its `ops` and leaves the index stale until the next `index` event. After an index, memory anchors are re-attached to the new graph.
+- Code ids from the code-graph arm (`src/tax.rs::apply_tax`) are mapped to the fixture's module form (`tax::apply_tax`).

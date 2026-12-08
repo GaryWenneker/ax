@@ -5,7 +5,7 @@
 #
 #   scripts/release-gates.sh --run <dir> [--target-dir <dir>] [--skip-build]
 #
-# <dir> holds the measurement artefacts that `ax-bench gates --run` reads:
+# <dir> holds the artefacts `ax-bench run --out <dir>` writes and `ax-bench gates --run` reads:
 #   run.json          `ax-bench run` output (R05 RunOutput)
 #   parity.json       transport parity (R06 ParityReport)
 #   overhead.json     disabled-mode A/B summaries (R06 AbSummary list)

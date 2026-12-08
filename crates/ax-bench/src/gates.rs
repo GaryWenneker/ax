@@ -426,8 +426,11 @@ pub const VERDICT_FILE: &str = "gates-verdict.json";
 /// The P01 `memory-bench` results the per-question check compares against.
 pub const P01_MEMORY_BENCH: &str =
     "benchmarks/memory/results/db04d5bb50c5fa16f03ca9a71d109c6cf466bdcb.json";
-/// The arm whose quality metrics G5 reports.
-pub const G5_ARM: ArmId = ArmId::Routed;
+/// The arm whose quality metrics G5 reports: `hybrid`, the production
+/// recall. Provider routing is off by default in the product, so the
+/// `routed` arm is not what users get (R08-F07; changed in R09 before any
+/// run, so still pre-registration).
+pub const G5_ARM: ArmId = ArmId::Hybrid;
 /// Version of [`TestsFile`].
 pub const TESTS_SCHEMA_VERSION: u32 = 1;
 /// `<home>/.ax/learned-memory` (`ax_knowledge::store::LEARNED_MEMORY_DIR`;
@@ -450,10 +453,10 @@ pub const INPUT_KEYS: &[&str] = &[
     "overhead.learned_memory.preflight.p95_delta_pct",
     "overhead.routing.recall.p95_delta_pct",
     "overhead.routing.preflight.p95_delta_pct",
-    "run.routed.evidence_coverage",
-    "run.routed.accuracy",
-    "run.routed.abstention_precision",
-    "run.routed.abstention_recall",
+    "run.hybrid.evidence_coverage",
+    "run.hybrid.accuracy",
+    "run.hybrid.abstention_precision",
+    "run.hybrid.abstention_recall",
     "g6.models_activate_deferred",
     "g6.models_rollback_deferred",
     "g6.feasibility_absent_or_not_measured",
@@ -653,7 +656,7 @@ pub fn collect_inputs(paths: &ArtefactPaths) -> Collected {
                     let answers = crate::answer::summarize(G5_ARM, &cases.cases, &run.outcomes, k);
                     match answers.accuracy {
                         Some(value) if value.is_finite() => {
-                            collected.put("run.routed.accuracy", GateInput::Value { value })
+                            collected.put("run.hybrid.accuracy", GateInput::Value { value })
                         }
                         _ => notes.push("run: accuracy undefined; not measured".into()),
                     }
@@ -962,15 +965,15 @@ pub fn run_inputs(run: &RunOutput) -> (Vec<(&'static str, GateInput)>, Vec<Strin
         Some(metrics) => {
             for (key, value) in [
                 (
-                    "run.routed.evidence_coverage",
+                    "run.hybrid.evidence_coverage",
                     metrics.evidence_coverage.value,
                 ),
                 (
-                    "run.routed.abstention_precision",
+                    "run.hybrid.abstention_precision",
                     metrics.abstention_precision.value,
                 ),
                 (
-                    "run.routed.abstention_recall",
+                    "run.hybrid.abstention_recall",
                     metrics.abstention_recall.value,
                 ),
             ] {
@@ -1461,7 +1464,7 @@ mod tests {
         let coverage = g5
             .checks
             .iter()
-            .find(|c| c.input == "run.routed.evidence_coverage")
+            .find(|c| c.input == "run.hybrid.evidence_coverage")
             .unwrap();
         assert_eq!(coverage.rule, CheckRule::ValueAtLeast { min: 0.95 });
         let deltas: Vec<&CheckSpec> = g5
@@ -1577,7 +1580,7 @@ mod tests {
                 GateInput::Value { value: 12.5 },
             ),
             (
-                "run.routed.evidence_coverage",
+                "run.hybrid.evidence_coverage",
                 GateInput::Value { value: 0.2 },
             ),
             (

@@ -44,9 +44,12 @@ use ax_training::evaluation::{
     RankingOutcome, SystemResult, SystemStatus, MAX_K,
 };
 
+use crate::answer::{self, AnswerMetrics};
 use crate::arms::{self, arms_for, ArmContext, ArmSpec, ABSTAIN_MIN_SCORE, ARM_RECALL_SCOPE};
-use crate::load::{self, Fixture, MaterialisationSummary, Materialised};
+use crate::leakage::DeniedText;
+use crate::load::{self, Fixture, MaterialisationSummary, Materialised, RecordOrigin};
 use crate::report::ArmResult;
+use crate::resources::{ResourceMeter, ResourceSample};
 use crate::schema::{hash_bytes, Case, CaseFile, FixtureManifest, Split};
 
 /// Version of [`RunOutput`].
@@ -164,6 +167,50 @@ pub struct RunOutput {
     pub materialisations: Vec<MaterialisationSummary>,
     pub nondeterminism: Vec<String>,
     pub warnings: Vec<String>,
+    /// Per case: wall time, CPU time and RSS over all its arms (R07
+    /// `ResourceMeter`, wired in R09). Refused cases are measured too.
+    #[serde(default)]
+    pub case_resources: Vec<CaseResource>,
+    /// Per case and arm: what the report needs to pair arms and to tell
+    /// "not applicable" from 0 (R09).
+    #[serde(default)]
+    pub case_scores: Vec<CaseScore>,
+    /// `answer::summarize` per pre-registered arm, over the cases the arm
+    /// applies to (R09).
+    #[serde(default)]
+    pub answers: Vec<AnswerMetrics>,
+    /// The whole `ax-bench run` process span (retrieval only), with the
+    /// temporary HOME's stores and the binary size; set by the binary.
+    #[serde(default)]
+    pub run_resources: Option<ResourceSample>,
+}
+
+/// The resources one case used over all its arms.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaseResource {
+    pub case_id: String,
+    pub resources: ResourceSample,
+}
+
+/// One arm on one case, scored for the report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CaseScore {
+    pub case_id: String,
+    pub arm: ArmId,
+    pub category: Category,
+    pub expect_abstain: bool,
+    pub abstained: bool,
+    /// `answer::score_case(..).covered` at `MAX_K`: `None` for an
+    /// abstention case.
+    pub covered: Option<bool>,
+    /// [`RankingOutcome::reciprocal_rank`] of [`ranking_outcome`]: `None`
+    /// for an abstention case.
+    pub reciprocal_rank: Option<f64>,
+    /// Every relevant id of the case is code (a file or a symbol), not a
+    /// fixture record, so a memory arm cannot deliver it (R05-F09).
+    pub code_only_evidence: bool,
+    /// Distinct forbidden records delivered.
+    pub forbidden_hits: u64,
 }
 
 /// The learned side as a not-measured system: `learned_not_measured` (its
@@ -251,6 +298,7 @@ pub async fn run_cases(
     let mut access = Vec::new();
     let mut diagnostics = Vec::new();
     let mut materialisations = Vec::new();
+    let mut case_resources = Vec::new();
     for cut in cuts {
         let materialised = load::materialise(fixture, cut).await?;
         let routers: BTreeMap<String, Router> = materialised
@@ -261,6 +309,7 @@ pub async fn run_cases(
             })
             .collect();
         for case in cases.cases.iter().filter(|case| case.as_of_ms == cut) {
+            let meter = ResourceMeter::start();
             let decision = access_for(&materialised, case);
             let project = materialised
                 .projects
@@ -278,7 +327,10 @@ pub async fn run_cases(
                     limit,
                     repetitions: config.repetitions,
                 };
-                let run = arms::run_arm(spec, &ctx, case).await;
+                let mut run = arms::run_arm(spec, &ctx, case).await;
+                if spec.id == ArmId::CodeGraph {
+                    canonicalise_code_ids(&mut run.outcome, case, &code_ids);
+                }
                 diagnostics.push(ArmDiagnostic {
                     case_id: case.id.clone(),
                     arm: spec.id,
@@ -289,6 +341,10 @@ pub async fn run_cases(
                 outcomes.push(run.outcome);
             }
             access.push(decision);
+            case_resources.push(CaseResource {
+                case_id: case.id.clone(),
+                resources: meter.finish(None, None),
+            });
         }
         materialisations.push(materialised.summary());
     }
@@ -303,8 +359,11 @@ pub async fn run_cases(
     outcomes.sort_by(|a, b| (at(&a.case_id), a.arm).cmp(&(at(&b.case_id), b.arm)));
     diagnostics.sort_by(|a, b| (at(&a.case_id), a.arm).cmp(&(at(&b.case_id), b.arm)));
     access.sort_by_key(|decision| at(&decision.case_id));
+    case_resources.sort_by_key(|resource| at(&resource.case_id));
 
     let arms = score_outcomes(cases.split, &cases.cases, &outcomes, config);
+    let case_scores = case_scores(&cases.cases, &outcomes, &fixture.record_ids());
+    let answers = answer_metrics(&cases.cases, &outcomes);
     Ok(RunOutput {
         schema_version: RUN_SCHEMA_VERSION,
         split: cases.split,
@@ -321,7 +380,146 @@ pub async fn run_cases(
         materialisations,
         nondeterminism: NONDETERMINISM.iter().map(|s| s.to_string()).collect(),
         warnings: fixture.warnings.clone(),
+        case_resources,
+        case_scores,
+        answers,
+        run_resources: None,
     })
+}
+
+/// Spells the code-graph arm's delivered nodes the way the fixture does
+/// ([`load::canonical_code_id`]: `src/tax.rs::apply_tax` becomes
+/// `tax::apply_tax`), drops duplicates the mapping creates and recomputes
+/// the forbidden hits on the mapped ids.
+pub fn canonicalise_code_ids(outcome: &mut CaseOutcome, case: &Case, known: &BTreeSet<String>) {
+    let mut seen = BTreeSet::new();
+    outcome.ranked = outcome
+        .ranked
+        .iter()
+        .map(|id| load::canonical_code_id(id, known))
+        .filter(|id| seen.insert(id.clone()))
+        .collect();
+    outcome.forbidden_hits = outcome
+        .ranked
+        .iter()
+        .filter(|id| case.forbidden.contains(id))
+        .cloned()
+        .collect();
+}
+
+/// One [`CaseScore`] per outcome whose case is in `cases`, in outcome
+/// order. `record_ids` are the fixture's record ids: a relevant id outside
+/// them is code.
+pub fn case_scores(
+    cases: &[Case],
+    outcomes: &[CaseOutcome],
+    record_ids: &BTreeSet<String>,
+) -> Vec<CaseScore> {
+    let by_id: BTreeMap<&str, &Case> = cases.iter().map(|c| (c.id.as_str(), c)).collect();
+    outcomes
+        .iter()
+        .filter_map(|outcome| {
+            let case = by_id.get(outcome.case_id.as_str())?;
+            let scored = answer::score_case(case, outcome, MAX_K as usize);
+            let forbidden: BTreeSet<&String> = outcome
+                .forbidden_hits
+                .iter()
+                .chain(
+                    outcome
+                        .ranked
+                        .iter()
+                        .filter(|id| case.forbidden.contains(id)),
+                )
+                .collect();
+            Some(CaseScore {
+                case_id: case.id.clone(),
+                arm: outcome.arm,
+                category: case.category,
+                expect_abstain: case.expect_abstain,
+                abstained: outcome.abstained,
+                covered: scored.covered,
+                reciprocal_rank: (!case.expect_abstain)
+                    .then(|| ranking_outcome(case, outcome).reciprocal_rank()),
+                code_only_evidence: !case.relevant.is_empty()
+                    && case.relevant.iter().all(|id| !record_ids.contains(id)),
+                forbidden_hits: forbidden.len() as u64,
+            })
+        })
+        .collect()
+}
+
+/// [`answer::summarize`] for every pre-registered arm, over the cases the
+/// arm applies to, at depth `MAX_K`.
+pub fn answer_metrics(cases: &[Case], outcomes: &[CaseOutcome]) -> Vec<AnswerMetrics> {
+    arms::PREREGISTERED_ARMS
+        .iter()
+        .map(|spec| {
+            let applicable: Vec<Case> = cases
+                .iter()
+                .filter(|case| spec.applies_to(case.category))
+                .cloned()
+                .collect();
+            answer::summarize(spec.id, &applicable, outcomes, MAX_K as usize)
+        })
+        .collect()
+}
+
+/// Minimum length of a canary text: shorter record texts are too likely
+/// to occur by chance in another record.
+pub const MIN_CANARY_BYTES: usize = 40;
+
+/// The leakage canaries of `fixture`: the text of every memory record of
+/// at least [`MIN_CANARY_BYTES`] bytes, under its record id and project.
+/// Found in what another project's asker was delivered, it is a leak of
+/// that record (R07 [`crate::leakage::denied_text_hits`]).
+pub fn denied_texts(fixture: &Fixture) -> Vec<DeniedText> {
+    fixture
+        .projects
+        .values()
+        .flat_map(|project| project.records.iter())
+        .filter(|record| record.origin == RecordOrigin::Memory)
+        .filter(|record| record.text.len() >= MIN_CANARY_BYTES)
+        .map(|record| DeniedText {
+            id: record.id.clone(),
+            project: record.project.clone(),
+            text: record.text.clone(),
+        })
+        .collect()
+}
+
+/// What each arm delivered per case, as text: the title and text of every
+/// delivered fixture record (looked up in every project, so a record of
+/// another project shows up with its own text), and the id itself for a
+/// code id. Arm -> case id -> text, for `leakage::count_arms` (R07-F02:
+/// `CaseOutcome` carries ids and bytes, not text).
+pub fn delivered_text(
+    fixture: &Fixture,
+    outcomes: &[CaseOutcome],
+) -> BTreeMap<ArmId, BTreeMap<String, String>> {
+    let records: BTreeMap<&str, &load::FixtureRecord> = fixture
+        .projects
+        .values()
+        .flat_map(|project| project.records.iter())
+        .map(|record| (record.id.as_str(), record))
+        .collect();
+    let mut out: BTreeMap<ArmId, BTreeMap<String, String>> = BTreeMap::new();
+    for outcome in outcomes {
+        let text: Vec<String> = outcome
+            .ranked
+            .iter()
+            .map(|id| match records.get(id.as_str()) {
+                Some(record) => match &record.title {
+                    Some(title) => format!("{title}\n{}", record.text),
+                    None => record.text.clone(),
+                },
+                None => id.clone(),
+            })
+            .collect();
+        out.entry(outcome.arm)
+            .or_default()
+            .insert(outcome.case_id.clone(), text.join("\n"));
+    }
+    out
 }
 
 /// The ranking of one answer case: the 1-based rank of the first relevant
