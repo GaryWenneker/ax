@@ -144,3 +144,7 @@ One build of the P12 boundary set at the head after the P12-C01 re-audit:
 - one `tools/ax_agent_e2e.py` run on the debug binary.
 
 It runs with `AX_SKIP_WEB_BUILD=1` and `CARGO_INCREMENTAL=0` in an isolated HOME, and skips the root-only tests. Compile, lint and test failures in P12 code may be fixed with repeated targeted runs. The `docs/PARITY.md` golden may be regenerated once with `AX_UPDATE_GOLDEN=1`. One full recheck follows. All build output is deleted afterwards.
+
+## OD-33 (2026-12-08): build once at the end of P13–P15
+
+The P12 boundary build under OD-32 is finished first. After that, P13, P14 and the P15 baseline are planned, implemented and audited by reading only, without builds. Their phase status stays "implemented, audited, not built" and none of them counts as VERIFIED yet. At the end, one combined boundary build of all three phases runs with a check loop, after one yes from the owner. The build covers fmt, clippy both ways, the tests, the slim and default checks and one `tools/ax_agent_e2e.py` run. The check loop then fixes failures with targeted runs and ends with one full recheck. All build output is deleted afterwards. The phases become VERIFIED only on that build's evidence. The owner accepted the risk that errors pile up across phases and surface only at the end.
