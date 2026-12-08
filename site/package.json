@@ -20,7 +20,7 @@
     "@fontsource/ibm-plex-mono": "^5.2.7",
     "astro": "^7.4.13",
     "jose": "^6.2.19",
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@netlify/functions": "^6.1.2",
