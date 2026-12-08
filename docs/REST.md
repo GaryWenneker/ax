@@ -143,6 +143,58 @@ curl -sS "$AX_BASE_URL/v1/projects/<project>/tools/ax_admin?action=log&event=set
 called the same way with the admin grant; see
 [Learned memory](LEARNED_MEMORY.md#ax-admin).
 
+## Learned memory (`ax_learned_memory`)
+
+`ax_learned_memory` has no dedicated route either: call
+`/v1/projects/{project}/tools/ax_learned_memory` with an `action`. The
+actions, their grants and their arguments follow the action table
+`ax_capability::actions::LEARNED_MEMORY_ACTIONS` (the same table that
+generates the agent instructions and discovery). A read action runs over
+`GET` or `POST`; a write action needs `POST`. A call without an action
+needs the admin grant.
+
+| Action | Grant | Writes | Arguments |
+|---|---|---|---|
+| `status` | any project grant | no | none |
+| `consolidate` | admin | yes | `dryRun`, `refreshAll` |
+| `show` | any project grant | no | `id` |
+| `conflicts` | any project grant | no | `state` |
+| `resolve` | admin | yes | `conflictId`, `resolution` |
+| `dataset_list` | any project grant | no | none |
+| `dataset_show` | any project grant | no | `version`, `items` |
+| `dataset_validate` | any project grant | no | `version` |
+| `dataset_build` | admin | yes | `dryRun`, `seed` |
+| `hardware` | any project grant | no | none |
+| `train` | admin | yes | `dryRun`, `version`, `model`, `seed`, `hyperparameters` |
+| `train_status` | any project grant | no | `job` (optional) |
+| `train_cancel` | admin | yes | `job` |
+| `evaluate` | admin | yes | `version` |
+| `feasibility` | any project grant | no | none |
+| `list` | any project grant | no | `status`, `type`, `after`, `limit` |
+| `affected` | admin | no | `sourceId` (`<kind>:<id>`, for example `memory:<id>`) |
+| `sweep` | admin | yes | `dryRun` |
+
+`affected` only reads but needs the admin grant: its ids would disclose
+that owner-only records exist. `sweep` consolidates, revokes datasets and
+adapters, purges past retention and vacuums in one run; `dryRun: true`
+writes nothing. `train` answers 403 `prohibited` on a Replica. Answers
+carry counts, ids and states; a statement is returned only by `show`,
+`list` and `dataset_show`, to a caller who may read it, and never for a
+record whose source is gone. A caller without the grant gets 403
+`unauthorised`, the same refusal as over remote MCP. See
+[Learned memory](LEARNED_MEMORY.md#commands) and
+[Deletion and revocation](LEARNED_MEMORY.md#deletion-and-revocation).
+
+```bash
+curl -sS "$AX_BASE_URL/v1/projects/<project>/tools/ax_learned_memory?action=status" \
+  -H "Authorization: Bearer $AX_TOKEN"
+
+curl -sS -X POST "$AX_BASE_URL/v1/projects/<project>/tools/ax_learned_memory" \
+  -H "Authorization: Bearer $AX_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"action": "sweep", "dryRun": true}'
+```
+
 ## Status codes
 
 A failed call on the generic route answers

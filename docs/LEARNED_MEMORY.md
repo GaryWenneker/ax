@@ -201,13 +201,231 @@ memory's author yet (the `author` field stays empty), so there is no local
 identity to match: the CLI and the local MCP server read without a
 principal, a remote caller reads as its remote principal, and a record
 derived from a private memory is shown to nobody, its local author included,
-until per-user access arrives (P14). `status` counts these records in
-`hidden_records`, so you can see that they exist.
+until a memory spec adds per-user access (P14 kept this fail closed,
+owner question 11). `status` counts these records in `hidden_records`, so
+you can see that they exist.
 
 ## No external transfer
 
 No learned-memory record leaves the machine. There is no export, upload or
-replication path, and the engine opens no network connection.
+replication path, and the engine opens no network connection. There is no
+consent switch either: no setting, flag or grant opens a path, so a later
+phase that opens one must change code, tests and this page.
+
+| Path | What keeps it closed |
+|---|---|
+| Any transfer of a record | `ax_knowledge::may_transfer` denies every purpose (external training, external inference, replication, export) for every record, the most eligible included |
+| External training | `learnedMemory.training.allowExternalTraining` is read, reported and never effective |
+| Training on a Replica | Refused (see [Replication](#replication)) |
+| External inference | The provider crate (`ax-intelligence`) does not depend on the learned-memory or training crates |
+| Graph and history replication | No learned-memory table is in the replicated table lists, nor the replication binding |
+| Node replication snapshot | Carries memories, rules, skills and the graph datasets only (schema 3, four files) |
+| Learned manifests and model artifacts | Not built: the deferred section `learned_artifact_replication` (P14.D, needs a registered model, OD-26) has no operation |
+| Tool answers | The text of a learned-memory answer holds counts, ids and states, never a statement; `show`, `list` and `dataset_show` return statements only to a caller who may read them |
+
+The test `crates/ax-mcp/tests/p14_transfer.rs` holds one check per row.
+
+## Deletion and revocation
+
+Deleting a source (purging a memory, deleting a spec revision, a code
+change that removes an edge) does not rewrite the learned layer at once.
+Three things act on it, in this order.
+
+**1. Reads hide it at once.** `show`, `list` and `dataset_show` check, on
+every call, that each source of a record they would return with text still
+exists in the project `ax.db`:
+
+- a memory row that is present and not tombstoned;
+- the spec or plan revision row;
+- the code graph edge (source, kind and target);
+- a recorded turn outcome.
+
+A record with any missing source is answered as `invalidated` with
+`status_reason: source_missing`, without its statement, and not
+training-eligible. `list` counts such records in `stale_sources`;
+`dataset_show` withholds an item whose evidence record fails the check. The
+read writes nothing: the store still holds the old row until a run.
+
+**2. `affected` shows what depends on a source.** For one qualified source
+id (`memory:<id>`, a spec or plan revision, an edge), it returns the ids of
+the live records derived from it, the reflections citing those records, the
+built datasets holding such a reflection (also one already invalidated but
+not yet revoked), and the draft adapters trained on those datasets. Ids
+only, never text.
+
+**3. `sweep` removes it.** In one run, holding the project's knowledge run
+lock and the reflections build lock:
+
+1. `consolidate`: the records of the missing source are invalidated and
+   their statements dropped.
+2. Reflections citing them are invalidated, every built dataset holding one
+   is revoked (its items files deleted, its manifest of ids and hashes
+   kept), and invalidated reflections past retention are deleted. No new
+   dataset is built.
+3. Every draft adapter trained on a revoked dataset gets a revocation
+   marker (see [Adapter checks](#adapter-checks-and-revocation)).
+4. The retention purge deletes invalidated records past
+   `invalidatedRetentionDays`.
+5. `VACUUM` on the knowledge and reflections stores, so freed pages are
+   rewritten.
+
+The answer holds counts per step (and ids where they are short lists) and
+`model: "deferred (OD-26)"`: there is no model to retrain or erase.
+`sweep --dry-run` (`dryRun: true`) writes nothing and never vacuums. `sweep`
+is not idempotent, as `consolidate` is not, and is written to the admin log
+with its counts. Run `affected` afterwards: it is empty for a swept source.
+
+Restoring an older copy of the knowledge folder does not bring a deleted
+statement back into use: the read check hides it, and the next run
+invalidates it again because its source is still gone.
+
+### Storage hygiene
+
+- Every connection of the knowledge, reflections and training job stores
+  sets `PRAGMA secure_delete = ON`: deleted text is overwritten in the
+  database pages. `sweep` ends with `VACUUM` and a WAL checkpoint that
+  truncates the write-ahead log.
+- Directories under `~/.ax/learned-memory/` are `0700` and files `0600`
+  on Unix, the `-wal` and `-shm` files of each store included. On Windows
+  the folder relies on the user profile's access control.
+- Encryption at rest is not built. Use full-disk encryption (FileVault,
+  BitLocker, LUKS) on any machine that holds learned memory.
+
+### Reply caches and logs
+
+When a memory is purged (`ax remember --purge`, `ax_remember` `purge`,
+`ax_memory_manage` `forget`, `ax memory prune-file-changes --apply`), the
+project's rows in the reply caches (`mcp_context_cache`,
+`mcp_reuse_cache`) are deleted in the same step, so an earlier reply that
+quoted the memory cannot be expanded or reused. The answer reports
+`replyCachesCleared` with the row counts. Other projects' cache rows stay.
+
+Logs follow their own retention and are not rewritten:
+
+- the call-log preview (the first 4,096 bytes of a reply) and the verbose
+  MCP log keep a reply that quoted the memory until they rotate;
+- the session index keeps the first line (at most 160 characters) of each
+  indexed reply until its expiry, and it is replicated with the session
+  ledger.
+
+Learned-memory answers themselves hold no statement in their text, so these
+logs never hold a learned statement from a learned-memory call.
+
+### What is not erased
+
+- **Model weights.** None exist (OD-26). When models arrive (P09), revoking
+  a dataset must also revoke and erase the models trained on it; `sweep`
+  reports that step as deferred until then.
+- **Backups.** The learned-memory folder is in no ax backup. A backup you
+  make of it yourself, and memory backups of the project, keep purged text
+  until you rotate them.
+- **Other nodes.** Deletion does not cross nodes; see
+  [Replication](#replication).
+
+### Adapter checks and revocation
+
+Training writes only draft adapters, and nothing loads them yet. They are
+checked anyway:
+
+- Before an adapter is packaged, its files are checked against the declared
+  format: `safetensors` must start with an 8-byte header length and a JSON
+  header, `gguf` with the `GGUF` magic, and an `mlx` folder may hold only
+  checked `*.safetensors` and `*.json` files. A pickle or zip payload is
+  refused whatever its name. A failed check fails the job as
+  `packaging_failed`; nothing is packaged.
+- Reading an adapter re-checks its manifest and file hashes, so a file
+  truncated or edited after packaging is refused.
+- When its dataset is revoked, `sweep` writes `revocation.json` beside the
+  adapter's manifest once (`adapter_id`, `reason: "dataset_revoked"`,
+  `dataset_version`, `revoked_at_ms`). Reading a revoked adapter is refused
+  with `revoked` before anything else is read. Revocation stays within the
+  project: an adapter of another project with the same dataset version is
+  not marked.
+
+## Replication
+
+Learned memory itself is never replicated: the knowledge store,
+reflections, datasets, training jobs and adapters stay on the machine that
+made them. What a node learns from is its own `ax.db`, and on a Replica that
+`ax.db` holds data from other nodes. These rules apply to that data.
+
+**Replica-origin memories never verify.** A memory whose id starts with
+`replica:` or whose source starts with `ax-replica:` (a copy applied by
+`ax server apply`) is at most `unverified` in learned memory, whatever its
+status or trust on this node, and never training-eligible. It can still
+become a record, labelled unverified.
+
+This closes the learned side of finding P14-F01 only. In ordinary
+replication the snapshot does not carry a memory's `status`, trust level,
+stored instruction-like flag or author, so a peer's candidate or rejected
+memory is applied as an active, trusted memory and shows up in ordinary
+recall on the Replica. That is an open finding (P2) in existing replication
+code; fixing it changes the wire format and is left to the replication
+spec.
+
+**Peer graphs are not sources.** Code graph edges whose source or target
+id starts with `ax-replica/` describe another node's checkout and are
+ignored by learned memory. Only this checkout's own edges become records.
+
+**One offline event, one record.** When one offline event is imported on
+two nodes, the Replica holds the native memory and a `replica:` copy of it.
+The copy is skipped, so the fact gives one verified record.
+
+**The binding.** Every `ax server sync` and every publish records the
+node's replication binding in the project `ax.db` (table
+`ax_replica_binding`, not replicated): cluster, project, node, role, the
+project's offline identity and checkout path, the last successful sync and
+the last refusal (HTTP 401 or 403 from the Primary). Learned memory accepts
+the binding only while the offline identity and path match the current
+checkout; a moved or copied checkout is unbound until its next sync. The
+store stays keyed by the offline identity; the replication id is recorded
+as an alias. `status` shows `replication: {cluster, project, role, lease,
+lease_days}` and warns when the remote host's project id differs from the
+bound one.
+
+**The lease.** Replica-origin memories count in learned memory only while:
+
+- the last successful sync is younger than
+  `learnedMemory.replication.leaseDays` (default 30, 0 to 3650), and
+- the Primary has not refused this node since that success.
+
+The machine config sets the lease; a project's `ax.json` may only shorten
+it. When the lease expires or the Primary refuses the node, the next run
+invalidates every record derived from replica-origin memories with
+`source_revoked`, as for a deleted source. The replicated memories
+themselves, and ordinary recall of them, are not touched. A node without a
+binding has no replica-origin data to judge.
+
+**Revoked nodes leave the merge.** When the Primary revokes a node, or the
+node's access to a project, the Primary leaves that node's earlier
+contributions (memories, rules, skills, graph datasets) out of every
+snapshot it publishes from then on. The rows are kept on the Primary, so
+granting access again restores them. The Primary's own data is never left
+out. The revoked node's next sync is refused, which ends its lease at once.
+
+**Deletion does not cross nodes.** This is a limitation (owner question 4,
+finding P14-F04). Absence from a snapshot is not a deletion on either side:
+
+- A memory purged on the Primary stays in the merged snapshot when a
+  Replica still contributes it, and stays on every Replica that applied it.
+- Copies a Replica already applied from a node that is later revoked stay
+  on that Replica; only new snapshots leave them out.
+- A Replica that is disconnected keeps everything it has until it syncs,
+  and learned memory keeps using its copies until the lease runs out.
+- The Primary keeps the history files it accepted before a purge and serves
+  them to new Replicas until that dataset is replaced; reply-cache rows in
+  those older history copies are not cleared there.
+- The replicated session index keeps reply summaries (see
+  [Reply caches and logs](#reply-caches-and-logs)).
+
+Purge on every node that holds the data, then run `sweep` on each. Signed
+deletions between nodes need a new replication protocol and are planned
+with the replication spec.
+
+**Training is refused on a Replica.** `train`, with `dryRun` too, answers
+`prohibited` ("this node is a Replica") on a Replica, and also when the
+node's replication role cannot be read. `consolidate`, `dataset_build` and
+the reads stay allowed on a Replica: they work on its own store.
 
 ## Commands
 
@@ -219,6 +437,13 @@ replication path, and the engine opens no network connection.
 | `ax learned-memory list [--status <state>] [--type <type>] [--after <knowledge_id>] [--limit <n>] [--json]` | `action: "list"`, `status`, `type`, `after`, `limit` | any project grant |
 | `ax learned-memory conflicts [--state open\|resolved] [--json]` | `action: "conflicts"`, `state` | any project grant |
 | `ax learned-memory conflicts resolve <conflict_id> --resolution <text> [--json]` | `action: "resolve"`, `conflictId`, `resolution` | admin |
+| `ax learned-memory affected <source-id> [--json]` | `action: "affected"`, `sourceId` | admin |
+| `ax learned-memory sweep [--dry-run] [--json]` | `action: "sweep"`, `dryRun` | admin |
+
+`affected` and `sweep` are described under
+[Deletion and revocation](#deletion-and-revocation). `affected` only reads,
+but it needs the admin grant: the ids it returns would disclose that
+owner-only records exist.
 
 The read actions (`status`, `show`, `list`, `conflicts`) are open to any credential
 with a grant on the project, read-only included, through the remote MCP
@@ -767,11 +992,22 @@ with retrieval), and differs from it on purpose:
 
 ## Limitations
 
-- **The project key is local.** It is the project's offline identity. Mapping
-  a checkout to its replication project id is a later phase (P12); until
-  then two checkouts of the same project have separate stores.
-- **Per-user access is coarse.** Records are project-wide or owner-only.
-  Per-user memory permissions are a later phase (P14).
+- **The project key is local.** It is the project's offline identity. The
+  replication binding is recorded as an alias, not as the key, so two
+  checkouts of the same project still have separate stores.
+- **Per-user access is coarse.** Records are project-wide or owner-only, and
+  owner-only records stay readable by nobody because no memory records its
+  author. Per-user memory permissions belong to a memory spec.
+- **Deletion does not cross nodes**, and copies already applied from a
+  revoked node stay where they are; see [Replication](#replication).
+- **Logs are not rewritten on purge.** Call-log previews, verbose logs and
+  the session index keep reply text until their own retention; see
+  [Reply caches and logs](#reply-caches-and-logs).
+- **No encryption at rest.** The learned-memory folder relies on file modes;
+  use full-disk encryption.
+- **Ordinary replication elevates peer memories** (finding P14-F01, open):
+  a peer's candidate or rejected memory is active and trusted on a Replica
+  in ordinary recall. Learned memory does not trust it.
 - **Session summaries in the machine's usage database are not read**; only
   the turn outcomes in the project `ax.db` are.
 - **Resolving a conflict refreshes every record**, because the engine has no

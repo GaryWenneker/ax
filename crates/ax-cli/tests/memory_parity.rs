@@ -530,3 +530,63 @@ async fn depth_backup_and_feedback_keys_are_shared() {
         .unwrap());
     db.close().await;
 }
+
+/// P14 plan decision 11 (finding F11, OD-37 answer 9): `ax remember --purge`
+/// clears this project's reply caches, which may quote the purged memory,
+/// and leaves another project's cached replies alone. The CLI door of the
+/// R08 change; `ax_remember` and `ax_memory_manage` are tested in ax-mcp.
+#[tokio::test]
+async fn remember_purge_clears_the_project_reply_caches() {
+    isolated_home();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db = init_project(root).await;
+    db.close().await;
+    let other = tempfile::tempdir().unwrap();
+
+    let secret = "Rotate the staging signing key every Friday.";
+    let stored = run_ax(
+        root,
+        &["remember", secret, "--title", "Key rotation", "--json"],
+    );
+    let id = stored["id"].as_str().unwrap().to_string();
+
+    // A reply that quoted the memory, in this project and in another one,
+    // in the usage database the child `ax` shares with this process.
+    let reply = format!("# Recall\n{secret}\n");
+    let mine = ax_usage::stash_project_text(root, Some("ax_recall"), &reply)
+        .await
+        .unwrap();
+    let theirs = ax_usage::stash_project_text(other.path(), Some("ax_recall"), &reply)
+        .await
+        .unwrap();
+    assert!(ax_usage::expand_project_cached(root, &mine.id, 0, None)
+        .await
+        .is_ok());
+
+    let purged = run_ax(root, &["remember", "--purge", &id, "--json"]);
+    assert_eq!(purged["purged"], true, "{purged}");
+    let cleared = &purged["replyCachesCleared"];
+    assert!(
+        cleared["contextRows"]
+            .as_u64()
+            .is_some_and(|rows| rows >= 1),
+        "{purged}"
+    );
+    assert!(cleared["reuseRows"].as_u64().is_some(), "{purged}");
+    assert!(
+        ax_usage::expand_project_cached(root, &mine.id, 0, None)
+            .await
+            .is_err(),
+        "the reply that quoted the purged memory is gone"
+    );
+    let kept = ax_usage::expand_project_cached(other.path(), &theirs.id, 0, None)
+        .await
+        .expect("another project's reply survives");
+    assert!(kept.text.contains(secret));
+
+    // Purging an id that is gone purges nothing and clears nothing.
+    let again = run_ax(root, &["remember", "--purge", &id, "--json"]);
+    assert_eq!(again["purged"], false, "{again}");
+    assert!(again.get("replyCachesCleared").is_none(), "{again}");
+}

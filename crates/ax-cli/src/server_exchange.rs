@@ -480,6 +480,20 @@ mod tests {
     use crate::server_config::ProjectRegistration;
     use ax_memory::types::MemoryRow;
 
+    /// The merge with no revoked node, for the tests that predate node
+    /// revocation (P14 decision 2). It shadows [`super::publish`], which
+    /// reads this machine's access database (`AX_GLOBAL_DB` or
+    /// `~/.ax/global.db`): a developer's real database must not change
+    /// these results. Revocation is tested through [`publish_with_access`]
+    /// with a temporary access database.
+    async fn publish(
+        config: &ServerConfig,
+        project_id: &str,
+        incoming: Option<&Snapshot>,
+    ) -> Result<Snapshot, String> {
+        publish_excluding(config, project_id, incoming, &[]).await
+    }
+
     fn snapshot(node: &str, body: Option<&str>) -> Snapshot {
         let rows: Vec<MemoryRow> = body
             .into_iter()
