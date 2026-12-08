@@ -49,6 +49,7 @@ fn built(feature: &str) -> bool {
     match feature {
         "intelligence" => cfg!(feature = "intelligence"),
         "replication" => cfg!(feature = "replication"),
+        "orchestration" => cfg!(feature = "orchestration"),
         other => panic!("the registry names an unknown feature {other}"),
     }
 }

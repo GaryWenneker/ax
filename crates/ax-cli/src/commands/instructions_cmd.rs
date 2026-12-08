@@ -15,6 +15,7 @@ fn built(feature: &str) -> bool {
     match feature {
         "intelligence" => cfg!(feature = "intelligence"),
         "replication" => cfg!(feature = "replication"),
+        "orchestration" => cfg!(feature = "orchestration"),
         _ => false,
     }
 }
@@ -220,6 +221,7 @@ mod tests {
             match name {
                 "intelligence" => assert_eq!(on, cfg!(feature = "intelligence")),
                 "replication" => assert_eq!(on, cfg!(feature = "replication")),
+                "orchestration" => assert_eq!(on, cfg!(feature = "orchestration")),
                 other => panic!("the registry names an unknown feature {other}"),
             }
         }

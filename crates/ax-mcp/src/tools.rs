@@ -6884,6 +6884,7 @@ fn built_feature(feature: &str) -> bool {
     match feature {
         "intelligence" => cfg!(feature = "intelligence"),
         "replication" => cfg!(feature = "replication"),
+        "orchestration" => cfg!(feature = "orchestration"),
         _ => false,
     }
 }

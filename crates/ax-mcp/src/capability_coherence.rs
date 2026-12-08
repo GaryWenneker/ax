@@ -33,6 +33,7 @@ fn feature_enabled(feature: Option<&str>) -> bool {
         None => true,
         Some("intelligence") => cfg!(feature = "intelligence"),
         Some("replication") => cfg!(feature = "replication"),
+        Some("orchestration") => cfg!(feature = "orchestration"),
         Some(other) => panic!("registry names unknown feature {other}"),
     }
 }

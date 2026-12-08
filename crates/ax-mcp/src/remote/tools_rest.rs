@@ -169,6 +169,7 @@ fn no_store(mut response: Response) -> Response {
 pub fn feature_built(feature: &str) -> bool {
     (feature == "intelligence" && cfg!(feature = "intelligence"))
         || (feature == "replication" && cfg!(feature = "replication"))
+        || (feature == "orchestration" && cfg!(feature = "orchestration"))
 }
 
 /// The tools a remote host of this build serves, in registry order.
@@ -594,7 +595,6 @@ fn definitions() -> &'static HashMap<String, Value> {
             super::knowledge_export::definition(),
             super::plugins::definition(),
             super::sign_ins::definition(),
-            super::orchestration::definition(),
             super::vault_folders::definition(),
             super::server::server_definition(),
             super::login::definition(),
@@ -604,6 +604,8 @@ fn definitions() -> &'static HashMap<String, Value> {
         ];
         #[cfg(feature = "replication")]
         remote_only.push(super::replication::definition());
+        #[cfg(feature = "orchestration")]
+        remote_only.push(super::orchestration::definition());
         for tool in crate::tool_schemas::catalog()
             .into_iter()
             .chain(remote_only)
@@ -1875,6 +1877,8 @@ mod tests {
         assert_eq!(intelligence.is_ok(), cfg!(feature = "intelligence"));
         let replication = resolve_tool("ax_replication");
         assert_eq!(replication.is_ok(), cfg!(feature = "replication"));
+        let orchestration = resolve_tool("ax_orchestration");
+        assert_eq!(orchestration.is_ok(), cfg!(feature = "orchestration"));
     }
 
     // --- OpenAPI -----------------------------------------------------------

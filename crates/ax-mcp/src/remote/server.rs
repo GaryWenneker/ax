@@ -4905,7 +4905,6 @@ mod registry_tier_tests {
             crate::remote::knowledge_export::definition(),
             crate::remote::plugins::definition(),
             crate::remote::sign_ins::definition(),
-            crate::remote::orchestration::definition(),
             crate::remote::vault_folders::definition(),
             server_definition(),
             crate::remote::login::definition(),
@@ -4915,6 +4914,8 @@ mod registry_tier_tests {
         ];
         #[cfg(feature = "replication")]
         definitions.push(crate::remote::replication::definition());
+        #[cfg(feature = "orchestration")]
+        definitions.push(crate::remote::orchestration::definition());
         let defined: Vec<String> = definitions
             .iter()
             .filter_map(|d| d["name"].as_str().map(str::to_owned))
@@ -4929,7 +4930,7 @@ mod registry_tier_tests {
                 "{}: gate {gate} is not a function of remote::server",
                 c.id
             );
-            if c.feature.is_some_and(|f| f == "replication") && !cfg!(feature = "replication") {
+            if c.feature.is_some_and(|f| !super::super::tools_rest::feature_built(f)) {
                 continue;
             }
             assert!(

@@ -754,7 +754,11 @@ pub static CAPABILITIES: &[Capability] = &[
         RemoteOnly("orchestration_allowed"),
         OWN,
         Always,
-    ),
+    )
+    // Agent orchestration (SPEC-12 V8): only in a build with the
+    // `orchestration` feature of ax-mcp (on by default and in the headless
+    // build).
+    .with_feature("orchestration"),
     cap(
         "ax_vault_folders",
         Unlisted,
