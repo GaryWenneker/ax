@@ -780,24 +780,52 @@
     },
     "P13": {
       "title": "AX Admin, settings and management interface",
-      "status": "IN_PROGRESS",
+      "status": "IMPLEMENTED_AUDITED_NOT_BUILT",
       "steps": {
-        "A": "NOT_STARTED",
-        "B": "NOT_STARTED",
-        "C": "NOT_STARTED",
-        "D": "NOT_STARTED",
-        "E": "NOT_STARTED",
-        "F": "NOT_STARTED",
-        "G": "NOT_STARTED",
-        "H": "NOT_STARTED"
+        "A": "implemented, audited (OD-35, OD-36)",
+        "B": "implemented, audited (model health deferred, OD-26)",
+        "C": "implemented, audited",
+        "D": "implemented, audited (scheduler deferred to P11, OD-26)",
+        "E": "deferred (OD-26, P09); read-only not_measured view",
+        "F": "implemented, audited (learned routing P10 and benchmarks P15 deferred)",
+        "G": "implemented, audited; Pink Gate PAUSED",
+        "H": "implemented, audited; e2e written, NOT_RUN (OD-35)"
       },
       "plan": "plans/P13-plan.md",
       "owner_decisions": [
         "OD-33",
         "OD-34",
-        "OD-35"
+        "OD-35",
+        "OD-36"
       ],
-      "build": "not built; combined boundary build at the end of P15 baseline (OD-33)"
+      "build": "not built; combined boundary build after P15 baseline (OD-33)",
+      "rounds": [
+        "P13-R01",
+        "P13-R02",
+        "P13-R03",
+        "P13-R04",
+        "P13-R05",
+        "P13-R06",
+        "P13-R07",
+        "P13-R08",
+        "P13-R09",
+        "P13-C01",
+        "P13-C02",
+        "P13-C03"
+      ],
+      "audits": [
+        "execution/audits/P13-R10-audit.md",
+        "execution/audits/P13-R10-spec-validation.md",
+        "execution/audits/P13-C02-reaudit.md"
+      ],
+      "carried": [
+        "F04/M01: intelligence jobs need the orchestration feature",
+        "F05/M02: unrecorded computed before pinned_client",
+        "F06/N07",
+        "SV-F03: cancel flow has no passing test (no stand-in trainer)",
+        "SV-F06..F08 (check at the build)",
+        "N03 (re-audit): orchestration.* machine-wide keys are still writable through a project admin grant; owned by the orchestration spec, not changed here"
+      ]
     },
     "P14": {
       "title": "Security, replication and model revocation",

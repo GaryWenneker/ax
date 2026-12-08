@@ -561,7 +561,7 @@ fn machine_field(key: &str) -> Option<&'static [&'static str]> {
 fn learned_refusal(key: &str, machine: &Machine) -> Option<String> {
     if machine.in_run {
         return Some(format!(
-            "{key}: an agent run cannot change the learned memory settings; a person changes them with `ax settings set` or in AX Admin"
+            "{key}: an agent run cannot change the learned memory settings; a person changes them with `ax settings set` on the server"
         ));
     }
     // OD-36: the switches every project on the machine shares.

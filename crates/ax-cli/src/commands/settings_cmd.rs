@@ -1,8 +1,9 @@
 //! `ax settings`: the project and machine settings, the optional modules
 //! included. The same engine as the `ax_settings` MCP tool, so a project
 //! without MCP can switch Agent orchestration on and off. It calls the
-//! engine as the CLI ([`Origin::Cli`]); the CLI and the remote admin grant
-//! are the only origins that may switch learned memory and training (P13).
+//! engine as the CLI ([`Origin::Cli`]), the only origin that may change the
+//! machine-wide learned memory and training switches (OD-36); the remote
+//! admin grant may only restrict them per project.
 
 use crate::commands::resolve_project_root;
 use ax_mcp::settings_tool::Origin;

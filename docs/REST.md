@@ -192,7 +192,7 @@ Deferred operations, planned for a later step:
 | `models_list`, `models_activate`, `models_rollback` | `ax learned-memory models list\|activate\|rollback` | P09 | feasibility not measured (OD-26) |
 | `query` | `ax learned-memory query` | P10 | feasibility not measured (OD-26) |
 | `benchmark` | `ax learned-memory benchmark` | P15 | feasibility not measured (OD-26) |
-| `enable`, `disable` | `ax learned-memory enable\|disable` | P13.A | the machine configuration and AX Admin switch learned memory on, not an agent call (ADR-007) |
+| `enable`, `disable` | `ax learned-memory enable\|disable` | P13.A | learned memory is switched on with `ax settings set` on the machine (OD-36), and AX Admin can switch it off for a project; not an agent call (ADR-007) |
 
 Unsupported operations, not built and not planned (discovery lists them as
 `unsupported`, not `deferred`):

@@ -546,3 +546,25 @@ Boundary (OD-32, OD-34): the first run found no compile errors, and both clippy 
 - `tools/ax_agent_e2e.py` 48 of 48 after C04.
 
 Evidence: `evidence/P12-boundary-337d7bae/`. Learned query and model operations are recorded as deferred (OD-26). Carried: N07 (P4), F10, the SV-F05a remainder, the F03 test gap, and P5 N02–N05.
+
+## P13: AX Admin, settings and management interface (implemented and audited, not built)
+
+Plan: `plans/P13-plan.md`, with the owner's answers in OD-35 and OD-36.
+
+Rounds:
+- R01–R09: the capability registry, settings rows, the knowledge list, seeding check and repair, `ax_admin` (admin log and governance), the admin UI pages, the cross-crate tests and the docs.
+- C01: the fixes from the R10 audits.
+- C02: OD-36.
+- C03: stale texts (re-audit N01 and N02).
+
+Audits:
+- `execution/audits/P13-R10-audit.md`: PASS.
+- `execution/audits/P13-R10-spec-validation.md`: PASS.
+- `execution/audits/P13-C02-reaudit.md`: PASS.
+
+No changes in `crates/ax-web` or `crates/ax-desktop-client`, checked with git. The note on the approved ax-admin spec waits for owner review as `docs/specs/ax-admin/DRAFT-P13-pages.md`.
+
+Nothing is compiled or run yet. The phase becomes VERIFIED only on the evidence of the combined build (OD-33). That build adds:
+- the ax-admin and ax-global-db tests;
+- the web UI's `npm ci`, `npm run typecheck` and `npm test`;
+- the Playwright spec, recorded as NOT_RUN.
