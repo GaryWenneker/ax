@@ -1,0 +1,49 @@
+{"round":"P15-R07","phase":"P15","step":"P15.F answer-level metrics, leakage, resources and environment","base":"a5d7287a","status":"implemented, not built (OD-33)","agent_commits":["P15-R07: answer metrics, leakage, resources and environment"],"integrated":[],
+ "files":["crates/ax-bench/src/answer.rs","crates/ax-bench/src/leakage.rs","crates/ax-bench/src/resources.rs","crates/ax-bench/src/env.rs","specs/AX-SPEC-INTELLIGENCE-001/execution/rounds/P15-R07.json"],
+ "contracts_kept":"R01 names unchanged: answer::{EXECUTIVE_METRICS, EXECUTIVE_NOT_MEASURED_REASON, PROXY_LABEL}, leakage::LeakageCount {arm,cases,leaks,leaked}, resources::ResourceSample {rss_bytes,cpu_seconds,binary_bytes,store_bytes,external_spend_usd}, env::{Environment, capture}; consumed retrieval::CaseOutcome and schema::Case as is",
+ "contracts_added":{
+  "answer":"NOT_MEASURED, APPROX_BYTES_PER_TOKEN=4, TOKENS_PER_BYTE_METHOD, fn approx_tokens(u64)->u64, struct CaseAnswer, fn score_case(&Case,&CaseOutcome,k)->CaseAnswer, fn covers(&Case,&[String],k)->bool, fn freshness(&Case,&CaseOutcome)->Option<bool>, struct AbstentionMetrics, struct FreshnessMetrics, struct ContextMetrics, struct ProxyValue, struct ExecutiveMetric {metric,status,reason,proxy} (no value field), fn executive_metrics(Option<f64>)->Vec<ExecutiveMetric>, struct AnswerMetrics (coverage, coverage_of_answered, answer_rate, accuracy, abstention, freshness, context, executive in one struct), fn summarize(ArmId,&[Case],&[CaseOutcome],k)->AnswerMetrics",
+  "leakage":"struct TransportLeakageCount {transport,reads,leaks,leaked}, struct DeniedText {id,project,text} (no Serialize, Debug redacts text), fn denied_text_hits, fn forbidden_ids, fn outcome_leaks, fn count_arm, fn count_arms, struct TransportOutput {transport,read,case_id,asking_project,ids,text}, fn count_transports, fn total_leaks",
+  "resources":"ResourceSample gains wall_seconds: Option<f64> (#[serde(default)]); fn rss_bytes, fn cpu_seconds, fn binary_bytes(&Path), fn tree_bytes(&Path), fn store_bytes(&Path)->BTreeMap<String,u64>, fn sample(Option<&Path>,Option<&Path>), struct ResourceMeter {start, elapsed_seconds, finish}, fn not_measured(&ResourceSample)->Vec<(&str,&str)>",
+  "env":"Environment gains dirty, cargo, os_version, kernel, cpu_model, free_disk_bytes, profile, features (all #[serde(default)], no floats so Eq holds); REDACTED, fn profile, fn free_disk_bytes(&Path), fn is_override, fn is_secret_shaped, fn render_override; capture() fills memory_bytes, commit (git rev-parse HEAD in CARGO_MANIFEST_DIR), rustc (rustc -Vv), overrides (sorted NAME=value or NAME=<redacted>)"
+ },
+ "decided":{
+  "coverage":"denominator = cases that expect an answer; an abstention counts as not covered (SPEC §7: abstaining on everything gives coverage 0, not an undefined value); coverage_of_answered reported only next to answer_rate",
+  "accuracy":"decision accuracy over all scored cases: covered answer when an answer is expected, abstention when abstention is expected",
+  "abstention":"precision = correct/abstained, recall = correct/expected; empty denominator -> None, never 0",
+  "freshness":"for a case with latest: fresh iff latest delivered and no other relevant id ranked above it; abstained or latest missing is a failure; forbidden ids are leaks, not freshness items",
+  "tokens":"ceil(context_bytes/4) labelled proxy: CaseOutcome carries bytes not text, and ax-usage is not a dependency",
+  "executive":"ExecutiveMetric has no value field, status NOT_MEASURED and EXECUTIVE_NOT_MEASURED_REASON; only executive_input_tokens may carry a proxy (mean context tokens) labelled PROXY_LABEL",
+  "leak_unit":"one leak per distinct leaked record id per case (or read); the same record found by id and by text is one leak; outcome.forbidden_hits counts even if absent from case.forbidden",
+  "denied_text":"a canary of a project other than the asker's found in delivered text leaks its record id; only ids and counts are recorded",
+  "cpu":"sysinfo accumulated_cpu_time (ms) of the current pid; ResourceMeter::finish reports the delta over the span",
+  "stores":"per top-level entry of the temporary HOME, regular files only, symlinks not followed"
+ },
+ "external_apis_checked":[
+  "ax_neural::rss::process_rss_bytes() -> Option<u64> (crates/ax-neural/src/rss.rs:37; pub mod rss at crates/ax-neural/src/lib.rs:32)",
+  "ax_usage::tokenizer::count_tokens(&str) -> usize (crates/ax-usage/src/tokenizer.rs:76): NOT used, ax-usage is not an ax-bench dependency and no dependency re-exports it (ax-mcp depends on it but does not re-export)",
+  "sysinfo 0.40.4 registry source (Cargo.lock pins 0.40.5): System::new() -> Result<Self, Error> (src/common/system.rs:47), refresh_memory (157), refresh_cpu_all (260), refresh_processes(ProcessesToUpdate, bool) -> usize (316), process(Pid) -> Option<&Process> (505), cpus() (610), total_memory() (626), System::kernel_version() -> Result<String, Error> (831), System::long_os_version() -> Result<String, Error> (872), Process::accumulated_cpu_time() -> u64 in ms (2090), get_current_pid() -> Result<Pid, Error> (2954), Cpu::brand() -> &str (3084), ProcessesToUpdate::Some(&[Pid]) (2543); Disks::new_with_refreshed_list() -> Result<Self, Error> (src/common/disk.rs:289), Disk::mount_point (101), Disk::available_space (131), Deref<Target=[Disk]> (335); same Result-returning style as crates/ax-cli/src/commands/ax_process.rs:10",
+  "libc: not an ax-bench dependency; getrusage not used",
+  "ArmId derives Copy, Ord, Hash, Serialize (crates/ax-bench/src/arms.rs:31); Transport derives Copy, Ord and has ALL (crates/ax-bench/src/transport.rs:10,21); CaseOutcome fields (crates/ax-bench/src/retrieval.rs:14)"
+ ],
+ "findings":[
+  "R07-F01: ax_usage::tokenizer::count_tokens is not reachable from ax-bench (not a dependency, not re-exported); context tokens are ceil(bytes/4), labelled proxy. Exact tokens would need ax-usage as a dependency (Cargo.toml is not R07's file) and the delivered text in CaseOutcome",
+  "R07-F02: CaseOutcome carries ids and bytes, not delivered text, so denied-project text leakage on arms needs the runner (R05) to hand count_arm/count_arms a case id -> delivered text map; with none, only forbidden ids are counted on arms",
+  "R07-F03: CaseOutcome has no CPU or wall time per case; R05/R09 should wrap runs in resources::ResourceMeter",
+  "R07-F04: ax-bench declares no Cargo features, so Environment.features is empty; features of dependencies (ax-mcp defaults off) are not observable at runtime",
+  "R07-F05: the case schema has no explicit supersession chain; freshness treats every relevant id other than latest as an older chain member, which over-counts if a multi-document case also sets latest",
+  "R07-F06: contract extensions are additive fields with #[serde(default)] (ResourceSample.wall_seconds, eight Environment fields); any later struct literal of either type must name them or use ..Default::default()"
+ ],
+ "tests_added":["coverage_and_abstention_reported_together (answer.rs)","stale_before_current_counts_as_freshness_failure (answer.rs)","executive_metrics_are_not_measured_never_zero (answer.rs)","beta_principal_sees_no_alpha_text_on_any_arm (leakage.rs, pure counting on synthetic outcomes over all PREREGISTERED_ARMS and Transport::ALL)","store_and_binary_sizes_count_files_under_home (resources.rs, tempfile)","overrides_keep_names_and_hide_secret_values (env.rs)","capture_tolerates_missing_tools_and_records_the_profile (env.rs; spawns git, rustc, cargo)"],
+ "compile_risks":[
+  "sysinfo API read from the 0.40.4 registry source while Cargo.lock pins 0.40.5; a patch release could differ on the Result-returning constructors",
+  "Cpu::brand may be empty until a CPU refresh on some platforms; refresh_cpu_all is called before reading it",
+  "Option::is_none_or (Rust 1.82+) and u64::div_ceil (1.73+) used; local rustc is 1.97",
+  "env.rs uses env!(\"CARGO_MANIFEST_DIR\") as the git directory: a binary moved off its source tree records commit None",
+  "env test runs git, rustc and cargo as child processes; failures are tolerated but slow sandboxes add time",
+  "leakage.rs forbidden_ids takes impl IntoIterator<Item=&'a String> with an explicit lifetime; callers pass .iter() of Vec<String>",
+  "ResourceSample and Environment keep their derives (Default, PartialEq; Environment also Eq) with the new fields"
+ ],
+ "checks":{"rustfmt":"rustfmt --check --edition 2021 on answer.rs, leakage.rs, resources.rs, env.rs: clean"},
+ "heldout":"no held-out file read or created",
+ "unverified":"no compiler run (OD-33)","builds_run":[]}
