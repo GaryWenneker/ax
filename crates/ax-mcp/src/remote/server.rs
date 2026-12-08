@@ -2152,16 +2152,88 @@ fn learned_memory_mutates(args: &Value) -> bool {
     }
 }
 
-/// Whether an `ax_seeding` call changes files: apply, and an import or a
-/// remove_internal that is not a dry run.
+/// Whether an `ax_seeding` call changes files: apply, repair (P13 plan
+/// decision 2: it rewrites outdated managed instruction blocks, never an
+/// edited one), and an import or a remove_internal that is not a dry run.
 fn seeding_writes(args: &Value) -> bool {
     match args.get("action").and_then(Value::as_str) {
-        Some("apply") => true,
+        Some("apply") | Some("repair") => true,
         Some("import") | Some("remove_internal") => {
             args.get("dryRun").and_then(Value::as_bool) != Some(true)
         }
         _ => false,
     }
+}
+
+/// Whether this call is an admin write the admin action log records (P13
+/// plan decision 5, OD-35 answer 4): `ax_settings set`, an `ax_seeding`
+/// write, or one of the six `ax_learned_memory` admin actions that is not a
+/// dry run (an unknown action is counted, so its refusal is recorded).
+/// Other admin-tier tools keep their own audit rows or none.
+fn audited_admin_write(name: &str, args: &Value) -> bool {
+    match name {
+        "ax_settings" => args.get("action").and_then(Value::as_str) == Some("set"),
+        "ax_seeding" => seeding_writes(args),
+        LEARNED_MEMORY => {
+            crate::tools::learned_memory_admin(args)
+                && args.get("dryRun").and_then(Value::as_bool) != Some(true)
+        }
+        _ => false,
+    }
+}
+
+/// The `denied` row of a refused admin write ([`audited_admin_write`]):
+/// the action name and the project only. Best effort, as [`admin_audit`].
+async fn audit_denied_admin_write(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    project: &Project,
+    name: &str,
+    args: &Value,
+) {
+    if !audited_admin_write(name, args) {
+        return;
+    }
+    if let Some(entry) = crate::admin_tool::denied_entry(name, args, &project.id) {
+        admin_audit(
+            principal,
+            client,
+            entry.subject_type,
+            &project.id,
+            &entry.event,
+            entry.details,
+        )
+        .await;
+    }
+}
+
+/// Who may use `ax_admin` (P13 plan decision 5): a credential with the
+/// project admin grant. A client token never holds it.
+fn admin_view_allowed(client: Option<&ax_global_db::access::ClientPrincipal>, admin: bool) -> bool {
+    client.is_none() && admin
+}
+
+/// Runs `ax_admin` (read-only). Answered here, not by the project engine:
+/// the log is read from the machine's global database, filtered to this
+/// project, and the governance view reads only the project's own file.
+async fn admin_view_call(id: Option<Value>, project: &Project, args: Value) -> Response {
+    let answer = match crate::admin_tool::admin_tool(&project.root, &project.id, &args).await {
+        Ok(value) => direct_answer(Ok(value)),
+        // `<code>: <message>`: the ADR-002 code goes with the error, so REST
+        // answers with its status (an invalid argument is a 400).
+        Err(message) => {
+            let code = message
+                .split_once(": ")
+                .and_then(|(code, _)| capability::ErrorCode::parse(code))
+                .unwrap_or(capability::ErrorCode::Internal);
+            json!({
+                "content": [{"type": "text", "text": message}],
+                "structuredContent": {"error": message, "errorData": {"code": code.as_str()}},
+                "isError": true
+            })
+        }
+    };
+    rpc(id, Ok(answer))
 }
 
 fn client_tool_permitted(
@@ -2225,6 +2297,8 @@ fn client_tool_permitted(
         // it after this pre-check. The pre-check scope is the one the
         // fall-through gave before, so a client sees the same answer.
         "ax_intelligence" => capability::ADMIN_GRANT_CLIENT_PRECHECK,
+        // The same for `ax_admin` (P13): decided by `admin_view_allowed`.
+        "ax_admin" => capability::ADMIN_GRANT_CLIENT_PRECHECK,
         _ => "context:read",
     };
     client.allows(scope)
@@ -2421,6 +2495,10 @@ pub(super) async fn post_request(
     let mut capabilities_call = false;
     // A read ax-admin makes with the admin key (SPEC-11 U7).
     let mut unrecorded = false;
+    // An admin write the admin action log records once it succeeded (P13
+    // plan decision 5): the tool and its arguments, for the row's keys,
+    // action and ids only.
+    let mut audited: Option<(String, Value)> = None;
     if request.method == "tools/call" {
         let params = request.params.get_or_insert_with(|| json!({}));
         let name = params
@@ -2441,7 +2519,40 @@ pub(super) async fn post_request(
             return rpc(request.id, Ok(reply));
         }
         if !client_tool_permitted(client.as_ref(), &name, &args) {
+            audit_denied_admin_write(&principal, client.as_ref(), &project, &name, &args).await;
             return error(StatusCode::FORBIDDEN, "Insufficient client scope");
+        }
+        if name == crate::admin_tool::TOOL {
+            if !admin_view_allowed(client.as_ref(), admin) {
+                if let Some(entry) = crate::admin_tool::denied_entry(&name, &args, &project.id) {
+                    admin_audit(
+                        &principal,
+                        client.as_ref(),
+                        entry.subject_type,
+                        &project.id,
+                        &entry.event,
+                        entry.details,
+                    )
+                    .await;
+                }
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            }
+            if !(args.is_object() || args.is_null()) {
+                return rpc(
+                    request.id,
+                    Err(("Tool arguments must be an object", -32602)),
+                );
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return admin_view_call(request.id, &project, args).await;
         }
         if name == "ax_access" {
             let Some(actor) = access_actor(&principal, client.as_ref(), admin) else {
@@ -2817,6 +2928,9 @@ pub(super) async fn post_request(
                     "Only action=index, history and restore are available remotely",
                 );
             }
+            if audited_admin_write(&name, &args) {
+                audited = Some((name.clone(), args.clone()));
+            }
             if admin_call_mutates(&name, &args) {
                 let Ok(slot) = state.admin_slots.clone().try_acquire_owned() else {
                     return error(
@@ -2827,6 +2941,7 @@ pub(super) async fn post_request(
                 mutation = Some((project_lock(&state, &project.id).await, slot));
             }
         } else if !tool_permitted(&name, &args, write) {
+            audit_denied_admin_write(&principal, client.as_ref(), &project, &name, &args).await;
             if capability::is_remote_write(&name)
                 || name == "ax_policy_capture"
                 || name == "ax_memory_manage"
@@ -2865,6 +2980,7 @@ pub(super) async fn post_request(
                 .and_then(Value::as_str)
                 .is_some_and(|s| s != "project")
         {
+            audit_denied_admin_write(&principal, client.as_ref(), &project, &name, &args).await;
             return error(
                 StatusCode::FORBIDDEN,
                 "Remote seeding changes must remain project-local",
@@ -3057,6 +3173,29 @@ pub(super) async fn post_request(
             return rpc(request.id, Err(("Ax request failed", outcome.error_code)));
         }
     };
+    // The admin action log (P13 plan decision 5): one row after a
+    // successful admin write; a tool error writes none. Kept apart from the
+    // call log (`ax_logs`) and from the orchestration audit.
+    if let Some((name, args)) = audited.as_ref() {
+        if value.get("isError").and_then(Value::as_bool) != Some(true) {
+            if let Some(entry) = crate::admin_tool::write_entry(
+                name,
+                args,
+                value.get("structuredContent"),
+                &project.id,
+            ) {
+                admin_audit(
+                    &principal,
+                    client.as_ref(),
+                    entry.subject_type,
+                    &project.id,
+                    &entry.event,
+                    entry.details,
+                )
+                .await;
+            }
+        }
+    }
     if settings_call {
         add_remote_status(&mut value, &state, &project.id);
     }
@@ -3584,6 +3723,13 @@ fn rewrite_tool_list(
             tools.push(super::policy_review::definition());
             tools.push(super::policy_pack::definition());
             tools.push(super::policy_share::definition());
+        }
+        // `ax_admin` (P13): an admin-tier tool without a local schema, so
+        // `tool_definitions(&admin_tools())` above skips it.
+        if admin_view_allowed(client, admin)
+            && !tools.iter().any(|t| t["name"] == crate::admin_tool::TOOL)
+        {
+            tools.push(crate::admin_tool::definition());
         }
         for tool in tools {
             let name = tool["name"].as_str().unwrap_or("").to_owned();
@@ -4364,6 +4510,8 @@ mod client_scope_tests {
             json!({"action": "import", "dryRun": true}),
             // P03-C01-F03: a dry run of remove_internal only reports.
             json!({"action": "remove_internal", "dryRun": true}),
+            // P13 plan decision 2: the instruction status only reads.
+            json!({"action": "instructions"}),
         ] {
             assert!(
                 client_tool_permitted(Some(&reader), "ax_seeding", &args),
@@ -4383,6 +4531,8 @@ mod client_scope_tests {
             json!({"action": "remove_internal"}),
             json!({"action": "remove_internal", "dryRun": false}),
             json!({"action": "remove_internal", "dryRun": "true"}),
+            // P13 plan decision 2: repair rewrites instruction blocks.
+            json!({"action": "repair"}),
         ] {
             assert!(
                 !client_tool_permitted(Some(&reader), "ax_seeding", &args),
@@ -4564,6 +4714,9 @@ mod registry_tier_tests {
         // train_cancel and evaluate; status, show, conflicts, the dataset reads,
         // hardware, train_status and feasibility read with any project grant (`tool_permitted`).
         "ax_learned_memory",
+        // P13 plan decision 5: read-only, admin grant, answered by the
+        // remote server itself (`admin_view_allowed`, `admin_tool`).
+        "ax_admin",
     ];
     const OLD_ADMIN_MUTATING_TOOLS: &[&str] = &[
         "ax_sync",
@@ -4945,6 +5098,80 @@ mod registry_tier_tests {
             assert!(
                 matches!(c.remote, RemoteTier::RemoteOnly(_)),
                 "{name} has its own definition but is not RemoteOnly"
+            );
+        }
+    }
+
+    /// P13 plan decision 5: `ax_admin` is an admin-tier tool (not
+    /// RemoteOnly, so it is not in the list above) with its own definition,
+    /// because it has no local schema. The remote server answers it before
+    /// the project engine, for the admin grant without a client token only.
+    #[test]
+    fn ax_admin_has_its_own_definition_and_the_admin_gate() {
+        let id = crate::admin_tool::TOOL;
+        let c = capability::get(id).expect("registered");
+        assert_eq!(c.remote, RemoteTier::Admin);
+        assert!(!c.cli.tool);
+        assert_eq!(crate::admin_tool::definition()["name"], id);
+        assert!(crate::tools::ToolHandler::tool_definitions(&admin_tools())
+            .iter()
+            .all(|t| t["name"] != id));
+        assert!(admin_view_allowed(None, true));
+        assert!(!admin_view_allowed(None, false));
+        assert!(!admin_view_allowed(Some(&client(&["context:read"])), true));
+        for action in ["log", "governance"] {
+            let args = json!({ "action": action });
+            assert!(!admin_call_mutates(id, &args), "{action}");
+            assert!(!audited_admin_write(id, &args), "{action}");
+        }
+    }
+
+    /// P13 plan decision 5 (OD-35 answer 4): the calls whose success writes
+    /// an admin-log row, and whose refusal writes a `denied` row.
+    #[test]
+    fn the_admin_log_records_settings_seeding_and_learned_memory_writes() {
+        assert!(audited_admin_write(
+            "ax_settings",
+            &json!({"action": "set", "values": {}})
+        ));
+        assert!(!audited_admin_write(
+            "ax_settings",
+            &json!({"action": "get"})
+        ));
+        assert!(!audited_admin_write("ax_settings", &json!({})));
+        for args in [
+            json!({"action": "apply"}),
+            json!({"action": "repair"}),
+            json!({"action": "import"}),
+            json!({"action": "remove_internal"}),
+        ] {
+            assert!(audited_admin_write("ax_seeding", &args), "{args}");
+        }
+        for args in [
+            json!({"action": "list"}),
+            json!({"action": "instructions"}),
+            json!({"action": "import", "dryRun": true}),
+        ] {
+            assert!(!audited_admin_write("ax_seeding", &args), "{args}");
+        }
+        for action in crate::admin_tool::LEARNED_MEMORY_AUDITED {
+            assert!(
+                audited_admin_write(LEARNED_MEMORY, &json!({ "action": action })),
+                "{action}"
+            );
+        }
+        assert!(!audited_admin_write(
+            LEARNED_MEMORY,
+            &json!({"action": "consolidate", "dryRun": true})
+        ));
+        assert!(!audited_admin_write(
+            LEARNED_MEMORY,
+            &json!({"action": "status"})
+        ));
+        for name in ["ax_sync", "ax_index", "ax_policy_manage", "ax_remember"] {
+            assert!(
+                !audited_admin_write(name, &json!({"action": "set"})),
+                "{name}"
             );
         }
     }

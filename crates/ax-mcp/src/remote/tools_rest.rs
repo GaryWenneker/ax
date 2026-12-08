@@ -606,6 +606,9 @@ fn definitions() -> &'static HashMap<String, Value> {
         remote_only.push(super::replication::definition());
         #[cfg(feature = "orchestration")]
         remote_only.push(super::orchestration::definition());
+        // `ax_admin` (P13) is an admin-tier tool, not remote-only, but has
+        // no local schema either: the remote server answers it itself.
+        remote_only.push(crate::admin_tool::definition());
         for tool in crate::tool_schemas::catalog()
             .into_iter()
             .chain(remote_only)

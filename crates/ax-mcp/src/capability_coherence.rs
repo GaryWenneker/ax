@@ -83,8 +83,10 @@ fn every_schema_has_a_registry_entry() {
 fn every_local_registry_entry_has_a_schema() {
     let names = schema_names();
     for c in CAPABILITIES {
-        if matches!(c.remote, RemoteTier::RemoteOnly(_)) {
-            // Own `definition()`: checked in `remote::server`.
+        if matches!(c.remote, RemoteTier::RemoteOnly(_)) || !c.cli.tool {
+            // Own `definition()`: checked in `remote::server`. A tool off
+            // the local pipeline (`ax_admin`, ADMIN_LOCAL_MCP_EXCEPTION)
+            // has no local schema either.
             continue;
         }
         let has_schema = names.iter().any(|n| n == c.id);
@@ -121,7 +123,9 @@ fn every_local_registry_entry_is_dispatched() {
         "the ax_neural_ prefix arm moved; update this test"
     );
     for c in CAPABILITIES {
-        if matches!(c.remote, RemoteTier::RemoteOnly(_)) {
+        // Remote-only tools and tools off the local pipeline (`ax_admin`)
+        // are answered by the remote server, not by `call_tool`.
+        if matches!(c.remote, RemoteTier::RemoteOnly(_)) || !c.cli.tool {
             continue;
         }
         assert!(
@@ -211,8 +215,13 @@ fn parity_mappings_are_served_and_deferred_actions_are_not() {
             d.capability
         );
     }
-    // The tabled actions of a tool are exactly its schema enum.
-    for c in CAPABILITIES.iter().filter(|c| !c.actions.is_empty()) {
+    // The tabled actions of a tool are exactly its schema enum. A tool off
+    // the local pipeline (`ax_admin`) has no local schema; its own
+    // definition is checked in `admin_tool`.
+    for c in CAPABILITIES
+        .iter()
+        .filter(|c| !c.actions.is_empty() && c.cli.tool)
+    {
         let listed = action_enum(c.id);
         for a in c.actions.iter().filter(|a| a.mcp) {
             assert!(

@@ -77,6 +77,8 @@ const ADMIN_TOOLS: &[&str] = &[
     // P06: consolidate and resolve are admin; a call without a read action
     // is treated as admin, so `{}` is refused like the others.
     "ax_learned_memory",
+    // P13 plan decision 5: the admin log and governance view, read-only.
+    "ax_admin",
 ];
 
 /// The tool list a write-only credential received before the admin extension.

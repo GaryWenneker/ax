@@ -1,5 +1,6 @@
 //! CLI command implementations.
 
+pub mod admin_cmd;
 pub mod affected;
 pub mod agent;
 pub mod api;

@@ -1405,6 +1405,135 @@ pub async fn audit(
     Ok(())
 }
 
+/// Rows [`audit_list`] returns at most per page.
+pub const AUDIT_LIST_MAX: u32 = 200;
+/// Rows [`audit_list`] returns when the filter names no limit.
+pub const AUDIT_LIST_DEFAULT: u32 = 50;
+
+/// One `security_audit_log` row as [`audit_list`] reads it. `details` is the
+/// stored JSON object (an unreadable one reads as `{}`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AuditRow {
+    pub id: i64,
+    pub actor_member_id: Option<String>,
+    pub actor_client_id: Option<String>,
+    pub event_type: String,
+    pub subject_type: String,
+    pub subject_id: String,
+    pub details: serde_json::Value,
+    pub created_at: Option<String>,
+}
+
+/// Which rows [`audit_list`] reads: the rows of one project (`details.project`
+/// equals `project`), newest first, optionally of one subject type or event
+/// type, with an id below `before`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditFilter {
+    pub project: String,
+    pub subject_type: Option<String>,
+    pub event_type: Option<String>,
+    /// Only rows with a smaller id: the `next` of the previous page.
+    pub before: Option<i64>,
+    /// 1 to [`AUDIT_LIST_MAX`]; `None` or 0 is [`AUDIT_LIST_DEFAULT`].
+    pub limit: Option<u32>,
+}
+
+/// One page of [`audit_list`]: `next` is the `before` of the following
+/// page, `None` on the last one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AuditPage {
+    pub rows: Vec<AuditRow>,
+    pub next: Option<i64>,
+}
+
+type AuditDbRow = (
+    i64,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+);
+
+/// The audit rows of one project, newest first, paged by row id (P13 plan
+/// decision 5). The project filter is in SQL: a row whose `details` has no
+/// `project`, or another one, is never read, so machine-level rows (access,
+/// sign-in without a project) and other projects' rows stay out. An empty
+/// project id matches nothing.
+pub async fn audit_list(pool: &SqlitePool, filter: &AuditFilter) -> Result<AuditPage> {
+    let limit = match filter.limit {
+        None | Some(0) => AUDIT_LIST_DEFAULT,
+        Some(n) => n.min(AUDIT_LIST_MAX),
+    };
+    if filter.project.is_empty() {
+        return Ok(AuditPage {
+            rows: Vec::new(),
+            next: None,
+        });
+    }
+    let rows: Vec<AuditDbRow> = sqlx::query_as(
+        "SELECT id, actor_member_id, actor_client_id, event_type, subject_type, subject_id,
+                details, created_at
+         FROM security_audit_log
+         WHERE CASE WHEN json_valid(details)
+                    THEN json_type(details, '$.project') = 'text'
+                         AND json_extract(details, '$.project') = ?
+                    ELSE 0 END
+           AND (? IS NULL OR subject_type = ?)
+           AND (? IS NULL OR event_type = ?)
+           AND (? IS NULL OR id < ?)
+         ORDER BY id DESC
+         LIMIT ?",
+    )
+    .bind(filter.project.as_str())
+    .bind(filter.subject_type.as_deref())
+    .bind(filter.subject_type.as_deref())
+    .bind(filter.event_type.as_deref())
+    .bind(filter.event_type.as_deref())
+    .bind(filter.before)
+    .bind(filter.before)
+    .bind(i64::from(limit) + 1)
+    .fetch_all(pool)
+    .await?;
+    let more = rows.len() > limit as usize;
+    let rows: Vec<AuditRow> = rows
+        .into_iter()
+        .take(limit as usize)
+        .map(
+            |(
+                id,
+                actor_member_id,
+                actor_client_id,
+                event_type,
+                subject_type,
+                subject_id,
+                details,
+                created_at,
+            )| AuditRow {
+                id,
+                actor_member_id,
+                actor_client_id,
+                event_type,
+                subject_type,
+                subject_id,
+                details: serde_json::from_str(&details)
+                    .ok()
+                    .filter(serde_json::Value::is_object)
+                    .unwrap_or_else(|| serde_json::json!({})),
+                created_at,
+            },
+        )
+        .collect();
+    let next = if more {
+        rows.last().map(|row| row.id)
+    } else {
+        None
+    };
+    Ok(AuditPage { rows, next })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2080,5 +2209,123 @@ mod tests {
         assert_eq!(roles, 0);
         assert!(delete_member(&pool, "owner").await.is_err());
         assert_eq!(list_members(&pool).await.unwrap().len(), 1);
+    }
+
+    /// P13 plan decision 5: the admin log of a project holds only rows whose
+    /// `details.project` is that project, newest first, paged by id, with
+    /// the subject and event filters applied in SQL.
+    #[tokio::test]
+    async fn audit_list_filters_by_project_and_pages_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_and_init(&dir.path().join("global.db"))
+            .await
+            .unwrap();
+        let rows = [
+            (
+                "settings.set",
+                "settings",
+                serde_json::json!({"project": "alpha", "keys": ["a"]}),
+            ),
+            (
+                "settings.set",
+                "settings",
+                serde_json::json!({"project": "beta", "keys": ["b"]}),
+            ),
+            (
+                "seeding.apply",
+                "seeding",
+                serde_json::json!({"project": "alpha", "action": "apply"}),
+            ),
+            (
+                "client.created",
+                "client",
+                serde_json::json!({"scopes": ["context:read"]}),
+            ),
+            (
+                "node.registered",
+                "node",
+                serde_json::json!({"project_id": "alpha"}),
+            ),
+            (
+                "settings.set",
+                "settings",
+                serde_json::json!({"project": "alpha", "keys": ["c"]}),
+            ),
+            ("odd", "settings", serde_json::json!({"project": ["alpha"]})),
+        ];
+        for (event, subject, details) in &rows {
+            audit(&pool, None, None, event, subject, "s", details)
+                .await
+                .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO security_audit_log (event_type, subject_type, subject_id, details)
+             VALUES ('broken', 'settings', 's', 'not json \"project\":\"alpha\"')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let filter = |limit: Option<u32>, before: Option<i64>| AuditFilter {
+            project: "alpha".into(),
+            limit,
+            before,
+            ..AuditFilter::default()
+        };
+        let all = audit_list(&pool, &filter(None, None)).await.unwrap();
+        let events: Vec<&str> = all.rows.iter().map(|r| r.event_type.as_str()).collect();
+        assert_eq!(events, ["settings.set", "seeding.apply", "settings.set"]);
+        assert!(all.rows.windows(2).all(|w| w[0].id > w[1].id));
+        assert!(all.rows.iter().all(|r| r.details["project"] == "alpha"));
+        assert_eq!(all.next, None);
+
+        let first = audit_list(&pool, &filter(Some(2), None)).await.unwrap();
+        assert_eq!(first.rows.len(), 2);
+        let next = first.next.expect("a second page");
+        assert_eq!(next, first.rows[1].id);
+        let second = audit_list(&pool, &filter(Some(2), Some(next)))
+            .await
+            .unwrap();
+        assert_eq!(second.rows.len(), 1);
+        assert_eq!(second.rows[0].details["keys"], serde_json::json!(["a"]));
+        assert_eq!(second.next, None);
+
+        let seeding = audit_list(
+            &pool,
+            &AuditFilter {
+                subject_type: Some("seeding".into()),
+                ..filter(None, None)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(seeding.rows.len(), 1);
+        let keyed = audit_list(
+            &pool,
+            &AuditFilter {
+                event_type: Some("settings.set".into()),
+                ..filter(None, None)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(keyed.rows.len(), 2);
+
+        let beta = audit_list(
+            &pool,
+            &AuditFilter {
+                project: "beta".into(),
+                ..AuditFilter::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(beta.rows.len(), 1);
+        assert_eq!(beta.rows[0].details["keys"], serde_json::json!(["b"]));
+        let nobody = audit_list(&pool, &AuditFilter::default()).await.unwrap();
+        assert!(nobody.rows.is_empty());
+        let capped = audit_list(&pool, &filter(Some(10_000), None))
+            .await
+            .unwrap();
+        assert_eq!(capped.rows.len(), 3);
     }
 }

@@ -434,6 +434,11 @@ enum Commands {
         #[command(subcommand)]
         action: SettingsCommands,
     },
+    /// AX Admin views, read-only: the admin action log and the governance view (same engine as ax_admin over remote MCP)
+    Admin {
+        #[command(subcommand)]
+        action: AdminCommands,
+    },
     /// Durable transcript and tasks (same engine as ax_durable MCP)
     Durable {
         #[command(subcommand)]
@@ -1669,6 +1674,35 @@ enum SessionsCommands {
     Repair {
         #[arg(long = "dry-run", help = "Show what would change without writing")]
         dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AdminCommands {
+    /// This project's AX administrative actions (settings keys, seeding writes, learned-memory admin actions, refusals), newest first; not the call log
+    Log {
+        /// The remote project id the rows carry (default: the id of this folder)
+        #[arg(long)]
+        project: Option<String>,
+        /// Only rows of this subject type (settings, seeding, learned_memory, admin, ...)
+        #[arg(long = "subject-type")]
+        subject_type: Option<String>,
+        /// Only rows of this event (settings.set, seeding.apply, ...)
+        #[arg(long)]
+        event: Option<String>,
+        /// Only rows older than this id (the `next` of the previous page)
+        #[arg(long)]
+        before: Option<i64>,
+        /// Rows per page, 1 to 200 (default 50)
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The governance state file named by ax.json governance.stateFile (else disabled); Pink Gate is always PAUSED
+    Governance {
         #[arg(long)]
         json: bool,
     },
@@ -2929,6 +2963,17 @@ async fn async_main() {
             SettingsCommands::Get { json } => commands::settings_cmd::run_get(json).await,
             SettingsCommands::Set { values, json } => commands::settings_cmd::run_set(&values, json).await,
         },
+        Some(Commands::Admin { action }) => match action {
+            AdminCommands::Log {
+                project,
+                subject_type,
+                event,
+                before,
+                limit,
+                json,
+            } => commands::admin_cmd::run_log(project, subject_type, event, before, limit, json).await,
+            AdminCommands::Governance { json } => commands::admin_cmd::run_governance(json).await,
+        },
         Some(Commands::Specs { action }) => match action {
             SpecsCommands::List { json } => commands::memory_manage::run_specs(serde_json::json!({"action": "list"}), json).await,
             SpecsCommands::Get { id, json } => commands::memory_manage::run_specs(serde_json::json!({"action": "get", "id": id}), json).await,
@@ -4115,6 +4160,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Sessions { .. }) => Some("sessions".into()),
         Some(Commands::Specs { .. }) => Some("specs".into()),
         Some(Commands::Settings { .. }) => Some("settings".into()),
+        Some(Commands::Admin { .. }) => Some("admin".into()),
         Some(Commands::Durable { .. }) => Some("durable".into()),
         Some(Commands::Turn { .. }) => Some("turn".into()),
         Some(Commands::Cache { .. }) => Some("cache".into()),

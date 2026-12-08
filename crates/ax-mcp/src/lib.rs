@@ -1,6 +1,8 @@
 //! MCP server for ax.
 
 pub mod access_tool;
+/// `ax_admin`: the admin action log and the governance view (P13.G).
+pub mod admin_tool;
 /// The orchestration service in a long-running ax process.
 /// `ax agent migrate`: stored agents into policy (agent-orchestration-overhaul SPEC-04).
 #[cfg(feature = "orchestration")]
