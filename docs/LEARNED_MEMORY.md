@@ -214,14 +214,24 @@ replication path, and the engine opens no network connection.
 | `ax learned-memory status [--json]` | `action: "status"` | any project grant (`memory:read` for an OAuth client) |
 | `ax learned-memory consolidate [--dry-run] [--refresh-all] [--json]` | `action: "consolidate"`, `dryRun`, `refreshAll` | admin |
 | `ax learned-memory show <knowledge_id> [--json]` | `action: "show"`, `id` | any project grant |
+| `ax learned-memory list [--status <state>] [--type <type>] [--after <knowledge_id>] [--limit <n>] [--json]` | `action: "list"`, `status`, `type`, `after`, `limit` | any project grant |
 | `ax learned-memory conflicts [--state open\|resolved] [--json]` | `action: "conflicts"`, `state` | any project grant |
 | `ax learned-memory conflicts resolve <conflict_id> --resolution <text> [--json]` | `action: "resolve"`, `conflictId`, `resolution` | admin |
 
-The read actions (`status`, `show`, `conflicts`) are open to any credential
+The read actions (`status`, `show`, `list`, `conflicts`) are open to any credential
 with a grant on the project, read-only included, through the remote MCP
 server; only `consolidate`, `resolve` and a call without an action need the
 admin grant. What a reader sees is still limited per record: owner-only
 records stay hidden from everyone but their author.
+
+`list` pages the derived records in knowledge-id order (P13 plan decision
+4): `limit` is the page size (default 50, at most 200; the CLI refuses
+`--limit 0` as a usage error, exit 2), `after` is the `next` of the previous
+page, and `status` and `type` narrow the page. The answer carries `records`,
+`limit`, `next` (`null` at the end of the store) and `hidden`, the number of
+matching records the page passed over that the caller may not read; a hidden
+record is counted, never shown. Like every read but
+`status`, `list` answers `prohibited` while learned memory is off.
 
 `ax_learned_memory` is not in the default MCP `tools/list`; it is callable by
 name, listed with `AX_MCP_TOOLS=learned_memory`, and offered to remote
@@ -282,6 +292,68 @@ Runs happen only when asked; nothing schedules them yet.
 
 The MCP error text starts with the knowledge code (`prohibited: ...`), and the
 error data carries the taxonomy code.
+
+## AX Admin
+
+AX Admin (ax-admin, `docs/specs/ax-admin/SPEC.md`) shows learned memory in
+its own navigation group, **Learned memory**, for a connection to the
+project (P13.B–P13.F):
+
+| Page | Route | What it shows | Calls |
+|---|---|---|---|
+| Overview | `/learned/overview` | on or off and why, record counts, the provider layer, and the components that are deferred (from discovery's `deferredSections`) | `status`, `ax_capabilities` |
+| Knowledge | `/learned/knowledge` | the derived records, paged with `list`; a record opens with its lineage. Every record is labelled *Derived (advisory)* or *Generated*, never as verified evidence | `list`, `show` |
+| Conflicts | `/learned/conflicts` | open and resolved conflicts; the admin grant records a resolution | `conflicts`, `resolve` |
+| Datasets | `/learned/datasets` | dataset manifests, the quality report and per-item evidence | dataset reads |
+| Training | `/learned/training` | jobs, progress and events; plan (a dry run), start and cancel with the admin grant | `train_status`, `train`, `train_cancel` |
+| Evaluations | `/learned/evaluations` | stored evaluations, read only | `evaluate` reads |
+
+While learned memory is off only the Overview is offered, and it says why;
+the other pages and their routes appear once the module is on, without a
+reload. A connection without the admin grant sees the read pages only; an
+admin action it tries is refused by the server and the page shows that
+refusal unchanged.
+
+### Switching it on in AX Admin
+
+The switches are rows of **Settings > Learned memory**, written by
+`ax_settings` (`action: "set"`) with the admin grant only; a context or write
+credential is refused with the same 403 over remote MCP and REST. The
+machine decides, so the switches are written to the server machine's
+`~/.ax/config.json`; the project rows can only switch learned memory or
+training off for one project.
+
+| Key | Label | Where | In AX Admin |
+|---|---|---|---|
+| `memoryProviders.enabled` | Memory provider layer | machine | switch |
+| `memoryProviders.providers.learned` | Learned memory | machine | switch |
+| `learnedMemory.training.enabled` | Training | machine | switch |
+| `memoryProviders.project.learned` | Allow learned memory in this project | project (off only) | switch |
+| `learnedMemory.training.project.enabled` | Allow training in this project | project (off only) | switch |
+| `learnedMemory.training.trainer.command`, `learnedMemory.training.trainer.workingDir`, `learnedMemory.training.baseModels` | Trainer command, Trainer working folder, Base models | machine | read only |
+| `learnedMemory.training.allowExternalTraining` | External training | machine | read only, never effective in this release |
+| `learnedMemory.training.maxMemoryMb`, `maxParallelJobs`, `maxWallSeconds`, `maxOutputBytes`, `cancelGraceSeconds` | Training limits | machine (a project may lower them) | read only |
+| `learnedMemory.knowledge.maxRecords`, `maxDatabaseBytes`, `invalidatedRetentionDays`, `batchSize` | Knowledge limits | machine | read only |
+| `learnedMemory.dataset.maxReflectionsPerBuild` | Reflections per dataset | machine | read only |
+
+The read-only rows are set in the machine config file only: nothing in AX
+Admin names a process for the server to run. The settings answer reports the
+gate itself in `status.modules.learnedMemory` (`enabled` and the reason), the
+same gate the knowledge code reads.
+
+### Admin log
+
+Every switch and every refused attempt leaves one row in the project's
+**admin log** (`ax_admin` `action: "log"`, CLI `ax admin log`, AX Admin
+**Activity > Admin log**; P13 plan decision 5). A row names the action, the
+setting keys and the caller, never a value: `settings.set` with
+`details.keys`, `settings.denied` with the action only. Learned-memory admin
+actions (`consolidate`, `resolve`, `dataset_build`, `train`, `train_cancel`,
+`evaluate`) are logged under `learned_memory.*` with the job, dataset or
+conflict id. The log holds the admin namespaces only (`settings`, `seeding`,
+`learned_memory`, `admin`); operational rows (plugin and server refusals,
+vault, sign-in) are in the security audit and never shown here. The call log
+(`ax_logs`) is separate and never holds these rows.
 
 ## Reflection datasets
 

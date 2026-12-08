@@ -81,7 +81,12 @@ use std::path::{Component, Path, PathBuf};
 /// - 2: P12-R05: the Learned Memory section and the REST text are generated
 ///   from the registry (action table, deferred operations, generic route).
 ///   An unmodified v1 block or file is refreshed; an edited one is kept.
-pub const INSTRUCTIONS_VERSION: u32 = 2;
+/// - 3: P13 (plan decision 10): the generated texts name the Learned Memory
+///   `list` action and the admin-only `ax_admin` (admin log and governance
+///   view; CLI `ax admin`, REST by the generic route), and the remote note
+///   counts one more admin tool. An unmodified v2 block or file is
+///   refreshed; an edited one is kept.
+pub const INSTRUCTIONS_VERSION: u32 = 3;
 
 const STAMP_PREFIX: &str = "<!-- ax:instructions v=";
 const STAMP_SHA: &str = " sha=";

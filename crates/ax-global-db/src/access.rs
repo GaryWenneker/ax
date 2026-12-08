@@ -1405,6 +1405,14 @@ pub async fn audit(
     Ok(())
 }
 
+/// The subject types of the AX administrative actions [`audit_list`] reads
+/// (P13 plan decision 5, P13-AC03): settings changes, seeding writes,
+/// learned-memory admin actions and the admin views, with their events
+/// `<subject>.<action>` and `<subject>.denied`. Rows of other subjects that
+/// also name a project (plugins, server, sign-in, vault folders, policy
+/// review) are operational and keep their own views.
+pub const ADMIN_LOG_SUBJECTS: [&str; 4] = ["settings", "seeding", "learned_memory", "admin"];
+
 /// Rows [`audit_list`] returns at most per page.
 pub const AUDIT_LIST_MAX: u32 = 200;
 /// Rows [`audit_list`] returns when the filter names no limit.
@@ -1457,10 +1465,13 @@ type AuditDbRow = (
     Option<String>,
 );
 
-/// The audit rows of one project, newest first, paged by row id (P13 plan
-/// decision 5). The project filter is in SQL: a row whose `details` has no
-/// `project`, or another one, is never read, so machine-level rows (access,
-/// sign-in without a project) and other projects' rows stay out. An empty
+/// The administrative audit rows of one project, newest first, paged by row
+/// id (P13 plan decision 5). The project filter is in SQL: a row whose
+/// `details` has no `project`, or another one, is never read, so
+/// machine-level rows (access, sign-in without a project) and other
+/// projects' rows stay out. Only rows of [`ADMIN_LOG_SUBJECTS`] whose event
+/// is in the subject's namespace (`<subject>.`) are read, also in SQL, so a
+/// page is never shortened by rows filtered out afterwards. An empty
 /// project id matches nothing.
 pub async fn audit_list(pool: &SqlitePool, filter: &AuditFilter) -> Result<AuditPage> {
     let limit = match filter.limit {
@@ -1481,6 +1492,8 @@ pub async fn audit_list(pool: &SqlitePool, filter: &AuditFilter) -> Result<Audit
                     THEN json_type(details, '$.project') = 'text'
                          AND json_extract(details, '$.project') = ?
                     ELSE 0 END
+           AND subject_type IN (?, ?, ?, ?)
+           AND substr(event_type, 1, length(subject_type) + 1) = subject_type || '.'
            AND (? IS NULL OR subject_type = ?)
            AND (? IS NULL OR event_type = ?)
            AND (? IS NULL OR id < ?)
@@ -1488,6 +1501,10 @@ pub async fn audit_list(pool: &SqlitePool, filter: &AuditFilter) -> Result<Audit
          LIMIT ?",
     )
     .bind(filter.project.as_str())
+    .bind(ADMIN_LOG_SUBJECTS[0])
+    .bind(ADMIN_LOG_SUBJECTS[1])
+    .bind(ADMIN_LOG_SUBJECTS[2])
+    .bind(ADMIN_LOG_SUBJECTS[3])
     .bind(filter.subject_type.as_deref())
     .bind(filter.subject_type.as_deref())
     .bind(filter.event_type.as_deref())
@@ -2252,6 +2269,28 @@ mod tests {
                 serde_json::json!({"project": "alpha", "keys": ["c"]}),
             ),
             ("odd", "settings", serde_json::json!({"project": ["alpha"]})),
+            // P13-AC03: operational rows that name the project stay out,
+            // and so does an event outside its subject's namespace.
+            (
+                "plugin.denied",
+                "plugin",
+                serde_json::json!({"project": "alpha", "action": "trust"}),
+            ),
+            (
+                "server.stopped",
+                "server",
+                serde_json::json!({"project": "alpha"}),
+            ),
+            (
+                "seeding.apply",
+                "policy_review",
+                serde_json::json!({"project": "alpha"}),
+            ),
+            (
+                "plugin.trusted",
+                "settings",
+                serde_json::json!({"project": "alpha"}),
+            ),
         ];
         for (event, subject, details) in &rows {
             audit(&pool, None, None, event, subject, "s", details)

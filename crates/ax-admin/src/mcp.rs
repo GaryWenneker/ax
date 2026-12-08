@@ -29,6 +29,12 @@ pub const ADMIN_CALL_TIMEOUT: Duration = Duration::from_secs(600);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
 /// The scope the remote server asks for on a tool that needs the admin grant.
 pub const ADMIN_SCOPE: &str = "ax:admin";
+/// Tools ax-admin calls although the server's `tools/list` does not offer
+/// them. Discovery (`ax_capabilities`, AX-SPEC-INTELLIGENCE-001 P12 decision
+/// 5) is answered for any project grant but kept out of `tools/list`, so the
+/// tool list stays the same; the server still decides who may call it, and
+/// an older server's refusal comes back as an error.
+pub const UNLISTED_CALLS: &[&str] = &["ax_capabilities"];
 
 /// Whether the server lists `tool` (one `tools/list` entry) as needing its
 /// admin grant: one of its security schemes, at the top level or in `_meta`,
@@ -512,12 +518,15 @@ impl Remote {
             .and_then(|tools| tools.iter().find(|tool| tool["name"] == name).cloned()))
     }
 
-    /// Calls a tool the server listed. A tool it did not list is refused here,
-    /// without a request to the server. How long it may take follows what the
-    /// server lists for it (see [`Limits::call_timeout`]).
+    /// Calls a tool the server listed, or one of [`UNLISTED_CALLS`]. Any other
+    /// tool it did not list is refused here, without a request to the server.
+    /// How long it may take follows what the server lists for it (see
+    /// [`Limits::call_timeout`]).
     pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, McpError> {
-        let Some(tool) = self.listed(name).await? else {
-            return Err(McpError::UnknownTool(name.to_owned()));
+        let tool = match self.listed(name).await? {
+            Some(tool) => tool,
+            None if UNLISTED_CALLS.contains(&name) => json!({ "name": name }),
+            None => return Err(McpError::UnknownTool(name.to_owned())),
         };
         let timeout = self.limits.call_timeout(&tool);
         self.rpc(

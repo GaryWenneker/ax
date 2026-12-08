@@ -89,8 +89,8 @@ fn mapping_text(entry: &Value) -> String {
 }
 
 /// The answer as text: the configuration, one line per capability (its
-/// detail when filtered), the parity operations and the deferred
-/// operations.
+/// detail when filtered), the parity operations, the deferred operations
+/// and the deferred admin sections (P13 plan decision 3).
 pub fn summary_text(answer: &Value) -> String {
     let mut out = String::new();
     let config = &answer["config"];
@@ -238,6 +238,25 @@ pub fn summary_text(answer: &Value) -> String {
             str_of(d, "reason")
         ));
     }
+    let sections = answer["deferredSections"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    if !sections.is_empty() {
+        out.push_str(&format!(
+            "\nDeferred sections ({}; not built, no page or command):\n",
+            sections.len()
+        ));
+    }
+    for section in sections {
+        out.push_str(&format!(
+            "  {:<22} {}: {} ({}; operations: {})\n",
+            str_of(section, "id"),
+            str_of(section, "step"),
+            str_of(section, "title"),
+            str_of(section, "reason"),
+            list_of(&section["operations"], ", ")
+        ));
+    }
     let unsupported = answer["unsupported"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
@@ -280,6 +299,31 @@ mod tests {
             assert!(text.contains(str_of(u, "action")));
         }
         assert!(text.contains("ax capabilities (cli surface)"), "{text}");
+    }
+
+    /// P13 plan decision 3: the text names every deferred admin section with
+    /// its step, as the JSON answer's `deferredSections` does.
+    #[test]
+    fn the_summary_names_every_deferred_section() {
+        let answer =
+            capabilities::build(&Facts::defaults(Surface::Cli), &Filter::default()).unwrap();
+        let text = summary_text(&answer);
+        let sections = answer["deferredSections"].as_array().unwrap();
+        // models_and_approval, evaluation_comparison, scheduling,
+        // learned_routing, benchmarks (ax_capability::DEFERRED_SECTIONS).
+        assert_eq!(sections.len(), 5);
+        assert!(
+            text.contains(&format!("Deferred sections ({};", sections.len())),
+            "{text}"
+        );
+        for section in sections {
+            let line = text
+                .lines()
+                .find(|line| line.trim_start().starts_with(str_of(section, "id")))
+                .unwrap_or_else(|| panic!("{}: {text}", str_of(section, "id")));
+            assert!(line.contains(str_of(section, "step")), "{line}");
+            assert!(line.contains(str_of(section, "title")), "{line}");
+        }
     }
 
     #[test]

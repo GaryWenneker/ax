@@ -116,6 +116,33 @@ the capabilities route and the dedicated REST routes of that project answer
 403 `prohibited`. Discovery over MCP reports REST as forbidden there. The
 MCP route is not affected.
 
+## Admin log and governance (`ax_admin`)
+
+`ax_admin` (P13 plan decisions 5 and 6) has no dedicated route: it is
+called on the generic route `/v1/projects/{project}/tools/ax_admin`, and
+only with the **admin grant** on the project. A context or write credential
+gets the same 403 `unauthorised` over REST as over remote MCP, and the
+refusal itself is written to the admin log (`admin.denied`). Both actions
+only read, so `GET` with query parameters runs them as well as `POST`:
+
+| Action | Arguments | Answer |
+|---|---|---|
+| `log` | `subjectType`, `event`, `before`, `limit` (1 to 200, default 50) | `rows`, newest first, and `next` (the `before` of the next page). The administrative actions of this project only: settings changes (the keys, never a value), seeding writes, learned-memory admin actions and refused admin calls. Operational rows (plugins, server, vault, sign-in) and the call log are never in it. |
+| `governance` | none | The project's governance state file named by `ax.json` `governance.stateFile`, read only: phases, owner decisions and warnings. Without the setting the answer is `disabled` (ADR-010). Pink Gate is always `PAUSED`, from code, whatever the file says. |
+
+Any other action is `invalid` (400); there is no write path. A filter that
+is not a lowercase name, or a `limit` or `before` below 1, is `invalid` as
+well. The CLI equivalents are `ax admin log` and `ax admin governance`.
+
+```bash
+curl -sS "$AX_BASE_URL/v1/projects/<project>/tools/ax_admin?action=log&event=settings.set&limit=20" \
+  -H "Authorization: Bearer $AX_TOKEN"
+```
+
+`ax_settings`, which switches learned memory and the other settings, is
+called the same way with the admin grant; see
+[Learned memory](LEARNED_MEMORY.md#ax-admin).
+
 ## Status codes
 
 A failed call on the generic route answers

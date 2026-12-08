@@ -1,0 +1,69 @@
+{
+ "round": "P13-R09",
+ "phase": "P13",
+ "step": "H (cross-crate tests and docs)",
+ "base": "4c67c1b2",
+ "status": "implemented, not built (OD-33)",
+ "agent_commits": [
+  "P13-R09: cross-crate tests and docs"
+ ],
+ "integrated": [],
+ "content": "Cross-crate tests for P13: four remote-MCP test binaries in ax-mcp (admin settings switch and refusal equivalence over MCP and REST with admin-log rows naming keys only; per-project admin-log isolation and separation from ax_logs and operational rows; governance MCP/REST equality, no write path, disabled without the setting; learned-memory list paging by a reader and prohibited while off), an ax-admin proxy test (discovery through the proxy, off then on end to end, a reader's admin action refused with the server message unchanged), an ax-cli binary test (ax admin log/governance, ax learned-memory list, exit codes) and a Playwright story that is written but not run (OD-35). Docs: LEARNED_MEMORY.md (list row and paging, AX Admin section, settings keys, admin log), REST.md (ax_admin over the generic route), docs/specs/ax-admin/SPEC.md (a note on the new pages, not a revision). Follow-ups: INSTRUCTIONS_VERSION 2 -> 3; the admin log restricted to the admin namespaces in SQL; ax capabilities text prints deferredSections; ax-admin may call ax_capabilities although tools/list does not offer it.",
+ "decided": {
+  "follow_up_1_goldens": "INSTRUCTIONS_VERSION raised to 3 (generated texts name list and ax_admin, decision 10); tests use the constant. docs/PARITY.md does not drift (PARITY_OPERATIONS, DEFERRED_OPERATIONS and parity.rs unchanged in P13) and is regenerated at the boundary anyway (decision 10); no test compares REST.md or LEARNED_MEMORY.md with a generator; no hard-coded tool counts found",
+  "follow_up_2_with_errors": "not applicable: invalid, unavailable and internal are COMMON_ERRORS, and per_capability_errors_extend_the_common_set forbids declaring common codes per tool; nothing changed",
+  "follow_up_3_admin_log_scope": "audit_list keeps subject_type in ADMIN_LOG_SUBJECTS (settings, seeding, learned_memory, admin) and an event in the subject's own namespace, in SQL, so a page is never short; tested in access.rs and p13_admin_log.rs",
+  "follow_up_4_tile_parser": "skipped: learnedTileFrom is module-private in overview.tsx (JSX), so node --test cannot import it, and a new test file needs the shared package.json test list",
+  "follow_up_5_deferred_sections_text": "ax capabilities text output prints a Deferred sections block (id, step, title, reason, operations); unit test the_summary_names_every_deferred_section",
+  "follow_up_6_capabilities_through_proxy": "the server answers ax_capabilities for any grant but never lists it, and ax-admin's Remote::call_tool refused unlisted tools (404 unknown_tool) without asking the server, so the R06 Overview could not read deferredSections. Fixed in ax-admin (UNLISTED_CALLS = [ax_capabilities]) rather than on the server, so tools/list stays unchanged; test discovery_goes_through_the_proxy_for_a_reader",
+  "ax_admin_spec_note": "added as a note after V21 that names AX-SPEC-INTELLIGENCE-001 as the agreement, not as a V-row revision of the approved ax-admin text",
+  "e2e_scope": "the Governance page is not in the story (the shared harness alpha has no governance.stateFile); job cancel is test.fixme (needs a stand-in trainer the harness lacks)"
+ },
+ "tests_added": [
+  "the_admin_grant_switches_learned_memory_on_and_the_log_names_the_keys_only (ax-mcp/tests/p13_admin_settings.rs) AC01 AC02 AC03",
+  "context_and_write_grants_cannot_switch_it_over_mcp_or_rest (p13_admin_settings.rs) AC02 AC03",
+  "admin_rows_of_one_project_never_appear_for_another (ax-mcp/tests/p13_admin_log.rs) AC02 AC03",
+  "the_admin_log_holds_admin_actions_and_no_operational_rows (p13_admin_log.rs) AC03",
+  "mcp_and_rest_give_the_same_governance_answer_with_pink_gate_paused (ax-mcp/tests/p13_governance.rs) AC06",
+  "the_governance_view_has_no_write_path (p13_governance.rs) AC06",
+  "without_the_setting_it_is_disabled_and_only_the_admin_grant_reads_it (p13_governance.rs) AC02 AC06",
+  "a_reader_pages_derived_records_and_is_refused_while_off (ax-mcp/tests/p13_learned_list.rs) AC01 AC02 AC04",
+  "discovery_goes_through_the_proxy_for_a_reader (ax-admin/tests/learned_memory.rs) AC05 AC07",
+  "the_admin_switches_learned_memory_on_and_the_reader_pages_its_records (ax-admin/tests/learned_memory.rs) AC01 AC02",
+  "admin_log_shows_the_admin_rows_of_one_project_only (ax-cli/tests/p13_admin_cli.rs) AC03",
+  "governance_is_disabled_without_the_setting_and_pink_gate_is_always_paused (p13_admin_cli.rs) AC06",
+  "learned_memory_list_is_prohibited_while_off_and_pages_once_on (p13_admin_cli.rs) AC01 AC04",
+  "the_summary_names_every_deferred_section (ax-cli capabilities_cmd.rs) AC07",
+  "e2e/learnedMemory.spec.ts (written, not run, OD-35): off state, switch on in Settings, a record with lineage and Derived (advisory), deferred parts from discovery, admin log row; cancel a job as test.fixme. AC01 AC02 AC03 AC04 AC05 AC07"
+ ],
+ "tests_changed": [
+  "audit_list_filters_by_project_and_pages_by_id (ax-global-db access.rs): operational and misfiled rows of the same project stay out"
+ ],
+ "for_next_rounds": {
+  "R10": "audit the UNLISTED_CALLS exception in ax-admin (one entry, ax_capabilities, read for any grant) and the admin-log SQL filter (namespace check); the e2e story is unrun and its first run is the owner's (owner question 7)",
+  "boundary": "regenerate docs/PARITY.md with AX_UPDATE_GOLDEN=1 (decision 10); run the four ax-mcp binaries, ax-admin learned_memory, ax-cli p13_admin_cli and the capabilities_cmd unit tests in plain, intelligence and orchestration builds; the e2e harness needs a stand-in trainer for the fixme test"
+ },
+ "files": [
+  "crates/ax-admin/src/mcp.rs",
+  "crates/ax-cli/src/commands/capabilities_cmd.rs",
+  "crates/ax-global-db/src/access.rs",
+  "crates/ax-policy/src/instructions/managed.rs",
+  "crates/ax-mcp/tests/p13_admin_settings.rs",
+  "crates/ax-mcp/tests/p13_admin_log.rs",
+  "crates/ax-mcp/tests/p13_governance.rs",
+  "crates/ax-mcp/tests/p13_learned_list.rs",
+  "crates/ax-admin/tests/learned_memory.rs",
+  "crates/ax-cli/tests/p13_admin_cli.rs",
+  "crates/ax-admin/web-ui/e2e/learnedMemory.spec.ts",
+  "docs/LEARNED_MEMORY.md",
+  "docs/REST.md",
+  "docs/specs/ax-admin/SPEC.md",
+  "specs/AX-SPEC-INTELLIGENCE-001/execution/rounds/P13-R09.json"
+ ],
+ "checks": {
+  "rustfmt": "rustfmt --check --edition 2021 on every changed or new Rust file: clean",
+  "static": "by reading: the new tests use no feature-gated code (no cfg needed); the ax-cli test contains isolated_home( as test_isolation.rs requires; nothing under crates/ax-web or crates/ax-desktop-client; no workflow change; SPEC.md, SPEC-AMENDMENTS.md and the plan unchanged"
+ },
+ "unverified": "no cargo, npm or node run (OD-33): compile, clippy, tsc and every test are unverified. Assumed from reading: answer shapes (status.modules.learnedMemory.enabled, records[].knowledge_id, list next/hidden/limit, governance pinkGate and warnings), REST GET parses a typed limit, an unknown ax_admin action answers 400 invalid over REST, json! with const keys, ax_remember over the ax-admin proxy for an admin key, and in the e2e that the CLI and the remote server share the sandbox home and alpha's store",
+ "builds_run": []
+}
