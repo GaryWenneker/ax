@@ -6,7 +6,7 @@ Spec: [SPEC.md](SPEC.md) (`agent-orchestration-overhaul`, draft). Audit: [AUDIT.
 
 | Phase | Plan (ax id) | Subject | Depends on | State |
 |---|---|---|---|---|
-| 01 | [PLAN-01](PLAN-01.md) (`aoo-plan-01`) | Audit and specification | none | delivered for review; AOO-01-08, -11 and -12 open |
+| 01 | [PLAN-01](PLAN-01.md) (`aoo-plan-01`) | Audit and specification | none | delivered; AOO-01-12 done (SPEC.md and PLAN-02 approved 2026-12-08); AOO-01-08 and -11 open |
 | 02 | [PLAN-02](PLAN-02.md) (`aoo-plan-02`) | Optional module, settings and gates | 01 | implemented; see [EVIDENCE-02](EVIDENCE-02.md); AOO-02-15 moved to phase 10 |
 | 03 | [PLAN-03](PLAN-03.md) (`aoo-plan-03`) | Service lifecycle and scheduler | 02 | done after 4 review rounds (the last had no findings); see [EVIDENCE-03](EVIDENCE-03.md). AOO-03-13 (Windows test) and -14 (supervisor-task restart) open. |
 | 04 | [PLAN-04](PLAN-04.md) (`aoo-plan-04`) | Unified agent registry | 03 | done, 6 rows open for the owner (see EVIDENCE-04) |
