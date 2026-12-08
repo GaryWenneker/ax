@@ -28,6 +28,33 @@ export function ago(ms: number | null, now = Date.now()): string {
 
 const SPEC_LIST = { action: 'list' };
 const EMPTY = {};
+const LEARNED_STATUS = { action: 'status' };
+
+/** What the Learned memory tile shows, from `ax_learned_memory` `status` (counts only). */
+interface LearnedTile {
+  enabled: boolean;
+  records: number | null;
+  eligible: number | null;
+  conflicts: number | null;
+  /** Why there is no store, when there is none. */
+  note: string | null;
+}
+
+/** The tile of a `status` answer, or null when it is not one. Every state comes from the server. */
+function learnedTileFrom(raw: unknown): LearnedTile | null {
+  const report = fields(raw);
+  const enabled = report.enabled;
+  if (typeof enabled !== 'boolean') return null;
+  const summary = report.summary === null || report.summary === undefined ? null : fields(report.summary);
+  const byStatus = summary ? Object.values(fields(summary.records_by_status ?? summary.recordsByStatus)) : [];
+  return {
+    enabled,
+    records: summary ? byStatus.reduce<number>((sum, n) => sum + (num(n) ?? 0), 0) : null,
+    eligible: summary ? num(summary.training_eligible ?? summary.trainingEligible) : null,
+    conflicts: summary ? num(summary.open_conflicts ?? summary.openConflicts) : null,
+    note: typeof report.note === 'string' && report.note.trim() ? report.note : null,
+  };
+}
 
 function PillarCard({ section, children, action, onAction, dim, index }: {
   section: SectionId;
@@ -73,6 +100,9 @@ export function OverviewPage({ tools, pages }: { tools: readonly Tool[]; pages: 
   // Same arguments as the Specs page, so both share one cached answer.
   const specList = useQuery('ax_specs', has('ax_specs') ? SPEC_LIST : null, { refreshMs: 60_000 });
   const specs = useMemo(() => specsFrom(specList.result?.structuredContent) ?? null, [specList.result]);
+  // The Learned memory tile (P13): `status` answers while learned memory is off too.
+  const learned = useQuery('ax_learned_memory', has('ax_learned_memory') ? LEARNED_STATUS : null, { refreshMs: 60_000 });
+  const learnedTile = useMemo(() => (learned.result && !learned.result.isError ? learnedTileFrom(learned.result.structuredContent) : null), [learned.result]);
   const sessions = useQuery('ax_sessions', has('ax_sessions') ? { action: 'list', limit: 50, offset: 0 } : null, { refreshMs: 60_000 });
   const memoryPage = useMemo(() => memoryPageFrom(memories.result?.structuredContent), [memories.result]);
   const sessionList = useMemo(() => sessionListFrom(sessions.result?.structuredContent), [sessions.result]);
@@ -169,6 +199,32 @@ export function OverviewPage({ tools, pages }: { tools: readonly Tool[]; pages: 
             {has('ax_logs') && failed > 0 && <Figure value={failed} label="failed" tone="danger" />}
           </div>
         </PillarCard>
+
+        {has('ax_learned_memory') && (
+          <article className={`pillar${learnedTile?.enabled ? '' : ' pillar--dim'}`} style={{ animationDelay: `${index++ * 70}ms` }} aria-label="Learned memory">
+            <h2 className="pillar-title"><Icon name="mortar-board" /> Learned memory</h2>
+            <p className="pillar-promise">Knowledge derived from your memories, advisory only, with its lineage.</p>
+            <div className="pillar-body">
+              {learnedTile === null ? (
+                <p className="pillar-note">{learned.result?.isError || learned.error ? 'The state of learned memory could not be read.' : 'Reading the state of learned memory…'}</p>
+              ) : (
+                <>
+                  <p className="pillar-note" role="status">{learnedTile.enabled ? 'On for this project.' : 'Off for this project.'}</p>
+                  {learnedTile.records !== null ? (
+                    <div className="figures">
+                      <Figure value={learnedTile.records} label="derived records" />
+                      <Figure value={learnedTile.eligible} label="training-eligible" />
+                      <Figure value={learnedTile.conflicts} label="open conflicts" {...(learnedTile.conflicts ? { tone: 'danger' as const } : {})} />
+                    </div>
+                  ) : learnedTile.note && <p className="pillar-note">{learnedTile.note}</p>}
+                </>
+              )}
+            </div>
+            {shows('learned-overview') && (
+              <button type="button" className="pillar-action mono" onClick={() => nav.go('learned-overview')}>→ Open learned memory</button>
+            )}
+          </article>
+        )}
       </div>
     </PageShell>
   );
