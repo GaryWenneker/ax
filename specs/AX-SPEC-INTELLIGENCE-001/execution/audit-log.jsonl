@@ -172,3 +172,4 @@
 {"ts":"2026-12-08T12:30:00Z","event":"round.integrated","round":"P13-R06..R08","commits":["e75c0ff7","d3758e57","0d34178e"]}
 {"ts":"2026-12-08T14:00:00Z","event":"audit.completed","round":"P13-R10","verdict":"PASS","audited":"78013893","findings":{"P3":1,"P4":3,"P5":2}}
 {"ts":"2026-12-08T14:00:00Z","event":"audit.completed","round":"P13-R10-spec-validation","verdict":"PASS","findings":{"P3":2,"P4":6}}
+{"ts":"2026-12-08T15:30:00Z","event":"round.integrated","round":"P13-C01..C02","commits":["1bc79931","ef39a5bd"]}
