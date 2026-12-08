@@ -187,3 +187,4 @@
 {"ts":"2026-12-08T23:50:00Z","event":"round.integrated","round":"P15-R01","commits":["99f6cea3"]}
 {"ts":"2026-12-09T00:40:00Z","event":"finding","source":"P15-R06","id":"P15-R06-F1","sev":"P3","status":"VERIFIED (orchestrator read smart_output.rs:134 and types.rs:63)","statement":"recall_metadata reads entry[\"memory\"] but MemoryMatch flattens memory, so lean ax_recall structuredContent has no ids","fix":"P15-C01 (existing crates are not edited in P15 rounds)"}
 {"ts":"2026-12-09T03:00:00Z","event":"round.integrated","round":"P15-R02..R09","note":"R09-F01 (PENDING hashes) already closed by R04 421502c4"}
+{"ts":"2026-12-09T05:00:00Z","event":"audit","round":"P15-R10","kinds":{"code":"FAIL (F01 P2)","spec":"PASS","security":"FAIL (S01, S02 P2)"},"commits":["259528d8","fe2decc9","94070dc4"],"next":"P15-C01"}
