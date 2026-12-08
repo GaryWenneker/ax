@@ -1,0 +1,47 @@
+[package]
+name = "ax-bench"
+version = "2026.3.0"
+license = "MIT"
+edition = "2021"
+publish = false
+description = "Development-only AX intelligence benchmark and release gates (spec P15 baseline under OD-26). Not shipped: no released crate depends on it, and it adds no agent capability."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ax-bench"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+## Deferred operations and sections for gate G6.
+ax-capability = { workspace = true }
+## Code-graph arm on the indexed fixture repository (`ax_core::Ax`).
+ax-core = { workspace = true }
+ax-db = { workspace = true }
+## In-process transports (local and remote MCP, REST) for parity (R06).
+## No features: the workspace entry disables ax-mcp's defaults.
+ax-mcp = { workspace = true }
+## Providers, routing, `bench::bm25_rank`, recall.
+ax-memory = { workspace = true }
+## `rss::process_rss_bytes` for resources (R07).
+ax-neural = { workspace = true }
+## The capability registry REST discovery is checked against (R06).
+ax-remote-client = { workspace = true }
+## The P08 evaluation contract: metrics, bootstrap CIs, SystemResult (R05, R09).
+ax-training = { workspace = true }
+ax-utils = { workspace = true }
+axum = "0.8"
+blake3 = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+## CPU seconds of the process (R07).
+sysinfo = "0.40"
+## The fixture is materialised in a temporary directory, never in a real store.
+tempfile = "3"
+tokio = { workspace = true }
+## `ServiceExt::oneshot` on the remote router (R06).
+tower = { version = "0.5", features = ["util"] }

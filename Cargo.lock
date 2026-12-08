@@ -614,6 +614,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "ax-bench"
+version = "2026.3.0"
+dependencies = [
+ "anyhow",
+ "ax-capability",
+ "ax-core",
+ "ax-db",
+ "ax-mcp",
+ "ax-memory",
+ "ax-neural",
+ "ax-remote-client",
+ "ax-training",
+ "ax-utils",
+ "axum",
+ "blake3",
+ "clap",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "ax-capability"
 version = "2026.3.0"
 dependencies = [

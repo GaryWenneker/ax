@@ -43,6 +43,7 @@ members = [
     "crates/ax-intelligence",
     "crates/ax-knowledge",
     "crates/ax-training",
+    "crates/ax-bench",
     "crates/ratatouille",
 ]
 resolver = "2"
