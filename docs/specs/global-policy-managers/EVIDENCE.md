@@ -2,7 +2,7 @@
 
 Spec: `docs/specs/global-policy-managers/SPEC.md`. Spec approval: **not obtained** (autonomous run; the owner has not reviewed the spec).
 
-Base: `origin/main` at `cb1eca5f`. All numbers below come from one final run on the rebased branch, 2026-12-09, macOS, own target directory.
+Base: `origin/main` at `89e98d36` (Release 2026.4.0). All numbers below come from one final run on the rebased branch, 2026-12-09, macOS, own target directory.
 
 ## Checks
 
@@ -31,7 +31,7 @@ Base: `origin/main` at `cb1eca5f`. All numbers below come from one final run on 
 - Tests were not written strictly before the code for every part; the mutation check above is the compensation.
 - `crates/ax-web/tests/dav_links.rs`: the request helper now sends requests as the person at this computer (loopback peer). Without it the existing global vault tests are refused by the new guard, which is the intended behaviour for a request with no known peer. No assertion was weakened.
 - `access_tool::tests::describe_...`: the expected number of scopes went from 9 to 10, because `admin:global-policy` is a new scope.
-- In an earlier full run, `access_is_managed_with_the_admin_grant_or_a_client_token_with_admin_scopes` (remote_admin) failed once. It passed in 10 repeated runs of that suite afterwards and in the final run. The cause was not found.
+- In an earlier full run (on base `cb1eca5f`), `access_is_managed_with_the_admin_grant_or_a_client_token_with_admin_scopes` (remote_admin) failed once. It passed in 10 repeated runs of that suite afterwards and in the final run. The cause was not found.
 - The docs picture was taken with only the new detail selected (`-g global-policy`), so the other pictures were not retaken. The harness needs a `timeout` command, which this Mac lacks; a small stand-in on `PATH` was used for that run only.
 - Not run: the existing browser stories of ax-admin other than the new one, the full site build, and the test suites of crates this change does not touch.
 
