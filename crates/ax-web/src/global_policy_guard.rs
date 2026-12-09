@@ -34,14 +34,16 @@ pub(crate) async fn require(
     headers: &HeaderMap,
     member: Option<&str>,
     what: &str,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>> {
     if let Some(member) = member {
         let pool = crate::global_pool::global_pool().await.map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Access database unavailable" })),
+            Box::new(
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": "Access database unavailable" })),
+                )
+                    .into_response(),
             )
-                .into_response()
         })?;
         // A database error must refuse, never allow.
         if access::may_manage_global_policy(&pool, member)
@@ -60,7 +62,7 @@ pub(crate) async fn require(
             &serde_json::json!({ "action": what, "via": "command-center" }),
         )
         .await;
-        return Err(forbidden(DENIED));
+        return Err(Box::new(forbidden(DENIED)));
     }
     // Nobody is signed in: sign-in is off, or the gate let a share token
     // through to the vault. A share token is not an identity, so only the
@@ -68,5 +70,5 @@ pub(crate) async fn require(
     if crate::local_owner::local_peer(headers) {
         return Ok(());
     }
-    Err(forbidden(NOT_LOCAL))
+    Err(Box::new(forbidden(NOT_LOCAL)))
 }

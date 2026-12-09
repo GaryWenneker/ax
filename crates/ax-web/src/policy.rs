@@ -555,7 +555,7 @@ async fn may_change_global(
     headers: &HeaderMap,
     extensions: &Extensions,
     what: &str,
-) -> Result<(), axum::response::Response> {
+) -> Result<(), Box<axum::response::Response>> {
     let member = crate::global_policy_guard::signed_in_member(extensions);
     crate::global_policy_guard::require(headers, member.as_deref(), what).await
 }
@@ -620,7 +620,7 @@ async fn relocate_policy(
     }
     // Both directions change what the global level holds.
     if let Err(refused) = may_change_global(&headers, &extensions, "relocate").await {
-        return refused;
+        return *refused;
     }
     let Some(kind) = policy_kind(&payload.kind) else {
         return err(StatusCode::BAD_REQUEST, "kind must be rule or skill");
@@ -741,7 +741,7 @@ async fn delete_policy_copy(
         return err(StatusCode::FORBIDDEN, "AX_WEB_READONLY=1");
     }
     if let Err(refused) = may_change_global(&headers, &extensions, "delete").await {
-        return refused;
+        return *refused;
     }
     let Some(kind) = policy_kind(&payload.kind) else {
         return err(StatusCode::BAD_REQUEST, "kind must be rule or skill");
@@ -864,7 +864,7 @@ async fn update_rule(
     }
     if q.is_global() {
         if let Err(refused) = may_change_global(&headers, &extensions, "save").await {
-            return refused;
+            return *refused;
         }
         let ws = hub.read().await;
         let root = ws.policy.store.project_root().to_path_buf();
@@ -1152,7 +1152,7 @@ async fn update_skill(
     }
     if q.is_global() {
         if let Err(refused) = may_change_global(&headers, &extensions, "save").await {
-            return refused;
+            return *refused;
         }
         let ws = hub.read().await;
         let root = ws.policy.store.project_root().to_path_buf();

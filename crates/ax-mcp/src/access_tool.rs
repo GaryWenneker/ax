@@ -771,7 +771,8 @@ mod tests {
                 out["roles"][4],
                 json!({"id":"readonly","label":"Read-only","description":"Query context and memory without changing data.","scopes":["memory:read","preflight:read","context:read","share:read"]})
             );
-            assert_eq!(out["scopes"].as_array().unwrap().len(), 9);
+            // The nine scopes of a role, plus admin:global-policy for owners and appointed managers.
+            assert_eq!(out["scopes"].as_array().unwrap().len(), 10);
             assert_eq!(out["clientTypes"].as_array().unwrap().len(), 5);
         }
         let only_nodes = Actor::client(&ClientPrincipal {

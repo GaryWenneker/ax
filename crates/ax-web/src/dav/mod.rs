@@ -58,7 +58,7 @@ fn prefix_router(hub: WebHub, prefix: &'static str) -> Router {
                     crate::global_policy_guard::require(req.headers(), member.as_deref(), "vault")
                         .await;
                 if let Err(refused) = allowed {
-                    return refused;
+                    return *refused;
                 }
             }
             dav.handle(req).await.map(Body::new).into_response()
