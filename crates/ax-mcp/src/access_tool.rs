@@ -299,7 +299,20 @@ async fn audit(
 
 async fn members(pool: &SqlitePool, text: &str) -> Result<Value, String> {
     let members = access::list_members(pool).await.map_err(failed)?;
-    Ok(json!({ "text": format!("{} {text}", members.len()), "members": members }))
+    // An appointment adds the scope admin:global-policy to what a member's
+    // clients may carry, so the list says who holds one.
+    let managers = access::list_global_policy_managers(pool)
+        .await
+        .map_err(failed)?;
+    let count = members.len();
+    let mut rows = serde_json::to_value(members).map_err(failed)?;
+    for row in rows.as_array_mut().into_iter().flatten() {
+        let appointed = managers
+            .iter()
+            .any(|manager| row["id"] == json!(manager.member_id));
+        row["global_policy_manager"] = json!(appointed);
+    }
+    Ok(json!({ "text": format!("{count} {text}"), "members": rows }))
 }
 
 async fn clients(pool: &SqlitePool, text: &str) -> Result<Value, String> {

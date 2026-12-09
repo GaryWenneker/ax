@@ -28,7 +28,9 @@ async fn team(dir: &tempfile::TempDir) -> SqlitePool {
 }
 
 async fn may(pool: &SqlitePool, member: &str) -> bool {
-    access::may_manage_global_policy(pool, member).await.unwrap()
+    access::may_manage_global_policy(pool, member)
+        .await
+        .unwrap()
 }
 
 fn scopes(list: &[&str]) -> Vec<String> {
@@ -53,13 +55,17 @@ async fn a1_a2_the_owner_holds_the_capability_and_nobody_else_does() {
 async fn a3_an_appointment_gives_the_capability_and_a_revoke_takes_it() {
     let dir = tempfile::tempdir().unwrap();
     let pool = team(&dir).await;
-    assert!(access::grant_global_policy_manager(&pool, "member", "owner")
-        .await
-        .unwrap());
+    assert!(
+        access::grant_global_policy_manager(&pool, "member", "owner")
+            .await
+            .unwrap()
+    );
     // A second appointment changes nothing.
-    assert!(!access::grant_global_policy_manager(&pool, "member", "owner")
-        .await
-        .unwrap());
+    assert!(
+        !access::grant_global_policy_manager(&pool, "member", "owner")
+            .await
+            .unwrap()
+    );
     assert!(may(&pool, "member").await);
     assert!(!may(&pool, "admin").await);
     let managers = access::list_global_policy_managers(&pool).await.unwrap();

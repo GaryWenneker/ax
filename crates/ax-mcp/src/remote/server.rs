@@ -796,19 +796,23 @@ async fn access_call(
     rpc(id, Ok(result))
 }
 
-/// Who calls `ax_global_policy`, and as what. Everybody who may connect
-/// reads; a client token changes with the `admin:global-policy` scope, which
-/// only an owner or an appointed manager can carry; the project admin grant
-/// has an owner's rights, as for `ax_access`.
+/// Who is offered `ax_global_policy`, and as what. The project admin grant
+/// has an owner's rights, as for `ax_access`. A client token changes with the
+/// `admin:global-policy` scope, which only an owner or an appointed manager
+/// can carry; a client token with another admin scope reads. Every other
+/// credential reads global rules and skills where it always did (`ax_rules`,
+/// `ax_skill`) and is not offered this tool.
 fn global_policy_actor(
     principal: &Principal,
     client: Option<&ax_global_db::access::ClientPrincipal>,
     admin: bool,
-) -> super::global_policy::Actor {
+) -> Option<super::global_policy::Actor> {
     match client {
-        Some(client) => super::global_policy::Actor::client(client),
-        None if admin => super::global_policy::Actor::project_admin(principal.id.clone()),
-        None => super::global_policy::Actor::reader(principal.id.clone()),
+        Some(client) => {
+            let actor = super::global_policy::Actor::client(client);
+            (actor.manage || crate::access_tool::Actor::client(client).any()).then_some(actor)
+        }
+        None => admin.then(|| super::global_policy::Actor::project_admin(principal.id.clone())),
     }
 }
 
@@ -1909,7 +1913,7 @@ fn client_tool_permitted(
     let scope = match name {
         // Decided by `access_actor`: the admin:* scopes, not a context scope.
         "ax_access" => return true,
-        // Decided by `global_policy_actor`: reading is open, a change needs its own scope.
+        // Decided by `global_policy_actor`: its own scope, or another admin scope to read.
         "ax_global_policy" => return true,
         // Decided by `api_keys_caller`.
         "ax_api_keys" => return true,
@@ -2156,6 +2160,9 @@ async fn post_request(
             return access_call(request.id, &actor, &args).await;
         }
         if name == "ax_global_policy" {
+            let Some(actor) = global_policy_actor(&principal, client.as_ref(), admin) else {
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            };
             if !args.is_object() {
                 return rpc(
                     request.id,
@@ -2171,7 +2178,6 @@ async fn post_request(
                     )),
                 );
             }
-            let actor = global_policy_actor(&principal, client.as_ref(), admin);
             return global_policy_call(request.id, actor, args).await;
         }
         if name == "ax_api_keys" {
@@ -3129,8 +3135,9 @@ fn rewrite_tool_list(
         if access_actor(principal, client, admin).is_some() {
             tools.push(crate::access_tool::definition());
         }
-        // Offered to every credential: all read, and the tool itself refuses a change.
-        tools.push(super::global_policy::definition());
+        if global_policy_actor(principal, client, admin).is_some() {
+            tools.push(super::global_policy::definition());
+        }
         if api_keys_caller(principal, client, project, admin).is_some() {
             tools.push(super::api_keys::definition());
         }
@@ -3169,6 +3176,7 @@ fn rewrite_tool_list(
                 || matches!(
                     name.as_str(),
                     "ax_access"
+                        | "ax_global_policy"
                         | "ax_api_keys"
                         | "ax_replication"
                         | "ax_knowledge_export"

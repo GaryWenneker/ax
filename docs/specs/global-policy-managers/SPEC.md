@@ -47,7 +47,7 @@ The owner wants them managed by the owner or by people the owner appoints, and w
 
 ### B. Remote MCP tool `ax_global_policy` (what ax-admin calls)
 
-- B1 `describe`, `list`, `get` and `managers.list` answer for every credential that may connect.
+- B1 The tool is offered (listed and callable) to the project admin grant, to a client token whose effective scopes hold `admin:global-policy`, and to a client token with another admin scope. For those, `describe`, `list`, `get` and `managers.list` answer. Every other credential is not offered it (HTTP 403 "Tool is unavailable remotely", as for the other management tools; existing acceptance E1/E9 of docs/specs/ax-admin stay true) and keeps reading global rules and skills through `ax_rules` and `ax_skill`.
 - B2 `save` and `delete` succeed for: the project admin grant; an owner's token with the scope; a manager's token with the scope.
 - B3 `save` and `delete` are refused for: a token without the scope (also an owner's); a non-manager's token. The answer is an error that names the capability, nothing is written, and `authorization.denied` is audited.
 - B4 `managers.grant` and `managers.revoke` succeed only for an owner (owner token with the scope, or the project admin grant). A manager's token is refused and audited.
@@ -60,7 +60,7 @@ The owner wants them managed by the owner or by people the owner appoints, and w
 
 - C1 With web sign-in off, the person at this computer changes global items as before (zero configuration).
 - C2 With web sign-in on, an owner and an appointed manager change global items; any other signed-in member gets `403` with a message that names the capability; nothing is written; `authorization.denied` is audited.
-- C3 With web sign-in off, a request that did not come from this computer (share link through a tunnel or LAN) gets `403` on a global write.
+- C3 A request without a signed-in member (sign-in off, or a share token on the vault while sign-in is on) changes global items only when it comes from this computer itself: a share link through a tunnel or the LAN gets `403` on a global write.
 - C4 The guarded writes: `PUT /api/policy/rules/{id}?origin=global`, `PUT /api/policy/skills/{name}?origin=global`, `POST /api/policy/relocate` (both directions), `POST /api/policy/copies/delete`, and WebDAV writes, deletes and moves of pages in the global rules and skills folders.
 - C5 `GET /api/access/global-policy` reports the managers and whether the caller is an owner; `PUT /api/access/global-policy/{member}` and `DELETE` of the same appoint and revoke, for an owner only.
 

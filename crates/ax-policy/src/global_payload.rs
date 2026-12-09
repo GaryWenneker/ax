@@ -91,9 +91,7 @@ pub fn payload_to_rule(v: &Value) -> Result<(RuleFrontmatter, String), String> {
     ))
 }
 
-pub fn payload_to_skill(
-    v: &Value,
-) -> Result<(SkillFrontmatter, String), String> {
+pub fn payload_to_skill(v: &Value) -> Result<(SkillFrontmatter, String), String> {
     let body = v
         .get("body")
         .and_then(|x| x.as_str())

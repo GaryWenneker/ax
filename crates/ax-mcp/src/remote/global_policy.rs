@@ -2,9 +2,10 @@
 //! level, which apply to every project of this machine, and who may change
 //! them (docs/specs/global-policy-managers/SPEC.md).
 //!
-//! Everybody who may connect reads them. Changing one needs the capability:
-//! an owner has it, and so has a member an owner appointed. Only an owner
-//! appoints. The data and its rules live in `ax_global_db::access` and
+//! Changing one needs the capability: an owner has it, and so has a member an
+//! owner appointed. Only an owner appoints. A credential that administers
+//! something else on the machine is offered the tool to read; every other
+//! credential keeps reading them through `ax_rules` and `ax_skill`. The data and its rules live in `ax_global_db::access` and
 //! `ax_global_db::policy`; this module adds who may call what, the shape of
 //! the answers and the audit trail.
 
@@ -65,7 +66,7 @@ impl Actor {
         }
     }
 
-    /// Any other credential that may connect: it reads.
+    /// A credential that is offered the tool without the capability: it reads.
     pub fn reader(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
@@ -80,7 +81,7 @@ impl Actor {
 pub fn definition() -> Value {
     json!({
         "name": "ax_global_policy",
-        "description": "Remote MCP only. The rules and skills of the global level: they apply to every project of this machine, not only this one. describe (default) says what this credential may do. list and get read them. save creates or replaces one and delete removes it from the global level; both need an owner or a global policy manager that an owner appointed (a client token also needs the scope admin:global-policy). managers.list shows the appointed managers; managers.grant and managers.revoke take a member_id and are for an owner only.",
+        "description": "Remote MCP only, for a credential with the admin grant or a client token with an admin scope. The rules and skills of the global level: they apply to every project of this machine, not only this one. describe (default) says what this credential may do. list and get read them. save creates or replaces one and delete removes it from the global level; both need an owner or a global policy manager that an owner appointed (a client token also needs the scope admin:global-policy). managers.list shows the appointed managers; managers.grant and managers.revoke take a member_id and are for an owner only.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -318,7 +319,12 @@ async fn refuse(
 }
 
 /// The save may only replace the version the caller read.
-async fn expect_version(pool: &SqlitePool, kind: Kind, id: &str, args: &Value) -> Result<(), String> {
+async fn expect_version(
+    pool: &SqlitePool,
+    kind: Kind,
+    id: &str,
+    args: &Value,
+) -> Result<(), String> {
     let expected = match args.get("expected_version") {
         None | Some(Value::Null) => return Ok(()),
         Some(value) => value
@@ -335,7 +341,12 @@ async fn expect_version(pool: &SqlitePool, kind: Kind, id: &str, args: &Value) -
     Ok(())
 }
 
-async fn save(pool: &SqlitePool, home: &Path, actor: &Actor, args: &Value) -> Result<Value, String> {
+async fn save(
+    pool: &SqlitePool,
+    home: &Path,
+    actor: &Actor,
+    args: &Value,
+) -> Result<Value, String> {
     let kind = kind_of(args, true)?.ok_or("kind must be rule or skill")?;
     let (policy_kind, label) = kinds(kind);
     let item = args.get("item").ok_or("item is required")?;
@@ -363,8 +374,7 @@ async fn save(pool: &SqlitePool, home: &Path, actor: &Actor, args: &Value) -> Re
             let fm: ax_policy::RuleFrontmatter =
                 serde_json::from_value(fm).map_err(|e| format!("invalid frontmatter: {e}"))?;
             let raw = ax_policy::serialize_rule(&fm, &body);
-            let doc =
-                ax_policy::parse_rule_file(Path::new("global.mdc"), &raw).map_err(invalid)?;
+            let doc = ax_policy::parse_rule_file(Path::new("global.mdc"), &raw).map_err(invalid)?;
             Parsed::Rule(doc.frontmatter, doc.body)
         }
         Kind::Skill => {
@@ -661,7 +671,9 @@ mod tests {
     async fn b1_every_credential_reads() {
         let fx = fixture().await;
         let admin = Actor::project_admin("key:ops");
-        call(&fx, &admin, rule("be-kind", "Be kind.")).await.unwrap();
+        call(&fx, &admin, rule("be-kind", "Be kind."))
+            .await
+            .unwrap();
         for actor in [
             Actor::reader("key:reader"),
             token_actor(&fx, "member", &["memory:read"]).await,
@@ -671,7 +683,9 @@ mod tests {
             assert_eq!(described["can"]["manage"], false);
             assert_eq!(described["can"]["appoint"], false);
             assert!(described["reason"].as_str().unwrap().contains("owner"));
-            let listed = call(&fx, &actor, json!({ "action": "list" })).await.unwrap();
+            let listed = call(&fx, &actor, json!({ "action": "list" }))
+                .await
+                .unwrap();
             assert_eq!(listed["items"][0]["id"], "be-kind");
             assert_eq!(listed["items"][0]["frontmatter"]["level"], "WARNING");
             let got = call(
@@ -846,14 +860,19 @@ mod tests {
         .await
         .unwrap();
 
-        let updated = call(&fx, &actor, rule("existing", "New text.")).await.unwrap();
+        let updated = call(&fx, &actor, rule("existing", "New text."))
+            .await
+            .unwrap();
         assert_eq!(updated["change"], "updated");
         assert_eq!(updated["version"], 2);
         let created = call(&fx, &actor, rule("fresh", "Fresh.")).await.unwrap();
         assert_eq!(created["change"], "created");
         assert_eq!(created["item"]["frontmatter"]["scope"], "company");
         let made = call(&fx, &actor, skill("how-to", "Steps.")).await.unwrap();
-        assert_eq!(made["item"]["frontmatter"]["description"], "What it is for.");
+        assert_eq!(
+            made["item"]["frontmatter"]["description"],
+            "What it is for."
+        );
         // The same text again writes nothing and audits nothing.
         let again = call(&fx, &actor, rule("fresh", "Fresh.")).await.unwrap();
         assert_eq!(again["change"], "unchanged");
@@ -917,10 +936,16 @@ mod tests {
             .await
             .unwrap();
         }
-        call(&fx, &actor, skill("how-to", "SECRET-BODY")).await.unwrap();
-        call(&fx, &actor, rule("twice", "SECRET-BODY longer than both copies."))
+        call(&fx, &actor, skill("how-to", "SECRET-BODY"))
             .await
             .unwrap();
+        call(
+            &fx,
+            &actor,
+            rule("twice", "SECRET-BODY longer than both copies."),
+        )
+        .await
+        .unwrap();
         let gone = call(
             &fx,
             &actor,
@@ -963,7 +988,10 @@ mod tests {
             ]
         );
         for row in &rows {
-            assert!(row.3.contains("key:ops") && row.3.contains("remote-mcp"), "{row:?}");
+            assert!(
+                row.3.contains("key:ops") && row.3.contains("remote-mcp"),
+                "{row:?}"
+            );
             assert!(!row.3.contains("SECRET-BODY"), "{row:?}");
         }
         assert_eq!(rows[2].1, "global_rule");
