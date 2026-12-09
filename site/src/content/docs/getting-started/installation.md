@@ -53,6 +53,7 @@ brew upgrade garywenneker/ax/ax
 The formula installs the same release archive as `install-slim.sh`, checked against its checksum, in Homebrew's own prefix (`/opt/homebrew/bin` on Apple silicon, `/usr/local/bin` on Intel Macs, `/home/linuxbrew/.linuxbrew/bin` on Linux); `brew uninstall ax` removes it. Each release updates the tap automatically. Use one way to install per machine: Homebrew or `install-slim.sh`. An `ax` the installer put in `~/.local/bin` comes first on `PATH` when that folder is listed first; `which -a ax` shows every `ax` on `PATH`.
 
 - **Windows**: `install-slim.ps1` in PowerShell installs the Windows program. See [Windows](/guides/headless-ax/#windows).
+- **Windows with device policy** (a company laptop with application control, a proxy or a restricted PowerShell): the installers need no administrator rights. See [A managed Windows computer](/guides/headless-ax/#a-managed-windows-computer) for what they need, what policy can block, and how to install by hand.
 - **WSL2**: to run ax inside WSL, run the shell installer in your WSL2 Linux terminal. See [WSL2](/guides/headless-ax/#wsl2-on-windows).
 - **macOS**: `~/.local/bin` is not on `PATH` by default. See [macOS](/guides/headless-ax/#macos).
 
@@ -101,6 +102,8 @@ With Homebrew on macOS and Linux:
 ```bash
 brew install garywenneker/ax/ax-admin
 ```
+
+On a Windows computer with device policy, see [ax-admin on a managed Windows computer](/guides/remote-admin/#a-managed-windows-computer).
 
 `ax-admin` connects to an Ax through its remote MCP address, so that Ax must run `ax mcp remote serve`. See [ax-admin](/guides/remote-admin/) for installer options, the connect screen and the pages, and [Remote MCP](/guides/remote-mcp/) for the server side.
 
@@ -191,7 +194,7 @@ ax init
 
 Do this again in every other directory where you want ax. You do not run `ax init --all`.
 
-`ax init` creates `.ax/` (SQLite index + lock file) and runs a full index in one step. It also scaffolds `.ax/policy/rules/` and `.ax/policy/skills/` for the [policy engine](/guides/policy-engine/). It asks which stacks and which IDEs to set up. Both choices are saved in `ax.json` and pre-checked on the next run. Unchecking an IDE you chose before removes ax from it. See [`ax init`](/reference/cli/#ax-init-path) for details.
+`ax init` creates `.ax/` (SQLite index + lock file) and runs a full index in one step. It also creates `.agents/rules/` and `.agents/skills/` with the default rules and skills of the [policy engine](/guides/policy-engine/). It asks which stacks and which IDEs to set up. Both choices are saved in `ax.json` and pre-checked on the next run. Unchecking an IDE you chose before removes ax from it. See [`ax init`](/reference/cli/#ax-init-path) for details.
 
 ## Supported platforms
 
@@ -291,7 +294,11 @@ ax-admin version
 `ax version` ends in `(headless)`. Neither program updates itself: run its installer again to upgrade. To install a specific release, pass `--version` (`-Version` in PowerShell) or set `AX_VERSION`:
 
 ```bash
-curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v10.1.4
+curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v2026.1.0
+```
+
+```powershell
+$env:AX_VERSION = 'v2026.1.0'; irm https://getax.wenneker.io/install-slim.ps1 | iex
 ```
 
 ## Build ax yourself

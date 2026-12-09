@@ -205,18 +205,21 @@ MCP graph calls log estimated context-token savings in **`~/.ax/usage.db`**. Que
 
 ## Policy rules and skills
 
-ax stores agent instructions under `.ax/policy/`:
+ax stores agent instructions in the project's agents folder, `.agents/` unless `policy.agentsDir` in `ax.json` names another folder:
 
 | Path | Format |
 |---|---|
-| `.ax/policy/rules/*.mdc` | YAML frontmatter + markdown rule body |
-| `.ax/policy/skills/*/SKILL.md` | YAML frontmatter + skill workflow |
+| `.agents/rules/*.mdc` | YAML frontmatter + markdown rule body |
+| `.agents/skills/*/SKILL.md` | YAML frontmatter + skill workflow |
+| `.agents/agents/*.md` | An agent definition: name, description, model, tools and instructions |
 
-Run `ax policy index` after editing policy files (or let `ax init` / `ax sync` re-index automatically). List what is indexed with [`ax policy rules`](/reference/cli/#ax-policy-rules-path) and [`ax policy skills`](/reference/cli/#ax-policy-skills-path), and test which rules a prompt matches with [`ax policy match`](/reference/cli/#ax-policy-match-prompt-path). In [ax-admin](/guides/remote-admin/) the **Rules** and **Skills** pages browse them; it has no rule or skill editor, so you edit the files in your own editor.
+Rules and skills in `.ax/policy/rules/` and `.ax/policy/skills/`, where older versions kept them, are still indexed.
+
+Run `ax policy index` after editing policy files (or let `ax init` / `ax sync` re-index automatically). List what is indexed with [`ax policy rules`](/reference/cli/#ax-policy-rules-path) and [`ax policy skills`](/reference/cli/#ax-policy-skills-path), and test which rules a prompt matches with [`ax policy match`](/reference/cli/#ax-policy-match-prompt-path). In [ax-admin](/guides/remote-admin/#rules-and-skills) the **Rules** and **Skills** pages browse them, and with the admin grant they also create, edit, switch off and delete the project's rules and skills.
 
 ### Policy storage mode
 
-Policy can live in **files** (`.ax/policy/` on disk) or **database** (`ax.db` tables). Set per project in `ax.json` or globally in `~/.ax/config.json`:
+Policy can live in **files** (the agents folder on disk) or **database** (`ax.db` tables). Set per project in `ax.json` or globally in `~/.ax/config.json`:
 
 ```json
 {

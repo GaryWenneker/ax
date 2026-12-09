@@ -127,7 +127,7 @@ A read that ax-admin makes with an admin-grant credential (the client names itse
 
 ## Policy tools
 
-When `.ax/policy/` contains indexed rules or skills, the server also exposes:
+When the project has indexed rules or skills (from `.agents/`, or the older `.ax/policy/`), the server also exposes:
 
 | Tool | Purpose |
 |---|---|

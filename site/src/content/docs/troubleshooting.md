@@ -119,6 +119,17 @@ curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v2026.
 
 The newest version is listed on [GitHub Releases](https://github.com/GaryWenneker/ax/releases/latest).
 
+## Windows: the install command is not allowed, or stops in constrained language mode
+
+On a managed computer, policy can refuse `irm … | iex`, refuse unsigned script files, or run PowerShell in constrained language mode, where the installer stops with "Method invocation is supported only on core types in this language mode". Nothing is installed in that case. Check the session:
+
+```powershell
+$ExecutionContext.SessionState.LanguageMode
+Get-ExecutionPolicy -List
+```
+
+[A managed Windows computer](/guides/headless-ax/#a-managed-windows-computer) shows how to run the downloaded script file, and how to install `ax` by hand with built-in cmdlets, checked against `SHA256SUMS`; [the same for ax-admin](/guides/remote-admin/#a-managed-windows-computer).
+
 ## Windows: "Access is denied" during install
 
 `install-slim.ps1` and `install-admin.ps1` run the downloaded program once (`version`) before they replace the installed one. They do that inside their install folder (`%LOCALAPPDATA%\ax-slim` or `%LOCALAPPDATA%\ax-admin`), not in `%TEMP%`, because device policy on managed computers (AppLocker, App Control for Business, attack surface reduction rules or the antivirus) often blocks programs in the temp folder.
