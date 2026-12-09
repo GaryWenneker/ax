@@ -10,7 +10,7 @@ use ax_policy::{
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
-    http::{header, StatusCode},
+    http::{header, Extensions, HeaderMap, StatusCode},
     response::{IntoResponse, Json},
     routing::{get, patch, post},
     Router,
@@ -549,6 +549,17 @@ pub(crate) use ax_policy::global_payload::{
     payload_to_rule, payload_to_skill, rule_doc_from_parts, skill_doc_from_parts,
 };
 
+/// See [`crate::global_policy_guard`]: an owner, an appointed manager, or
+/// (with web sign-in off) the person at this computer.
+async fn may_change_global(
+    headers: &HeaderMap,
+    extensions: &Extensions,
+    what: &str,
+) -> Result<(), axum::response::Response> {
+    let member = crate::global_policy_guard::signed_in_member(extensions);
+    crate::global_policy_guard::require(headers, member.as_deref(), what).await
+}
+
 pub(crate) async fn open_global_pool(
     root: &std::path::Path,
     project_id: Option<i64>,
@@ -599,11 +610,17 @@ async fn delete_local_policy(
 /// fails, the first is undone, so the item never ends up in both places.
 async fn relocate_policy(
     State(hub): State<WebHub>,
+    headers: HeaderMap,
+    extensions: Extensions,
     Json(payload): Json<RelocatePayload>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     use ax_global_db::policy as gp;
     if hub.readonly {
         return err(StatusCode::FORBIDDEN, "AX_WEB_READONLY=1");
+    }
+    // Both directions change what the global level holds.
+    if let Err(refused) = may_change_global(&headers, &extensions, "relocate").await {
+        return refused;
     }
     let Some(kind) = policy_kind(&payload.kind) else {
         return err(StatusCode::BAD_REQUEST, "kind must be rule or skill");
@@ -716,10 +733,15 @@ async fn relocate_policy(
 
 async fn delete_policy_copy(
     State(hub): State<WebHub>,
+    headers: HeaderMap,
+    extensions: Extensions,
     Json(payload): Json<RelocatePayload>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     if hub.readonly {
         return err(StatusCode::FORBIDDEN, "AX_WEB_READONLY=1");
+    }
+    if let Err(refused) = may_change_global(&headers, &extensions, "delete").await {
+        return refused;
     }
     let Some(kind) = policy_kind(&payload.kind) else {
         return err(StatusCode::BAD_REQUEST, "kind must be rule or skill");
@@ -833,12 +855,17 @@ async fn update_rule(
     State(hub): State<WebHub>,
     Path(id): Path<String>,
     Query(q): Query<OriginQuery>,
+    headers: HeaderMap,
+    extensions: Extensions,
     Json(payload): Json<RulePayload>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     if hub.readonly {
         return err(StatusCode::FORBIDDEN, "AX_WEB_READONLY=1");
     }
     if q.is_global() {
+        if let Err(refused) = may_change_global(&headers, &extensions, "save").await {
+            return refused;
+        }
         let ws = hub.read().await;
         let root = ws.policy.store.project_root().to_path_buf();
         drop(ws);
@@ -1113,8 +1140,10 @@ async fn update_skill(
     State(hub): State<WebHub>,
     Path(name): Path<String>,
     Query(q): Query<OriginQuery>,
+    headers: HeaderMap,
+    extensions: Extensions,
     Json(payload): Json<SkillPayload>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     if hub.readonly {
         return err(StatusCode::FORBIDDEN, "AX_WEB_READONLY=1");
     }
@@ -1122,6 +1151,9 @@ async fn update_skill(
         return err(StatusCode::BAD_REQUEST, "name mismatch");
     }
     if q.is_global() {
+        if let Err(refused) = may_change_global(&headers, &extensions, "save").await {
+            return refused;
+        }
         let ws = hub.read().await;
         let root = ws.policy.store.project_root().to_path_buf();
         drop(ws);
