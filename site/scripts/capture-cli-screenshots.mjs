@@ -1,0 +1,142 @@
+/**
+ * Terminal pictures of ax commands for the documentation (site/public/screenshots/cli-*.png).
+ *
+ *   AX_BIN=target-dev/headless/debug/ax node site/scripts/capture-cli-screenshots.mjs
+ *   AX_SHOTS=cli-status.png,cli-explore.png AX_BIN=… node site/scripts/capture-cli-screenshots.mjs
+ *
+ * Every command really runs, against a copy of scripts/sample-project in a temp folder with
+ * its own HOME, so a picture shows the output of this build and nothing of a real project.
+ * The output is drawn as text in a terminal window, in the site's colors (near-black ground,
+ * Cursor frost accent), and photographed with puppeteer.
+ */
+import { execFileSync, spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const outDir = path.resolve(here, '../public/screenshots');
+const axBin = process.env.AX_BIN ? path.resolve(process.env.AX_BIN) : '';
+if (!axBin) throw new Error('AX_BIN is not set: the path of the ax binary to photograph');
+const only = (process.env.AX_SHOTS || '').split(',').map((name) => name.trim()).filter(Boolean);
+
+const work = mkdtempSync(path.join(os.tmpdir(), 'ax-cli-shots-'));
+const home = path.join(work, 'home');
+const project = path.join(work, 'billing');
+mkdirSync(home);
+cpSync(path.join(here, 'sample-project'), project, { recursive: true });
+const env = {
+  PATH: `${path.dirname(axBin)}:${process.env.PATH}`, HOME: home, AX_TELEMETRY: '0', DO_NOT_TRACK: '1',
+  AX_USAGE_DB: path.join(home, 'usage.db'), NO_COLOR: '1', TERM: 'dumb',
+  GIT_AUTHOR_NAME: 'Ax docs', GIT_AUTHOR_EMAIL: 'docs@example.invalid',
+  GIT_COMMITTER_NAME: 'Ax docs', GIT_COMMITTER_EMAIL: 'docs@example.invalid',
+};
+
+/** Runs ax in the sample project and returns what it printed, with the temp paths shortened. */
+function ax(args, { check = true } = {}) {
+  const result = spawnSync(axBin, args, { cwd: project, env, encoding: 'utf8', input: '', timeout: 180_000 });
+  if (check && result.status !== 0) throw new Error(`ax ${args.join(' ')} failed (${result.status}): ${result.stderr}`);
+  return `${result.stdout}${result.stderr}`
+    .replace(/\x1b\[[0-9;]*m/g, '')
+    .replaceAll(project, '~/billing').replaceAll(home, '~')
+    .trimEnd();
+}
+
+execFileSync('git', ['init', '-q', '.'], { cwd: project, env });
+ax(['init', '.', '--profile', 'full']);
+writeFileSync(path.join(work, 'reviewer.yaml'), 'id: reviewer\nname: reviewer\ndescription: Reviews a change against the approved spec\nvendor: claude\n');
+writeFileSync(path.join(work, 'nightly.json'), JSON.stringify({
+  id: 'nightly-review', agent: 'reviewer', trigger: { kind: 'cron', expression: '30 2 * * *' },
+  timezone: 'Europe/Amsterdam', overlap: 'skip', missed: 'skip', prompt: 'Review what changed today',
+}));
+
+/**
+ * One picture: the commands typed, in order. `show` limits the output lines drawn for a command;
+ * what is cut is said in the picture. `quiet` runs a command without drawing it.
+ */
+const SHOTS = [
+  { name: 'cli-version-doctor.png', title: 'ax version, ax doctor', steps: [{ args: ['version'] }, { args: ['doctor'] }] },
+  { name: 'cli-status.png', title: 'ax status', steps: [{ args: ['status'] }] },
+  { name: 'cli-files.png', title: 'ax files', steps: [{ args: ['files'] }] },
+  { name: 'cli-explore.png', title: 'ax explore', steps: [{ args: ['explore', 'how is a payment recorded in the ledger'], show: 34 }] },
+  { name: 'cli-insights.png', title: 'ax insights', steps: [{ args: ['insights'], show: 30 }] },
+  {
+    name: 'cli-memory.png', title: 'ax remember, ax recall',
+    steps: [
+      { args: ['remember', 'Invoices are charged in cents, never in floating point euros', '--trigger', 'money-in-cents'] },
+      { args: ['recall', '--cue', 'money-in-cents'] },
+    ],
+  },
+  { name: 'cli-policy-rules.png', title: 'ax policy rules', steps: [{ args: ['policy', 'rules'], show: 18 }] },
+  { name: 'cli-policy-skills.png', title: 'ax policy skills', steps: [{ args: ['policy', 'skills'], show: 18 }] },
+  { name: 'cli-tool-list.png', title: 'ax tool --list', steps: [{ args: ['tool', '--list'], show: 22 }] },
+  {
+    name: 'cli-agents.png', title: 'ax agent, ax schedule',
+    steps: [
+      { args: ['settings', 'set', 'orchestration.enabled=true', 'orchestration.defaultRuntime=claude'], quiet: true },
+      { args: ['agent', 'create', path.join(work, 'reviewer.yaml')], quiet: true },
+      { args: ['agent', 'enable', 'reviewer'], quiet: true },
+      { args: ['schedule', 'create', path.join(work, 'nightly.json'), '--create'], quiet: true },
+      { args: ['agent', 'list'] },
+      { args: ['schedule', 'list'] },
+    ],
+  },
+];
+
+const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const quote = (arg) => (/^[A-Za-z0-9_.,:=/@-]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"')}"`);
+
+function terminalHtml(title, blocks) {
+  const body = blocks.map(({ command, output }) =>
+    `<div class="line"><span class="prompt">~/billing $</span> <span class="cmd">${escapeHtml(command)}</span></div>` +
+    (output ? `<pre>${escapeHtml(output)}</pre>` : '')).join('');
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+    html { background: #0a0a0a; }
+    body { margin: 0; padding: 28px; width: 1144px; background: #0a0a0a; }
+    .window { border: 1px solid #242a2e; border-radius: 12px; background: #0f1112; overflow: hidden; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+    .bar { display: flex; align-items: center; gap: 8px; padding: 12px 16px; background: #14181a; border-bottom: 1px solid #242a2e; }
+    .dot { width: 11px; height: 11px; border-radius: 50%; background: #333b40; }
+    .title { margin-left: 10px; color: #8c979c; font: 13px ui-monospace, 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+    .screen { padding: 18px 20px 22px; font: 14px/1.5 ui-monospace, 'DejaVu Sans Mono', Menlo, Consolas, monospace; color: #d8dee2; }
+    .line { margin-top: 10px; } .line:first-child { margin-top: 0; }
+    .prompt { color: #6c787e; } .cmd { color: #88c0d0; }
+    pre { margin: 6px 0 0; font: inherit; white-space: pre-wrap; word-break: break-word; }
+  </style></head><body><div class="window"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="title">${escapeHtml(title)}</span></div><div class="screen">${body}</div></div></body></html>`;
+}
+
+const require = createRequire(import.meta.url);
+const puppeteer = require('puppeteer');
+const browser = await puppeteer.launch({
+  headless: true,
+  executablePath: process.env.AX_CHROME_PATH || undefined,
+  args: ['--no-sandbox', '--disable-setuid-sandbox'],
+});
+mkdirSync(outDir, { recursive: true });
+try {
+  for (const shot of SHOTS) {
+    const blocks = [];
+    for (const step of shot.steps) {
+      let output = ax(step.args, { check: step.check !== false });
+      if (step.quiet) continue;
+      const lines = output.split('\n').map((line) => (line.length > 132 ? `${line.slice(0, 131)}…` : line));
+      if (step.show && lines.length > step.show) {
+        output = `${lines.slice(0, step.show).join('\n')}\n… (${lines.length - step.show} more lines)`;
+      } else output = lines.join('\n');
+      const shown = step.args.map((arg) => arg.replace(`${work}/`, '')).map(quote).join(' ');
+      blocks.push({ command: `ax ${shown}`, output });
+    }
+    if (only.length && !only.includes(shot.name)) continue;
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1200, height: 800, deviceScaleFactor: 1 });
+    await page.setContent(terminalHtml(shot.title, blocks));
+    const body = await page.$('body');
+    await body.screenshot({ path: path.join(outDir, shot.name) });
+    await page.close();
+    console.log(`${shot.name}: ${blocks.map((block) => block.command).join('; ')}`);
+  }
+} finally {
+  await browser.close();
+  rmSync(work, { recursive: true, force: true });
+}

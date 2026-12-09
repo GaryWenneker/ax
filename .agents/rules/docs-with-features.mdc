@@ -34,7 +34,29 @@ Any change that adds or materially changes:
 4. README.md                  — command table + one-line description if CLI/MCP changed
 5. site/src/pages/index.astro — homepage features/slogan if the feature is headline-worthy
 6. site/astro.config.mjs      — sidebar link when adding a new guide
+7. site/public/screenshots/   — a current picture of every part the change touches, shown in the docs
 ```
+
+## Screenshot rule
+
+Every part of ax and ax-admin that the website documents has a picture in the documentation, and the picture shows the current build. A documentation change is not done until its pictures are retaken.
+
+- Every ax-admin page has `site/public/screenshots/ax-admin-page-<page id>.png`, shown in `guides/remote-admin.md`. A new page in `crates/ax-admin/web-ui/src/pages.ts` gets its picture in the same change.
+- Every guide that explains a group of commands shows a terminal picture (`cli-*.png`) of those commands with real output.
+- Pictures are generated, not made by hand, from a throwaway sample project (`site/scripts/sample-project/`). Never photograph a real project or a real person's data.
+- ax-admin pictures use its "Cursor frost" accent; terminal pictures use the site's colors.
+
+```bash
+# ax-admin: every page and the detail views (needs a built ax and ax-admin)
+AX_E2E_SEED_ORCHESTRATION=1 AX_E2E_SCREENSHOTS="$PWD/site/public/screenshots" \
+  AX_E2E_PLAYWRIGHT_ARGS="e2e/docs-screenshots.spec.ts" \
+  tools/ax-admin-e2e.sh <path to ax> <path to ax-admin>
+
+# ax commands in a terminal
+cd site && AX_BIN=<path to ax> node scripts/capture-cli-screenshots.mjs
+```
+
+`site/tests/docs-screenshots.test.ts` fails when a page has no picture, when the docs point to a picture that does not exist, or when a picture is in the folder and no page shows it.
 
 ## CLI reference rule
 

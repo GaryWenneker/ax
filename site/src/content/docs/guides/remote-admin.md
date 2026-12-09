@@ -262,6 +262,151 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 
 The Orchestration group belongs to the optional module [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp) and appears, in Pro mode, only while that module is on (Settings > Optional modules). Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the access level of the active connection: read, write or admin. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
 
+### Every page in a picture
+
+The pictures show ax-admin in Hardcore mode, connected with the admin grant to a small sample project with agent orchestration on. They are made by the browser story `crates/ax-admin/web-ui/e2e/docs-screenshots.spec.ts`, which takes one picture per page.
+
+**Overview**
+
+Overview:
+
+![ax-admin One card per pillar with live numbers](/screenshots/ax-admin-page-overview.png)
+
+**Policy**
+
+Rules:
+
+![ax-admin The Rules page with a rule open: level, scope, triggers and text](/screenshots/ax-admin-page-shared-rules.png)
+
+Skills:
+
+![ax-admin The Skills page with the startup skill open](/screenshots/ax-admin-page-shared-skills.png)
+
+Agents:
+
+![ax-admin The Agents page with an agent definition open](/screenshots/ax-admin-page-shared-agents.png)
+
+Specs & plans:
+
+![ax-admin Specs & plans: a spec with its plans as rows under it](/screenshots/ax-admin-page-policy-specs.png)
+
+Capture:
+
+![ax-admin Capture: a sentence that becomes a rule](/screenshots/ax-admin-page-shared-capture.png)
+
+**Orchestration**
+
+Overview:
+
+![ax-admin Orchestration overview: whether runs can execute, health and run figures](/screenshots/ax-admin-page-agent-overview.png)
+
+Schedules:
+
+![ax-admin Schedules, each described in words, with the upcoming fire times](/screenshots/ax-admin-page-agent-schedules.png)
+
+Workflows:
+
+![ax-admin Workflows with the designer canvas](/screenshots/ax-admin-page-agent-workflows.png)
+
+Runs:
+
+![ax-admin Runs with state, trigger, vendor and cost](/screenshots/ax-admin-page-agent-runs.png)
+
+Events:
+
+![ax-admin Events that can start schedules](/screenshots/ax-admin-page-agent-events.png)
+
+Workers:
+
+![ax-admin Workers: what can execute runs](/screenshots/ax-admin-page-agent-workers.png)
+
+Vendors:
+
+![ax-admin Vendors: what ax can do with each vendor runtime](/screenshots/ax-admin-page-agent-vendors.png)
+
+Budgets:
+
+![ax-admin Budgets: use, cost per agent and limits](/screenshots/ax-admin-page-agent-budgets.png)
+
+Audit trail:
+
+![ax-admin Audit trail: who changed, started or stopped what](/screenshots/ax-admin-page-agent-audit.png)
+
+**Code**
+
+Search:
+
+![ax-admin Search with ranked results and the selected symbol](/screenshots/ax-admin-page-code-search.png)
+
+Symbol:
+
+![ax-admin Symbol: source, callers, callees and impact of one symbol](/screenshots/ax-admin-page-code-symbol.png)
+
+Explore:
+
+![ax-admin Explore: a question answered with source and the path that calls it](/screenshots/ax-admin-page-code-explore.png)
+
+Architecture:
+
+![ax-admin Architecture map with communities](/screenshots/ax-admin-page-code-architecture.png)
+
+Files:
+
+![ax-admin Files: the indexed files as a tree with details per file](/screenshots/ax-admin-page-code-files.png)
+
+**Reference**
+
+Vault:
+
+![ax-admin Vault: kept memories with an open memory and its context per recall](/screenshots/ax-admin-page-memory-vault.png)
+
+Sessions:
+
+![ax-admin Sessions: what an agent did, with the context ax put in](/screenshots/ax-admin-page-memory-sessions.png)
+
+**Activity**
+
+Call log:
+
+![ax-admin Call log with an open call](/screenshots/ax-admin-page-activity-logs.png)
+
+Stats:
+
+![ax-admin Stats: index size, languages, symbol and link kinds](/screenshots/ax-admin-page-activity-stats.png)
+
+Usage:
+
+![ax-admin Usage: savings, budget, tokens and cost](/screenshots/ax-admin-page-activity-usage.png)
+
+**System**
+
+Index & sync:
+
+![ax-admin Index & sync: sync, rebuild index and reload policy](/screenshots/ax-admin-page-system-operations.png)
+
+Offline & recovery:
+
+![ax-admin Offline & recovery: the offline event spool](/screenshots/ax-admin-page-system-offline.png)
+
+Settings:
+
+![ax-admin Settings: project settings on the server](/screenshots/ax-admin-page-system-settings.png)
+
+Tools:
+
+![ax-admin Tools: every tool the server offers, with a form](/screenshots/ax-admin-page-tools.png)
+
+Details that a list alone does not show: an agent's Run tab, an open spec, an open schedule and an open run.
+
+![ax-admin: the Run tab of an agent, with what it runs with](/screenshots/ax-admin-detail-agent-run.png)
+
+![ax-admin: an open spec with its revision, approval and plans](/screenshots/ax-admin-detail-spec.png)
+
+![ax-admin: an open schedule with what it does and its next fire times](/screenshots/ax-admin-detail-schedule.png)
+
+![ax-admin: an open run with its state changes and output](/screenshots/ax-admin-detail-run.png)
+
+
 ### The first row is open
 
 The Vault, Sessions and the Call log point at each other through the session. A memory names the session it was stored in; a session lists its memories and its calls; a call names its session. Each of the three can narrow its list to one session, shown as a chip above the list that you clear with its cross, and offers the jump to the other two. The Call log keeps the session in its address (`#/activity/logs/<session id>`), so Back returns to where you came from. Calls recorded before ax kept the session with a call stay unlinked; an older environment shows its recent calls in the session without the jump.

@@ -14,6 +14,8 @@ ax init      # creates .ax/ and builds the full graph — one step
 
 ## Full vs. incremental
 
+![ax-admin: Index & sync](/screenshots/ax-admin-page-system-operations.png)
+
 ```bash
 ax index           # full index of the whole project
 ax index --force   # re-index from scratch
@@ -102,6 +104,10 @@ Otherwise: just use it. The watcher + banner + connect-sync covers the AI-assist
 
 ## Check status
 
+![ax status in a terminal](/screenshots/cli-status.png)
+
+![ax-admin: the Stats page](/screenshots/ax-admin-page-activity-stats.png)
+
 ```bash
 ax status
 ```
@@ -124,6 +130,10 @@ In addition to source code, ax indexes documentation files as `Doc` nodes:
 Doc counts by extension appear automatically in every `ax_preflight` response (`<ax_index>` block) and in `ax status` / `ax_status` output (`stats.docsByExtension` in JSON). The HTML file from `ax export graph-html` draws doc nodes as squares next to the code.
 
 ## What gets indexed (source code)
+
+![ax files in a terminal](/screenshots/cli-files.png)
+
+![ax-admin: the Files page](/screenshots/ax-admin-page-code-files.png)
 
 Every file whose extension maps to a [supported language](/reference/languages/), minus dependency/build directories excluded by default (`node_modules`, `vendor`, `dist`, …), anything your `.gitignore` excludes, and files over 1 MB. See [Configuration](/getting-started/configuration/).
 

@@ -1,0 +1,159 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { expect, test, type Page } from '@playwright/test';
+import { PAGES } from '../src/pages';
+
+// Documentation screenshots of every ax-admin page, for the website (site/public/screenshots).
+// It runs only when AX_E2E_SCREENSHOTS names a folder, against the seeded harness, so the
+// pictures show the throwaway projects of tools/ax-admin-e2e.sh and nothing of a real project:
+//
+//   AX_E2E_SEED_ORCHESTRATION=1 AX_E2E_SCREENSHOTS="$PWD/site/public/screenshots" \
+//     AX_E2E_PLAYWRIGHT_ARGS="e2e/docs-screenshots.spec.ts" tools/ax-admin-e2e.sh AX AX_ADMIN
+//
+// One picture per page of src/pages.ts, named ax-admin-page-<id>.png, so a new page gets its
+// picture without a change here. The extra pictures at the end show a detail that a list alone
+// does not: an open rule, an agent's run tab, the workflow designer and a run.
+const SHOTS = process.env.AX_E2E_SCREENSHOTS ?? '';
+test.skip(!SHOTS || process.env.AX_E2E_SEEDED !== '1', 'needs AX_E2E_SCREENSHOTS and AX_E2E_SEED_ORCHESTRATION=1');
+test.describe.configure({ mode: 'serial' });
+
+const env = (name: string): string => process.env[name] ?? '';
+const ALPHA = env('AX_E2E_ALPHA_URL');
+const ALPHA_DIR = env('AX_E2E_ALPHA_DIR');
+const ADMIN_KEY = env('AX_E2E_ADMIN_KEY');
+const AX = env('AX_E2E_AX_BIN');
+const NAME = 'Alpha';
+const SAMPLE = path.resolve(process.cwd(), '../../../site/scripts/sample-project');
+
+const ax = (...args: string[]) => execFileSync(AX, args, { cwd: ALPHA_DIR, stdio: 'pipe' }).toString();
+
+test.use({ viewport: { width: 1440, height: 900 } });
+
+test.beforeAll(() => {
+  fs.mkdirSync(SHOTS, { recursive: true });
+  // Something to look at on the code, memory and activity pages. A step that this build of ax
+  // refuses is skipped: the page is then shown as it is.
+  // A small code base instead of the one-function fixture, so the graph, search and files pages
+  // have structure to show. The same sample project as the CLI pictures use
+  // (site/scripts/capture-cli-screenshots.mjs).
+  fs.cpSync(SAMPLE, ALPHA_DIR, { recursive: true });
+  const steps: string[][] = [
+    ['sync', '.'],
+    ['remember', 'Invoices are charged in cents, never in floating point euros', '--trigger', 'money-in-cents'],
+    ['remember', 'The ledger is append-only; a correction is a new row', '--trigger', 'ledger-append-only'],
+    ['remember', 'Search results are ordered by recorded amount, then by date', '--trigger', 'search-order'],
+    ['explore', 'how is a payment recorded in the ledger'],
+    ['search', 'record_payment'],
+    ['recall', '--cue', 'money-in-cents'],
+  ];
+  for (const step of steps) {
+    try { ax(...step); } catch { /* shown as it is */ }
+  }
+});
+
+test.beforeEach(async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    window.localStorage.setItem('ax-admin:mode', 'hardcore');
+    // The website's pictures of ax-admin use its "Cursor frost" accent, the accent of the site.
+    window.localStorage.setItem('ax-admin:accent', 'cursor');
+  });
+});
+
+async function connect(page: Page) {
+  await page.goto('/');
+  const fresh = page.getByTestId('connect-screen');
+  await expect(fresh.or(page.getByRole('banner'))).toBeVisible();
+  if (await page.getByTestId('active-name').filter({ hasText: NAME }).count()) return;
+  if (!(await fresh.isVisible())) {
+    await page.getByRole('button', { name: 'Connections' }).click();
+    await page.getByRole('dialog', { name: 'Connections' }).getByRole('button', { name: 'Add connection' }).click();
+  }
+  await page.getByLabel('Address').fill(ALPHA);
+  await page.getByRole('textbox', { name: 'API key' }).fill(ADMIN_KEY);
+  await page.getByLabel(/^Name/).fill(NAME);
+  await page.getByRole('button', { name: (await fresh.isVisible()) ? 'Connect' : 'Save and connect', exact: true }).click();
+  await expect(page.getByTestId('active-name')).toHaveText(NAME, { timeout: 20_000 });
+  const overlay = page.locator('.dialog-overlay');
+  await expect(async () => {
+    if (await overlay.count()) await page.keyboard.press('Escape');
+    await expect(overlay).toHaveCount(0, { timeout: 1_000 });
+  }).toPass({ timeout: 10_000 });
+}
+
+/** The page has stopped loading: no request in flight and no busy region for a moment. */
+async function settled(page: Page) {
+  await page.waitForLoadState('networkidle').catch(() => undefined);
+  await expect(page.locator('.page-frame:not([hidden]) [aria-busy="true"]')).toHaveCount(0, { timeout: 15_000 }).catch(() => undefined);
+  await page.waitForTimeout(600);
+}
+
+async function shot(page: Page, name: string) {
+  await settled(page);
+  await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+}
+
+/** Pages that show nothing until something is asked: what to type there. */
+const FILLS: Record<string, { text: string }> = {
+  'code-search': { text: 'record' },
+  'code-symbol': { text: 'record_payment' },
+  'code-explore': { text: 'How is a payment recorded in the ledger?' },
+  'shared-capture': { text: 'Always store money in cents, never in floating point euros' },
+};
+
+for (const def of PAGES) {
+  test(`page ${def.id}`, async ({ page }) => {
+    await connect(page);
+    await page.goto(`/#${def.path}`);
+    await expect(page.locator('.page-frame:not([hidden])')).toBeVisible();
+    // The page that was asked for, not the first page a refused route falls back to.
+    await expect(page).toHaveURL(new RegExp(`#${def.path.replace(/[/]/g, '\\/')}`));
+    const fill = FILLS[def.id];
+    if (fill) {
+      const box = page.locator('.page-frame:not([hidden])').locator('input:not([type=checkbox]):not([type=radio]), textarea').first();
+      await box.fill(fill.text);
+      await box.press('Enter');
+    }
+    await shot(page, `ax-admin-page-${def.id}`);
+  });
+}
+
+const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => Promise<void> }[] = [
+  {
+    name: 'ax-admin-detail-agent-run', route: '/#/shared/agents/e2e-writer',
+    ready: async (page) => { await page.locator('.page-frame:not([hidden])').locator('[role=tab], button').filter({ hasText: /^Run$/ }).first().click(); },
+  },
+  { name: 'ax-admin-detail-spec', route: '/#/policy/specs/billing' },
+  {
+    name: 'ax-admin-detail-workflow-designer', route: '/#/agents/workflows',
+    ready: async (page) => {
+      const row = page.getByRole('row').filter({ hasText: 'e2e-release' }).first();
+      await row.getByRole('button', { name: /^(Edit|Open)/ }).first().click();
+    },
+  },
+  {
+    name: 'ax-admin-detail-run', route: '/#/agents/runs',
+    ready: async (page) => {
+      const row = page.getByRole('table', { name: 'Runs' }).getByRole('row').filter({ hasText: 'completed' }).first();
+      await row.getByRole('button', { name: /^Open/ }).first().click();
+    },
+  },
+  {
+    name: 'ax-admin-detail-schedule', route: '/#/agents/schedules',
+    ready: async (page) => {
+      const row = page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'e2e-nightly' });
+      await row.getByRole('button', { name: /^Open/ }).first().click();
+    },
+  },
+];
+
+for (const detail of DETAILS) {
+  test(`detail ${detail.name}`, async ({ page }) => {
+    await connect(page);
+    await page.goto(detail.route);
+    await settled(page);
+    if (detail.ready) await detail.ready(page);
+    await shot(page, detail.name);
+  });
+}

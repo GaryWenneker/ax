@@ -21,6 +21,8 @@ ax sync           # incremental update of changed files
 
 ## Check it worked
 
+![ax status in a terminal](/screenshots/cli-status.png)
+
 ```bash
 ax status
 ```
@@ -30,6 +32,8 @@ This reports the node/edge/file counts, the active SQLite backend, and the journ
 The MCP tool `ax_status` gives your agent the index statistics. In [ax-admin](/guides/remote-admin/), the **Status** page shows index statistics and freshness for the environment it is connected to.
 
 ## Run a query
+
+![ax explore in a terminal: entry points, callers, callees and source](/screenshots/cli-explore.png)
 
 Reach for `ax explore` first — a natural-language question or a bag of symbol names returns the relevant source plus the call paths between those symbols in a single shot (the same output the `ax_explore` tool gives your agent):
 

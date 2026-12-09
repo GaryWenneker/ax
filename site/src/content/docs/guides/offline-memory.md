@@ -101,6 +101,8 @@ checkpoints, test results and errors.
 
 ## Recovery and troubleshooting
 
+![ax-admin: the Offline & recovery page](/screenshots/ax-admin-page-system-offline.png)
+
 ```bash
 ax offline status
 ax offline doctor

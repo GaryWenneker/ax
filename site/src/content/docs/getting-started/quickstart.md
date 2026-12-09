@@ -48,6 +48,8 @@ After `ax install`, run `ax init` in each directory where you want to use ax. Re
 
 ## 4. Optional — connect ax-admin
 
+![ax-admin: the Overview of a connected project](/screenshots/ax-admin-page-overview.png)
+
 `ax-admin` is the visual interface. It is a separate application that runs on your own computer and connects to an Ax through its remote MCP address.
 
 ```bash

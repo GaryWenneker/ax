@@ -324,6 +324,8 @@ At Opus 4.8 pricing, an agent session burning 100K tokens costs **$0.50 input + 
 
 ## Reports: CLI and ax-admin
 
+![ax-admin: the Usage page with savings, budget, tokens and cost](/screenshots/ax-admin-page-activity-usage.png)
+
 Every figure on this page comes from a CLI command:
 
 | Command | What it reports |

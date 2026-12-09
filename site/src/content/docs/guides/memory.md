@@ -9,6 +9,8 @@ Current vault behavior (schema 44+): FTS ranks over normalized `search_text` wit
 
 ## What ax remembers
 
+![ax-admin: the Vault with kept memories and an open memory](/screenshots/ax-admin-page-memory-vault.png)
+
 There are five tiers. Forgetting moves a memory down. It does not erase it.
 
 **Working notes** are this chat only. `ax session` and `ax_session` hold the objective, the facts, and the open questions. They do not enter the vault.
@@ -48,6 +50,8 @@ Embeddings stay on this machine. Every build stores one local hash model, `hash-
 In [ax-admin](/guides/remote-admin/), the **Memory** page searches memories and history with the same tools (`ax_recall`, `ax_history`). **Add memory** appears there when the connection has write access. See [ax-admin](#ax-admin) below.
 
 ## Tiers
+
+![ax-admin: the Sessions page with one agent session open](/screenshots/ax-admin-page-memory-sessions.png)
 
 ```mermaid
 flowchart TD
@@ -96,6 +100,8 @@ flowchart LR
 ```
 
 ## MCP and CLI
+
+![ax remember with a trigger name, then ax recall with that name as cue](/screenshots/cli-memory.png)
 
 ```mermaid
 flowchart LR
