@@ -145,6 +145,10 @@
 .stg-input--mono { font-family: var(--stg-mono); font-size: 12px; }
 .stg-input--num { width: 96px; text-align: right; font-variant-numeric: tabular-nums; }
 .stg-select { appearance: auto; }
+/* A label beside a tall text box sits at its top, not its middle. */
+.stg-vault-form > label:has(+ textarea) { align-self: start; padding-top: 8px; }
+textarea.stg-input { height: auto; min-height: 64px; padding: 8px 10px; line-height: 1.55; resize: vertical; }
+textarea.stg-input[readonly], input.stg-input[readonly] { color: var(--stg-text); background: var(--stg-side); }
 .stg-number { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .stg-unit { color: var(--stg-dim); font-size: 12px; }
 

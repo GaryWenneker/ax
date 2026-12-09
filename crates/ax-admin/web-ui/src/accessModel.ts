@@ -29,6 +29,8 @@ export interface Member {
   roles: RoleId[];
   active: boolean;
   createdAt: string | null;
+  /** An owner appointed this member to change global rules and skills. */
+  globalPolicyManager: boolean;
 }
 
 export interface Client {
@@ -105,6 +107,7 @@ export function parseMembers(raw: unknown): Member[] {
       roles: roles.length > 0 ? roles : role ? [role] : [],
       active: m.status === 'active',
       createdAt: textOrNull(m.created_at),
+      globalPolicyManager: m.global_policy_manager === true,
     };
   });
 }
@@ -152,9 +155,16 @@ export function issuedToken(raw: unknown): IssuedToken | null {
   return token ? { id: text(raw.credential.id), token, prefix: text(raw.credential.token_prefix) } : null;
 }
 
+/** Carried by the client of an owner or of an appointed global policy manager. */
+export const GLOBAL_POLICY_SCOPE = 'admin:global-policy';
+
 /** The scopes a client of this member may carry at most. */
 export function allowedScopes(info: AccessInfo, member: Member | undefined): string[] {
-  return info.roles.find((r) => r.id === member?.role)?.scopes ?? [];
+  const byRole = info.roles.find((r) => r.id === member?.role)?.scopes ?? [];
+  // An appointment is no role: it adds this one scope, and never to a read-only member.
+  const appointed = member?.globalPolicyManager === true && member.role !== 'readonly'
+    && info.scopes.includes(GLOBAL_POLICY_SCOPE) && !byRole.includes(GLOBAL_POLICY_SCOPE);
+  return appointed ? [...byRole, GLOBAL_POLICY_SCOPE] : byRole;
 }
 
 const isOwner = (member: Member | undefined): boolean => member?.roles.includes('owner') === true;
