@@ -38,6 +38,8 @@ ax install --mode cli-only --target zed   # shared AGENTS.md only
 
 ## Agent loop
 
+![ax tool --list in a terminal](/screenshots/cli-tool-list.png)
+
 ```bash
 SESSION=$(ax session start --json | jq -r .session)
 TURN=$(printf '%s' "$PROMPT" | ax turn begin --session "$SESSION" --prompt-stdin --json | jq -r .turnId)

@@ -81,6 +81,10 @@ One process per project runs the service, the holder of its lease. A second proc
 
 ## Define an agent
 
+In a terminal, with one agent and one schedule defined:
+
+![ax agent list and ax schedule list in a terminal](/screenshots/cli-agents.png)
+
 A project agent is a policy agent: the file `.agents/agents/<id>.md`, indexed into `.ax/ax.db` like rules and skills (see [Policy engine](/guides/policy-engine/)). The policy `name` is the agent id that schedules, workflows and runs use. `ax agent …`, the remote `ax_orchestration` tool and `ax_policy_manage kind=agent` all read and write that one file, and all of them refuse a save that widens an inherited restriction. `ax agent create` takes a YAML or JSON definition and writes it as that file:
 
 An `ax agent …` command in an indexed project, and each `ax_orchestration` action that passes the module gate (all but `module`), reads `.agents/agents` in first. When that fails (for example the lock file `.ax/agents.lock` cannot be opened), the answer still comes, from the agents indexed before, with a warning: the CLI prints it on stderr, and the remote tool puts it in a `warning` field and at the end of its text. An error answer carries it too, so an agent that was not read in never just looks missing.
@@ -214,6 +218,8 @@ Everything ax does with a vendor goes through one adapter with twelve operations
 
 ## Run an agent
 
+![ax-admin: the Runs page](/screenshots/ax-admin-page-agent-runs.png)
+
 ```bash
 ax agent run reviewer --prompt "Review the last commit"
 ax run list
@@ -269,6 +275,8 @@ executionPolicy:
 An agent that allowed pushing or deployment before grants existed now needs the `git` or `deploy` grant for that.
 
 ### Cost
+
+![ax-admin: the Budgets page](/screenshots/ax-admin-page-agent-budgets.png)
 
 A run's cost is `reported` when the runtime printed one, otherwise `unknown`. Unknown is never shown or counted as zero. For Claude Code, ax reads the JSON result Claude Code prints (`--output-format json`): the run's stored output is its `result` text, and `total_cost_usd`, `num_turns` and `session_id` go to the run's cost (`reported`), `turns` and `vendorSession` (`ax run show` prints the last two). The raw JSON stays in the run's logs. When there is no `result` (a run that hit its turn limit, for example) the output is the printed text, as for any other runtime, and when the text is not JSON, cost, turns and session are unknown. Claude Code's documentation calls `total_cost_usd` a client-side estimate, not billing data. This reading follows Claude Code's documented result shape and is not yet checked against a recorded run.
 
@@ -331,6 +339,8 @@ ax run kill-switch off
 While it is on, no run is created, claimed or started, and running runs are asked to stop.
 
 ## Schedule an agent
+
+![ax-admin: the Schedules page](/screenshots/ax-admin-page-agent-schedules.png)
 
 ```yaml
 id: nightly-review
@@ -548,6 +558,8 @@ Sixteen agent templates ship with ax; `website-deployer` is the deploy step of t
 
 ## Events
 
+![ax-admin: the Events page](/screenshots/ax-admin-page-agent-events.png)
+
 A schedule can fire on an event instead of a time:
 
 ```yaml
@@ -728,6 +740,8 @@ This is a gate, not a sandbox. It stops an agent from changing orchestration thr
 
 ## ax-admin and remote MCP
 
+![ax-admin: the Orchestration overview with readiness, health and run figures](/screenshots/ax-admin-page-agent-overview.png)
+
 A remote ax offers the tool `ax_orchestration` to a credential with the admin grant. ax-admin uses it for the pages of the **Orchestration** group: Overview, Schedules, Workflows, Runs, Events, Workers, Vendors, Budgets and Audit trail. The group appears only while the module is on. Agents are on one page, under **Policy > Agents**, because an agent is a policy file: its Definition tab shows the file, and its Run, Schedules, History and Logs tabs show what it runs with, its schedules, its versions and its runs. While the module is off those tabs say so and make no call.
 
 - **Overview** says whether runs can execute here: the module, the orchestration service, the vendor runtimes found and the kill switch, each with what is missing. Its **Health** card shows each part of the health model (see [The orchestration service](#the-orchestration-service)) with the server field it comes from. Below that come the run figures: running, queued, waiting for approval (with how many wait in workflows), blocked, recent failures, success rate, cost, enabled agents and schedules, and the next scheduled runs. Each figure names the server field it comes from. A figure the server did not send reads *not reported*, never 0. A cost the runtime did not report is *unknown*, never $0.00. Running, queued, waiting for approval and blocked are counted over every run; recent failures, success rate and cost count the latest runs only, and the page says how many and which figures. A blocked run (one a gate refused before it ran, with the message `blocked: <reason>`) is counted as blocked only: it is not a failure, it is left out of the success rate, and it has no cost to be unknown. *Unknown cost* counts finished runs that started.
@@ -749,6 +763,8 @@ The switches are enable, run, pause, resume, approve, cancel, retry and the kill
 The server records runs, and the orchestration service in that same server executes them.
 
 ### The workflow designer
+
+![ax-admin: the workflow designer with an agent node and an approval node](/screenshots/ax-admin-detail-workflow-designer.png)
 
 **New workflow** and a workflow's **Edit** on the Workflows page open the designer: a canvas, a configuration panel, a list view of the same graph, and the source.
 
@@ -782,6 +798,8 @@ The server records runs, and the orchestration service in that same server execu
 - **Nodes as a list** lists every node with its state, reason or error and output in words, as buttons that select them, for screen readers and keyboards.
 
 ### The agent editor
+
+![ax-admin: an agent with its Run tab open](/screenshots/ax-admin-detail-agent-run.png)
 
 **Edit** on an agent's Definition tab, and **New agent**, open one editor for the whole agent. It saves the policy file through `ax_policy_manage`, the one write path: a new agent with `create: true`, a change with `basedOn` the version it opened. Keys ax does not know are kept, in their place; a key that is a whole number (such as `2024`) keeps its value but moves before the other keys, as the browser orders such keys first. The editor has these sections: General, Instructions, Context, Skills and rules, Specifications and plans, Vendor and model, Permissions, Execution, Scheduling, Budget, Version history and Advanced. **Edit as Source** shows the frontmatter as YAML or JSON beside the body; a text that does not read names its line and blocks **Save**, and the form keeps its values until the text reads. A YAML alias (`*name`) does not read: write the value itself, and quote text that starts with `*`. The name of a stored agent does not change here: a source with another `name` blocks **Save** and points to **Duplicate**.
 

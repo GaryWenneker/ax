@@ -658,6 +658,12 @@ ax policy storage files [--yes] [--global] [--json]
 
 ## Editing and browsing
 
+![ax policy rules in a terminal](/screenshots/cli-policy-rules.png)
+
+![ax-admin: the Rules page with a rule open](/screenshots/ax-admin-page-shared-rules.png)
+
+![ax-admin: the Skills page with a skill open](/screenshots/ax-admin-page-shared-skills.png)
+
 Rules and skills are files. Edit them where they live, or in ax-admin (below):
 
 1. Open `.agents/rules/<id>.mdc` or `.agents/skills/<name>/SKILL.md` in any editor and change the frontmatter or the markdown body.
@@ -679,6 +685,8 @@ In ax-admin, the **Rules** page lists the policy rules and shows which rules mat
 The full ax, which is no longer released, also has rule and skill editors in its Command Center; see [Command Center](/guides/command-center/).
 
 ## Policy search
+
+![ax-admin: Capture turns a sentence into a rule](/screenshots/ax-admin-page-shared-capture.png)
 
 Policy search looks through rules and skills that are already indexed. It is separate from skill search ([`ax skill search`](/reference/cli/#ax-skill)), which queries the public catalog.
 

@@ -36,7 +36,7 @@ Run preflight exactly once per turn. MCP unreachable → report `ax MCP unreacha
 
 ## Website delivery
 
-Do not run Netlify builds or deployments. The owner deploys through a separate process. Continue updating website source, documentation, and current UI screenshots. Local frontend/documentation validation and GitHub CI are allowed. For frontend-only changes, run relevant frontend checks without Docker or backend builds.
+Do not run Netlify builds or deployments. The owner deploys through a separate process. Continue updating website source, documentation, and current UI screenshots. Every documented part of ax and ax-admin has a current screenshot in the docs, retaken with every documentation change (commands and rule: `.agents/rules/docs-with-features.mdc`, section "Screenshot rule"). Local frontend/documentation validation and GitHub CI are allowed. For frontend-only changes, run relevant frontend checks without Docker or backend builds.
 
 ## Temporary pipeline suspension
 

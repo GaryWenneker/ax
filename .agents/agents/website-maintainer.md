@@ -177,6 +177,13 @@ The website has one calm design, on the homepage and the docs. Keep it.
   ax-admin: `#88c0d0` for fills (with dark text `#06141a`) and for accent
   text and lines on dark, `#2b6878` for accent text on the light theme.
 - Screenshots of ax-admin are taken with its "Cursor frost" accent.
+- Every documented part has a current screenshot in the docs. Retake them with
+  every documentation change: `e2e/docs-screenshots.spec.ts` through
+  `tools/ax-admin-e2e.sh` for every ax-admin page, and
+  `site/scripts/capture-cli-screenshots.mjs` for the ax commands. Both use the
+  sample project in `site/scripts/sample-project/`, never real data. The
+  commands are in `.agents/rules/docs-with-features.mdc`;
+  `site/tests/docs-screenshots.test.ts` guards it.
 - One background: the halftone dot grid of the ax deck
   (https://ax-deck.netlify.app), in Cursor frost
   (`site/src/components/GridBackdrop.astro`, `site/src/scripts/grid-backdrop.ts`,

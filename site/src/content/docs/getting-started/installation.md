@@ -284,6 +284,8 @@ brew uninstall ax ax-admin
 
 ## Published versions
 
+![ax version and ax doctor in a terminal](/screenshots/cli-version-doctor.png)
+
 The installers install published GitHub releases. The latest published release is named at [getax.wenneker.io/releases/latest.txt](https://getax.wenneker.io/releases/latest.txt). Check your installation:
 
 ```bash

@@ -9,6 +9,8 @@ A new project starts **clean**: no bundled skill or rule is written until you ch
 
 ## Profiles
 
+![ax policy skills in a terminal](/screenshots/cli-policy-skills.png)
+
 | Profile | What it enables |
 |---|---|
 | `clean` | Nothing. The default for a new project and a new machine. |
