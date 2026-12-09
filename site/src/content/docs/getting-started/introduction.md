@@ -14,14 +14,15 @@ Ax is two programs:
 
 The full ax, with its built-in Command Center, is no longer released; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS and Windows, on x64 and arm64, and runs in WSL2 and in containers. `ax-admin` is released for Windows, macOS and Linux. See [Installation](/getting-started/installation/).
 
-The first three layers are in `ax` and work together in every project. The fourth is `ax-admin`:
+The first three layers are in `ax` and work together in every project. Agent orchestration is an optional module of `ax`. The last is `ax-admin`:
 
 | Layer | What it does |
 |---|---|
 | **Knowledge graph** | Tree-sitter parsing → SQLite index of symbols, calls, imports, and routes |
 | **Memory** | Five tiers in one local database: this chat's notes, recent turns, named long-term decisions, a permanent archive, and the live code graph. A name fetches the exact memory. Preflight injects at most three current titles and never the archive. MCP and the CLI do the same thing. |
 | **Policy engine** | IDE-agnostic rules and skills in `.agents/`, matched and injected per turn |
-| **ax-admin** | A separate application and the visual interface: status, search, symbols, insights, rules, skills, memory, sessions, operations, files, usage and logging of any Ax, through its remote MCP address. See [ax-admin](/guides/remote-admin/) |
+| **Agent orchestration** (optional, off until you turn it on) | Agent definitions, runs, schedules, events and workflows with approval, budgets and an audit trail. See [Agents, schedules and workflows](/guides/agent-orchestration/) |
+| **ax-admin** | A separate application and the visual interface: status, search, symbols, insights, rules, skills, agents, specs and plans, memory, sessions, orchestration, operations, offline recovery, files, usage and logging of any Ax, through its remote MCP address. See [ax-admin](/guides/remote-admin/) |
 
 Agents query structure through MCP (`ax_explore`, `ax_preflight`, …) instead of fanning out across `grep`, `glob`, and `Read`. The win is **surgical context** — fewer tool calls, faster answers, on every codebase.
 

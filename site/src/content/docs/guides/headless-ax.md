@@ -93,6 +93,68 @@ An older full ax under `%LOCALAPPDATA%\ax` is replaced: the installer stops it, 
 
 `ax diff`, `ax affected` and `ax ship` call `git`, so they need Git for Windows on `PATH`. The program carries no Authenticode signature; `gh attestation verify` checks that a downloaded archive was built by the Release workflow. See [Signatures and privacy](/reference/code-signing/).
 
+#### A managed Windows computer
+
+On a computer with device policy (a company laptop with AppLocker or App Control for Business, attack surface reduction rules, a proxy or a restricted PowerShell), the installer is built to work without administrator rights:
+
+- It writes only under `%LOCALAPPDATA%\ax-slim` and to the `PATH` of your own account (`HKCU\Environment`). When policy blocks the .NET registry calls it uses `reg.exe`; when the `PATH` cannot be changed at all it says so, prints the full path of `ax.exe` and the command to add the folder yourself, and ax works by its full path in the meantime.
+- It checks the download against the release's `SHA256SUMS`, and the signature as well when `cosign` is installed or the GitHub CLI is signed in ([what the installers check](/reference/code-signing/#what-the-installers-check)). `AX_VERIFY=require` refuses an install it cannot check that way.
+- It runs the new `ax.exe` once (`ax version`) inside the install folder, not in `%TEMP%`, and replaces the installed program only when that worked. A program that policy blocks is not installed; the message names the folder.
+- When the GitHub API is blocked or rate-limited it reads the newest version from `https://getax.wenneker.io/releases/latest.txt`, then from GitHub's latest-release page.
+
+The computer must reach these hosts over HTTPS; ask for them when a proxy blocks one:
+
+| Host | Used for |
+|---|---|
+| `getax.wenneker.io` | the installer script and the newest version number |
+| `api.github.com` | the newest release (optional; see above) |
+| `github.com` and the host it redirects downloads to (`release-assets.githubusercontent.com`, earlier `objects.githubusercontent.com`) | the release archive, `SHA256SUMS` and the signature |
+
+Check the PowerShell session before you start:
+
+```powershell
+$ExecutionContext.SessionState.LanguageMode
+Get-ExecutionPolicy -List
+```
+
+`FullLanguage` runs the installer as it is. `irm … | iex` does not start a script file, so the execution policy does not apply to it. When your organization does not allow `irm … | iex`, download the script, read it and run the file:
+
+```powershell
+Invoke-WebRequest https://getax.wenneker.io/install-slim.ps1 -OutFile install-slim.ps1 -UseBasicParsing
+powershell -ExecutionPolicy Bypass -File .\install-slim.ps1
+```
+
+`-ExecutionPolicy Bypass` applies to that one process. An execution policy set by Group Policy (`MachinePolicy` or `UserPolicy` in the list) wins over it; the script is not Authenticode-signed, so `AllSigned` refuses it.
+
+In `ConstrainedLanguage` mode PowerShell refuses most .NET calls, and the installer can stop with "Method invocation is supported only on core types in this language mode". Nothing is installed then. Install by hand instead; these steps use only built-in cmdlets:
+
+```powershell
+$base = 'https://github.com/GaryWenneker/ax/releases/latest/download'
+$asset = 'ax-slim-win32-x64'          # ax-slim-win32-arm64 on an arm64 computer
+$dir = "$env:LOCALAPPDATA\ax-slim"
+New-Item -ItemType Directory -Force "$dir\bin", "$dir\download" | Out-Null
+Invoke-WebRequest "$base/$asset.zip" -OutFile "$dir\download\$asset.zip" -UseBasicParsing
+Invoke-WebRequest "$base/SHA256SUMS" -OutFile "$dir\download\SHA256SUMS" -UseBasicParsing
+Get-FileHash "$dir\download\$asset.zip" -Algorithm SHA256
+Select-String -Path "$dir\download\SHA256SUMS" -Pattern "$asset.zip"
+```
+
+The hash that `Get-FileHash` prints must be the one on the `SHA256SUMS` line (capitals do not matter). Stop when they differ. Then unpack, put the program in place and try it:
+
+```powershell
+Expand-Archive "$dir\download\$asset.zip" -DestinationPath "$dir\download" -Force
+Copy-Item "$dir\download\$asset\ax.exe" "$dir\bin\ax.exe" -Force
+& "$dir\bin\ax.exe" version
+```
+
+`ax version` prints the version, ending in `(headless)`. Add `%LOCALAPPDATA%\ax-slim\bin` to your `PATH`: Start, **Edit environment variables for your account**, **Path**, **New**. Open a new terminal afterwards. To upgrade, repeat the steps; stop the programs that run `ax.exe` first (an agent's MCP server, `ax watch`), because Windows does not overwrite a running program.
+
+To install a specific release instead of the newest, use `https://github.com/GaryWenneker/ax/releases/download/vX.Y.Z` as `$base`. An archive downloaded with a browser is marked as coming from the internet; run `Unblock-File` on the zip before you unpack it. With the GitHub CLI signed in, `gh attestation verify "$dir\download\$asset.zip" --repo GaryWenneker/ax` checks that the archive was built by the Release workflow.
+
+When `& "$dir\bin\ax.exe" version` answers "Access is denied" or "This program is blocked by group policy", application control covers that folder too. Set `AX_SLIM_INSTALL_DIR` (or `$dir` in the steps above) to a folder where programs may run, or ask your IT department to allow `ax.exe`. The program has no Authenticode signature, so a publisher rule cannot allow it; a file hash rule or a path rule can. The SHA-256 of `ax.exe` changes with every release. See also [Troubleshooting](/troubleshooting/#windows-access-is-denied-during-install).
+
+`ax-admin` installs the same way; see [ax-admin on a managed Windows computer](/guides/remote-admin/#a-managed-windows-computer).
+
 ### WSL2 on Windows
 
 To run ax inside WSL2 instead, for projects that live there, install the Linux binary in the distribution.

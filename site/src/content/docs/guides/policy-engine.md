@@ -22,7 +22,7 @@ ax policy rules            # list the indexed rules
 ax policy skills           # list the indexed skills
 ```
 
-Rules and skills are files. Edit them with any editor, then run `ax policy index`. To browse them, use `ax policy rules` and `ax policy skills`, or the **Rules** and **Skills** pages of [ax-admin](/guides/remote-admin/). ax-admin has no rule or skill editor; see [Editing and browsing](#editing-and-browsing).
+Rules and skills are files. Edit them with any editor, then run `ax policy index`. To browse them, use `ax policy rules` and `ax policy skills`, or the **Rules** and **Skills** pages of [ax-admin](/guides/remote-admin/), which also edit the project's rules and skills with the admin grant; see [Editing and browsing](#editing-and-browsing).
 
 On **`ax init`** and **`ax install`**, ax also seeds machine-wide policy. Existing files are left alone **unless** the template has a higher `seedVersion` than the on-disk copy, or gained `alwaysApply: true` or a `require-skill` guard the copy does not have yet. In those cases ax rewrites the file from the template, including local edits:
 
@@ -658,7 +658,7 @@ ax policy storage files [--yes] [--global] [--json]
 
 ## Editing and browsing
 
-Rules and skills are files, so you edit them where they live:
+Rules and skills are files. Edit them where they live, or in ax-admin (below):
 
 1. Open `.agents/rules/<id>.mdc` or `.agents/skills/<name>/SKILL.md` in any editor and change the frontmatter or the markdown body.
 2. Run `ax policy index` to bring the change into `ax.db`. An agent can call `ax_policy_index` instead, and in [ax-admin](/guides/remote-admin/) **Operations → Reload policy** does the same for the connected project (admin grant needed).
@@ -672,7 +672,7 @@ ax policy skills [--json]
 ax policy skill <name>
 ```
 
-In ax-admin, the **Rules** page lists the policy rules and shows which rules match a prompt, and the **Skills** page opens a skill by name. ax-admin has no rule or skill editor, so changes always go through the files and `ax policy index`.
+In ax-admin, the **Rules** page lists the policy rules and shows which rules match a prompt, and the **Skills** page lists the skills with their text. With the admin grant (`ax_policy_manage`) both pages have an on/off switch per item and **New**, **Edit** and **Delete** for the project's own rules and skills; agents get the change on their next turn. Company and private policy is read-only there. See [Rules and skills in ax-admin](/guides/remote-admin/#rules-and-skills).
 
 **Project vs global database:** `ax global sync` copies each project’s `policy_rules` / `policy_skills` into `~/.ax/global.db`. Those copies are storage, not agent-wide matching: agents still match only the current project database.
 
