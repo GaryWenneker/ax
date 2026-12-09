@@ -3,10 +3,9 @@ use std::sync::Arc;
 use ax_policy::{
     build_policy_zip, diff_policy_zip_item, finalize_proposal, get_revision, index_policy,
     list_revisions, parse_rule_file, parse_skill_file, preview_policy_zip,
-    propose_rule_from_prompt, record_restore_writes, restore_policy_zip, serialize_rule,
-    serialize_skill, slug_package_filename, CaptureProposal, MatchInput, PackSpec, PolicyRuleDoc,
-    PolicySkillDoc, PolicyStore, RestoreAction, RuleFrontmatter, SkillFrontmatter, ValidationError,
-    ZipPkgError, ZIP_PACKAGE_MAX_BYTES,
+    propose_rule_from_prompt, record_restore_writes, restore_policy_zip, slug_package_filename,
+    CaptureProposal, MatchInput, PackSpec, PolicyStore, RestoreAction, RuleFrontmatter,
+    SkillFrontmatter, ValidationError, ZipPkgError, ZIP_PACKAGE_MAX_BYTES,
 };
 use axum::{
     body::Body,
@@ -546,146 +545,9 @@ fn policy_kind(kind: &str) -> Option<ax_global_db::policy::PolicyKind> {
     }
 }
 
-fn json_string_list(v: &serde_json::Value, key: &str) -> Vec<String> {
-    v.get(key)
-        .and_then(|x| x.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|i| i.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn json_properties(v: &serde_json::Value) -> ax_policy::PolicyProperties {
-    v.get("properties")
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default()
-}
-
-fn json_opt_string(v: &serde_json::Value, key: &str) -> Option<String> {
-    v.get(key)
-        .and_then(|x| x.as_str())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-}
-
-pub(crate) fn payload_to_rule(v: &serde_json::Value) -> Result<(RuleFrontmatter, String), String> {
-    let body = v
-        .get("body")
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .to_string();
-    if let Some(fm_val) = v.get("frontmatter") {
-        if let Ok(doc) = serde_json::from_value::<ax_policy::PolicyRuleDoc>(v.clone()) {
-            return Ok((doc.frontmatter, doc.body));
-        }
-        if let Ok(fm) = serde_json::from_value::<RuleFrontmatter>(fm_val.clone()) {
-            return Ok((fm, body));
-        }
-    }
-    let id = v
-        .get("id")
-        .and_then(|x| x.as_str())
-        .ok_or_else(|| "payload missing id".to_string())?
-        .to_string();
-    Ok((
-        RuleFrontmatter {
-            id,
-            level: v
-                .get("level")
-                .and_then(|x| x.as_str())
-                .unwrap_or("INFO")
-                .to_string(),
-            always_apply: v
-                .get("alwaysApply")
-                .and_then(|x| x.as_bool())
-                .unwrap_or(false),
-            globs: json_string_list(v, "globs"),
-            triggers: json_string_list(v, "triggers"),
-            tags: json_string_list(v, "tags"),
-            priority: v.get("priority").and_then(|x| x.as_i64()).unwrap_or(50) as i32,
-            enabled: v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(true),
-            status: v
-                .get("status")
-                .and_then(|x| x.as_str())
-                .unwrap_or("approved")
-                .to_string(),
-            share: false,
-            scope: v
-                .get("scope")
-                .and_then(|x| x.as_str())
-                .unwrap_or("project")
-                .to_string(),
-            storage: json_opt_string(v, "storage"),
-            source: json_opt_string(v, "source"),
-            root_id: json_opt_string(v, "rootId"),
-            group: json_opt_string(v, "group"),
-            properties: json_properties(v),
-        },
-        body,
-    ))
-}
-
-pub(crate) fn payload_to_skill(
-    v: &serde_json::Value,
-) -> Result<(SkillFrontmatter, String), String> {
-    let body = v
-        .get("body")
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .to_string();
-    if let Some(fm_val) = v.get("frontmatter") {
-        if let Ok(doc) = serde_json::from_value::<ax_policy::PolicySkillDoc>(v.clone()) {
-            return Ok((doc.frontmatter, doc.body));
-        }
-        if let Ok(fm) = serde_json::from_value::<SkillFrontmatter>(fm_val.clone()) {
-            return Ok((fm, body));
-        }
-    }
-    let name = v
-        .get("name")
-        .and_then(|x| x.as_str())
-        .ok_or_else(|| "payload missing name".to_string())?
-        .to_string();
-    Ok((
-        SkillFrontmatter {
-            name,
-            description: v
-                .get("description")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string(),
-            always_apply: v
-                .get("alwaysApply")
-                .and_then(|x| x.as_bool())
-                .unwrap_or(false),
-            triggers: json_string_list(v, "triggers"),
-            tags: json_string_list(v, "tags"),
-            priority: v.get("priority").and_then(|x| x.as_i64()).unwrap_or(50) as i32,
-            context_task: json_opt_string(v, "contextTask"),
-            enabled: v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(true),
-            status: v
-                .get("status")
-                .and_then(|x| x.as_str())
-                .unwrap_or("approved")
-                .to_string(),
-            share: false,
-            scope: v
-                .get("scope")
-                .and_then(|x| x.as_str())
-                .unwrap_or("project")
-                .to_string(),
-            storage: json_opt_string(v, "storage"),
-            source: json_opt_string(v, "source"),
-            root_id: json_opt_string(v, "rootId"),
-            group: json_opt_string(v, "group"),
-            properties: json_properties(v),
-        },
-        body,
-    ))
-}
+pub(crate) use ax_policy::global_payload::{
+    payload_to_rule, payload_to_skill, rule_doc_from_parts, skill_doc_from_parts,
+};
 
 pub(crate) async fn open_global_pool(
     root: &std::path::Path,
@@ -696,36 +558,6 @@ pub(crate) async fn open_global_pool(
         .await
         .map_err(|e| e.to_string())?;
     Ok((gpool, pid))
-}
-
-pub(crate) fn skill_doc_from_parts(
-    fm: SkillFrontmatter,
-    body: String,
-    source_path: String,
-) -> PolicySkillDoc {
-    let raw = serialize_skill(&fm, &body);
-    PolicySkillDoc {
-        frontmatter: fm,
-        body,
-        raw,
-        source_path,
-        stub_path: None,
-    }
-}
-
-pub(crate) fn rule_doc_from_parts(
-    fm: RuleFrontmatter,
-    body: String,
-    source_path: String,
-) -> PolicyRuleDoc {
-    let raw = serialize_rule(&fm, &body);
-    PolicyRuleDoc {
-        frontmatter: fm,
-        body,
-        raw,
-        source_path,
-        stub_path: None,
-    }
 }
 
 /// The project's own copy of a rule or skill as JSON, or `None` when the

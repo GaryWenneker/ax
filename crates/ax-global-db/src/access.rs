@@ -23,7 +23,14 @@ pub const VALID_SCOPES: &[&str] = &[
     "admin:clients",
     "admin:team",
     "admin:nodes",
+    GLOBAL_POLICY_SCOPE,
 ];
+
+/// What a client token must carry to change the rules and skills of the
+/// global level. Unlike the other scopes it is not decided by the role: the
+/// member must be an owner or an appointed manager
+/// (see [`may_manage_global_policy`]).
+pub const GLOBAL_POLICY_SCOPE: &str = "admin:global-policy";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ClientPrincipal {
@@ -375,6 +382,10 @@ pub async fn delete_member(pool: &SqlitePool, id: &str) -> Result<()> {
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM global_policy_managers WHERE member_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("UPDATE security_audit_log SET actor_member_id = NULL WHERE actor_member_id = ?")
         .bind(id)
         .execute(&mut *tx)
@@ -391,14 +402,14 @@ pub async fn delete_member(pool: &SqlitePool, id: &str) -> Result<()> {
 }
 
 pub async fn update_client_scopes(pool: &SqlitePool, id: &str, scopes: &[String]) -> Result<()> {
-    let (role,): (String,) = sqlx::query_as(
-        "SELECT tm.role FROM clients c JOIN team_members tm ON tm.id = c.member_id
+    let (role, member_id): (String, String) = sqlx::query_as(
+        "SELECT tm.role, tm.id FROM clients c JOIN team_members tm ON tm.id = c.member_id
          WHERE c.id = ? AND c.status = 'active' AND tm.status = 'active'",
     )
     .bind(id)
     .fetch_one(pool)
     .await?;
-    validate_client_scopes(MemberRole::parse(&role)?, scopes)?;
+    validate_member_client_scopes(pool, &member_id, MemberRole::parse(&role)?, scopes).await?;
     sqlx::query("UPDATE clients SET scopes = ? WHERE id = ?")
         .bind(serde_json::to_string(scopes)?)
         .bind(id)
@@ -558,7 +569,7 @@ pub async fn create_client(
         bail!("team member is not active");
     }
     let role = MemberRole::parse(&role)?;
-    validate_client_scopes(role, scopes)?;
+    validate_member_client_scopes(pool, member_id, role, scopes).await?;
     let scopes = serde_json::to_string(scopes)?;
     sqlx::query(
         "INSERT INTO clients (id, member_id, display_name, client_type, scopes, status)
@@ -582,6 +593,11 @@ pub async fn list_clients(pool: &SqlitePool) -> Result<Vec<Client>> {
     )
     .fetch_all(pool)
     .await?;
+    let managers: std::collections::HashSet<String> = list_global_policy_managers(pool)
+        .await?
+        .into_iter()
+        .map(|manager| manager.member_id)
+        .collect();
     rows.into_iter()
         .map(
             |(
@@ -602,7 +618,9 @@ pub async fn list_clients(pool: &SqlitePool) -> Result<Vec<Client>> {
                 let scopes = requested
                     .into_iter()
                     .filter(|scope| {
-                        status == "active" && member_status == "active" && role.permits(scope)
+                        status == "active"
+                            && member_status == "active"
+                            && role_or_grant_permits(role, managers.contains(&member_id), scope)
                     })
                     .collect();
                 Ok(Client {
@@ -631,6 +649,150 @@ pub fn validate_client_scopes(role: MemberRole, scopes: &[String]) -> Result<()>
         }
     }
     Ok(())
+}
+
+/// Whether a member with this role may carry `scope`. Every scope follows the
+/// role, except [`GLOBAL_POLICY_SCOPE`]: an owner has it, and so has a member
+/// an owner appointed (`manager`) unless it is read-only.
+fn role_or_grant_permits(role: MemberRole, manager: bool, scope: &str) -> bool {
+    if scope == GLOBAL_POLICY_SCOPE {
+        return role == MemberRole::Owner || (manager && role != MemberRole::Readonly);
+    }
+    role.permits(scope)
+}
+
+/// [`validate_client_scopes`] for one member: [`GLOBAL_POLICY_SCOPE`] is also
+/// within reach of an appointed global policy manager.
+async fn validate_member_client_scopes(
+    pool: &SqlitePool,
+    member_id: &str,
+    role: MemberRole,
+    scopes: &[String],
+) -> Result<()> {
+    let asks = scopes.iter().any(|scope| scope == GLOBAL_POLICY_SCOPE);
+    let manager = asks && is_global_policy_manager(pool, member_id).await?;
+    for scope in scopes {
+        if !VALID_SCOPES.contains(&scope.as_str()) {
+            bail!("unknown client scope: {scope}");
+        }
+        if !role_or_grant_permits(role, manager, scope) {
+            if scope == GLOBAL_POLICY_SCOPE {
+                bail!("scope {scope} exceeds the member: only an owner or an appointed global policy manager may carry it");
+            }
+            bail!("scope {scope} exceeds the member role");
+        }
+    }
+    Ok(())
+}
+
+/// A member an owner appointed to change global rules and skills.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GlobalPolicyManager {
+    pub member_id: String,
+    pub display_name: String,
+    pub role: MemberRole,
+    pub status: String,
+    /// Who appointed the member: a member id or a credential label.
+    pub granted_by: Option<String>,
+    pub granted_at: String,
+}
+
+/// Every appointed manager, by name. Owners are not listed: they need no row.
+pub async fn list_global_policy_managers(pool: &SqlitePool) -> Result<Vec<GlobalPolicyManager>> {
+    let rows: Vec<(String, String, String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT g.member_id, tm.display_name, tm.role, tm.status, g.granted_by, g.granted_at
+         FROM global_policy_managers g JOIN team_members tm ON tm.id = g.member_id
+         ORDER BY tm.display_name, g.member_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(
+            |(member_id, display_name, role, status, granted_by, granted_at)| {
+                Ok(GlobalPolicyManager {
+                    member_id,
+                    display_name,
+                    role: MemberRole::parse(&role)?,
+                    status,
+                    granted_by,
+                    granted_at,
+                })
+            },
+        )
+        .collect()
+}
+
+async fn is_global_policy_manager(pool: &SqlitePool, member_id: &str) -> Result<bool> {
+    let row: Option<(i64,)> =
+        sqlx::query_as("SELECT 1 FROM global_policy_managers WHERE member_id = ?")
+            .bind(member_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(row.is_some())
+}
+
+/// True when the member may change the rules and skills of the global level:
+/// an active owner, or an active member an owner appointed that is not
+/// read-only. An unknown member may not.
+pub async fn may_manage_global_policy(pool: &SqlitePool, member_id: &str) -> Result<bool> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT role, status FROM team_members WHERE id = ?")
+            .bind(member_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some((role, status)) = row else {
+        return Ok(false);
+    };
+    if status != "active" {
+        return Ok(false);
+    }
+    let role = MemberRole::parse(&role)?;
+    if role == MemberRole::Owner {
+        return Ok(true);
+    }
+    Ok(role != MemberRole::Readonly && is_global_policy_manager(pool, member_id).await?)
+}
+
+/// Appoints an active member that is not read-only. Returns false when the
+/// member already was a manager. The caller checks that an owner asks.
+pub async fn grant_global_policy_manager(
+    pool: &SqlitePool,
+    member_id: &str,
+    granted_by: &str,
+) -> Result<bool> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT role, status FROM team_members WHERE id = ?")
+            .bind(member_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some((role, status)) = row else {
+        bail!("member not found");
+    };
+    if status != "active" {
+        bail!("a disabled member cannot manage global policy");
+    }
+    match MemberRole::parse(&role)? {
+        MemberRole::Owner => bail!("an owner already manages global policy"),
+        MemberRole::Readonly => bail!("a read-only member cannot manage global policy"),
+        _ => {}
+    }
+    let result = sqlx::query(
+        "INSERT OR IGNORE INTO global_policy_managers (member_id, granted_by) VALUES (?, ?)",
+    )
+    .bind(member_id)
+    .bind(granted_by)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Takes the appointment away. Returns false when the member was no manager.
+pub async fn revoke_global_policy_manager(pool: &SqlitePool, member_id: &str) -> Result<bool> {
+    let result = sqlx::query("DELETE FROM global_policy_managers WHERE member_id = ?")
+        .bind(member_id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 fn token_verifier(token: &str) -> String {
@@ -730,9 +892,13 @@ pub async fn authenticate_client_token(
 
     let role = MemberRole::parse(&role)?;
     let requested: Vec<String> = serde_json::from_str(&scopes)?;
+    // Asked only for a token that carries the scope, so other tokens cost no query.
+    let manager = requested.iter().any(|scope| scope == GLOBAL_POLICY_SCOPE)
+        && role != MemberRole::Owner
+        && is_global_policy_manager(pool, &member_id).await?;
     let effective = requested
         .into_iter()
-        .filter(|scope| role.permits(scope))
+        .filter(|scope| role_or_grant_permits(role, manager, scope))
         .collect::<Vec<_>>();
 
     if touch_due {

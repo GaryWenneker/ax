@@ -429,6 +429,44 @@ pub async fn delete_policy_item_from(
     Ok(true)
 }
 
+/// Removes a rule or skill from the global level: every `level = 'global'` row
+/// with this name, whichever project it is filed under. Each removed row keeps
+/// its last payload as a revision. `mirror` rows are a project's own copy and
+/// stay. Returns how many rows were removed.
+pub async fn delete_global_policy_item(
+    global: &SqlitePool,
+    kind: PolicyKind,
+    item_id: &str,
+    source: &str,
+) -> Result<usize> {
+    let table = table_for(kind);
+    let mut tx = global.begin_with("BEGIN IMMEDIATE").await?;
+    let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT project_id, payload FROM {table}
+         WHERE item_id = ? AND level = 'global' ORDER BY project_id"
+    )))
+    .bind(item_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (project_id, payload) in &rows {
+        record_revision(&mut tx, kind, item_id, *project_id, payload, source).await?;
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM {table} WHERE item_id = ? AND level = 'global'"
+    )))
+    .bind(item_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows.len())
+}
+
+/// The version of the newest revision of this item: 0 when nothing with this
+/// name was ever stored, 1 for a row stored before revisions existed.
+pub async fn current_version(global: &SqlitePool, kind: PolicyKind, item_id: &str) -> Result<i64> {
+    Ok(next_version(global, kind, item_id).await? - 1)
+}
+
 pub async fn resolve_project_id(
     global: &SqlitePool,
     project_root: &Path,
