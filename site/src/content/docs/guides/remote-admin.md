@@ -45,11 +45,46 @@ Homebrew (macOS and Linux):
 brew install garywenneker/ax/ax-admin
 ```
 
-Homebrew installs the same release archive in its own prefix and upgrades it with `brew upgrade`; `brew uninstall ax-admin` removes it.
+Chocolatey (Windows):
+
+```powershell
+choco install ax-admin -y
+```
+
+Homebrew and Chocolatey install the same release archive in their own folders. Upgrade with `brew upgrade` or `choco upgrade ax-admin -y`; `brew uninstall ax-admin` or `choco uninstall ax-admin -y` removes it. Use one way to install per computer.
 
 The installer puts one binary, `ax-admin`, in `/usr/local/bin` (as root) or `~/.local/bin`, and on Windows in `%LOCALAPPDATA%\ax-admin\bin`. It verifies the download against the release's `SHA256SUMS`. It never installs, replaces or removes `ax`.
 
 Options for `install-admin.sh`: `--version vX.Y.Z`, `--bin-dir DIR` and `--uninstall`. For `install-admin.ps1`: `-Version vX.Y.Z` and `-Uninstall`. Run the installer again to upgrade. Uninstalling removes the binary and leaves saved connections and keys in place.
+
+### A managed Windows computer
+
+`install-admin.ps1` needs no administrator rights: it writes under `%LOCALAPPDATA%\ax-admin` and to the `PATH` of your own account, checks the download against `SHA256SUMS`, and runs the new `ax-admin.exe` once inside the install folder before it replaces the installed one. It finds the newest version without the GitHub API when a proxy blocks that. The hosts it needs, running it when `irm … | iex` is not allowed, and what device policy can block are the same as for headless ax; see [A managed Windows computer](/guides/headless-ax/#a-managed-windows-computer).
+
+When the `PATH` of your account cannot be changed, the installer says so and prints the full path; start `ax-admin` by that path, or add `%LOCALAPPDATA%\ax-admin\bin` yourself under **Edit environment variables for your account**.
+
+When PowerShell runs in constrained language mode and the installer stops, install by hand with built-in cmdlets:
+
+```powershell
+$base = 'https://github.com/GaryWenneker/ax/releases/latest/download'
+$asset = 'ax-admin-win32-x64'         # ax-admin-win32-arm64 on an arm64 computer
+$dir = "$env:LOCALAPPDATA\ax-admin"
+New-Item -ItemType Directory -Force "$dir\bin", "$dir\download" | Out-Null
+Invoke-WebRequest "$base/$asset.zip" -OutFile "$dir\download\$asset.zip" -UseBasicParsing
+Invoke-WebRequest "$base/SHA256SUMS" -OutFile "$dir\download\SHA256SUMS" -UseBasicParsing
+Get-FileHash "$dir\download\$asset.zip" -Algorithm SHA256
+Select-String -Path "$dir\download\SHA256SUMS" -Pattern "$asset.zip"
+```
+
+Continue only when the two hashes are equal:
+
+```powershell
+Expand-Archive "$dir\download\$asset.zip" -DestinationPath "$dir\download" -Force
+Copy-Item "$dir\download\$asset\ax-admin.exe" "$dir\bin\ax-admin.exe" -Force
+& "$dir\bin\ax-admin.exe" version
+```
+
+Close a running `ax-admin` before you upgrade this way. Saved connections (`%USERPROFILE%\.ax-admin`) and keys (Windows Credential Manager) stay.
 
 ### Download without the installer
 
@@ -201,6 +236,15 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Agents | `ax_agents` | Every agent definition with its model, tools and state, and whether its file in `.claude/agents` is written or in conflict; files found there that Ax does not manage (Pro mode) |
 | | Specs & plans | `ax_specs` (admin) | Every registered spec with its state (approved, waiting for approval, never approved), the text of any revision, what changed since the approved one, and the revision history. A spec's plans are rows under it in the list: collapse or expand them with the chevron (or the left and right arrow keys), find one by typing its name in the filter, and open one to read it and its own revision history at its own address. Plans are read here, not edited or approved. In Pro mode: edit as a new draft, approve a revision, and **Import project plans** from the project's agent plan folders |
 | | Capture | `ax_policy_capture` | Turn a sentence such as "Always …" into a rule; saving needs write access |
+| Orchestration | Overview | `ax_orchestration` (admin), module on | Whether runs can execute here (module, orchestration service, vendor runtimes, kill switch), the health model, and the run figures: running, queued, waiting for approval, blocked, failures, cost and the next scheduled runs |
+| | Schedules | same | When agents and workflows run: each schedule in words, its last fire and its next fire times; create, edit, pause, run now and delete |
+| | Workflows | same | Several agents in a checked graph: the workflow designer, start a run and follow it on the canvas |
+| | Runs | same | What ran, with state, output and cost; cancel, retry and approve |
+| | Events | same | The recorded events that can start schedules, with their payload and what each listening schedule did |
+| | Workers | same | Whether the orchestration service runs and what can execute runs |
+| | Vendors | same | What ax can do with each vendor runtime found on the server |
+| | Budgets | same | Limits on runs and money per scope and period, with what is used and what is left |
+| | Audit trail | same | Who changed, started or stopped what |
 | Code | Search | `ax_search` | Symbol search with kinds and files; a result opens the symbol |
 | | Symbol | `ax_node`, `ax_callers`, `ax_callees`, `ax_impact` | Source, callers, callees and impact of one symbol |
 | | Explore | `ax_explore` | Ask how something works |
@@ -216,7 +260,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship and PR provider. Access: users and roles, clients and tokens, replication nodes, API keys and browser sign-ins. The entry an IDE needs to connect. And the theme, accent color and experience mode of this browser |
 | | Tools | always | Every tool the server offers, with a form built from its input schema |
 
-Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the access level of the active connection: read, write or admin. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
+The Orchestration group belongs to the optional module [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp) and appears, in Pro mode, only while that module is on (Settings > Optional modules). Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the access level of the active connection: read, write or admin. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
 
 ### The first row is open
 

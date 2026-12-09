@@ -1656,7 +1656,7 @@ Most policy subcommands accept an optional `[path]` project root (default: curre
 
 ### `ax policy index [path]`
 
-Index `.ax/policy/` into SQLite. In **database** mode without `--force`, shows DB counts only.
+Index the rules and skills on disk (`.agents/`, and the older `.ax/policy/`) into SQLite. In **database** mode without `--force`, shows DB counts only.
 
 | Flag | Description |
 |---|---|
@@ -2315,6 +2315,20 @@ The Command Center of the full ax serves the same operations over HTTP. Headless
 | `POST /api/specs/compatibility` | `ax spec-compatibility` |
 
 `GET /api/specs` stays the flat list while the flag is off. While the flag is on it returns the hierarchy and does not import legacy plan files. Failures use `{ "ok": false, "error": "..." }`.
+
+### Replay references and runs
+
+These commands belong to the measurement of context replay: giving a later run the context of an earlier turn and comparing the result. They print JSON and exit non-zero on a failure. A replay run's score stays `not_tested` until it is measured, and the pilot commands do not pass or fail a release gate.
+
+| Command | What it does |
+|---|---|
+| `ax replay-reference '<json>'` | Parse a replay reference and print its session, turn, agent and provider chat id. An id the reference does not carry is not invented |
+| `ax replay-run <manifest-id>` | Start a replay run from a sealed context manifest and print its receipt |
+| `ax replay-status <run-id>` | Print a stored replay run receipt |
+| `ax replay-pilot-prepare <dir>` | Create the pilot folders, one per arm, and `frozen-task.json` in `<dir>` |
+| `ax replay-pilot-score <dir>` | Score a pilot bundle in `<dir>` with the fixture adapter |
+
+To run an agent run again, see [`ax run replay`](#agents-schedules-workflows-and-runs).
 
 ## Agents, schedules, workflows and runs
 
