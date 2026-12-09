@@ -532,6 +532,10 @@ A Replica does not hand received rules and skills to agents at once: they wait u
 
 **Review** opens one item with the active text and the received text side by side and the fields that differ. **Approve** makes the received version active for every agent; **Reject** removes it and leaves the active version alone. Both ask first. The decision is sent together with the texts you were shown: when either changed on the server in the meantime, the server refuses it and you look again. A received file that is not a valid rule or skill is listed with the reason; it cannot be approved.
 
+### Global policy
+
+**Settings → Global policy** lists the rules and skills that apply to every project on the machine behind the environment, and shows who may change them. An owner or an appointed global policy manager creates, edits and deletes them here; a client token with another admin scope reads them. The section is not shown to other connections. An owner appoints and revokes managers in the same section. Every change asks first and names the environment. See [Global rules and skills](/guides/global-policy/).
+
 ### Policy pack
 
 **Settings → Policy pack** shares rules and skills in two ways. The **pack** is a folder in the project that travels with the repository: **Export to the pack** writes the shared rules and skills there, **Import from the pack** reads them in. Imported items that differ from active ones wait under Review, unless you tick the box to overwrite them, which the admin asks you to confirm.

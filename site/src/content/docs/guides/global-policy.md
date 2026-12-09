@@ -1,0 +1,53 @@
+---
+title: Global rules and skills
+description: Who may change the rules and skills that apply to every project of a machine, how an owner appoints a global policy manager, and where to manage them in ax-admin, the Command Center and over remote MCP.
+---
+
+A rule or skill at the **global level** lives in `~/.ax/global.db` and reaches every project on that machine (see [Policy Engine](/guides/policy-engine/#policy-scopes)). One change there changes what every agent on the machine receives, so changing it needs more than write access to one project.
+
+## Who may do what
+
+| Who | Read | Create, change, delete | Appoint or revoke managers |
+|---|---|---|---|
+| Owner | yes | yes | yes |
+| Global policy manager (a member an owner appointed) | yes | yes | no |
+| Any other member, key or share link | yes, as agents do | no | no |
+
+- **Owner** is the role from [Team members, clients and tokens](/guides/standalone-ax/#team-members-clients-and-tokens). Over remote MCP a credential with the project admin grant has an owner's rights, as it has for `ax_access`.
+- **Global policy manager** is an appointment on top of a member's role, not a role of its own. An owner can appoint any active member who is not read-only. A manager who is later disabled or made read-only keeps the appointment but loses the capability until that is undone.
+- Revoking works at once, also for sessions and tokens that are in use.
+- A share link is not an identity and never changes global policy.
+
+Nothing changes for a machine with one user: the person at the computer is the owner. The local CLI (`ax policy …`), the local MCP server and `ax global sync` act as that person and are not restricted.
+
+## Manage them in ax-admin
+
+Connect [ax-admin](/guides/remote-admin/) to the environment and open **Settings → Global policy**. The section appears when the server offers the `ax_global_policy` tool.
+
+- The list shows every global rule and skill. **New global rule** and **New global skill** open an editor; **Edit** and **Delete** act on one row. Every change asks first and says that it reaches every project on that machine.
+- A connection that administers something else on the machine (a client token with `admin:team`, `admin:clients` or `admin:nodes`) sees the same list and can open an item to read it. The buttons that change something are disabled and the page says why.
+- A connection without any of these has no Global policy section. It reads global rules and skills on the Rules and Skills pages, as before.
+- A save names the version you opened. When somebody else changed the item in the meantime, the save is refused and nothing is overwritten.
+- **Who can change global policy** lists the owners and the appointed managers. An owner sees **Appoint as manager** and **Revoke**; everybody else sees the list only.
+
+## Tokens
+
+A client token (`axc_…`) changes global policy only when it carries the scope `admin:global-policy`. That scope can be given only to a client of an owner or of an appointed manager, and it stops working the moment the appointment is revoked. After the member is appointed, tick `admin:global-policy` for the member's client under **Settings → Clients & tokens**.
+
+## Command Center
+
+With web sign-in off (see the [Web API reference](/reference/web-api/)), only requests from the computer that runs `ax web` change global rules and skills. With sign-in on, the signed-in member must be an owner or an appointed manager; sitting at the computer does not replace that. A share token is never an identity: it reaches the vault, and changes a global page only from that computer itself (the drive the owner mounted there). This covers saving a global rule or skill, moving one between a project and the global level, deleting a global copy, and writing a page under `global/` in the [vault](/guides/obsidian-vault/). A refused change answers `403` with `"code": "global_policy_forbidden"`.
+
+The Command Center has no screen for appointing managers yet. Use ax-admin, the remote tool, or the `/api/access/global-policy` endpoints in the [Web API reference](/reference/web-api/#global-policy-managers).
+
+## Remote MCP
+
+`ax_global_policy` is offered to a credential with the admin grant, to a client token that carries `admin:global-policy`, and (to read) to a client token with another admin scope. `describe`, `list`, `get` and `managers.list` read; `save` and `delete` need the capability; `managers.grant` and `managers.revoke` need an owner. Every other credential keeps reading global rules and skills through `ax_rules` and `ax_skill`. See the [MCP server reference](/reference/mcp-server/#global-policy-ax_global_policy).
+
+## Audit
+
+Every change is written to the security audit log of `global.db` with who made it and how it arrived: `global_policy.rule_saved`, `global_policy.rule_deleted`, `global_policy.skill_saved`, `global_policy.skill_deleted`, `global_policy.manager_granted` and `global_policy.manager_revoked`. A refused attempt is recorded as `authorization.denied`. The text of a rule or skill is never written there; its versions are kept in the global revision history.
+
+## Upgrading
+
+An existing `global.db` gains one table, `global_policy_managers`, the first time a new `ax` opens it. Nothing else changes: nobody is a manager until an owner appoints one, and existing rules, skills, members and tokens stay as they are.
