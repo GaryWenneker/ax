@@ -28,7 +28,7 @@
     },
     "axVersion": {
       "type": "string",
-      "defaultValue": "2026.3.0",
+      "defaultValue": "2026.4.0",
       "metadata": {
         "description": "Published ax release; the image is ghcr.io/garywenneker/ax-slim:<axVersion>-server."
       }
