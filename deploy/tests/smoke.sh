@@ -2,7 +2,7 @@
 # Container start-up test for the ax remote MCP server image the registry pins
 # (https://getax.wenneker.io/deploy/). Starts the server with a volume exactly as the
 # Docker/Podman templates do, then checks:
-#   1. /health answers {"ready":true}
+#   1. /health answers {"ready":true} (with an orchestration summary when built with it)
 #   2. the MCP endpoint answers 401 without a key and with a wrong key
 #   3. MCP initialize succeeds with the key
 #   4. SIGTERM stops the container cleanly (exit 0) within 30 seconds
@@ -31,7 +31,8 @@ init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":
 mcp() { http -X POST "http://127.0.0.1:8080/projects/project/mcp" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' "$@" -d "$init"; }
 wait_healthy() {
   for _ in $(seq 1 120); do
-    [ "$(http http://127.0.0.1:8080/health 2>/dev/null || true)" = '{"ready":true}' ] && return 0
+    # A build with orchestration adds an "orchestration" summary beside "ready".
+    case "$(http http://127.0.0.1:8080/health 2>/dev/null || true)" in '{'*'"ready":true'*'}') return 0 ;; esac
     sleep 3
   done
   return 1
