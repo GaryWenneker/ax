@@ -146,6 +146,28 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
       await row.getByRole('button', { name: /^Open/ }).first().click();
     },
   },
+  {
+    // Settings → Global policy, with one rule in it so the list has something to show.
+    name: 'ax-admin-detail-global-policy', route: '/#/system/settings',
+    ready: async (page) => {
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Global policy', exact: true }).click();
+      const panel = page.getByRole('region', { name: 'Global policy' });
+      await expect(panel.getByTestId('global-policy-summary')).toBeVisible();
+      // Show the section from its heading: creating the rule leaves the page scrolled down.
+      const top = () => panel.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      if (await panel.getByRole('row', { name: /money-in-cents/ }).count()) return top();
+      await panel.getByRole('button', { name: 'New global rule' }).click();
+      const editor = panel.getByTestId('global-policy-editor');
+      await editor.getByLabel('Id').fill('money-in-cents');
+      await editor.getByLabel('Text').fill('Store money in cents, never in floating point euros.');
+      await editor.getByLabel('Always apply, whatever the prompt or file').check();
+      await editor.getByRole('button', { name: 'Create' }).click();
+      await page.getByRole('dialog', { name: 'Create the global rule money-in-cents?' }).getByRole('button', { name: 'Create', exact: true }).click();
+      await expect(panel.getByRole('row', { name: /money-in-cents/ })).toBeVisible();
+      await expect(page.locator('.toast, [role=status]').filter({ hasText: 'Created the global rule' })).toHaveCount(0, { timeout: 15_000 }).catch(() => undefined);
+      await top();
+    },
+  },
 ];
 
 for (const detail of DETAILS) {
