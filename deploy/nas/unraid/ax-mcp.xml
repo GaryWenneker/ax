@@ -10,7 +10,7 @@
 <Container version="2">
   <Name>ax-mcp</Name>
   <!-- The ax release this file was published with (deploy/scripts/set-version.mjs). -->
-  <Repository>ghcr.io/garywenneker/ax-slim:2026.3.0-server</Repository>
+  <Repository>ghcr.io/garywenneker/ax-slim:2026.4.0-server</Repository>
   <Registry>https://github.com/GaryWenneker/ax/pkgs/container/ax-slim</Registry>
   <Network>bridge</Network>
   <MyIP/>

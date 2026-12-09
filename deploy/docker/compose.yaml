@@ -12,7 +12,7 @@ name: ax-mcp
 services:
   ax:
     # The ax release this file was published with (deploy/scripts/set-version.mjs).
-    image: ghcr.io/garywenneker/ax-slim:2026.3.0-server
+    image: ghcr.io/garywenneker/ax-slim:2026.4.0-server
     env_file: ax.env
     environment:
       # The checkout, the index and user state live on the ax-data volume.

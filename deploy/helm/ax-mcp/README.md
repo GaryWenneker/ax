@@ -38,7 +38,7 @@ Probes use `GET /health`. The startup probe allows 15 minutes for the first clon
 
 | Value | Default | Meaning |
 |---|---|---|
-| `image.repository` / `image.tag` | `ghcr.io/garywenneker/ax-slim` / `2026.3.0-server` | a published release; `latest` is refused |
+| `image.repository` / `image.tag` | `ghcr.io/garywenneker/ax-slim` / `2026.4.0-server` | a published release; `latest` is refused |
 | `existingSecret` | `ax-mcp` | Secret with the keys `AX_REPO_URL` and `AX_API_KEY` (required) |
 | `publicUrl` | none | public `https://` origin without path (required; the render fails otherwise) |
 | `apiKeyWrite` | `false` | `true` lets the key write memories and policy |
