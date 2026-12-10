@@ -157,6 +157,142 @@ async fn search_conversations_with(
     Ok(exact)
 }
 
+/// Puts first the turn memories whose request holds `query` word for word when
+/// no recalled memory holds it. A turn memory keeps only the head of a long
+/// request; the conversation keeps all of it, so words from the middle or the
+/// end of a request lead back to its turn through the conversation.
+pub async fn add_turns_from_conversations(
+    root: &std::path::Path,
+    pool: &SqlitePool,
+    query: &str,
+    matches: &mut Vec<ax_memory::MemoryMatch>,
+    limit: usize,
+) {
+    let phrase = query.trim().to_lowercase();
+    if phrase.is_empty() || phrase.split_whitespace().count() > SEARCH_WORDS {
+        return;
+    }
+    let held = |m: &ax_memory::MemoryMatch| {
+        m.memory.title.to_lowercase().contains(&phrase)
+            || m.memory.body.to_lowercase().contains(&phrase)
+    };
+    if matches.iter().any(held) {
+        return;
+    }
+    let search = ConversationSearch {
+        query: query.trim().to_string(),
+        session: None,
+        kind: Some("user".into()),
+        since_ms: None,
+        until_ms: None,
+        limit: limit.max(1),
+    };
+    let Ok(hits) = search_conversations(root, &search).await else {
+        return;
+    };
+    let top = matches.iter().map(|m| m.score).fold(0.0_f64, f64::max);
+    let mut first = Vec::new();
+    for hit in hits {
+        if hit.get("wordForWord").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let (Some(session), Some(at_ms)) = (
+            hit.get("session").and_then(Value::as_str),
+            hit.get("atMs").and_then(Value::as_i64),
+        ) else {
+            continue;
+        };
+        let parts = match hit.get("entry").and_then(Value::as_i64) {
+            Some(entry) => entry_and_parts_before(entry).await,
+            None => Vec::new(),
+        };
+        let Some(id) = turn_of_request(pool, session, at_ms, &parts).await else {
+            continue;
+        };
+        if first
+            .iter()
+            .any(|m: &ax_memory::MemoryMatch| m.memory.id == id)
+        {
+            continue;
+        }
+        if let Some(at) = matches.iter().position(|m| m.memory.id == id) {
+            first.push(matches.remove(at));
+        } else if let Ok(Some(memory)) = ax_memory::get(pool, &id).await {
+            first.push(ax_memory::MemoryMatch {
+                memory,
+                score: top.max(1.0),
+                why: None,
+            });
+        }
+    }
+    if first.is_empty() {
+        return;
+    }
+    first.append(matches);
+    first.truncate(limit.max(1));
+    *matches = first;
+}
+
+/// The entries of the same kind and second as `entry`, from it back: a long
+/// request is stored in parts with one time, and its first part starts it.
+async fn entry_and_parts_before(entry: i64) -> Vec<String> {
+    let Ok(pool) = crate::store::open_pool().await else {
+        return Vec::new();
+    };
+    sqlx::query_scalar(
+        "SELECT f.body FROM ax_durable_entry e JOIN ax_durable_entry f \
+         ON f.conversation_id = e.conversation_id AND f.kind = e.kind AND f.created_at = e.created_at \
+         WHERE e.id = ? AND f.id <= e.id ORDER BY f.id DESC LIMIT 50",
+    )
+    .bind(entry)
+    .fetch_all(&pool)
+    .await
+    .unwrap_or_default()
+}
+
+/// The turn memory of a request: written when the turn ends, after its request
+/// (times of conversation entries are whole seconds). Of the turns of the session
+/// from then on, the one whose stored request starts the nearest part of the
+/// request text; else the first.
+async fn turn_of_request(
+    pool: &SqlitePool,
+    session: &str,
+    at_ms: i64,
+    parts: &[String],
+) -> Option<String> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, body FROM memories WHERE enabled = 1 AND kind = 'turn' AND session_id = ? \
+         AND created_at >= ? ORDER BY created_at, id LIMIT 50",
+    )
+    .bind(session)
+    .bind(at_ms)
+    .fetch_all(pool)
+    .await
+    .ok()?;
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let heads: Vec<(String, String)> = rows
+        .iter()
+        .map(|(id, body)| {
+            let request = body.split("\n\n").next().unwrap_or("");
+            (
+                id.clone(),
+                flat(&request.chars().take(120).collect::<String>()),
+            )
+        })
+        .filter(|(_, head)| !head.is_empty())
+        .collect();
+    for part in parts {
+        let text = flat(part);
+        if let Some((id, _)) = heads
+            .iter()
+            .find(|(_, head)| text.starts_with(head.as_str()))
+        {
+            return Some(id.clone());
+        }
+    }
+    rows.into_iter().next().map(|(id, _)| id)
+}
+
 /// About `SNIPPET_CHARS` characters of `body` around byte `at` of its lowercase form.
 fn snippet(body: &str, lower: &str, at: usize) -> String {
     // Lowercasing can change byte lengths, so the position is carried over as a character count.
@@ -355,6 +491,17 @@ pub(crate) async fn apply_with(
         "read" => {
             let entries = working_entries(pool, conversation).await?;
             let total = entries.len();
+            // `all` (the CLI without --offset and --limit) reads the whole transcript in order.
+            if request.get("all").and_then(Value::as_bool) == Some(true)
+                && request.get("offset").is_none()
+                && request.get("limit").is_none()
+            {
+                return Ok(render_entries(
+                    &format!("ax_durable total={total} offset=0"),
+                    conversation,
+                    &entries,
+                ));
+            }
             let limit = request
                 .get("limit")
                 .and_then(Value::as_u64)

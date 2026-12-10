@@ -2823,14 +2823,26 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
         && request.query.trim().is_empty()
         && filter.session.is_none()
         && filter.turn.is_none()
+        && filter.file.is_none()
     {
         return Err(
-            "query, cue, or id required (or fromSession / turn to list their memories)".into(),
+            "query, cue, or id required (or fromSession / turn / file to list their memories)"
+                .into(),
         );
     }
-    let matches = ax_memory::recall_explicit(ax.db_pool(), &request, &filter)
+    let mut matches = ax_memory::recall_explicit(ax.db_pool(), &request, &filter)
         .await
         .map_err(|e| e.to_string())?;
+    if request.id.is_none() && request.cue.is_none() && request.depth != ax_memory::Depth::Backup {
+        ax_usage::add_turns_from_conversations(
+            ax.project_root(),
+            ax.db_pool(),
+            &request.query,
+            &mut matches,
+            limit,
+        )
+        .await;
+    }
     let cues = match request.id.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => ax_memory::cues_for(ax.db_pool(), id)
             .await

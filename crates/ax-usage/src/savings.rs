@@ -771,7 +771,12 @@ pub async fn flush_cli_call(
             )
             .await;
         }
-        if let (true, Some(root)) = (ok && tool != "ax_durable", project) {
+        // Only a chat this command was run for names its transcript: `--session`,
+        // `AX_SESSION` or the turn a hook opened. The CLI's current session is a guess
+        // (another program's command would land in a chat it was never part of).
+        let named = crate::cli_session::process_binding()
+            .is_none_or(|b| matches!(b.origin, "flag" | "env" | "hook-turn"));
+        if let (true, Some(root)) = (ok && named && tool != "ax_durable", project) {
             let summary: String = text.chars().take(160).collect();
             let _ = crate::durable::note_project_tool_if_open(root, session, &tool, &summary).await;
         }

@@ -814,6 +814,25 @@ async fn retain_filtered(
             }
         }
         if let Some(want) = filter
+            .symbol
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            // A symbol is named word for word in the title or the body.
+            let hit: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM memories WHERE id = ? AND (instr(title, ?2) > 0 OR instr(body, ?2) > 0)",
+            )
+            .bind(&id)
+            .bind(want)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| db_err(pool, e))?;
+            if hit.is_none() {
+                continue;
+            }
+        }
+        if let Some(want) = filter
             .trigger
             .as_deref()
             .map(str::trim)
@@ -2065,6 +2084,30 @@ pub async fn memories_of(
             .await
         }
     }
+    .map_err(|e| db_err(pool, e))?;
+    Ok(rows.into_iter().map(row_from_db).collect())
+}
+
+/// The memories whose file list names `file` (a path, or a part of one), newest
+/// first: `ax recall --file` without a query lists them.
+pub async fn memories_with_file(
+    pool: &SqlitePool,
+    file: &str,
+    limit: usize,
+) -> Result<Vec<MemoryRow>, AxError> {
+    let file = file.trim();
+    if file.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = limit.clamp(1, 500) as i64;
+    let rows = sqlx::query_as::<_, MemoryDbRow>(sqlx::AssertSqlSafe(format!(
+        "{MEMORY_SELECT} WHERE enabled = 1 AND instr(files, ?) > 0 \
+         ORDER BY created_at DESC, id LIMIT ?"
+    )))
+    .bind(file)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
     .map_err(|e| db_err(pool, e))?;
     Ok(rows.into_iter().map(row_from_db).collect())
 }

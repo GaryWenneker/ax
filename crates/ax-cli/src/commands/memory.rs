@@ -382,9 +382,11 @@ pub async fn run_recall(
         && query.trim().is_empty()
         && filter.session.is_none()
         && filter.turn.is_none()
+        && filter.file.is_none()
     {
         return Err(
-            "give a query, --cue, or --id (or --session / --turn to list their memories)".into(),
+            "give a query, --cue, or --id (or --session / --turn / --file to list their memories)"
+                .into(),
         );
     }
     let request = ax_memory::SearchRequest {
@@ -396,7 +398,13 @@ pub async fn run_recall(
         limit,
     };
     let matches = match ax_memory::recall_explicit(ax.db_pool(), &request, &filter).await {
-        Ok(m) => m,
+        Ok(mut m) => {
+            if request.id.is_none() && request.cue.is_none() && depth != ax_memory::Depth::Backup {
+                ax_usage::add_turns_from_conversations(&root, ax.db_pool(), &query, &mut m, limit)
+                    .await;
+            }
+            m
+        }
         Err(e) => {
             ax_usage::log_memory(Some(&root), "recall fail");
             let msg = e.to_string();

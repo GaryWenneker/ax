@@ -647,7 +647,14 @@ Exact cue, id, or free-text search. `--cue` and `--id` see every tier, including
 | `--limit` | number | `5` | Max results (≤50) |
 | `--session` | string | — | Only memories written in this session. Same as `ax_recall` `fromSession` |
 | `--turn` | string | — | Only memories of this turn. With `--session` it needs no query |
+| `--file` | string | — | Only memories that name this file. Without a query it lists them, newest first |
+| `--symbol` | string | — | Only memories that name this symbol word for word |
+| `--since` / `--until` | epoch ms | — | Only memories written in this period; the ranking looks far enough to fill `--limit` |
 | `--json` | flag | — | JSON output (`matches` with `sessionId` and `turnId` where known, `cues`) |
+
+A turn memory keeps the first 4,000 characters of a request. When no recalled memory holds the query word for word, recall looks in the recorded conversations of the project and puts first the turn whose request holds it, so a word from the middle or the end of a long request still leads to its turn. A full commit id finds the turn and the commit memory that name its short form.
+
+![ax recall finds the turn of a long request by a word from its middle](/screenshots/cli-recall-long-request.png)
 
 ```bash
 ax recall --cue reinstall-all
@@ -656,6 +663,8 @@ ax recall "why tiktoken"
 ax recall --id mem-123 --json
 ax recall "old graph change" --depth archive
 ax recall "purged phrase" --depth backup
+ax recall --file src/ledger.rs --json
+ax recall f9ab242fa34f66d9a0ccc1bc0b5eb203112671ba
 ```
 
 ### `ax history [query]`
@@ -942,7 +951,7 @@ ax delivery replay --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b --
 
 ### `ax durable`
 
-Transcript and task persistence (same engine as `ax_durable`).
+Transcript and task persistence (same engine as `ax_durable`). `ax durable read` shows the whole transcript from its first entry; `--offset` and `--limit` show one page. A command records itself in a chat's transcript only when it runs for that chat: `--session`, `AX_SESSION`, or the turn an agent hook opened, never the CLI's last session.
 
 ```bash
 ax durable append --session "$SESSION" --kind user --body-stdin <<'EOF'
