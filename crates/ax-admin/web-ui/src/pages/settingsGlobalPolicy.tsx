@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
+import Markdown from '../components/Markdown';
 import {
   deleteArgs, deleteAsk, draftOf, draftProblem, emptyDraft, grantAsk, LEVELS, listSummary, parseCapability, parseItem, parseList,
   parseManagers, revokeAsk, saveArgs, saveAsk,
   type Capability, type Draft, type GlobalItem, type GlobalKind, type GlobalRow, type Managers, type Question,
 } from '../globalPolicyModel';
 import { useToast } from '../store/hooks';
+import { CheckRow, FormField, FormFooter, FormGrid, FormSection, OptionRows, TagInput } from '../ui/Form';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
 
 export const GLOBAL_POLICY_SECTION = 'global-policy';
+
+/** A list field of the draft, one value per line or separated by commas, as values. */
+const lines = (text: string): string[] => text.split(/[\n,]/).map((part) => part.trim()).filter(Boolean);
 
 interface Editing {
   draft: Draft;
@@ -33,7 +38,7 @@ export function GlobalPolicyPanel() {
   const [formProblem, setFormProblem] = useState<string | null>(null);
   const [candidate, setCandidate] = useState('');
   const [ask, setAsk] = useState<Ask | null>(null);
-  const ids = { id: useId(), level: useId(), description: useId(), always: useId(), triggers: useId(), globs: useId(), body: useId(), candidate: useId() };
+  const ids = { id: useId(), level: useId(), description: useId(), always: useId(), triggers: useId(), globs: useId(), body: useId(), candidate: useId(), form: useId() };
 
   const load = useCallback(async () => {
     const described = await call({ action: 'describe' });
@@ -95,6 +100,7 @@ export function GlobalPolicyPanel() {
   };
 
   const draft = editing?.draft;
+  const changed = editing ? JSON.stringify(editing.draft) !== JSON.stringify(editing.item ? draftOf(editing.item) : emptyDraft(editing.draft.kind)) : false;
   const noun = draft?.kind === 'skill' ? 'skill' : 'rule';
   const chosen = people?.candidates.some((m) => m.memberId === candidate) ? candidate : people?.candidates[0]?.memberId ?? '';
 
@@ -118,16 +124,17 @@ export function GlobalPolicyPanel() {
           </div>
           {rows.length > 0 && (
             <table className="stg-table" data-testid="global-policy-items">
-              <thead><tr><th scope="col">Item</th><th scope="col">Level or description</th><th scope="col">State</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
+              <thead><tr><th scope="col">Item</th><th scope="col">Level or description</th><th scope="col">State</th><th scope="col">Version</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
                 {rows.map((row) => (
                   <tr key={`${row.kind}:${row.id}`}>
-                    <th scope="row"><span className="stg-cap-detail">{row.kind}</span> <code>{row.id}</code></th>
+                    <th scope="row"><Badge icon={row.kind === 'skill' ? 'mortar-board' : 'law'} label={row.kind} /> <code>{row.id}</code></th>
                     <td>{row.problem ? <span className="stg-row-problem"><Icon name="error" /> {row.problem}</span> : row.summary || <span className="stg-cap-detail">none</span>}</td>
                     <td>
                       {row.enabled ? <Badge icon="check" label="active" tone="ok" /> : <Badge icon="circle-slash" label="switched off" />}
                       {row.copies > 1 && <> <Badge icon="copy" label={`${row.copies} copies`} tone="info" /></>}
                     </td>
+                    <td className="mono">{row.version}</td>
                     <td className="stg-row-actions">
                       <button type="button" className="stg-btn" disabled={busy || Boolean(row.problem)} onClick={() => void open(row)} aria-label={`${manage ? 'Edit' : 'View'} the global ${row.kind} ${row.id}`}><Icon name={manage ? 'edit' : 'eye'} /> {manage ? 'Edit' : 'View'}</button>
                       <button type="button" className="stg-btn" disabled={busy || !manage} title={why} onClick={() => remove(row)} aria-label={`Delete the global ${row.kind} ${row.id}`}><Icon name="trash" /> Delete</button>
@@ -141,50 +148,68 @@ export function GlobalPolicyPanel() {
       )}
 
       {editing && draft && (
-        <div data-testid="global-policy-editor">
-          <div className="stg-review-head">
+        <div className="gp-editor" data-testid="global-policy-editor">
+          <div className="gp-editor-head">
             <button type="button" className="stg-btn" onClick={() => setEditing(null)}><Icon name="arrow-left" /> Back to the list</button>
-            <span><span className="stg-cap-detail">{editing.item ? (manage ? 'Edit global' : 'Global') : 'New global'} {noun}</span> {editing.item && <code>{editing.item.id}</code>}</span>
+            <div className="gp-editor-title">
+              <h3>{editing.item ? (manage ? 'Edit global' : 'Global') : 'New global'} {noun} {editing.item && <code>{editing.item.id}</code>}</h3>
+              <p className="gp-editor-meta">
+                <Badge icon="globe" label={`every project on ${environment}`} tone="info" />
+                {editing.item && <> <Badge icon="versions" label={`version ${editing.item.version}`} /></>}
+                {editing.item && editing.item.copies > 1 && <> <Badge icon="copy" label={`${editing.item.copies} copies`} tone="info" /></>}
+                {!manage && <> <Badge icon="lock" label="read-only" /></>}
+              </p>
+            </div>
           </div>
-          <form className="stg-vault-form" onSubmit={submit} noValidate>
-            <label htmlFor={ids.id}>{noun === 'rule' ? 'Id' : 'Name'}</label>
-            <input id={ids.id} className="stg-input stg-input--mono" type="text" autoComplete="off" spellCheck={false} readOnly={editing.item !== null || !manage} placeholder={noun === 'rule' ? 'no-secrets-in-code' : 'release-checklist'} value={draft.id} onChange={(e) => change({ id: e.target.value })} />
-            {noun === 'rule' ? (
-              <>
-                <label htmlFor={ids.level}>Level</label>
-                <select id={ids.level} className="stg-input stg-select" disabled={!manage} value={draft.level} onChange={(e) => change({ level: e.target.value })}>
-                  {LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
-                </select>
-              </>
-            ) : (
-              <>
-                <label htmlFor={ids.description}>Description</label>
-                <input id={ids.description} className="stg-input" type="text" readOnly={!manage} placeholder="When agents should use this skill" value={draft.description} onChange={(e) => change({ description: e.target.value })} />
-              </>
-            )}
-            <label className="stg-check" htmlFor={ids.always}>
-              <input id={ids.always} type="checkbox" disabled={!manage} checked={draft.alwaysApply} onChange={(e) => change({ alwaysApply: e.target.checked })} />
-              <span>Always apply, whatever the prompt or file</span>
-            </label>
-            <label htmlFor={ids.triggers}>Triggers</label>
-            <textarea id={ids.triggers} className="stg-input stg-input--mono" rows={3} readOnly={!manage} spellCheck={false} placeholder="One word or phrase per line" value={draft.triggers} onChange={(e) => change({ triggers: e.target.value })} />
-            {noun === 'rule' && (
-              <>
-                <label htmlFor={ids.globs}>File patterns</label>
-                <textarea id={ids.globs} className="stg-input stg-input--mono" rows={2} readOnly={!manage} spellCheck={false} placeholder="**/*.rs" value={draft.globs} onChange={(e) => change({ globs: e.target.value })} />
-              </>
-            )}
-            <label htmlFor={ids.body}>Text</label>
-            <textarea id={ids.body} className="stg-input stg-input--mono" rows={16} readOnly={!manage} value={draft.body} onChange={(e) => change({ body: e.target.value })} />
-            {formProblem && <p className="stg-row-problem" role="alert"><Icon name="error" /> {formProblem}</p>}
-            {manage && (
-              <div className="acc-actions">
-                <button type="submit" className="stg-btn stg-btn--primary" disabled={busy}><Icon name="save" /> {editing.item ? 'Save' : 'Create'}</button>
-                <button type="button" className="stg-btn" onClick={() => setEditing(null)}>Cancel</button>
+          <form id={ids.form} className="gp-form" onSubmit={submit} noValidate>
+            <FormSection title="Settings" description={noun === 'rule' ? 'When agents get this rule, and how much weight it has.' : 'When agents are offered this skill.'}>
+              <FormGrid cols={2}>
+                <FormField id={ids.id} label={noun === 'rule' ? 'Id' : 'Name'} help={editing.item ? 'The name cannot change after it is created.' : 'Lower case with dashes. It cannot change later.'}>
+                  <input id={ids.id} className="stg-input stg-input--mono" type="text" autoComplete="off" spellCheck={false} readOnly={editing.item !== null || !manage} placeholder={noun === 'rule' ? 'no-secrets-in-code' : 'release-checklist'} value={draft.id} onChange={(e) => change({ id: e.target.value })} aria-describedby={`${ids.id}-help`} />
+                </FormField>
+                {noun === 'rule' ? (
+                  <FormField id={ids.level} label="Level" help="Critical rules can stop a write; warnings and info only inform.">
+                    <select id={ids.level} className="stg-input stg-select" disabled={!manage} value={draft.level} onChange={(e) => change({ level: e.target.value })} aria-describedby={`${ids.level}-help`}>
+                      {LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
+                    </select>
+                  </FormField>
+                ) : (
+                  <FormField id={ids.description} label="Description" help="One sentence that tells an agent when to use the skill.">
+                    <input id={ids.description} className="stg-input" type="text" readOnly={!manage} placeholder="When agents should use this skill" value={draft.description} onChange={(e) => change({ description: e.target.value })} aria-describedby={`${ids.description}-help`} />
+                  </FormField>
+                )}
+                <FormField id={ids.triggers} label="Triggers" help="Words or phrases in a prompt that bring it in. Enter or a comma adds one." wide={noun !== 'rule'}>
+                  <TagInput id={ids.triggers} values={lines(draft.triggers)} onChange={(values) => change({ triggers: values.join('\n') })} disabled={!manage} itemName="trigger" placeholder="release, changelog" aria-describedby={`${ids.triggers}-help`} />
+                </FormField>
+                {noun === 'rule' && (
+                  <FormField id={ids.globs} label="File patterns" help="Files that bring the rule in when they are open or changed.">
+                    <TagInput id={ids.globs} values={lines(draft.globs)} onChange={(values) => change({ globs: values.join('\n') })} disabled={!manage} mono itemName="file pattern" placeholder="**/*.rs" aria-describedby={`${ids.globs}-help`} />
+                  </FormField>
+                )}
+                <OptionRows>
+                  <CheckRow label="Always apply, whatever the prompt or file" description="Given to agents on every turn, also when no trigger or file pattern matches." checked={draft.alwaysApply} disabled={!manage} onChange={(alwaysApply) => change({ alwaysApply })} />
+                </OptionRows>
+              </FormGrid>
+            </FormSection>
+            <FormSection title="Content" description="Markdown. The preview shows it as agents and readers get it.">
+              <div className="gp-body">
+                <div className="drawer-pane">
+                  <label htmlFor={ids.body} className="drawer-pane-label">Text <span className="admin-field-hint">Markdown</span></label>
+                  <textarea id={ids.body} className="drawer-textarea" readOnly={!manage} value={draft.body} onChange={(e) => change({ body: e.target.value })} spellCheck />
+                </div>
+                <div className="drawer-pane drawer-preview" aria-label="Preview">
+                  <span className="drawer-pane-label">Preview</span>
+                  <div className="drawer-preview-body">{draft.body.trim() ? <Markdown text={draft.body} /> : <p className="hint">Nothing to preview yet.</p>}</div>
+                </div>
               </div>
-            )}
+            </FormSection>
           </form>
-          {editing.item && manage && <p className="stg-panel-about">The save names the version you opened. When somebody else changed the {noun} in the meantime, it is refused and nothing is overwritten.{editing.item.copies > 1 ? ` ${editing.item.copies} projects hold a global copy of this name; the save changes the one agents receive.` : ''}</p>}
+          {editing.item && manage && <p className="form-help gp-note">The save names the version you opened. When somebody else changed the {noun} in the meantime, it is refused and nothing is overwritten.{editing.item.copies > 1 ? ` ${editing.item.copies} projects hold a global copy of this name; the save changes the one agents receive.` : ''}</p>}
+          {manage && (
+            <div className="gp-savebar">
+              <FormFooter changed={changed} problem={formProblem} problemRole="alert" busy={busy} onCancel={() => setEditing(null)} form={ids.form} saveLabel={editing.item ? 'Save' : 'Create'} />
+            </div>
+          )}
         </div>
       )}
 

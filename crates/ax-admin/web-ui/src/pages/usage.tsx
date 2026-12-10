@@ -16,6 +16,7 @@ import {
 } from '../usageModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented, Switch } from '../ui/Controls';
+import { FormField, FormFooter, FormGrid, FormGroup, OptionRows, ToggleRow, UnitInput } from '../ui/Form';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
@@ -411,40 +412,29 @@ function BudgetEditor({ budget, onClose }: { budget: Budget; onClose: () => void
 
   return (
     <>
-      <Dialog title="Edit budget" subtitle="Stored in this project's ax.json. Prices are in USD, so a euro budget needs the dollar rate." onClose={onClose}>
-        <form className="admin-form edit-form usage-budget-form" onSubmit={submit} noValidate>
-          {error && <div className="settings-toast settings-toast--err" role="alert">{error}</div>}
-          <div className="admin-field usage-budget-switch">
-            <span className="admin-field-label">Check spend against a monthly budget</span>
-            <Switch checked={draft.enabled} label="Check spend against a monthly budget" onChange={(enabled) => setDraft({ ...draft, enabled })} />
-          </div>
-          <div className="edit-grid">
-            <div className="admin-field">
-              <label htmlFor="budget-monthly">Monthly amount</label>
-              <input id="budget-monthly" className="settings-input" inputMode="decimal" value={draft.monthly} disabled={!draft.enabled} autoFocus onChange={(e) => setDraft({ ...draft, monthly: e.target.value })} placeholder="100" />
-            </div>
-            <div className="admin-field">
-              <span className="admin-field-label">Currency</span>
+      <Dialog title="Edit budget" subtitle="Stored in this project's ax.json. Prices are in USD, so a euro budget needs the dollar rate." onClose={onClose}
+        footer={<FormFooter problem={error} problemRole="alert" busy={busy} onCancel={onClose} form="budget-editor" saveLabel="Save budget" />}>
+        <form id="budget-editor" className="admin-form edit-form usage-budget-form" onSubmit={submit} noValidate>
+          <OptionRows>
+            <ToggleRow label="Check spend against a monthly budget" description="Off: the amount stays stored, and ax_budget answers allow." checked={draft.enabled} onChange={(enabled) => setDraft({ ...draft, enabled })} />
+          </OptionRows>
+          <FormGrid>
+            <FormField id="budget-monthly" label="Monthly amount">
+              <UnitInput id="budget-monthly" unit={draft.currency} inputMode="decimal" value={draft.monthly} disabled={!draft.enabled} autoFocus onChange={(e) => setDraft({ ...draft, monthly: e.target.value })} placeholder="100" />
+            </FormField>
+            <FormGroup label="Currency">
               <Segmented label="Currency" value={draft.currency} options={CURRENCIES} onChange={(currency) => setDraft({ ...draft, currency })} />
-            </div>
-          </div>
-          <div className="edit-grid">
+            </FormGroup>
             {draft.currency === 'EUR' && (
-              <div className="admin-field">
-                <label htmlFor="budget-rate">USD per 1 EUR</label>
-                <input id="budget-rate" className="settings-input" inputMode="decimal" value={draft.usdPerEur} disabled={!draft.enabled} onChange={(e) => setDraft({ ...draft, usdPerEur: e.target.value })} placeholder="1.08" />
-              </div>
+              <FormField id="budget-rate" label="USD per 1 EUR" help="Prices are in USD; this rate turns them into euros.">
+                <UnitInput id="budget-rate" unit="USD" inputMode="decimal" value={draft.usdPerEur} disabled={!draft.enabled} aria-describedby="budget-rate-help" onChange={(e) => setDraft({ ...draft, usdPerEur: e.target.value })} placeholder="1.08" />
+              </FormField>
             )}
-            <div className="admin-field">
-              <label htmlFor="budget-days">Working days per month <span className="admin-field-hint">(1 to 23)</span></label>
-              <input id="budget-days" className="settings-input" inputMode="numeric" value={draft.workingDays} disabled={!draft.enabled} onChange={(e) => setDraft({ ...draft, workingDays: e.target.value })} />
-            </div>
-          </div>
-          <p className="hint">Ax never blocks a provider call. At the hard limit, ax_budget answers deny to an integration that asks.</p>
-          <div className="admin-actions admin-actions--end">
-            <button type="button" className="btn btn-subtle" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save budget'}</button>
-          </div>
+            <FormField id="budget-days" label="Working days per month" help="1 to 23. The daily pace is the amount over these days.">
+              <UnitInput id="budget-days" unit="days" inputMode="numeric" value={draft.workingDays} disabled={!draft.enabled} aria-describedby="budget-days-help" onChange={(e) => setDraft({ ...draft, workingDays: e.target.value })} />
+            </FormField>
+          </FormGrid>
+          <p className="form-help">Ax never blocks a provider call. At the hard limit, ax_budget answers deny to an integration that asks.</p>
         </form>
       </Dialog>
       {confirming && <ConfirmDialog title="Change the budget?" message={summary} confirmLabel={draft.enabled ? 'Save budget' : 'Switch off'} onConfirm={() => void save()} onCancel={() => setConfirming(false)} />}

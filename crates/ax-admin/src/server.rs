@@ -678,6 +678,7 @@ fn info_json(info: &RemoteInfo) -> Value {
         "serverName": info.server_name,
         "serverVersion": info.server_version,
         "protocolVersion": info.protocol_version,
+        "adminVersion": env!("CARGO_PKG_VERSION"),
         "tools": info.tools,
     })
 }

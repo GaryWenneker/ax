@@ -658,7 +658,7 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   await detail.getByRole('button', { name: 'Edit' }).click();
   const edit = page.getByRole('dialog', { name: 'Edit e2e-agent' });
   await section(edit, 'Permissions');
-  await expect(edit.getByLabel(/^Allowed tools/)).toHaveValue('Read, Grep');
+  await expect(edit.getByLabel(/^Allowed tools/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'Read, Grep');
   await section(edit, 'General');
   await edit.getByLabel(/^Description/).fill('Checks more things.');
   await edit.getByRole('button', { name: 'Save' }).click();

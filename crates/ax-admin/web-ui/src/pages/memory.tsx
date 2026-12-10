@@ -24,6 +24,7 @@ import { useFirstRow } from '../useFirstRow';
 import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
 import { useSelection, type SelectionControl } from '../useSelection';
 import { Checkbox, Segmented, Switch } from '../ui/Controls';
+import { FormField, FormFooter, FormGrid, FormGroup, TagInput, tagsFromText, tagsToText } from '../ui/Form';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
@@ -574,31 +575,25 @@ function MemoryEditor({ memory, onClose, onSaved, manage }: {
   };
 
   return (
-    <Dialog variant="drawer" title={memory ? 'Edit memory' : 'Add memory'} subtitle="Everything an agent recalls in this project." onClose={onClose}>
+    <Dialog variant="drawer" title={memory ? 'Edit memory' : 'Add memory'} subtitle="Everything an agent recalls in this project." onClose={onClose}
+      footer={<FormFooter problem={error} problemRole="alert" busy={busy} disabled={!draft} onCancel={onClose} form="memory-editor" saveLabel={memory ? 'Save' : 'Remember'} />}>
       {!draft ? <Skeleton lines={6} /> : (
-        <form className="admin-form edit-form drawer-editor" onSubmit={(e) => void save(e)} noValidate>
-          {error && <div className="settings-toast settings-toast--err" role="alert">{error}</div>}
-          <div className="admin-field">
-            <label htmlFor="mem-title">Title</label>
-            <input id="mem-title" className="settings-input" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} autoFocus placeholder="We use SQLite for the local index" />
-          </div>
-          <div className="edit-grid">
-            <div className="admin-field">
-              <span className="admin-field-label">Kind</span>
+        <form id="memory-editor" className="edit-form drawer-editor" onSubmit={(e) => void save(e)} noValidate>
+          <FormGrid>
+            <FormField id="mem-title" label="Title" help="One sentence that says what was decided, fixed or agreed." wide>
+              <input id="mem-title" className="settings-input" value={draft.title} aria-describedby="mem-title-help" onChange={(e) => setDraft({ ...draft, title: e.target.value })} autoFocus placeholder="We use SQLite for the local index" />
+            </FormField>
+            <FormGroup label="Kind" help="A decision, a fix and a convention are recalled before a note.">
               <Segmented label="Kind" value={draft.kind} options={['decision', 'fix', 'convention', 'note']} onChange={(kind) => setDraft({ ...draft, kind })} />
-            </div>
-            <div className="admin-field">
-              <label htmlFor="mem-tags">Tags</label>
-              <input id="mem-tags" className="settings-input" value={draft.tags} onChange={(e) => setDraft({ ...draft, tags: e.target.value })} placeholder="database, storage" />
-            </div>
-          </div>
-          <div className="admin-field">
-            <label htmlFor="mem-body">Text <span className="admin-field-hint">(Markdown: what, why, and what to do)</span></label>
-            <textarea id="mem-body" className="drawer-textarea" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
-          </div>
-          <div className="admin-actions admin-actions--end">
-            <button type="button" className="btn btn-subtle" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn" disabled={busy}>{busy ? 'Saving…' : memory ? 'Save' : 'Remember'}</button>
+            </FormGroup>
+            <FormField id="mem-tags" label="Tags" help="Agents and people find the memory by these.">
+              <TagInput id="mem-tags" itemName="tag" placeholder="database, storage" aria-describedby="mem-tags-help" values={tagsFromText(draft.tags)} onChange={(values) => setDraft({ ...draft, tags: tagsToText(values) })} />
+            </FormField>
+          </FormGrid>
+          <div className="drawer-pane form-fill">
+            <label htmlFor="mem-body" className="form-label">Text</label>
+            <textarea id="mem-body" className="drawer-textarea" value={draft.body} aria-describedby="mem-body-help" onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
+            <p className="form-help" id="mem-body-help">Markdown: what, why, and what to do.</p>
           </div>
         </form>
       )}

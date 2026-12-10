@@ -13,6 +13,7 @@ import { QueryView } from '../components/QueryView';
 import type { Query } from '../store/hooks';
 import { failureOf } from '../viewState';
 import { limitText } from '../runDialogModel';
+import { FormField } from '../ui/Form';
 
 type OnChange = (path: string, value: unknown) => void;
 
@@ -49,8 +50,8 @@ export function ContextPicker({ draft, path, field, kind, label, options, previe
   const resolved = preview && isObject(preview.resolved) ? preview.resolved : null;
   const selected = field && resolved ? itemOrigins(field, own, resolved, preview?.origins) : own.map((item) => ({ id: item, origin: 'set here' }));
   return (
-    <fieldset className="admin-field drawer-wide agent-picker">
-      <legend>{label}</legend>
+    <fieldset className="form-field form-field--wide form-group agent-picker">
+      <legend className="form-label">{label}</legend>
       <QueryView query={options} what="the items an agent can select" empty="" lines={3}>
         {(value) => {
           const items = contextItems(value, kind);
@@ -108,32 +109,25 @@ export function VendorChoice({ draft, readiness, onChange }: { draft: Draft; rea
   const failed = failureOf(readiness);
   const rows = failed ? null : readinessFrom(readiness.result?.structuredContent);
   const chosen: VendorReadiness | undefined = rows?.find((row) => row.vendor === value);
+  const note = rows
+    ? (chosen ? readinessText(chosen) : value ? 'ax knows no vendor by this name.' : 'A vendor that is not runnable here can be stored; it cannot run here.')
+    : failed ? `The vendors could not be read: ${failed}. The vendor can still be typed and saved.`
+      : readiness.result ? 'The answer holds no readiness per vendor. The vendor can still be typed and saved.'
+        : 'Reading the vendors and their readiness…';
   return (
-    <div className="admin-field">
-      <label htmlFor="agent-vendor">Vendor</label>
+    <FormField id="agent-vendor" label="Vendor">
       {rows ? (
-        <>
-          <select id="agent-vendor" className="settings-input" value={value} onChange={(e) => onChange('vendor', e.target.value || undefined)}>
-            <option value="">Inherited or the machine default</option>
-            {rows.map((row) => <option key={row.vendor} value={row.vendor}>{row.name}{row.runnable ? '' : ' (not runnable here)'}</option>)}
-            {value && !chosen && <option value={value}>{value} (unknown here)</option>}
-          </select>
-          <span className="admin-field-hint" data-testid="vendor-readiness">
-            {chosen ? readinessText(chosen) : value ? 'ax knows no vendor by this name.' : 'A vendor that is not runnable here can be stored; it cannot run here.'}
-          </span>
-        </>
+        <select id="agent-vendor" className="settings-input" value={value} aria-describedby="agent-vendor-note" onChange={(e) => onChange('vendor', e.target.value || undefined)}>
+          <option value="">Inherited or the machine default</option>
+          {rows.map((row) => <option key={row.vendor} value={row.vendor}>{row.name}{row.runnable ? '' : ' (not runnable here)'}</option>)}
+          {value && !chosen && <option value={value}>{value} (unknown here)</option>}
+        </select>
       ) : (
-        <>
-          <input id="agent-vendor" className="settings-input settings-input--mono" value={value} placeholder="empty: inherited or the machine default"
-            onChange={(e) => onChange('vendor', e.target.value.trim() || undefined)} />
-          <span className="admin-field-hint" data-testid="vendor-readiness" role={failed || readiness.result ? 'alert' : undefined}>
-            {failed ? `The vendors could not be read: ${failed}. The vendor can still be typed and saved.`
-              : readiness.result ? 'The answer holds no readiness per vendor. The vendor can still be typed and saved.'
-                : 'Reading the vendors and their readiness…'}
-          </span>
-        </>
+        <input id="agent-vendor" className="settings-input settings-input--mono" value={value} placeholder="Inherited or the machine default" aria-describedby="agent-vendor-note"
+          onChange={(e) => onChange('vendor', e.target.value.trim() || undefined)} />
       )}
-    </div>
+      <p className="form-help" id="agent-vendor-note" data-testid="vendor-readiness" role={!rows && (failed || readiness.result) ? 'alert' : undefined}>{note}</p>
+    </FormField>
   );
 }
 

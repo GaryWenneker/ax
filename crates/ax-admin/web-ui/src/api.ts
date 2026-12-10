@@ -20,6 +20,8 @@ export interface RemoteInfo {
   serverName: string;
   serverVersion: string;
   protocolVersion: string;
+  /** Version of the AX Admin binary that serves this page. Empty on an older binary. */
+  adminVersion: string;
   tools: Tool[];
 }
 
@@ -73,6 +75,7 @@ function infoFrom(value: unknown): RemoteInfo {
     serverName: text(info.serverName),
     serverVersion: text(info.serverVersion),
     protocolVersion: text(info.protocolVersion),
+    adminVersion: text(info.adminVersion),
     tools: toolsFrom(info.tools),
   };
 }

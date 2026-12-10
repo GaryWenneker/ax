@@ -23,6 +23,7 @@ import { useFirstRow } from '../useFirstRow';
 import { useSelection } from '../useSelection';
 import { useContextMenu } from '../ui/ContextMenu';
 import { Checkbox, Segmented, Switch } from '../ui/Controls';
+import { FormField, FormFooter, FormGrid, FormGroup, OptionRows, TagInput, ToggleRow, tagsFromText, tagsToText } from '../ui/Form';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
@@ -811,60 +812,48 @@ function EditDialog({ kind, item, copyOf, taken, scopes, onClose, onSaved, manag
       title={item ? `Edit ${item.id}` : copyOf ? `Copy of ${copyOf.id}` : `New ${one}`}
       subtitle={scope === 'project' ? 'Project scope. Agents get the change on their next turn.' : `${scopeName(scope)} scope: it applies to ${scopeReach(scope)}. Agents get the change on their next turn.`}
       onClose={onClose}
-      footer={
-        <div className="admin-actions admin-actions--end">
-          {error && <span className="drawer-error" role="alert">{error}</span>}
-          <button type="button" className="btn btn-subtle" onClick={onClose}>Cancel</button>
-          <button type="submit" form="policy-editor" className="btn" disabled={busy || !draft}>{busy ? 'Saving…' : 'Save'}</button>
-        </div>
-      }
+      footer={<FormFooter problem={error} problemRole="alert" busy={busy} disabled={!draft} onCancel={onClose} form="policy-editor" />}
     >
       {!draft ? <Skeleton lines={10} /> : (
-        <form id="policy-editor" className="drawer-editor" onSubmit={save} noValidate>
-          <section className="drawer-meta" aria-label="Settings">
-            <div className="admin-field">
-              <label htmlFor="edit-id">{kind === 'rule' ? 'Id' : 'Name'}</label>
-              <input id="edit-id" className="settings-input settings-input--mono" value={draft.id} disabled={item !== null} onChange={(e) => set({ id: e.target.value })} autoFocus={!item} />
-            </div>
-            {kind === 'rule' ? (
-              <div className="admin-field">
-                <span className="admin-field-label">Level</span>
-                <Segmented label="Level" value={draft.level} options={['CRITICAL', 'WARNING', 'INFO'] as const} onChange={(level) => set({ level })} render={(v) => v.toLowerCase()} />
-              </div>
-            ) : (
-              <div className="admin-field drawer-wide">
-                <label htmlFor="edit-desc">Description</label>
-                <input id="edit-desc" className="settings-input" value={draft.description} onChange={(e) => set({ description: e.target.value })} />
-              </div>
-            )}
-            {(item ? item.scope !== 'project' : scopes.length > 0) && (
-              <div className="admin-field">
-                <label htmlFor="edit-scope">Scope {item && <span className="admin-field-hint">(fixed)</span>}</label>
-                <select id="edit-scope" className="settings-input" value={scope} disabled={item !== null} onChange={(e) => { setScope(e.target.value); setError(null); }}>
-                  {(item ? [item.scope] : ['project', ...scopes]).map((s) => <option key={s} value={s}>{scopeName(s)}</option>)}
-                </select>
-              </div>
-            )}
-            <div className="admin-field">
-              <label htmlFor="edit-priority">Priority <span className="admin-field-hint">(0–100)</span></label>
-              <input id="edit-priority" className="settings-input num" inputMode="numeric" value={draft.priority} onChange={(e) => set({ priority: e.target.value })} />
-            </div>
-            <div className="admin-field drawer-toggles">
-              <label className="toggle-line"><Switch checked={draft.alwaysApply} label="Always applied" onChange={(alwaysApply) => set({ alwaysApply })} /> Always applied</label>
-              <label className="toggle-line"><Switch checked={draft.enabled} label="On" onChange={(enabled) => set({ enabled })} /> On</label>
-            </div>
-            <div className="admin-field">
-              <label htmlFor="edit-triggers">Triggers <span className="admin-field-hint">(comma-separated)</span></label>
-              <input id="edit-triggers" className="settings-input" value={draft.triggers} onChange={(e) => set({ triggers: e.target.value })} />
-            </div>
-            <div className="admin-field">
-              <label htmlFor="edit-globs">Files <span className="admin-field-hint">(e.g. **/*.tsx)</span></label>
-              <input id="edit-globs" className="settings-input settings-input--mono" value={draft.globs} onChange={(e) => set({ globs: e.target.value })} />
-            </div>
-            <div className="admin-field">
-              <label htmlFor="edit-tags">Tags</label>
-              <input id="edit-tags" className="settings-input" value={draft.tags} onChange={(e) => set({ tags: e.target.value })} />
-            </div>
+        <form id="policy-editor" className="drawer-editor" onSubmit={(e) => void save(e)} noValidate>
+          <section className="form-section" aria-label="Settings">
+            <FormGrid cols={3}>
+              <FormField id="edit-id" label={kind === 'rule' ? 'Id' : 'Name'} help={item ? 'It is also the file name, so it cannot change.' : 'Lower-case letters, digits and hyphens. It becomes the file name.'}>
+                <input id="edit-id" className="settings-input settings-input--mono" value={draft.id} disabled={item !== null} aria-describedby="edit-id-help" onChange={(e) => set({ id: e.target.value })} autoFocus={!item} />
+              </FormField>
+              {kind === 'rule' ? (
+                <FormGroup label="Level" help="Critical rules block a write that breaks them; the others advise.">
+                  <Segmented label="Level" value={draft.level} options={['CRITICAL', 'WARNING', 'INFO'] as const} onChange={(level) => set({ level })} render={(v) => v.toLowerCase()} />
+                </FormGroup>
+              ) : (
+                <FormField id="edit-desc" label="Description" help="When an agent should use this skill.">
+                  <input id="edit-desc" className="settings-input" value={draft.description} aria-describedby="edit-desc-help" onChange={(e) => set({ description: e.target.value })} />
+                </FormField>
+              )}
+              {(item ? item.scope !== 'project' : scopes.length > 0) && (
+                <FormField id="edit-scope" label="Scope" help={item ? 'A stored item keeps its scope.' : 'Where it is stored, and how far it reaches.'}>
+                  <select id="edit-scope" className="settings-input" value={scope} disabled={item !== null} aria-describedby="edit-scope-help" onChange={(e) => { setScope(e.target.value); setError(null); }}>
+                    {(item ? [item.scope] : ['project', ...scopes]).map((s) => <option key={s} value={s}>{scopeName(s)}</option>)}
+                  </select>
+                </FormField>
+              )}
+              <FormField id="edit-priority" label="Priority" help="0 to 100. A higher one comes first when several match.">
+                <input id="edit-priority" className="settings-input num" inputMode="numeric" value={draft.priority} aria-describedby="edit-priority-help" onChange={(e) => set({ priority: e.target.value })} />
+              </FormField>
+              <FormField id="edit-triggers" label="Triggers" help="Words in a prompt that bring this in.">
+                <TagInput id="edit-triggers" itemName="trigger" placeholder="Type and press Enter or comma" aria-describedby="edit-triggers-help" values={tagsFromText(draft.triggers)} onChange={(values) => set({ triggers: tagsToText(values) })} />
+              </FormField>
+              <FormField id="edit-globs" label="Files" help="Paths it applies to, such as **/*.tsx.">
+                <TagInput id="edit-globs" mono itemName="path" placeholder="**/*.tsx" aria-describedby="edit-globs-help" values={tagsFromText(draft.globs)} onChange={(values) => set({ globs: tagsToText(values) })} />
+              </FormField>
+              <FormField id="edit-tags" label="Tags" help="For finding and grouping.">
+                <TagInput id="edit-tags" itemName="tag" placeholder="Type and press Enter or comma" aria-describedby="edit-tags-help" values={tagsFromText(draft.tags)} onChange={(values) => set({ tags: tagsToText(values) })} />
+              </FormField>
+            </FormGrid>
+            <OptionRows>
+              <ToggleRow label="Always applied" description="Given to every agent on every turn, whatever the prompt or the files." checked={draft.alwaysApply} onChange={(alwaysApply) => set({ alwaysApply })} />
+              <ToggleRow label="On" description="Off: kept, and not given to agents." checked={draft.enabled} onChange={(enabled) => set({ enabled })} />
+            </OptionRows>
           </section>
           <section className="drawer-body" aria-label="Text">
             <div className="drawer-pane">

@@ -462,7 +462,7 @@ function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZo
               {(form.agent && !agents.includes(form.agent) ? [form.agent, ...agents] : agents).map((agent) => <option key={agent}>{agent}</option>)}</select>
           </label>
         )}
-        <div className="admin-field"><span className="admin-field-label">Fires</span>
+        <div className="admin-field form-field--wide"><span className="admin-field-label">Fires</span>
           <Segmented label="Trigger" value={form.kind} options={['cron', 'interval', 'once', 'event', 'startup', 'manual'] as const} onChange={(kind) => set('kind', kind)} />
         </div>
         {form.kind === 'cron' && (
@@ -471,7 +471,7 @@ function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZo
               <input className="settings-input mono" value={form.expression} onChange={(e) => set('expression', e.target.value)} />
               <span className="admin-field-hint">{describeCron(form.expression)}</span>
             </label>
-            <div className="orch-facts" role="group" aria-label="Common schedules">
+            <div className="orch-facts form-presets" role="group" aria-label="Common schedules">
               {CRON_PRESETS.map((preset) => <button key={preset.expression} type="button" className="btn btn-subtle btn-sm" onClick={() => set('expression', preset.expression)}>{preset.label}</button>)}
             </div>
           </>
@@ -495,13 +495,14 @@ function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZo
           </label>
         ) : <label className="admin-field"><span className="admin-field-label">Prompt</span><textarea className="drawer-textarea" value={form.prompt} onChange={(e) => set('prompt', e.target.value)} /></label>}
       </div>
-      {problems.length > 0 && <ul className="hint">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
+      {problems.length > 0 && <ul className="form-problems">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
       {notice}
-      <div className="orch-facts">
-        <button type="button" className="btn btn-secondary btn-sm" disabled={problems.length > 0 || checking.busy} aria-busy={checking.busy} onClick={() => void check()}>{checking.busy ? 'Checking…' : 'Check and preview'}</button>
-        <button type="button" className="btn btn-sm" disabled={off || problems.length > 0 || preview === null || preview.error !== null || busy} aria-busy={busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
+      <div className="form-actions">
+        <button type="button" className="btn btn-secondary" disabled={problems.length > 0 || checking.busy} aria-busy={checking.busy} onClick={() => void check()}>{checking.busy ? 'Checking…' : 'Check and preview'}</button>
+        <span className="form-actions-gap" />
         {/* In a dialog its head has Close: this one backs out of the form, and waits while Save is in flight. */}
-        <button type="button" className="btn btn-subtle btn-sm" onClick={onClose} disabled={bare && busy}>{bare ? 'Cancel' : 'Close'}</button>
+        <button type="button" className="btn btn-secondary" onClick={onClose} disabled={bare && busy}>{bare ? 'Cancel' : 'Close'}</button>
+        <button type="button" className="btn" disabled={off || problems.length > 0 || preview === null || preview.error !== null || busy} aria-busy={busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
       </div>
       {refusalPanel}
       {compare}
@@ -604,7 +605,7 @@ export function ScheduleDialog({ agents, editId = null, onClose }: { agents: rea
   }, [state.changed]);
   return (
     <Dialog title={scheduleTitle(editId)} subtitle={scheduleDescription(editId)} size="lg" onClose={requestClose}>
-      <ScheduleEditor agents={agents} editId={editId} bare onClose={onClose} onCancel={requestClose} onState={setState} />
+      <div className="dialog-pad"><ScheduleEditor agents={agents} editId={editId} bare onClose={onClose} onCancel={requestClose} onState={setState} /></div>
       {asking && (
         <ConfirmDialog
           title="Discard the schedule changes?"

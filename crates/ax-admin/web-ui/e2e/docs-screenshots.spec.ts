@@ -140,6 +140,22 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
     name: 'ax-admin-detail-agent-run', route: '/#/shared/agents/e2e-writer',
     ready: async (page) => { await page.locator('.page-frame:not([hidden])').locator('[role=tab], button').filter({ hasText: /^Run$/ }).first().click(); },
   },
+  {
+    // The agent editor: one section of the shared form layout, with its footer.
+    name: 'ax-admin-detail-agent-editor', route: '/#/shared/agents/e2e-writer',
+    ready: async (page) => {
+      await page.locator('.page-frame:not([hidden]) .detail-card').getByRole('button', { name: 'Edit', exact: true }).click();
+      const editor = page.getByRole('dialog', { name: 'Edit e2e-writer' });
+      await editor.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Context', exact: true }).click();
+    },
+  },
+  {
+    name: 'ax-admin-detail-rule-editor', route: '/#/shared/rules',
+    ready: async (page) => {
+      await page.locator('.page-frame:not([hidden])').getByRole('button', { name: 'Edit', exact: true }).first().click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+    },
+  },
   { name: 'ax-admin-detail-spec', route: '/#/policy/specs/billing' },
   {
     // Agents → Import agents: agent files on this computer that Ax does not manage yet.

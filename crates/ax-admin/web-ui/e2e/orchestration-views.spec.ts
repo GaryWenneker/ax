@@ -329,7 +329,7 @@ test('08 scenario 1: each section of the agent editor edits its fields, saves, a
       await editor.getByLabel(/^Owner/).fill('e2e-team');
     }, async () => {
       await expect(editor.getByLabel(/^Display name/)).toHaveValue('Sections story');
-      await expect(editor.getByLabel(/^Tags/)).toHaveValue('e2e, sections');
+      await expect(editor.getByLabel(/^Tags/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'e2e, sections');
       await expect(editor.getByLabel(/^Owner/)).toHaveValue('e2e-team');
     }],
     ['Instructions', async () => {
@@ -367,7 +367,7 @@ test('08 scenario 1: each section of the agent editor edits its fields, saves, a
     }, async () => {
       await expect(editor.getByLabel('Vendor', { exact: true })).toHaveValue('claude');
       await expect(editor.getByLabel(/^Model/)).toHaveValue('e2e-model');
-      await expect(editor.getByLabel(/^Fallbacks/)).toHaveValue('codex:e2e-fallback');
+      await expect(editor.getByLabel(/^Fallbacks/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'codex:e2e-fallback');
     }],
     ['Permissions', async () => {
       await editor.getByLabel('Files').selectOption('write');
@@ -377,9 +377,9 @@ test('08 scenario 1: each section of the agent editor edits its fields, saves, a
       await editor.getByLabel(/^Allowed tools/).fill('Read, Grep');
     }, async () => {
       await expect(editor.getByLabel('Files')).toHaveValue('write');
-      await expect(editor.getByLabel(/^Hosts/)).toHaveValue('example.org');
+      await expect(editor.getByLabel(/^Hosts/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'example.org');
       await expect(editor.getByLabel('Git commit')).toHaveValue('on');
-      await expect(editor.getByLabel(/^Allowed tools/)).toHaveValue('Read, Grep');
+      await expect(editor.getByLabel(/^Allowed tools/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'Read, Grep');
     }],
     ['Execution', async () => {
       await editor.getByLabel('Needs approval before it runs').selectOption('off');
@@ -448,7 +448,7 @@ test('08 U6: a new agent starts with approval, a timeout, 20 turns, read-only fi
   await expect(editor.getByLabel('Files')).toHaveValue('read');
   await expect(editor.getByLabel('Network')).toHaveValue('none');
   for (const flag of ['Git commit', 'Git push', 'Deploy']) await expect(editor.getByLabel(flag)).toHaveValue('off');
-  await expect(editor.getByLabel(/^Allowed tools/)).toHaveValue('');
+  await expect(editor.getByLabel(/^Allowed tools/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', '');
   await expect(editor.getByText('empty: all tools of the runtime')).toBeVisible();
   await sectionOf(editor, 'Execution').click();
   await expect(editor.getByLabel('Needs approval before it runs')).toHaveValue('on');
@@ -594,7 +594,7 @@ test('review 08-2: the network Hosts field takes a second host after a comma', a
   const hosts = editor.getByLabel(/^Hosts/);
   await hosts.fill('');
   await hosts.pressSequentially('example.org, example.com');
-  await expect(hosts).toHaveValue('example.org, example.com');
+  await expect(hosts.locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'example.org, example.com');
   await editor.getByRole('radiogroup', { name: 'Edit as' }).getByRole('radio', { name: 'Source' }).click();
   await expect(editor.getByRole('textbox', { name: /^Frontmatter/ })).toHaveValue(/allowlist:\n\s+- example\.org\n\s+- example\.com/);
 });

@@ -4,6 +4,7 @@ import '@vscode/codicons/dist/codicon.css';
 import './styles/design.css';
 import './admin.css';
 import './styles/shell.css';
+import './styles/forms.css';
 import './theme';
 import './accent';
 import App from './App';

@@ -343,7 +343,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship and PR provider. Access: users and roles, clients and tokens, replication nodes, API keys and browser sign-ins. The entry an IDE needs to connect. And the theme, accent color and experience mode of this browser |
 | | Tools | always | Every tool the server offers, with a form built from its input schema |
 
-The Orchestration group belongs to the optional module [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp) and appears, in Pro mode, only while that module is on (Settings > Optional modules). Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the access level of the active connection: read, write or admin. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
+The Orchestration group belongs to the optional module [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp) and appears, in Pro mode, only while that module is on (Settings > Optional modules). Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the version of the connected Ax server, the version of AX Admin itself (`AX Admin 2026.7.0`), the number of tools, and the access level of the active connection: read, write or admin. The two versions differ when the server and AX Admin were not updated together. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
 
 ### Every page in a picture
 
@@ -559,6 +559,19 @@ When there is something to import, a note above the list says how many files Ax 
 A file whose name policy already has for another agent is marked **name taken**. **Import as `<name>-2`** keeps both; **Replace** stores the file as a new version of the existing agent. A file that cannot be read as text is listed with the reason and has no import button. A file without frontmatter or without a description is still imported: the name comes from the file name and the description from the first line of the text. An imported agent keeps where it came from in `importedFrom`, and a file that was imported once is not offered again. Symbolic links are never followed, and only Markdown files (`.md`) are read.
 
 On a server older than this feature the page shows the files in `.claude/agents` that no agent is named after under **Found in the IDE folder**, each with an **Import** button. Policy files Ax could not use (a file that cannot be read, one changed both in the database and on disk, a symbolic link) are listed under **Files Ax could not use**, each with the reason. When a delete leaves a file in place, the message names it. On a server that does not offer `ax_agents` yet, the page says it needs a newer Ax.
+
+### Editors
+
+Every editor uses the same form layout. A field has its label above it, the control, and one line of help below it that says what the value does and what an empty field means. An error appears under the field it belongs to.
+
+- A list (triggers, file patterns, tags, tools, hosts, fallbacks) is a row of tags. Type a value and press Enter or a comma to add it; Backspace in the empty field removes the last one, and each tag has its own remove button. Pasted text is split on commas and line breaks.
+- A number carries its unit (seconds, USD, days) inside the field, and the placeholder shows what applies when it is left empty.
+- A switch or a check box is a row with a name and a sentence that says what it does.
+- The footer stays in view. On the left it says **Unsaved changes** or **No changes**, or names what stops the save; **Cancel** and **Save** are on the right.
+
+![ax-admin: the agent editor on its Context section, with tag fields, help lines and the footer](/screenshots/ax-admin-detail-agent-editor.png)
+
+![ax-admin: the rule editor with level, triggers, file patterns and tags above the Markdown text](/screenshots/ax-admin-detail-rule-editor.png)
 
 ### Select several rows
 

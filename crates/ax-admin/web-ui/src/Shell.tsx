@@ -418,7 +418,8 @@ export default function Shell(props: Props) {
               <footer className="foot" aria-label="Connection status">
                 {ready && (
                   <>
-                    <span>{ready.info.serverName || 'Ax'} {ready.info.serverVersion}</span>
+                    <span data-testid="ax-version">{ready.info.serverName || 'Ax'} {ready.info.serverVersion}</span>
+                    {ready.info.adminVersion && <span data-testid="admin-version">AX Admin {ready.info.adminVersion}</span>}
                     <span>{tools.length} tools</span>
                     <span data-testid="access-level">{access} access</span>
                     <span className="foot-right mono">MCP {ready.info.protocolVersion}</span>
@@ -444,10 +445,22 @@ export default function Shell(props: Props) {
   );
 }
 
+/** How a navigation icon moves when its item is clicked; an icon not listed pops. */
+const NAV_MOTION: Record<string, string> = {
+  'settings-gear': 'spin', history: 'spin-back', compass: 'spin', rocket: 'launch', play: 'nudge', output: 'nudge',
+  search: 'swing', tools: 'swing', law: 'swing', pulse: 'beat', flame: 'beat', lightbulb: 'beat', plug: 'nudge',
+  'debug-disconnect': 'swing', calendar: 'flip', book: 'flip', files: 'flip', checklist: 'flip', 'credit-card': 'flip',
+  graph: 'rise', dashboard: 'rise', database: 'rise', server: 'rise', 'server-environment': 'rise', 'server-process': 'rise',
+  home: 'hop', hubot: 'hop', 'mortar-board': 'hop', unlock: 'swing',
+};
+
 function NavLink({ page, label, icon, active }: { page: PageId; label: string; icon: string; active: boolean }) {
+  // Counts clicks: a new key remounts the icon, which starts its animation again.
+  const [taps, setTaps] = useState(0);
   return (
-    <a href={hashFor(page)} className={`side-link${active ? ' side-link--active' : ''}`} aria-current={active ? 'page' : undefined}>
-      <Icon name={icon} />
+    <a href={hashFor(page)} className={`side-link${active ? ' side-link--active' : ''}`} aria-current={active ? 'page' : undefined}
+      onClick={() => setTaps((n) => n + 1)}>
+      <Icon key={taps} name={icon} className={taps ? `nav-motion nav-motion--${NAV_MOTION[icon] ?? 'pop'}` : ''} />
       <span>{label}</span>
     </a>
   );
