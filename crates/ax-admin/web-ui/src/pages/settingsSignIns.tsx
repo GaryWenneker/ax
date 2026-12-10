@@ -4,7 +4,7 @@ import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
 import {
-  DECISION_LABEL, STATUS_LABEL, decisionAsk, decisionsFor, expiryText, parseSignIns, signInsSummary,
+  DECISION_LABEL, STATUS_LABEL, decisionAsk, decisionsFor, expiryText, otherAddressNote, parseSignIns, signInUrlOf, signInsSummary,
   type Decision, type SignIn, type SignInStatus,
 } from '../signInsModel';
 import { useToast } from '../store/hooks';
@@ -27,18 +27,22 @@ const REFRESH_MS = 5000;
 export function SignInsPanel() {
   const { call, busy, error, environment } = useAccess('ax_sign_ins');
   const toast = useToast();
-  const { id: connectionId } = useActiveConnection();
+  const { id: connectionId, url: connectionUrl } = useActiveConnection();
   const [rows, setRows] = useState<SignIn[] | null>(null);
+  const [signInUrl, setSignInUrl] = useState('');
   const [ask, setAsk] = useState<Ask | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   const refresh = useCallback(async () => {
-    const parsed = parseSignIns(await call({}));
+    const answer = await call({});
+    const parsed = parseSignIns(answer);
     if (parsed) {
       setRows(parsed);
+      setSignInUrl(signInUrlOf(answer));
       setNow(Date.now());
     }
   }, [call]);
+  const note = otherAddressNote(signInUrl, connectionUrl);
   useEffect(() => {
     void refresh();
     // The timed read is quiet: it shows no error and does not block the buttons.
@@ -91,6 +95,8 @@ export function SignInsPanel() {
       {rows && (
         <>
           <p className="stg-panel-about" data-testid="sign-ins-summary">{signInsSummary(rows)}</p>
+          {signInUrl && <p className="stg-panel-about" data-testid="sign-ins-address">A client signs in at <code>{signInUrl}</code>.</p>}
+          {note && <div className="stg-banner stg-banner--warn" role="note" data-testid="sign-ins-other-address"><Icon name="warning" /><span>{note}</span></div>}
           {rows.length > 0 && (
             <table className="stg-table" data-testid="sign-ins">
               <thead><tr><th scope="col">Client</th><th scope="col">Request ID</th><th scope="col">Access</th><th scope="col">State</th><th scope="col">Expires</th><th scope="col"><span className="sr-only">Decision</span></th></tr></thead>

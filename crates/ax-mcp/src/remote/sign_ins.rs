@@ -17,7 +17,7 @@ const DECISIONS: [&str; 4] = ["approve", "deny", "revoke", "remove"];
 pub fn definition() -> Value {
     json!({
         "name": "ax_sign_ins",
-        "description": "Remote MCP only, with the built-in sign-in. Lists the browser sign-ins for this project: the client, the access it asks for, its state and when it expires. action=approve or deny decides a waiting sign-in (match its id with the id on the page of the person who asks). action=revoke ends an approved one; action=remove deletes a revoked, denied or expired one.",
+        "description": "Remote MCP only, with the built-in sign-in. Lists the browser sign-ins for this project: the client, the access it asks for, its state and when it expires, and signInUrl, the address a client signs in at. action=approve or deny decides a waiting sign-in (match its id with the id on the page of the person who asks). action=revoke ends an approved one; action=remove deletes a revoked, denied or expired one.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -96,6 +96,9 @@ pub async fn tool(store: &OAuthStore, project: &str, args: &Value) -> Result<Val
         "count": requests.len(),
         "pending": pending,
         "requests": requests,
+        // Where a client starts a browser sign-in for this project. A client
+        // that connects to another address of this server never gets here.
+        "signInUrl": format!("{}/projects/{project}/mcp", store.origin),
     });
     if let Some(id) = changed {
         answer["changed"] = json!(id);
@@ -177,6 +180,7 @@ mod tests {
         assert_eq!(out["requests"][0]["id"], "req-a");
         assert_eq!(out["requests"][0]["clientName"], "Laptop IDE");
         assert_eq!(out["requests"][0]["scope"], "ax:context");
+        assert_eq!(out["signInUrl"], "https://ax.example/projects/alpha/mcp");
         let whole = out.to_string();
         for hidden in ["req-b", "nonce-", "state-secret", "challenge-secret"] {
             assert!(!whole.contains(hidden), "{hidden} in {whole}");

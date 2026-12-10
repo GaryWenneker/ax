@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { accessOf, decisionAsk, decisionsFor, expiryText, parseSignIns, signInsSummary, type SignIn } from './signInsModel.ts';
+import { accessOf, decisionAsk, decisionsFor, expiryText, otherAddressNote, parseSignIns, signInUrlOf, signInsSummary, type SignIn } from './signInsModel.ts';
 
 const ANSWER = {
   count: 4,
@@ -73,4 +73,26 @@ test('an expiry is said from now', () => {
   assert.equal(expiryText(1000 - 7200, now), '2 h ago');
   assert.equal(expiryText(1000 + 3 * 86400, now), 'in 3 d');
   assert.equal(expiryText(0, now), '');
+});
+
+test('the address a client signs in at is read from the answer', () => {
+  assert.equal(signInUrlOf({ requests: [], signInUrl: 'https://localhost/projects/poc/mcp' }), 'https://localhost/projects/poc/mcp');
+  // An older server does not say.
+  assert.equal(signInUrlOf({ requests: [] }), '');
+  assert.equal(signInUrlOf({ signInUrl: 7 }), '');
+  assert.equal(signInUrlOf(null), '');
+});
+
+test('a connection at another address than the sign-in address is explained', () => {
+  const note = otherAddressNote('https://localhost/projects/poc/mcp', 'http://127.0.0.1:7081/projects/poc/mcp');
+  assert.ok(note);
+  for (const part of ['https://localhost/projects/poc/mcp', 'http://127.0.0.1:7081', 'API key', 'public_url']) {
+    assert.ok(note.includes(part), part);
+  }
+  // The same address, whatever the path: nothing to explain.
+  assert.equal(otherAddressNote('https://ax.example.com/projects/poc/mcp', 'https://ax.example.com/projects/poc/mcp'), null);
+  assert.equal(otherAddressNote('https://ax.example.com/projects/poc/mcp', 'https://ax.example.com:443/projects/other/mcp'), null);
+  // Unknown on either side: no claim.
+  assert.equal(otherAddressNote('', 'http://127.0.0.1:7081/projects/poc/mcp'), null);
+  assert.equal(otherAddressNote('https://localhost/projects/poc/mcp', 'not a url'), null);
 });
