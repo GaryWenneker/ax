@@ -209,6 +209,46 @@ pub(crate) async fn matching_turn_rows(
     Ok(rows.into_iter().map(row_from_db).collect())
 }
 
+/// Ids of the hot memories of any kind that hold `text` word for word in their
+/// title or body, newest first.
+pub(crate) async fn ids_holding(
+    pool: &SqlitePool,
+    text: &str,
+    limit: usize,
+) -> Result<Vec<String>, AxError> {
+    sqlx::query_scalar(
+        "SELECT id FROM memories
+         WHERE enabled = 1 AND COALESCE(tier, 't1') != 't3'
+           AND (instr(title, ?1) > 0 OR instr(body, ?1) > 0)
+         ORDER BY created_at DESC, id LIMIT ?2",
+    )
+    .bind(text)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| db_err(pool, e))
+}
+
+/// Ids of the turn memories that hold `text` word for word in their title or
+/// body, newest first.
+pub(crate) async fn turn_ids_holding(
+    pool: &SqlitePool,
+    text: &str,
+    limit: usize,
+) -> Result<Vec<String>, AxError> {
+    sqlx::query_scalar(
+        "SELECT id FROM memories
+         WHERE kind = ?2 AND enabled = 1 AND (instr(title, ?1) > 0 OR instr(body, ?1) > 0)
+         ORDER BY created_at DESC, id LIMIT ?3",
+    )
+    .bind(text)
+    .bind(crate::turns::TURN_KIND)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(pool)
+    .await
+    .map_err(|e| db_err(pool, e))
+}
+
 /// How many enabled memories hold `text` in their title or body, matched exactly
 /// (case and all); the archive tier counts too.
 pub async fn count_holding(pool: &SqlitePool, text: &str) -> Result<i64, AxError> {

@@ -621,6 +621,28 @@ pub async fn recall_explicit(
     turns.truncate(slots);
     matches.truncate(limit - turns.len().min(limit));
     matches.extend(turns);
+    // A memory that holds a whole phrase word for word is what was asked for:
+    // it comes first, whatever the ranking of its separate words says.
+    let phrase = request.query.trim();
+    if request.depth == Depth::Hot && phrase.chars().count() >= 12 && phrase.contains(' ') {
+        let top = matches.iter().map(|m| m.score).fold(0.0_f64, f64::max);
+        let mut first = Vec::new();
+        for id in store::ids_holding(pool, phrase, limit).await? {
+            let found = match matches.iter().position(|m| m.memory.id == id) {
+                Some(at) => Some(matches.remove(at)),
+                None => store::get(pool, &id).await?.map(|memory| MemoryMatch {
+                    memory,
+                    score: top,
+                    why: None,
+                }),
+            };
+            first.extend(found);
+        }
+        store::apply_memory_filter(pool, &mut first, filter).await?;
+        first.extend(matches);
+        matches = first;
+        matches.truncate(limit);
+    }
     Ok(matches)
 }
 

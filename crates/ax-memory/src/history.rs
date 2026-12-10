@@ -87,9 +87,13 @@ fn shared_words(words: &BTreeSet<String>, row: &MemoryRow) -> usize {
     words.intersection(&own).count()
 }
 
-/// Ids of turn memories that `recall` returns for `text`.
-async fn recalled_turn_ids(pool: &SqlitePool, text: &str) -> Result<Vec<String>, AxError> {
-    Ok(crate::store::recall_turns(pool, text, RECALL_CANDIDATES)
+/// Ids of turn memories that `recall` returns for `text`, at most `limit`.
+async fn recalled_turn_ids(
+    pool: &SqlitePool,
+    text: &str,
+    limit: usize,
+) -> Result<Vec<String>, AxError> {
+    Ok(crate::store::recall_turns(pool, text, limit)
         .await?
         .into_iter()
         .filter(|m| m.memory.kind == TURN_KIND)
@@ -106,7 +110,7 @@ pub async fn related_turns(
 ) -> Result<Vec<MemoryRow>, AxError> {
     let words = significant_words(prompt);
     let recalled = if words.len() >= MIN_SHARED_WORDS {
-        recalled_turn_ids(pool, prompt).await?
+        recalled_turn_ids(pool, prompt, RECALL_CANDIDATES).await?
     } else {
         Vec::new()
     };
@@ -351,6 +355,7 @@ pub async fn history(
         return Ok(vec![turn_entry(&row)]);
     }
     let limit = if query.limit == 0 { 20 } else { query.limit };
+    let mut verbatim: Vec<String> = Vec::new();
     let paths = resolve_paths(pool, text).await?;
     let mut entries: Vec<HistoryEntry> = if !paths.is_empty() || looks_like_path(text) {
         let pathspecs = if paths.is_empty() {
@@ -370,7 +375,15 @@ pub async fn history(
         found
     } else {
         let words = significant_words(text);
-        let recalled = recalled_turn_ids(pool, text).await?;
+        // A turn that holds the query word for word always belongs to the
+        // answer and comes first; ranked recall adds the related ones.
+        verbatim = crate::store::turn_ids_holding(pool, text, limit).await?;
+        let mut recalled = verbatim.clone();
+        for id in recalled_turn_ids(pool, text, limit.max(RECALL_CANDIDATES)).await? {
+            if !recalled.contains(&id) {
+                recalled.push(id);
+            }
+        }
         let turns = crate::store::matching_turn_rows(
             pool,
             query.since_ms,
@@ -382,7 +395,7 @@ pub async fn history(
         .await?;
         let mut found: Vec<HistoryEntry> = turns
             .iter()
-            .filter(|row| shared_words(&words, row) >= 1)
+            .filter(|row| verbatim.contains(&row.id) || shared_words(&words, row) >= 1)
             .map(turn_entry)
             .collect();
         found.extend(git_commits(root, CommitFilter::Words(&words), query.since_ms, limit).await);
@@ -399,7 +412,7 @@ pub async fn history(
             }
         }
     }
-    entries.sort_by_key(|e| std::cmp::Reverse(e.at_ms));
+    entries.sort_by_key(|e| (!verbatim.contains(&e.id), std::cmp::Reverse(e.at_ms)));
     entries.truncate(limit);
     attach_following_commits(pool, root, &mut entries).await;
     Ok(entries)
