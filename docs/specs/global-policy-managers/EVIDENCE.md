@@ -2,7 +2,7 @@
 
 Spec: `docs/specs/global-policy-managers/SPEC.md`. Spec approval: **not obtained** (autonomous run; the owner has not reviewed the spec).
 
-Base: `origin/main` at `89e98d36` (Release 2026.4.0). All numbers below come from one final run on the rebased branch, 2026-12-09, macOS, own target directory.
+Base: `origin/main` at `8a3f9dae`. All numbers below come from one final run on the rebased branch, 2026-12-10, macOS, own target directory.
 
 ## Checks
 
