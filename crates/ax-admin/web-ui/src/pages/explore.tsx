@@ -8,6 +8,9 @@ import { useModeAllows, useNavigation, usePersistentState, useQuery } from '../s
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/insight.css';
+import { useLanguageReady } from '../components/Code';
+import { highlightLine } from '../graph/sourceHighlight';
+import { languageFromPath } from '../searchModel';
 
 const SOURCE_PREVIEW = 14;
 const CHAIN_SHOWN = 4;
@@ -311,6 +314,9 @@ function CallChain({ entry, onOpen }: { entry: ExploreEntry; onOpen: (name: stri
 
 function SourceView({ entry, onOpen }: { entry: ExploreEntry; onOpen: (name: string) => void }) {
   const [open, setOpen] = useState(false);
+  const language = languageFromPath(entry.file);
+  // Plain until the grammar has loaded; highlightLine escapes the text either way.
+  const ready = useLanguageReady(language);
   if (entry.source.length === 0) {
     return entry.sourceNote ? <p className="hint ex-source-note"><Icon name="info" /> {entry.sourceNote}</p> : null;
   }
@@ -321,9 +327,9 @@ function SourceView({ entry, onOpen }: { entry: ExploreEntry; onOpen: (name: str
     <div className="ex-source-wrap">
       {entry.sourceNote && <p className="hint ex-source-note"><Icon name="info" /> {entry.sourceNote}</p>}
       <div className="ex-source" role="region" aria-label={`Source of ${entry.name}`} tabIndex={0} style={{ ['--ln-width' as string]: `${width + 1}ch` }}>
-        <pre><code>
+        <pre className="hl"><code>
           {lines.map((l, i) => (
-            <span key={i} className="ex-line"><span className="ex-ln" aria-hidden={l.n === null}>{l.n ?? ''}</span><span className="ex-code">{l.text || ' '}</span>{'\n'}</span>
+            <span key={i} className="ex-line"><span className="ex-ln" aria-hidden={l.n === null}>{l.n ?? ''}</span><span className="ex-code" dangerouslySetInnerHTML={{ __html: highlightLine(l.text, ready ? language : '') }} />{'\n'}</span>
           ))}
         </code></pre>
       </div>

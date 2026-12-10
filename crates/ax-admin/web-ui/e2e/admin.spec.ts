@@ -1670,8 +1670,11 @@ test('slice D: the dashboard port, the found repositories, the server facts, an 
     await expect(page.getByTestId('project-address')).toContainText('https://ax.example.test/projects/alpha/mcp');
     const entries: Record<string, unknown> = {};
     for (const client of ['cursor', 'vscode', 'claude-code', 'proxy']) {
-      entries[client] = JSON.parse(await page.locator(`[data-client="${client}"]`).getByRole('textbox').inputValue());
+      entries[client] = JSON.parse((await page.locator(`[data-client="${client}"] pre`).textContent()) ?? '');
     }
+    // The entries are shown in colour: keys and strings each in their own.
+    await expect(page.locator('[data-client="cursor"] pre .hljs-attr').first()).toHaveText('"mcpServers"');
+    await expect(page.locator('[data-client="cursor"] pre .hljs-string').first()).toHaveText('"https://ax.example.test/projects/alpha/mcp"');
     expect(entries.cursor).toEqual({ mcpServers: { 'ax-alpha': { url: 'https://ax.example.test/projects/alpha/mcp' } } });
     expect(entries.vscode).toEqual({ servers: { 'ax-alpha': { type: 'http', url: 'https://ax.example.test/projects/alpha/mcp' } } });
     expect(entries['claude-code']).toEqual({ mcpServers: { 'ax-alpha': { type: 'http', url: 'https://ax.example.test/projects/alpha/mcp' } } });

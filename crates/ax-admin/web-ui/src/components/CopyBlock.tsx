@@ -1,15 +1,18 @@
 import { useRef, useState } from 'react';
 import { shellTokens } from '../shellTokens';
+import Code from './Code';
 
 interface Props {
   label: string;
   value: string;
   /** A shell command: the program name and its flags are shown in colour. */
   shell?: boolean | undefined;
+  /** The language of anything else. Left out: JSON and front matter are recognised. */
+  language?: string | undefined;
 }
 
 /** Text to copy, with its own copy button. The copied text is always `value`. */
-export default function CopyBlock({ label, value, shell = false }: Props) {
+export default function CopyBlock({ label, value, shell = false, language }: Props) {
   const [state, setState] = useState<'idle' | 'copied' | 'select'>('idle');
   const pre = useRef<HTMLPreElement>(null);
   const copy = async () => {
@@ -35,12 +38,12 @@ export default function CopyBlock({ label, value, shell = false }: Props) {
           {state === 'copied' ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <pre ref={pre} className="admin-copy-code" tabIndex={0}>
-        {shell
-          ? shellTokens(value).map((token, i) =>
-              token.kind === 'text' ? token.text : <span key={i} className={`admin-sh-${token.kind}`}>{token.text}</span>)
-          : value}
-      </pre>
+      {shell ? (
+        <pre ref={pre} className="admin-copy-code" tabIndex={0}>
+          {shellTokens(value).map((token, i) =>
+            token.kind === 'text' ? token.text : <span key={i} className={`admin-sh-${token.kind}`}>{token.text}</span>)}
+        </pre>
+      ) : <Code ref={pre} className="admin-copy-code" tabIndex={0} text={value} language={language} />}
       {state === 'select' && <span className="admin-field-hint" role="status">Copying is not allowed here; the text is selected, press Ctrl+C or ⌘C.</span>}
     </div>
   );

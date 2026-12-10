@@ -18,6 +18,7 @@ import { useLatest, useOnce } from '../useOnce';
 import { canonical, designEdges, designNodes, fromSource, problemsOf, problemText, shownWorkflow, toSource, workflowIdProblem, workflowSaveArgs, type Problem, type ShownWorkflow, type SourceFormat, type WorkflowDoc } from '../workflowDesign';
 import { WorkflowDesigner } from './workflowDesigner';
 import { failureOf } from '../viewState';
+import Code from '../components/Code';
 
 const TOOL = 'ax_orchestration';
 type Fields = Record<string, unknown>;
@@ -109,7 +110,7 @@ function CompareStored({ version, stored, note, onTake, onKeep, disabled = false
   return (
     <section className="orch-compare" aria-label="Stored version">
       <h3>Stored now{version !== null ? ` (v${version})` : ''}</h3>
-      <pre className="orch-log">{stored}</pre>
+      <Code className="orch-log" text={stored} />
       {note}
       <div className="orch-facts">
         <button type="button" className="btn btn-secondary btn-sm" disabled={disabled} onClick={onTake}>Take the stored version</button>

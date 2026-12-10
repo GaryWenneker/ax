@@ -13,6 +13,7 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import { KindTile } from './search';
 import '../styles/pages/code.css';
+import Code from '../components/Code';
 
 const VIEWS = [
   { tool: 'ax_node', label: 'Source' },
@@ -244,7 +245,7 @@ function SymbolHeader({ symbol, title, entry, exact, others, loading, failed, fa
             {lines !== null && <Badge icon="list-ordered" label={`${lines} ${lines === 1 ? 'line' : 'lines'}`} />}
             {!exact && <Badge icon="info" label="closest match" tone="info" />}
           </div>
-          {entry?.signature && <pre className="code-snippet mono">{entry.signature}</pre>}
+          {entry?.signature && <Code className="code-snippet mono" text={entry.signature} language={hit.language} />}
           {summary && <p className="hint code-blast"><Icon name="pulse" /> {summary}</p>}
           {others.length > 0 && (
             <div className="code-others">

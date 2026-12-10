@@ -32,6 +32,7 @@ import { LOGIN_SECTION, LoginPanel } from './settingsLogin';
 import { parseNeural, type NeuralFacts } from '../neuralModel';
 import { parseServer, stopAsk, stopped, type ServerFacts } from '../serverModel';
 import '../styles/pages/settings.css';
+import Code from '../components/Code';
 
 const STATUS = 'status';
 const BROWSER = 'browser';
@@ -288,7 +289,7 @@ function BrowserPanel({ locked }: { locked: boolean }) {
 function CopyEntry({ client, url }: { client: ClientId; url: string }) {
   const def = CLIENTS.find((c) => c.id === client) ?? CLIENTS[0];
   const [copied, setCopied] = useState(false);
-  const field = useRef<HTMLTextAreaElement>(null);
+  const field = useRef<HTMLPreElement>(null);
   const entry = entryFor(client, url);
   const copy = async () => {
     try {
@@ -296,7 +297,11 @@ function CopyEntry({ client, url }: { client: ClientId; url: string }) {
       setCopied(true);
     } catch {
       // No clipboard permission: select the text so it can be copied by hand.
-      field.current?.select();
+      const range = document.createRange();
+      if (field.current) range.selectNodeContents(field.current);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
     }
   };
   return (
@@ -306,7 +311,7 @@ function CopyEntry({ client, url }: { client: ClientId; url: string }) {
         <button type="button" className="stg-btn" onClick={() => void copy()} aria-label={`Copy the entry for ${def?.label}`}><Icon name={copied ? 'check' : 'copy'} /> {copied ? 'Copied' : 'Copy'}</button>
       </div>
       <p className="stg-panel-about">{def?.about}</p>
-      <textarea ref={field} className="stg-input stg-input--mono stg-readonly" readOnly rows={entry.split('\n').length - 1} value={entry} aria-label={`Entry for ${def?.label}`} spellCheck={false} />
+      <Code ref={field} className="stg-entry-code" tabIndex={0} text={entry} language="json" aria-label={`Entry for ${def?.label}`} />
     </div>
   );
 }
