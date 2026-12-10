@@ -153,7 +153,7 @@ See [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax).
 
 ### `ax admin` cannot download the interface
 
-`ax admin` downloads its pages once, on the first start, from the GitHub release of its own version. When that fails it names the address it tried. Behind a proxy, set `HTTPS_PROXY`; `github.com` and `release-assets.githubusercontent.com` must be reachable. Without access, download `ax-admin-ui.tar.gz` on another computer, unpack it and point `AX_ADMIN_UI_DIR` at the folder:
+`ax admin` downloads its pages once, on the first start, from the GitHub release of its own version. When that fails it names the address it tried. Behind a proxy, set `HTTPS_PROXY`; `github.com` and `release-assets.githubusercontent.com` must be reachable. ax trusts its built-in list of certificate authorities and not the certificate store of the computer, so a proxy that inspects HTTPS with a company certificate makes the download fail with a certificate error, also when `HTTPS_PROXY` is set. Without access, or behind such a proxy, download `ax-admin-ui.tar.gz` on another computer, unpack it and point `AX_ADMIN_UI_DIR` at the folder:
 
 ```powershell
 $env:AX_ADMIN_UI_DIR = "$env:LOCALAPPDATA\ax-admin-ui"
