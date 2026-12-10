@@ -8,6 +8,8 @@ pub mod remote_mcp_publications;
 pub mod sync;
 
 #[cfg(test)]
+mod global_policy_access_tests;
+#[cfg(test)]
 mod policy_level_tests;
 
 use std::path::{Path, PathBuf};

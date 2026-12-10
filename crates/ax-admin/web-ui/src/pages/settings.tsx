@@ -25,6 +25,7 @@ import { SEEDING_SECTION, SeedingPanel } from './settingsSeeding';
 import { SIGN_INS_SECTION, SignInsPanel } from './settingsSignIns';
 import { VAULT_SECTION, VaultPanel } from './settingsVault';
 import { REVIEW_SECTION, ReviewPanel } from './settingsReview';
+import { GLOBAL_POLICY_SECTION, GlobalPolicyPanel } from './settingsGlobalPolicy';
 import { PACK_SECTION, PackPanel } from './settingsPack';
 import { SHARE_SECTION, SharePanel } from './settingsShare';
 import { LOGIN_SECTION, LoginPanel } from './settingsLogin';
@@ -354,6 +355,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const hasSignIns = tools.some((tool) => tool.name === 'ax_sign_ins');
   const hasVault = tools.some((tool) => tool.name === 'ax_vault_folders');
   const hasReview = tools.some((tool) => tool.name === 'ax_policy_review');
+  const hasGlobalPolicy = tools.some((tool) => tool.name === 'ax_global_policy');
   const hasPack = tools.some((tool) => tool.name === 'ax_policy_pack');
   const hasShare = tools.some((tool) => tool.name === 'ax_policy_share');
   const hasLogin = tools.some((tool) => tool.name === 'ax_login');
@@ -611,6 +613,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
     ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
     ...(hasReview ? [{ id: REVIEW_SECTION, label: 'Review', icon: 'checklist', count: 0 }] : []),
+    ...(hasGlobalPolicy ? [{ id: GLOBAL_POLICY_SECTION, label: 'Global policy', icon: 'globe', count: 0 }] : []),
     ...(hasPack ? [{ id: PACK_SECTION, label: 'Policy pack', icon: 'package', count: 0 }] : []),
     ...(hasShare ? [{ id: SHARE_SECTION, label: 'Policy sharing', icon: 'organization', count: 0 }] : []),
     ...(hasKnowledge ? [{ id: KNOWLEDGE_SECTION, label: 'Knowledge export', icon: 'export', count: 0 }] : []),
@@ -681,6 +684,8 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             ))
           ) : shownSection === REVIEW_SECTION ? (
             <ReviewPanel />
+          ) : shownSection === GLOBAL_POLICY_SECTION ? (
+            <GlobalPolicyPanel />
           ) : shownSection === PACK_SECTION ? (
             <PackPanel />
           ) : shownSection === SHARE_SECTION ? (

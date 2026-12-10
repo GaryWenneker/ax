@@ -23,7 +23,7 @@ const info = (role: string | null = 'admin'): AccessInfo => {
   assert.ok(parsed);
   return parsed;
 };
-const member = (over: Partial<Member> = {}): Member => ({ id: 'm1', name: 'Mo', email: null, role: 'member', roles: ['member'], active: true, createdAt: null, ...over });
+const member = (over: Partial<Member> = {}): Member => ({ id: 'm1', name: 'Mo', email: null, role: 'member', roles: ['member'], active: true, createdAt: null, globalPolicyManager: false, ...over });
 
 test('the describe answer is read, and anything else is refused', () => {
   const parsed = info();
@@ -48,8 +48,8 @@ test('members, clients, tokens and nodes are read from the server rows', () => {
     { display_name: 'no id' }, 'junk',
   ] });
   assert.deepEqual(members, [
-    { id: 'a', name: 'Ada', email: 'ada@x.test', role: 'admin', roles: ['admin', 'member'], active: true, createdAt: '2026-01-02 03:04:05' },
-    { id: 'b', name: 'b', email: null, role: 'member', roles: ['member'], active: false, createdAt: null },
+    { id: 'a', name: 'Ada', email: 'ada@x.test', role: 'admin', roles: ['admin', 'member'], active: true, createdAt: '2026-01-02 03:04:05', globalPolicyManager: false },
+    { id: 'b', name: 'b', email: null, role: 'member', roles: ['member'], active: false, createdAt: null, globalPolicyManager: false },
   ]);
   assert.deepEqual(parseMembers(null), []);
   assert.deepEqual(parseMembers({ members: 'x' }), []);
@@ -79,6 +79,19 @@ test('client scopes are limited by the strongest role of the member', () => {
   assert.deepEqual(allowedScopes(info(), member({ role: 'admin' })), ['memory:read', 'memory:write', 'admin:team']);
   assert.deepEqual(allowedScopes(info(), member({ role: 'unknown' })), []);
   assert.deepEqual(allowedScopes(info(), undefined), []);
+});
+
+test('an appointed global policy manager may carry that one scope more', () => {
+  const server = { ...info(), scopes: [...info().scopes, 'admin:global-policy'] };
+  const manager = member({ globalPolicyManager: true });
+  assert.deepEqual(allowedScopes(server, manager), ['memory:read', 'memory:write', 'admin:global-policy']);
+  // Not without the appointment, not for a read-only member, and not on a server that does not know the scope.
+  assert.deepEqual(allowedScopes(server, member()), ['memory:read', 'memory:write']);
+  assert.deepEqual(allowedScopes(server, member({ role: 'readonly', globalPolicyManager: true })), ['memory:read']);
+  assert.deepEqual(allowedScopes(info(), manager), ['memory:read', 'memory:write']);
+  // The list says who is appointed; anything but `true` is no appointment.
+  const read = parseMembers({ members: [{ id: 'a', role: 'member', global_policy_manager: true }, { id: 'b', role: 'member', global_policy_manager: 'yes' }, { id: 'c', role: 'member' }] });
+  assert.deepEqual(read.map((m) => m.globalPolicyManager), [true, false, false]);
 });
 
 test('ownership is touched by owners only', () => {

@@ -169,6 +169,7 @@ export default defineConfig({
 						{ label: 'Open Knowledge Format (OKF)', slug: 'guides/okf' },
 						{ label: 'Policy Engine', slug: 'guides/policy-engine' },
 						{ label: 'Optional skills and rules', slug: 'guides/skills-and-rules' },
+						{ label: 'Global rules and skills', slug: 'guides/global-policy' },
 						{ label: 'Remote Policy Share', slug: 'guides/policy-sharing' },
 						{ label: 'CLI-only mode', slug: 'guides/cli-only' },
 						{ label: 'Memory', slug: 'guides/memory' },

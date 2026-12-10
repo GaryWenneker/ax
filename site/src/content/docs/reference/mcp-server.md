@@ -93,6 +93,7 @@ Opt-in per the section above (e.g. `AX_MCP_TOOLS=all` or `lsp,ship`). Mirror hig
 | `ax_vault_folders` | Remote MCP only. The vault folders of the project of the connection: list, add, sync, switch importing, remove (see [Vault folders](#vault-folders-ax_vault_folders)) |
 | `ax_plugins` | Remote MCP only. The extractor plugins of the project of the connection: list them with what each runs, and trust or untrust one (see [Plugins](#plugins-ax_plugins)) |
 | `ax_policy_review` | Remote MCP only. The rules and skills received from a replication Primary or a policy pack that wait for a decision: list, show, approve, reject (see [Policy review](#policy-review-ax_policy_review)) |
+| `ax_global_policy` | Remote MCP only. The rules and skills of the global level, which apply to every project of the machine: changed by an owner or an appointed global policy manager (see [Global policy](#global-policy-ax_global_policy)) |
 | `ax_policy_pack` | Remote MCP only. The policy pack of the project (export, import) and zip packages of rules and skills (create, preview, compare, restore) (see [Policy pack](#policy-pack-ax_policy_pack)) |
 | `ax_policy_share` | Remote MCP only. Sharing policy through OneDrive or a git repository: settings, sync, and the Microsoft sign-in of the server (see [Policy sharing](#policy-sharing-ax_policy_share)) |
 | `ax_login` | Remote MCP only. Who is signed in to the Command Center of that machine: sessions and passkeys, and ending them (see [Sign-ins](#sign-ins-of-the-command-center-ax_login)) |
@@ -119,7 +120,7 @@ ax_settings({ "action": "set", "values": { "ship.target_branch": "main", "review
 
 ### Management tools over remote MCP
 
-The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_offline`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_seeding`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins`, `ax_vault_folders`, `ax_server`, `ax_policy_review`, `ax_policy_pack`, `ax_policy_share` and `ax_login`, whatever `AX_MCP_TOOLS` is set to. A server with the built-in sign-in also offers it `ax_sign_ins`. An `ax` built with replication (headless ax and the full ax) also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts `action: "index"`, `"history"` (what was removed from and restored to this project) and `"restore"` (writes one removed bundled rule or skill of this project back; never a rule of the machine's global policy, and the answer names no path). One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index` except `action: "history"`, `ax_policy_manage` except `action: "get"`, `ax_seeding` with `apply` or a non-dry-run `import`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/). A credential with the admin grant is also offered `ax_orchestration`.
+The remote MCP server offers context tools by default. A credential with the admin grant is additionally offered `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_offline`, `ax_optimization_advice`, `ax_logs`, `ax_policy_manage`, `ax_seeding`, `ax_sessions`, `ax_specs`, `ax_settings`, `ax_neural_status`, `ax_access`, `ax_api_keys`, `ax_knowledge_export`, `ax_plugins`, `ax_vault_folders`, `ax_server`, `ax_policy_review`, `ax_policy_pack`, `ax_policy_share`, `ax_login` and `ax_global_policy`, whatever `AX_MCP_TOOLS` is set to. A server with the built-in sign-in also offers it `ax_sign_ins`. An `ax` built with replication (headless ax and the full ax) also offers `ax_replication`. Every credential is offered `ax_memory_manage` with `list` and `get`; its other actions need the write grant, as `ax_remember` does. They act on the project of the connection only; a call cannot name another project path. Remotely `ax_policy_index` accepts `action: "index"`, `"history"` (what was removed from and restored to this project) and `"restore"` (writes one removed bundled rule or skill of this project back; never a rule of the machine's global policy, and the answer names no path). One index-changing call (`ax_sync`, `ax_index`, `ax_policy_index` except `action: "history"`, `ax_policy_manage` except `action: "get"`, `ax_seeding` with `apply` or a non-dry-run `import`, `ax_specs` with `save`, `approve` or `import`, and `ax_budget` with `action: "set"`) runs per project at a time; a second one waits for it, and other calls to that project get HTTP 503 with `Retry-After` until it is done. The server answers after at most 570 seconds with HTTP 504 and `"running": true` while the run itself continues to its end, and accepts four index-changing calls at once (HTTP 429 beyond that). `ax_ship`, `ax_lsp` and `ax_diagnostics` stay unavailable remotely. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/). A credential with the admin grant is also offered `ax_orchestration`.
 
 A monitoring client marks its requests with the header `x-ax-event-source: observer` (`ax-admin` always does). The server then writes no call log row, session index entry, transcript note, telemetry or verbose trace line for that client's read-only calls. A call that changes something, or a tool or action the server does not know as read-only, is recorded as usual, so the header cannot hide a change. Security audit rows do not depend on it. See [Admin access](/guides/remote-mcp/#admin-access) and the [ax-admin guide](/guides/remote-admin/).
 
@@ -326,6 +327,33 @@ Remote MCP only, for a credential with the admin grant. Rules and skills that a 
 ax_policy_review({})
 ax_policy_review({ "action": "show", "id": "launch-rule" })
 ax_policy_review({ "action": "approve", "id": "launch-rule", "expected_incoming": "<incomingContent from show>" })
+```
+
+### Global policy: `ax_global_policy`
+
+Remote MCP only. It is offered to a credential with the project admin grant, to a client token (`axc_…`) that carries `admin:global-policy`, and, to read, to a client token with `admin:team`, `admin:clients` or `admin:nodes`. Every other credential reads global rules and skills through `ax_rules` and `ax_skill`. It is about the machine, not the project of the connection: the rules and skills of the global level reach every project there. See the [Global rules and skills guide](/guides/global-policy/).
+
+| Action | Arguments | Who | Result |
+|---|---|---|---|
+| `describe` (default) | | whoever is offered the tool | `can` (`read`, `manage`, `appoint`), the `caller`, and the `reason` when it may not change anything |
+| `list` | optional `kind` | whoever is offered the tool | `items`: per rule or skill `kind`, `id`, `frontmatter`, `version`, `changedMs`, `copies` and a `problem` when the stored row does not read as one |
+| `get` | `kind`, `id` | whoever is offered the tool | `item` (`frontmatter`, `body`, `raw`), `version`, `copies` |
+| `save` | `kind`, `item` (`frontmatter`, `body`), optional `expected_version` | owner or manager | Creates or replaces it; `change` is `created`, `updated` or `unchanged` |
+| `delete` | `kind`, `id`, optional `expected_version` | owner or manager | Removes every global copy of that name and returns the list |
+| `managers.list` | | whoever is offered the tool | `owners`, `managers`, and for an owner the `candidates` that could be appointed |
+| `managers.grant`, `managers.revoke` | `member_id` | owner | Appoints or revokes a manager and returns the list |
+
+- **Who is an owner or a manager.** A credential with the project admin grant has an owner's rights. A client token (`axc_…`) needs the scope `admin:global-policy`; only a client of an owner or of an appointed manager can carry it, and it stops counting the moment the appointment is revoked. A client token with only another admin scope reads.
+- **`expected_version`** is the `version` that `get` returned (`0` for a new item). A save or delete of another version is refused with "changed since it was read" and changes nothing.
+- A global item is not a file: `source`, `rootId` and `storage` are refused in the frontmatter, and `scope` is set to `company`. A new item is filed under the machine; an existing one is updated where agents read it.
+- Only an active member who is not read-only can be appointed. An owner needs no appointment.
+- Every change is written to the audit table with who made it, never the text. A refused call is recorded as `authorization.denied`.
+
+```json
+ax_global_policy({})
+ax_global_policy({ "action": "get", "kind": "rule", "id": "no-secrets" })
+ax_global_policy({ "action": "save", "kind": "rule", "expected_version": 3, "item": { "frontmatter": { "id": "no-secrets", "level": "CRITICAL", "alwaysApply": true }, "body": "Never commit a secret." } })
+ax_global_policy({ "action": "managers.grant", "member_id": "ann" })
 ```
 
 ### Policy pack: `ax_policy_pack`

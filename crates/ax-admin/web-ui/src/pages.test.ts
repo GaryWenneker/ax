@@ -123,6 +123,8 @@ test('Settings is also offered to a credential that only manages access', () => 
   assert.equal(PAGES.find((p) => p.id === 'system-settings')?.tools.includes('ax_access'), true);
   // ...or only the API keys of the server.
   assert.deepEqual(visiblePages(['ax_api_keys'], 'pro').map((p) => p.id), ['system-settings']);
+  // ...or only the global rules and skills, as an appointed manager's token does.
+  assert.deepEqual(visiblePages(['ax_global_policy'], 'pro').map((p) => p.id), ['system-settings']);
 });
 
 test('the navigation has Agents after Skills, in the Policy group', () => {

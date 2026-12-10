@@ -158,6 +158,15 @@ CREATE TABLE IF NOT EXISTS member_roles (
 );
 CREATE INDEX IF NOT EXISTS idx_member_roles_role ON member_roles(role);
 
+-- Members an owner appointed to change the rules and skills of the global
+-- level (level = 'global' below global_policy_rules and global_policy_skills).
+-- An owner needs no row. Only an owner adds or removes one.
+CREATE TABLE IF NOT EXISTS global_policy_managers (
+    member_id TEXT PRIMARY KEY REFERENCES team_members(id) ON DELETE CASCADE,
+    granted_by TEXT,
+    granted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Browser login is deliberately installation-global, not project scoped.
 CREATE TABLE IF NOT EXISTS web_auth_settings (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),

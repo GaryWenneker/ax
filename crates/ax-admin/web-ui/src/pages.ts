@@ -138,7 +138,7 @@ export const PAGES: readonly PageDef[] = [
   { id: 'activity-usage', mode: 'pro', label: 'Usage', icon: 'dashboard', section: 'independence', group: 'activity', path: '/activity/usage', tools: ['ax_cost', 'ax_tool_economics', 'ax_budget', 'ax_optimization_advice'], hint: 'Budget, cost and savings' },
   { id: 'system-operations', mode: 'pro', label: 'Index & sync', icon: 'server-process', section: 'environment', group: 'system', path: '/system/operations', tools: ['ax_sync', 'ax_index', 'ax_policy_index'], hint: 'Re-index and reload policy' },
   { id: 'system-offline', mode: 'pro', label: 'Offline & recovery', icon: 'debug-disconnect', section: 'memory', group: 'system', path: '/system/offline', tools: ['ax_offline'], hint: 'Offline events: state, inspection, recovery, conflicts and clients' },
-  { id: 'system-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'environment', group: 'system', path: '/system/settings', tools: ['ax_settings', 'ax_access', 'ax_api_keys', 'ax_seeding'], hint: 'Project settings, optional skills and rules, people, tokens and keys' },
+  { id: 'system-settings', mode: 'pro', label: 'Settings', icon: 'settings-gear', section: 'environment', group: 'system', path: '/system/settings', tools: ['ax_settings', 'ax_access', 'ax_api_keys', 'ax_seeding', 'ax_global_policy'], hint: 'Project settings, optional skills and rules, people, tokens and keys' },
   { id: 'tools', mode: 'hardcore', label: 'Tools', icon: 'tools', section: 'system', group: 'system', path: '/tools', tools: [], hint: 'Run any tool' },
 ];
 

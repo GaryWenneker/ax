@@ -9,6 +9,7 @@ pub mod config;
 pub mod format;
 pub mod freshness;
 pub mod global_level;
+pub mod global_payload;
 pub mod guard;
 pub mod hierarchy;
 pub mod history;

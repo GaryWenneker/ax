@@ -130,7 +130,7 @@ async fn authorize(State(hub): State<WebHub>, mut req: Request, next: Next) -> R
 fn required_scope(path: &str) -> &'static str {
     let route = path.strip_prefix("/api/access").unwrap_or(path);
     match route.trim_start_matches('/').split('/').next() {
-        Some("team") => "admin:team",
+        Some("team") | Some("global-policy") => "admin:team",
         Some("nodes") => "admin:nodes",
         _ => "admin:clients",
     }
@@ -145,6 +145,8 @@ mod scope_tests {
         for (path, scope) in [
             ("/team", "admin:team"),
             ("/team/abc", "admin:team"),
+            ("/global-policy", "admin:team"),
+            ("/api/access/global-policy/clients", "admin:team"),
             ("/api/access/team/abc", "admin:team"),
             ("/nodes", "admin:nodes"),
             ("/nodes/local/stop", "admin:nodes"),
@@ -926,8 +928,100 @@ async fn allow_reenrollment(
     }
 }
 
+/// Who manages the rules and skills of the global level, and who may: every
+/// owner, plus the members an owner appointed.
+async fn list_global_policy_managers(Extension(actor): Extension<Actor>) -> Response {
+    let Ok(db) = pool().await else {
+        return failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Access database unavailable",
+        );
+    };
+    match access::list_global_policy_managers(&db).await {
+        Ok(managers) => Json(serde_json::json!({
+            "managers": managers,
+            // Whether the caller may appoint and revoke.
+            "owner": actor.role == access::MemberRole::Owner,
+        }))
+        .into_response(),
+        Err(_) => failure(StatusCode::INTERNAL_SERVER_ERROR, "Managers unavailable"),
+    }
+}
+
+const OWNER_APPOINTS: &str = "Only an owner can appoint or revoke a global policy manager";
+
+async fn set_global_policy_manager(actor: Actor, member: String, appoint: bool) -> Response {
+    let Ok(db) = pool().await else {
+        return failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Access database unavailable",
+        );
+    };
+    if actor.role != access::MemberRole::Owner {
+        let _ = access::audit(
+            &db,
+            Some(&actor.member_id),
+            actor.client_id.as_deref(),
+            "authorization.denied",
+            "member",
+            &member,
+            &serde_json::json!({ "action": "global_policy.manager", "via": "command-center" }),
+        )
+        .await;
+        return failure(StatusCode::FORBIDDEN, OWNER_APPOINTS);
+    }
+    let changed = if appoint {
+        access::grant_global_policy_manager(&db, &member, &actor.member_id).await
+    } else {
+        access::revoke_global_policy_manager(&db, &member).await
+    };
+    match changed {
+        Ok(changed) => {
+            if changed {
+                let action = if appoint {
+                    "global_policy.manager_granted"
+                } else {
+                    "global_policy.manager_revoked"
+                };
+                let _ = access::audit(
+                    &db,
+                    Some(&actor.member_id),
+                    actor.client_id.as_deref(),
+                    action,
+                    "member",
+                    &member,
+                    &serde_json::json!({ "via": "command-center" }),
+                )
+                .await;
+            }
+            Json(serde_json::json!({ "member_id": member, "manager": appoint, "changed": changed }))
+                .into_response()
+        }
+        Err(error) => failure(StatusCode::BAD_REQUEST, &error.to_string()),
+    }
+}
+
+async fn appoint_global_policy_manager(
+    Extension(actor): Extension<Actor>,
+    Path(member): Path<String>,
+) -> Response {
+    set_global_policy_manager(actor, member, true).await
+}
+
+async fn revoke_global_policy_manager(
+    Extension(actor): Extension<Actor>,
+    Path(member): Path<String>,
+) -> Response {
+    set_global_policy_manager(actor, member, false).await
+}
+
 pub fn router(hub: WebHub) -> Router {
     Router::new()
+        .route("/global-policy", get(list_global_policy_managers))
+        .route(
+            "/global-policy/{member}",
+            axum::routing::put(appoint_global_policy_manager).delete(revoke_global_policy_manager),
+        )
         .route("/session", get(session))
         .route(
             "/team/{id}",

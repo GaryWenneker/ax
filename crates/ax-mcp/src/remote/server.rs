@@ -796,6 +796,63 @@ async fn access_call(
     rpc(id, Ok(result))
 }
 
+/// Who is offered `ax_global_policy`, and as what. The project admin grant
+/// has an owner's rights, as for `ax_access`. A client token changes with the
+/// `admin:global-policy` scope, which only an owner or an appointed manager
+/// can carry; a client token with another admin scope reads. Every other
+/// credential reads global rules and skills where it always did (`ax_rules`,
+/// `ax_skill`) and is not offered this tool.
+fn global_policy_actor(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> Option<super::global_policy::Actor> {
+    match client {
+        Some(client) => {
+            let actor = super::global_policy::Actor::client(client);
+            (actor.manage || crate::access_tool::Actor::client(client).any()).then_some(actor)
+        }
+        None => admin.then(|| super::global_policy::Actor::project_admin(principal.id.clone())),
+    }
+}
+
+/// Runs `ax_global_policy` against the machine's access database. Like
+/// `ax_access` it does not go through the project engine: it is about the
+/// machine, not about the project of the connection. A change runs to its end
+/// also when this request is cancelled.
+async fn global_policy_call(
+    id: Option<Value>,
+    actor: super::global_policy::Actor,
+    args: Value,
+) -> Response {
+    let work = async move {
+        let path = ax_global_db::global_db_path().map_err(|_| ())?;
+        let home = ax_utils::paths::home_dir().ok_or(())?;
+        let pool = ax_global_db::open_and_init(&path).await.map_err(|_| ())?;
+        let result = super::global_policy::tool(&pool, &home, &actor, &args).await;
+        pool.close().await;
+        Ok::<_, ()>(result)
+    };
+    let Ok(Ok(result)) = tokio::spawn(work).await else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Access database unavailable",
+        );
+    };
+    let result = match result {
+        Ok(mut value) => {
+            let text = value
+                .as_object_mut()
+                .and_then(|o| o.remove("text"))
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":false})
+        }
+        Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+    };
+    rpc(id, Ok(result))
+}
+
 /// Who may use `ax_api_keys`, and with which grants of its own: a credential
 /// with the project admin grant, or a client token that may manage clients.
 fn api_keys_caller(
@@ -1856,6 +1913,8 @@ fn client_tool_permitted(
     let scope = match name {
         // Decided by `access_actor`: the admin:* scopes, not a context scope.
         "ax_access" => return true,
+        // Decided by `global_policy_actor`: its own scope, or another admin scope to read.
+        "ax_global_policy" => return true,
         // Decided by `api_keys_caller`.
         "ax_api_keys" => return true,
         // Decided by `replication_caller`.
@@ -2099,6 +2158,27 @@ async fn post_request(
                 );
             }
             return access_call(request.id, &actor, &args).await;
+        }
+        if name == "ax_global_policy" {
+            let Some(actor) = global_policy_actor(&principal, client.as_ref(), admin) else {
+                return error(StatusCode::FORBIDDEN, "Tool is unavailable remotely");
+            };
+            if !args.is_object() {
+                return rpc(
+                    request.id,
+                    Err(("Tool arguments must be an object", -32602)),
+                );
+            }
+            if args.get("projectPath").is_some() || args.get("project_path").is_some() {
+                return rpc(
+                    request.id,
+                    Err((
+                        "Project and policy session are selected by the authenticated connection",
+                        -32602,
+                    )),
+                );
+            }
+            return global_policy_call(request.id, actor, args).await;
         }
         if name == "ax_api_keys" {
             let Some(caller) = api_keys_caller(&principal, client.as_ref(), &project, admin) else {
@@ -3055,6 +3135,9 @@ fn rewrite_tool_list(
         if access_actor(principal, client, admin).is_some() {
             tools.push(crate::access_tool::definition());
         }
+        if global_policy_actor(principal, client, admin).is_some() {
+            tools.push(super::global_policy::definition());
+        }
         if api_keys_caller(principal, client, project, admin).is_some() {
             tools.push(super::api_keys::definition());
         }
@@ -3093,6 +3176,7 @@ fn rewrite_tool_list(
                 || matches!(
                     name.as_str(),
                     "ax_access"
+                        | "ax_global_policy"
                         | "ax_api_keys"
                         | "ax_replication"
                         | "ax_knowledge_export"
@@ -3129,6 +3213,7 @@ fn rewrite_tool_list(
                         | "ax_policy_capture"
                         | "ax_settings"
                         | "ax_access"
+                        | "ax_global_policy"
                         | "ax_api_keys"
                         | "ax_replication"
                         | "ax_knowledge_export"
