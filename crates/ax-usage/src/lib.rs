@@ -45,6 +45,7 @@ mod spec_registry;
 mod store;
 mod tokenizer;
 mod tool_trace;
+mod transcript_import;
 mod turn_lifecycle;
 mod working_context;
 
@@ -164,7 +165,7 @@ pub use savings::{
     parse_cursor_hook_session_id, query_call_token_detail, query_savings_summary, recent_mcp_calls,
     record_mcp_call, record_session_model_tag, spawn_record_mcp_call, stash_cli_result,
     CallTokenDetail, ImportResult, McpCallLogEntry, McpCallRecord, SavingsAssumptions,
-    SavingsEstimate, SavingsQuery, SavingsSummary, MCP_CALL_LOG_DEFAULT_LIMIT,
+    SavingsEstimate, SavingsQuery, SavingsSummary, TranscriptSource, MCP_CALL_LOG_DEFAULT_LIMIT,
     MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
 };
 pub use session_recovery::{
@@ -210,6 +211,10 @@ pub use tokenizer::{
     TOKENIZE_MAX_INPUT_BYTES, TOKENIZE_MAX_TOKENS,
 };
 pub use tool_trace::{log_tool_error, log_tool_inbound, log_tool_outbound, ToolTrace};
+pub use transcript_import::{
+    project_savings_line, project_savings_month, refresh_agent_logs, ImportStatus,
+    IMPORT_FORCED_WAIT, IMPORT_MAX_AGE, IMPORT_READ_WAIT,
+};
 pub use turn_lifecycle::{
     turn_begin, turn_checkpoint, turn_event, turn_fail, turn_finish, turn_status,
     SemanticMemoryInput, TurnEventInput, TurnFinishInput, TurnFinishReceipt, TurnSnapshot,

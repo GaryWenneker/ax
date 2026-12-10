@@ -2030,6 +2030,23 @@ pub struct ImportResult {
     pub cursor_sessions: usize,
     pub cursor_state_enriched: usize,
     pub skipped: usize,
+    /// Every transcript folder the import looked in, found or not.
+    pub sources: Vec<TranscriptSource>,
+}
+
+/// One folder of agent transcripts and what an import found there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptSource {
+    /// `claude` or `cursor`.
+    pub agent: String,
+    /// The folder, or `None` when the home directory is unknown.
+    pub dir: Option<String>,
+    pub exists: bool,
+    /// Transcript files found in the folder.
+    pub transcripts: usize,
+    /// Of those, how many were new or changed and are now stored.
+    pub imported: usize,
 }
 
 #[derive(Default)]
@@ -2599,8 +2616,20 @@ fn transcript_project(agent: &str, path: &Path, roots: &[String]) -> Option<Stri
     }
 }
 
+/// Where Claude Code keeps its transcripts: `CLAUDE_CONFIG_DIR/projects` when
+/// that variable is set (Claude Code reads it too), else `<home>/.claude/projects`.
 fn claude_projects_dir() -> Option<PathBuf> {
-    ax_utils::paths::home_dir().map(|h| h.join(".claude").join("projects"))
+    claude_projects_dir_from(
+        std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+        ax_utils::paths::home_dir(),
+    )
+}
+
+fn claude_projects_dir_from(config_dir: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    config_dir
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .or_else(|| home.map(|h| h.join(".claude")))
+        .map(|dir| dir.join("projects"))
 }
 
 fn cursor_projects_dir() -> Option<PathBuf> {
@@ -2624,75 +2653,109 @@ fn cursor_transcript_matches(path: &Path) -> bool {
     parent_name.is_some() && parent_name == file_stem
 }
 
-pub async fn import_agent_logs(claude: bool, cursor: bool) -> Result<ImportResult, String> {
-    let mut claude_sessions = 0usize;
-    let mut cursor_sessions = 0usize;
-    let mut skipped = 0usize;
-    let roots = known_project_roots().await;
+/// Claude Code stores one transcript per chat as `{slug}/{id}.jsonl`; the
+/// transcripts of its subagents are part of that chat and are not counted twice.
+fn claude_transcript_matches(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+        && !path.to_string_lossy().contains("subagents")
+}
 
-    if claude {
-        if let Some(root) = claude_projects_dir() {
-            if root.is_dir() {
-                for entry in WalkDir::new(&root)
-                    .into_iter()
-                    .filter_map(|e| e.ok())
-                    .filter(|e| e.file_type().is_file())
-                {
-                    let path = entry.path();
-                    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                        continue;
-                    }
-                    if path.to_string_lossy().contains("subagents") {
-                        continue;
-                    }
-                    match import_claude_file(path, &roots).await {
-                        Ok(true) => claude_sessions += 1,
-                        Ok(false) => skipped += 1,
-                        Err(e) => eprintln!("ax savings import: {}: {e}", path.display()),
-                    }
-                }
-            }
+/// The transcript files of one agent under `dir`. A missing folder has none.
+fn transcript_files(dir: Option<&Path>, matches: fn(&Path) -> bool) -> Vec<PathBuf> {
+    let Some(dir) = dir.filter(|d| d.is_dir()) else {
+        return Vec::new();
+    };
+    WalkDir::new(dir)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.into_path())
+        .filter(|path| matches(path))
+        .collect()
+}
+
+/// Import every transcript of one agent under `dir`. Returns what was found
+/// and how many files were skipped (unchanged, empty or unreadable).
+async fn import_transcript_dir(
+    agent: &str,
+    dir: Option<&Path>,
+    roots: &[String],
+) -> (TranscriptSource, usize) {
+    let matches: fn(&Path) -> bool = if agent == "cursor" {
+        cursor_transcript_matches
+    } else {
+        claude_transcript_matches
+    };
+    let files = transcript_files(dir, matches);
+    let mut imported = 0usize;
+    let mut skipped = 0usize;
+    for path in &files {
+        let result = if agent == "cursor" {
+            import_cursor_file(path, roots).await
+        } else {
+            import_claude_file(path, roots).await
+        };
+        match result {
+            Ok(true) => imported += 1,
+            Ok(false) => skipped += 1,
+            Err(e) => eprintln!("ax savings import: {}: {e}", path.display()),
         }
     }
+    let source = TranscriptSource {
+        agent: agent.to_string(),
+        dir: dir.map(|d| d.display().to_string()),
+        exists: dir.is_some_and(Path::is_dir),
+        transcripts: files.len(),
+        imported,
+    };
+    (source, skipped)
+}
 
+pub async fn import_agent_logs(claude: bool, cursor: bool) -> Result<ImportResult, String> {
+    let claude_dir = claude.then(claude_projects_dir);
+    let cursor_dir = cursor.then(cursor_projects_dir);
+    let mut result = import_agent_logs_from(
+        claude_dir.as_ref().map(|d| d.as_deref()),
+        cursor_dir.as_ref().map(|d| d.as_deref()),
+    )
+    .await;
     if cursor {
-        if let Some(root) = cursor_projects_dir() {
-            if root.is_dir() {
-                for entry in WalkDir::new(&root)
-                    .into_iter()
-                    .filter_map(|e| e.ok())
-                    .filter(|e| e.file_type().is_file())
-                {
-                    let path = entry.path();
-                    if !cursor_transcript_matches(path) {
-                        continue;
-                    }
-                    match import_cursor_file(path, &roots).await {
-                        Ok(true) => cursor_sessions += 1,
-                        Ok(false) => skipped += 1,
-                        Err(e) => eprintln!("ax savings import: {}: {e}", path.display()),
-                    }
-                }
-            }
-        }
-
         let (state_enriched, state_skipped) =
             import_cursor_composer_state().await.unwrap_or((0, 0));
-        skipped += state_skipped;
-        return Ok(ImportResult {
-            claude_sessions,
-            cursor_sessions,
-            cursor_state_enriched: state_enriched,
-            skipped,
-        });
+        result.cursor_state_enriched = state_enriched;
+        result.skipped += state_skipped;
     }
+    Ok(result)
+}
 
-    Ok(ImportResult {
-        claude_sessions,
-        cursor_sessions,
+/// Import the transcripts under the given folders. The outer `Option` says
+/// whether that agent is imported at all; the inner one is its folder, `None`
+/// when the home directory is unknown.
+pub(crate) async fn import_agent_logs_from(
+    claude: Option<Option<&Path>>,
+    cursor: Option<Option<&Path>>,
+) -> ImportResult {
+    let roots = known_project_roots().await;
+    let mut result = ImportResult {
+        claude_sessions: 0,
+        cursor_sessions: 0,
         cursor_state_enriched: 0,
-        skipped,
-    })
+        skipped: 0,
+        sources: Vec::new(),
+    };
+    if let Some(dir) = claude {
+        let (source, skipped) = import_transcript_dir("claude", dir, &roots).await;
+        result.claude_sessions = source.imported;
+        result.skipped += skipped;
+        result.sources.push(source);
+    }
+    if let Some(dir) = cursor {
+        let (source, skipped) = import_transcript_dir("cursor", dir, &roots).await;
+        result.cursor_sessions = source.imported;
+        result.skipped += skipped;
+        result.sources.push(source);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -3475,6 +3538,26 @@ mod tests {
             .fetch_all(pool)
             .await
             .unwrap()
+    }
+
+    // A6
+    #[test]
+    fn claude_transcripts_follow_claude_config_dir() {
+        let home = Some(PathBuf::from("/home/me"));
+        assert_eq!(
+            claude_projects_dir_from(None, home.clone()),
+            Some(PathBuf::from("/home/me/.claude/projects"))
+        );
+        assert_eq!(
+            claude_projects_dir_from(Some(PathBuf::from("/data/claude")), home.clone()),
+            Some(PathBuf::from("/data/claude/projects"))
+        );
+        // An empty variable is no folder.
+        assert_eq!(
+            claude_projects_dir_from(Some(PathBuf::new()), home),
+            Some(PathBuf::from("/home/me/.claude/projects"))
+        );
+        assert_eq!(claude_projects_dir_from(None, None), None);
     }
 
     #[tokio::test]

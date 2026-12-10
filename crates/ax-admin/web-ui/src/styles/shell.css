@@ -898,8 +898,9 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .usage-board { display: grid; gap: 12px; align-items: stretch; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .page--fill.usage-dash > .usage-board {
   flex: 1; min-height: 0;
-  grid-template-rows: minmax(0, 1.7fr) minmax(0, 1fr) minmax(0, 1fr);
-  grid-template-areas: "chart chart chart budget" "tools tools detail cost" "tools tools busy advice";
+  grid-template-rows: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr);
+  /* Tokens and cost also says where its figures come from, so it gets two rows. */
+  grid-template-areas: "chart chart budget cost" "tools tools detail cost" "tools tools busy advice";
 }
 .page--fill.usage-dash > .usage-board--nolog { grid-template-rows: minmax(0, 1fr); grid-template-areas: "budget cost advice advice"; }
 .usage-a-chart { grid-area: chart; }
@@ -976,12 +977,23 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .usage-note { margin: 10px 0 0; }
 .usage-reset { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; }
 .usage-subhead { margin: 14px 0 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-hi); }
+.usage-sources:first-child .usage-subhead { margin-top: 0; }
+.usage-facts + .usage-facts { margin-top: 8px; }
+.usage-why { border-radius: var(--radius-sm); }
+.usage-why { display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 8px 12px; border: 1px solid var(--border); color: var(--text); font-size: var(--fs-sm); line-height: 1.5; }
+.usage-why > .codicon { color: var(--warn); margin-top: 2px; flex: none; }
+.usage-source-list { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: var(--fs-sm); }
+.usage-source-list li { display: flex; gap: 8px; align-items: flex-start; }
+.usage-source-list li > .codicon { margin-top: 2px; flex: none; }
+.usage-source-list li > .codicon:not(.ok-text) { color: var(--warn); }
+.usage-source-dir { display: block; color: var(--text-dim); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .advice-text { font-size: var(--fs-sm); color: var(--text); }
 .token-seg--cache-write { background: var(--warn); }
 .dot--cache-write { background: var(--warn); }
 .usage-budget-switch { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
 
-@media (max-width: 1080px), (max-height: 760px) {
+/* Below this height the cards would be a few lines tall, so the page scrolls instead. */
+@media (max-width: 1080px), (max-height: 960px) {
   .page-frame--active > .page--fill.usage-dash { flex: 0 0 auto; overflow: visible; }
   .page--fill.usage-dash > .usage-board, .page--fill.usage-dash > .usage-board--nolog { grid-template-rows: none; grid-template-areas: none; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .usage-board > .card { grid-area: auto; max-height: 460px; }

@@ -77,6 +77,16 @@ Domain rows such as **Internal · CLI** or **Internal · Policy** are expected f
 
 See [Directions: Inbound, Outbound, Internal](/guides/mcp-quality/#directions-inbound-outbound-internal).
 
+## ax-admin Usage shows no model use, or 0 tokens saved
+
+**No model use recorded this month.** Tokens and cost come from the transcripts of Claude Code and Cursor on the machine that runs Ax. Open **Usage** in ax-admin: under **Tokens and cost**, "Where this comes from" lists each folder with what was found. "folder not found" means that agent is not installed for the user the server runs as, or keeps its files elsewhere (set `CLAUDE_CONFIG_DIR` for Claude Code). An agent that is not in the list, such as GitHub Copilot, is not read. Press **Import now** after a change. From a shell the same read is:
+
+```bash
+ax tool ax_cost --args '{"import": true}'
+```
+
+**0 tokens saved.** Savings are counted when the agent asks the graph (`ax_explore`, `ax_node`, `ax_search`, `ax_context`, or `ax explore`, `ax node`, `ax query` on the command line) instead of reading files. The **Savings detail** card names the calls it saw this month. When they are all `ax_preflight`, the agent gets its rules from Ax but still reads files itself: check that the rules of `ax install` are in the project and that the agent can run `ax` or reach the MCP server.
+
 ## Grep or Read was denied
 
 The read-guard hook blocks the first whole-file Read of an indexed source file, and the first Grep whose pattern names a symbol the graph already has. A pattern that joins several names with `|` is the same kind of search: each name is checked, and a hit is denied once. The message lists the graph hits and the ax call to use (`ax_search`, `ax_node`, `ax_callers`, `ax_callees`, `ax_impact`).
