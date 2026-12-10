@@ -73,3 +73,7 @@ The spec is append-only. Where the work differs from the text above, and why.
 
 - **R1, C1.** The savings tiles are a fixed row of six and follow the chosen period; a month figure does not belong in it. What the saved tokens are worth is shown in the "Savings detail" card under "This month, this project", with tokens saved, graph calls of all calls and calls over the CLI. The reference model is in the hint and the line below.
 - **R2, A8.** `ax-admin` marks its reads as an observer, and observer reads stay out of the call log. `ax_cost {"import": true}` is an operation the caller starts, so it is not a read-only call and is recorded once. Without `import: true` the call stays a read.
+- **R3, C2.** The reason for zero savings is a banner right under the tiles ("No savings this month. …"), where the zero is read, and not only in the detail card.
+- **R4, C1 to C5.** The Usage grid gives the tools table two rows and the cost card the full height, and the page becomes a scrolling page below a window height of 960px (was 760px). The cost card with the folder list did not fit on one laptop screen.
+- **R5, A1.** The `ax_cost` description is shorter than first written, and `ax_tool_economics` keeps its old description: the default tool catalog has a ceiling of 24,000 characters (`catalog_payload_size`). Both tools return the same result.
+- **R6, docs.** The docs screenshot story writes one sample Claude Code transcript into its sandbox home, so the cost card and the folder list are shown with figures.
