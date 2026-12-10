@@ -629,19 +629,19 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_history",
-            "description": "When did I change X? Dated agent turns (prompt, outcome, files, commits) and git commits that touched a file, symbol, or topic, newest first. Pass depth=archive for old graph changes, logs, and demoted turns (CLI: ax history --depth archive). Preflight does not contain those hits. Pass id for one turn's full outcome. conversations=true searches the requests and answers of every session instead.",
+            "description": "When did I change X? Dated agent turns and git commits for a file, symbol, or topic, newest first. depth=archive adds old graph changes, logs, and demoted turns; preflight does not contain those. id gives one turn in full. conversations=true searches every session's requests and answers.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "File path, symbol name, or topic" },
                     "since": { "type": "string", "description": "YYYY-MM-DD" },
-                    "until": { "type": "string", "description": "YYYY-MM-DD, that day included" },
-                    "conversations": { "type": "boolean", "description": "Search conversation entries; every query word must be in the entry" },
-                    "fromSession": { "type": "string", "description": "With conversations: only this session" },
-                    "kind": { "type": "string", "enum": ["user", "assistant", "tool"], "description": "With conversations: only this entry kind" },
+                    "until": { "type": "string", "description": "YYYY-MM-DD" },
+                    "conversations": { "type": "boolean" },
+                    "fromSession": { "type": "string" },
+                    "kind": { "type": "string", "description": "user, assistant" },
                     "limit": { "type": "number" },
-                    "id": { "type": "string", "description": "Turn memory id from an earlier listing" },
-                    "depth": { "type": "string", "enum": ["hot", "archive", "backup"], "description": "archive searches the permanent engram tier; backup searches zstd JSONL snapshots. CLI: --depth" }
+                    "id": { "type": "string", "description": "Turn memory id" },
+                    "depth": { "type": "string", "enum": ["hot", "archive", "backup"] }
                 }
             }
         }),
