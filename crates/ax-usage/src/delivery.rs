@@ -300,8 +300,11 @@ pub async fn record(
                 .collect();
             let listing = serde_json::to_vec(&listed).map_err(|e| e.to_string())?;
             artifacts.push(artifact(pool, "changes", 0, &listing).await?);
-            let mut index = 0;
-            for change in changes.iter().filter(|change| change.status != "D") {
+            for (index, change) in changes
+                .iter()
+                .filter(|change| change.status != "D")
+                .enumerate()
+            {
                 let mut entry = if change.new_mode == "160000" || index >= FILES_MAX {
                     json!({
                         "role": "file", "index": index, "stored": false,
@@ -315,7 +318,6 @@ pub async fn record(
                 entry["path"] = json!(change.path);
                 entry["mode"] = json!(change.new_mode);
                 artifacts.push(entry);
-                index += 1;
             }
         }
     }
