@@ -111,5 +111,30 @@ score is directly comparable with the published score of the same model.
 - Unit tests: `scripts/test.sh` runs them against Harbor 0.28.0 and Pier 0.3.1,
   each in its own virtualenv. `AX_BENCH_TEST_BIN=<dir with ax>` also runs the
   prepare step with a real ax binary (done with ax 2026.4.0 on linux-x64).
-- Not done yet: a real task in Docker with a model. That is the next step and
-  it costs model usage.
+- `ClaudeCodeAx` has run one real task on each benchmark (2026-12-10, ax
+  2026.4.0, Claude Opus 5.5, arm64 Mac with emulated amd64 containers):
+  Terminal-Bench 2.1 `write-compressor` and DeepSWE v1.1
+  `abs-module-cache-flags`, each next to the stock agent. Install, index, MCP
+  registration and trajectory worked; on DeepSWE the patch of the ax run
+  touched the same files as the baseline and nothing written by ax. One trial
+  per arm says nothing about scores.
+- `MiniSweAgentAx` and `CodexAx` have not run a real task.
+
+## Known limits
+
+- **Use an x64 Linux host or a cloud sandbox for real measurements.** The
+  task images are amd64. Under emulation on an arm64 Mac the Terminal-Bench
+  verifier and mini-swe-agent crashed with segmentation faults, so rewards
+  from such a machine are not usable.
+- **The ax install counts toward the framework's agent-setup limit.** Under
+  emulation the stock Claude Code install took 315 s and ax another 126 s,
+  past Harbor's 360 s. The trial above needed
+  `--agent-setup-timeout-multiplier 2`, which a leaderboard run may not use.
+  On x64 the install is a single download.
+- **A working directory that is not a git repository gets ax's files in plain
+  sight** (`.ax/`, `.claude/`, `AGENTS.md`, `.mcp.json` and others). Most
+  Terminal-Bench tasks are like that. A verifier that inspects the directory
+  listing could be affected.
+- In the two trials the agent called ax only for `ax_preflight` and
+  `ax_status`; it did not use the graph tools. Whether and when an agent
+  reaches for them is part of what a full measurement would show.
