@@ -446,6 +446,32 @@ fn below(path: &str) -> Result<PathBuf, String> {
     Ok(relative.to_path_buf())
 }
 
+/// The git tree id of the files in `directory`, hashed with a scratch index
+/// against the repository of `root`; nothing in `directory` is changed.
+async fn tree_of(root: &Path, directory: &Path) -> Option<String> {
+    let directory = directory.canonicalize().ok()?;
+    let scratch = tempfile::tempdir().ok()?;
+    let index = scratch.path().join("index");
+    let git_dir = PathBuf::from(
+        String::from_utf8_lossy(
+            &git(root, &["rev-parse", "--absolute-git-dir"], &[])
+                .await
+                .ok()?,
+        )
+        .trim(),
+    );
+    let envs: [(&str, &Path); 3] = [
+        ("GIT_DIR", git_dir.as_path()),
+        ("GIT_INDEX_FILE", index.as_path()),
+        ("GIT_WORK_TREE", directory.as_path()),
+    ];
+    git(&directory, &["add", "-A", "--force", "."], &envs)
+        .await
+        .ok()?;
+    let tree = git(&directory, &["write-tree"], &envs).await.ok()?;
+    Some(String::from_utf8_lossy(&tree).trim().to_string())
+}
+
 /// Rebuild the tree a delivery ended with in `destination`: the base commit
 /// from the repository, then the stored files of the delivery. Nothing is
 /// written before every stored object is read and checked, and the result must
@@ -525,6 +551,21 @@ pub async fn replay(
             .map_err(|e| format!("{}: {e}", destination.display()))?;
         if entries.next().is_some() {
             if !marker.exists() {
+                // A directory that already holds exactly the delivered tree is a
+                // finished rebuild: say so and write nothing.
+                if tree_of(root, destination).await.as_deref() == Some(final_tree.as_str()) {
+                    return Ok(json!({
+                        "sessionId": session_id,
+                        "turnId": turn_id,
+                        "destination": destination.canonicalize().unwrap_or(destination.into()),
+                        "baseCommit": base_commit,
+                        "finalCommit": final_commit,
+                        "finalTree": final_tree,
+                        "files": files.len(),
+                        "verified": true,
+                        "alreadyRebuilt": true,
+                    }));
+                }
                 return Err(format!(
                     "{} is not empty; a delivery is rebuilt in a new or empty directory",
                     destination.display()

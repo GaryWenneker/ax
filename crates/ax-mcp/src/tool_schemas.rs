@@ -330,7 +330,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["manifest", "artifact", "replay"], "description": "Default manifest" },
-                    "sessionId": { "type": "string", "description": "The session of the turn" },
+                    "fromSession": { "type": "string", "description": "The session of the turn (sessionId also works locally; remote MCP keeps that name for the caller's own chat)" },
+                    "sessionId": { "type": "string", "description": "Same as fromSession, local only" },
                     "turnId": { "type": "string", "description": "The turn; its manifest covers the session up to it" },
                     "role": { "type": "string", "enum": ["user_request", "assistant_output", "patch", "changes", "file"], "description": "artifact: which kind" },
                     "index": { "type": "number", "description": "artifact: position within the role, from 0. Default 0" },

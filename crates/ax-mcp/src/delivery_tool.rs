@@ -23,7 +23,7 @@ pub(crate) async fn tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or("manifest");
-    let session = text(&params, &["sessionId", "session_id", "fromSession"])?;
+    let session = text(&params, &["fromSession", "sessionId", "session_id"])?;
     let turn = text(&params, &["turnId", "turn_id", "turn"])?;
     let pool = ax.db_pool();
     match action {
@@ -81,7 +81,12 @@ pub(crate) async fn tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             )
             .await?;
             let inject = format!(
-                "Rebuilt the delivery of turn {turn}\n  destination: {}\n  base commit: {}\n  final commit: {}\n  stored files placed: {}\n  tree: {} (verified)",
+                "{} the delivery of turn {turn}\n  destination: {}\n  base commit: {}\n  final commit: {}\n  stored files placed: {}\n  tree: {} (verified)",
+                if done["alreadyRebuilt"] == true {
+                    "Already rebuilt, nothing written:"
+                } else {
+                    "Rebuilt"
+                },
                 done["destination"].as_str().unwrap_or_default(),
                 done["baseCommit"].as_str().unwrap_or_default(),
                 done["finalCommit"].as_str().unwrap_or_default(),

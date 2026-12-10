@@ -1291,7 +1291,14 @@ mod tests {
         assert_eq!(fs::read_to_string(out.join("a.txt")).unwrap(), "two\n");
         assert!(!out.join("gone.txt").exists());
         assert_eq!(fs::read(out.join("b.bin")).unwrap(), [0u8, 1, 255]);
+        // A second rebuild into the finished directory succeeds and writes nothing.
+        let again =
+            crate::delivery::replay(&root, &pool, "sess-d", &second.turn_id, None, None, &out)
+                .await
+                .unwrap();
+        assert_eq!(again["alreadyRebuilt"], true);
         // A directory that holds something else is left alone; another base is refused.
+        fs::write(out.join("stray.txt"), "x").unwrap();
         assert!(
             crate::delivery::replay(&root, &pool, "sess-d", &second.turn_id, None, None, &out)
                 .await

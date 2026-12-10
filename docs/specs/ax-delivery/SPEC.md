@@ -53,8 +53,9 @@ digest. A missing or changed object is an error and exit code 1.
 
 `replay` reads and checks every object before it writes, places the base commit and then
 the stored files in a new or empty directory, and has git hash the result: another tree id
-than the manifest names is an error. A directory left by an interrupted attempt is replaced;
-any other directory with content is refused. The session, its turns and the project's
+than the manifest names is an error. A directory left by an interrupted attempt is replaced.
+A directory that already holds exactly the delivered tree answers success with
+`alreadyRebuilt: true` and nothing is written; any other directory with content is refused. The session, its turns and the project's
 working tree are not touched.
 
 Remote MCP offers `manifest` and `artifact` to a credential with the admin grant. `replay`
