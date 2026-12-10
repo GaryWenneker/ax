@@ -97,3 +97,17 @@ test('install-slim.ps1 updates this session, verifies with Get-Command and expla
   assert.match(text, /the user PATH could not be changed/);
   assert.match(text, /AX_BIN/);
 });
+
+test('install-slim.ps1 keeps the previous ax and the docs name the way back', () => {
+  const text = readFileSync(repo('install-slim.ps1'), 'utf8');
+  assert.match(text, /\[switch\]\$Rollback/);
+  assert.match(text, /\$env:AX_ROLLBACK -eq '1'/);
+  assert.match(text, /\$previous = "\$exe\.previous"/);
+  // Leftovers of a running ax are removed by name; the kept program must not match.
+  assert.match(text, /-Filter 'ax\.exe\.old-\*'/);
+  const command = "$env:AX_ROLLBACK = '1'; irm https://getax.wenneker.io/install-slim.ps1 | iex";
+  assert.ok(text.includes(command.replace('$env', '`$env')), 'the installer prints the rollback command');
+  for (const page of ['site/src/content/docs/guides/headless-ax.md', 'site/src/content/docs/troubleshooting.md']) {
+    assert.ok(readFileSync(repo(page), 'utf8').includes(command), `${page} names the rollback command`);
+  }
+});

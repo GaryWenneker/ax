@@ -7,10 +7,15 @@
 # With options, download the script first:
 #   .\install-slim.ps1 -Version v10.1.2
 #   .\install-slim.ps1 -Uninstall
+#   .\install-slim.ps1 -Rollback
+#
+# Back to the ax that was installed before the last upgrade (no download):
+#   $env:AX_ROLLBACK = '1'; irm https://getax.wenneker.io/install-slim.ps1 | iex
 #
 # Environment: AX_VERSION, AX_SLIM_INSTALL_DIR (default %LOCALAPPDATA%\ax-slim),
 # AX_INSTALL_DIR (the full ax's folder, default %LOCALAPPDATA%\ax),
 # AX_SKIP_PROJECT_INIT=1 (skip `ax init --all` after replacing a full ax),
+# AX_ROLLBACK=1 (the same as -Rollback, for `irm ... | iex`, which takes no options),
 # AX_VERIFY (auto, require or off), AX_GITHUB_REPO, AX_SLIM_DOWNLOAD_BASE, AX_GITHUB_API.
 #
 # Every download is checked against the release's SHA256SUMS. AX_VERIFY=auto (the
@@ -25,6 +30,12 @@
 # absolute path and the command to add it by hand. No self-update: run this script
 # again to upgrade.
 #
+# An upgrade keeps the program it replaces as bin\ax.exe.previous (one copy). A device
+# policy can refuse a new program some seconds after its first start, when its verdict
+# arrives, so the installer's own trial start does not prove that it stays allowed.
+# -Rollback (or AX_ROLLBACK=1) swaps the two programs, so a rollback can be undone the
+# same way.
+#
 # A computer that still runs the full ax is moved to the headless ax: the full ax's
 # programs stop, its program folders (%LOCALAPPDATA%\ax\current, versions and upgrade
 # leftovers) and PATH entries are removed, a full ax in %USERPROFILE%\.cargo\bin is
@@ -33,7 +44,8 @@
 # database schema when it opens them.
 param(
   [string]$Version = $env:AX_VERSION,
-  [switch]$Uninstall
+  [switch]$Uninstall,
+  [switch]$Rollback
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,6 +57,9 @@ $apiBase = if ($env:AX_GITHUB_API) { $env:AX_GITHUB_API } else { 'https://api.gi
 $installDir = if ($env:AX_SLIM_INSTALL_DIR) { $env:AX_SLIM_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'ax-slim' }
 $binDir = Join-Path $installDir 'bin'
 $exe = Join-Path $binDir 'ax.exe'
+# The program an upgrade replaced. Not named ax.exe.old-*: those are removed.
+$previous = "$exe.previous"
+$rollbackCommand = "`$env:AX_ROLLBACK = '1'; irm https://getax.wenneker.io/install-slim.ps1 | iex"
 $legacyRoot = if ($env:AX_INSTALL_DIR) { $env:AX_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'ax' }
 
 function Say([string]$message) { Write-Host "ax: $message" }
@@ -152,7 +167,61 @@ function Remove-StaleBinaries {
     ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 }
 
+# First line of `ax version`, or nothing when the program does not start.
+function Get-AxVersion([string]$path) {
+  $out = $null
+  try { $out = & $path version 2>$null } catch { $global:LASTEXITCODE = 1; return $null }
+  if ($LASTEXITCODE -ne 0) { return $null }
+  return "$($out | Select-Object -First 1)" -replace '\x1b\[[0-9;]*m', ''
+}
+
 $onWindows = $env:OS -eq 'Windows_NT'
+
+if ($Rollback -or $env:AX_ROLLBACK -eq '1') {
+  # Once: `$env:AX_ROLLBACK = '1'` stays set in the terminal that ran `irm ... | iex`,
+  # and the next install there must not roll back again.
+  Remove-Item Env:AX_ROLLBACK -ErrorAction SilentlyContinue
+  if (-not (Test-Path -LiteralPath $previous)) {
+    throw "there is no previous ax to go back to ($previous does not exist). The installer keeps one when it upgrades an installed ax; nothing was changed. To install a specific release instead: `$env:AX_VERSION = 'v2026.5.0' and run the installer again."
+  }
+  Remove-StaleBinaries
+  # A program can be renamed while it runs or while Windows refuses to start it.
+  $aside = $null
+  if (Test-Path -LiteralPath $exe) {
+    $aside = "$exe.old-" + [Guid]::NewGuid().ToString('N')
+    try {
+      Move-Item -LiteralPath $exe -Destination $aside -Force
+    } catch {
+      throw "cannot move $exe aside; nothing was changed. ($($_.Exception.Message))"
+    }
+  }
+  try {
+    Move-Item -LiteralPath $previous -Destination $exe -Force
+  } catch {
+    if ($aside) { Move-Item -LiteralPath $aside -Destination $exe -Force -ErrorAction SilentlyContinue }
+    throw "cannot put $previous back; nothing was changed. ($($_.Exception.Message))"
+  }
+  $undo = $false
+  if ($aside) {
+    try {
+      Move-Item -LiteralPath $aside -Destination $previous -Force
+      $undo = $true
+    } catch {
+      Say "note: the ax that was installed could not be kept as $previous ($($_.Exception.Message))"
+    }
+  }
+  $now = Get-AxVersion $exe
+  if ($now) {
+    Say "put the previous ax back: $now"
+  } else {
+    Say "put the previous ax back at $exe, but it does not start here either"
+  }
+  if ($undo) {
+    Say "the ax that was installed is kept as $previous; the same command swaps them again"
+  }
+  Say 'programs that were already running (an agent, an MCP server) keep their version until they restart'
+  return
+}
 
 if ($Uninstall) {
   Remove-StaleBinaries
@@ -165,6 +234,10 @@ if ($Uninstall) {
     Say "removed $exe"
   } else {
     Say "nothing to remove at $exe"
+  }
+  if (Test-Path -LiteralPath $previous) {
+    Remove-Item -LiteralPath $previous -Force -ErrorAction SilentlyContinue
+    Say "removed $previous"
   }
   if ($onWindows) {
     try {
@@ -329,6 +402,25 @@ try {
   }
   if ($LASTEXITCODE -ne 0) { throw "the downloaded ax does not run on this computer; $exe was left as it was" }
 
+  # Keep the program that is replaced, as the way back when Windows refuses the new
+  # one after all. Installing the same program again keeps the copy that is there:
+  # it is the older one.
+  $keptVersion = $null
+  if (Test-Path -LiteralPath $exe) {
+    $same = $false
+    try {
+      $same = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+    } catch { }
+    if (-not $same) {
+      $keptVersion = Get-AxVersion $exe
+      try {
+        Copy-Item -LiteralPath $exe -Destination $previous -Force
+      } catch {
+        Say "note: the ax that is replaced could not be kept as $previous ($($_.Exception.Message))"
+      }
+    }
+  }
+
   try {
     Move-Item -LiteralPath $staged -Destination $exe -Force
   } catch {
@@ -350,8 +442,16 @@ try {
 }
 Say "installed $(($installed | Select-Object -First 1) -replace '\x1b\[[0-9;]*m', '')"
 
+# The last line of an install that kept a previous program.
+function Show-RollbackHint {
+  if (-not (Test-Path -LiteralPath $previous)) { return }
+  $what = if ($keptVersion) { "the previous ax ($keptVersion)" } else { 'the previous ax' }
+  Say "$what is kept as $previous. If Windows refuses the new ax (Access is denied), go back with: $rollbackCommand"
+}
+
 if (-not $onWindows) {
   Say "run it as: $exe"
+  Show-RollbackHint
   return
 }
 $pathPersisted = $true
@@ -459,3 +559,4 @@ if (-not $first) {
 } else {
   Say "verified for this terminal only: Get-Command ax -> $($first.Source). New terminals need the PATH change above."
 }
+Show-RollbackHint

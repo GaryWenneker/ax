@@ -55,8 +55,11 @@ wget and needs `tar` and `sha256sum` (or `shasum`). Options: `--version`,
 On Windows, `install-slim.ps1` (PowerShell) does the same: `irm
 https://getax.wenneker.io/install-slim.ps1 | iex`. It installs
 `%LOCALAPPDATA%\ax-slim\bin\ax.exe`, adds that folder to the user `PATH`,
-and replaces an `ax.exe` that is running by renaming it aside. Options:
-`-Version`, `-Uninstall`, `AX_SLIM_INSTALL_DIR`.
+and replaces an `ax.exe` that is running by renaming it aside. An upgrade
+keeps the program it replaces as `bin\ax.exe.previous`; `-Rollback` (or
+`$env:AX_ROLLBACK = '1'` before `irm … | iex`) swaps the two, for when Windows
+refuses the new program after its first start. Options: `-Version`,
+`-Uninstall`, `-Rollback`, `AX_SLIM_INSTALL_DIR`.
 
 `scripts/test-install-slim.sh [AX_BINARY]` checks the shell installer against a
 local release directory, with a stand-in `uname` for each system, and

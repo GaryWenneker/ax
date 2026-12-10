@@ -101,6 +101,7 @@ On a computer with device policy (a company laptop with AppLocker or App Control
 - It writes only under `%LOCALAPPDATA%\ax-slim` and to the `PATH` of your own account (`HKCU\Environment`). When policy blocks the .NET registry calls it uses `reg.exe`; when the `PATH` cannot be changed at all it says so, prints the full path of `ax.exe` and the command to add the folder yourself, and ax works by its full path in the meantime.
 - It checks the download against the release's `SHA256SUMS`, and the signature as well when `cosign` is installed or the GitHub CLI is signed in ([what the installers check](/reference/code-signing/#what-the-installers-check)). `AX_VERIFY=require` refuses an install it cannot check that way.
 - It runs the new `ax.exe` once (`ax version`) inside the install folder, not in `%TEMP%`, and replaces the installed program only when that worked. A program that policy blocks is not installed; the message names the folder.
+- When it upgrades an installed ax, it keeps the program it replaces as `bin\ax.exe.previous`, so there is [a way back](#back-to-the-previous-ax).
 - When the GitHub API is blocked or rate-limited it reads the newest version from `https://getax.wenneker.io/releases/latest.txt`, then from GitHub's latest-release page.
 
 The computer must reach these hosts over HTTPS; ask for them when a proxy blocks one:
@@ -155,6 +156,34 @@ To install a specific release instead of the newest, use `https://github.com/Gar
 When `& "$dir\bin\ax.exe" version` answers "Access is denied" or "This program is blocked by group policy", application control covers that folder too. Set `AX_SLIM_INSTALL_DIR` (or `$dir` in the steps above) to a folder where programs may run, or ask your IT department to allow `ax.exe`. The program has no Authenticode signature, so a publisher rule cannot allow it; a file hash rule or a path rule can. The SHA-256 of `ax.exe` changes with every release. See also [Troubleshooting](/troubleshooting/#windows-access-is-denied-during-install).
 
 `ax-admin` installs the same way; see [ax-admin on a managed Windows computer](/guides/remote-admin/#a-managed-windows-computer). When policy allows `ax.exe` and refuses `ax-admin.exe`, start the interface from ax itself with [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax): it is the same interface, and there is no second program to allow. ax downloads the pages of the interface on the first start, as files for the browser and not as a program.
+
+##### Back to the previous ax
+
+A device policy can refuse a new program some seconds after its first start. Reputation checks (Smart App Control, Microsoft Defender, other antivirus) let an unknown program start and decide afterwards, so the new `ax.exe` passes the installer's trial start and its last check, and then Windows answers:
+
+```text
+Program 'ax.exe' failed to run: Access is denied
+```
+
+The installer cannot see that coming. That is why an upgrade keeps the ax it replaces, one copy, as `%LOCALAPPDATA%\ax-slim\bin\ax.exe.previous`, and ends with the command that puts it back:
+
+```powershell
+$env:AX_ROLLBACK = '1'; irm https://getax.wenneker.io/install-slim.ps1 | iex
+```
+
+With the downloaded script file it is a switch:
+
+```powershell
+.\install-slim.ps1 -Rollback
+```
+
+A rollback downloads nothing. It swaps the two programs, runs `ax version` on the one it put back and says what it did. The same command swaps them again, so you can return to the new ax once your IT department allows it. Programs that were already running (an agent, an MCP server) keep their version until they restart. When there is no previous program (a first install, or after an uninstall) it says so and changes nothing; install a release by name instead, for example `$env:AX_VERSION = 'v2026.5.0'`.
+
+![install-slim.ps1 upgrades ax and names the rollback command; -Rollback puts the previous ax back](/screenshots/install-slim-ps1-rollback.png)
+
+The picture is the real installer, run with PowerShell 7 against a local test release of two test versions; on Windows the folder is `%LOCALAPPDATA%\ax-slim` and the lines about the `PATH` follow.
+
+Installing the same version again leaves the kept copy alone, and `-Uninstall` removes it. A new program that Windows refuses usually needs its file hash or its publisher allowed; send your IT department the SHA-256 from the release's `SHA256SUMS`.
 
 ### WSL2 on Windows
 
