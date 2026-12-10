@@ -147,6 +147,16 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
     },
   },
   {
+    // Settings → Sign-ins: the list, the address a client signs in at and why it can stay empty.
+    name: 'ax-admin-detail-sign-ins', route: '/#/system/settings',
+    ready: async (page) => {
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Sign-ins', exact: true }).click();
+      const panel = page.getByRole('region', { name: 'Sign-ins', exact: true });
+      await expect(panel.getByTestId('sign-ins-address')).toBeVisible();
+      await panel.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    },
+  },
+  {
     // Settings → Global policy, with one rule in it so the list has something to show.
     name: 'ax-admin-detail-global-policy', route: '/#/system/settings',
     ready: async (page) => {

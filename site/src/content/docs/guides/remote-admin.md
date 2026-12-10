@@ -674,8 +674,11 @@ Member passwords and passkeys belong to the login of the Command Center of a ful
 
 **Settings → Sign-ins** appears when the server runs the built-in sign-in and the connection has the admin grant (an API key, or a subject of an external provider). It lists the browser sign-ins for this project: the name the client gave itself, the request ID, the access it asks for, its state and when it expires. The list refreshes on its own.
 
+![Settings, Sign-ins: an empty list, the address a client signs in at and the note that ax-admin reaches the server at another address](/screenshots/ax-admin-detail-sign-ins.png)
+
 - A person who connects with the browser sign-in sees a request ID on the page that waits. **Approve** asks first and names that ID: approve only when it is the one the person reads to you. The client name is what the program calls itself; the server does not check it.
 - **Deny** refuses a waiting sign-in. **Revoke** ends an approved one: the client is refused from its next request. **Remove** deletes a denied, revoked or expired one from the list.
+- Under the list stands the address a client signs in at: the `public_url` of the server with the project. A browser sign-in starts only there, over HTTPS. When `ax-admin` reaches the server at another address, such as `http://127.0.0.1:7081` on the same computer, the page says so: a client that connects to that address cannot sign in with a browser, and when the public address does not lead to this server the list stays empty. Give that client an API key, or set `public_url` to the HTTPS address of a tunnel or proxy in front of the server; see [Remote MCP](/guides/remote-mcp/#configure-the-server).
 - A sign-in gives read or read & write access, never the admin grant. A sign-in of another project is not shown and cannot be decided from this connection.
 - Each decision is written to the audit log of the server, with the key that made it.
 
