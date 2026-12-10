@@ -224,6 +224,13 @@ impl ToolHandler {
                 // Lifecycle: ending keeps notes, turns and memories; `clear` is the
                 // separate, explicit way to drop the notes.
                 if matches!(action, "end" | "resume") {
+                    // Resuming at a turn: it must be a recorded turn of this session.
+                    let at = match (action, checkpoint_turn(&params)) {
+                        ("resume", Some(turn)) => Some(
+                            ax_usage::checkpoint(ax.project_root(), &conversation, turn).await?,
+                        ),
+                        _ => None,
+                    };
                     let (record, changed) = if action == "end" {
                         ax_usage::end_session(ax.project_root(), &conversation).await?
                     } else {
@@ -235,12 +242,21 @@ impl ToolHandler {
                         record.status.as_str(),
                         if changed { "" } else { " (no change)" }
                     );
-                    return Ok(json!({
+                    let mut reply = json!({
                         "text": text,
                         "session": record.session_id,
                         "changed": changed,
                         "record": ax_usage::session_json(&record),
-                    }));
+                    });
+                    if let Some(at) = at {
+                        reply["text"] = json!(format!(
+                            "{} Resumed at turn {}.",
+                            reply["text"].as_str().unwrap_or_default(),
+                            at["turnId"].as_str().unwrap_or_default()
+                        ));
+                        reply["checkpoint"] = at;
+                    }
+                    return Ok(reply);
                 }
                 let text = ax_usage::working_context_apply(
                     ax.project_root(),
@@ -2756,6 +2772,14 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
         "suggested_triggers": suggestions,
         "instruction": instruction,
     }))
+}
+
+/// The turn a `resume` names as its checkpoint, when it names one.
+fn checkpoint_turn(params: &Value) -> Option<&str> {
+    ["turnId", "turn_id", "turn"]
+        .iter()
+        .find_map(|key| params.get(*key).and_then(Value::as_str))
+        .filter(|turn| !turn.is_empty())
 }
 
 async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
@@ -5383,20 +5407,33 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .ok_or("id is required")?;
             let id = session_id_checked(id)?.to_string();
+            let at = match (action, checkpoint_turn(&params)) {
+                ("resume", Some(turn)) => Some(ax_usage::checkpoint(&root, &id, turn).await?),
+                _ => None,
+            };
             let (record, changed) = if action == "end" {
                 ax_usage::end_session(&root, &id).await?
             } else {
                 ax_usage::resume_session(&root, &id).await?
             };
-            Ok(json!({
-                "text": format!(
-                    "Session {id} is {}{}. Notes, turns and memories are kept.",
-                    record.status.as_str(),
-                    if changed { "" } else { " (no change)" }
-                ),
+            let mut text = format!(
+                "Session {id} is {}{}. Notes, turns and memories are kept.",
+                record.status.as_str(),
+                if changed { "" } else { " (no change)" }
+            );
+            let mut reply = json!({
                 "changed": changed,
                 "session": ax_usage::session_json(&record),
-            }))
+            });
+            if let Some(at) = at {
+                text.push_str(&format!(
+                    " Resumed at turn {}.",
+                    at["turnId"].as_str().unwrap_or_default()
+                ));
+                reply["checkpoint"] = at;
+            }
+            reply["text"] = json!(text);
+            Ok(reply)
         }
         "doctor" => recovery_json(&ax_usage::session_doctor(&root, Some(pool)).await?),
         "repair" => {

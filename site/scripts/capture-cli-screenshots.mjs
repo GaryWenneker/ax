@@ -91,6 +91,15 @@ const SHOTS = [
       { args: ['delivery', 'replay', '--session', '@session', '--turn', '@turn', '--destination', path.join(work, 'rebuilt')] },
     ],
   },
+  {
+    name: 'cli-session-resume.png', title: 'ax session resume --turn',
+    steps: [
+      { delivery: true },
+      { args: ['session', 'end', '--session', '@session'], quiet: true },
+      { args: ['session', 'resume', '--session', '@session', '--turn', '@turn'] },
+      { args: ['session', 'resume', '--session', '@session', '--turn', 'trn_0000000000000000'], check: false },
+    ],
+  },
   { name: 'cli-policy-rules.png', title: 'ax policy rules', steps: [{ args: ['policy', 'rules'], show: 18 }] },
   { name: 'cli-policy-skills.png', title: 'ax policy skills', steps: [{ args: ['policy', 'skills'], show: 18 }] },
   { name: 'cli-tool-list.png', title: 'ax tool --list', steps: [{ args: ['tool', '--list'], show: 22 }] },
@@ -142,6 +151,7 @@ try {
     const blocks = [];
     for (const step of shot.steps) {
       if (step.delivery) {
+        if (delivery.session) continue;
         // One real turn with a commit, so the manifest and the rebuild show a delivery of this build.
         execFileSync('git', ['add', '-A'], { cwd: project, env });
         execFileSync('git', ['commit', '-q', '-m', 'Sample project'], { cwd: project, env });

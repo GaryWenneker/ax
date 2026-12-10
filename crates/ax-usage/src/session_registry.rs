@@ -334,6 +334,32 @@ pub(crate) async fn end_session_with(
 }
 
 /// Make a completed (or interrupted) session active again. Idempotent.
+/// The recorded turn a session is resumed at, as JSON: `turnId`, `seq`, `state`,
+/// `memoryId`, whether it is the session's last turn, and the turn count. An
+/// error when the session has no such turn, so a resume never starts from a
+/// checkpoint that was not recorded. Nothing is written.
+pub async fn checkpoint(
+    root: &Path,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<serde_json::Value, String> {
+    let turns = session_turn_records(root, session_id).await?;
+    let Some(at) = turns.iter().position(|turn| turn.turn_id == turn_id) else {
+        return Err(format!(
+            "turn {turn_id} is not a recorded turn of session {session_id}"
+        ));
+    };
+    let turn = &turns[at];
+    Ok(serde_json::json!({
+        "turnId": turn.turn_id,
+        "seq": turn.seq,
+        "state": turn.state,
+        "memoryId": turn.memory_id,
+        "last": at + 1 == turns.len(),
+        "turnCount": turns.len(),
+    }))
+}
+
 pub async fn resume_session(
     root: &Path,
     session_id: &str,

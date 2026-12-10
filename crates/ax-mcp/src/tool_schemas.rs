@@ -352,6 +352,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "properties": {
                     "action": { "type": "string", "enum": ["list", "get", "context", "end", "resume", "doctor", "repair"], "description": "Default list" },
                     "id": { "type": "string", "description": "get, context, end, resume: the session id" },
+                    "turnId": { "type": "string", "description": "resume: the recorded turn to resume at; another turn is refused" },
                     "until": { "type": "number", "description": "context: count only calls up to this time (Unix milliseconds), for example a call's time from ax_logs" },
                     "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
                     "offset": { "type": "number", "description": "list: rows to skip" },

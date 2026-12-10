@@ -229,6 +229,46 @@ pub(crate) async fn ids_holding(
     .map_err(|e| db_err(pool, e))
 }
 
+/// Ids of the hot memories whose title or body holds every one of `words` as a
+/// whole word (case ignored), newest first. A number or id in a query is such a
+/// word: `37` finds "Number 37" and not "Number 137".
+pub(crate) async fn ids_holding_words(
+    pool: &SqlitePool,
+    words: &[String],
+    limit: usize,
+) -> Result<Vec<String>, AxError> {
+    if words.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut sql = String::from(
+        "SELECT id, title, body FROM memories WHERE enabled = 1 AND COALESCE(tier, 't1') != 't3'",
+    );
+    for _ in words {
+        sql.push_str(" AND instr(lower(title || ' ' || body), ?) > 0");
+    }
+    sql.push_str(" ORDER BY created_at DESC, id LIMIT 500");
+    let mut query = sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(sql));
+    for word in words {
+        query = query.bind(word.to_lowercase());
+    }
+    let rows = query.fetch_all(pool).await.map_err(|e| db_err(pool, e))?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, title, body)| {
+            let text = format!("{title} {body}").to_lowercase();
+            let held: std::collections::HashSet<&str> = text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|part| !part.is_empty())
+                .collect();
+            words
+                .iter()
+                .all(|word| held.contains(word.to_lowercase().as_str()))
+        })
+        .map(|(id, _, _)| id)
+        .take(limit)
+        .collect())
+}
+
 /// Ids of the turn memories that hold `text` word for word in their title or
 /// body, newest first.
 pub(crate) async fn turn_ids_holding(

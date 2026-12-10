@@ -863,7 +863,7 @@ printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json
 
 Working-context notes for a conversation (`add`, `get`, `update`, `compact`, `clear`, `fork`, `handoff`) and the session's lifecycle (`start`, `end`, `resume`).
 
-`ax session start` registers the session at once, so `ax sessions list` and `ax sessions get` show it before it has an objective, notes or turns. `--agent`, `--external-chat`, `--title` and `--parent` are optional and stored with it; without `--title` the first turn's prompt becomes a provisional title. `ax session end` marks the session `completed`: its notes, turns and memories stay and it stays listed. Running `end` twice changes nothing. `ax session resume` makes a completed session `active` again; a new turn in a completed session does the same. `ax session clear` only deletes the notes, never the session.
+`ax session start` registers the session at once, so `ax sessions list` and `ax sessions get` show it before it has an objective, notes or turns. `--agent`, `--external-chat`, `--title` and `--parent` are optional and stored with it; without `--title` the first turn's prompt becomes a provisional title. `ax session end` marks the session `completed`: its notes, turns and memories stay and it stays listed. Running `end` twice changes nothing. `ax session resume` makes a completed session `active` again; a new turn in a completed session does the same. With `--turn` it resumes at that recorded turn: the answer names the checkpoint (its turn id, sequence, state, memory and whether it is the last turn), and a turn the session does not hold is refused with exit code 1. Resuming adds no turn, so running it twice changes nothing. `ax session clear` only deletes the notes, never the session.
 
 ```bash
 SESSION=$(ax session start --agent claude --title "Fix auth refresh" --json | jq -r .session)
@@ -872,7 +872,10 @@ printf '%s' '{"action":"add","facts":["Auth uses SameSite=Lax"]}' \
 ax session get --session "$SESSION"
 ax session end --session "$SESSION"
 ax session resume --session "$SESSION"
+ax session resume --session "$SESSION" --turn trn_1a2b3c4d5e6f7a8b
 ```
+
+![ax session resume at a recorded turn, and a turn the session does not hold](/screenshots/cli-session-resume.png)
 
 ### `ax sessions list|get|doctor|repair`
 

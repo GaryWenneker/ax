@@ -37,6 +37,8 @@ pub struct SessionMeta {
     pub external_chat_id: Option<String>,
     pub title: Option<String>,
     pub parent_session_id: Option<String>,
+    /// `ax session resume --turn`: the recorded turn to resume at.
+    pub turn: Option<String>,
 }
 
 pub async fn run(args: SessionArgs) -> Result<(), String> {
@@ -61,6 +63,9 @@ pub async fn run(args: SessionArgs) -> Result<(), String> {
         json!({})
     };
     apply_action(&args.action, &session, &mut params)?;
+    if let Some(turn) = &args.meta.turn {
+        params["turnId"] = json!(turn);
+    }
 
     // Register first, from the CLI: the session is listed and found from now on,
     // with or without an objective, notes or turns. End and resume go through the
@@ -260,6 +265,9 @@ pub enum SessionCliAction {
     Resume {
         #[arg(long)]
         session: Option<String>,
+        /// Resume at this recorded turn of the session; another turn id is refused
+        #[arg(long)]
+        turn: Option<String>,
         #[arg(long)]
         path: Option<String>,
         #[arg(long)]
@@ -297,6 +305,7 @@ impl From<SessionCliAction> for SessionArgs {
                     external_chat_id: external_chat,
                     title,
                     parent_session_id: parent,
+                    turn: None,
                 },
             },
             SessionCliAction::Get {
@@ -377,6 +386,7 @@ impl From<SessionCliAction> for SessionArgs {
             },
             SessionCliAction::Resume {
                 session,
+                turn,
                 path,
                 json,
             } => SessionArgs {
@@ -385,7 +395,10 @@ impl From<SessionCliAction> for SessionArgs {
                 path,
                 input_stdin: false,
                 json,
-                meta: SessionMeta::default(),
+                meta: SessionMeta {
+                    turn,
+                    ..SessionMeta::default()
+                },
             },
             SessionCliAction::End {
                 session,
