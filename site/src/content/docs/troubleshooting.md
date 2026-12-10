@@ -147,6 +147,8 @@ The installed program is left as it was when the check fails.
 
 `ax` ran during the install and Windows refuses it seconds or minutes later: `Program 'ax.exe' failed to run: Access is denied`. A device policy with a reputation check (Smart App Control, Microsoft Defender or another antivirus) lets a new program start and decides afterwards. The installer's own trial start cannot see that.
 
+Wait a few minutes and start `ax` again first. A security scan can hold a new program for a short time after its first start and then let it run.
+
 `install-slim.ps1` keeps the ax it replaced as `bin\ax.exe.previous`. Put it back; this downloads nothing:
 
 ```powershell
