@@ -7,7 +7,7 @@ are in [`../README.md`](../README.md); the registry entries are in
 [`../registry/registry.json`](../registry/registry.json).
 
 All templates run one instance of `ghcr.io/garywenneker/ax-slim:<axVersion>-server`
-(default `2026.4.0`). Clients connect to the `mcpUrl` output with
+(default `2026.5.0`). Clients connect to the `mcpUrl` output with
 `Authorization: Bearer <apiKey>`. The first start clones and indexes the repository, which
 can take up to 15 minutes. Pass `repoUrl` and `apiKey` on the command line, never in a file.
 
