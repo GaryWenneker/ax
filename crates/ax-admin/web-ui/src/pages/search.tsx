@@ -10,6 +10,7 @@ import CountUp from '../ui/CountUp';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/code.css';
+import Code from '../components/Code';
 
 const DEBOUNCE_MS = 320;
 const MIN_CHARS = 2;
@@ -349,7 +350,7 @@ function Preview({ hit, best, onOpen }: { hit: SymbolHit; best: number | null; o
             </>
           )}
         </dl>
-        {hit.snippet && <pre className="code-snippet mono">{hit.snippet}</pre>}
+        {hit.snippet && <Code className="code-snippet mono" text={hit.snippet} language={hit.language} />}
         <div className="detail-actions">
           {isCodeKind(hit.kind) ? (
             <button type="button" className="btn btn-sm" onClick={onOpen}><Icon name="go-to-file" /> Open symbol</button>

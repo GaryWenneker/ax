@@ -399,6 +399,8 @@ li.acc-empty { padding: 24px 4px; }
 .stg-entry-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--stg-hi); }
 .stg-entry-file { font-weight: 400; color: var(--stg-dim); }
 .stg-entry .stg-readonly { margin-top: 8px; }
+.stg-entry-code { margin: 8px 0 0; padding: 8px 10px; overflow: auto; white-space: pre; font-family: var(--stg-mono); font-size: 12px; line-height: 1.5; background: var(--stg-side); border: 1px solid var(--stg-line); border-radius: var(--stg-radius); }
+.stg-entry-code:focus-visible { outline: 2px solid var(--stg-accent-text); outline-offset: 2px; }
 
 /* ---------- Slice E: knowledge export results, neural facts ---------- */
 .stg-result { margin-top: 16px; padding: 12px 14px; border: 1px solid var(--stg-line); border-left: 3px solid var(--stg-ok); border-radius: var(--stg-radius); background: var(--stg-side); color: var(--stg-hi); }

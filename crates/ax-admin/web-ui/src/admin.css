@@ -115,8 +115,9 @@
 .admin-json-node > summary { cursor: pointer; }
 .admin-json-children { padding-left: 16px; border-left: 1px solid var(--border); margin-left: 4px; }
 .admin-json-row { white-space: pre-wrap; overflow-wrap: anywhere; }
-.admin-json-key { color: var(--accent-text); }
-.admin-json-string { color: var(--text); }
+.admin-json-key { color: var(--hl-key); }
+.admin-json-string { color: var(--hl-string); }
+.admin-json-literal { color: var(--hl-number); }
 .admin-json-value { color: var(--text-dim); }
 .admin-confirm-text { padding: var(--card-pad-y) var(--card-pad-x); line-height: 1.5; }
 .admin-tab:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
@@ -365,3 +366,33 @@ a.nav-item:focus-visible { outline: 1px solid var(--accent-text); outline-offset
 .btn[aria-pressed='true']:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-text); }
 @media (forced-colors: active) { .btn[aria-pressed='true'] { border-style: double; border-width: 3px; } }
 .btn-reset:focus-visible { outline: 1px solid var(--accent-text); outline-offset: 2px; }
+
+/*
+ * Syntax colours for every piece of code the interface shows (components/Code.tsx
+ * and the lines it colours). Theme tokens only, so they follow light, dark and
+ * the accent; each is AA or better on --bg-input and --bg-side.
+ */
+:root {
+  --hl-keyword: color-mix(in srgb, var(--info) 45%, var(--danger));
+  --hl-string: var(--ok);
+  --hl-number: var(--warn);
+  --hl-key: var(--info);
+  --hl-type: color-mix(in srgb, var(--info) 55%, var(--ok));
+  --hl-function: color-mix(in srgb, var(--accent-text) 45%, var(--text-hi));
+  --hl-meta: color-mix(in srgb, var(--warn) 70%, var(--text));
+  --hl-comment: var(--text-dim);
+}
+.hl { color: var(--text); }
+.hl .hljs-keyword, .hl .hljs-selector-tag, .hl .hljs-built_in, .hl .hljs-tag, .hl .hljs-name { color: var(--hl-keyword); }
+.hl .hljs-string, .hl .hljs-regexp, .hl .hljs-symbol, .hl .hljs-template-variable, .hl .hljs-addition { color: var(--hl-string); }
+.hl .hljs-number, .hl .hljs-literal, .hl .hljs-bullet { color: var(--hl-number); }
+.hl .hljs-attr, .hl .hljs-attribute, .hl .hljs-property, .hl .hljs-variable, .hl .hljs-params, .hl .hljs-section { color: var(--hl-key); }
+.hl .hljs-type, .hl .hljs-title.class_, .hl .hljs-class .hljs-title { color: var(--hl-type); }
+.hl .hljs-title.function_, .hl .hljs-function .hljs-title { color: var(--hl-function); }
+.hl .hljs-meta, .hl .hljs-meta .hljs-keyword, .hl .hljs-link { color: var(--hl-meta); }
+.hl .hljs-comment, .hl .hljs-quote, .hl .hljs-doctag { color: var(--hl-comment); font-style: italic; }
+.hl .hljs-punctuation, .hl .hljs-operator { color: var(--text-dim); }
+.hl .hljs-deletion { color: var(--danger); }
+.hl .hljs-strong { font-weight: 600; }
+.hl .hljs-emphasis { font-style: italic; }
+.hl .hljs-subst { color: var(--text); }

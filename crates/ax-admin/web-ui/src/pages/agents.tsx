@@ -21,6 +21,7 @@ import { QueryView } from '../components/QueryView';
 import { AgentRunTabs } from './agentTabs';
 import { StructuredAgentEditor } from './agentEditor';
 import { DuplicateDialog, TemplatesDialog } from './agentTemplates';
+import Code from '../components/Code';
 
 const LIST_ARGS = {};
 const STATES: readonly AgentStateFilter[] = ['all', 'enabled', 'disabled'];
@@ -520,10 +521,10 @@ function Detail({ agent, canManage, onEdit, onDuplicate, onRemove, onToggle, onC
               <button type="button" className="btn btn-subtle btn-sm" aria-pressed={source} onClick={() => setSource((v) => !v)}>{source ? 'Show text' : 'Show source'}</button>
             </div>
             {!source ? text((body) => <Markdown text={body} />)
-              : !canManage ? <><p className="hint">The fields of the source need the admin grant, which this key does not have; this is its text.</p>{text((body) => <pre className="orch-log" aria-label="Source">{body}</pre>)}</>
+              : !canManage ? <><p className="hint">The fields of the source need the admin grant, which this key does not have; this is its text.</p>{text((body) => <Code className="orch-log" aria-label="Source" text={body} language="yaml" />)}</>
                 : (
                   <QueryView query={full} what={`the source of ${agent.name}`} empty="" lines={8}>
-                    {() => <pre className="orch-log" aria-label="Source">{agentSource(item?.frontmatter, typeof item?.body === 'string' ? item.body : '')}</pre>}
+                    {() => <Code className="orch-log" aria-label="Source" text={agentSource(item?.frontmatter, typeof item?.body === 'string' ? item.body : '')} language="yaml" />}
                   </QueryView>
                 )}
           </>
@@ -554,7 +555,7 @@ function GlobalDetail({ id, orchTool, orchOn, onClose }: { id: string; orchTool:
           <QueryView query={query} what={`the definition of ${id}`} empty="" lines={8}>
             {(value) => {
               const definition = ((value ?? {}) as { agent?: { definition?: unknown } }).agent?.definition ?? null;
-              return <pre className="orch-log" aria-label="Source">{JSON.stringify(definition, null, 2)}</pre>;
+              return <Code className="orch-log" aria-label="Source" text={JSON.stringify(definition, null, 2)} language="json" />;
             }}
           </QueryView>
         )}

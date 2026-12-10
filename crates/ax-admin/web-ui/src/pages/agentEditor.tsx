@@ -26,6 +26,7 @@ import { Segmented, Switch } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
 import { Skeleton } from '../ui/Layout';
 import { failureOf } from '../viewState';
+import Code from '../components/Code';
 
 type Answer = { structuredContent: unknown };
 type Refusal = ReturnType<typeof saveRefusal>;
@@ -346,8 +347,8 @@ function History({ name, live, opened, onRestored }: { name: string | null; live
             </table>
             {other && newest && (
               <section className="agent-compare" aria-label="Compare versions">
-                <div><h4>v{other.version}</h4><pre className="orch-log" tabIndex={0} aria-label={`v${other.version} of ${name}`}>{toSource(other.definition as Record<string, unknown>, 'yaml')}</pre></div>
-                <div><h4>v{newest.version}, stored now</h4><pre className="orch-log" tabIndex={0} aria-label={`v${newest.version} of ${name}, stored now`}>{toSource(newest.definition as Record<string, unknown>, 'yaml')}</pre></div>
+                <div><h4>v{other.version}</h4><Code className="orch-log" tabIndex={0} aria-label={`v${other.version} of ${name}`} text={toSource(other.definition as Record<string, unknown>, 'yaml')} language="yaml" /></div>
+                <div><h4>v{newest.version}, stored now</h4><Code className="orch-log" tabIndex={0} aria-label={`v${newest.version} of ${name}, stored now`} text={toSource(newest.definition as Record<string, unknown>, 'yaml')} language="yaml" /></div>
               </section>
             )}
             {confirming !== null && (
@@ -817,7 +818,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
           {stored && (
             <section className="orch-compare" aria-label="Stored version">
               <h3>Stored now{stored.version !== null ? ` (v${stored.version})` : ''}</h3>
-              <pre className="orch-log" tabIndex={0} aria-label="The stored version">{`${toSource(stored.frontmatter, 'yaml')}---\n${stored.body}`}</pre>
+              <Code className="orch-log" tabIndex={0} aria-label="The stored version" text={`${toSource(stored.frontmatter, 'yaml')}---\n${stored.body}`} language="yaml" />
               <div className="orch-facts">
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(stored); setLoaded(stored); setHeld({}); setGeneration((g) => g + 1); setStored(null); setRefusal(null); setMode('Form'); setRefocus('heading'); }}>Take the stored version</button>
                 <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setDraft((d) => (d ? { ...d, version: stored.version } : d)); setStored(null); setRefusal(null); setRefocus('save'); }}>Keep my changes</button>

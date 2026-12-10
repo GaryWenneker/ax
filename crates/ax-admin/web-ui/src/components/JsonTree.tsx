@@ -5,7 +5,7 @@ const PAGE = 200;
 
 function Leaf({ value }: { value: unknown }) {
   if (typeof value === 'string') return <span className="admin-json-string">{JSON.stringify(value)}</span>;
-  return <span className="admin-json-value">{String(value)}</span>;
+  return <span className="admin-json-literal">{String(value)}</span>;
 }
 
 function Branch({ name, entries, isArray, startOpen }: { name: string | null; entries: [string, unknown][]; isArray: boolean; startOpen: boolean }) {
