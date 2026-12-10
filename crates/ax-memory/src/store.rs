@@ -229,6 +229,36 @@ pub(crate) async fn ids_holding(
     .map_err(|e| db_err(pool, e))
 }
 
+/// Ids of the memories written in a period whose title or body holds every one of
+/// `words` (case ignored), newest first: a period filter lists all of them, not
+/// only those that ranked.
+pub(crate) async fn ids_in_period_holding(
+    pool: &SqlitePool,
+    words: &[String],
+    since: Option<i64>,
+    until: Option<i64>,
+    limit: usize,
+) -> Result<Vec<String>, AxError> {
+    let mut sql = String::from(
+        "SELECT id FROM memories WHERE enabled = 1 AND created_at >= ? AND created_at <= ?",
+    );
+    for _ in words {
+        sql.push_str(" AND instr(lower(title || ' ' || body), ?) > 0");
+    }
+    sql.push_str(" ORDER BY created_at DESC, id LIMIT ?");
+    let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
+        .bind(since.unwrap_or(i64::MIN))
+        .bind(until.unwrap_or(i64::MAX));
+    for word in words {
+        query = query.bind(word.to_lowercase());
+    }
+    query
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| db_err(pool, e))
+}
+
 /// Ids of the hot memories whose title or body holds every one of `words` as a
 /// whole word (case ignored), newest first. A number or id in a query is such a
 /// word: `37` finds "Number 37" and not "Number 137".

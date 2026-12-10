@@ -647,9 +647,9 @@ Exact cue, id, or free-text search. `--cue` and `--id` see every tier, including
 | `--limit` | number | `5` | Max results (≤50) |
 | `--session` | string | — | Only memories written in this session. Same as `ax_recall` `fromSession` |
 | `--turn` | string | — | Only memories of this turn. With `--session` it needs no query |
-| `--file` | string | — | Only memories that name this file. Without a query it lists them, newest first |
+| `--file` | string | — | Only memories that name this file. Without a query it lists the turns that changed it, newest first (`--kind` lists another kind) |
 | `--symbol` | string | — | Only memories that name this symbol word for word |
-| `--since` / `--until` | epoch ms | — | Only memories written in this period; the ranking looks far enough to fill `--limit` |
+| `--since` / `--until` | epoch ms | — | Only memories written in this period: every one of them that holds the query's words, up to `--limit` |
 | `--json` | flag | — | JSON output (`matches` with `sessionId` and `turnId` where known, `cues`) |
 
 A turn memory keeps the first 4,000 characters of a request. When no recalled memory holds the query word for word, recall looks in the recorded conversations of the project and puts first the turn whose request holds it, so a word from the middle or the end of a long request still leads to its turn. A full commit id finds the turn and the commit memory that name its short form.

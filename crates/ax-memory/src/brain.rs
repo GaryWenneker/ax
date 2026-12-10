@@ -591,7 +591,7 @@ pub async fn recall_explicit(
         let Some(file) = filter.file.as_deref().filter(|f| !f.trim().is_empty()) else {
             return Ok(Vec::new());
         };
-        let rows = store::memories_with_file(pool, file, (limit * 4).max(50)).await?;
+        let rows = store::memories_with_file(pool, file, (limit * 20).max(200)).await?;
         let mut matches: Vec<MemoryMatch> = rows
             .into_iter()
             .map(|memory| MemoryMatch {
@@ -600,8 +600,10 @@ pub async fn recall_explicit(
                 why: None,
             })
             .collect();
+        // Without a kind, the turns that changed the file: the history of a file.
         let rest = crate::types::MemoryFilter {
             file: None,
+            kind: filter.kind.clone().or_else(|| Some("turn".into())),
             ..filter.clone()
         };
         store::apply_memory_filter(pool, &mut matches, &rest).await?;
@@ -647,6 +649,35 @@ pub async fn recall_explicit(
     } else {
         search(pool, request).await?
     };
+    // A period lists every memory of it that holds the query's words, after the
+    // ranked ones.
+    if !named && (filter.since.is_some() || filter.until.is_some()) {
+        let words: Vec<String> = request
+            .query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .take(12)
+            .collect();
+        if !words.is_empty() {
+            let floor = matches.iter().map(|m| m.score).fold(0.0_f64, f64::min);
+            for id in store::ids_in_period_holding(pool, &words, filter.since, filter.until, 500)
+                .await
+                .unwrap_or_default()
+            {
+                if matches.iter().any(|m| m.memory.id == id) {
+                    continue;
+                }
+                if let Some(memory) = store::get(pool, &id).await? {
+                    matches.push(MemoryMatch {
+                        memory,
+                        score: floor,
+                        why: None,
+                    });
+                }
+            }
+        }
+    }
     store::apply_memory_filter(pool, &mut matches, filter).await?;
     if narrowing && !named {
         matches.truncate(limit);
