@@ -143,6 +143,18 @@ $env:AX_SLIM_INSTALL_DIR = 'C:\Tools\ax'; irm https://getax.wenneker.io/install-
 
 The installed program is left as it was when the check fails.
 
+### "Access is denied" after an upgrade that worked
+
+`ax` ran during the install and Windows refuses it seconds or minutes later: `Program 'ax.exe' failed to run: Access is denied`. A device policy with a reputation check (Smart App Control, Microsoft Defender or another antivirus) lets a new program start and decides afterwards. The installer's own trial start cannot see that.
+
+`install-slim.ps1` keeps the ax it replaced as `bin\ax.exe.previous`. Put it back; this downloads nothing:
+
+```powershell
+$env:AX_ROLLBACK = '1'; irm https://getax.wenneker.io/install-slim.ps1 | iex
+```
+
+The same command swaps the two programs again, for when the new ax is allowed. If it answers that there is no previous ax, that install was made by an installer from before this, or it was a first install: install the release that worked by name, for example `$env:AX_VERSION = 'v2026.5.0'; irm https://getax.wenneker.io/install-slim.ps1 | iex`. See [Back to the previous ax](/guides/headless-ax/#back-to-the-previous-ax). `install-admin.ps1` keeps no previous program yet.
+
 When `ax.exe` runs and only `ax-admin.exe` is refused, also after you put it in the folder where `ax.exe` works, policy allows programs one by one and `ax-admin.exe` is not on its list. Start the interface from ax instead; it needs no second program:
 
 ```powershell
