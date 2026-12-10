@@ -292,7 +292,13 @@ async fn restore_writes_an_earlier_version_and_checks_based_on() {
     let p = Project::new().await;
     let agent = |model: &str| json!({"action": "agentSave", "body": {"id": "base", "name": "base", "model": model}});
     p.ok(agent("one")).await;
-    p.ok(agent("two")).await;
+    let blind = p.refused(agent("two")).await;
+    assert!(
+        blind.contains("conflict:") && blind.contains("basedOn"),
+        "{blind}"
+    );
+    p.ok(json!({"action": "agentSave", "basedOn": 1, "body": {"id": "base", "name": "base", "model": "two"}}))
+        .await;
     let stale = p
         .refused(json!({"action": "agentRestore", "id": "base", "version": 1, "basedOn": 1}))
         .await;

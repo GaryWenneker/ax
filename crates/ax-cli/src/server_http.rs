@@ -181,10 +181,25 @@ async fn authorize_project(
     if state.config.role != NodeRole::Primary {
         return Err(StatusCode::NOT_FOUND);
     }
-    if !state.config.projects.iter().any(|project| project.id == id) {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    // The credential is asked for before the project is looked up. Only a
+    // caller whose node credential is valid here learns that a project is not
+    // held; anyone else gets the answer of a wrong credential, so project ids
+    // cannot be probed without access.
     let token = bearer_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    if !state.config.projects.iter().any(|project| project.id == id) {
+        let known_node = ax_global_db::access::authenticate_node_token(&state.access_db, token)
+            .await
+            .map_err(|error| {
+                tracing::warn!(project = %id, "node authentication failed: {}", error);
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?
+            .is_some();
+        return Err(if known_node {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::UNAUTHORIZED
+        });
+    }
     let node_id = header_node_id(headers);
     let principal =
         ax_global_db::access::authenticate_node_token_for_project(&state.access_db, token, id)

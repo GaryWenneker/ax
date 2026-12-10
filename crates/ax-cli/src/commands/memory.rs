@@ -94,6 +94,13 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         return Ok(());
     }
     let text = text.unwrap_or_default();
+    if text.trim().is_empty() {
+        let msg = "memory body is empty: give the text to remember".to_string();
+        trace.finish_err(&msg);
+        return Err(msg);
+    }
+    // As over MCP: a credential in the text is replaced before it is stored.
+    let text = ax_utils::redact::redact_text(&text);
     let mut tags = tags;
     if let Some(when) = when {
         if let Some(clause) = ax_memory::parse_when(&when) {
@@ -334,8 +341,12 @@ pub async fn run_recall(
     if id.as_deref().unwrap_or("").is_empty()
         && cue.as_deref().unwrap_or("").is_empty()
         && query.trim().is_empty()
+        && filter.session.is_none()
+        && filter.turn.is_none()
     {
-        return Err("give a query, --cue, or --id".into());
+        return Err(
+            "give a query, --cue, or --id (or --session / --turn to list their memories)".into(),
+        );
     }
     let request = ax_memory::SearchRequest {
         query: query.clone(),
@@ -345,7 +356,7 @@ pub async fn run_recall(
         files: Vec::new(),
         limit,
     };
-    let mut matches = match ax_memory::search(ax.db_pool(), &request).await {
+    let matches = match ax_memory::recall_explicit(ax.db_pool(), &request, &filter).await {
         Ok(m) => m,
         Err(e) => {
             ax_usage::log_memory(Some(&root), "recall fail");
@@ -354,11 +365,6 @@ pub async fn run_recall(
             return Err(msg);
         }
     };
-    if let Err(e) = ax_memory::apply_memory_filter(ax.db_pool(), &mut matches, &filter).await {
-        let msg = e.to_string();
-        trace.finish_err(&msg);
-        return Err(msg);
-    }
     drop(spinner);
     ax_usage::log_memory(
         Some(&root),
@@ -373,6 +379,9 @@ pub async fn run_recall(
                 .unwrap_or_default(),
             None => Vec::new(),
         };
+        let matches = ax_memory::matches_with_origin(ax.db_pool(), &matches)
+            .await
+            .map_err(|e| e.to_string())?;
         println!(
             "{}",
             serde_json::json!({ "matches": matches, "cues": cues })

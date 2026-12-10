@@ -145,7 +145,16 @@ impl ToolHandler {
             "ax_settings" => {
                 // An MCP server an agent run started is part of that run.
                 let identity = ax_orchestrator::gate::detect_local(Some(ax.db_pool())).await;
-                crate::settings_tool::settings_tool_as(ax.project_root(), &params, &identity)
+                let out =
+                    crate::settings_tool::settings_tool_as(ax.project_root(), &params, &identity)?;
+                crate::settings_tool::audit_orchestration_changes(
+                    ax.db_pool(),
+                    &identity,
+                    &params,
+                    &out,
+                )
+                .await;
+                Ok(out)
             }
             #[cfg(not(feature = "orchestration"))]
             "ax_settings" => crate::settings_tool::settings_tool_local(ax.project_root(), &params),
@@ -184,7 +193,32 @@ impl ToolHandler {
                         )
                         .await?
                     };
-                    return Ok(json!({ "text": text, "session": child }));
+                    // The child is a session of its own from here on: listed, found
+                    // by id, and it names the session it came from.
+                    let parent = ax_usage::get_session(ax.project_root(), &conversation)
+                        .await
+                        .ok()
+                        .flatten();
+                    if let Err(error) = ax_usage::register_session(
+                        ax.project_root(),
+                        ax_usage::RegisterSession {
+                            session_id: child.clone(),
+                            source: parent
+                                .as_ref()
+                                .map(|p| p.source.clone())
+                                .unwrap_or_else(|| "mcp".into()),
+                            agent: parent.as_ref().and_then(|p| p.agent.clone()),
+                            parent_session_id: Some(conversation.clone()),
+                            ..ax_usage::RegisterSession::default()
+                        },
+                    )
+                    .await
+                    {
+                        tracing::warn!("session registry: {child} not registered ({error})");
+                    }
+                    return Ok(
+                        json!({ "text": text, "session": child, "parentSession": conversation }),
+                    );
                 }
                 // Lifecycle: ending keeps notes, turns and memories; `clear` is the
                 // separate, explicit way to drop the notes.
@@ -2638,6 +2672,14 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .and_then(|v| v.as_str())
         .ok_or("body required")?
         .to_string();
+    if body.trim().is_empty() {
+        return Err("memory body is empty: give the text to remember".into());
+    }
+    // A memory is injected into later prompts and synced to other machines: a
+    // credential in it is replaced before it is stored, as in a turn record.
+    let stored_body = ax_utils::redact::redact_text(&body);
+    let body_redacted = stored_body != body;
+    let body = stored_body;
     let input = ax_memory::RememberInput {
         title: params
             .get("title")
@@ -2692,17 +2734,23 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
     .await
     .unwrap_or_default();
     let suggestions = ax_memory::suggested_triggers(&row.title, &row.files, &row.body, &triggers);
-    let instruction = if similar.is_empty() {
+    let mut instruction = if similar.is_empty() {
         "Memory saved. It will surface in future ax_preflight and ax_recall calls when relevant."
             .to_string()
     } else {
         "Memory saved, but very similar memories already exist (see similar[]). If they contradict the new memory, tell the user and consider deleting the stale one.".to_string()
     };
+    if body_redacted {
+        instruction.push_str(
+            " A value that reads as a credential was replaced with [redacted] before storing.",
+        );
+    }
     Ok(json!({
         "ok": true,
         "id": row.id,
         "title": row.title,
         "kind": row.kind,
+        "redacted": body_redacted,
         "similar": similar,
         "suggested_triggers": suggestions,
         "instruction": instruction,
@@ -2732,17 +2780,19 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
         files: string_array(params.get("files")),
         limit,
     };
+    let filter = memory_filter_from_params(&params);
+    // Without a query, a session or a turn to list the memories of is enough.
     if request.id.as_deref().unwrap_or("").is_empty()
         && request.cue.as_deref().unwrap_or("").is_empty()
         && request.query.trim().is_empty()
+        && filter.session.is_none()
+        && filter.turn.is_none()
     {
-        return Err("query, cue, or id required".into());
+        return Err(
+            "query, cue, or id required (or fromSession / turn to list their memories)".into(),
+        );
     }
-    let mut matches = ax_memory::search(ax.db_pool(), &request)
-        .await
-        .map_err(|e| e.to_string())?;
-    let filter = memory_filter_from_params(&params);
-    ax_memory::apply_memory_filter(ax.db_pool(), &mut matches, &filter)
+    let matches = ax_memory::recall_explicit(ax.db_pool(), &request, &filter)
         .await
         .map_err(|e| e.to_string())?;
     let cues = match request.id.as_deref().filter(|id| !id.is_empty()) {
@@ -2778,6 +2828,27 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
     } else {
         crate::smart_output::memory_results(&matches)
     };
+    let matches = ax_memory::matches_with_origin(ax.db_pool(), &matches)
+        .await
+        .map_err(|e| e.to_string())?;
+    // The text names the session and turn of each memory that has them, so a
+    // reader of the text alone can go on to `ax_sessions get` or `ax_history`.
+    let mut text = text;
+    let origins: Vec<String> = matches
+        .iter()
+        .filter_map(|m| {
+            let session = m.get("sessionId").and_then(Value::as_str)?;
+            let id = m.get("id").and_then(Value::as_str).unwrap_or("");
+            Some(match m.get("turnId").and_then(Value::as_str) {
+                Some(turn) => format!("- {id}: session {session}, turn {turn}"),
+                None => format!("- {id}: session {session}"),
+            })
+        })
+        .collect();
+    if !origins.is_empty() {
+        text.push_str("\n\nWritten in:\n");
+        text.push_str(&origins.join("\n"));
+    }
     Ok(json!({
         "matches": matches,
         "cues": cues,
@@ -4350,8 +4421,15 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
 }
 
 /// Unix seconds (working-context rows) as Unix milliseconds, like every other time here.
-fn seconds_to_ms(seconds: i64) -> i64 {
-    seconds.saturating_mul(1000)
+/// A stored time in milliseconds. Most rows hold seconds; turn memories hold
+/// milliseconds already (a value past the year 5138 in seconds), and stay as they are.
+fn seconds_to_ms(stored: i64) -> i64 {
+    const ALREADY_MS: i64 = 100_000_000_000;
+    if stored >= ALREADY_MS {
+        stored
+    } else {
+        stored.saturating_mul(1000)
+    }
 }
 
 /// Turns returned by `ax_sessions get`, newest first.

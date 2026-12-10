@@ -2627,6 +2627,17 @@ async fn async_main() {
         let root = commands::resolve_project_root(None);
         if root.join(".ax").is_dir() {
             let explicit = session_flag_from_argv(std::env::args());
+            // `ax preflight` may open the chat it names; every other command works
+            // in a session this project holds, so a mistyped id is reported
+            // instead of becoming a session.
+            if cmd_name.as_deref() != Some("preflight") {
+                if let Err(error) =
+                    ax_usage::cli_session::require_known(&root, explicit.as_deref()).await
+                {
+                    eprintln!("{}", ui::err_line(&error));
+                    std::process::exit(1);
+                }
+            }
             if cmd_name
                 .as_deref()
                 .is_some_and(|n| matches!(n, "index" | "sync" | "status"))

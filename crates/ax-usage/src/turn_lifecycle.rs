@@ -55,6 +55,34 @@ pub struct TurnSnapshot {
     /// fingerprint; finish leaves them out unless they changed during the turn.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dirty_at_begin: BTreeMap<String, String>,
+    /// True when the request was longer than [`TURN_TEXT_MAX`] and its end was cut.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_truncated: bool,
+    /// True when the outcome was longer than [`TURN_TEXT_MAX`] and its end was cut.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outcome_truncated: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// The most characters of a request or an outcome the turn record keeps. The
+/// record holds the text whole up to here; a longer text is cut and the record
+/// says so (`promptTruncated`, `outcomeTruncated`).
+pub const TURN_TEXT_MAX: usize = 1_000_000;
+/// The most characters of a request the turn's memory and the session
+/// registry keep; they are summaries, the turn record is the full text.
+const MEMORY_PROMPT_MAX: usize = 8_000;
+/// The most characters of an outcome the turn's memory keeps.
+const MEMORY_OUTCOME_MAX: usize = 20_000;
+
+/// `text` cut to `max` characters, and whether anything was cut.
+fn clip_flag(text: &str, max: usize) -> (String, bool) {
+    let mut chars = text.chars();
+    let kept: String = chars.by_ref().take(max).collect();
+    let cut = chars.next().is_some();
+    (kept, cut)
 }
 
 fn now_ms() -> i64 {
@@ -354,11 +382,13 @@ pub async fn turn_begin(
     let turn_id = mint_turn_id(session_id);
     let head = git_head(root).await;
     let dirty_at_begin = dirty_snapshot(root, head.as_deref()).await;
+    let (stored_prompt, prompt_truncated) =
+        clip_flag(&crate::redact::redact_text(prompt), TURN_TEXT_MAX);
     let snap = TurnSnapshot {
         turn_id: turn_id.clone(),
         session_id: session_id.to_string(),
         project_id: project_scope(root),
-        prompt: clip(&crate::redact::redact_text(prompt), 8_000),
+        prompt: stored_prompt,
         state: TurnState::Open,
         started_at_ms: now_ms(),
         head,
@@ -370,6 +400,8 @@ pub async fn turn_begin(
         memory_id: None,
         finish_receipt: None,
         dirty_at_begin,
+        prompt_truncated,
+        outcome_truncated: false,
     };
     create_snapshot(root, &snap)?;
     // The snapshot is written first and stays the source of truth; the registry row
@@ -379,7 +411,7 @@ pub async fn turn_begin(
         crate::session_registry::TurnStart {
             session_id: session_id.to_string(),
             turn_id: turn_id.clone(),
-            prompt: snap.prompt.clone(),
+            prompt: clip(&snap.prompt, MEMORY_PROMPT_MAX),
             agent: agent.map(str::to_owned),
             agent_turn_id: None,
             source: "cli".into(),
@@ -598,8 +630,10 @@ pub async fn turn_finish(
             snap.decisions.push(d.clone());
         }
     }
-    let outcome = clip(&crate::redact::redact_text(&input.outcome), 20_000);
+    let (outcome, outcome_truncated) =
+        clip_flag(&crate::redact::redact_text(&input.outcome), TURN_TEXT_MAX);
     snap.outcome = Some(outcome.clone());
+    snap.outcome_truncated = outcome_truncated;
 
     // Written before the turn is marked finished, so a finished turn always has
     // its memory. Its id comes from the session and turn, so racing finishes
@@ -654,6 +688,7 @@ pub async fn turn_finish(
             }
         }
         current.outcome = Some(outcome.clone());
+        current.outcome_truncated = outcome_truncated;
         current.memory_id = memory_id.clone();
         let made = TurnFinishReceipt {
             turn_id: turn_id.to_string(),
@@ -825,7 +860,7 @@ async fn save_cli_turn_memory(
         .map(|l| clip(l, 80))
         .unwrap_or_else(|| "Agent research turn".into());
 
-    let mut body = snap.prompt.clone();
+    let mut body = clip(&snap.prompt, MEMORY_PROMPT_MAX);
     if !snap.files.is_empty() {
         body.push_str(&format!(
             "\n\nFiles: {}",
@@ -859,7 +894,7 @@ async fn save_cli_turn_memory(
     body.push_str(&sha256_hex(&snap.session_id)[..12]);
     if !outcome.is_empty() {
         body.push_str("\n\nOutcome: ");
-        body.push_str(outcome);
+        body.push_str(&clip(outcome, MEMORY_OUTCOME_MAX));
     }
 
     let id = format!(
@@ -871,14 +906,14 @@ async fn save_cli_turn_memory(
     // The session id ties the turn memory to its session, so `ax sessions get` and the
     // Vault find it.
     let sql = if overwrite {
-        r#"INSERT INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id)
-           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1, ?)
+        r#"INSERT INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id, turn_id)
+           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1, ?, ?)
            ON CONFLICT(id) DO UPDATE SET title = excluded.title, body = excluded.body,
                files = excluded.files, updated_at = excluded.updated_at,
-               session_id = excluded.session_id"#
+               session_id = excluded.session_id, turn_id = excluded.turn_id"#
     } else {
-        r#"INSERT OR IGNORE INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id)
-           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1, ?)"#
+        r#"INSERT OR IGNORE INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id, turn_id)
+           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1, ?, ?)"#
     };
     sqlx::query(sql)
         .bind(&id)
@@ -889,6 +924,7 @@ async fn save_cli_turn_memory(
         .bind(now)
         .bind(now)
         .bind(&snap.session_id)
+        .bind(&snap.turn_id)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -918,8 +954,8 @@ async fn save_semantic_memory(
     let files = serde_json::to_string(&mem.files).unwrap_or_else(|_| "[]".into());
     let now = now_ms();
     let result = sqlx::query(
-        r#"INSERT OR IGNORE INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled)
-           VALUES (?, ?, ?, ?, ?, ?, 0.85, ?, ?, ?, NULL, 1)"#,
+        r#"INSERT OR IGNORE INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id, turn_id)
+           VALUES (?, ?, ?, ?, ?, ?, 0.85, ?, ?, ?, NULL, 1, ?, ?)"#,
     )
     .bind(&id)
     .bind(kind)
@@ -930,6 +966,8 @@ async fn save_semantic_memory(
     .bind(TURN_SOURCE_CLI)
     .bind(now)
     .bind(now)
+    .bind(session_id)
+    .bind(turn_id)
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -964,7 +1002,7 @@ async fn sync_registry(root: &Path, snap: &TurnSnapshot) {
                 crate::session_registry::TurnStart {
                     session_id: snap.session_id.clone(),
                     turn_id: snap.turn_id.clone(),
-                    prompt: snap.prompt.clone(),
+                    prompt: clip(&snap.prompt, MEMORY_PROMPT_MAX),
                     agent: None,
                     agent_turn_id: None,
                     source: "cli".into(),
@@ -1110,7 +1148,7 @@ mod tests {
                 id TEXT PRIMARY KEY, kind TEXT, title TEXT, body TEXT, tags TEXT,
                 files TEXT, confidence REAL, source TEXT, created_at INTEGER,
                 updated_at INTEGER, embedding BLOB, enabled INTEGER,
-                session_id TEXT NOT NULL DEFAULT '')",
+                session_id TEXT NOT NULL DEFAULT '', turn_id TEXT)",
         )
         .execute(&pool)
         .await

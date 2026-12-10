@@ -46,8 +46,9 @@ pub use backup::{
 pub use bm25f::{bm25_term, bm25f_combine, B as BM25_B, K1 as BM25_K1};
 pub use brain::{
     capture_activity_engrams, capture_graph_episodes, capture_graph_episodes_on, confirm_memory,
-    consolidate, cues_for, normalize_cue, rebuild_vector_index, reembed_all_foreign, reembed_stale,
-    search, suggested_triggers, Depth, SearchRequest,
+    consolidate, cues_for, matches_with_origin, normalize_cue, rebuild_vector_index,
+    recall_explicit, reembed_all_foreign, reembed_stale, search, suggested_triggers, Depth,
+    SearchRequest,
 };
 pub use capture::{capture_git_history, GitCaptureResult};
 pub use episodes::{record_episode, EpisodeInput};

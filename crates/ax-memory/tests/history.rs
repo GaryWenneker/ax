@@ -813,3 +813,66 @@ async fn history_outside_git_still_lists_turns() {
         vec![("turn".to_string(), "turn-a".to_string())]
     );
 }
+
+fn head_hash(root: &Path) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn commit_at(root: &Path, file: &str, text: &str, date: &str) -> String {
+    std::fs::write(root.join(file), text).unwrap();
+    git(root, &[], &["add", "."]);
+    let dates = [("GIT_AUTHOR_DATE", date), ("GIT_COMMITTER_DATE", date)];
+    git(root, &dates, &["commit", "-q", "-m", text.trim()]);
+    head_hash(root)
+}
+
+/// A commit made after a turn ended belongs to the last turn before it that changed one of its
+/// files; a turn that recorded its own commit gets none added.
+#[tokio::test]
+async fn a_turn_without_a_commit_names_the_commits_that_followed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &[], &["init", "-q"]);
+    let db = open_db(root).await;
+    // 2026-09-21T14:13:20Z is NOW; the commits follow their turns by seconds.
+    save(
+        &db,
+        &record("turn-first", "Add counter", "Added.", &["counter.rs"]),
+        NOW,
+    )
+    .await;
+    let first = commit_at(root, "counter.rs", "one\n", "2026-09-21T14:13:25Z");
+    let other = commit_at(root, "other.rs", "other\n", "2026-09-21T14:13:30Z");
+    save(
+        &db,
+        &record("turn-second", "Fix counter", "Fixed.", &["counter.rs"]),
+        NOW + 60_000,
+    )
+    .await;
+    let second = commit_at(root, "counter.rs", "two\n", "2026-09-21T14:14:25Z");
+
+    let entries = history(db.pool(), root, &query("counter.rs"))
+        .await
+        .unwrap();
+    let after = |id: &str| {
+        entries
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap_or_else(|| panic!("{id} missing in {entries:?}"))
+            .commits_after
+            .clone()
+    };
+    assert_eq!(after("turn-first"), vec![first]);
+    assert_eq!(after("turn-second"), vec![second.clone()]);
+    assert!(!entries.iter().any(|e| e.commits_after.contains(&other)));
+    let text = ax_memory::format_history(&entries, 200);
+    assert!(
+        text.contains(&format!("Commits after the turn: {second}")),
+        "{text}"
+    );
+}

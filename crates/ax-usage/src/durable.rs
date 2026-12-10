@@ -330,6 +330,12 @@ pub(crate) async fn apply_with(
         "doc_get" => {
             let kind = request.get("kind").and_then(Value::as_str).unwrap_or("");
             let body = document(pool, conversation, kind).await?;
+            // A document put as text comes back as that text, not as its JSON
+            // string literal; an object or list comes back as JSON.
+            let body = body.map(|stored| match serde_json::from_str::<Value>(&stored) {
+                Ok(Value::String(text)) => text,
+                _ => stored,
+            });
             Ok(body.unwrap_or_else(|| format!("<ax_durable_document kind={kind} missing>")))
         }
         "task_start" => {

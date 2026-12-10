@@ -35,6 +35,14 @@ pub async fn run(mut args: TurnArgs) -> Result<(), String> {
     let root = resolve_project_root(args.path.clone());
     // Bind to the named session, else AX_SESSION / the current CLI session / a new
     // one; registered either way. Without --turn, the turn `ax turn begin` opened.
+    // A `--session` nobody issued is refused before anything is bound or logged
+    // under it, so a mistyped id never becomes a session.
+    if let Err(error) = ax_usage::cli_session::require_known(&root, args.session.as_deref()).await {
+        return Err(match args.action {
+            TurnAction::Status => format!("turn not found: {error}"),
+            _ => error,
+        });
+    }
     let binding = ax_usage::cli_session::resolve(&root, args.session.as_deref()).await;
     let session = binding.session_id.clone();
     if args.turn.is_none() && !matches!(args.action, TurnAction::Begin | TurnAction::Status) {

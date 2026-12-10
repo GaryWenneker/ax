@@ -212,7 +212,7 @@ pub fn validate_event(
     };
     check_shape(&event.payload, "payload", 0, limits)?;
     check_payload(event_type, payload, &event)?;
-    check_credentials(&raw, "$")?;
+    check_credentials(&raw, "$", false)?;
 
     Ok(Validated {
         event,
@@ -483,10 +483,56 @@ fn opt_text_list(payload: &Map<String, Value>, keys: &[&str]) -> Result<(), Reje
 /// The field path of the first value that looks like a credential, for
 /// writers outside the spool (snapshots). Never returns the value itself.
 pub fn find_credential(value: &Value) -> Option<String> {
-    check_credentials(value, "").err().map(|r| r.detail)
+    check_credentials(value, "", false).err().map(|r| r.detail)
 }
 
-fn check_credentials(value: &Value, path: &str) -> Result<(), Rejection> {
+/// [`find_credential`] for a snapshot ax writes from its own records: the value
+/// of an identifier field (`id`, `memory_id`, `session_id`, ...) is an id ax
+/// stored, however long, and is not read as a credential. Every other field is
+/// checked as usual.
+pub fn find_credential_in_snapshot(value: &Value) -> Option<String> {
+    check_credentials(value, "", true).err().map(|r| r.detail)
+}
+
+/// Replace every value of a snapshot that reads as a credential with
+/// `[withheld]`, and say how many were replaced. Identifier fields are left as
+/// in [`find_credential_in_snapshot`]. One such value (a memory title, say) then
+/// costs that value, not the whole snapshot.
+pub fn withhold_credentials_in_snapshot(value: &mut Value) -> usize {
+    const WITHHELD: &str = "[withheld]";
+    match value {
+        Value::Object(map) => {
+            let mut count = 0;
+            for (key, item) in map.iter_mut() {
+                if secret_key(key) && !is_empty_value(item) {
+                    *item = Value::String(WITHHELD.into());
+                    count += 1;
+                } else if identifier_key(key) && item.is_string() {
+                    continue;
+                } else {
+                    count += withhold_credentials_in_snapshot(item);
+                }
+            }
+            count
+        }
+        Value::Array(items) => items.iter_mut().map(withhold_credentials_in_snapshot).sum(),
+        Value::String(text) if text.split_whitespace().any(credential_token) => {
+            *text = WITHHELD.into();
+            1
+        }
+        _ => 0,
+    }
+}
+
+fn identifier_key(key: &str) -> bool {
+    key == "id" || key.ends_with("_id") || key.ends_with("Id")
+}
+
+fn check_credentials(
+    value: &Value,
+    path: &str,
+    ids_are_identifiers: bool,
+) -> Result<(), Rejection> {
     match value {
         Value::Object(map) => {
             for (key, item) in map {
@@ -497,13 +543,16 @@ fn check_credentials(value: &Value, path: &str) -> Result<(), Rejection> {
                         format!("{child} names a credential"),
                     ));
                 }
-                check_credentials(item, &child)?;
+                if ids_are_identifiers && identifier_key(key) && item.is_string() {
+                    continue;
+                }
+                check_credentials(item, &child, ids_are_identifiers)?;
             }
             Ok(())
         }
         Value::Array(items) => {
             for (i, item) in items.iter().enumerate() {
-                check_credentials(item, &format!("{path}[{i}]"))?;
+                check_credentials(item, &format!("{path}[{i}]"), ids_are_identifiers)?;
             }
             Ok(())
         }

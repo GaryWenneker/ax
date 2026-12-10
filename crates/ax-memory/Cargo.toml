@@ -16,6 +16,7 @@ sqlx = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 blake3 = { workspace = true }
+sha2 = "0.11"
 globset = { workspace = true }
 futures-util = { workspace = true }
 zstd = { workspace = true }

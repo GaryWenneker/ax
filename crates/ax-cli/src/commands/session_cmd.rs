@@ -49,6 +49,12 @@ pub async fn run(args: SessionArgs) -> Result<(), String> {
         (_, None) => ax_usage::cli_session::resolve(&root, None).await.session_id,
     };
 
+    // Only `start` may name a session that does not exist yet; every other
+    // action works on a session this project holds.
+    if !matches!(args.action, SessionAction::Start) {
+        ax_usage::cli_session::require_known(&root, args.session.as_deref()).await?;
+    }
+
     let mut params = if args.input_stdin {
         parse_stdin_json()?
     } else {

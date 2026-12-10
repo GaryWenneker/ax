@@ -169,6 +169,47 @@ fn hook_turn_session(root: &Path) -> Option<String> {
     crate::mcp_verbose_log::open_turn_session(root)
 }
 
+/// Whether `session_id` is a session of this project: registered, or left in
+/// older records (notes, activity, CLI turns). An id nobody issued is not.
+pub async fn known_session(root: &Path, session_id: &str) -> bool {
+    if matches!(
+        crate::session_registry::get_session(root, session_id).await,
+        Ok(Some(_))
+    ) {
+        return true;
+    }
+    if matches!(
+        crate::working_context::project_working_context(root, session_id).await,
+        Ok(Some(_))
+    ) {
+        return true;
+    }
+    if crate::activity::session_cli_turns(root, session_id)
+        .await
+        .is_ok_and(|turns| !turns.is_empty())
+    {
+        return true;
+    }
+    crate::context_cache::project_session_activity(root, 5_000)
+        .await
+        .is_ok_and(|rows| rows.iter().any(|a| a.session_id == session_id))
+}
+
+/// Refuse a `--session` that names a session this project does not hold, so a
+/// mistyped id is reported instead of becoming a session. `None` (no flag) and
+/// ids that are not usable at all are left to the caller.
+pub async fn require_known(root: &Path, explicit: Option<&str>) -> Result<(), String> {
+    let Some(id) = usable(explicit) else {
+        return Ok(());
+    };
+    if known_session(root, &id).await {
+        return Ok(());
+    }
+    Err(format!(
+        "session not found in this project: {id}. Start one with `ax session start`, or leave --session out to use the current session."
+    ))
+}
+
 /// Pick, register and remember the session this command runs under.
 /// `explicit` is the command's `--session`. Never fails the command: a
 /// registry error is logged and the id is still used.

@@ -1930,6 +1930,33 @@ fn scoped_limits_are_set_alike_by_the_cli_and_mcp_and_ax_budget_lists_them() {
         let text = std::fs::read_to_string(root.join("ax.json")).unwrap();
         json_of(&text)["budget"]["orchestrationLimits"].clone()
     };
+    // A limit names a stored agent: one for an agent that does not exist is refused.
+    let add_helper = |root: &Path| {
+        let file = root.join("helper-agent.json");
+        std::fs::write(
+            &file,
+            r#"{"id": "helper", "name": "helper", "vendor": "claude"}"#,
+        )
+        .unwrap();
+        ok(root, &["agent", "create", &file.display().to_string()]);
+    };
+    let unknown = refused(
+        root,
+        &[
+            "run",
+            "budget",
+            "--scope",
+            "agent",
+            "--target",
+            "helper",
+            "--period",
+            "week",
+            "--max-cost",
+            "20",
+        ],
+    );
+    assert!(unknown.contains("helper"), "{unknown}");
+    add_helper(root);
     ok(
         root,
         &[
@@ -1952,6 +1979,11 @@ fn scoped_limits_are_set_alike_by_the_cli_and_mcp_and_ax_budget_lists_them() {
 
     let other = tempfile::tempdir().unwrap();
     ok(other.path(), &["init", &other.path().display().to_string()]);
+    ok(
+        other.path(),
+        &["settings", "set", "orchestration.enabled=true"],
+    );
+    add_helper(other.path());
     let mcp_report = tokio::runtime::Runtime::new().unwrap().block_on(async {
         ax_mcp::remote::orchestration::tool(
             other.path(),
