@@ -119,6 +119,7 @@ impl ToolHandler {
             "ax_agents" => agents(ax, params).await,
             "ax_memory_manage" => memory_manage(ax, params).await,
             "ax_sessions" => sessions_tool(ax, params).await,
+            "ax_delivery" => crate::delivery_tool::tool(ax, params).await,
             "ax_specs" => specs_tool(ax, params).await,
             "ax_guard" => guard(ax, params).await,
             "ax_diagnostics" => diagnostics(ax, params).await,

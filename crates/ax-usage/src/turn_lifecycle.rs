@@ -707,6 +707,13 @@ pub async fn turn_finish(
         Ok(())
     })?;
     sync_registry(root, &snap).await;
+    if let Some(made) = receipt.as_mut() {
+        // What the turn delivered, kept as it was. A failure is said, the turn stays finished.
+        if let Err(error) = crate::delivery::record(root, pool, &snap, &outcome).await {
+            made.warnings
+                .push(format!("delivery manifest not written: {error}"));
+        }
+    }
     let Some(receipt) = receipt else {
         let mut parsed: TurnFinishReceipt = match already {
             Some(value) => serde_json::from_value(value).map_err(|e| e.to_string())?,

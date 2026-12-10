@@ -15,6 +15,7 @@ mod continuity;
 mod cost;
 mod cost_report;
 mod cursor_state;
+pub mod delivery;
 mod domain_log;
 mod durable;
 mod log_brand;

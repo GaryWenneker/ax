@@ -119,6 +119,39 @@ async fn call(tool: &str, params: Value, json_out: bool) -> Result<(), String> {
     print(&result, json_out)
 }
 
+/// `ax delivery manifest|replay`: the reply of `ax_delivery` as text or JSON.
+pub async fn run_delivery(params: Value, json_out: bool) -> Result<(), String> {
+    call("ax_delivery", params, json_out).await
+}
+
+/// `ax delivery artifact`: the original bytes, written as they are to `out` or
+/// standard output. With `--json` the manifest entry and the bytes as base64.
+pub async fn run_delivery_artifact(
+    mut params: Value,
+    out: Option<std::path::PathBuf>,
+    json_out: bool,
+) -> Result<(), String> {
+    use std::io::Write;
+    params["encoding"] = json!("base64");
+    let root = resolve_project_root(None);
+    let mut result = invoke_shared_tool(&root, "ax_delivery", params).await?;
+    let content = result["inject"].as_str().unwrap_or_default().to_string();
+    if json_out {
+        if let Some(object) = result.as_object_mut() {
+            object.remove("inject");
+        }
+        return print(&result, true);
+    }
+    let bytes = ax_mcp::decode_base64(&content)?;
+    match out {
+        Some(path) => std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display())),
+        None => std::io::stdout()
+            .write_all(&bytes)
+            .and_then(|()| std::io::stdout().flush())
+            .map_err(|e| e.to_string()),
+    }
+}
+
 pub async fn run_list(args: ListArgs, json_out: bool) -> Result<(), String> {
     call("ax_memory_manage", list_params(&args), json_out).await
 }
