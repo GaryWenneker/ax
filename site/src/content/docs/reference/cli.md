@@ -67,7 +67,7 @@ A command given a `path` uses that path. Without one, a command that reads or up
 | File | Scope | Contents |
 |---|---|---|
 | `~/.ax/config.json` | Global | `index`, `offload`, `policy.storage` |
-| `<project>/ax.json` | Per-project | `share`, policy overrides, `memory.perTurn` — each project has its own remote share config |
+| `<project>/ax.json` | Per-project | `share`, policy overrides, `memory.perTurn`, `memory.chatTurns` — each project has its own remote share config |
 | `<project>/.ax/` | Per-project | `ax.db`, lock file, optional `policy/`. `.ax/.gitignore` keeps everything except `policy/` out of git |
 
 See [Configuration](/getting-started/configuration/) for the full schema.

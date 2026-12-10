@@ -37,8 +37,8 @@ const env = {
 };
 
 /** Runs ax in the sample project and returns what it printed, with the temp paths shortened. */
-function ax(args, { check = true } = {}) {
-  const result = spawnSync(axBin, args, { cwd: project, env, encoding: 'utf8', input: '', timeout: 180_000 });
+function ax(args, { check = true, input = '' } = {}) {
+  const result = spawnSync(axBin, args, { cwd: project, env, encoding: 'utf8', input, timeout: 180_000 });
   if (check && result.status !== 0) throw new Error(`ax ${args.join(' ')} failed (${result.status}): ${result.stderr}`);
   return `${result.stdout}${result.stderr}`
     .replace(/\x1b\[[0-9;]*m/g, '')
@@ -98,6 +98,15 @@ const SHOTS = [
       { args: ['session', 'end', '--session', '@session'], quiet: true },
       { args: ['session', 'resume', '--session', '@session', '--turn', '@turn'] },
       { args: ['session', 'resume', '--session', '@session', '--turn', 'trn_0000000000000000'], check: false },
+    ],
+  },
+  {
+    name: 'cli-chat-turn.png', title: 'A turn without file changes, recorded by the hooks',
+    steps: [
+      { args: ['turn-hook', 'start'], quiet: true, input: JSON.stringify({ session_id: 'chat-late-fees', cwd: project, hook_event_name: 'UserPromptSubmit', prompt: 'Why are late fees charged in cents?' }) },
+      { args: ['turn-hook', 'end'], quiet: true, input: JSON.stringify({ session_id: 'chat-late-fees', cwd: project, hook_event_name: 'Stop', last_assistant_message: 'Cents avoid rounding errors when a fee is split over invoices.' }) },
+      { args: ['sessions', 'get', 'chat-late-fees'], show: 14 },
+      { args: ['durable', 'read', '--session', 'chat-late-fees'] },
     ],
   },
   { name: 'cli-agent-run.png', title: 'ax agent run --help', steps: [{ args: ['agent', 'run', '--help'] }] },
@@ -168,7 +177,7 @@ try {
         continue;
       }
       step.args = step.args.map((arg) => (arg === '@session' ? delivery.session : arg === '@turn' ? delivery.turn : arg));
-      let output = ax(step.args, { check: step.check !== false });
+      let output = ax(step.args, { check: step.check !== false, input: step.input || '' });
       if (step.quiet) continue;
       const lines = output.split('\n').map((line) => (line.length > 132 ? `${line.slice(0, 131)}…` : line));
       if (step.show && lines.length > step.show) {
