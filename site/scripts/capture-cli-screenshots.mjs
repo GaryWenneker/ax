@@ -30,6 +30,8 @@ cpSync(path.join(here, 'sample-project'), project, { recursive: true });
 const env = {
   PATH: `${path.dirname(axBin)}:${process.env.PATH}`, HOME: home, AX_TELEMETRY: '0', DO_NOT_TRACK: '1',
   AX_USAGE_DB: path.join(home, 'usage.db'), NO_COLOR: '1', TERM: 'dumb',
+  // `ax admin` reads ax-admin's saved connections; never those of this machine.
+  AX_ADMIN_HOME: path.join(home, '.ax-admin'), AX_ADMIN_SECRET_STORE: 'memory',
   GIT_AUTHOR_NAME: 'Ax docs', GIT_AUTHOR_EMAIL: 'docs@example.invalid',
   GIT_COMMITTER_NAME: 'Ax docs', GIT_COMMITTER_EMAIL: 'docs@example.invalid',
 };
@@ -59,6 +61,10 @@ writeFileSync(path.join(work, 'nightly.json'), JSON.stringify({
 const SHOTS = [
   { name: 'cli-version-doctor.png', title: 'ax version, ax doctor', steps: [{ args: ['version'] }, { args: ['doctor'] }] },
   { name: 'cli-status.png', title: 'ax status', steps: [{ args: ['status'] }] },
+  {
+    name: 'cli-admin.png', title: 'ax admin',
+    steps: [{ args: ['admin', 'version'] }, { args: ['admin', 'connections'] }, { args: ['admin', '--help'] }],
+  },
   { name: 'cli-files.png', title: 'ax files', steps: [{ args: ['files'] }] },
   { name: 'cli-explore.png', title: 'ax explore', steps: [{ args: ['explore', 'how is a payment recorded in the ledger'], show: 34 }] },
   { name: 'cli-insights.png', title: 'ax insights', steps: [{ args: ['insights'], show: 30 }] },

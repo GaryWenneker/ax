@@ -37,7 +37,7 @@ python3 scripts/set-version.py --show
 
 It sets every workspace crate, the ax-admin web UI package and their Cargo.lock entries. The old ax (`ax-web`, `ax-desktop-client`, the Command Center web UI) keeps its version.
 
-### Required assets (eighteen — no partial releases)
+### Required assets (nineteen — no partial releases)
 
 Every release publishes, for `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, `win32-x64` and `win32-arm64`:
 
@@ -46,6 +46,12 @@ Every release publishes, for `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-a
 | `ax-slim-<platform>.tar.gz` / `.zip` | Headless ax, for `install-slim.sh` / `install-slim.ps1` |
 | `ax-admin-<platform>.tar.gz` / `.zip` | ax-admin, for `install-admin.sh` / `install-admin.ps1` |
 | `ax-<platform>.tar.gz` / `.zip` | Migration bundle: the same headless ax under the name the retired full ax's `ax upgrade` downloads, so a full ax upgrades to headless |
+
+And once, for every platform:
+
+| Asset | Contents |
+|---|---|
+| `ax-admin-ui.tar.gz` | The pages of the ax-admin interface, which `ax admin` in headless ax downloads on first start. The job `build-admin-ui` builds it once (`scripts/package-admin-ui.sh`, reproducible) and every headless build gets its SHA-256 as `AX_ADMIN_UI_SHA256`; ax serves no archive with another hash. Each build job stops when the hash is missing, `scripts/check-admin-ui.sh` checks every headless binary against the archive, and the release job checks the file it publishes against the same hash |
 
 `scripts/package-migration-bundles.sh dist` creates the migration bundles from the `ax-slim-*` archives. Verify locally:
 
@@ -158,7 +164,7 @@ A website change is no application change, so it does not wait for workspace CI.
 ### What a website-only change runs
 
 - **CI** (`ci.yml`, started by hand) compares the commit against the newest commit that already passed CI, through `scripts/ci-changes.py`, and runs only the jobs for what changed since: Rust (`backend`), the admin and web UI (`frontend`), the installers (`installers`). A change under `site/` alone runs none of them. When no earlier passing commit is found, everything runs.
-- **Rust tests** run with `cargo nextest` on the shipped programs: headless ax (`--no-default-features --features ax-cli/replication`), ax-admin and the library crates, on Linux, macOS and Windows. `ax-web` and `ax-desktop-client` are excluded; clippy still compiles the full build with its tests on Linux. Settings are in `.config/nextest.toml` (profile `ci`).
+- **Rust tests** run with `cargo nextest` on the shipped programs: headless ax (`--no-default-features --features "ax-cli/replication ax-cli/admin ax-admin/embed-ui"`), ax-admin and the library crates, on Linux, macOS and Windows. `ax-web` and `ax-desktop-client` are excluded; clippy still compiles the full build with its tests on Linux. Settings are in `.config/nextest.toml` (profile `ci`).
 - **Release gate**: `release.yml` accepts a green CI run on main HEAD or on any commit with the same source tree. Run CI on a pull request branch that is up to date with main; after the merge the release can start without another CI run.
 - **Dependency Policy** runs only on pull requests that change a lockfile or manifest, a workflow or Dockerfile (PHP pins), or its own scripts. A website change to `site/package.json` or `site/package-lock.json` is a dependency change and still runs it.
 - **CodeQL** uses GitHub's default setup and scans every pull request and push, the site's JavaScript included.
@@ -271,7 +277,7 @@ Deploy `site/dist` to Netlify, Cloudflare Pages, or GitHub Pages.
 
 | Step | Command / action |
 |------|------------------|
-| Tests green | CI on the up-to-date PR branch (`cargo nextest run --workspace --exclude ax-web --exclude ax-desktop-client --no-default-features --features ax-cli/replication`) |
+| Tests green | CI on the up-to-date PR branch (`cargo nextest run --workspace --exclude ax-web --exclude ax-desktop-client --no-default-features --features "ax-cli/replication ax-cli/admin ax-admin/embed-ui"`) |
 | Release validated main | `gh workflow run release.yml --ref main`; it accepts CI on main HEAD or on a commit with the same tree |
 | Verify all 6 assets | `bash scripts/verify-release-assets.sh dist/` |
 | Verify GH + getax URLs | Each `https://getax.wenneker.io/releases/<tag>/ax-*` returns 200 |

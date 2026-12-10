@@ -83,14 +83,14 @@ jobs:
       - name: Run tests (nextest, test binaries in parallel)
         env:
           AX_TEST_UNIX_SOCKETS: "1"
-        run: cargo nextest run --locked --workspace --profile ci --exclude ax-web --exclude ax-desktop-client --no-default-features --features ax-cli/replication
+        run: cargo nextest run --locked --workspace --profile ci --exclude ax-web --exclude ax-desktop-client --no-default-features --features "ax-cli/replication ax-cli/admin ax-admin/embed-ui"
 
       - name: Doc tests
         if: matrix.os == 'ubuntu-latest'
         run: |
           cargo test --doc --locked --workspace \
             --exclude ax-web --exclude ax-desktop-client \
-            --no-default-features --features ax-cli/replication
+            --no-default-features --features "ax-cli/replication ax-cli/admin ax-admin/embed-ui"
 
   lint:
     needs: changes
@@ -164,7 +164,7 @@ jobs:
           shared-key: ci-headless
       - name: The headless feature set compiles on this system
         if: matrix.orchestration == 'with'
-        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration"
+        run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration admin"
       - name: It also compiles without replication
         if: matrix.orchestration == 'with'
         run: cargo check --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc orchestration"

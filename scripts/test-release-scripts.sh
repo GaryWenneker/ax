@@ -36,6 +36,17 @@ for b in win32-x64 win32-arm64; do
 done
 
 bash "$ROOT/scripts/package-migration-bundles.sh" "$DIST" >/dev/null || fail "packing migration bundles"
+# Without the interface archive of `ax admin` the release is incomplete.
+if bash "$ROOT/scripts/verify-release-assets.sh" "$DIST" >/dev/null 2>&1; then fail "a release without ax-admin-ui.tar.gz passed"; fi
+mkdir -p "$WORK/ui/assets"
+echo "<!doctype html>" > "$WORK/ui/index.html"
+echo "console.log(1)" > "$WORK/ui/assets/app.js"
+first="$(AX_DIST_DIR="$DIST" bash "$ROOT/scripts/package-admin-ui.sh" "$WORK/ui" 2>/dev/null | tail -n 1)" || fail "packing the interface archive"
+[[ "$first" =~ ^[0-9a-f]{64}$ ]] || fail "no SHA-256 for the interface archive: $first"
+touch "$WORK/ui/index.html"
+again="$(AX_DIST_DIR="$DIST" bash "$ROOT/scripts/package-admin-ui.sh" "$WORK/ui" 2>/dev/null | tail -n 1)"
+[[ "$first" == "$again" ]] || fail "the interface archive is not reproducible"
+echo "ok interface archive required and reproducible"
 bash "$ROOT/scripts/verify-release-assets.sh" "$DIST" >/dev/null || fail "verifying the release"
 names="$(python3 -c 'import sys, zipfile; print(" ".join(zipfile.ZipFile(sys.argv[1]).namelist()))' "$DIST/ax-win32-x64.zip")"
 [[ "$names" == "ax-win32-x64/ax.exe" ]] || fail "Windows migration bundle holds: $names"

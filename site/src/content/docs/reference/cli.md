@@ -1587,7 +1587,7 @@ ax neural export --out neural-feedback.json
 
 Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
-For a visual interface next to headless ax, use [`ax-admin`](#ax-admin).
+For a visual interface next to headless ax, use [`ax-admin`](#ax-admin), or [`ax admin`](#ax-admin-in-headless-ax) from headless ax itself.
 
 ### `ax web [path]`
 
@@ -2613,6 +2613,39 @@ ax-admin version
 | `version` | Print the version |
 
 `AX_ADMIN_HOME` selects the folder that holds `connections.json` (default `~/.ax-admin`).
+
+### `ax admin` (in headless ax)
+
+The same interface, served by headless ax itself: for a computer that has `ax` and may not run, or does not need, the separate program. A headless build made without the `admin` feature does not have the command. See [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax).
+
+```bash
+ax admin
+```
+
+```bash
+ax admin --port 0 --no-open
+```
+
+| Option or command | Meaning |
+|---|---|
+| `--port N` | Loopback port for the interface (default 7080; `0` picks a free port and prints it) |
+| `--no-open` | Do not open the browser |
+| `--verbose` | Log the interface's own debug diagnostics to standard error (default: warnings and errors). `AX_ADMIN_LOG` takes a full filter |
+| `ax admin connections` | List saved connections: name, address and kind of credential. Never keys |
+| `ax admin version` | Print the version of the interface in this `ax`, and the SHA-256 of the interface archive it was built for |
+
+It uses the same `AX_ADMIN_HOME` folder and the same key store as `ax-admin`.
+
+ax holds the server and not the pages. On the first start `ax admin` downloads `ax-admin-ui.tar.gz` of its own version from the GitHub release, checks its SHA-256 against the one fixed in the program, and keeps the pages in `ui/<version>/` under `AX_ADMIN_HOME`. Later starts need no network.
+
+| Variable | Meaning |
+|---|---|
+| `AX_ADMIN_UI_DIR` | Serve the interface from this folder (an unpacked `ax-admin-ui.tar.gz`) and download nothing |
+| `AX_ADMIN_UI_URL` | Download `ax-admin-ui.tar.gz` from this address instead of the GitHub release. The SHA-256 check stays |
+
+```bash
+AX_ADMIN_UI_DIR=~/ax-admin-ui ax admin --port 0 --no-open
+```
 
 ## `ax server sync`, `apply` and `run`
 

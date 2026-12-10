@@ -12,11 +12,17 @@ WORKDIR /build
 # `ax server` and the `ax_replication` tool. Pass
 # `--build-arg AX_FEATURES="mimalloc replication orchestration"` to keep every language.
 # `orchestration` adds agent orchestration (`ax agent`, `ax schedule`, `ax run`, ...,
-# and the `ax_orchestration` tool); leave it out for a build without it.
-ARG AX_FEATURES="minimal-grammars mimalloc replication orchestration"
+# and the `ax_orchestration` tool); leave it out for a build without it. `admin` adds
+# `ax admin`, the ax-admin interface served by ax itself. ax holds only the server:
+# it downloads the interface files (the release asset ax-admin-ui.tar.gz) on first
+# start and serves them only when their SHA-256 is AX_ADMIN_UI_SHA256 below. The
+# Release workflow passes the hash of the archive it publishes. Without it (a local
+# build) `ax admin` downloads nothing and asks for AX_ADMIN_UI_DIR.
+ARG AX_FEATURES="minimal-grammars mimalloc replication orchestration admin"
 # Fat LTO needs about 6 GB of RAM for the final link; `--build-arg AX_LTO=thin` fits in 4 GB
 # at the cost of a slightly larger binary.
 ARG AX_LTO=fat
+ARG AX_ADMIN_UI_SHA256=""
 # sqlite-vec 0.1.x uses the BSD u_intN_t names, which musl does not define.
 ENV CFLAGS="-Du_int8_t=uint8_t -Du_int16_t=uint16_t -Du_int64_t=uint64_t"
 COPY . .
@@ -24,6 +30,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target-slim \
     set -eu; \
     target="$(rustc -vV | sed -n 's/^host: //p')"; \
+    if [ -n "$AX_ADMIN_UI_SHA256" ]; then export AX_ADMIN_UI_SHA256; else unset AX_ADMIN_UI_SHA256; fi; \
     CARGO_TARGET_DIR=/build/target-slim CARGO_PROFILE_RELEASE_SLIM_LTO="$AX_LTO" \
         cargo build --locked -p ax-cli \
         --no-default-features --features "$AX_FEATURES" \
@@ -31,7 +38,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     install -D -m 0755 "/build/target-slim/$target/release-slim/ax" /out/ax; \
     file /out/ax; \
     file /out/ax | grep -q 'static'; \
-    /out/ax version
+    /out/ax version; \
+    case " $AX_FEATURES " in *" admin "*) /out/ax admin version; \
+        [ -z "${AX_ADMIN_UI_SHA256:-}" ] || /out/ax admin version | grep -q "sha256 $AX_ADMIN_UI_SHA256" ;; esac
 
 # Optional runtime with a shell and git (`ax diff`, `ax affected`, `ax ship` call git):
 #   docker build -f slim/Dockerfile --target ubuntu -t "ax-slim:$(git rev-parse --short HEAD)-ubuntu" .

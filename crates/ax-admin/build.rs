@@ -1,10 +1,17 @@
 //! Builds the browser UI (Vite) and stages it for embedding in the binary.
 //! `AX_SKIP_WEB_BUILD=1` skips npm and embeds whatever `web-ui/dist` holds, or
-//! a placeholder page when it holds nothing.
+//! a placeholder page when it holds nothing. A release build (`release`,
+//! `release-slim`) refuses the placeholder, so no published program ships
+//! without its interface; `AX_ADMIN_ALLOW_PLACEHOLDER=1` lifts that for a
+//! local release build that never serves the interface.
 use std::path::Path;
 use std::process::Command;
 
 fn main() {
+    // Without the interface in the program there is nothing to build or stage.
+    if std::env::var_os("CARGO_FEATURE_EMBED_UI").is_none() {
+        return;
+    }
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
     let web_ui = Path::new(&manifest).join("web-ui");
     let dist = web_ui.join("dist");
@@ -25,6 +32,7 @@ fn main() {
         println!("cargo:rerun-if-changed=../ax-web/web-ui/{path}");
     }
     println!("cargo:rerun-if-env-changed=AX_SKIP_WEB_BUILD");
+    println!("cargo:rerun-if-env-changed=AX_ADMIN_ALLOW_PLACEHOLDER");
 
     if std::env::var("AX_SKIP_WEB_BUILD").is_err() {
         let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
@@ -59,6 +67,13 @@ fn main() {
     if dist.join("index.html").is_file() {
         copy_dir(&dist, &out);
     } else {
+        // Cargo sets PROFILE to `release` for every profile that inherits it.
+        let release = std::env::var("PROFILE").as_deref() == Ok("release");
+        if release && std::env::var_os("AX_ADMIN_ALLOW_PLACEHOLDER").is_none() {
+            panic!(
+                "ax-admin: a release build needs the built interface, and web-ui/dist/index.html is missing. Run `npm ci && npm run build` in crates/ax-admin/web-ui, or build without AX_SKIP_WEB_BUILD. AX_ADMIN_ALLOW_PLACEHOLDER=1 embeds the placeholder page anyway."
+            );
+        }
         std::fs::write(
             out.join("index.html"),
             "<!doctype html><html lang=\"en\"><head><meta charset=\"UTF-8\"><title>ax-admin</title></head><body><p>ax-admin was built without its UI. Run <code>npm run build</code> in crates/ax-admin/web-ui and rebuild.</p></body></html>\n",

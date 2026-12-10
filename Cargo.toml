@@ -96,6 +96,7 @@ ax-core = { path = "crates/ax-core" }
 # built without `orchestration` links no orchestration crate (SPEC-12 V8).
 ax-mcp = { path = "crates/ax-mcp", default-features = false }
 ax-remote-client = { path = "crates/ax-remote-client" }
+ax-admin = { path = "crates/ax-admin", default-features = false }
 ax-replication-setup = { path = "crates/ax-replication-setup" }
 ax-memory = { path = "crates/ax-memory" }
 ax-offline = { path = "crates/ax-offline" }

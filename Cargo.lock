@@ -617,6 +617,7 @@ dependencies = [
 name = "ax-cli"
 version = "2026.5.0"
 dependencies = [
+ "ax-admin",
  "ax-agent",
  "ax-context",
  "ax-core",

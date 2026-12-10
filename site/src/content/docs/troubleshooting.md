@@ -143,6 +143,25 @@ $env:AX_SLIM_INSTALL_DIR = 'C:\Tools\ax'; irm https://getax.wenneker.io/install-
 
 The installed program is left as it was when the check fails.
 
+When `ax.exe` runs and only `ax-admin.exe` is refused, also after you put it in the folder where `ax.exe` works, policy allows programs one by one and `ax-admin.exe` is not on its list. Start the interface from ax instead; it needs no second program:
+
+```powershell
+ax admin
+```
+
+See [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax).
+
+### `ax admin` cannot download the interface
+
+`ax admin` downloads its pages once, on the first start, from the GitHub release of its own version. When that fails it names the address it tried. Behind a proxy, set `HTTPS_PROXY`; `github.com` and `release-assets.githubusercontent.com` must be reachable. Without access, download `ax-admin-ui.tar.gz` on another computer, unpack it and point `AX_ADMIN_UI_DIR` at the folder:
+
+```powershell
+$env:AX_ADMIN_UI_DIR = "$env:LOCALAPPDATA\ax-admin-ui"
+ax admin
+```
+
+"is not the one this ax was built for" means the downloaded file has another SHA-256 than the one fixed in your `ax`: a proxy changed it, or the address serves the archive of another version. ax unpacks nothing then. See [Without a download](/guides/remote-admin/#without-a-download).
+
 The full ax's own `ax upgrade` on Windows can stop with "park current install: Access is denied" while an agent or `ax web` still runs it from `%LOCALAPPDATA%\ax\current`. Run `install-slim.ps1` instead: it stops those programs, removes that folder and installs headless ax.
 
 ## Windows: `ax` is installed but not found

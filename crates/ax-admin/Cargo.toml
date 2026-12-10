@@ -8,6 +8,14 @@ description = "Standalone admin application for a remote Ax, connected through i
 [[bin]]
 name = "ax-admin"
 path = "src/main.rs"
+required-features = ["embed-ui"]
+
+[features]
+default = ["embed-ui"]
+## Builds the browser interface (crates/ax-admin/web-ui, needs Node.js) and embeds it in
+## the program. The standalone ax-admin always has it. The headless ax leaves it out:
+## `ax admin` serves the interface from a folder it downloads and verifies.
+embed-ui = ["dep:include_dir"]
 
 [dependencies]
 ax-remote-client = { workspace = true }
@@ -21,7 +29,7 @@ clap = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 axum = "0.8"
-include_dir = "0.7"
+include_dir = { version = "0.7", optional = true }
 url = "2"
 subtle = "2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
