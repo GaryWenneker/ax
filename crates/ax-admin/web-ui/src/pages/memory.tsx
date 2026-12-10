@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { Tool } from '../api';
 import { callTool } from '../api';
+import { ScrollEnd, useMorePages } from '../ui/InfiniteScroll';
 import { useActiveConnection } from '../activeConnection';
 import { bulkMessage, confirmList, countOf, needing, runBulk, type BulkOutcome } from '../bulkModel';
 import Badge from '../components/Badge';
@@ -297,7 +298,10 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
                 <MemoryChunk key={i} index={i} args={{ ...baseArgs, offset: i * PAGE }} selected={nav.item} onSelect={(id) => { firstRow.stop(); nav.setItem(id); }} canToggle={canWrite} onToggle={toggle} onRows={report} onMove={move} reachable={!onScreen.some((m) => m.id === nav.item)} picking={canWrite ? picking : null} busy={progress !== null} session={session} sessionName={links.label} onSession={scope} />
               ))}
               {pages * PAGE < firstPage.total && (
-                <li className="list-more"><button type="button" className="btn btn-secondary btn-sm" onClick={() => setPages((p) => p + 1)}>Show {Math.min(PAGE, firstPage.total - pages * PAGE)} more</button></li>
+                <li className="list-more" role="presentation">
+                  {/* The next rows are asked for once the last ones have arrived. */}
+                  <ScrollEnd what="memories" more loading={loaded[pages - 1] === undefined} onMore={() => setPages((p) => p + 1)} />
+                </li>
               )}
             </ul>
             </>
@@ -619,7 +623,21 @@ function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: 
   const nav = useNavigation();
   const links = useSessionLinks(pages, { titles: false });
   const list = useQuery('ax_sessions', SESSIONS_ARGS, { maxAgeMs: 15_000, refreshMs: 30_000 });
-  const { total, activeToday, sessions } = useMemo(() => sessionListFrom(list.result?.structuredContent), [list.result]);
+  const { total, activeToday, sessions: newest } = useMemo(() => sessionListFrom(list.result?.structuredContent), [list.result]);
+  // The sessions after the first ones come as the list is scrolled.
+  const connection = useActiveConnection();
+  const older = useMorePages<SessionSummary, number>('sessions', newest.length < total ? newest.length : null, async (offset) => {
+    const result = await callTool(connection.id, 'ax_sessions', { ...SESSIONS_ARGS, offset });
+    if (result.isError) throw new Error(result.text || 'The environment refused the call');
+    const page = sessionListFrom(result.structuredContent);
+    const end = offset + page.sessions.length;
+    return { rows: page.sessions, next: page.sessions.length > 0 && end < page.total ? end : null };
+  });
+  const sessions = useMemo(() => {
+    if (older.rows.length === 0) return newest;
+    const seen = new Set<string>();
+    return [...newest, ...older.rows].filter((s) => !seen.has(s.id) && Boolean(seen.add(s.id)));
+  }, [newest, older.rows]);
   const [text, setText] = usePersistentState('sessions:text', '');
   const [status, setStatus] = usePersistentState<'' | SessionStatus>('sessions:status', '');
   const shown = useMemo(() => {
@@ -665,6 +683,11 @@ function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: 
               {shown.map((s, index) => (
                 <SessionRow key={s.id} session={s} index={index} selected={nav.item === s.id} onSelect={() => nav.setItem(s.id)} />
               ))}
+              {(older.more || older.loading || older.error !== null) && (
+                <li className="list-more" role="presentation">
+                  <ScrollEnd what="sessions" more={older.more} loading={older.loading} error={older.error} onMore={older.loadMore} />
+                </li>
+              )}
             </ul>
           )}
         </PageCard>

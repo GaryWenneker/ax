@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import Badge from '../components/Badge';
 import ToolResultView from '../components/ToolResult';
 import { compact } from '../logModel';
 import { ago } from '../memoryModel';
 import {
-  ancestors, buildTree, fileIcon, fileSymbolsFrom, filesFrom, filterFiles, languageCounts, languageSlot, visibleRows,
+  FILES_TABLE_ARGS, ancestors, buildTree, fileIcon, fileSymbolsFrom, filesFrom, filterFiles, languageCounts, languageSlot, rowWindow, visibleRows,
   type IndexedFile, type TreeRow,
 } from '../filesModel';
 import { bytes } from '../statsModel';
@@ -15,7 +15,8 @@ import { useFirstRow } from '../useFirstRow';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/environment.css';
 
-const NO_ARGS = {};
+/** The height of one tree row until the first one is measured (its CSS min-height). */
+const ROW_HEIGHT = 30;
 /** Past this many matches a filter no longer opens every folder by itself. */
 const AUTO_OPEN_LIMIT = 400;
 
@@ -31,7 +32,7 @@ function LanguageDot({ language }: { language: string }) {
 /** The indexed files as a folder tree, with the details of the chosen file. */
 export function FilesPage() {
   const showRaw = useModeAllows('hardcore');
-  const query = useQuery('ax_files', NO_ARGS, { maxAgeMs: 15_000, refreshMs: 60_000 });
+  const query = useQuery('ax_files', FILES_TABLE_ARGS as Record<string, unknown>, { maxAgeMs: 15_000, refreshMs: 60_000 });
   const files = useMemo(() => (query.result ? filesFrom(query.result.structuredContent) : null), [query.result]);
   const [filter, setFilter] = useState('');
   const [language, setLanguage] = useState('');
@@ -53,7 +54,25 @@ export function FilesPage() {
     issues: (files ?? []).filter((f) => f.issues.length > 0).length,
     newest: Math.max(0, ...(files ?? []).map((f) => f.indexedAt ?? 0)) || null,
   }), [files]);
-  const current = files?.find((f) => f.path === selected) ?? null;
+  const current = useMemo(() => files?.find((f) => f.path === selected) ?? null, [files, selected]);
+
+  // A long tree (every folder open) shows only the rows on screen.
+  const [view, setView] = useState({ top: 0, height: 600, row: ROW_HEIGHT });
+  const shown = useMemo(() => rowWindow(rows.length, view.row, view.top, view.height), [rows.length, view]);
+  const windowed = shown.end - shown.start < rows.length;
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return undefined;
+    const read = () => {
+      const row = list.querySelector<HTMLElement>('.env-tree-row')?.getBoundingClientRect().height || ROW_HEIGHT;
+      setView((old) => (old.top === list.scrollTop && old.height === list.clientHeight && old.row === row ? old : { top: list.scrollTop, height: list.clientHeight, row }));
+    };
+    read();
+    list.addEventListener('scroll', read, { passive: true });
+    const resize = new ResizeObserver(read);
+    resize.observe(list);
+    return () => { list.removeEventListener('scroll', read); resize.disconnect(); };
+  }, [rows.length]);
 
   // Arriving with no file open shows the first file in tree order; the effect below opens its folders.
   const firstFile = useMemo(() => visibleRows(tree, open, true).find((row) => row.node.kind === 'file')?.node.path ?? null, [tree, open]);
@@ -75,9 +94,17 @@ export function FilesPage() {
       return want ? [...old, path] : old.filter((p) => p !== path);
     });
   };
-  const focusRow = (path: string) => {
+  const focusRow = (path: string, index: number) => {
     setFocused(path);
-    window.requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`)?.focus());
+    const list = listRef.current;
+    const find = () => list?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`);
+    if (list && windowed && !find()) {
+      // The row is not on screen: bring it there, then focus it once it is drawn.
+      list.scrollTop = Math.max(0, index * view.row - list.clientHeight / 2);
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => find()?.focus()));
+      return;
+    }
+    window.requestAnimationFrame(() => find()?.focus());
   };
   const choose = (row: TreeRow) => {
     setFocused(row.node.path);
@@ -93,8 +120,9 @@ export function FilesPage() {
     const row = rows[index];
     if (!row) return;
     const move = (to: number) => {
-      const next = rows[Math.max(0, Math.min(rows.length - 1, to))];
-      if (next) focusRow(next.node.path);
+      const at = Math.max(0, Math.min(rows.length - 1, to));
+      const next = rows[at];
+      if (next) focusRow(next.node.path, at);
     };
     switch (event.key) {
       case 'ArrowDown': event.preventDefault(); move(index + 1); break;
@@ -184,13 +212,15 @@ export function FilesPage() {
             ) : (
               <ul
                 ref={listRef}
-                className={`policy-list env-tree${query.refreshing ? ' env-tree--stale' : ''}`}
+                className={`policy-list env-tree${query.refreshing ? ' env-tree--stale' : ''}${windowed ? ' env-tree--windowed' : ''}`}
                 role="tree"
                 aria-label="Files"
                 data-testid="tool-result"
                 data-outcome={query.result?.isError ? 'error' : 'ok'}
               >
-                {rows.map((row, index) => {
+                {shown.before > 0 && <li role="presentation" aria-hidden="true" style={{ height: shown.before }} />}
+                {rows.slice(shown.start, shown.end).map((row, offset) => {
+                  const index = shown.start + offset;
                   const { node } = row;
                   const isDir = node.kind === 'dir';
                   return (
@@ -229,6 +259,7 @@ export function FilesPage() {
                     </li>
                   );
                 })}
+                {shown.after > 0 && <li role="presentation" aria-hidden="true" style={{ height: shown.after }} />}
               </ul>
             )}
           </div>

@@ -39,20 +39,20 @@ export interface IndexedFile {
 
 const normalise = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/');
 
+const issuesFrom = (list: unknown[]): ExtractionIssue[] => list.map(fields).map((e) => ({
+  message: str(e.message),
+  line: num(e.line),
+  column: num(e.column),
+  severity: str(e.severity) || 'error',
+  code: str(e.code),
+})).filter((e) => e.message);
+
 function fileFrom(v: unknown): IndexedFile | null {
   const f = typeof v === 'string' ? { path: v } : fields(v);
   const path = normalise(str(pick(f, 'path', 'filePath', 'file_path')));
   if (!path) return null;
   const cut = path.lastIndexOf('/');
-  const issues = Array.isArray(f.errors)
-    ? f.errors.map(fields).map((e) => ({
-        message: str(e.message),
-        line: num(e.line),
-        column: num(e.column),
-        severity: str(e.severity) || 'error',
-        code: str(e.code),
-      })).filter((e) => e.message)
-    : [];
+  const issues = Array.isArray(f.errors) ? issuesFrom(f.errors) : [];
   return {
     path,
     name: cut === -1 ? path : path.slice(cut + 1),
@@ -67,8 +67,53 @@ function fileFrom(v: unknown): IndexedFile | null {
   };
 }
 
-/** `ax_files`: `{ files: FileRecord[] }`, a bare array, or null when neither is there. Sorted by path. */
+const byPath = new Intl.Collator();
+
+/** The arguments that ask for the whole list as one compact table; an older server ignores them and sends the plain list. */
+export const FILES_TABLE_ARGS: Readonly<Record<string, unknown>> = Object.freeze({ action: 'table' });
+
+/**
+ * `ax_files` with `action: "table"`: `{ dirs, languages, rows, errors }`, where a
+ * row is `[dir, name, language, size, nodeCount, modifiedAt, indexedAt, contentHash]`
+ * and `dir` and `language` are positions in the two lists. Null when it is not a table.
+ */
+function filesFromTable(structured: unknown): IndexedFile[] | null {
+  const f = fields(structured);
+  if (!Array.isArray(f.rows) || !Array.isArray(f.dirs)) return null;
+  const dirs = f.dirs.map((d) => normalise(str(d)).replace(/\/$/, ''));
+  const languages = Array.isArray(f.languages) ? f.languages.map(str) : [];
+  const errors = fields(f.errors);
+  const seen = new Set<string>();
+  const out: IndexedFile[] = [];
+  f.rows.forEach((row: unknown, index: number) => {
+    if (!Array.isArray(row)) return;
+    const name = str(row[1]);
+    const dir = dirs[num(row[0]) ?? -1];
+    if (!name || dir === undefined) return;
+    const path = dir ? `${dir}/${name}` : name;
+    if (seen.has(path)) return;
+    seen.add(path);
+    const problems = errors[String(index)];
+    out.push({
+      path,
+      name,
+      dir,
+      language: languages[num(row[2]) ?? -1] || 'unknown',
+      size: num(row[3]),
+      modifiedAt: millis(row[5]),
+      indexedAt: millis(row[6]),
+      nodeCount: num(row[4]),
+      contentHash: str(row[7]),
+      issues: Array.isArray(problems) ? issuesFrom(problems) : [],
+    });
+  });
+  return out.sort((a, b) => byPath.compare(a.path, b.path));
+}
+
+/** `ax_files`: the compact table, `{ files: FileRecord[] }`, a bare array, or null when none is there. Sorted by path. */
 export function filesFrom(structured: unknown): IndexedFile[] | null {
+  const table = filesFromTable(structured);
+  if (table) return table;
   const list = Array.isArray(structured) ? structured : fields(structured).files;
   if (!Array.isArray(list)) return null;
   const seen = new Set<string>();
@@ -80,7 +125,7 @@ export function filesFrom(structured: unknown): IndexedFile[] | null {
       out.push(file);
     }
   }
-  return out.sort((a, b) => a.path.localeCompare(b.path));
+  return out.sort((a, b) => byPath.compare(a.path, b.path));
 }
 
 /** Files whose path holds every word of `query` (any order, any case). */
@@ -146,7 +191,7 @@ export function buildTree(files: readonly IndexedFile[]): TreeNode {
       }
       return c;
     });
-    node.children.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1));
+    node.children.sort((a, b) => (a.kind === b.kind ? byPath.compare(a.name, b.name) : a.kind === 'dir' ? -1 : 1));
     node.fileCount = 0;
     node.nodeCount = 0;
     node.size = 0;
@@ -261,4 +306,25 @@ export function fileSymbolsFrom(structured: unknown, path: string): FileSymbol[]
     }))
     .filter((s) => s.name && (!s.filePath || s.filePath === want || s.filePath.endsWith(`/${want}`) || want.endsWith(`/${s.filePath}`)))
     .sort((a, b) => (a.line ?? 0) - (b.line ?? 0) || a.name.localeCompare(b.name));
+}
+
+/** The rows of a long list that are on screen: `[start, end)` and the space the others would take. */
+export interface RowWindow {
+  start: number;
+  end: number;
+  before: number;
+  after: number;
+}
+
+/** Below this many rows a list shows them all. */
+export const WINDOW_FROM_ROWS = 200;
+
+/** Which of `count` rows of `rowHeight` to show for a list scrolled to `scrollTop` in a view of `viewHeight`, with `overscan` rows around it. */
+export function rowWindow(count: number, rowHeight: number, scrollTop: number, viewHeight: number, overscan = 12): RowWindow {
+  if (count < WINDOW_FROM_ROWS || rowHeight <= 0) return { start: 0, end: count, before: 0, after: 0 };
+  const first = Math.floor(Math.max(0, scrollTop) / rowHeight);
+  const shown = Math.ceil(Math.max(viewHeight, rowHeight) / rowHeight);
+  const start = Math.max(0, Math.min(count, first) - overscan);
+  const end = Math.min(count, first + shown + overscan);
+  return { start, end, before: start * rowHeight, after: (count - end) * rowHeight };
 }

@@ -442,6 +442,10 @@ kbd {
 .memory-row .policy-row-title { font-weight: 500; }
 .memory-age { color: var(--text-dim); font-size: 11px; white-space: nowrap; }
 .list-more { display: flex; justify-content: center; padding: 10px; }
+/* The end of a list that grows while it is scrolled. */
+.scroll-end { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 44px; padding: 8px 10px; }
+.scroll-end-error { color: var(--danger); font-size: var(--fs-sm); }
+.list-more > .scroll-end { padding: 0; flex: 1; }
 .session-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--border-hi); }
 .session-dot--live { background: var(--accent); box-shadow: 0 0 10px var(--accent); animation: pulse-dot 2s infinite; }
 .session-body { display: flex; flex-direction: column; gap: 18px; }

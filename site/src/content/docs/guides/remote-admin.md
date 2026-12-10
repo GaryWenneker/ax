@@ -437,6 +437,8 @@ Files:
 
 ![ax-admin Files: the indexed files as a tree with details per file](/screenshots/ax-admin-page-code-files.png)
 
+A long list never has pages to turn. The Call log, the Vault, Sessions and every table (runs, events, audit trail) show their newest rows first and read the next ones when the end of the list is scrolled into view; **Show more** at the end does the same from the keyboard, and a read that failed stays visible with **Try again**. The Files page reads the whole file list in one call (`ax_files` with `action: "table"`) and draws only the rows on screen, so a project of more than ten thousand files opens at once, also with every folder open.
+
 **Reference**
 
 Vault:

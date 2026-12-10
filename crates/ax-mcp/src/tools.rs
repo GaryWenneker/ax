@@ -491,6 +491,14 @@ impl ToolHandler {
                     ax_utils::paths::home_dir().as_deref(),
                 ))
             }
+            "ax_files" if params.get("action").and_then(|v| v.as_str()) == Some("table") => {
+                let files = ax
+                    .queries()
+                    .get_all_files()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(files_table(&files))
+            }
             "ax_files" => {
                 let files = ax
                     .queries()
@@ -841,6 +849,72 @@ fn config_exclude_patterns(path: &Path, pointer: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// `ax_files action=table`: every indexed file as one compact table, for a page
+/// that shows the whole list. Folders and languages are named once and each row
+/// refers to them by position, so the answer is a fraction of the plain list and
+/// its short text keeps it out of the context cache: a client reads it in one call.
+fn files_table(files: &[ax_types::FileRecord]) -> Value {
+    use std::collections::HashMap;
+    let mut dirs: Vec<String> = Vec::new();
+    let mut dir_at: HashMap<String, usize> = HashMap::new();
+    let mut languages: Vec<Value> = Vec::new();
+    let mut language_at: HashMap<String, usize> = HashMap::new();
+    let mut rows = Vec::with_capacity(files.len());
+    let mut errors = serde_json::Map::new();
+    for (index, file) in files.iter().enumerate() {
+        let path = file.path.replace('\\', "/");
+        let (dir, name) = match path.rfind('/') {
+            Some(cut) => (&path[..cut], &path[cut + 1..]),
+            None => ("", path.as_str()),
+        };
+        let dir_index = match dir_at.get(dir) {
+            Some(at) => *at,
+            None => {
+                dirs.push(dir.to_string());
+                dir_at.insert(dir.to_string(), dirs.len() - 1);
+                dirs.len() - 1
+            }
+        };
+        let language = serde_json::to_value(file.language).unwrap_or(Value::Null);
+        let language_key = language.as_str().unwrap_or("unknown").to_string();
+        let language_index = match language_at.get(&language_key) {
+            Some(at) => *at,
+            None => {
+                languages.push(Value::String(language_key.clone()));
+                language_at.insert(language_key, languages.len() - 1);
+                languages.len() - 1
+            }
+        };
+        let hash: String = file.content_hash.chars().take(16).collect();
+        rows.push(json!([
+            dir_index,
+            name,
+            language_index,
+            file.size,
+            file.node_count,
+            file.modified_at,
+            file.indexed_at,
+            hash,
+        ]));
+        if let Some(list) = file.errors.as_ref().filter(|list| !list.is_empty()) {
+            errors.insert(index.to_string(), json!(list));
+        }
+    }
+    json!({
+        "text": format!(
+            "{} indexed files in {} folders, {} with parser problems",
+            files.len(),
+            dirs.len(),
+            errors.len(),
+        ),
+        "columns": ["dir", "name", "language", "size", "nodeCount", "modifiedAt", "indexedAt", "contentHash"],
+        "dirs": dirs,
+        "languages": languages,
+        "rows": rows,
+        "errors": errors,
+    })
 }
 
 /// `ax_files action=exclusions`: what the index scan leaves out and why. Read-only;
@@ -6452,6 +6526,54 @@ mod tests {
 
     /// A typo in `CORE_TOOLS` would silently advertise nothing. Pin every core
     /// name to a tool that actually exists in the catalog.
+    #[test]
+    fn files_table_names_folders_and_languages_once() {
+        let file = |path: &str, language, errors| ax_types::FileRecord {
+            path: path.to_string(),
+            content_hash: "0123456789abcdef0123456789abcdef".to_string(),
+            language,
+            size: 10,
+            modified_at: 1,
+            indexed_at: 2,
+            node_count: 3,
+            errors,
+        };
+        let problem = ax_types::ExtractionError {
+            message: "bad".to_string(),
+            file_path: None,
+            line: Some(4),
+            column: None,
+            severity: ax_types::ExtractionSeverity::Error,
+            code: None,
+        };
+        let v = files_table(&[
+            file("src/a.rs", ax_types::Language::Rust, None),
+            file("src\\b.rs", ax_types::Language::Rust, Some(vec![problem])),
+            file("top.ts", ax_types::Language::Typescript, Some(vec![])),
+        ]);
+        assert_eq!(v["dirs"], json!(["src", ""]));
+        assert_eq!(v["languages"], json!(["rust", "typescript"]));
+        assert_eq!(
+            v["rows"][0],
+            json!([0, "a.rs", 0, 10, 3, 1, 2, "0123456789abcdef"])
+        );
+        assert_eq!(v["rows"][1][1], "b.rs");
+        assert_eq!(
+            v["rows"][2],
+            json!([1, "top.ts", 1, 10, 3, 1, 2, "0123456789abcdef"])
+        );
+        assert_eq!(v["errors"]["1"][0]["message"], "bad");
+        assert!(v["errors"].get("2").is_none());
+        assert_eq!(
+            v["columns"].as_array().unwrap().len(),
+            v["rows"][0].as_array().unwrap().len()
+        );
+        assert!(v["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("3 indexed files in 2 folders, 1 with"));
+    }
+
     #[test]
     fn exclusions_report_lists_sources_with_their_file() {
         let dir = std::env::temp_dir().join(format!("ax-exclusions-{}", std::process::id()));

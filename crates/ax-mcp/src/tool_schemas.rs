@@ -429,7 +429,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 }
             }
         }),
-        json!({ "name": "ax_files", "description": "Project file listing; action=exclusions lists what the index scan leaves out (built-in folders, ax.json exclude, git ignore files)", "inputSchema": { "type": "object", "properties": { "action": { "type": "string", "enum": ["list", "exclusions"], "description": "list (default): indexed files; exclusions: folders and patterns excluded from the index" } } } }),
+        json!({ "name": "ax_files", "description": "Project file listing; action=table returns every file as one compact table; action=exclusions lists what the index scan leaves out (built-in folders, ax.json exclude, git ignore files)", "inputSchema": { "type": "object", "properties": { "action": { "type": "string", "enum": ["list", "table", "exclusions"], "description": "list (default): indexed files; table: all files in one structured answer (folders and languages named once, rows refer to them by position), for a page that shows the whole list; exclusions: folders and patterns excluded from the index" } } } }),
         json!({ "name": "ax_context", "description": "Build task context", "inputSchema": { "type": "object", "properties": { "task": { "type": "string" } }, "required": ["task"] } }),
         json!({
             "name": "ax_durable",

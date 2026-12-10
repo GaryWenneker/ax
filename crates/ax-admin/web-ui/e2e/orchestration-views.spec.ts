@@ -2922,7 +2922,12 @@ test('11-D: a run outside the newest hundred is found by state and date; its det
     const table = page.getByRole('table', { name: 'Runs' });
     await expect(table).toBeVisible();
     // The newest hundred came; older ones are read with the cursor, not filtered in the browser.
-    await expect(page.getByRole('main').getByRole('button', { name: 'Load older runs' })).toBeVisible();
+    // Scrolling to the end of the table shows the loaded runs, then asks the server for the older ones.
+    await expect(table.getByRole('row')).toHaveCount(26);
+    await expect(async () => {
+      await page.getByRole('main').getByTestId('scroll-end').scrollIntoViewIfNeeded();
+      expect(await table.getByRole('row').count()).toBeGreaterThan(101);
+    }).toPass({ timeout: 30_000 });
     const filters = page.getByRole('form', { name: 'Run filters' });
     // A From after the To is said and cannot be applied.
     await filters.getByLabel('From (UTC date)').fill('2026-02-02');
@@ -2935,7 +2940,7 @@ test('11-D: a run outside the newest hundred is found by state and date; its det
     await filters.getByLabel('To (UTC date)').fill(day);
     await filters.getByRole('button', { name: 'Apply filters' }).click();
     await expect(table.getByRole('row')).toHaveCount(2);
-    await expect(page.getByRole('main').getByRole('button', { name: 'Load older runs' })).toHaveCount(0);
+    await expect(page.getByRole('main').getByTestId('scroll-end')).toHaveCount(0);
     // The CLI finds the same run with the same filters.
     const cli = JSON.parse(ax('run', 'list', '--state', 'completed', '--from', day, '--to', day, '--json')) as { id: string }[];
     expect(cli.map((run) => run.id)).toEqual([target.id]);
