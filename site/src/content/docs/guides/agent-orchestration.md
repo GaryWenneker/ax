@@ -222,6 +222,7 @@ Everything ax does with a vendor goes through one adapter with twelve operations
 
 ```bash
 ax agent run reviewer --prompt "Review the last commit"
+ax agent run reviewer --prompt "Review the last commit" --workspace ../review-run --base 3f1063eb  # in its own kept worktree
 ax run list
 ax run show <run-id>
 ax run logs <run-id> --follow

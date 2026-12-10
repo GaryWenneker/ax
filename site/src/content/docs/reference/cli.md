@@ -2429,6 +2429,14 @@ ax agent install website-maintainer --id site-bot  # under a chosen id
 ax agent run reviewer --prompt "Review the last commit"
 ```
 
+`ax agent run <id> --workspace DIR` runs the agent in a folder you name instead of the project folder: ax makes `DIR` a Git worktree of the project, at `--base <commit>` or at the project's head, and keeps it after the run, so the result can be read and compared there. `DIR` must be new or empty, the base must be a commit of this repository, and a project without Git is refused; in each case the run ends `failed` with the reason and nothing is written to `DIR`. `--context none` gives the run the prompt alone; `--context latest` (the default) adds the ax context of today's policy and memory. Both options need a run that executes here, so they do not go with `--no-wait`. A run starts the agent's runtime and is billed by it.
+
+![ax agent run --help with the workspace, base and context options](/screenshots/cli-agent-run.png)
+
+```bash
+ax agent run reviewer --prompt "Review the last commit" --workspace ../review-run --base 3f1063eb
+```
+
 A project agent is the policy file `.agents/agents/<id>.md`; these commands write that file. `validate` makes every check of a save (references, the parent chain, narrowing) and names an unknown key with its section (`permissions.colour`). `preview` shows an agent, or a definition file that is not stored, as it would run: the merged fields and the layers that set each one (`origins`), the context built for `--prompt` by the function a run uses, each restriction with whether the vendor enforces it, the cost bound the queue would reserve, and what keeps a run from starting. It runs nothing and checks no sign-in. `ax agent sync --vendor claude` runs policy export, the one writer of `.claude/agents`. `ax agent migrate` moves agents that an older build kept in its own tables into policy files: `--dry-run` lists each agent as `imported`, `merged` or `conflict` and writes nothing, a run writes a backup to `.ax/backups/` first, and `--rollback` restores the last backup. `--json` prints the report.
 
 ### `ax schedule`
