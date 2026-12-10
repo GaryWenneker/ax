@@ -1587,7 +1587,7 @@ ax neural export --out neural-feedback.json
 
 Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
-For a visual interface next to headless ax, use [`ax-admin`](#ax-admin).
+For a visual interface next to headless ax, use [`ax-admin`](#ax-admin), or [`ax admin`](#ax-admin-in-headless-ax) from headless ax itself.
 
 ### `ax web [path]`
 
@@ -2613,6 +2613,28 @@ ax-admin version
 | `version` | Print the version |
 
 `AX_ADMIN_HOME` selects the folder that holds `connections.json` (default `~/.ax-admin`).
+
+### `ax admin` (in headless ax)
+
+The same interface, served by headless ax itself: for a computer that has `ax` and may not run, or does not need, the separate program. A headless build made without the `admin` feature does not have the command. See [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax).
+
+```bash
+ax admin
+```
+
+```bash
+ax admin --port 0 --no-open
+```
+
+| Option or command | Meaning |
+|---|---|
+| `--port N` | Loopback port for the interface (default 7080; `0` picks a free port and prints it) |
+| `--no-open` | Do not open the browser |
+| `--verbose` | Log the interface's own debug diagnostics to standard error (default: warnings and errors). `AX_ADMIN_LOG` takes a full filter |
+| `ax admin connections` | List saved connections: name, address and kind of credential. Never keys |
+| `ax admin version` | Print the version of the interface in this `ax` |
+
+It uses the same `AX_ADMIN_HOME` folder and the same key store as `ax-admin`.
 
 ## `ax server sync`, `apply` and `run`
 

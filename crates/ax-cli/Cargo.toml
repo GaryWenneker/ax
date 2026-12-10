@@ -11,7 +11,7 @@ path = "src/main.rs"
 [features]
 ## The full distribution. A headless build (see `slim/`) uses `--no-default-features` and
 ## names its features, `orchestration` among them.
-default = ["web", "desktop", "self-update", "orchestration"]
+default = ["web", "desktop", "self-update", "orchestration", "admin"]
 ## `ax web`, `ax share`, `ax ship --watch` (embedded Command Center). Brings replication with it.
 web = ["dep:ax-web", "replication"]
 ## `ax server` and the `ax_replication` tool: this Ax as a replication Primary or Replica.
@@ -22,6 +22,11 @@ replication = ["dep:ax-replication-setup", "ax-mcp/replication"]
 ## orchestration of the remote server. On by default and in the headless build
 ## (see `slim/`); without it no orchestration crate is linked.
 orchestration = ["dep:ax-orchestrator", "ax-mcp/orchestration"]
+## `ax admin`: the ax-admin interface for a remote Ax, served by this program. On by
+## default and in the headless build (see `slim/`), for a computer that may run `ax`
+## and refuses a separate `ax-admin`. Building it needs Node.js for the interface
+## (see crates/ax-admin/build.rs).
+admin = ["dep:ax-admin"]
 ## `ax desktop` native Command Center (wgpu/egui).
 desktop = ["web", "dep:ax-desktop-client"]
 ## `ax upgrade` and the post-command update notice.
@@ -62,6 +67,7 @@ ax-installer = { workspace = true }
 ax-agent = { workspace = true }
 ax-pi = { workspace = true }
 ax-orchestrator = { workspace = true, optional = true }
+ax-admin = { workspace = true, optional = true }
 serde_yaml = { workspace = true }
 ax-lsp = { workspace = true }
 ax-docs-catalog = { workspace = true }

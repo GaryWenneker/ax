@@ -4,12 +4,14 @@
 #   slim/build.sh                 # static Linux binary, native arch of the container engine
 #   slim/build.sh linux/amd64     # explicit platform (emulated when not native)
 #   slim/build.sh native          # this machine's own system with cargo (macOS, Linux, WSL2)
-#   AX_FEATURES="mimalloc replication orchestration" slim/build.sh   # keep all tree-sitter grammars
-#   AX_FEATURES="minimal-grammars mimalloc replication" slim/build.sh   # without agent orchestration
+#   AX_FEATURES="mimalloc replication orchestration admin" slim/build.sh   # keep all tree-sitter grammars
+#   AX_FEATURES="minimal-grammars mimalloc replication admin" slim/build.sh   # without agent orchestration
+#   AX_FEATURES="minimal-grammars mimalloc replication orchestration" slim/build.sh   # without `ax admin` (no Node.js needed)
 #   AX_LTO=thin slim/build.sh     # less memory for the final link
 #
 # The Linux builds use docker (BuildKit) or podman, whichever is installed, and write
-# slim/dist/ax-linux-<arch>. `native` needs Rust and writes slim/dist/ax-<system>-<arch>;
+# slim/dist/ax-linux-<arch>. `native` needs Rust, and Node.js with npm for the `ax admin`
+# interface (crates/ax-admin/build.rs builds it), and writes slim/dist/ax-<system>-<arch>;
 # on macOS that is the only way to get a macOS binary.
 set -eu
 
@@ -25,7 +27,7 @@ if [ "$platform" = native ]; then
     target_dir="${CARGO_TARGET_DIR:-$root/target-slim}"
     [ -n "${AX_LTO:-}" ] && export CARGO_PROFILE_RELEASE_SLIM_LTO="$AX_LTO"
     (cd "$root" && CARGO_TARGET_DIR="$target_dir" cargo build --locked -p ax-cli \
-        --no-default-features --features "${AX_FEATURES-minimal-grammars mimalloc replication orchestration}" \
+        --no-default-features --features "${AX_FEATURES-minimal-grammars mimalloc replication orchestration admin}" \
         --profile release-slim)
     out="$root/slim/dist/ax-$system-$(uname -m)"
     mkdir -p "$root/slim/dist"
@@ -44,7 +46,7 @@ if [ -z "$platform" ] && [ "$engine" = podman ]; then
     platform="linux/$(podman info --format '{{.Host.Arch}}')"
 fi
 [ -n "$platform" ] && set -- "$@" --platform "$platform"
-# AX_FEATURES overrides the Dockerfile default ("minimal-grammars mimalloc replication orchestration").
+# AX_FEATURES overrides the Dockerfile default ("minimal-grammars mimalloc replication orchestration admin").
 [ -n "${AX_FEATURES+set}" ] && set -- "$@" --build-arg "AX_FEATURES=$AX_FEATURES"
 # AX_LTO=thin for container engines with less than ~6 GB of memory.
 [ -n "${AX_LTO:-}" ] && set -- "$@" --build-arg "AX_LTO=$AX_LTO"

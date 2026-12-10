@@ -86,6 +86,8 @@ Copy-Item "$dir\download\$asset\ax-admin.exe" "$dir\bin\ax-admin.exe" -Force
 
 Close a running `ax-admin` before you upgrade this way. Saved connections (`%USERPROFILE%\.ax-admin`) and keys (Windows Credential Manager) stay.
 
+When device policy lets `ax.exe` run and refuses `ax-admin.exe` ("Access is denied" when it starts, also from a folder where `ax.exe` works), you do not need the separate program: start the same interface from ax with [`ax admin`](#ax-admin-in-headless-ax).
+
 ### Download without the installer
 
 Every release publishes one `ax-admin` archive per platform on [GitHub Releases](https://github.com/GaryWenneker/ax/releases), next to the headless ax archives (`ax-slim-…`) and listed in the same `SHA256SUMS`. The installers pick the newest release that has the archive for your platform.
@@ -126,6 +128,37 @@ ax-admin --port 0 --no-open
 ```
 
 Port `0` picks a free port; the address is printed. Stop the application with Ctrl+C.
+
+### `ax admin` in headless ax
+
+Headless ax serves the same interface itself:
+
+```bash
+ax admin
+```
+
+```bash
+ax admin --port 0 --no-open
+```
+
+```bash
+ax admin connections
+```
+
+`ax admin` is ax-admin inside the `ax` program: the same pages, the same options (`--port`, `--no-open`, `--verbose`), the same saved connections (`~/.ax-admin`, or `AX_ADMIN_HOME`) and the same key store. A connection you saved with one is there in the other. It serves on `127.0.0.1` only, and it reaches an Ax through its remote MCP address like the separate program does; it reads no project on the computer it runs on.
+
+![ax admin in a terminal: the version, the saved connections and the options](/screenshots/cli-admin.png)
+
+Use it when:
+
+- a managed Windows computer allows `ax.exe` and refuses a second program. Application control (AppLocker, App Control for Business) decides per program, so an allowed `ax.exe` does not make `ax-admin.exe` allowed. With `ax admin` there is one program to allow;
+- you already have headless ax and do not want a second install.
+
+Use the separate `ax-admin` on a computer that has no `ax`, or where you want the interface without the CLI.
+
+![The ax-admin interface served by ax admin, connected to a headless Ax](/screenshots/ax-admin-in-ax.png)
+
+`ax admin` is in headless ax from the release after 2026.5.0 on. `ax admin version` prints the version of the interface in your `ax`; an older `ax` answers that it does not know the command.
 
 ### What ax-admin leaves in Ax
 

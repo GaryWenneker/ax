@@ -4,6 +4,15 @@
 #   docker build -f slim/Dockerfile -t "ax-slim:$(git rev-parse --short HEAD)" .
 # The binary is a static musl executable for the build platform (linux/amd64 or linux/arm64).
 
+# The interface that `ax admin` serves (crates/ax-admin/web-ui), built once with
+# Node.js. The Rust build below embeds it; a release build without it fails.
+FROM node:22-alpine AS admin-ui
+WORKDIR /ui
+COPY crates/ax-admin/web-ui/package.json crates/ax-admin/web-ui/package-lock.json ./
+RUN npm ci
+COPY crates/ax-admin/web-ui/ ./
+RUN npm run build && test -s dist/index.html
+
 FROM rust:1.100.0-alpine AS builder
 RUN apk add --no-cache build-base cmake perl file
 WORKDIR /build
@@ -12,14 +21,18 @@ WORKDIR /build
 # `ax server` and the `ax_replication` tool. Pass
 # `--build-arg AX_FEATURES="mimalloc replication orchestration"` to keep every language.
 # `orchestration` adds agent orchestration (`ax agent`, `ax schedule`, `ax run`, ...,
-# and the `ax_orchestration` tool); leave it out for a build without it.
-ARG AX_FEATURES="minimal-grammars mimalloc replication orchestration"
+# and the `ax_orchestration` tool); leave it out for a build without it. `admin` adds
+# `ax admin`, the ax-admin interface served by ax itself.
+ARG AX_FEATURES="minimal-grammars mimalloc replication orchestration admin"
 # Fat LTO needs about 6 GB of RAM for the final link; `--build-arg AX_LTO=thin` fits in 4 GB
 # at the cost of a slightly larger binary.
 ARG AX_LTO=fat
 # sqlite-vec 0.1.x uses the BSD u_intN_t names, which musl does not define.
 ENV CFLAGS="-Du_int8_t=uint8_t -Du_int16_t=uint16_t -Du_int64_t=uint64_t"
 COPY . .
+# The built interface from the stage above; AX_SKIP_WEB_BUILD keeps npm out of this stage.
+COPY --from=admin-ui /ui/dist crates/ax-admin/web-ui/dist
+ENV AX_SKIP_WEB_BUILD=1
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target-slim \
     set -eu; \
@@ -31,7 +44,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     install -D -m 0755 "/build/target-slim/$target/release-slim/ax" /out/ax; \
     file /out/ax; \
     file /out/ax | grep -q 'static'; \
-    /out/ax version
+    /out/ax version; \
+    case " $AX_FEATURES " in *" admin "*) /out/ax admin version ;; esac
 
 # Optional runtime with a shell and git (`ax diff`, `ax affected`, `ax ship` call git):
 #   docker build -f slim/Dockerfile --target ubuntu -t "ax-slim:$(git rev-parse --short HEAD)-ubuntu" .

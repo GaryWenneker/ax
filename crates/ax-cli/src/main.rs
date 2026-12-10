@@ -798,6 +798,13 @@ enum Commands {
         #[arg(long, help = "Open the browser automatically after starting")]
         open: bool,
     },
+    /// The ax-admin interface for a remote Ax, served by this program
+    #[cfg(feature = "admin")]
+    #[command(long_about = help_text::ADMIN_LONG)]
+    Admin {
+        #[command(flatten)]
+        options: ax_admin::cli::Options,
+    },
     /// Native wgpu Command Center (embeds ax-web in-process)
     #[command(long_about = help_text::DESKTOP_LONG)]
     Desktop {
@@ -2592,12 +2599,15 @@ async fn async_main() {
     commands::upgrade::apply_pending_upgrade();
 
     let args: Vec<String> = std::env::args().collect();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::from_default_env().add_directive(log_directive(&args).parse().unwrap()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
+    // `ax admin` starts ax-admin's own diagnostics (WARN, `--verbose`, AX_ADMIN_LOG).
+    if !names_admin(&args) {
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                EnvFilter::from_default_env().add_directive(log_directive(&args).parse().unwrap()),
+            )
+            .with_writer(std::io::stderr)
+            .init();
+    }
 
     let mut cmd = Cli::command();
     ui::configure_clap(&mut cmd);
@@ -3094,6 +3104,8 @@ async fn async_main() {
             commands::daemon::run(path, act).await
         }
         Some(Commands::Web { path, port, open }) => commands::web::run(path, port, open).await,
+        #[cfg(feature = "admin")]
+        Some(Commands::Admin { options }) => ax_admin::cli::run(options, "ax admin").await,
         #[cfg(feature = "desktop")]
         Some(Commands::Desktop { .. }) => {
             Err("internal: `ax desktop` must run on the OS main thread (handled in main())".into())
@@ -3764,6 +3776,7 @@ fn spawn_busy_notice(cmd: &Option<Commands>) -> Option<tokio::task::JoinHandle<(
 fn wants_busy_notice(cmd: &Option<Commands>) -> bool {
     cmd.is_some()
         && !is_hidden_helper(cmd)
+        && !is_admin(cmd)
         && !matches!(
             cmd,
             Some(Commands::Serve { .. })
@@ -3824,14 +3837,36 @@ fn should_refresh_ide_files(cmd: &Option<Commands>) -> bool {
     // Bare `ax` only prints the welcome screen.
     cmd.is_some()
         && !is_hidden_helper(cmd)
+        && !is_admin(cmd)
         && !matches!(
             cmd,
             Some(Commands::Version) | Some(Commands::Uninstall) | Some(Commands::Uninit { .. })
         )
 }
 
+/// `ax admin`: the interface for a remote Ax. It works on no project on this
+/// computer, so it writes no IDE files here, waits for no index and, like the
+/// other long-running interfaces, prints no update notice.
+fn is_admin(cmd: &Option<Commands>) -> bool {
+    #[cfg(feature = "admin")]
+    {
+        matches!(cmd, Some(Commands::Admin { .. }))
+    }
+    #[cfg(not(feature = "admin"))]
+    {
+        let _ = cmd;
+        false
+    }
+}
+
+/// Whether the command line starts `ax admin` in a build that has it.
+fn names_admin(args: &[String]) -> bool {
+    cfg!(feature = "admin") && args.get(1).is_some_and(|a| a == "admin")
+}
+
 fn should_notify_update(cmd: &Option<Commands>) -> bool {
     !is_hidden_helper(cmd)
+        && !is_admin(cmd)
         && !matches!(
             cmd,
             Some(Commands::Serve { .. })
@@ -3995,6 +4030,8 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Offload { .. }) => Some("offload".into()),
         Some(Commands::Neural { .. }) => Some("neural".into()),
         Some(Commands::Web { .. }) => Some("web".into()),
+        #[cfg(feature = "admin")]
+        Some(Commands::Admin { .. }) => Some("admin".into()),
         Some(Commands::Desktop { .. }) => Some("desktop".into()),
         Some(Commands::Share { .. }) => Some("share".into()),
         Some(Commands::Lsp { .. }) => Some("lsp".into()),
@@ -4079,6 +4116,41 @@ mod refresh_ide_files_tests {
                 .unwrap();
             assert_eq!(notifies, (true, false), "{argv:?}");
         }
+    }
+
+    /// `ax admin` works on a remote Ax: it leaves this folder's IDE files alone
+    /// and, as a long-running interface, prints no update notice.
+    #[cfg(feature = "admin")]
+    #[test]
+    fn admin_touches_no_project_here() {
+        for argv in [
+            &["ax", "admin"][..],
+            &["ax", "admin", "--port", "0", "--no-open"],
+            &["ax", "admin", "connections"],
+        ] {
+            let seen = std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || {
+                    let cli = Cli::try_parse_from(argv).unwrap();
+                    (
+                        should_refresh_ide_files(&cli.command),
+                        super::should_notify_update(&cli.command),
+                        super::wants_busy_notice(&cli.command),
+                        super::cli_command_name(&cli.command),
+                    )
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            assert_eq!(
+                seen,
+                (false, false, false, Some("admin".to_string())),
+                "{argv:?}"
+            );
+        }
+        let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+        assert!(super::names_admin(&args("ax admin --verbose")));
+        assert!(!super::names_admin(&args("ax status admin")));
     }
 
     #[test]

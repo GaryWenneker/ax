@@ -119,6 +119,8 @@ jobs:
           docker rm "$cid"
           file ./ax-slim | grep -q static
           ./ax-slim version
+      - name: The binary serves the ax-admin interface (`ax admin`)
+        run: bash scripts/check-admin-ui.sh ./ax-slim
       - name: Installer test with this binary
         run: bash scripts/test-install-slim.sh ./ax-slim
       - name: Package archive
@@ -154,10 +156,21 @@ jobs:
         with:
           workspaces: .
           key: slim
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build ax-admin UI (the interface `ax admin` serves)
+        shell: bash
+        run: |
+          cd crates/ax-admin/web-ui
+          npm ci
+          npm run build
       - name: Build headless binary (same features and profile as slim/Dockerfile)
+        env:
+          AX_SKIP_WEB_BUILD: "1"
         run: |
           cargo build --locked -p ax-cli \
-            --no-default-features --features "minimal-grammars mimalloc replication orchestration" \
+            --no-default-features --features "minimal-grammars mimalloc replication orchestration admin" \
             --profile release-slim --target ${{ matrix.target }}
       - name: Take the built program
         run: |
@@ -182,6 +195,7 @@ jobs:
           codesign --verify --strict ./ax-slim
           if [ "${{ matrix.cpu }}" = arm64 ]; then
             ./ax-slim version
+            bash scripts/check-admin-ui.sh ./ax-slim
           elif arch -x86_64 /usr/bin/true 2>/dev/null; then
             arch -x86_64 ./ax-slim version
           fi
@@ -225,11 +239,22 @@ jobs:
         with:
           workspaces: .
           key: slim
-      - name: Build headless binary (same features and profile as slim/Dockerfile)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build ax-admin UI (the interface `ax admin` serves)
         shell: bash
         run: |
+          cd crates/ax-admin/web-ui
+          npm ci
+          npm run build
+      - name: Build headless binary (same features and profile as slim/Dockerfile)
+        shell: bash
+        env:
+          AX_SKIP_WEB_BUILD: "1"
+        run: |
           cargo build --locked -p ax-cli \
-            --no-default-features --features "minimal-grammars mimalloc replication orchestration" \
+            --no-default-features --features "minimal-grammars mimalloc replication orchestration admin" \
             --profile release-slim --target ${{ matrix.target }}
       - name: Take the built program
         shell: bash
@@ -252,7 +277,10 @@ jobs:
         shell: bash
         run: |
           # The x64 runner cannot run the arm64 program.
-          if [ "${{ matrix.arch }}" = x64 ]; then ./ax-slim.exe version; fi
+          if [ "${{ matrix.arch }}" = x64 ]; then
+            ./ax-slim.exe version
+            bash scripts/check-admin-ui.sh ./ax-slim.exe
+          fi
           bash scripts/check-windows-crt.sh ./ax-slim.exe
           bash scripts/package-slim-release.sh win32-${{ matrix.arch }} ./ax-slim.exe
       - uses: actions/upload-artifact@v4

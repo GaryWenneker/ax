@@ -16,3 +16,4 @@ crates/ax-web/web-ui
 .env.*
 *.pem
 *.key
+crates/ax-admin/web-ui/dist

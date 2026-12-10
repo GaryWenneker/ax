@@ -295,6 +295,26 @@ Examples:
   ax web --open            Start and immediately open in browser
   ax web ./my-project      Browse a specific project root";
 
+#[cfg(feature = "admin")]
+pub const ADMIN_LONG: &str = "Serve the ax-admin interface for a remote Ax from this program.
+
+The same interface as the separate ax-admin program, with the same saved
+connections (~/.ax-admin, or AX_ADMIN_HOME) and the same key store. It listens
+on this computer only and reaches the remote Ax through its MCP address. Use it
+where `ax` may run and a separate `ax-admin` program may not, such as a managed
+Windows computer.
+
+Options:
+  --port <port>   Loopback port for the interface (default 7080; 0 picks a free port)
+  --no-open       Do not open the browser
+  --verbose       Log ax-admin's own debug diagnostics
+
+Examples:
+  ax admin                       Start the interface and open the browser
+  ax admin --port 0 --no-open    Pick a free port and print the address
+  ax admin connections           List saved connections (never keys)
+  ax admin version               Print the version of the interface";
+
 pub const DESKTOP_LONG: &str = "Open the native wgpu Command Center (egui/eframe).
 
 Embeds the same ax-web HTTP API in-process — no browser required. Use a free

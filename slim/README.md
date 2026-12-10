@@ -4,7 +4,7 @@ Headless ax is ax going forward: the CLI and the MCP server, without a
 built-in interface. It runs on Linux, macOS and Windows, in WSL2, and in
 sandboxes and containers (Vercel Sandbox, Azure Container Apps, CI runners). It
 is not a fork: it is `crates/ax-cli` built with
-`--no-default-features --features "minimal-grammars mimalloc replication orchestration"` and the
+`--no-default-features --features "minimal-grammars mimalloc replication orchestration admin"` and the
 size-focused `release-slim` profile. The full ax distribution is unchanged and
 is being phased out.
 
@@ -78,6 +78,7 @@ targets on a Windows runner, with the same features and profile.
 | CLI: `init`, `index`, `sync`, `watch`, `status`, `query`, `explore`, `node`, `callers`, `impact`, `report`, `insights`, … | `ax web` and `ax share` (embedded Command Center and its web assets) |
 | MCP over stdio (`ax serve --mcp`) and `ax mcp remote serve` (HTTP) | `ax desktop` (native wgpu/egui client) |
 | Policy, skills, specs, memory vault, sessions, `preflight` | `ax ship --watch` (dashboard) |
+| `ax admin`: the ax-admin interface for a remote Ax, served by ax itself | |
 | `ax ship --evaluate` / `--ci`, `diff`, `affected` (need `git` on `PATH`) | `ax upgrade` and the update notice (rebuild the image instead) |
 | Neural ranking (pure-Rust runtime, no ONNX) | `ax server …` (standalone knowledge node; it lives in ax-web) |
 
@@ -100,8 +101,8 @@ AX_FEATURES="mimalloc replication" slim/build.sh
 
 ### Cargo features
 
-`web`, `desktop`, `self-update` and `orchestration` are on by default in
-`crates/ax-cli/Cargo.toml`; the slim build turns them off and turns on the last four:
+`web`, `desktop`, `self-update`, `orchestration` and `admin` are on by default in
+`crates/ax-cli/Cargo.toml`; the slim build turns them off and turns on the last five:
 
 | Feature | Controls |
 |---|---|
@@ -112,6 +113,7 @@ AX_FEATURES="mimalloc replication" slim/build.sh
 | `mimalloc` | uses mimalloc as the global allocator instead of the platform malloc |
 | `replication` | `ax server`, the `ax_replication` tool of `ax mcp remote serve`, and starting a saved replication service again when MCP starts |
 | `orchestration` | agent orchestration: `ax agent` definitions and runs, `ax schedule`, `ax run`, `ax event`, `ax workflow`, `ax audit`, `ax vendor`, `ax worker`, the `ax_orchestration` tool and the orchestration service of `ax mcp remote serve` and `ax server`. Without it no orchestration crate is linked and ax-admin says the module is not built in |
+| `admin` | `ax admin`: the ax-admin interface (`crates/ax-admin`) served by ax itself, with the same saved connections and key store as the separate `ax-admin` program. Building it needs Node.js with npm for the interface, or a built `crates/ax-admin/web-ui/dist` with `AX_SKIP_WEB_BUILD=1`. A release build without the built interface fails instead of embedding a placeholder page |
 
 ## Size
 
@@ -267,7 +269,7 @@ docker build -f slim/Dockerfile --target ubuntu -t "ax-slim:$(git rev-parse --sh
 apply to it as well):
 
 ```bash
-cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration" --profile release-slim
+cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration admin" --profile release-slim
 ```
 
 On Linux that binary links glibc dynamically. For a static binary add
@@ -393,6 +395,15 @@ are offered to a credential with the admin grant. `ax mcp remote key --config
 and prints the token for `ax-admin`. By hand it is `"admin": true` on an API key
 in the remote MCP configuration (the key also needs `"write": true`). The guide
 on the website (Guides → Remote admin) covers connecting and the pages.
+
+The headless ax serves the same interface itself with `ax admin` (the `admin`
+feature): same pages, same saved connections (`~/.ax-admin`, `AX_ADMIN_HOME`)
+and the same key store. It is for a computer that may run `ax` and refuses a
+separate program, such as a managed Windows computer. `ax admin --port 0
+--no-open` picks a free port and prints the address; `ax admin connections`
+lists the saved connections. `scripts/check-admin-ui.sh <ax>` checks that a
+built ax serves the real interface; the Release workflow runs it on every
+headless binary it can start.
 
 ## Limits
 

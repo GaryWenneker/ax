@@ -20,6 +20,7 @@ It keeps the CLI, MCP over stdio (`ax serve --mcp`), `ax mcp remote serve`, inde
 | Policy, skills, specs, memory vault, sessions, `preflight` | `ax ship --watch` (dashboard) |
 | `ax ship --evaluate` / `--ci`, `diff`, `affected` (need `git`) | `ax upgrade` and the update notice |
 | Neural ranking (pure-Rust runtime) | |
+| [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax): the ax-admin interface, served by ax itself | |
 | `ax server` (replication Primary or Replica) and the `ax_replication` tool | |
 | Core tree-sitter languages (see [Languages](#languages)) | Grammars for Kotlin, C#, C++, Swift, Dart, Scala, Luau, Objective-C, R, Razor and Pascal |
 
@@ -153,7 +154,7 @@ To install a specific release instead of the newest, use `https://github.com/Gar
 
 When `& "$dir\bin\ax.exe" version` answers "Access is denied" or "This program is blocked by group policy", application control covers that folder too. Set `AX_SLIM_INSTALL_DIR` (or `$dir` in the steps above) to a folder where programs may run, or ask your IT department to allow `ax.exe`. The program has no Authenticode signature, so a publisher rule cannot allow it; a file hash rule or a path rule can. The SHA-256 of `ax.exe` changes with every release. See also [Troubleshooting](/troubleshooting/#windows-access-is-denied-during-install).
 
-`ax-admin` installs the same way; see [ax-admin on a managed Windows computer](/guides/remote-admin/#a-managed-windows-computer).
+`ax-admin` installs the same way; see [ax-admin on a managed Windows computer](/guides/remote-admin/#a-managed-windows-computer). When policy allows `ax.exe` and refuses `ax-admin.exe`, start the interface from ax itself with [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax): it is the same interface, and there is no second program to allow.
 
 ### WSL2 on Windows
 
