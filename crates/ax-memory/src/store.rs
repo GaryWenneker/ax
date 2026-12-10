@@ -209,6 +209,19 @@ pub(crate) async fn matching_turn_rows(
     Ok(rows.into_iter().map(row_from_db).collect())
 }
 
+/// How many enabled memories hold `text` in their title or body, matched exactly
+/// (case and all); the archive tier counts too.
+pub async fn count_holding(pool: &SqlitePool, text: &str) -> Result<i64, AxError> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM memories
+         WHERE enabled = 1 AND (instr(title, ?1) > 0 OR instr(body, ?1) > 0)",
+    )
+    .bind(text)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| db_err(pool, e))
+}
+
 /// Enabled turn memories created after `after`, oldest first. At most `limit` rows.
 pub(crate) async fn turns_after(
     pool: &SqlitePool,

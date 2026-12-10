@@ -2758,6 +2758,17 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
 }
 
 async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    // A count instead of a search: exact, not ranked and not limited.
+    if let Some(text) = params.get("countText") {
+        let text = text
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .ok_or("countText must be a text of at least one character")?;
+        let count = ax_memory::count_holding(ax.db_pool(), text)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(json!({ "count": count, "inject": count.to_string() }));
+    }
     let depth =
         ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
     let limit = params

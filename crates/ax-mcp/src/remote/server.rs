@@ -96,8 +96,14 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_sessions",
     "ax_specs",
     "ax_settings",
-    // Read-only: what Neural Intelligence reports about itself.
+    // Read-only: what Neural Intelligence reports about itself and finds.
     "ax_neural_status",
+    "ax_neural_search",
+    "ax_neural_rank",
+    "ax_neural_predict",
+    "ax_neural_explain",
+    "ax_neural_model_list",
+    "ax_neural_model_status",
 ];
 /// Admin tools that change the project. They run alone on the project and take
 /// an index slot. `ax_policy_manage` reads with `action=get` and is then not one;
@@ -1795,6 +1801,12 @@ const READ_TOOLS: &[&str] = &[
     "ax_logs",
     "ax_sessions",
     "ax_neural_status",
+    "ax_neural_search",
+    "ax_neural_rank",
+    "ax_neural_predict",
+    "ax_neural_explain",
+    "ax_neural_model_list",
+    "ax_neural_model_status",
 ];
 
 /// Whether a call only reads (SPEC-11 U7, Q11-11): a read tool, or an admin

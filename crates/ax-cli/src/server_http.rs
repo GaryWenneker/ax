@@ -63,6 +63,69 @@ async fn health(State(state): State<Arc<StateData>>) -> Json<serde_json::Value> 
     )
 }
 
+/// The public routes of this server as an OpenAPI 3.1 document. It names
+/// routes and their answers only: no project, node or key of this server.
+fn openapi_document() -> serde_json::Value {
+    let project = serde_json::json!({"name": "id", "in": "path", "required": true,
+        "description": "Project id", "schema": {"type": "string"}});
+    let hash = serde_json::json!({"name": "hash", "in": "path", "required": true,
+        "description": "SHA-256 of the chunk, hex", "schema": {"type": "string"}});
+    let node = serde_json::json!([{"nodeCredential": []}]);
+    let refused = serde_json::json!({
+        "401": {"description": "No credential, or one this server does not accept for the project"},
+        "403": {"description": "The credential belongs to another node than x-ax-node-id names"},
+        "404": {"description": "This node is not a Primary, or a valid node asked for a project it does not hold"}
+    });
+    let with = |ok: serde_json::Value| {
+        let mut responses = refused.clone();
+        responses["200"] = ok;
+        responses
+    };
+    serde_json::json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "ax server",
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": "Replication routes of `ax server run`. Every answer carries x-ax-version and x-ax-replication-protocol."
+        },
+        "components": {"securitySchemes": {
+            "nodeCredential": {"type": "http", "scheme": "bearer",
+                "description": "The credential a node got at enrollment"},
+            "enrollmentKey": {"type": "http", "scheme": "bearer",
+                "description": "The project key or a pairing code"}
+        }},
+        "paths": {
+            "/health": {"get": {"operationId": "health", "summary": "Whether the server answers, its node id and role",
+                "responses": {"200": {"description": "status, node_id and role"}}}},
+            "/openapi.json": {"get": {"operationId": "openapi", "summary": "This document",
+                "responses": {"200": {"description": "The OpenAPI document"}}}},
+            "/v1/enrollment": {"post": {"operationId": "enroll", "summary": "Pair a Replica and give it its own node credential",
+                "security": [{"enrollmentKey": []}],
+                "responses": {"200": {"description": "The node credential and the projects it may read"},
+                    "401": {"description": "No key, or one this server does not accept"},
+                    "404": {"description": "This node does not pair Replicas, or the key opens no project here"}}}},
+            "/v1/projects/{id}/snapshot": {"get": {"operationId": "projectSnapshot", "summary": "The project as a snapshot manifest",
+                "parameters": [project.clone()], "security": node.clone(),
+                "responses": with(serde_json::json!({"description": "The snapshot manifest"}))}},
+            "/v1/projects/{id}/exchange": {"post": {"operationId": "projectExchange", "summary": "Send this node's changes and receive the Primary's",
+                "parameters": [project.clone()], "security": node.clone(),
+                "responses": with(serde_json::json!({"description": "The changes of the Primary"}))}},
+            "/v1/projects/{id}/chunks/{hash}": {
+                "get": {"operationId": "chunkRead", "summary": "One chunk of a snapshot",
+                    "parameters": [project.clone(), hash.clone()], "security": node.clone(),
+                    "responses": with(serde_json::json!({"description": "The chunk bytes"}))},
+                "put": {"operationId": "chunkWrite", "summary": "Store one chunk of a snapshot",
+                    "parameters": [project, hash], "security": node,
+                    "responses": with(serde_json::json!({"description": "Stored"}))}
+            }
+        }
+    })
+}
+
+async fn openapi() -> Json<serde_json::Value> {
+    Json(openapi_document())
+}
+
 fn authorize_control(state: &StateData, headers: &HeaderMap) -> Result<(), StatusCode> {
     let expected = state.control.as_deref().ok_or(StatusCode::NOT_FOUND)?;
     let candidate = bearer_token(headers).ok_or(StatusCode::UNAUTHORIZED)?;
@@ -543,6 +606,7 @@ fn public_routes() -> Router<Arc<StateData>> {
         .layer(DefaultBodyLimit::max(ax_db::replication::CHUNK_BYTES));
     Router::new()
         .route("/health", get(health))
+        .route("/openapi.json", get(openapi))
         .route("/v1/enrollment", post(enrollment))
         .route("/v1/projects/{id}/snapshot", get(snapshot))
         .route("/v1/projects/{id}/exchange", post(exchange))
@@ -820,6 +884,38 @@ async fn terminate() {
 
 #[cfg(test)]
 mod tests {
+    /// The document names every public route and nothing of this server's own data.
+    #[test]
+    fn the_openapi_document_names_every_public_route() {
+        let doc = super::openapi_document();
+        let paths: Vec<&str> = doc["paths"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        for route in [
+            "/health",
+            "/openapi.json",
+            "/v1/enrollment",
+            "/v1/projects/{id}/snapshot",
+            "/v1/projects/{id}/exchange",
+            "/v1/projects/{id}/chunks/{hash}",
+        ] {
+            assert!(paths.contains(&route), "{route} missing in {paths:?}");
+        }
+        assert_eq!(paths.len(), 6, "{paths:?}");
+        assert_eq!(doc["openapi"], "3.1.0");
+        for (path, item) in doc["paths"].as_object().unwrap() {
+            for (method, operation) in item.as_object().unwrap() {
+                assert!(
+                    operation["operationId"].is_string() && operation["responses"].is_object(),
+                    "{method} {path}"
+                );
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
