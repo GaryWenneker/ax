@@ -13,7 +13,10 @@ use serde_json::Value;
 /// of a stored reply (`ax_expand`, `ax_stash`) is a slice of that reply: a note in
 /// front of it would land in the middle of the content, so it gets none.
 pub fn annotate_reply(name: &str, text: &str, value: &Value, pending: &[PendingFile]) -> String {
-    if matches!(name, "ax_expand" | "ax_stash") {
+    // Stored bytes and a bare count are answers a program compares; nothing is added.
+    if matches!(name, "ax_expand" | "ax_stash" | "ax_delivery")
+        || (name == "ax_recall" && value.get("count").is_some())
+    {
         return text.to_string();
     }
     annotate_staleness(text, value, pending)

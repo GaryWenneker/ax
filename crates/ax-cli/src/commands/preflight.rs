@@ -53,9 +53,14 @@ pub async fn run(args: PreflightArgs) -> Result<(), String> {
         && crate::commands::turn_cmd::auto_turn_enabled()
     {
         let agent = ax_usage::detect_cli_agent();
-        if let Err(error) =
-            crate::commands::turn_cmd::begin_cli_turn(&root, &binding, &prompt, agent.as_deref())
-                .await
+        if let Err(error) = crate::commands::turn_cmd::begin_cli_turn(
+            &root,
+            &binding,
+            &prompt,
+            agent.as_deref(),
+            false,
+        )
+        .await
         {
             ax_usage::log_cli(Some(&root), format!("cli turn not opened ({error})"));
         }

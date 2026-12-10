@@ -133,11 +133,16 @@ pub fn memory_results(matches: &[ax_memory::MemoryMatch]) -> String {
 
 pub fn recall_metadata(value: &Value) -> Value {
     let entries: Vec<Value> = value.get("matches").and_then(Value::as_array).into_iter().flatten().map(|entry| {
-        let memory = &entry["memory"];
-        let mut meta = json!({"id":memory.get("id"),"kind":memory.get("kind"),"score":entry.get("score"),"files":memory.get("files"),"source":memory.get("source")});
+        // A match is the memory's own fields with its score beside them.
+        let memory = entry.get("memory").unwrap_or(entry);
+        let mut meta = json!({"id":memory.get("id"),"kind":memory.get("kind"),"score":entry.get("score"),"files":memory.get("files"),"source":memory.get("source"),"sessionId":entry.get("sessionId"),"turnId":entry.get("turnId")});
         if let Some(obj) = meta.as_object_mut() { obj.retain(|_, v| !v.is_null()); }
         meta
     }).collect();
+    // A count (`countText`) is the whole answer.
+    if let Some(count) = value.get("count") {
+        return json!({ "count": count });
+    }
     json!({"matches":entries})
 }
 
