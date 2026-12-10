@@ -248,6 +248,18 @@ pub struct ExecOptions {
     pub context: Option<std::sync::Arc<dyn ContextProvider>>,
     /// How long a stopped run's process group gets after SIGTERM before SIGKILL.
     pub kill_grace: Duration,
+    /// A folder the caller names for this run, in place of the project folder
+    /// or a run worktree. `None`: the usual isolation.
+    pub workspace: Option<Workspace>,
+}
+
+/// The folder a caller gives one run: a new Git worktree of the project at
+/// `base` (the project's head when `None`). It is the caller's: the run never
+/// removes it and prune does not touch it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace {
+    pub path: PathBuf,
+    pub base: Option<String>,
 }
 
 /// The file isolation a run of this project gets (SPEC-07 U4).
@@ -292,6 +304,7 @@ impl ExecOptions {
             worktrees: true,
             context: None,
             kill_grace: Duration::from_secs(10),
+            workspace: None,
         }
     }
 }
@@ -726,6 +739,9 @@ async fn prepare_workdir(
     options: &ExecOptions,
 ) -> std::result::Result<PathBuf, String> {
     let root = &options.project_root;
+    if let Some(workspace) = &options.workspace {
+        return prepare_workspace(root, workspace).await;
+    }
     let writes = agent.merged.permissions.filesystem == Filesystem::Write;
     if !options.worktrees || !writes || !root.join(".git").exists() {
         return Ok(root.clone());
@@ -749,6 +765,63 @@ async fn prepare_workdir(
         ));
     }
     Ok(target)
+}
+
+/// The caller's workspace as a new worktree at its base commit. A folder that
+/// already holds something is refused: a run never works over other files.
+async fn prepare_workspace(
+    root: &Path,
+    workspace: &Workspace,
+) -> std::result::Result<PathBuf, String> {
+    let target = &workspace.path;
+    if !target.is_absolute() {
+        return Err(format!(
+            "the workspace {} is not an absolute path",
+            target.display()
+        ));
+    }
+    if !root.join(".git").exists() {
+        return Err("a workspace needs a Git repository: this project has none".into());
+    }
+    let holds_something = std::fs::read_dir(target)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false);
+    if holds_something {
+        return Err(format!(
+            "the workspace {} is not empty; a run works in a new or empty folder",
+            target.display()
+        ));
+    }
+    let base = workspace.base.as_deref().unwrap_or("HEAD");
+    // Only a commit: a name that starts with a dash is never an option here.
+    let commit = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+        .arg(format!("{base}^{{commit}}"))
+        .output()
+        .await
+        .map_err(|error| format!("cannot start git for the workspace: {error}"))?;
+    if !commit.status.success() {
+        return Err(format!("base commit {base} is not in this repository"));
+    }
+    let commit = String::from_utf8_lossy(&commit.stdout).trim().to_string();
+    let output = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["worktree", "add", "--detach"])
+        .arg(target)
+        .arg(&commit)
+        .output()
+        .await
+        .map_err(|error| format!("cannot start git for the workspace: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot create the workspace: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(target.clone())
 }
 
 /// Execute a run that this worker has claimed (state `preparing`). Returns the
@@ -999,9 +1072,14 @@ async fn execute_claimed(
         Err(message) => return fail(registry, &run, &format!("blocked: {message}")).await,
     };
     if workdir != options.project_root {
-        leftovers.base = head_of(&options.project_root).await;
+        leftovers.base = match &options.workspace {
+            Some(_) => head_of(&workdir).await,
+            None => head_of(&options.project_root).await,
+        };
         leftovers.worktree = Some(workdir.clone());
-        leftovers.keep_worktree = agent.merged.execution_policy.keep_worktree;
+        // A workspace the caller named is the caller's to keep.
+        leftovers.keep_worktree =
+            options.workspace.is_some() || agent.merged.execution_policy.keep_worktree;
     }
     let mut command = match runtime.execute(&agent, &prompt) {
         Ok(command) => command,
@@ -1563,5 +1641,87 @@ pub async fn start(
             .map(Started::Run),
         Err(Error::AtCapacity(why)) => Ok(Started::Queued { run, why }),
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    async fn git(root: &Path, args: &[&str]) -> String {
+        let output = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_workspace_is_a_worktree_at_its_base_and_never_over_other_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "."]).await;
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        git(&root, &["add", "-A"]).await;
+        git(&root, &["commit", "-q", "-m", "first"]).await;
+        let base = git(&root, &["rev-parse", "HEAD"]).await;
+        std::fs::write(root.join("a.txt"), "two\n").unwrap();
+        git(&root, &["commit", "-q", "-am", "second"]).await;
+
+        let target = dir.path().join("ws");
+        let made = prepare_workspace(
+            &root,
+            &Workspace {
+                path: target.clone(),
+                base: Some(base.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(made, target);
+        assert_eq!(
+            std::fs::read_to_string(target.join("a.txt")).unwrap(),
+            "one\n"
+        );
+        assert_eq!(git(&target, &["rev-parse", "HEAD"]).await, base);
+
+        // A folder that holds something, an unknown commit and a relative path are refused.
+        let again = prepare_workspace(
+            &root,
+            &Workspace {
+                path: target.clone(),
+                base: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(again.contains("not empty"), "{again}");
+        let unknown = prepare_workspace(
+            &root,
+            &Workspace {
+                path: dir.path().join("ws2"),
+                base: Some("--upload-pack=x".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(unknown.contains("not in this repository"), "{unknown}");
+        assert!(!dir.path().join("ws2").exists());
+        let relative = prepare_workspace(
+            &root,
+            &Workspace {
+                path: PathBuf::from("ws3"),
+                base: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(relative.contains("absolute"), "{relative}");
     }
 }

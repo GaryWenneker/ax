@@ -597,6 +597,22 @@ impl Registry {
         .map_err(|error| Error::Refused(format!("{error} (grants: {})", added.join(", "))))
     }
 
+    /// Write a change of an agent definition (created, revised, restored,
+    /// removed) to the project's audit trail. Without an open project there is
+    /// no trail to write to.
+    async fn audit_definition(
+        &self,
+        actor: &str,
+        action: &str,
+        id: &str,
+        detail: &str,
+    ) -> Result<()> {
+        let Some(pool) = &self.project else {
+            return Ok(());
+        };
+        crate::runs::audit(pool, actor, action, id, detail).await
+    }
+
     /// Write a change of grants to the audit trail (SPEC-05 X15).
     pub async fn audit_grants(
         &self,
@@ -1020,7 +1036,15 @@ impl Registry {
         }
         self.audit_grants(&id, &none, &definition.grants, actor)
             .await?;
-        self.get(&id).await
+        let created = self.get(&id).await?;
+        self.audit_definition(
+            actor,
+            "agent.create",
+            &id,
+            &format!("version {} ({source})", created.version),
+        )
+        .await?;
+        Ok(created)
     }
 
     /// Store a new agent at version 1, disabled.
@@ -1108,7 +1132,18 @@ impl Registry {
         }
         self.audit_grants(id, &current.definition.grants, &definition.grants, actor)
             .await?;
-        self.get(id).await
+        let saved = self.get(id).await?;
+        let action = if source == "restore" {
+            "agent.restore"
+        } else {
+            "agent.update"
+        };
+        let detail = match restore_of {
+            Some(version) => format!("version {} (restore of version {version})", saved.version),
+            None => format!("version {} (was {})", saved.version, current.version),
+        };
+        self.audit_definition(actor, action, id, &detail).await?;
+        Ok(saved)
     }
 
     /// Append a revision. `based_on` must be the current version; the same
@@ -1401,6 +1436,8 @@ impl Registry {
     /// Remove an archived agent that no other agent names as its parent.
     pub async fn delete(&self, id: &str) -> Result<()> {
         let current = self.get(id).await?;
+        let actor = self.identity().await.actor("local");
+        let detail = format!("version {}", current.version);
         // Nothing may lose the agent it runs (R11).
         let usages = self.usages(id).await?;
         if !usages.is_empty() {
@@ -1421,7 +1458,10 @@ impl Registry {
                     dependents: children,
                 });
             }
-            return writer.delete(id).await;
+            writer.delete(id).await?;
+            return self
+                .audit_definition(&actor, "agent.delete", id, &detail)
+                .await;
         }
         if !current.archived {
             return Err(Error::NotArchived(id.to_string()));
@@ -1456,7 +1496,8 @@ impl Registry {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(())
+        self.audit_definition(&actor, "agent.delete", id, &detail)
+            .await
     }
 
     /// Set this project's override of a global agent. Returns its version;

@@ -324,6 +324,27 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ax_delivery",
+            "description": "What a finished turn delivered, as it was stored: manifest (the session's base commit, the commit and tree at the end of the turn, every request and output so far, the patch and the changed files, each with its sha256), artifact (the original bytes of one of them, by role and index) and replay (rebuild the delivered tree in a new directory and verify its tree id; the session and the working tree stay as they are). A manifest is written once at turn finish and never changed. CLI: ax delivery manifest|artifact|replay",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["manifest", "artifact", "replay"], "description": "Default manifest" },
+                    "fromSession": { "type": "string", "description": "The session of the turn (sessionId also works locally; remote MCP keeps that name for the caller's own chat)" },
+                    "sessionId": { "type": "string", "description": "Same as fromSession, local only" },
+                    "turnId": { "type": "string", "description": "The turn; its manifest covers the session up to it" },
+                    "role": { "type": "string", "enum": ["user_request", "assistant_output", "patch", "changes", "file"], "description": "artifact: which kind" },
+                    "index": { "type": "number", "description": "artifact: position within the role, from 0. Default 0" },
+                    "sha256": { "type": "string", "description": "artifact: refuse when the artifact has another sha256" },
+                    "encoding": { "type": "string", "enum": ["text", "base64"], "description": "artifact: how the reply text holds the bytes. Default text, refused for bytes that are not UTF-8" },
+                    "destination": { "type": "string", "description": "replay: absolute path of a new or empty directory" },
+                    "baseCommit": { "type": "string", "description": "replay: refuse when the delivery started from another commit" },
+                    "finalCommit": { "type": "string", "description": "replay: refuse when the delivery ended with another commit" }
+                },
+                "required": ["sessionId", "turnId"]
+            }
+        }),
+        json!({
             "name": "ax_sessions",
             "description": "The agents' sessions in this project, from the session registry: list (newest first: status, source, title, objective, turn count, memories, agent; completed sessions and sessions without an objective included), get one session with its turns, memories, notes and integrity warnings, context (the tokens ax put into one session's context, by part and tool, up to a moment), end or resume a session (notes, turns and memories are kept), doctor (find sessions and turns that are on disk or in older stores but not registered; read only) and repair (register them, with a backup; dryRun to preview; running it twice changes nothing). Only sessions of this project are shown.",
             "inputSchema": {
@@ -331,6 +352,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 "properties": {
                     "action": { "type": "string", "enum": ["list", "get", "context", "end", "resume", "doctor", "repair"], "description": "Default list" },
                     "id": { "type": "string", "description": "get, context, end, resume: the session id" },
+                    "turnId": { "type": "string", "description": "resume: the recorded turn to resume at; another turn is refused" },
                     "until": { "type": "number", "description": "context: count only calls up to this time (Unix milliseconds), for example a call's time from ax_logs" },
                     "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
                     "offset": { "type": "number", "description": "list: rows to skip" },
@@ -636,7 +658,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_recall",
-            "description": "Fetch a memory by exact cue before explore (cue, CLI: ax recall --cue NAME). Free text is the fallback (query, CLI: ax recall QUERY). depth=archive searches old turns and engrams and is not injected by preflight (CLI: --depth archive). id returns the full body and its cues (CLI: ax recall --id ID).",
+            "description": "Fetch a memory by exact cue before explore (cue). Free text is the fallback (query). depth=archive searches old turns and engrams and is not injected by preflight. id returns the full body and its cues.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -645,7 +667,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "id": { "type": "string", "description": "Stable memory ID for a complete body and its cues. CLI: --id" },
                     "depth": { "type": "string", "enum": ["hot", "archive", "backup"], "description": "hot skips the archive. archive is only the archive. backup searches snapshots. CLI: --depth" },
                     "limit": { "type": "number" },
-                    "files": { "type": "array", "items": { "type": "string" }, "description": "Open files that boost a memory naming them" }
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Open files that boost a memory naming them" },
+                    "countText": { "type": "string", "description": "Not a search: counts memories holding this exact text" }
                 }
             }
         }),

@@ -205,6 +205,25 @@ pub enum AgentCommand {
         accept_unenforced: bool,
         #[arg(long, help = "Queue the run and return; a scheduler picks it up")]
         no_wait: bool,
+        #[arg(
+            long,
+            conflicts_with = "no_wait",
+            help = "Run in this new or empty folder, made a Git worktree of the project; it is kept"
+        )]
+        workspace: Option<PathBuf>,
+        #[arg(
+            long,
+            requires = "workspace",
+            help = "The commit the workspace starts at (default: the project's head)"
+        )]
+        base: Option<String>,
+        #[arg(
+            long,
+            value_parser = ["latest", "none"],
+            default_value = "latest",
+            help = "The ax context the run gets"
+        )]
+        context: String,
         #[arg(long, help = "JSON output")]
         json: bool,
     },
@@ -2098,10 +2117,28 @@ async fn start_here(
     who: &str,
     wait: bool,
 ) -> Result<runs::Run, String> {
+    start_here_with(session, start, who, wait, None, true).await
+}
+
+/// [`start_here`] with a workspace the caller names and with or without the
+/// ax context. Both only apply to a run executed here.
+async fn start_here_with(
+    session: &Session,
+    start: exec::Start,
+    who: &str,
+    wait: bool,
+    workspace: Option<exec::Workspace>,
+    with_context: bool,
+) -> Result<runs::Run, String> {
     let here = if wait {
         let module = session.registry.require(Access::Execute).map_err(err)?;
+        let mut options = local_options(&session.root, &module);
+        options.workspace = workspace;
+        if !with_context {
+            options.context = None;
+        }
         Some(exec::Here {
-            options: local_options(&session.root, &module),
+            options,
             max_concurrency: Some(i64::from(module.max_concurrency)),
             no_runtime_hint: "Name a vendor in the agent, pass --vendor, or set a default \
                               runtime under Settings > Optional modules.",
@@ -2619,9 +2656,25 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
             vendor,
             accept_unenforced,
             no_wait,
+            workspace,
+            base,
+            context,
             json,
         } => {
             project(&session)?;
+            let workspace = match workspace {
+                Some(path) => Some(exec::Workspace {
+                    path: if path.is_absolute() {
+                        path
+                    } else {
+                        std::env::current_dir()
+                            .map_err(|e| e.to_string())?
+                            .join(path)
+                    },
+                    base,
+                }),
+                None => None,
+            };
             let start = exec::Start::Manual(Box::new(NewRun {
                 agent_id: id,
                 prompt,
@@ -2631,7 +2684,15 @@ pub async fn run_agent(command: AgentCommand) -> Result<(), String> {
                 accept_unenforced,
                 ..NewRun::default()
             }));
-            let run = start_here(&session, start, &who, !no_wait).await?;
+            let run = start_here_with(
+                &session,
+                start,
+                &who,
+                !no_wait,
+                workspace,
+                context != "none",
+            )
+            .await?;
             if json {
                 return print_json(&run);
             }

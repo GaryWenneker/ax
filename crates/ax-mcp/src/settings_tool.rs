@@ -114,7 +114,78 @@ pub async fn settings_tool(root: &Path, params: &Value) -> Result<Value, String>
     } else {
         ax_orchestrator::gate::detect_local(None).await
     };
-    settings_tool_as(root, params, &identity)
+    let out = settings_tool_as(root, params, &identity)?;
+    // The change is stored; its audit entry needs a writable store.
+    if database.is_file() && has_orchestration_change(&out) {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&database)
+            .busy_timeout(std::time::Duration::from_secs(5));
+        match sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+        {
+            Ok(pool) => {
+                audit_orchestration_changes(&pool, &identity, params, &out).await;
+                pool.close().await;
+            }
+            Err(error) => tracing::warn!("settings change not audited: {error}"),
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a `set` answer names a changed `orchestration.*` setting.
+#[cfg(feature = "orchestration")]
+fn has_orchestration_change(out: &Value) -> bool {
+    out.get("changed")
+        .and_then(Value::as_array)
+        .is_some_and(|keys| {
+            keys.iter()
+                .filter_map(Value::as_str)
+                .any(|key| key.starts_with("orchestration."))
+        })
+}
+
+/// One audit entry (`settings.change`) per changed `orchestration.*` setting,
+/// with the value asked for. A failure to write it is logged: the setting is
+/// already stored.
+#[cfg(feature = "orchestration")]
+pub async fn audit_orchestration_changes(
+    pool: &sqlx::SqlitePool,
+    identity: &ax_orchestrator::gate::Identity,
+    params: &Value,
+    out: &Value,
+) {
+    let Some(changed) = out.get("changed").and_then(Value::as_array) else {
+        return;
+    };
+    // With the module off and nothing stored, no orchestration table is created
+    // (SPEC-04 R8): the audit trail starts when the module is first turned on.
+    let turns_on = params
+        .get("values")
+        .and_then(|values| values.get("orchestration.enabled"))
+        .is_some_and(|value| value == &Value::Bool(true) || value == "true");
+    if !turns_on && !ax_orchestrator::has_tables(pool).await.unwrap_or(false) {
+        return;
+    }
+    let actor = identity.actor("local");
+    for key in changed
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|key| key.starts_with("orchestration."))
+    {
+        let value = params
+            .get("values")
+            .and_then(|values| values.get(key))
+            .map(Value::to_string)
+            .unwrap_or_default();
+        if let Err(error) =
+            ax_orchestrator::runs::audit(pool, &actor, "settings.change", key, &value).await
+        {
+            tracing::warn!("settings change of {key} not audited: {error}");
+        }
+    }
 }
 
 /// Runs `ax_settings` for the project at `root`. Built without the

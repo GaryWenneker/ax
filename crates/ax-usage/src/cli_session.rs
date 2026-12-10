@@ -49,6 +49,10 @@ struct CurrentFile {
     session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn_id: Option<String>,
+    /// True when `turn_id` was opened by ax itself (preflight or a tool call)
+    /// and not by `ax turn begin`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    turn_auto: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent: Option<String>,
     updated_at_ms: i64,
@@ -169,6 +173,47 @@ fn hook_turn_session(root: &Path) -> Option<String> {
     crate::mcp_verbose_log::open_turn_session(root)
 }
 
+/// Whether `session_id` is a session of this project: registered, or left in
+/// older records (notes, activity, CLI turns). An id nobody issued is not.
+pub async fn known_session(root: &Path, session_id: &str) -> bool {
+    if matches!(
+        crate::session_registry::get_session(root, session_id).await,
+        Ok(Some(_))
+    ) {
+        return true;
+    }
+    if matches!(
+        crate::working_context::project_working_context(root, session_id).await,
+        Ok(Some(_))
+    ) {
+        return true;
+    }
+    if crate::activity::session_cli_turns(root, session_id)
+        .await
+        .is_ok_and(|turns| !turns.is_empty())
+    {
+        return true;
+    }
+    crate::context_cache::project_session_activity(root, 5_000)
+        .await
+        .is_ok_and(|rows| rows.iter().any(|a| a.session_id == session_id))
+}
+
+/// Refuse a `--session` that names a session this project does not hold, so a
+/// mistyped id is reported instead of becoming a session. `None` (no flag) and
+/// ids that are not usable at all are left to the caller.
+pub async fn require_known(root: &Path, explicit: Option<&str>) -> Result<(), String> {
+    let Some(id) = usable(explicit) else {
+        return Ok(());
+    };
+    if known_session(root, &id).await {
+        return Ok(());
+    }
+    Err(format!(
+        "session not found in this project: {id}. Start one with `ax session start`, or leave --session out to use the current session."
+    ))
+}
+
 /// Pick, register and remember the session this command runs under.
 /// `explicit` is the command's `--session`. Never fails the command: a
 /// registry error is logged and the id is still used.
@@ -250,6 +295,7 @@ async fn resolve_with(root: &Path, explicit: Option<&str>, mint: bool) -> Option
             Some(CurrentFile {
                 session_id,
                 turn_id,
+                turn_auto: false,
                 agent,
                 updated_at_ms: now,
             })
@@ -277,12 +323,13 @@ pub fn bind(root: &Path, session_id: &str, origin: &'static str) {
     let id_for_file = id.clone();
     let mut kept_turn = None;
     write_current(root, |current| {
-        kept_turn = current
-            .filter(|c| c.session_id == id_for_file)
-            .and_then(|c| c.turn_id);
+        let kept = current.filter(|c| c.session_id == id_for_file);
+        let turn_auto = kept.as_ref().is_some_and(|c| c.turn_auto);
+        kept_turn = kept.and_then(|c| c.turn_id);
         Some(CurrentFile {
             session_id: id_for_file,
             turn_id: kept_turn.clone(),
+            turn_auto: turn_auto && kept_turn.is_some(),
             agent,
             updated_at_ms: now,
         })
@@ -298,6 +345,12 @@ pub fn bind(root: &Path, session_id: &str, origin: &'static str) {
 
 /// Remember the CLI turn that is open in `session_id` (or none).
 pub fn set_open_turn(root: &Path, session_id: &str, turn_id: Option<&str>) {
+    set_open_turn_by(root, session_id, turn_id, false);
+}
+
+/// [`set_open_turn`], saying whether ax opened the turn itself (`auto`) or
+/// `ax turn begin` did.
+pub fn set_open_turn_by(root: &Path, session_id: &str, turn_id: Option<&str>, auto: bool) {
     let Some(id) = usable(Some(session_id)) else {
         return;
     };
@@ -309,6 +362,7 @@ pub fn set_open_turn(root: &Path, session_id: &str, turn_id: Option<&str>) {
         let agent = current.as_ref().and_then(|c| c.agent.clone()).or(agent);
         Some(CurrentFile {
             session_id: id,
+            turn_auto: auto && turn_for_file.is_some(),
             turn_id: turn_for_file,
             agent,
             updated_at_ms: now,
@@ -327,6 +381,12 @@ pub fn open_cli_turn(root: &Path, session_id: &str) -> Option<String> {
     read_current(root)
         .filter(|f| f.session_id == session_id)
         .and_then(|f| f.turn_id)
+}
+
+/// Whether the open turn of `session_id` was opened by ax itself and not by
+/// `ax turn begin`.
+pub fn open_turn_is_auto(root: &Path, session_id: &str) -> bool {
+    read_current(root).is_some_and(|f| f.session_id == session_id && f.turn_auto)
 }
 
 /// Forget the project's current CLI session when it is `session_id` (after

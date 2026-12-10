@@ -4409,7 +4409,22 @@ pub async fn limits_report(
     }
     match change {
         LimitsChange::None => {}
-        LimitsChange::Body(body) => Box::pin(set_limits(pool, files, body, actor)).await?,
+        LimitsChange::Body(body) => {
+            // A limit for an agent names an agent that is stored, as a
+            // schedule for one does. Removing or clearing needs no agent: a
+            // limit left behind by a removed agent can always be taken away.
+            let sets = !["remove", "clear"]
+                .iter()
+                .any(|key| body.get(key).and_then(serde_json::Value::as_bool) == Some(true));
+            if sets && body.get("scope").and_then(serde_json::Value::as_str) == Some("agent") {
+                if let Some(target) = body.get("target").and_then(serde_json::Value::as_str) {
+                    if matches!(registry.lookup(target).await?, (None, None)) {
+                        return Err(Error::not_found("agent", target.to_string()));
+                    }
+                }
+            }
+            Box::pin(set_limits(pool, files, body, actor)).await?
+        }
         LimitsChange::Project { clear, patch } => {
             if clear {
                 clear_limits(pool, files, LimitScope::Project, actor).await?;

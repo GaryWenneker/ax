@@ -222,6 +222,7 @@ Everything ax does with a vendor goes through one adapter with twelve operations
 
 ```bash
 ax agent run reviewer --prompt "Review the last commit"
+ax agent run reviewer --prompt "Review the last commit" --workspace ../review-run --base 3f1063eb  # in its own kept worktree
 ax run list
 ax run show <run-id>
 ax run logs <run-id> --follow
@@ -291,6 +292,8 @@ ax run budget           # each limit with its kind, used and remaining, and the 
 ax run budget --json    # the same as MCP `limits`
 ax budget               # the ax-usage budget, and the orchestration limits with their use
 ```
+
+A limit with scope `agent` names a stored agent: `ax run budget` and remote `limitsSet` refuse one for an agent that does not exist.
 
 Orchestration limits are part of the budget settings, under `orchestrationLimits`. Each limit has a scope, a period and at least one amount:
 
@@ -468,7 +471,7 @@ ax workflow restore review-flow 1 --based-on 2
 ax workflow delete review-flow
 ```
 
-Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them (a join). A cycle is refused when the workflow is stored. A workflow run ends `completed` when every node completed or was skipped, `failed` when a node failed, and `cancelled` when a node was cancelled: a cancelled agent run cancels its node, and the nodes that need it are skipped.
+Nodes are `agent`, `approval` and `wait`. Nodes with the same `needs` run in parallel; a node that needs several waits for all of them (a join). A cycle is refused when the workflow is stored. `ax workflow cancel` on a run that already completed or failed is refused; cancelling a cancelled run again changes nothing. A workflow run ends `completed` when every node completed or was skipped, `failed` when a node failed, and `cancelled` when a node was cancelled: a cancelled agent run cancels its node, and the nodes that need it are skipped.
 
 **Inputs.** A workflow may declare `inputs`, each with a `type` (`string`, `number`, `boolean` or `enum` with its `values`), `required` and a `default`. They are checked when the run starts: a missing required input, a value of the wrong type or an input the workflow does not declare refuses the start and names the input, and nothing is stored. Defaults fill what is not given. The values are stored redacted. A workflow without `inputs` takes one text, `--input` (the remote `input`; `prompt` is its older name), as before.
 
@@ -545,7 +548,7 @@ The install stores two paused schedules that start the workflow: `website-mainta
 
 A workflow with an active run cannot be deleted: the refusal names the run. Nor can a workflow that a schedule starts: the refusal names the schedule, so delete it or point it at another workflow first. Finished runs stay readable after a delete, because each run keeps its own copy of the definition.
 
-A save creates or changes whatever is stored under the id. `--create` (`create: true` in the admin) refuses a taken id with `exists`, so a new workflow or schedule never overwrites another. `--based-on <version>` (`basedOn`) refuses the save with `conflict` when another version is stored by then, also when two saves land at the same time. A remote `workflowSave` may also name the stored workflow it starts from with `id`; a body with another id is then refused and nothing is stored, so an edit of one workflow cannot overwrite another one. The admin sends `id` with every edit. `ax audit` lists who changed, started or stopped what, newest first.
+A save with the CLI creates or changes whatever is stored under the id. Over remote MCP, where several people change the same definitions, `agentSave`, `scheduleSave` and `workflowSave` of a stored definition must name `create` or `basedOn`; a save that names neither is refused with `conflict` and nothing changes. `--create` (`create: true` in the admin) refuses a taken id with `exists`, so a new workflow or schedule never overwrites another. `--based-on <version>` (`basedOn`) refuses the save with `conflict` when another version is stored by then, also when two saves land at the same time. A remote `workflowSave` may also name the stored workflow it starts from with `id`; a body with another id is then refused and nothing is stored, so an edit of one workflow cannot overwrite another one. The admin sends `id` with every edit. `ax audit` lists who changed, started or stopped what, newest first. That includes agents (`agent.create`, `agent.update`, `agent.restore`, `agent.delete`) and every change of an `orchestration.*` setting (`settings.change`).
 
 ## Templates
 

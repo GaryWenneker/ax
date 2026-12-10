@@ -334,6 +334,32 @@ pub(crate) async fn end_session_with(
 }
 
 /// Make a completed (or interrupted) session active again. Idempotent.
+/// The recorded turn a session is resumed at, as JSON: `turnId`, `seq`, `state`,
+/// `memoryId`, whether it is the session's last turn, and the turn count. An
+/// error when the session has no such turn, so a resume never starts from a
+/// checkpoint that was not recorded. Nothing is written.
+pub async fn checkpoint(
+    root: &Path,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<serde_json::Value, String> {
+    let turns = session_turn_records(root, session_id).await?;
+    let Some(at) = turns.iter().position(|turn| turn.turn_id == turn_id) else {
+        return Err(format!(
+            "turn {turn_id} is not a recorded turn of session {session_id}"
+        ));
+    };
+    let turn = &turns[at];
+    Ok(serde_json::json!({
+        "turnId": turn.turn_id,
+        "seq": turn.seq,
+        "state": turn.state,
+        "memoryId": turn.memory_id,
+        "last": at + 1 == turns.len(),
+        "turnCount": turns.len(),
+    }))
+}
+
 pub async fn resume_session(
     root: &Path,
     session_id: &str,
@@ -778,6 +804,52 @@ pub(crate) async fn session_turns_with(
         .await
         .map_err(|e| e.to_string())?;
     rows.iter().map(turn_from_row).collect()
+}
+
+/// Gives each recalled match without a `sessionId` the session and turn the
+/// registry records for its memory. A memory written before sessions were
+/// stored on the memory itself, or in a session registered later by repair,
+/// is found this way. A match that already names its session is left alone.
+pub async fn fill_origins(root: &Path, matches: &mut [serde_json::Value]) {
+    let missing: Vec<String> = matches
+        .iter()
+        .filter(|m| m.get("sessionId").is_none())
+        .filter_map(|m| m.get("id").and_then(|id| id.as_str()).map(str::to_owned))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let Ok(pool) = open_pool().await else { return };
+    let Ok(rows) = sqlx::query(
+        "SELECT memory_id, session_id, turn_id FROM ax_session_turn
+         WHERE project_id = ?1 AND memory_id IN (SELECT value FROM json_each(?2))
+         ORDER BY started_at_ms DESC",
+    )
+    .bind(project_scope(root))
+    .bind(serde_json::to_string(&missing).unwrap_or_else(|_| "[]".into()))
+    .fetch_all(&pool)
+    .await
+    else {
+        return;
+    };
+    for row in rows {
+        let (Ok(memory), Ok(session), Ok(turn)) = (
+            row.try_get::<String, _>("memory_id"),
+            row.try_get::<String, _>("session_id"),
+            row.try_get::<String, _>("turn_id"),
+        ) else {
+            continue;
+        };
+        for entry in matches.iter_mut() {
+            let Some(map) = entry.as_object_mut() else {
+                continue;
+            };
+            if map.get("id").and_then(|id| id.as_str()) == Some(memory.as_str()) {
+                map.insert("sessionId".into(), serde_json::json!(session));
+                map.entry("turnId").or_insert(serde_json::json!(turn));
+            }
+        }
+    }
 }
 
 /// JSON shape shared by CLI `--json`, MCP `structuredContent` and ax-admin.

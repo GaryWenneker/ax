@@ -119,6 +119,7 @@ impl ToolHandler {
             "ax_agents" => agents(ax, params).await,
             "ax_memory_manage" => memory_manage(ax, params).await,
             "ax_sessions" => sessions_tool(ax, params).await,
+            "ax_delivery" => crate::delivery_tool::tool(ax, params).await,
             "ax_specs" => specs_tool(ax, params).await,
             "ax_guard" => guard(ax, params).await,
             "ax_diagnostics" => diagnostics(ax, params).await,
@@ -145,7 +146,16 @@ impl ToolHandler {
             "ax_settings" => {
                 // An MCP server an agent run started is part of that run.
                 let identity = ax_orchestrator::gate::detect_local(Some(ax.db_pool())).await;
-                crate::settings_tool::settings_tool_as(ax.project_root(), &params, &identity)
+                let out =
+                    crate::settings_tool::settings_tool_as(ax.project_root(), &params, &identity)?;
+                crate::settings_tool::audit_orchestration_changes(
+                    ax.db_pool(),
+                    &identity,
+                    &params,
+                    &out,
+                )
+                .await;
+                Ok(out)
             }
             #[cfg(not(feature = "orchestration"))]
             "ax_settings" => crate::settings_tool::settings_tool_local(ax.project_root(), &params),
@@ -184,11 +194,43 @@ impl ToolHandler {
                         )
                         .await?
                     };
-                    return Ok(json!({ "text": text, "session": child }));
+                    // The child is a session of its own from here on: listed, found
+                    // by id, and it names the session it came from.
+                    let parent = ax_usage::get_session(ax.project_root(), &conversation)
+                        .await
+                        .ok()
+                        .flatten();
+                    if let Err(error) = ax_usage::register_session(
+                        ax.project_root(),
+                        ax_usage::RegisterSession {
+                            session_id: child.clone(),
+                            source: parent
+                                .as_ref()
+                                .map(|p| p.source.clone())
+                                .unwrap_or_else(|| "mcp".into()),
+                            agent: parent.as_ref().and_then(|p| p.agent.clone()),
+                            parent_session_id: Some(conversation.clone()),
+                            ..ax_usage::RegisterSession::default()
+                        },
+                    )
+                    .await
+                    {
+                        tracing::warn!("session registry: {child} not registered ({error})");
+                    }
+                    return Ok(
+                        json!({ "text": text, "session": child, "parentSession": conversation }),
+                    );
                 }
                 // Lifecycle: ending keeps notes, turns and memories; `clear` is the
                 // separate, explicit way to drop the notes.
                 if matches!(action, "end" | "resume") {
+                    // Resuming at a turn: it must be a recorded turn of this session.
+                    let at = match (action, checkpoint_turn(&params)) {
+                        ("resume", Some(turn)) => Some(
+                            ax_usage::checkpoint(ax.project_root(), &conversation, turn).await?,
+                        ),
+                        _ => None,
+                    };
                     let (record, changed) = if action == "end" {
                         ax_usage::end_session(ax.project_root(), &conversation).await?
                     } else {
@@ -200,12 +242,21 @@ impl ToolHandler {
                         record.status.as_str(),
                         if changed { "" } else { " (no change)" }
                     );
-                    return Ok(json!({
+                    let mut reply = json!({
                         "text": text,
                         "session": record.session_id,
                         "changed": changed,
                         "record": ax_usage::session_json(&record),
-                    }));
+                    });
+                    if let Some(at) = at {
+                        reply["text"] = json!(format!(
+                            "{} Resumed at turn {}.",
+                            reply["text"].as_str().unwrap_or_default(),
+                            at["turnId"].as_str().unwrap_or_default()
+                        ));
+                        reply["checkpoint"] = at;
+                    }
+                    return Ok(reply);
                 }
                 let text = ax_usage::working_context_apply(
                     ax.project_root(),
@@ -2638,6 +2689,14 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .and_then(|v| v.as_str())
         .ok_or("body required")?
         .to_string();
+    if body.trim().is_empty() {
+        return Err("memory body is empty: give the text to remember".into());
+    }
+    // A memory is injected into later prompts and synced to other machines: a
+    // credential in it is replaced before it is stored, as in a turn record.
+    let stored_body = ax_utils::redact::redact_text(&body);
+    let body_redacted = stored_body != body;
+    let body = stored_body;
     let input = ax_memory::RememberInput {
         title: params
             .get("title")
@@ -2692,24 +2751,49 @@ async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
     .await
     .unwrap_or_default();
     let suggestions = ax_memory::suggested_triggers(&row.title, &row.files, &row.body, &triggers);
-    let instruction = if similar.is_empty() {
+    let mut instruction = if similar.is_empty() {
         "Memory saved. It will surface in future ax_preflight and ax_recall calls when relevant."
             .to_string()
     } else {
         "Memory saved, but very similar memories already exist (see similar[]). If they contradict the new memory, tell the user and consider deleting the stale one.".to_string()
     };
+    if body_redacted {
+        instruction.push_str(
+            " A value that reads as a credential was replaced with [redacted] before storing.",
+        );
+    }
     Ok(json!({
         "ok": true,
         "id": row.id,
         "title": row.title,
         "kind": row.kind,
+        "redacted": body_redacted,
         "similar": similar,
         "suggested_triggers": suggestions,
         "instruction": instruction,
     }))
 }
 
+/// The turn a `resume` names as its checkpoint, when it names one.
+fn checkpoint_turn(params: &Value) -> Option<&str> {
+    ["turnId", "turn_id", "turn"]
+        .iter()
+        .find_map(|key| params.get(*key).and_then(Value::as_str))
+        .filter(|turn| !turn.is_empty())
+}
+
 async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    // A count instead of a search: exact, not ranked and not limited.
+    if let Some(text) = params.get("countText") {
+        let text = text
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .ok_or("countText must be a text of at least one character")?;
+        let count = ax_memory::count_holding(ax.db_pool(), text)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok(json!({ "count": count, "inject": count.to_string() }));
+    }
     let depth =
         ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
     let limit = params
@@ -2732,17 +2816,19 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
         files: string_array(params.get("files")),
         limit,
     };
+    let filter = memory_filter_from_params(&params);
+    // Without a query, a session or a turn to list the memories of is enough.
     if request.id.as_deref().unwrap_or("").is_empty()
         && request.cue.as_deref().unwrap_or("").is_empty()
         && request.query.trim().is_empty()
+        && filter.session.is_none()
+        && filter.turn.is_none()
     {
-        return Err("query, cue, or id required".into());
+        return Err(
+            "query, cue, or id required (or fromSession / turn to list their memories)".into(),
+        );
     }
-    let mut matches = ax_memory::search(ax.db_pool(), &request)
-        .await
-        .map_err(|e| e.to_string())?;
-    let filter = memory_filter_from_params(&params);
-    ax_memory::apply_memory_filter(ax.db_pool(), &mut matches, &filter)
+    let matches = ax_memory::recall_explicit(ax.db_pool(), &request, &filter)
         .await
         .map_err(|e| e.to_string())?;
     let cues = match request.id.as_deref().filter(|id| !id.is_empty()) {
@@ -2778,6 +2864,28 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
     } else {
         crate::smart_output::memory_results(&matches)
     };
+    let mut matches = ax_memory::matches_with_origin(ax.db_pool(), &matches)
+        .await
+        .map_err(|e| e.to_string())?;
+    ax_usage::fill_origins(ax.project_root(), &mut matches).await;
+    // The text names the session and turn of each memory that has them, so a
+    // reader of the text alone can go on to `ax_sessions get` or `ax_history`.
+    let mut text = text;
+    let origins: Vec<String> = matches
+        .iter()
+        .filter_map(|m| {
+            let session = m.get("sessionId").and_then(Value::as_str)?;
+            let id = m.get("id").and_then(Value::as_str).unwrap_or("");
+            Some(match m.get("turnId").and_then(Value::as_str) {
+                Some(turn) => format!("- {id}: session {session}, turn {turn}"),
+                None => format!("- {id}: session {session}"),
+            })
+        })
+        .collect();
+    if !origins.is_empty() {
+        text.push_str("\n\nWritten in:\n");
+        text.push_str(&origins.join("\n"));
+    }
     Ok(json!({
         "matches": matches,
         "cues": cues,
@@ -4350,8 +4458,15 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
 }
 
 /// Unix seconds (working-context rows) as Unix milliseconds, like every other time here.
-fn seconds_to_ms(seconds: i64) -> i64 {
-    seconds.saturating_mul(1000)
+/// A stored time in milliseconds. Most rows hold seconds; turn memories hold
+/// milliseconds already (a value past the year 5138 in seconds), and stay as they are.
+fn seconds_to_ms(stored: i64) -> i64 {
+    const ALREADY_MS: i64 = 100_000_000_000;
+    if stored >= ALREADY_MS {
+        stored
+    } else {
+        stored.saturating_mul(1000)
+    }
 }
 
 /// Turns returned by `ax_sessions get`, newest first.
@@ -4774,6 +4889,28 @@ fn put_registry_fields(
     }
     if record.agent.is_some() && item.get("agent").is_none() {
         item["agent"] = json!(record.agent);
+    }
+    // A recovered session was rebuilt from older stores. What those stores never
+    // held is named, so an absent field reads as "not recorded", not as unknown.
+    if record.origin == "recovered" {
+        let mut missing: Vec<&str> = Vec::new();
+        if item.get("agent").is_none_or(Value::is_null) {
+            missing.push("agent");
+        }
+        if record.external_chat_id.is_none() {
+            missing.push("externalChatId");
+        }
+        let shown_turns = item
+            .get("turnCount")
+            .or_else(|| item.get("turns"))
+            .and_then(Value::as_i64)
+            .unwrap_or(record.turn_count);
+        if shown_turns == 0 {
+            missing.push("turns");
+        }
+        if !missing.is_empty() {
+            item["notRecorded"] = json!(missing);
+        }
     }
     let mut specs: std::collections::BTreeSet<String> =
         links.map(|l| l.0.clone()).unwrap_or_default();
@@ -5270,20 +5407,33 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .ok_or("id is required")?;
             let id = session_id_checked(id)?.to_string();
+            let at = match (action, checkpoint_turn(&params)) {
+                ("resume", Some(turn)) => Some(ax_usage::checkpoint(&root, &id, turn).await?),
+                _ => None,
+            };
             let (record, changed) = if action == "end" {
                 ax_usage::end_session(&root, &id).await?
             } else {
                 ax_usage::resume_session(&root, &id).await?
             };
-            Ok(json!({
-                "text": format!(
-                    "Session {id} is {}{}. Notes, turns and memories are kept.",
-                    record.status.as_str(),
-                    if changed { "" } else { " (no change)" }
-                ),
+            let mut text = format!(
+                "Session {id} is {}{}. Notes, turns and memories are kept.",
+                record.status.as_str(),
+                if changed { "" } else { " (no change)" }
+            );
+            let mut reply = json!({
                 "changed": changed,
                 "session": ax_usage::session_json(&record),
-            }))
+            });
+            if let Some(at) = at {
+                text.push_str(&format!(
+                    " Resumed at turn {}.",
+                    at["turnId"].as_str().unwrap_or_default()
+                ));
+                reply["checkpoint"] = at;
+            }
+            reply["text"] = json!(text);
+            Ok(reply)
         }
         "doctor" => recovery_json(&ax_usage::session_doctor(&root, Some(pool)).await?),
         "repair" => {

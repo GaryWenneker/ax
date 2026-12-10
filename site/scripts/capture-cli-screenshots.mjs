@@ -10,7 +10,7 @@
  * Cursor frost accent), and photographed with puppeteer.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,12 +37,13 @@ const env = {
 };
 
 /** Runs ax in the sample project and returns what it printed, with the temp paths shortened. */
-function ax(args, { check = true } = {}) {
-  const result = spawnSync(axBin, args, { cwd: project, env, encoding: 'utf8', input: '', timeout: 180_000 });
+function ax(args, { check = true, input = '' } = {}) {
+  const result = spawnSync(axBin, args, { cwd: project, env, encoding: 'utf8', input, timeout: 180_000 });
   if (check && result.status !== 0) throw new Error(`ax ${args.join(' ')} failed (${result.status}): ${result.stderr}`);
   return `${result.stdout}${result.stderr}`
     .replace(/\x1b\[[0-9;]*m/g, '')
     .replaceAll(project, '~/billing').replaceAll(home, '~')
+    .replaceAll(realpathSync(work), '~').replaceAll(work, '~')
     .trimEnd();
 }
 
@@ -75,6 +76,40 @@ const SHOTS = [
       { args: ['recall', '--cue', 'money-in-cents'] },
     ],
   },
+  {
+    name: 'cli-memory-count.png', title: 'ax tool recall: count, and an unknown session',
+    steps: [
+      { args: ['tool', 'recall', '--args', '{"countText":"charged in cents"}'] },
+      { args: ['recall', 'cents', '--session', 'axs_0000000000000000'], check: false },
+    ],
+  },
+  {
+    name: 'cli-delivery.png', title: 'ax delivery manifest, ax delivery replay',
+    steps: [
+      { delivery: true },
+      { args: ['delivery', 'manifest', '--session', '@session', '--turn', '@turn'], show: 16 },
+      { args: ['delivery', 'replay', '--session', '@session', '--turn', '@turn', '--destination', path.join(work, 'rebuilt')] },
+    ],
+  },
+  {
+    name: 'cli-session-resume.png', title: 'ax session resume --turn',
+    steps: [
+      { delivery: true },
+      { args: ['session', 'end', '--session', '@session'], quiet: true },
+      { args: ['session', 'resume', '--session', '@session', '--turn', '@turn'] },
+      { args: ['session', 'resume', '--session', '@session', '--turn', 'trn_0000000000000000'], check: false },
+    ],
+  },
+  {
+    name: 'cli-chat-turn.png', title: 'A turn without file changes, recorded by the hooks',
+    steps: [
+      { args: ['turn-hook', 'start'], quiet: true, input: JSON.stringify({ session_id: 'chat-late-fees', cwd: project, hook_event_name: 'UserPromptSubmit', prompt: 'Why are late fees charged in cents?' }) },
+      { args: ['turn-hook', 'end'], quiet: true, input: JSON.stringify({ session_id: 'chat-late-fees', cwd: project, hook_event_name: 'Stop', last_assistant_message: 'Cents avoid rounding errors when a fee is split over invoices.' }) },
+      { args: ['sessions', 'get', 'chat-late-fees'], show: 14 },
+      { args: ['durable', 'read', '--session', 'chat-late-fees'] },
+    ],
+  },
+  { name: 'cli-agent-run.png', title: 'ax agent run --help', steps: [{ args: ['agent', 'run', '--help'] }] },
   { name: 'cli-policy-rules.png', title: 'ax policy rules', steps: [{ args: ['policy', 'rules'], show: 18 }] },
   { name: 'cli-policy-skills.png', title: 'ax policy skills', steps: [{ args: ['policy', 'skills'], show: 18 }] },
   { name: 'cli-tool-list.png', title: 'ax tool --list', steps: [{ args: ['tool', '--list'], show: 22 }] },
@@ -91,6 +126,7 @@ const SHOTS = [
   },
 ];
 
+const delivery = { session: '', turn: '' };
 const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const quote = (arg) => (/^[A-Za-z0-9_.,:=/@-]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"')}"`);
 
@@ -124,7 +160,24 @@ try {
   for (const shot of SHOTS) {
     const blocks = [];
     for (const step of shot.steps) {
-      let output = ax(step.args, { check: step.check !== false });
+      if (step.delivery) {
+        if (delivery.session) continue;
+        // One real turn with a commit, so the manifest and the rebuild show a delivery of this build.
+        execFileSync('git', ['add', '-A'], { cwd: project, env });
+        execFileSync('git', ['commit', '-q', '-m', 'Sample project'], { cwd: project, env });
+        delivery.session = JSON.parse(ax(['session', 'start', '--title', 'Late fee', '--json'])).session;
+        const begin = spawnSync(axBin, ['turn', 'begin', '--session', delivery.session, '--prompt-stdin', '--json'],
+          { cwd: project, env, encoding: 'utf8', input: 'Add a note that late fees are charged in cents.' });
+        delivery.turn = JSON.parse(begin.stdout).turnId;
+        writeFileSync(path.join(project, 'LATE-FEES.md'), 'Late fees are charged in cents.\n');
+        execFileSync('git', ['add', '-A'], { cwd: project, env });
+        execFileSync('git', ['commit', '-q', '-m', 'Note on late fees'], { cwd: project, env });
+        spawnSync(axBin, ['turn', 'finish', '--session', delivery.session, '--turn', delivery.turn, '--outcome-stdin', '--json'],
+          { cwd: project, env, encoding: 'utf8', input: 'Added LATE-FEES.md.' });
+        continue;
+      }
+      step.args = step.args.map((arg) => (arg === '@session' ? delivery.session : arg === '@turn' ? delivery.turn : arg));
+      let output = ax(step.args, { check: step.check !== false, input: step.input || '' });
       if (step.quiet) continue;
       const lines = output.split('\n').map((line) => (line.length > 132 ? `${line.slice(0, 131)}…` : line));
       if (step.show && lines.length > step.show) {

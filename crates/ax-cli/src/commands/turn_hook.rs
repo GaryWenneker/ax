@@ -81,6 +81,7 @@ pub async fn run(phase: TurnPhase) -> Result<(), String> {
                 let started = tokio::task::spawn_blocking(move || start_turn(&dir, &hook)).await;
                 if matches!(started, Ok(Some(()))) {
                     register_hook_turn_start(&root, &input).await;
+                    append_to_conversation(&root, &input.conversation, "user", &input.prompt).await;
                 }
             }
         }
@@ -115,8 +116,15 @@ pub(crate) async fn end_from_input(value: &serde_json::Value) {
         .root
         .unwrap_or_else(|| super::resolve_project_root(None));
     // Memory capture must never fail or block the turn; a lost turn memory is acceptable.
+    // The answer as the hook gave it, or the last reply kept during the turn.
+    let answer = input.reply.clone().or_else(|| {
+        read_snapshot(&root, &input.conversation).and_then(|snapshot| snapshot.outcome)
+    });
     let memory = end_turn(&root, &input.conversation, input.reply, now_ms()).await;
     register_hook_turn_end(&root, &input.conversation, memory.as_deref()).await;
+    if let Some(answer) = answer {
+        append_to_conversation(&root, &input.conversation, "assistant", &answer).await;
+    }
 }
 
 /// The agent that sent a hook: Cursor sends a `generation_id`, Claude Code does not.
@@ -293,6 +301,9 @@ struct TurnEnd {
     record: Option<TurnRecord>,
     /// Short hashes of the commits made during the turn.
     commits: Vec<String>,
+    /// The request as the snapshot kept it, and the last reply it kept.
+    prompt: String,
+    outcome: Option<String>,
 }
 
 /// The end of the turn since this conversation's last snapshot. `None` when
@@ -303,6 +314,8 @@ fn turn_end(root: &Path, conversation: &str, reply: Option<&str>) -> Option<Turn
     let commits = commits_since(root, snapshot.head.as_deref())?;
     Some(TurnEnd {
         turn: snapshot.turn.clone(),
+        prompt: snapshot.prompt.clone(),
+        outcome: snapshot.outcome.clone(),
         commits: commits.iter().map(|commit| commit.hash.clone()).collect(),
         record: build_record(root, conversation, reply, snapshot, &now_dirty, &commits),
     })
@@ -436,7 +449,12 @@ pub(crate) async fn end_turn(
     if !per_turn_enabled(root) {
         return None;
     }
-    let record = end?.record?;
+    let end = end?;
+    let record = match end.record {
+        Some(record) => record,
+        // A turn that changed no file is still a turn: its request and answer.
+        None => chat_record(root, conversation, &end, reply.as_deref())?,
+    };
     let ax = ax_core::Ax::open(root).await.ok()?;
     ax_memory::save_turn(ax.db_pool(), &record, now_ms)
         .await
@@ -451,6 +469,92 @@ pub(crate) async fn end_turn(
     )
     .await;
     Some(record.id)
+}
+
+/// `ax.json` `memory.chatTurns: false` keeps the older behaviour: only a turn
+/// that changed files or made a commit is recorded, and the hooks write nothing
+/// to the session's conversation.
+fn chat_turns_enabled(root: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(root.join("ax.json")) else {
+        return true;
+    };
+    let Ok(config) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return true;
+    };
+    config
+        .pointer("/memory/chatTurns")
+        .and_then(|v| v.as_bool())
+        != Some(false)
+}
+
+/// The memory of a turn without file changes: the request and the answer.
+/// `None` when chat turns are off or the turn has no request.
+fn chat_record(
+    root: &Path,
+    conversation: &str,
+    end: &TurnEnd,
+    reply: Option<&str>,
+) -> Option<TurnRecord> {
+    if !chat_turns_enabled(root) || end.prompt.trim().is_empty() {
+        return None;
+    }
+    let id_source = format!("{conversation}\n{}", end.turn);
+    Some(TurnRecord {
+        id: format!(
+            "turn-{}",
+            &blake3::hash(id_source.as_bytes()).to_hex()[..16]
+        ),
+        title: turn_title(&end.prompt, 0),
+        body: turn_body(
+            &end.prompt,
+            &[],
+            &[],
+            &[],
+            reply.map(outcome_text).or(end.outcome.clone()).as_deref(),
+        ),
+        files: Vec::new(),
+    })
+}
+
+/// Most bytes of one entry in a session's conversation (the store's own limit).
+const ENTRY_BYTES: usize = 8_000;
+
+/// Write `text` to the conversation of session `conversation` as `kind`
+/// (`user` or `assistant`), redacted, in entries the store accepts. Trouble
+/// here never blocks the turn: the conversation then misses this text.
+pub(crate) async fn append_to_conversation(
+    root: &Path,
+    conversation: &str,
+    kind: &str,
+    text: &str,
+) {
+    if conversation.is_empty() || text.trim().is_empty() || !chat_turns_enabled(root) {
+        return;
+    }
+    if !ax_context::directory::get_ax_dir(root).is_dir() {
+        return;
+    }
+    let text = ax_memory::redact_secrets(text);
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let mut cut = rest.len().min(ENTRY_BYTES);
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let (part, tail) = rest.split_at(cut);
+        rest = tail;
+        if part.trim().is_empty() {
+            continue;
+        }
+        let request = serde_json::json!({ "action": "append", "kind": kind, "body": part });
+        if let Err(error) = ax_usage::durable_project_apply(root, conversation, &request).await {
+            ax_usage::log_cli(
+                Some(root),
+                format!("hook conversation entry not written ({error})"),
+            );
+            return;
+        }
+    }
 }
 
 fn turn_title(prompt: &str, file_count: usize) -> String {
@@ -1120,6 +1224,44 @@ mod tests {
         start_turn(root, &input("Edit", Some("g1"))).unwrap();
         write(root, "src/a.rs", "fn a() { 2 }\n");
         assert_eq!(turn_record(root, "other-conversation", None), None);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_changed_nothing_is_recorded_unless_chat_turns_are_off() {
+        let dir = repo();
+        let root = dir.path();
+        drop(ax_core::Ax::init(root).await.unwrap());
+        start_turn(root, &input("Why is the cache keyed by path?", Some("g1"))).unwrap();
+        let id = end_turn(
+            root,
+            "conv-1",
+            Some("Because paths are stable.".into()),
+            NOW,
+        )
+        .await
+        .expect("a chat turn is a turn");
+        let ax = ax_core::Ax::open(root).await.unwrap();
+        let memory = ax_memory::get(ax.db_pool(), &id).await.unwrap().unwrap();
+        assert_eq!(memory.title, "Why is the cache keyed by path?");
+        assert!(
+            memory.body.contains("Because paths are stable."),
+            "{}",
+            memory.body
+        );
+        assert!(memory.files.is_empty());
+        drop(ax);
+
+        write(root, "ax.json", r#"{ "memory": { "chatTurns": false } }"#);
+        start_turn(root, &input("Another question", Some("g2"))).unwrap();
+        // ax.json itself is new here, so look at the record of a turn without changes only.
+        let end = TurnEnd {
+            turn: "g2".into(),
+            record: None,
+            commits: Vec::new(),
+            prompt: "Another question".into(),
+            outcome: None,
+        };
+        assert!(chat_record(root, "conv-1", &end, None).is_none());
     }
 
     #[tokio::test]

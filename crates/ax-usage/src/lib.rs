@@ -15,6 +15,7 @@ mod continuity;
 mod cost;
 mod cost_report;
 mod cursor_state;
+pub mod delivery;
 mod domain_log;
 mod durable;
 mod log_brand;
@@ -167,10 +168,11 @@ pub use session_recovery::{
     session_doctor, session_repair, RecoveryAction, RecoveryFinding, RecoveryReport, REPAIR_VERSION,
 };
 pub use session_registry::{
-    checked_session_id, derive_status, end_session, get_session, link_session_spec, list_sessions,
-    matches_filter, provisional_title, record_turn_end, record_turn_start, register_session,
-    resume_session, session_json, session_turn_records, RegisterSession, SessionFilter,
-    SessionRecord, SessionStatus, TurnRecord, TurnStart, ABANDONED_AFTER_MS, INTERRUPTED_AFTER_MS,
+    checked_session_id, checkpoint, derive_status, end_session, fill_origins, get_session,
+    link_session_spec, list_sessions, matches_filter, provisional_title, record_turn_end,
+    record_turn_start, register_session, resume_session, session_json, session_turn_records,
+    RegisterSession, SessionFilter, SessionRecord, SessionStatus, TurnRecord, TurnStart,
+    ABANDONED_AFTER_MS, INTERRUPTED_AFTER_MS,
 };
 pub use session_turns::{
     context_part_of, group_session_calls, group_session_turns, session_calls, session_calls_many,

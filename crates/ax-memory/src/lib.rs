@@ -46,8 +46,9 @@ pub use backup::{
 pub use bm25f::{bm25_term, bm25f_combine, B as BM25_B, K1 as BM25_K1};
 pub use brain::{
     capture_activity_engrams, capture_graph_episodes, capture_graph_episodes_on, confirm_memory,
-    consolidate, cues_for, normalize_cue, rebuild_vector_index, reembed_all_foreign, reembed_stale,
-    search, suggested_triggers, Depth, SearchRequest,
+    consolidate, cues_for, matches_with_origin, normalize_cue, rebuild_vector_index,
+    recall_explicit, reembed_all_foreign, reembed_stale, search, suggested_triggers, Depth,
+    SearchRequest,
 };
 pub use capture::{capture_git_history, GitCaptureResult};
 pub use episodes::{record_episode, EpisodeInput};
@@ -74,10 +75,11 @@ pub use provenance::{origin_for, trust_level_for};
 pub use scope::{assert_scope, scope_paths};
 pub use search_text::normalize_search_text;
 pub use store::{
-    apply_memory_filter, delete, effective_confidence, find_similar, fts_query_from_text, get,
-    kind_counts, link_catalog, link_memories, list, list_filtered, list_for_session,
-    purge_memories, purge_memory, recall, recall_filtered, reindex_memory_fts, remember,
-    session_ids, set_enabled, turn_rows, update, MemoryListFilter, MemoryScope, MEMORY_LINK_KINDS,
+    apply_memory_filter, count_holding, delete, effective_confidence, find_similar,
+    fts_query_from_text, get, kind_counts, link_catalog, link_memories, list, list_filtered,
+    list_for_session, purge_memories, purge_memory, recall, recall_filtered, reindex_memory_fts,
+    remember, session_ids, set_enabled, turn_rows, update, MemoryListFilter, MemoryScope,
+    MEMORY_LINK_KINDS,
 };
 pub use sync::{
     default_shared_path, export_shared, import_shared, memory_sync_enabled, MemoryExportResult,

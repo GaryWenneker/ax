@@ -1,0 +1,1 @@
+import{Ir as e,d as t,m as n,p as r,u as i,zr as a}from"./index-BxjPZ89n.js";var o=a(e(),1);function s(e,r=``){let[i,a]=(0,o.useState)(()=>t(e,r));return[i,(0,o.useCallback)(t=>{a(t),n(e,t)},[e])]}function c(e,t,n,a){let[s,c]=(0,o.useState)(()=>i(e,t,n,a));return[s,(0,o.useCallback)(t=>{let i=Math.min(a,Math.max(n,t));c(i),r(e,i)},[e,n,a])]}export{s as n,c as t};

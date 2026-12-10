@@ -67,7 +67,7 @@ A command given a `path` uses that path. Without one, a command that reads or up
 | File | Scope | Contents |
 |---|---|---|
 | `~/.ax/config.json` | Global | `index`, `offload`, `policy.storage` |
-| `<project>/ax.json` | Per-project | `share`, policy overrides, `memory.perTurn` — each project has its own remote share config |
+| `<project>/ax.json` | Per-project | `share`, policy overrides, `memory.perTurn`, `memory.chatTurns` — each project has its own remote share config |
 | `<project>/.ax/` | Per-project | `ax.db`, lock file, optional `policy/`. `.ax/.gitignore` keeps everything except `policy/` out of git |
 
 See [Configuration](/getting-started/configuration/) for the full schema.
@@ -617,7 +617,7 @@ Store a durable project memory (decision, fix, convention). Flags similar existi
 
 | Argument / flag | Type | Description |
 |---|---|---|
-| `text` | optional | The memory content — what to remember and why. Omit with `--confirm` |
+| `text` | optional | The memory content — what to remember and why. Omit with `--confirm`. An empty text is refused. A value that looks like a credential is stored as `[redacted]` |
 | `--title` | string | Short title (defaults to first line) |
 | `--kind` | string | `decision` \| `bug_fix` \| `architecture` \| `convention` \| `note` |
 | `--tag` | string (repeat) | Tag |
@@ -645,10 +645,13 @@ Exact cue, id, or free-text search. `--cue` and `--id` see every tier, including
 | `--id` | string | — | Full body and its cues. Same as `ax_recall` `id` |
 | `--depth` | `hot` \| `archive` \| `backup` | `hot` | `archive` searches the permanent tier. `backup` searches memory snapshots. Same as `ax_recall` `depth` |
 | `--limit` | number | `5` | Max results (≤50) |
-| `--json` | flag | — | JSON output (`matches`, `cues`) |
+| `--session` | string | — | Only memories written in this session. Same as `ax_recall` `fromSession` |
+| `--turn` | string | — | Only memories of this turn. With `--session` it needs no query |
+| `--json` | flag | — | JSON output (`matches` with `sessionId` and `turnId` where known, `cues`) |
 
 ```bash
 ax recall --cue reinstall-all
+ax recall --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b
 ax recall "why tiktoken"
 ax recall --id mem-123 --json
 ax recall "old graph change" --depth archive
@@ -860,7 +863,7 @@ printf '%s' "$PROMPT" | ax preflight --prompt-stdin --json
 
 Working-context notes for a conversation (`add`, `get`, `update`, `compact`, `clear`, `fork`, `handoff`) and the session's lifecycle (`start`, `end`, `resume`).
 
-`ax session start` registers the session at once, so `ax sessions list` and `ax sessions get` show it before it has an objective, notes or turns. `--agent`, `--external-chat`, `--title` and `--parent` are optional and stored with it; without `--title` the first turn's prompt becomes a provisional title. `ax session end` marks the session `completed`: its notes, turns and memories stay and it stays listed. Running `end` twice changes nothing. `ax session resume` makes a completed session `active` again; a new turn in a completed session does the same. `ax session clear` only deletes the notes, never the session.
+`ax session start` registers the session at once, so `ax sessions list` and `ax sessions get` show it before it has an objective, notes or turns. `--agent`, `--external-chat`, `--title` and `--parent` are optional and stored with it; without `--title` the first turn's prompt becomes a provisional title. `ax session end` marks the session `completed`: its notes, turns and memories stay and it stays listed. Running `end` twice changes nothing. `ax session resume` makes a completed session `active` again; a new turn in a completed session does the same. With `--turn` it resumes at that recorded turn: the answer names the checkpoint (its turn id, sequence, state, memory and whether it is the last turn), and a turn the session does not hold is refused with exit code 1. Resuming adds no turn, so running it twice changes nothing. `ax session clear` only deletes the notes, never the session.
 
 ```bash
 SESSION=$(ax session start --agent claude --title "Fix auth refresh" --json | jq -r .session)
@@ -869,7 +872,10 @@ printf '%s' '{"action":"add","facts":["Auth uses SameSite=Lax"]}' \
 ax session get --session "$SESSION"
 ax session end --session "$SESSION"
 ax session resume --session "$SESSION"
+ax session resume --session "$SESSION" --turn trn_1a2b3c4d5e6f7a8b
 ```
+
+![ax session resume at a recorded turn, and a turn the session does not hold](/screenshots/cli-session-resume.png)
 
 ### `ax sessions list|get|doctor|repair`
 
@@ -880,6 +886,8 @@ Every session is kept in a registry in the usage store (`~/.ax/usage.db`): sessi
 `list` filters: `--status`, `--agent`, `--source` (`cli`, `mcp`, `hook`, `replica`, or `recovered` when repair could not tell), `--spec`, `--plan`, `--since` (last activity on or after) and `--until` (started on or before). Times are `YYYY-MM-DD` or Unix milliseconds.
 
 `doctor` compares the registry with the older records (working-context notes, the activity log, the MCP call index, durable transcripts, turn snapshots under `.ax/cli-turns/` and turn memories) and lists what is missing or does not agree. It writes nothing. `repair --dry-run` lists the changes `repair` would make. `repair` first copies this project's registry rows to `backups/sessions-<hash>-<run>.db` beside the usage store (`~/.ax/backups/` by default), then registers the missing sessions and turns with their original times (`origin: recovered`), records the run, and runs the check again. A second `repair` adds nothing. Conflicts it cannot settle (a snapshot in the wrong folder, a turn memory that no longer exists) are reported and left alone.
+
+A session that `repair` rebuilt has `origin` `recovered`. `get` and `list` then add `notRecorded`, which names what the older records never held: `agent`, `externalChatId` or `turns`. An absent value with its name in `notRecorded` was never stored; ax does not guess it.
 
 ```bash
 ax sessions list --limit 20
@@ -899,6 +907,28 @@ ax specs list
 ax specs get ax-admin-pillars
 ax specs save ax-admin-pillars --based-on 3 --file SPEC.md
 ax specs approve ax-admin-pillars --version 4
+```
+
+### `ax delivery manifest|artifact|replay`
+
+What a finished turn delivered, exactly as it was. When `ax turn finish` closes a turn, ax writes one manifest for it into the project database and never changes it. The manifest covers the session up to that turn: the commit the session started from, the commit and tree at the end of the turn, every request and output so far, the patch, the change list and each added or changed file, all with their size and sha256. Same engine as MCP `ax_delivery`.
+
+| Command | What it gives |
+|---|---|
+| `ax delivery manifest --session S --turn T` | The manifest as JSON, with its digest |
+| `ax delivery artifact --session S --turn T --role R [--index N]` | The original bytes of one artifact on standard output, nothing added. `--out FILE` writes a file, `--json` gives the manifest entry and the bytes as base64 (`content`), `--sha256` refuses another artifact |
+| `ax delivery replay --session S --turn T --destination DIR` | The delivered tree rebuilt in a new or empty directory and verified. `--base` and `--final` refuse a delivery with other commits |
+
+Roles are `user_request`, `assistant_output`, `patch`, `changes` and `file`; `--index` is the position within the role, from 0. Every read checks the stored bytes against their sha256. A missing or changed object is an error with exit code 1, and `replay` checks all of them before it writes anything. The rebuilt tree is hashed by git and must have the tree id of the manifest. A second `replay` into a directory that already holds exactly that tree succeeds and writes nothing; a directory with other content is refused. The session, its turns and your working tree are not touched.
+
+A request or output holds what the turn record holds, so a credential that was redacted there is not stored here either. One artifact is kept up to 8 MB; what is not kept is named in the manifest with `stored: false`. A turn that ended before ax wrote manifests has none, and a turn without a commit since the session's base has `status: uncommitted`.
+
+![ax delivery manifest and ax delivery replay in a terminal](/screenshots/cli-delivery.png)
+
+```bash
+ax delivery manifest --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b
+ax delivery artifact --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b --role patch --out delivered.patch
+ax delivery replay --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b --destination ../rebuilt
 ```
 
 ### `ax durable`
@@ -2397,6 +2427,14 @@ ax agent templates
 ax agent install website-maintainer --with-schedule
 ax agent install website-maintainer --id site-bot  # under a chosen id
 ax agent run reviewer --prompt "Review the last commit"
+```
+
+`ax agent run <id> --workspace DIR` runs the agent in a folder you name instead of the project folder: ax makes `DIR` a Git worktree of the project, at `--base <commit>` or at the project's head, and keeps it after the run, so the result can be read and compared there. `DIR` must be new or empty, the base must be a commit of this repository, and a project without Git is refused; in each case the run ends `failed` with the reason and nothing is written to `DIR`. `--context none` gives the run the prompt alone; `--context latest` (the default) adds the ax context of today's policy and memory. Both options need a run that executes here, so they do not go with `--no-wait`. A run starts the agent's runtime and is billed by it.
+
+![ax agent run --help with the workspace, base and context options](/screenshots/cli-agent-run.png)
+
+```bash
+ax agent run reviewer --prompt "Review the last commit" --workspace ../review-run --base 3f1063eb
 ```
 
 A project agent is the policy file `.agents/agents/<id>.md`; these commands write that file. `validate` makes every check of a save (references, the parent chain, narrowing) and names an unknown key with its section (`permissions.colour`). `preview` shows an agent, or a definition file that is not stored, as it would run: the merged fields and the layers that set each one (`origins`), the context built for `--prompt` by the function a run uses, each restriction with whether the vendor enforces it, the cost bound the queue would reserve, and what keeps a run from starting. It runs nothing and checks no sign-in. `ax agent sync --vendor claude` runs policy export, the one writer of `.claude/agents`. `ax agent migrate` moves agents that an older build kept in its own tables into policy files: `--dry-run` lists each agent as `imported`, `merged` or `conflict` and writes nothing, a run writes a backup to `.ax/backups/` first, and `--rollback` restores the last backup. `--json` prints the report.

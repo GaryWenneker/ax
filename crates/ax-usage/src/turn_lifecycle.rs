@@ -55,6 +55,34 @@ pub struct TurnSnapshot {
     /// fingerprint; finish leaves them out unless they changed during the turn.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dirty_at_begin: BTreeMap<String, String>,
+    /// True when the request was longer than [`TURN_TEXT_MAX`] and its end was cut.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_truncated: bool,
+    /// True when the outcome was longer than [`TURN_TEXT_MAX`] and its end was cut.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outcome_truncated: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// The most characters of a request or an outcome the turn record keeps. The
+/// record holds the text whole up to here; a longer text is cut and the record
+/// says so (`promptTruncated`, `outcomeTruncated`).
+pub const TURN_TEXT_MAX: usize = 1_000_000;
+/// The most characters of a request the turn's memory and the session
+/// registry keep; they are summaries, the turn record is the full text.
+const MEMORY_PROMPT_MAX: usize = 8_000;
+/// The most characters of an outcome the turn's memory keeps.
+const MEMORY_OUTCOME_MAX: usize = 20_000;
+
+/// `text` cut to `max` characters, and whether anything was cut.
+fn clip_flag(text: &str, max: usize) -> (String, bool) {
+    let mut chars = text.chars();
+    let kept: String = chars.by_ref().take(max).collect();
+    let cut = chars.next().is_some();
+    (kept, cut)
 }
 
 fn now_ms() -> i64 {
@@ -354,11 +382,13 @@ pub async fn turn_begin(
     let turn_id = mint_turn_id(session_id);
     let head = git_head(root).await;
     let dirty_at_begin = dirty_snapshot(root, head.as_deref()).await;
+    let (stored_prompt, prompt_truncated) =
+        clip_flag(&crate::redact::redact_text(prompt), TURN_TEXT_MAX);
     let snap = TurnSnapshot {
         turn_id: turn_id.clone(),
         session_id: session_id.to_string(),
         project_id: project_scope(root),
-        prompt: clip(&crate::redact::redact_text(prompt), 8_000),
+        prompt: stored_prompt,
         state: TurnState::Open,
         started_at_ms: now_ms(),
         head,
@@ -370,6 +400,8 @@ pub async fn turn_begin(
         memory_id: None,
         finish_receipt: None,
         dirty_at_begin,
+        prompt_truncated,
+        outcome_truncated: false,
     };
     create_snapshot(root, &snap)?;
     // The snapshot is written first and stays the source of truth; the registry row
@@ -379,7 +411,7 @@ pub async fn turn_begin(
         crate::session_registry::TurnStart {
             session_id: session_id.to_string(),
             turn_id: turn_id.clone(),
-            prompt: snap.prompt.clone(),
+            prompt: clip(&snap.prompt, MEMORY_PROMPT_MAX),
             agent: agent.map(str::to_owned),
             agent_turn_id: None,
             source: "cli".into(),
@@ -598,8 +630,10 @@ pub async fn turn_finish(
             snap.decisions.push(d.clone());
         }
     }
-    let outcome = clip(&crate::redact::redact_text(&input.outcome), 20_000);
+    let (outcome, outcome_truncated) =
+        clip_flag(&crate::redact::redact_text(&input.outcome), TURN_TEXT_MAX);
     snap.outcome = Some(outcome.clone());
+    snap.outcome_truncated = outcome_truncated;
 
     // Written before the turn is marked finished, so a finished turn always has
     // its memory. Its id comes from the session and turn, so racing finishes
@@ -654,6 +688,7 @@ pub async fn turn_finish(
             }
         }
         current.outcome = Some(outcome.clone());
+        current.outcome_truncated = outcome_truncated;
         current.memory_id = memory_id.clone();
         let made = TurnFinishReceipt {
             turn_id: turn_id.to_string(),
@@ -672,6 +707,13 @@ pub async fn turn_finish(
         Ok(())
     })?;
     sync_registry(root, &snap).await;
+    if let Some(made) = receipt.as_mut() {
+        // What the turn delivered, kept as it was. A failure is said, the turn stays finished.
+        if let Err(error) = crate::delivery::record(root, pool, &snap, &outcome).await {
+            made.warnings
+                .push(format!("delivery manifest not written: {error}"));
+        }
+    }
     let Some(receipt) = receipt else {
         let mut parsed: TurnFinishReceipt = match already {
             Some(value) => serde_json::from_value(value).map_err(|e| e.to_string())?,
@@ -825,7 +867,7 @@ async fn save_cli_turn_memory(
         .map(|l| clip(l, 80))
         .unwrap_or_else(|| "Agent research turn".into());
 
-    let mut body = snap.prompt.clone();
+    let mut body = clip(&snap.prompt, MEMORY_PROMPT_MAX);
     if !snap.files.is_empty() {
         body.push_str(&format!(
             "\n\nFiles: {}",
@@ -859,7 +901,7 @@ async fn save_cli_turn_memory(
     body.push_str(&sha256_hex(&snap.session_id)[..12]);
     if !outcome.is_empty() {
         body.push_str("\n\nOutcome: ");
-        body.push_str(outcome);
+        body.push_str(&clip(outcome, MEMORY_OUTCOME_MAX));
     }
 
     let id = format!(
@@ -871,14 +913,14 @@ async fn save_cli_turn_memory(
     // The session id ties the turn memory to its session, so `ax sessions get` and the
     // Vault find it.
     let sql = if overwrite {
-        r#"INSERT INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id)
-           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1, ?)
+        r#"INSERT INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id, turn_id)
+           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1, ?, ?)
            ON CONFLICT(id) DO UPDATE SET title = excluded.title, body = excluded.body,
                files = excluded.files, updated_at = excluded.updated_at,
-               session_id = excluded.session_id"#
+               session_id = excluded.session_id, turn_id = excluded.turn_id"#
     } else {
-        r#"INSERT OR IGNORE INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id)
-           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1, ?)"#
+        r#"INSERT OR IGNORE INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id, turn_id)
+           VALUES (?, 'turn', ?, ?, '[]', ?, 1.0, ?, ?, ?, NULL, 1, ?, ?)"#
     };
     sqlx::query(sql)
         .bind(&id)
@@ -889,6 +931,7 @@ async fn save_cli_turn_memory(
         .bind(now)
         .bind(now)
         .bind(&snap.session_id)
+        .bind(&snap.turn_id)
         .execute(pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -918,8 +961,8 @@ async fn save_semantic_memory(
     let files = serde_json::to_string(&mem.files).unwrap_or_else(|_| "[]".into());
     let now = now_ms();
     let result = sqlx::query(
-        r#"INSERT OR IGNORE INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled)
-           VALUES (?, ?, ?, ?, ?, ?, 0.85, ?, ?, ?, NULL, 1)"#,
+        r#"INSERT OR IGNORE INTO memories (id, kind, title, body, tags, files, confidence, source, created_at, updated_at, embedding, enabled, session_id, turn_id)
+           VALUES (?, ?, ?, ?, ?, ?, 0.85, ?, ?, ?, NULL, 1, ?, ?)"#,
     )
     .bind(&id)
     .bind(kind)
@@ -930,6 +973,8 @@ async fn save_semantic_memory(
     .bind(TURN_SOURCE_CLI)
     .bind(now)
     .bind(now)
+    .bind(session_id)
+    .bind(turn_id)
     .execute(pool)
     .await
     .map_err(|e| e.to_string())?;
@@ -964,7 +1009,7 @@ async fn sync_registry(root: &Path, snap: &TurnSnapshot) {
                 crate::session_registry::TurnStart {
                     session_id: snap.session_id.clone(),
                     turn_id: snap.turn_id.clone(),
-                    prompt: snap.prompt.clone(),
+                    prompt: clip(&snap.prompt, MEMORY_PROMPT_MAX),
                     agent: None,
                     agent_turn_id: None,
                     source: "cli".into(),
@@ -1110,7 +1155,7 @@ mod tests {
                 id TEXT PRIMARY KEY, kind TEXT, title TEXT, body TEXT, tags TEXT,
                 files TEXT, confidence REAL, source TEXT, created_at INTEGER,
                 updated_at INTEGER, embedding BLOB, enabled INTEGER,
-                session_id TEXT NOT NULL DEFAULT '')",
+                session_id TEXT NOT NULL DEFAULT '', turn_id TEXT)",
         )
         .execute(&pool)
         .await
@@ -1118,6 +1163,199 @@ mod tests {
         std::env::set_var("AX_USAGE_DB", dir.join("usage.db").display().to_string());
         let _ = open_pool_at(&dir.join("usage.db")).await.unwrap();
         (dir, pool, guard)
+    }
+
+    fn git_in(root: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {:?}", out);
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A finished turn leaves a manifest that never changes, its artifacts come
+    /// back byte for byte, and the delivered tree is rebuilt and verified; a
+    /// changed stored object stops the rebuild before anything is written.
+    #[tokio::test]
+    async fn a_finished_turn_leaves_a_delivery_that_can_be_read_and_rebuilt() {
+        let (root, pool, _guard) = fixture().await;
+        fs::write(root.join(".gitignore"), ".ax/\nusage.db*\n").unwrap();
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+        fs::write(root.join("gone.txt"), "old\n").unwrap();
+        git_in(&root, &["init", "-q", "."]);
+        git_in(&root, &["add", "."]);
+        git_in(&root, &["commit", "-q", "-m", "base"]);
+        let base = git_in(&root, &["rev-parse", "HEAD"]);
+
+        let first = turn_begin(&root, "sess-d", "Change a.txt", None)
+            .await
+            .unwrap();
+        fs::write(root.join("a.txt"), "two\n").unwrap();
+        git_in(&root, &["commit", "-q", "-am", "first"]);
+        let finish = |turn: String, outcome: &'static str| {
+            let (root, pool) = (root.clone(), pool.clone());
+            async move {
+                let input = TurnFinishInput {
+                    outcome: outcome.into(),
+                    ..TurnFinishInput::default()
+                };
+                turn_finish(&root, &pool, "sess-d", &turn, input)
+                    .await
+                    .unwrap()
+            }
+        };
+        let receipt = finish(first.turn_id.clone(), "Changed it.").await;
+        assert!(receipt.warnings.is_empty(), "{:?}", receipt.warnings);
+        let second = turn_begin(&root, "sess-d", "Remove gone.txt, add b.bin", None)
+            .await
+            .unwrap();
+        fs::remove_file(root.join("gone.txt")).unwrap();
+        fs::write(root.join("b.bin"), [0u8, 1, 255]).unwrap();
+        git_in(&root, &["add", "-A"]);
+        git_in(&root, &["commit", "-q", "-m", "second"]);
+        finish(second.turn_id.clone(), "Done.").await;
+        let last = git_in(&root, &["rev-parse", "HEAD"]);
+        let tree = git_in(&root, &["rev-parse", "HEAD^{tree}"]);
+
+        let manifest = crate::delivery::manifest(&pool, "sess-d", &second.turn_id)
+            .await
+            .unwrap();
+        assert_eq!(manifest["status"], "committed");
+        assert_eq!(manifest["git"]["baseCommit"], base.as_str());
+        assert_eq!(manifest["git"]["finalCommit"], last.as_str());
+        assert_eq!(manifest["git"]["finalTree"], tree.as_str());
+        assert_eq!(
+            manifest["turnIds"],
+            json!([first.turn_id.clone(), second.turn_id.clone()])
+        );
+        // The first turn's manifest is as it was written: one turn, its own final commit.
+        let earlier = crate::delivery::manifest(&pool, "sess-d", &first.turn_id)
+            .await
+            .unwrap();
+        assert_eq!(earlier["turnIds"], json!([first.turn_id.clone()]));
+        assert_ne!(earlier["git"]["finalCommit"], last.as_str());
+        finish(second.turn_id.clone(), "Another text.").await;
+        let again = crate::delivery::manifest(&pool, "sess-d", &second.turn_id)
+            .await
+            .unwrap();
+        assert_eq!(again, manifest, "a manifest is written once");
+
+        let bytes = |role: &'static str, index: usize| {
+            let (pool, turn) = (pool.clone(), second.turn_id.clone());
+            async move {
+                crate::delivery::artifact_bytes(&pool, "sess-d", &turn, role, index, None)
+                    .await
+                    .map(|(_, bytes)| bytes)
+            }
+        };
+        assert_eq!(bytes("user_request", 0).await.unwrap(), b"Change a.txt");
+        assert_eq!(bytes("assistant_output", 1).await.unwrap(), b"Done.");
+        assert_eq!(bytes("file", 1).await.unwrap(), [0u8, 1, 255]);
+        let patch = String::from_utf8(bytes("patch", 0).await.unwrap()).unwrap();
+        assert!(
+            patch.contains("GIT binary patch") && patch.contains("+two"),
+            "{patch}"
+        );
+        assert!(bytes("file", 9).await.is_err());
+        assert!(crate::delivery::artifact_bytes(
+            &pool,
+            "sess-d",
+            &second.turn_id,
+            "patch",
+            0,
+            Some("00")
+        )
+        .await
+        .is_err());
+
+        let out = root.join(".ax").join("rebuilt");
+        let done = crate::delivery::replay(
+            &root,
+            &pool,
+            "sess-d",
+            &second.turn_id,
+            Some(&base),
+            Some(&last),
+            &out,
+        )
+        .await
+        .unwrap();
+        assert_eq!(done["finalTree"], tree.as_str());
+        assert_eq!(fs::read_to_string(out.join("a.txt")).unwrap(), "two\n");
+        assert!(!out.join("gone.txt").exists());
+        assert_eq!(fs::read(out.join("b.bin")).unwrap(), [0u8, 1, 255]);
+        // A second rebuild into the finished directory succeeds and writes nothing.
+        let again =
+            crate::delivery::replay(&root, &pool, "sess-d", &second.turn_id, None, None, &out)
+                .await
+                .unwrap();
+        assert_eq!(again["alreadyRebuilt"], true);
+        // A directory that holds something else is left alone; another base is refused.
+        fs::write(out.join("stray.txt"), "x").unwrap();
+        assert!(
+            crate::delivery::replay(&root, &pool, "sess-d", &second.turn_id, None, None, &out)
+                .await
+                .unwrap_err()
+                .contains("not empty")
+        );
+        let other = root.join(".ax").join("other");
+        assert!(crate::delivery::replay(
+            &root,
+            &pool,
+            "sess-d",
+            &second.turn_id,
+            Some(&last),
+            None,
+            &other
+        )
+        .await
+        .is_err());
+        // An interrupted attempt is replaced.
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join(".ax-replay-in-progress"), "").unwrap();
+        fs::write(other.join("half.txt"), "x").unwrap();
+        crate::delivery::replay(&root, &pool, "sess-d", &second.turn_id, None, None, &other)
+            .await
+            .unwrap();
+        assert!(!other.join("half.txt").exists());
+
+        sqlx::query("UPDATE delivery_objects SET bytes = x'00' WHERE size = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let broken = root.join(".ax").join("broken");
+        let refused =
+            crate::delivery::replay(&root, &pool, "sess-d", &second.turn_id, None, None, &broken)
+                .await
+                .unwrap_err();
+        assert!(refused.contains("corrupted"), "{refused}");
+        assert!(
+            !broken.exists(),
+            "nothing is written before the objects are checked"
+        );
+        sqlx::query("DELETE FROM delivery_objects WHERE size = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(crate::delivery::replay(
+            &root,
+            &pool,
+            "sess-d",
+            &second.turn_id,
+            None,
+            None,
+            &broken
+        )
+        .await
+        .unwrap_err()
+        .contains("missing"));
     }
 
     #[tokio::test]

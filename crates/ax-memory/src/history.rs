@@ -34,6 +34,9 @@ pub struct HistoryEntry {
     pub outcome: Option<String>,
     pub files: Vec<String>,
     pub commits: Vec<String>,
+    /// Commits made after the turn ended, before a later turn changed the same files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits_after: Vec<String>,
     /// Agent request id (`generation_id`) when the turn stored one.
     pub request_id: Option<String>,
 }
@@ -84,9 +87,13 @@ fn shared_words(words: &BTreeSet<String>, row: &MemoryRow) -> usize {
     words.intersection(&own).count()
 }
 
-/// Ids of turn memories that `recall` returns for `text`.
-async fn recalled_turn_ids(pool: &SqlitePool, text: &str) -> Result<Vec<String>, AxError> {
-    Ok(crate::store::recall_turns(pool, text, RECALL_CANDIDATES)
+/// Ids of turn memories that `recall` returns for `text`, at most `limit`.
+async fn recalled_turn_ids(
+    pool: &SqlitePool,
+    text: &str,
+    limit: usize,
+) -> Result<Vec<String>, AxError> {
+    Ok(crate::store::recall_turns(pool, text, limit)
         .await?
         .into_iter()
         .filter(|m| m.memory.kind == TURN_KIND)
@@ -103,7 +110,7 @@ pub async fn related_turns(
 ) -> Result<Vec<MemoryRow>, AxError> {
     let words = significant_words(prompt);
     let recalled = if words.len() >= MIN_SHARED_WORDS {
-        recalled_turn_ids(pool, prompt).await?
+        recalled_turn_ids(pool, prompt, RECALL_CANDIDATES).await?
     } else {
         Vec::new()
     };
@@ -212,6 +219,11 @@ fn looks_like_path(query: &str) -> bool {
 
 /// Indexed files the query names: an exact or trailing path match, or the file of a symbol.
 async fn resolve_paths(pool: &SqlitePool, query: &str) -> Result<Vec<String>, AxError> {
+    // No path or symbol is this long; a long question names none, and SQLite
+    // refuses a LIKE pattern over 50,000 bytes.
+    if query.len() > 4_096 {
+        return Ok(Vec::new());
+    }
     let suffix = crate::store::path_suffix_pattern(query);
     let mut paths: Vec<String> = sqlx::query_scalar(
         "SELECT path FROM files WHERE path = ? OR path LIKE ? ESCAPE '\\' ORDER BY path LIMIT 20",
@@ -254,6 +266,7 @@ fn turn_entry(row: &MemoryRow) -> HistoryEntry {
         outcome: turn_outcome(&row.body).map(str::to_string),
         files: row.files.clone(),
         commits: turn_commits(&row.body),
+        commits_after: Vec::new(),
         request_id: request_id_from_body(&row.body).map(str::to_string),
     }
 }
@@ -320,6 +333,7 @@ async fn git_commits(
                     .map(str::to_string)
                     .collect(),
                 commits: Vec::new(),
+                commits_after: Vec::new(),
             })
         })
         // git ignores a --since from the year 2100 on, so it is not the only filter.
@@ -341,6 +355,7 @@ pub async fn history(
         return Ok(vec![turn_entry(&row)]);
     }
     let limit = if query.limit == 0 { 20 } else { query.limit };
+    let mut verbatim: Vec<String> = Vec::new();
     let paths = resolve_paths(pool, text).await?;
     let mut entries: Vec<HistoryEntry> = if !paths.is_empty() || looks_like_path(text) {
         let pathspecs = if paths.is_empty() {
@@ -360,7 +375,15 @@ pub async fn history(
         found
     } else {
         let words = significant_words(text);
-        let recalled = recalled_turn_ids(pool, text).await?;
+        // A turn that holds the query word for word always belongs to the
+        // answer and comes first; ranked recall adds the related ones.
+        verbatim = crate::store::turn_ids_holding(pool, text, limit).await?;
+        let mut recalled = verbatim.clone();
+        for id in recalled_turn_ids(pool, text, limit.max(RECALL_CANDIDATES)).await? {
+            if !recalled.contains(&id) {
+                recalled.push(id);
+            }
+        }
         let turns = crate::store::matching_turn_rows(
             pool,
             query.since_ms,
@@ -372,7 +395,7 @@ pub async fn history(
         .await?;
         let mut found: Vec<HistoryEntry> = turns
             .iter()
-            .filter(|row| shared_words(&words, row) >= 1)
+            .filter(|row| verbatim.contains(&row.id) || shared_words(&words, row) >= 1)
             .map(turn_entry)
             .collect();
         found.extend(git_commits(root, CommitFilter::Words(&words), query.since_ms, limit).await);
@@ -389,9 +412,87 @@ pub async fn history(
             }
         }
     }
-    entries.sort_by_key(|e| std::cmp::Reverse(e.at_ms));
+    entries.sort_by_key(|e| (!verbatim.contains(&e.id), std::cmp::Reverse(e.at_ms)));
     entries.truncate(limit);
+    attach_following_commits(pool, root, &mut entries).await;
     Ok(entries)
+}
+
+/// How many later turns are read to decide which turn a commit follows.
+const LATER_TURNS: usize = 64;
+/// A commit made longer after a turn than this is not attributed to it.
+const FOLLOW_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// At most this many turns of one listing get their following commits looked up.
+const FOLLOW_LOOKUPS: usize = 10;
+
+/// For a turn that recorded no commit of its own: the commits made after it that touch its files,
+/// up to the next turn that touched the same files. An agent often commits after the turn ends.
+async fn attach_following_commits(pool: &SqlitePool, root: &Path, entries: &mut [HistoryEntry]) {
+    let mut lookups = 0usize;
+    for entry in entries.iter_mut() {
+        if entry.kind != TURN_KIND || !entry.commits.is_empty() || entry.files.is_empty() {
+            continue;
+        }
+        if lookups == FOLLOW_LOOKUPS {
+            break;
+        }
+        lookups += 1;
+        let Ok(later) = crate::store::turns_after(pool, entry.at_ms, LATER_TURNS).await else {
+            continue;
+        };
+        let mut until_ms = entry.at_ms.saturating_add(FOLLOW_WINDOW_MS);
+        if later.len() == LATER_TURNS {
+            if let Some(last) = later.last() {
+                until_ms = until_ms.min(last.created_at);
+            }
+        }
+        let from_secs = entry.at_ms.div_euclid(1000);
+        let mut cmd = tokio::process::Command::new("git");
+        cmd.current_dir(root).args([
+            "log",
+            "-n",
+            "50",
+            "--format=%x00%H%x09%ct",
+            "--name-only",
+            &format!("--since=@{}", from_secs - 1),
+            &format!("--until=@{}", until_ms.div_euclid(1000) + 1),
+            "--",
+        ]);
+        cmd.args(entry.files.iter().map(|file| format!(":(literal){file}")));
+        let Ok(output) = cmd.output().await else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let recorded: BTreeSet<String> = later
+            .iter()
+            .flat_map(|row| turn_commits(&row.body))
+            .collect();
+        let mut following: Vec<(i64, String)> = Vec::new();
+        for chunk in String::from_utf8_lossy(&output.stdout).split('\0') {
+            let mut lines = chunk.lines();
+            let Some((hash, secs)) = lines.next().and_then(|head| head.split_once('\t')) else {
+                continue;
+            };
+            let Ok(secs) = secs.trim().parse::<i64>() else {
+                continue;
+            };
+            if secs < from_secs || secs > until_ms.div_euclid(1000) || recorded.contains(hash) {
+                continue;
+            }
+            let files: BTreeSet<&str> = lines.map(str::trim).filter(|l| !l.is_empty()).collect();
+            let taken_by_later_turn = later.iter().any(|row| {
+                row.created_at.div_euclid(1000) <= secs
+                    && row.files.iter().any(|file| files.contains(file.as_str()))
+            });
+            if !taken_by_later_turn {
+                following.push((secs, hash.to_string()));
+            }
+        }
+        following.sort();
+        entry.commits_after = following.into_iter().map(|(_, hash)| hash).collect();
+    }
 }
 
 /// One turn with its full outcome.
@@ -436,6 +537,12 @@ fn listing_entry(entry: &HistoryEntry, outcome_chars: usize) -> String {
     }
     if !entry.commits.is_empty() {
         text.push_str(&format!("  Commits: {}\n", entry.commits.join("; ")));
+    }
+    if !entry.commits_after.is_empty() {
+        text.push_str(&format!(
+            "  Commits after the turn: {}\n",
+            entry.commits_after.join("; ")
+        ));
     }
     text
 }

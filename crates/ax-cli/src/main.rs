@@ -411,6 +411,11 @@ enum Commands {
         #[command(subcommand)]
         action: SessionsCommands,
     },
+    /// What a finished turn delivered: its manifest, the original artifacts, a rebuilt tree (same engine as ax_delivery MCP)
+    Delivery {
+        #[command(subcommand)]
+        action: DeliveryCommands,
+    },
     /// Specs and plans of this project: list, read, save a draft, approve (same engine as ax_specs MCP)
     Specs {
         #[command(subcommand)]
@@ -1554,6 +1559,54 @@ enum MemoryCommands {
 }
 
 #[derive(Subcommand)]
+enum DeliveryCommands {
+    /// The immutable manifest of a turn: base and final commit, final tree, and every artifact with its sha256
+    Manifest {
+        #[arg(long, help = "The session of the turn")]
+        session: String,
+        #[arg(long, help = "The turn; its manifest covers the session up to it")]
+        turn: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The original bytes of one artifact, written unchanged to standard output or --out
+    Artifact {
+        #[arg(long, help = "The session of the turn")]
+        session: String,
+        #[arg(long)]
+        turn: String,
+        #[arg(long, help = "user_request, assistant_output, patch, changes or file")]
+        role: String,
+        #[arg(long, default_value_t = 0, help = "Position within the role, from 0")]
+        index: u32,
+        #[arg(long, help = "Refuse when the artifact has another sha256")]
+        sha256: Option<String>,
+        #[arg(long, help = "Write the bytes to this file")]
+        out: Option<std::path::PathBuf>,
+        #[arg(long, help = "The manifest entry and the bytes as base64 (content)")]
+        json: bool,
+    },
+    /// Rebuild the delivered tree in a new or empty directory and verify its tree id
+    Replay {
+        #[arg(long, help = "The session of the turn")]
+        session: String,
+        #[arg(long)]
+        turn: String,
+        #[arg(long, help = "Refuse when the delivery started from another commit")]
+        base: Option<String>,
+        #[arg(
+            long = "final",
+            help = "Refuse when the delivery ended with another commit"
+        )]
+        last: Option<String>,
+        #[arg(long, help = "A new or empty directory")]
+        destination: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum SessionsCommands {
     /// Agent sessions of this project, newest first, completed ones included (same as ax_sessions list)
     List {
@@ -2627,6 +2680,17 @@ async fn async_main() {
         let root = commands::resolve_project_root(None);
         if root.join(".ax").is_dir() {
             let explicit = session_flag_from_argv(std::env::args());
+            // `ax preflight` may open the chat it names; every other command works
+            // in a session this project holds, so a mistyped id is reported
+            // instead of becoming a session.
+            if cmd_name.as_deref() != Some("preflight") {
+                if let Err(error) =
+                    ax_usage::cli_session::require_known(&root, explicit.as_deref()).await
+                {
+                    eprintln!("{}", ui::err_line(&error));
+                    std::process::exit(1);
+                }
+            }
             if cmd_name
                 .as_deref()
                 .is_some_and(|n| matches!(n, "index" | "sync" | "status"))
@@ -2855,6 +2919,58 @@ async fn async_main() {
             },
             SpecsCommands::Import { json } => commands::memory_manage::run_specs(serde_json::json!({"action": "import"}), json).await,
             SpecsCommands::Approve { id, version, json } => commands::memory_manage::run_specs(serde_json::json!({"action": "approve", "id": id, "version": version}), json).await,
+        },
+        Some(Commands::Delivery { action }) => match action {
+            DeliveryCommands::Manifest {
+                session,
+                turn,
+                json,
+            } => {
+                commands::memory_manage::run_delivery(
+                    serde_json::json!({"action": "manifest", "sessionId": session, "turnId": turn}),
+                    json,
+                )
+                .await
+            }
+            DeliveryCommands::Artifact {
+                session,
+                turn,
+                role,
+                index,
+                sha256,
+                out,
+                json,
+            } => {
+                commands::memory_manage::run_delivery_artifact(
+                    serde_json::json!({"action": "artifact", "sessionId": session, "turnId": turn,
+                        "role": role, "index": index, "sha256": sha256}),
+                    out,
+                    json,
+                )
+                .await
+            }
+            DeliveryCommands::Replay {
+                session,
+                turn,
+                base,
+                last,
+                destination,
+                json,
+            } => {
+                let destination = if destination.is_absolute() {
+                    destination
+                } else {
+                    std::env::current_dir()
+                        .unwrap_or_default()
+                        .join(destination)
+                };
+                commands::memory_manage::run_delivery(
+                    serde_json::json!({"action": "replay", "sessionId": session, "turnId": turn,
+                        "baseCommit": base, "finalCommit": last, "destination": destination}),
+                    json,
+                )
+                .await
+            }
         },
         Some(Commands::Sessions { action }) => match action {
             SessionsCommands::List {
@@ -3973,6 +4089,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Preflight { .. }) => Some("preflight".into()),
         Some(Commands::Tool(_)) => Some("tool".into()),
         Some(Commands::Session { .. }) => Some("session".into()),
+        Some(Commands::Delivery { .. }) => Some("delivery".into()),
         Some(Commands::Sessions { .. }) => Some("sessions".into()),
         Some(Commands::Specs { .. }) => Some("specs".into()),
         Some(Commands::Settings { .. }) => Some("settings".into()),

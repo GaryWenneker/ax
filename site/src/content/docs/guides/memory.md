@@ -163,7 +163,7 @@ ax-admin: Add memory ────────────────┼──�
 
 1. **Automatic — git commits.** Post-commit and post-merge hooks run `ax capture-git` after every commit. Non-trivial commit messages become `kind: git` archive memories linked to the files they touched. Preflight does not inject them. A commit that states a decision becomes a candidate until a second source or `--confirm` enables it. Trivial subjects (merges, bumps, WIPs, typos, formatting, anything under 12 characters) are skipped. IDs are derived from the commit hash (`git-{hash12}`) so re-running never duplicates.
 
-2. **Automatic — agent turns.** In Cursor and Claude Code, every agent turn that changed files or made a commit becomes a local `kind: turn` memory with the prompt, the agent's final reply (the outcome), the files, and the commit subjects. Preflight gives related past turns back to the agent, and `ax_history` answers "when did I change X". See [Per-turn memories](#per-turn-memories).
+2. **Automatic — agent turns.** In Cursor and Claude Code, every agent turn becomes a local `kind: turn` memory with the prompt, the agent's final reply (the outcome), and the files and commit subjects when it changed any. The request and the answer are also written to the session's conversation (`ax durable read`). Preflight gives related past turns back to the agent, and `ax_history` answers "when did I change X". See [Per-turn memories](#per-turn-memories).
 
 3. **Manual — you or your agent.** Run `ax remember` from the CLI, let agents store knowledge by calling `ax_remember` via MCP, or use **Add memory** on the ax-admin Memory page (it calls `ax_remember` and needs write access). All three paths run duplicate detection after saving.
 
@@ -246,9 +246,13 @@ Besides automatic injection, agents can explicitly search memories when they nee
 
 - **By name.** `ax_recall` with `cue`, or `ax recall --cue NAME`. Exact match, every tier, including a demoted turn. An unknown cue is empty.
 - **By id.** `ax_recall` with `id`, or `ax recall --id ID`. Returns that row and its cues.
-- **Free text.** `ax_recall` with `query` and `depth` (`hot`, `archive`, or `backup`), or `ax recall QUERY --depth hot|archive|backup`. Hot skips the archive. Archive is only the archive, then one hop. Backup scans `.ax/backups/memory/` snapshots (`.zst` / `.jsonl`) and is not injected. Default depth is hot. `limit` defaults to 5.
+- **Free text.** `ax_recall` with `query` and `depth` (`hot`, `archive`, or `backup`), or `ax recall QUERY --depth hot|archive|backup`. Hot skips the archive. Archive is only the archive, then one hop. Backup scans `.ax/backups/memory/` snapshots (`.zst` / `.jsonl`) and is not injected. Default depth is hot. `limit` defaults to 5. A turn is found by its original request, and each match names the session and turn it was written in (`sessionId`, `turnId`, and a **Written in** list in the text).
+- **One turn.** `ax recall --session SESSION --turn TURN` (MCP: `fromSession`, `turn`) lists the memories of that turn without a query.
+- **Count.** `ax_recall` with `countText` answers how many stored memories hold that exact text in their title or body. It is a count, not a ranked search, and `limit` does not apply.
 - **History.** `ax_history` and `ax history --depth archive` list old turns, graph changes, and selected logs.
 - **ax-admin.** The Memory page searches memories and history through `ax_recall` and `ax_history`.
+
+![ax tool recall with countText answers a count; a session id that was never issued is refused](/screenshots/cli-memory-count.png)
 
 Use explicit recall when you want to check "have we solved this before?" with more results than preflight delivers.
 
@@ -425,7 +429,8 @@ You can also run `ax capture-git` manually to backfill history.
 
 Rules:
 
-- **Only turns that did something.** Files whose content changed since the snapshot, new or deleted files, and commits made during the turn count. Files that were already dirty and not touched again do not, and neither do ax's own files under `.ax/` (database, logs, snapshots) except `.ax/policy/` and `.ax/memory/`. A turn that only answered a question writes nothing.
+- **Every turn.** A turn that changed files or made a commit is recorded with them: files whose content changed since the snapshot, new or deleted files, and commits made during the turn count. Files that were already dirty and not touched again do not, and neither do ax's own files under `.ax/` (database, logs, snapshots) except `.ax/policy/` and `.ax/memory/`. A turn that only answered a question is recorded too, with its request and its answer and no files, so `ax recall` and `ax history` find a chat that changed nothing.
+- **The whole exchange in the conversation.** At turn start the hook writes the full request to the session's conversation as a `user` entry, and at turn end the answer as an `assistant` entry, secrets redacted. A text over 8,000 bytes is written as several entries in order. `ax durable read --session <id>` gives the exchange back. This needs a project with Git and `.ax/`; a client that only speaks MCP has no hooks, so its conversation holds what the agent itself writes with `ax_durable`.
 - **One memory per turn.** The id comes from the conversation and the turn (Cursor's `generation_id`, or a per-conversation counter for Claude Code), so a retried hook never duplicates.
 - **With the outcome.** The memory ends with `Outcome:` and the agent's final reply, up to 20,000 characters (longer replies end with `[truncated]`). A turn without a captured reply has no outcome section.
 - **Parallel sessions keep their own turn.** Each conversation's snapshot names its own turn, so when two sessions work in the same project, a later session starting does not stop the first one's turn end from recording its outcome, files and commits.
@@ -447,6 +452,8 @@ When a sync or the file watcher re-indexes a file, ax writes a `file_change` mem
 
 `ax_history` (MCP) and `ax history` (CLI) list the turns and git commits that touched a file, a symbol, or a topic, newest first, with date and time, the prompt, the outcome (first 600 characters), the files, and the commits. For a topic, a commit is listed when its message contains every significant word of the query (four letters or more, not a stop word), in any letter case.
 
+A turn that recorded no commit of its own shows **Commits after the turn** (`commitsAfter` in JSON): the commits made after it ended that touch one of its files, up to the next turn that changed those files. This covers a commit you or the agent made once the turn was over.
+
 - A **file path** matches exactly or by its end (`review_language.rs` finds `crates/ax-core/src/review_language.rs`). `git log` for that path adds the commits.
 - A **symbol name** resolves to the file it is defined in, then works like a path.
 - **Anything else** is a topic: turns that `ax_recall` finds and that share a word with it.
@@ -466,7 +473,21 @@ To switch it off for a project, set this in `ax.json`:
 { "memory": { "perTurn": false } }
 ```
 
+To record only the turns that changed files or made a commit, and write nothing to the conversation from the hooks, set `chatTurns` to `false`:
+
+```json
+{ "memory": { "chatTurns": false } }
+```
+
+![A turn that changed no file, recorded by the hooks: the session's turn and its conversation](/screenshots/cli-chat-turn.png)
+
 `AX_NO_STOP_HOOK=1` switches it off (together with the Claude turn-end policy check) for one environment.
+
+### What a turn delivered
+
+A turn memory is a summary. The delivery is the original: when `ax turn finish` closes a turn, ax also writes an immutable manifest and keeps the bytes of the request, the output, the patch and the changed files in the project database. `ax delivery manifest`, `artifact` and `replay` read them back and rebuild the delivered tree in a separate directory, verified against the tree id of the manifest. See [`ax delivery`](/reference/cli/#ax-delivery-manifestartifactreplay).
+
+![ax delivery manifest and ax delivery replay in a terminal](/screenshots/cli-delivery.png)
 
 ## Benchmark
 

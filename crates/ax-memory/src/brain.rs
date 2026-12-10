@@ -564,6 +564,164 @@ pub async fn search(
     Ok(matches)
 }
 
+/// Explicit recall, as `ax recall` and `ax_recall` run it.
+///
+/// With a query it is [`search`], plus the turns that match: preflight never
+/// injects a turn, but a person who asks with the words of an earlier request
+/// is asking for that turn, and a turn of last week is in neither the
+/// injectable set nor the archive. Curated memories come first; turns take up
+/// to a third of the answer. `filter` then applies to both.
+///
+/// Without a query, cue or id, a `filter` that names a session or a turn lists
+/// the memories written there, newest first.
+pub async fn recall_explicit(
+    pool: &SqlitePool,
+    request: &SearchRequest,
+    filter: &crate::types::MemoryFilter,
+) -> Result<Vec<MemoryMatch>, AxError> {
+    let limit = request.limit.max(1);
+    let named = request.id.as_deref().is_some_and(|id| !id.is_empty())
+        || request.cue.as_deref().is_some_and(|cue| !cue.is_empty());
+    if !named && request.query.trim().is_empty() {
+        let rows = store::memories_of(
+            pool,
+            filter.session.as_deref(),
+            filter.turn.as_deref(),
+            limit,
+        )
+        .await?;
+        let mut matches: Vec<MemoryMatch> = rows
+            .into_iter()
+            .map(|memory| MemoryMatch {
+                memory,
+                score: 1.0,
+                why: None,
+            })
+            .collect();
+        // The session and turn are answered by the listing itself; the other
+        // filters (kind, since, ...) still narrow it.
+        let rest = crate::types::MemoryFilter {
+            session: None,
+            turn: None,
+            ..filter.clone()
+        };
+        store::apply_memory_filter(pool, &mut matches, &rest).await?;
+        return Ok(matches);
+    }
+    let mut matches = search(pool, request).await?;
+    store::apply_memory_filter(pool, &mut matches, filter).await?;
+    if named || request.depth == Depth::Backup {
+        return Ok(matches);
+    }
+    let slots = limit.div_ceil(3);
+    // A filter may leave few of the best turns: rank more of them first.
+    let mut turns = store::recall_turns(pool, &request.query, (slots * 4).max(40)).await?;
+    turns.retain(|turn| !matches.iter().any(|m| m.memory.id == turn.memory.id));
+    store::apply_memory_filter(pool, &mut turns, filter).await?;
+    turns.truncate(slots);
+    matches.truncate(limit - turns.len().min(limit));
+    matches.extend(turns);
+    // A memory that holds a whole phrase word for word is what was asked for:
+    // it comes first, whatever the ranking of its separate words says.
+    let phrase = request.query.trim();
+    if request.depth == Depth::Hot && phrase.chars().count() >= 12 && phrase.contains(' ') {
+        let top = matches.iter().map(|m| m.score).fold(0.0_f64, f64::max);
+        let mut first = Vec::new();
+        let holding = store::ids_holding(pool, phrase, limit)
+            .await
+            .unwrap_or_default();
+        for id in holding {
+            let found = match matches.iter().position(|m| m.memory.id == id) {
+                Some(at) => Some(matches.remove(at)),
+                None => store::get(pool, &id).await?.map(|memory| MemoryMatch {
+                    memory,
+                    score: top,
+                    why: None,
+                }),
+            };
+            first.extend(found);
+        }
+        store::apply_memory_filter(pool, &mut first, filter).await?;
+        first.extend(matches);
+        matches = first;
+        matches.truncate(limit);
+    }
+    // A number or id in the query tells memories apart that share every other
+    // word: the memories that hold all the query's words come first.
+    // Only a short query: a pasted document is not a lookup by number, and one
+    // SQL term per word of it would exceed what SQLite accepts.
+    const WORDS_MAX: usize = 12;
+    let mut words: Vec<String> = Vec::new();
+    for word in phrase
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+    {
+        if !words.contains(&word) {
+            words.push(word);
+        }
+        if words.len() > WORDS_MAX {
+            break;
+        }
+    }
+    if request.depth == Depth::Hot
+        && (2..=WORDS_MAX).contains(&words.len())
+        && words
+            .iter()
+            .any(|word| word.chars().any(|c| c.is_ascii_digit()))
+    {
+        let top = matches.iter().map(|m| m.score).fold(0.0_f64, f64::max);
+        let mut first = Vec::new();
+        // The ranked answer stands when this extra look fails.
+        let holding = store::ids_holding_words(pool, &words, limit)
+            .await
+            .unwrap_or_default();
+        for id in holding {
+            let found = match matches.iter().position(|m| m.memory.id == id) {
+                Some(at) => Some(matches.remove(at)),
+                None => store::get(pool, &id).await?.map(|memory| MemoryMatch {
+                    memory,
+                    score: top,
+                    why: None,
+                }),
+            };
+            first.extend(found);
+        }
+        store::apply_memory_filter(pool, &mut first, filter).await?;
+        first.extend(matches);
+        matches = first;
+        matches.truncate(limit);
+    }
+    Ok(matches)
+}
+
+/// `matches` as JSON, each with the `sessionId` and `turnId` it was written in
+/// when it has them, so a recalled memory leads back to its session and turn.
+pub async fn matches_with_origin(
+    pool: &SqlitePool,
+    matches: &[MemoryMatch],
+) -> Result<Vec<serde_json::Value>, AxError> {
+    let ids: Vec<String> = matches.iter().map(|m| m.memory.id.clone()).collect();
+    let origins = store::origins(pool, &ids).await?;
+    Ok(matches
+        .iter()
+        .map(|m| {
+            let mut value = serde_json::to_value(m).unwrap_or(serde_json::Value::Null);
+            if let (Some(map), Some((session, turn))) =
+                (value.as_object_mut(), origins.get(&m.memory.id))
+            {
+                if !session.is_empty() {
+                    map.insert("sessionId".into(), serde_json::json!(session));
+                }
+                if !turn.is_empty() {
+                    map.insert("turnId".into(), serde_json::json!(turn));
+                }
+            }
+            value
+        })
+        .collect())
+}
+
 async fn search_backups(
     pool: &SqlitePool,
     query: &str,
@@ -1525,6 +1683,7 @@ pub async fn archive_history(
             outcome: Some(hit.memory.body.chars().take(600).collect()),
             files: hit.memory.files,
             commits: vec![],
+            commits_after: Vec::new(),
             request_id: None,
         });
     }
