@@ -1,6 +1,6 @@
 [package]
 name = "ax-usage"
-version = "2026.6.0"
+version = "2026.7.0"
 license = "MIT"
 edition = "2021"
 description = "Context-token savings metrics for ax MCP graph queries"

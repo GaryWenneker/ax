@@ -1,6 +1,6 @@
 [package]
 name = "ax-installer"
-version = "2026.6.0"
+version = "2026.7.0"
 license = "MIT"
 edition = "2021"
 
