@@ -94,8 +94,42 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "publish=true" >> "$GITHUB_OUTPUT"
 
-  build-slim:
+  # The interface that `ax admin` downloads on first start: built once, here. Every
+  # headless ax below is built with the SHA-256 of this exact archive, and the release
+  # publishes this exact file, so a published ax serves no other interface.
+  build-admin-ui:
     needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build ax-admin UI
+        run: |
+          cd crates/ax-admin/web-ui
+          npm ci
+          npm run build
+      - name: Package the archive and fix its hash
+        id: pack
+        run: |
+          sha="$(bash scripts/package-admin-ui.sh | tail -n 1)"
+          [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no SHA-256 for ax-admin-ui.tar.gz"; exit 1; }
+          echo "$sha  ax-admin-ui.tar.gz" | (cd dist && sha256sum -c -)
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ax-admin-ui
+          path: dist/ax-admin-ui.tar.gz
+          if-no-files-found: error
+
+  build-slim:
+    needs: [prepare, build-admin-ui]
     if: needs.prepare.outputs.publish == 'true'
     name: build-slim-linux-${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
@@ -111,16 +145,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.sha }}
+      - name: The interface archive this ax is built for
+        uses: actions/download-artifact@v4
+        with:
+          name: ax-admin-ui
+          path: admin-ui
       - name: Build static headless binary (slim/Dockerfile, native architecture)
+        env:
+          AX_ADMIN_UI_SHA256: ${{ needs.build-admin-ui.outputs.sha256 }}
         run: |
-          docker build -f slim/Dockerfile --target builder -t ax-slim-builder .
+          [[ "$AX_ADMIN_UI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the interface hash is missing"; exit 1; }
+          docker build -f slim/Dockerfile --target builder -t ax-slim-builder \
+            --build-arg "AX_ADMIN_UI_SHA256=$AX_ADMIN_UI_SHA256" .
           cid="$(docker create ax-slim-builder)"
           docker cp "$cid:/out/ax" ./ax-slim
           docker rm "$cid"
           file ./ax-slim | grep -q static
           ./ax-slim version
-      - name: The binary serves the ax-admin interface (`ax admin`)
-        run: bash scripts/check-admin-ui.sh ./ax-slim
+      - name: The binary downloads, verifies and serves that interface (`ax admin`)
+        run: bash scripts/check-admin-ui.sh ./ax-slim admin-ui/ax-admin-ui.tar.gz
       - name: Installer test with this binary
         run: bash scripts/test-install-slim.sh ./ax-slim
       - name: Package archive
@@ -131,7 +174,7 @@ jobs:
           path: dist/ax-slim-linux-${{ matrix.arch }}.tar.gz
 
   build-slim-macos:
-    needs: prepare
+    needs: [prepare, build-admin-ui]
     if: needs.prepare.outputs.publish == 'true'
     name: build-slim-darwin-${{ matrix.arch }}
     runs-on: macos-latest
@@ -156,19 +199,16 @@ jobs:
         with:
           workspaces: .
           key: slim
-      - uses: actions/setup-node@v4
+      - name: The interface archive this ax is built for
+        uses: actions/download-artifact@v4
         with:
-          node-version: 22
-      - name: Build ax-admin UI (the interface `ax admin` serves)
-        shell: bash
-        run: |
-          cd crates/ax-admin/web-ui
-          npm ci
-          npm run build
+          name: ax-admin-ui
+          path: admin-ui
       - name: Build headless binary (same features and profile as slim/Dockerfile)
         env:
-          AX_SKIP_WEB_BUILD: "1"
+          AX_ADMIN_UI_SHA256: ${{ needs.build-admin-ui.outputs.sha256 }}
         run: |
+          [[ "$AX_ADMIN_UI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the interface hash is missing"; exit 1; }
           cargo build --locked -p ax-cli \
             --no-default-features --features "minimal-grammars mimalloc replication orchestration admin" \
             --profile release-slim --target ${{ matrix.target }}
@@ -195,10 +235,12 @@ jobs:
           codesign --verify --strict ./ax-slim
           if [ "${{ matrix.cpu }}" = arm64 ]; then
             ./ax-slim version
-            bash scripts/check-admin-ui.sh ./ax-slim
+            bash scripts/check-admin-ui.sh ./ax-slim admin-ui/ax-admin-ui.tar.gz
           elif arch -x86_64 /usr/bin/true 2>/dev/null; then
             arch -x86_64 ./ax-slim version
           fi
+          # Also for the program this runner cannot start: it is built for that archive.
+          bash scripts/check-admin-ui.sh ./ax-slim admin-ui/ax-admin-ui.tar.gz --pin-only
       - name: Installer test with this binary
         if: matrix.cpu == 'arm64'
         run: bash scripts/test-install-slim.sh ./ax-slim
@@ -210,7 +252,7 @@ jobs:
           path: dist/ax-slim-darwin-${{ matrix.arch }}.tar.gz
 
   build-slim-windows:
-    needs: prepare
+    needs: [prepare, build-admin-ui]
     if: needs.prepare.outputs.publish == 'true'
     name: build-slim-win32-${{ matrix.arch }}
     runs-on: windows-latest
@@ -239,20 +281,17 @@ jobs:
         with:
           workspaces: .
           key: slim
-      - uses: actions/setup-node@v4
+      - name: The interface archive this ax is built for
+        uses: actions/download-artifact@v4
         with:
-          node-version: 22
-      - name: Build ax-admin UI (the interface `ax admin` serves)
-        shell: bash
-        run: |
-          cd crates/ax-admin/web-ui
-          npm ci
-          npm run build
+          name: ax-admin-ui
+          path: admin-ui
       - name: Build headless binary (same features and profile as slim/Dockerfile)
         shell: bash
         env:
-          AX_SKIP_WEB_BUILD: "1"
+          AX_ADMIN_UI_SHA256: ${{ needs.build-admin-ui.outputs.sha256 }}
         run: |
+          [[ "$AX_ADMIN_UI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the interface hash is missing"; exit 1; }
           cargo build --locked -p ax-cli \
             --no-default-features --features "minimal-grammars mimalloc replication orchestration admin" \
             --profile release-slim --target ${{ matrix.target }}
@@ -279,8 +318,10 @@ jobs:
           # The x64 runner cannot run the arm64 program.
           if [ "${{ matrix.arch }}" = x64 ]; then
             ./ax-slim.exe version
-            bash scripts/check-admin-ui.sh ./ax-slim.exe
+            bash scripts/check-admin-ui.sh ./ax-slim.exe admin-ui/ax-admin-ui.tar.gz
           fi
+          # Also for the arm64 program: it is built for that archive.
+          bash scripts/check-admin-ui.sh ./ax-slim.exe admin-ui/ax-admin-ui.tar.gz --pin-only
           bash scripts/check-windows-crt.sh ./ax-slim.exe
           bash scripts/package-slim-release.sh win32-${{ matrix.arch }} ./ax-slim.exe
       - uses: actions/upload-artifact@v4
@@ -402,7 +443,7 @@ jobs:
           path: dist/ax-admin-${{ matrix.bundle }}.*
 
   release:
-    needs: [prepare, build-slim, build-slim-macos, build-slim-windows, build-admin]
+    needs: [prepare, build-admin-ui, build-slim, build-slim-macos, build-slim-windows, build-admin]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -421,6 +462,8 @@ jobs:
         run: |
           bash scripts/verify-release-assets.sh dist
           cd dist
+          # The interface archive is the one every headless ax was built for.
+          echo "${{ needs.build-admin-ui.outputs.sha256 }}  ax-admin-ui.tar.gz" | sha256sum -c -
           sha256sum ax-* > SHA256SUMS
       - name: Attest build provenance of every archive
         # Signed SLSA provenance (Sigstore) that ties each archive to this workflow run and
@@ -471,6 +514,7 @@ jobs:
             Ax built from main commit ${{ needs.prepare.outputs.sha }} after successful workspace CI.
             ax, headless (CLI and MCP server): ax-slim-linux-x64/arm64 for Linux, WSL2, sandboxes and containers; ax-slim-darwin-x64/arm64 for macOS; ax-slim-win32-x64/arm64 for Windows. Install with install-slim.sh / install-slim.ps1.
             ax-admin, the visual interface for a remote Ax, for Windows, macOS and Linux on x64 and arm64: install-admin.sh / install-admin.ps1.
+            ax-admin-ui.tar.gz holds the files of that interface for `ax admin`: the headless ax downloads it on first start and serves it only when its SHA-256 is the one built into that ax.
             ax-linux-*, ax-darwin-* and ax-win32-* are migration bundles: they hold the same headless ax, under the names the retired full ax upgrades from, so `ax upgrade` on a full ax installs the headless ax.
           files: |
             dist/ax-slim-linux-x64.tar.gz
@@ -485,6 +529,7 @@ jobs:
             dist/ax-admin-linux-x64.tar.gz
             dist/ax-admin-win32-arm64.zip
             dist/ax-admin-win32-x64.zip
+            dist/ax-admin-ui.tar.gz
             dist/ax-linux-x64.tar.gz
             dist/ax-linux-arm64.tar.gz
             dist/ax-darwin-x64.tar.gz
@@ -499,7 +544,7 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > /tmp/release-assets
-          for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz ax-win32-x64.zip ax-win32-arm64.zip SHA256SUMS; do
+          for asset in ax-slim-linux-x64.tar.gz ax-slim-linux-arm64.tar.gz ax-slim-darwin-x64.tar.gz ax-slim-darwin-arm64.tar.gz ax-slim-win32-x64.zip ax-slim-win32-arm64.zip ax-admin-win32-x64.zip ax-admin-win32-arm64.zip ax-admin-linux-x64.tar.gz ax-admin-linux-arm64.tar.gz ax-admin-darwin-x64.tar.gz ax-admin-darwin-arm64.tar.gz ax-admin-ui.tar.gz ax-linux-x64.tar.gz ax-linux-arm64.tar.gz ax-darwin-x64.tar.gz ax-darwin-arm64.tar.gz ax-win32-x64.zip ax-win32-arm64.zip SHA256SUMS; do
             grep -Fxq "$asset" /tmp/release-assets || { echo "::error::Missing uploaded asset: $asset"; exit 1; }
             grep -Fxq "$asset.sigstore.json" /tmp/release-assets || { echo "::error::Missing signature: $asset.sigstore.json"; exit 1; }
           done

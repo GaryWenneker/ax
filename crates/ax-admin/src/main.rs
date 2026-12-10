@@ -1,4 +1,7 @@
-use ax_admin::cli::{run, Options};
+use ax_admin::{
+    cli::{run, Options},
+    server::Ui,
+};
 use clap::Parser;
 
 /// Admin application for a remote Ax. It connects through the environment's
@@ -12,7 +15,7 @@ struct Cli {
 
 #[tokio::main]
 async fn main() {
-    if let Err(message) = run(Cli::parse().options, "ax-admin").await {
+    if let Err(message) = run(Cli::parse().options, "ax-admin", Ui::embedded()).await {
         eprintln!("ax-admin: {message}");
         std::process::exit(1);
     }

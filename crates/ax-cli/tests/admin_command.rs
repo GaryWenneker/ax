@@ -22,6 +22,8 @@ fn ax(home: &Path) -> Command {
         .env("AX_ADMIN_HOME", home.join("admin-home"))
         .env("AX_ADMIN_SECRET_STORE", "memory")
         .env_remove("AX_ADMIN_LOG")
+        .env_remove("AX_ADMIN_UI_DIR")
+        .env_remove("AX_ADMIN_UI_URL")
         .env_remove("AX_GLOBAL_DB")
         .env_remove("AX_USAGE_DB")
         .env("AX_NO_UPDATE_CHECK", "1")
@@ -101,11 +103,72 @@ mod with_admin {
         );
     }
 
-    /// The headless ax serves the interface on a free port and prints where.
+    /// The page of the stand-in interface these tests hand to `ax admin`.
+    const INDEX: &str = "<!doctype html><title>stand-in</title><div id=\"root\"></div>";
+
+    /// An unpacked interface: what `AX_ADMIN_UI_DIR` points at.
+    fn interface_folder(home: &Path) -> std::path::PathBuf {
+        let folder = home.join("interface");
+        std::fs::create_dir_all(folder.join("assets")).unwrap();
+        std::fs::write(folder.join("index.html"), INDEX).unwrap();
+        std::fs::write(folder.join("assets/app.js"), "console.log('stand-in')").unwrap();
+        folder
+    }
+
+    /// ax holds no interface files: `version` names the archive it serves, or
+    /// says that this build has none pinned.
+    #[test]
+    fn version_names_the_interface_of_this_build() {
+        let home = tempfile::tempdir().unwrap();
+        let out = ax(home.path()).args(["admin", "version"]).output().unwrap();
+        assert!(out.status.success());
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut lines = text.lines();
+        assert_eq!(
+            lines.next(),
+            Some(format!("ax admin {}", env!("CARGO_PKG_VERSION")).as_str())
+        );
+        let interface = lines.next().unwrap_or_default();
+        match option_env!("AX_ADMIN_UI_SHA256") {
+            Some(pinned) => assert_eq!(
+                interface,
+                format!(
+                    "interface: ax-admin-ui.tar.gz sha256 {}",
+                    pinned.to_lowercase()
+                )
+            ),
+            None => assert_eq!(
+                interface,
+                "interface: not pinned in this build (set AX_ADMIN_UI_DIR)"
+            ),
+        }
+    }
+
+    /// A build without a pinned hash downloads nothing: it stops and says what
+    /// to set. (A build with one would go to the network; not tested here.)
+    #[test]
+    fn an_unpinned_build_asks_for_the_interface_folder() {
+        if option_env!("AX_ADMIN_UI_SHA256").is_some() {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let out = ax(home.path())
+            .args(["admin", "--port", "0", "--no-open"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("AX_ADMIN_UI_DIR"), "{stderr}");
+        assert!(!home.path().join("admin-home").join("ui").exists());
+    }
+
+    /// The headless ax serves the interface folder on a free port and prints where.
     #[test]
     fn serves_the_interface_on_a_free_port() {
         let home = tempfile::tempdir().unwrap();
+        let folder = interface_folder(home.path());
         let mut child = ax(home.path())
+            .env("AX_ADMIN_UI_DIR", &folder)
             .args(["admin", "--port", "0", "--no-open"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -129,12 +192,23 @@ mod with_admin {
         let index = get(port, "/");
         assert!(index.starts_with("HTTP/1.1 200"), "{index}");
         assert!(index.to_ascii_lowercase().contains("text/html"), "{index}");
-        // A build that ran the interface build embeds the real application,
-        // not the placeholder page of a build that skipped it.
-        if option_env!("AX_SKIP_WEB_BUILD").is_none() {
-            assert!(index.contains("<div id=\"root\">"), "{index}");
-            assert!(!index.contains("built without its UI"), "{index}");
+        assert!(index.ends_with(INDEX), "{index}");
+        let script = get(port, "/assets/app.js");
+        assert!(script.starts_with("HTTP/1.1 200"), "{script}");
+        assert!(script.contains("text/javascript"), "{script}");
+        assert!(script.ends_with("console.log('stand-in')"), "{script}");
+        // A client-side route of the application gets the page; a request
+        // cannot name a file outside the folder.
+        std::fs::write(home.path().join("secret.txt"), "not served").unwrap();
+        for path in [
+            "/settings/policy",
+            "/../secret.txt",
+            "/assets/../../secret.txt",
+        ] {
+            let answer = get(port, path);
+            assert!(!answer.contains("not served"), "{path}: {answer}");
         }
+        assert!(get(port, "/settings/policy").ends_with(INDEX));
         // The interface answers only requests that name its own address.
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         write!(

@@ -2632,9 +2632,20 @@ ax admin --port 0 --no-open
 | `--no-open` | Do not open the browser |
 | `--verbose` | Log the interface's own debug diagnostics to standard error (default: warnings and errors). `AX_ADMIN_LOG` takes a full filter |
 | `ax admin connections` | List saved connections: name, address and kind of credential. Never keys |
-| `ax admin version` | Print the version of the interface in this `ax` |
+| `ax admin version` | Print the version of the interface in this `ax`, and the SHA-256 of the interface archive it was built for |
 
 It uses the same `AX_ADMIN_HOME` folder and the same key store as `ax-admin`.
+
+ax holds the server and not the pages. On the first start `ax admin` downloads `ax-admin-ui.tar.gz` of its own version from the GitHub release, checks its SHA-256 against the one fixed in the program, and keeps the pages in `ui/<version>/` under `AX_ADMIN_HOME`. Later starts need no network.
+
+| Variable | Meaning |
+|---|---|
+| `AX_ADMIN_UI_DIR` | Serve the interface from this folder (an unpacked `ax-admin-ui.tar.gz`) and download nothing |
+| `AX_ADMIN_UI_URL` | Download `ax-admin-ui.tar.gz` from this address instead of the GitHub release. The SHA-256 check stays |
+
+```bash
+AX_ADMIN_UI_DIR=~/ax-admin-ui ax admin --port 0 --no-open
+```
 
 ## `ax server sync`, `apply` and `run`
 

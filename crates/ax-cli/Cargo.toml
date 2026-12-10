@@ -24,8 +24,9 @@ replication = ["dep:ax-replication-setup", "ax-mcp/replication"]
 orchestration = ["dep:ax-orchestrator", "ax-mcp/orchestration"]
 ## `ax admin`: the ax-admin interface for a remote Ax, served by this program. On by
 ## default and in the headless build (see `slim/`), for a computer that may run `ax`
-## and refuses a separate `ax-admin`. Building it needs Node.js for the interface
-## (see crates/ax-admin/build.rs).
+## and refuses a separate `ax-admin`. ax holds the server only: the interface files are
+## downloaded on first start and checked against the SHA-256 that `AX_ADMIN_UI_SHA256`
+## fixes in the program when it is built (see src/commands/admin.rs).
 admin = ["dep:ax-admin"]
 ## `ax desktop` native Command Center (wgpu/egui).
 desktop = ["web", "dep:ax-desktop-client"]

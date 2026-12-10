@@ -8,6 +8,10 @@ use std::path::Path;
 use std::process::Command;
 
 fn main() {
+    // Without the interface in the program there is nothing to build or stage.
+    if std::env::var_os("CARGO_FEATURE_EMBED_UI").is_none() {
+        return;
+    }
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
     let web_ui = Path::new(&manifest).join("web-ui");
     let dist = web_ui.join("dist");

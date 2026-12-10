@@ -3,11 +3,12 @@
 //! The standalone program and the `admin` subcommand of the headless ax parse
 //! the same options and call [`run`], so both serve the same interface from
 //! the same saved connections (`AX_ADMIN_HOME`, or `~/.ax-admin`) and the same
-//! key store.
+//! key store. They differ in where the interface files come from: ax-admin has
+//! them built in, `ax admin` hands over a folder it downloaded and verified.
 use crate::{
     login::BrowserLogin,
     secrets::{KeyringStore, MemoryStore, SecretStore},
-    server::{bind, router, App},
+    server::{bind, router, App, Ui},
     store::{home_dir, AuthKind, Store},
 };
 use clap::{Args, Subcommand};
@@ -76,10 +77,16 @@ fn list_connections(program: &str) -> Result<(), String> {
 /// How long open requests may finish after Ctrl+C.
 const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
-async fn serve(port: u16, open: bool, program: &str) -> Result<(), String> {
+async fn serve(port: u16, open: bool, program: &str, ui: Ui) -> Result<(), String> {
     let listener = bind(port).await?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let app = App::new(home_dir()?, secret_store(), Arc::new(BrowserLogin), port)?;
+    let app = App::with_ui(
+        home_dir()?,
+        secret_store(),
+        Arc::new(BrowserLogin),
+        port,
+        ui,
+    )?;
     let url = format!("http://127.0.0.1:{port}/");
     println!("{program} is running at {url}");
     println!("Press Ctrl+C to stop.");
@@ -109,8 +116,8 @@ async fn serve(port: u16, open: bool, program: &str) -> Result<(), String> {
 
 /// Runs the admin interface, or one of its subcommands. `program` is how the
 /// person started it (`ax-admin` or `ax admin`); it is the name in what this
-/// prints.
-pub async fn run(options: Options, program: &str) -> Result<(), String> {
+/// prints. `ui` is the browser interface to serve; the subcommands do not use it.
+pub async fn run(options: Options, program: &str, ui: Ui) -> Result<(), String> {
     match options.command {
         Some(Command::Version) => {
             println!("{program} {VERSION}");
@@ -119,7 +126,7 @@ pub async fn run(options: Options, program: &str) -> Result<(), String> {
         Some(Command::Connections) => list_connections(program),
         None => {
             crate::diagnostics::init(options.verbose);
-            serve(options.port, !options.no_open, program).await
+            serve(options.port, !options.no_open, program, ui).await
         }
     }
 }

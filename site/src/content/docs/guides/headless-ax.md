@@ -109,7 +109,7 @@ The computer must reach these hosts over HTTPS; ask for them when a proxy blocks
 |---|---|
 | `getax.wenneker.io` | the installer script and the newest version number |
 | `api.github.com` | the newest release (optional; see above) |
-| `github.com` and the host it redirects downloads to (`release-assets.githubusercontent.com`, earlier `objects.githubusercontent.com`) | the release archive, `SHA256SUMS` and the signature |
+| `github.com` and the host it redirects downloads to (`release-assets.githubusercontent.com`, earlier `objects.githubusercontent.com`) | the release archive, `SHA256SUMS` and the signature; later also the pages of [`ax admin`](/guides/remote-admin/#the-interface-is-downloaded-on-first-start), once, on its first start |
 
 Check the PowerShell session before you start:
 
@@ -154,7 +154,7 @@ To install a specific release instead of the newest, use `https://github.com/Gar
 
 When `& "$dir\bin\ax.exe" version` answers "Access is denied" or "This program is blocked by group policy", application control covers that folder too. Set `AX_SLIM_INSTALL_DIR` (or `$dir` in the steps above) to a folder where programs may run, or ask your IT department to allow `ax.exe`. The program has no Authenticode signature, so a publisher rule cannot allow it; a file hash rule or a path rule can. The SHA-256 of `ax.exe` changes with every release. See also [Troubleshooting](/troubleshooting/#windows-access-is-denied-during-install).
 
-`ax-admin` installs the same way; see [ax-admin on a managed Windows computer](/guides/remote-admin/#a-managed-windows-computer). When policy allows `ax.exe` and refuses `ax-admin.exe`, start the interface from ax itself with [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax): it is the same interface, and there is no second program to allow.
+`ax-admin` installs the same way; see [ax-admin on a managed Windows computer](/guides/remote-admin/#a-managed-windows-computer). When policy allows `ax.exe` and refuses `ax-admin.exe`, start the interface from ax itself with [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax): it is the same interface, and there is no second program to allow. ax downloads the pages of the interface on the first start, as files for the browser and not as a program.
 
 ### WSL2 on Windows
 

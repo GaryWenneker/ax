@@ -145,7 +145,7 @@ ax admin --port 0 --no-open
 ax admin connections
 ```
 
-`ax admin` is ax-admin inside the `ax` program: the same pages, the same options (`--port`, `--no-open`, `--verbose`), the same saved connections (`~/.ax-admin`, or `AX_ADMIN_HOME`) and the same key store. A connection you saved with one is there in the other. It serves on `127.0.0.1` only, and it reaches an Ax through its remote MCP address like the separate program does; it reads no project on the computer it runs on.
+`ax admin` is the ax-admin server inside the `ax` program: the same pages, the same options (`--port`, `--no-open`, `--verbose`), the same saved connections (`~/.ax-admin`, or `AX_ADMIN_HOME`) and the same key store. A connection you saved with one is there in the other. It serves on `127.0.0.1` only, and it reaches an Ax through its remote MCP address like the separate program does; it reads no project on the computer it runs on.
 
 ![ax admin in a terminal: the version, the saved connections and the options](/screenshots/cli-admin.png)
 
@@ -157,6 +157,56 @@ Use it when:
 Use the separate `ax-admin` on a computer that has no `ax`, or where you want the interface without the CLI.
 
 ![The ax-admin interface served by ax admin, connected to a headless Ax](/screenshots/ax-admin-in-ax.png)
+
+#### The interface is downloaded on first start
+
+To keep `ax` small, the program holds the server and not the pages. The first time you start `ax admin`, it downloads the pages of its own version, one archive of about 0.8 MB named `ax-admin-ui.tar.gz`, from the GitHub release of that version, and keeps them in `~/.ax-admin/ui/<version>/` (under `AX_ADMIN_HOME` when you set it). Later starts use that copy and need no network. A newer `ax` downloads the pages of its own version once.
+
+```text
+ax admin: downloading the interface of ax 2026.5.0 from https://github.com/GaryWenneker/ax/releases/download/v2026.5.0/ax-admin-ui.tar.gz
+```
+
+What it downloads is files for the browser (HTML, scripts, styles and fonts), not a program: nothing from the archive is run on your computer, so policy that refuses unknown programs has nothing to refuse.
+
+ax serves only the archive it was built for. The SHA-256 of that archive is fixed in the `ax` program when the release is built, and the release publishes the same file (it is listed in `SHA256SUMS`). An archive with another hash is refused and nothing is unpacked; a kept copy is used only when it was unpacked from the verified archive. `ax admin version` shows the hash:
+
+```bash
+ax admin version
+```
+
+```text
+ax admin 2026.5.0
+interface: ax-admin-ui.tar.gz sha256 2dc31829cab3ae1bbb121e799ea860b946deedf625626577b16bd825c448849e
+```
+
+The download uses the system's proxy settings (`HTTPS_PROXY`, `NO_PROXY`), like the other downloads of ax, and needs the same hosts as the installer: `github.com` and the host it redirects downloads to (`release-assets.githubusercontent.com`).
+
+#### Without a download
+
+When the computer cannot reach GitHub, `ax admin` stops and names the address it tried. Get the file another way:
+
+1. On a computer that can reach it, download `ax-admin-ui.tar.gz` from the release of your ax version and check it against `SHA256SUMS`.
+2. Unpack it into a folder on the computer that runs `ax`.
+3. Point `AX_ADMIN_UI_DIR` at that folder and start `ax admin`.
+
+```powershell
+mkdir "$env:LOCALAPPDATA\ax-admin-ui"
+tar -xzf ax-admin-ui.tar.gz -C "$env:LOCALAPPDATA\ax-admin-ui"
+$env:AX_ADMIN_UI_DIR = "$env:LOCALAPPDATA\ax-admin-ui"
+ax admin
+```
+
+```bash
+mkdir -p ~/ax-admin-ui && tar -xzf ax-admin-ui.tar.gz -C ~/ax-admin-ui
+AX_ADMIN_UI_DIR=~/ax-admin-ui ax admin
+```
+
+| Variable | Meaning |
+|---|---|
+| `AX_ADMIN_UI_DIR` | A folder with the unpacked interface (it holds `index.html`). ax serves it as it is and downloads nothing. ax does not check these files: you chose them |
+| `AX_ADMIN_UI_URL` | Another address for `ax-admin-ui.tar.gz`, for example a mirror inside your network. The file must still have the SHA-256 this ax was built for |
+
+An `ax` you built yourself has no fixed hash and downloads nothing: build the interface (`npm ci && npm run build` in `crates/ax-admin/web-ui`) and set `AX_ADMIN_UI_DIR` to its `dist` folder. The separate `ax-admin` program holds its pages itself and downloads nothing.
 
 `ax admin` is in headless ax from the release after 2026.5.0 on. `ax admin version` prints the version of the interface in your `ax`; an older `ax` answers that it does not know the command.
 

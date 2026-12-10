@@ -1,5 +1,7 @@
 //! CLI command implementations.
 
+#[cfg(feature = "admin")]
+pub mod admin;
 pub mod affected;
 pub mod agent;
 pub mod api;

@@ -19,7 +19,8 @@ $Required = @(
     'ax-admin-darwin-x64.tar.gz',
     'ax-admin-darwin-arm64.tar.gz',
     'ax-admin-win32-x64.zip',
-    'ax-admin-win32-arm64.zip'
+    'ax-admin-win32-arm64.zip',
+    'ax-admin-ui.tar.gz'
 )
 # Migration bundles: the names the full ax's `ax upgrade` downloads.
 $Migration = @(

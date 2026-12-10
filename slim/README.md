@@ -113,7 +113,7 @@ AX_FEATURES="mimalloc replication" slim/build.sh
 | `mimalloc` | uses mimalloc as the global allocator instead of the platform malloc |
 | `replication` | `ax server`, the `ax_replication` tool of `ax mcp remote serve`, and starting a saved replication service again when MCP starts |
 | `orchestration` | agent orchestration: `ax agent` definitions and runs, `ax schedule`, `ax run`, `ax event`, `ax workflow`, `ax audit`, `ax vendor`, `ax worker`, the `ax_orchestration` tool and the orchestration service of `ax mcp remote serve` and `ax server`. Without it no orchestration crate is linked and ax-admin says the module is not built in |
-| `admin` | `ax admin`: the ax-admin interface (`crates/ax-admin`) served by ax itself, with the same saved connections and key store as the separate `ax-admin` program. Building it needs Node.js with npm for the interface, or a built `crates/ax-admin/web-ui/dist` with `AX_SKIP_WEB_BUILD=1`. A release build without the built interface fails instead of embedding a placeholder page |
+| `admin` | `ax admin`: the ax-admin interface (`crates/ax-admin`) served by ax itself, with the same saved connections and key store as the separate `ax-admin` program. It adds the server only (about 0.4 MB); the pages are not in the binary. `ax admin` downloads them on first start as the release asset `ax-admin-ui.tar.gz` and serves them only when their SHA-256 is the `AX_ADMIN_UI_SHA256` the binary was built with. A build without that variable downloads nothing and needs `AX_ADMIN_UI_DIR` |
 
 ## Size
 
@@ -401,9 +401,27 @@ feature): same pages, same saved connections (`~/.ax-admin`, `AX_ADMIN_HOME`)
 and the same key store. It is for a computer that may run `ax` and refuses a
 separate program, such as a managed Windows computer. `ax admin --port 0
 --no-open` picks a free port and prints the address; `ax admin connections`
-lists the saved connections. `scripts/check-admin-ui.sh <ax>` checks that a
-built ax serves the real interface; the Release workflow runs it on every
-headless binary it can start.
+lists the saved connections.
+
+The binary holds the server, not the pages, so it stays small. On first start
+`ax admin` downloads `ax-admin-ui.tar.gz` of its own version from the GitHub
+release into `~/.ax-admin/ui/<version>/` and serves it only when its SHA-256 is
+the one the binary was built with (`AX_ADMIN_UI_SHA256`; `ax admin version`
+prints it). `AX_ADMIN_UI_DIR=<folder>` serves an unpacked copy instead and
+downloads nothing; `AX_ADMIN_UI_URL` names another address for the same file.
+
+The Release workflow builds the archive once (`scripts/package-admin-ui.sh`,
+reproducible), builds every headless binary with its hash, and publishes that
+file. `scripts/check-admin-ui.sh <ax> <ax-admin-ui.tar.gz>` checks that a built
+ax has that hash, downloads and serves the archive from a local test server,
+and starts again from the kept copy without a network; the workflow runs it on
+every headless binary it can start, and `--pin-only` on the others. For a
+local build:
+
+```sh
+(cd crates/ax-admin/web-ui && npm ci && npm run build)
+AX_ADMIN_UI_SHA256="$(bash scripts/package-admin-ui.sh | tail -n 1)" slim/build.sh native
+```
 
 ## Limits
 

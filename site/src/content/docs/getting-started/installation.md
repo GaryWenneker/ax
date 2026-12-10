@@ -234,6 +234,7 @@ The installers download from [GitHub Releases](https://github.com/GaryWenneker/a
 |---|---|
 | ax, headless | `ax-slim-linux-x64.tar.gz`, `ax-slim-linux-arm64.tar.gz`, `ax-slim-darwin-x64.tar.gz`, `ax-slim-darwin-arm64.tar.gz`, `ax-slim-win32-x64.zip`, `ax-slim-win32-arm64.zip` |
 | ax-admin | `ax-admin-linux-x64.tar.gz`, `ax-admin-linux-arm64.tar.gz`, `ax-admin-darwin-x64.tar.gz`, `ax-admin-darwin-arm64.tar.gz`, `ax-admin-win32-x64.zip`, `ax-admin-win32-arm64.zip` |
+| The pages of the interface for [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax), the same for every platform | `ax-admin-ui.tar.gz` |
 
 ```bash
 curl -fsSLO https://github.com/GaryWenneker/ax/releases/latest/download/ax-slim-linux-x64.tar.gz

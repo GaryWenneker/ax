@@ -14,14 +14,94 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use include_dir::{include_dir, Dir};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
-static UI: Dir<'_> = include_dir!("$OUT_DIR/admin_dist");
+#[cfg(feature = "embed-ui")]
+static EMBEDDED_UI: include_dir::Dir<'_> = include_dir::include_dir!("$OUT_DIR/admin_dist");
+
+/// The most interface files a folder may hold, and their total size. The real
+/// interface is about fifty files and two megabytes.
+const MAX_UI_FILES: usize = 5_000;
+const MAX_UI_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Where the files of the browser interface come from.
+#[derive(Default)]
+pub enum Ui {
+    /// No interface: every page request answers that there is none.
+    #[default]
+    None,
+    /// The interface built into this program (the standalone ax-admin).
+    #[cfg(feature = "embed-ui")]
+    Embedded,
+    /// Files read from a folder when the program started, by their path
+    /// relative to that folder (`index.html`, `assets/app.js`).
+    Files(HashMap<String, Vec<u8>>),
+}
+
+impl Ui {
+    /// The interface built into this program.
+    #[cfg(feature = "embed-ui")]
+    pub fn embedded() -> Self {
+        Self::Embedded
+    }
+
+    /// Reads an unpacked interface from `dir`. Everything is read once, here:
+    /// a request can never name a file outside the folder. Only regular files
+    /// are taken; a link is not followed. The folder must hold `index.html`.
+    pub fn from_dir(dir: &std::path::Path) -> Result<Self, String> {
+        let mut files = HashMap::new();
+        let mut total = 0u64;
+        let mut pending = vec![(dir.to_path_buf(), String::new())];
+        while let Some((folder, prefix)) = pending.pop() {
+            let entries = std::fs::read_dir(&folder)
+                .map_err(|e| format!("cannot read {}: {e}", folder.display()))?;
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("cannot read {}: {e}", folder.display()))?;
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let kind = entry
+                    .file_type()
+                    .map_err(|e| format!("cannot read {}: {e}", entry.path().display()))?;
+                let relative = format!("{prefix}{name}");
+                if kind.is_dir() {
+                    pending.push((entry.path(), format!("{relative}/")));
+                } else if kind.is_file() {
+                    let bytes = std::fs::read(entry.path())
+                        .map_err(|e| format!("cannot read {}: {e}", entry.path().display()))?;
+                    total += bytes.len() as u64;
+                    if files.len() >= MAX_UI_FILES || total > MAX_UI_BYTES {
+                        return Err(format!(
+                            "{} holds more than an interface does",
+                            dir.display()
+                        ));
+                    }
+                    files.insert(relative, bytes);
+                }
+            }
+        }
+        if !files.contains_key("index.html") {
+            return Err(format!(
+                "{} holds no index.html: it is not an unpacked ax-admin interface",
+                dir.display()
+            ));
+        }
+        Ok(Self::Files(files))
+    }
+
+    fn file(&self, path: &str) -> Option<&[u8]> {
+        match self {
+            Self::None => None,
+            #[cfg(feature = "embed-ui")]
+            Self::Embedded => EMBEDDED_UI.get_file(path).map(|file| file.contents()),
+            Self::Files(files) => files.get(path).map(Vec::as_slice),
+        }
+    }
+}
 
 pub const CSRF_HEADER: &str = "x-ax-admin-csrf";
 const MAX_BODY: usize = 256 * 1024;
@@ -85,6 +165,21 @@ pub struct App {
     /// Set by Disconnect, cleared when a connection is chosen or saved. Kept in
     /// memory only: the next start opens the connection that was active last.
     disconnected: std::sync::atomic::AtomicBool,
+    /// The browser interface this process serves.
+    ui: Ui,
+}
+
+/// The interface an `App` serves unless it is given one: the embedded
+/// interface in a program that has it.
+fn default_ui() -> Ui {
+    #[cfg(feature = "embed-ui")]
+    {
+        Ui::Embedded
+    }
+    #[cfg(not(feature = "embed-ui"))]
+    {
+        Ui::None
+    }
 }
 
 impl App {
@@ -121,7 +216,39 @@ impl App {
         sign_in_grace: Duration,
         sign_in_poll: Duration,
     ) -> Result<Arc<Self>, String> {
+        Self::build(
+            home,
+            secrets,
+            logins,
+            port,
+            sign_in_grace,
+            sign_in_poll,
+            default_ui(),
+        )
+    }
+
+    /// Like `new`, serving `ui` as the browser interface.
+    pub fn with_ui(
+        home: PathBuf,
+        secrets: Arc<dyn SecretStore>,
+        logins: Arc<dyn LoginBackend>,
+        port: u16,
+        ui: Ui,
+    ) -> Result<Arc<Self>, String> {
+        Self::build(home, secrets, logins, port, SIGN_IN_GRACE, ABANDON_POLL, ui)
+    }
+
+    fn build(
+        home: PathBuf,
+        secrets: Arc<dyn SecretStore>,
+        logins: Arc<dyn LoginBackend>,
+        port: u16,
+        sign_in_grace: Duration,
+        sign_in_poll: Duration,
+        ui: Ui,
+    ) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
+            ui,
             log_dir: home.join("logs"),
             starting: Mutex::new(()),
             disconnected: std::sync::atomic::AtomicBool::new(false),
@@ -320,20 +447,25 @@ pub fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-async fn static_file(request: Request) -> Response {
+async fn static_file(State(app): State<Arc<App>>, request: Request) -> Response {
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     let path = request.uri().path().trim_start_matches('/');
     // Unknown paths are client-side routes of the single-page UI.
-    let file = UI
-        .get_file(path)
-        .filter(|_| !path.is_empty())
-        .or_else(|| UI.get_file("index.html"));
-    let Some(file) = file else {
-        return (StatusCode::NOT_FOUND, "ax-admin was built without its UI").into_response();
+    let (name, contents) = match app.ui.file(path).filter(|_| !path.is_empty()) {
+        Some(contents) => (path, contents),
+        None => match app.ui.file("index.html") {
+            Some(contents) => ("index.html", contents),
+            None => {
+                return (StatusCode::NOT_FOUND, "ax-admin was built without its UI").into_response()
+            }
+        },
     };
-    let kind = match file.path().extension().and_then(|e| e.to_str()) {
+    let kind = match std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+    {
         Some("html") => "text/html; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
@@ -352,7 +484,7 @@ async fn static_file(request: Request) -> Response {
             "content-security-policy",
             "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         )
-        .body(Body::from(file.contents()))
+        .body(Body::from(contents.to_vec()))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 

@@ -3105,7 +3105,7 @@ async fn async_main() {
         }
         Some(Commands::Web { path, port, open }) => commands::web::run(path, port, open).await,
         #[cfg(feature = "admin")]
-        Some(Commands::Admin { options }) => ax_admin::cli::run(options, "ax admin").await,
+        Some(Commands::Admin { options }) => commands::admin::run(options).await,
         #[cfg(feature = "desktop")]
         Some(Commands::Desktop { .. }) => {
             Err("internal: `ax desktop` must run on the OS main thread (handled in main())".into())

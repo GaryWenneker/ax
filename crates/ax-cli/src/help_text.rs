@@ -304,6 +304,12 @@ on this computer only and reaches the remote Ax through its MCP address. Use it
 where `ax` may run and a separate `ax-admin` program may not, such as a managed
 Windows computer.
 
+ax holds no interface files. The first start downloads them once from the
+GitHub release of this version (ax-admin-ui.tar.gz), checks the download
+against the SHA-256 built into this ax, and keeps it in ~/.ax-admin/ui.
+AX_ADMIN_UI_DIR names an unpacked copy to serve instead, for a computer that
+cannot reach GitHub; AX_ADMIN_UI_URL names another address for the same file.
+
 Options:
   --port <port>   Loopback port for the interface (default 7080; 0 picks a free port)
   --no-open       Do not open the browser
@@ -313,7 +319,7 @@ Examples:
   ax admin                       Start the interface and open the browser
   ax admin --port 0 --no-open    Pick a free port and print the address
   ax admin connections           List saved connections (never keys)
-  ax admin version               Print the version of the interface";
+  ax admin version               Print the version and the interface this ax serves";
 
 pub const DESKTOP_LONG: &str = "Open the native wgpu Command Center (egui/eframe).
 
