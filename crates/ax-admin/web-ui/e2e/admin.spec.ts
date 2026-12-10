@@ -668,18 +668,30 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   expect(readFileSync(join(ide, 'e2e-agent.md'), 'utf8')).toBe('edited by hand');
   expect(readFileSync(join(policy, 'e2e-agent.md'), 'utf8')).toContain('Checks more things.');
 
-  // The file Ax does not manage is listed, and imported on request.
-  const found = page.getByRole('list', { name: 'Files Ax does not manage' });
-  await expect(found.getByRole('listitem')).toHaveCount(1);
+  // The files Ax does not manage are found, and imported on request.
+  mkdirSync(join(ide, 'team'), { recursive: true });
+  writeFileSync(join(ide, 'team', 'E2E_Nested.md'), '---\nname: E2E Nested\ndescription: In a subfolder, under a name Ax rewrites.\n---\n\nYou were nested.\n');
   expect(existsSync(join(policy, 'e2e-found.md'))).toBe(false);
-  await found.getByRole('listitem').filter({ hasText: 'e2e-found' }).getByRole('button', { name: 'Import' }).click();
+  await page.getByRole('button', { name: /^Import agents/ }).click();
+  const importing = page.getByRole('dialog', { name: 'Import agents' });
+  const found = importing.getByRole('list', { name: 'Agent files: Claude Code, this project' });
+  await expect(found.getByRole('listitem').filter({ hasText: 'e2e-found' })).toContainText('Ax manages this file from now on.');
+  await expect(found.getByRole('listitem').filter({ hasText: 'e2e-nested' })).toContainText('Moves to .claude/agents/e2e-nested.md');
+  await found.getByRole('button', { name: 'Import e2e-found' }).click();
   await expect(page.getByText(/e2e-found is imported/)).toBeVisible();
+  await expect(found.getByRole('listitem').filter({ hasText: 'e2e-found' })).toHaveCount(0);
+  await importing.getByRole('button', { name: /^Import all/ }).click();
+  await expect(page.getByText(/e2e-nested is imported/)).toBeVisible();
+  await expect(importing.getByText('Nothing to import')).toBeVisible();
+  await importing.getByRole('button', { name: 'Close' }).click();
   await expect(agents.getByRole('listitem').filter({ hasText: 'e2e-found' })).toBeVisible();
-  await expect(found).toHaveCount(0);
+  await expect(agents.getByRole('listitem').filter({ hasText: 'e2e-nested' })).toBeVisible();
+  expect(existsSync(join(ide, 'team', 'E2E_Nested.md'))).toBe(false);
+  expect(readFileSync(join(ide, 'e2e-nested.md'), 'utf8')).toContain('You were nested.');
   expect(readFileSync(join(policy, 'e2e-found.md'), 'utf8')).toContain('You were found.');
 
   // Delete asks first. The imported agent's IDE file goes with it; the hand-edited one stays.
-  for (const name of ['e2e-found', 'e2e-agent']) {
+  for (const name of ['e2e-found', 'e2e-nested', 'e2e-agent']) {
     await agents.getByRole('listitem').filter({ hasText: name }).click();
     await page.locator('.page-frame:not([hidden]) .detail-card').getByRole('button', { name: 'Delete' }).click();
     await page.getByRole('dialog', { name: `Delete ${name}?` }).getByRole('button', { name: 'Delete' }).click();

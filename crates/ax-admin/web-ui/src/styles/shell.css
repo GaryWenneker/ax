@@ -1035,3 +1035,12 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .session-calls :is(th, td).num { text-align: right; }
 .session-calls :is(th, td):first-child { width: 16px; padding-right: 0; }
 .session-calls tr.is-failed td { color: var(--danger); }
+
+/* Import agents: the files Ax found, by the folder they are in. */
+.agent-found-note .btn { margin-left: auto; }
+.agent-import { overflow-y: auto; }
+.agent-import .policy-list { flex: none; overflow: visible; padding: 0; }
+.agent-import-source { margin: 6px 0 4px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim); }
+.agent-import-row { align-items: flex-start; gap: 12px; cursor: default; }
+.agent-import-row .policy-row-sub { white-space: normal; overflow-wrap: anywhere; }
+.agent-import-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; flex: none; max-width: 45%; }

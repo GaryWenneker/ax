@@ -1,3 +1,4 @@
+pub mod agent_discovery;
 pub mod agent_export;
 pub mod agents;
 pub mod agents_share;
@@ -35,14 +36,15 @@ pub mod types;
 mod write_lock;
 pub mod zip_package;
 
+pub use agent_discovery::{agent_name_from, found_agents, read_found_agent, FoundAgent, FoundRead};
 pub use agent_export::{reached_through_link, AgentExport, UnmanagedAgent, IDE_AGENTS_DIR};
 pub use agents::{
     adopt_export, agent_export_state, agent_version, agents_folder, delete_agent,
     earlier_revisions, export_agents, get_agent, get_agent_versioned, import_agent,
-    import_agent_with_history, index_agents, is_valid_agent_name, list_agents, parse_agent,
-    parse_version_conflict, save_agent, save_agent_based_on, serialize_agent, set_agent_enabled,
-    AgentFrontmatter, AgentIndexResult, AgentList, DeletedAgent, ExportItem, ImportedRevision,
-    PolicyAgent, SavedAgent, AGENT_NAME_RULE, ORCHESTRATION_ONLY_KEYS,
+    import_agent_with_history, import_found_agent, index_agents, is_valid_agent_name, list_agents,
+    parse_agent, parse_version_conflict, save_agent, save_agent_based_on, serialize_agent,
+    set_agent_enabled, AgentFrontmatter, AgentIndexResult, AgentList, DeletedAgent, ExportItem,
+    ImportedRevision, PolicyAgent, SavedAgent, AGENT_NAME_RULE, ORCHESTRATION_ONLY_KEYS,
 };
 pub use agents_share::{
     agents_dir, agents_share_violations, ensure_ax_share_gitignore, inactive_dir,

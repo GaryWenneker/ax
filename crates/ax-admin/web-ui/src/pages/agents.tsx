@@ -7,7 +7,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import Markdown from '../components/Markdown';
 import {
   agentsFrom, countAgents, exportNote, filterAgents,
-  type AgentItem, type AgentStateFilter, type UnmanagedAgent,
+  type AgentItem, type AgentStateFilter, type FoundAgent, type UnmanagedAgent,
 } from '../policyModel';
 import { AGENT_PAGE_TABS, AGENT_TEXT, agentBody, agentSource, globalAgents, runTabsState, type AgentPageTab } from '../agentPageModel';
 import { PAGES, type PageId } from '../pages';
@@ -22,6 +22,7 @@ import { AgentRunTabs } from './agentTabs';
 import { StructuredAgentEditor } from './agentEditor';
 import { DuplicateDialog, TemplatesDialog } from './agentTemplates';
 import Code from '../components/Code';
+import { ImportAgentsDialog, type ImportChoice } from './agentImport';
 
 const LIST_ARGS = {};
 const STATES: readonly AgentStateFilter[] = ['all', 'enabled', 'disabled'];
@@ -62,8 +63,12 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
   const editBlocked = canList && !canManage ? 'Changing agents needs a key with the admin grant. This connection can read them.' : null;
 
   const list = useQuery('ax_agents', canList ? LIST_ARGS : null, { maxAgeMs: 20_000 });
-  const { agents, unmanaged, problems } = useMemo(() => agentsFrom(list.result?.structuredContent), [list.result]);
+  const { agents, unmanaged: unmanagedAll, found, problems } = useMemo(() => agentsFrom(list.result?.structuredContent), [list.result]);
   const listFailed = list.result?.isError === true;
+  // The import dialog names every found file; the card below is for a server that does not look further than the IDE folder.
+  const unmanaged = useMemo(() => unmanagedAll.filter((file) => !found.some((f) => f.path === file.path)), [unmanagedAll, found]);
+  const importable = found.filter((file) => file.state !== 'unreadable').length;
+  const [importOpen, setImportOpen] = useState(false);
 
   const [text, setText] = usePersistentState('agent:filter', '');
   const [state, setState] = usePersistentState<AgentStateFilter>('agent:state', 'all');
@@ -159,6 +164,22 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
     }
   };
 
+  const bringInFound = async (file: FoundAgent, choice: ImportChoice): Promise<boolean> => {
+    try {
+      const result = await manage({ action: 'import', source: file.source, path: file.path, ...choice });
+      const id = String((result.structuredContent as { id?: unknown } | null)?.id ?? choice.name ?? file.name);
+      const conflict = conflictOf(result.structuredContent);
+      if (conflict) toast('err', `${id} is imported, but its IDE file was not written: ${conflict}`);
+      else toast('ok', `${id} is imported from ${file.path}.`);
+      store.invalidate(['ax_agents', 'ax_orchestration']);
+      nav.setItem(id);
+      return true;
+    } catch (e) {
+      toast('err', `${file.path} was not imported: ${e instanceof Error ? e.message : 'the change was refused'}`);
+      return false;
+    }
+  };
+
   const firstShown = shown[0]?.name;
   return (
     <PageShell className="page--wide page--fill">
@@ -169,6 +190,11 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
         actions={canManage || (orchTool && orchOn) ? (
           <>
             {orchTool && orchOn && <button type="button" className="btn btn-secondary" onClick={() => setFromTemplate(true)}><Icon name="library" /> From a template</button>}
+            {canManage && (
+              <button type="button" className="btn btn-secondary" onClick={() => { setImportOpen(true); void list.refetch(); }}>
+                <Icon name="cloud-download" /> Import agents{importable > 0 ? ` (${importable})` : ''}
+              </button>
+            )}
             {canManage && <button type="button" className="btn" onClick={() => setEditing({ agent: null })}><Icon name="add" /> New agent</button>}
           </>
         ) : undefined}
@@ -183,6 +209,14 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
       {list.error !== null && list.result !== null && !listFailed && (
         <div className="settings-toast settings-toast--warn edit-note" role="note">
           <Icon name="warning" /> <span>The list could not be refreshed: {list.error}</span>
+        </div>
+      )}
+
+      {canManage && importable > 0 && (
+        <div className="settings-toast edit-note agent-found-note" role="note">
+          <Icon name="info" />
+          <span>{importable === 1 ? 'Ax found 1 agent file' : `Ax found ${importable} agent files`} on this computer that it does not manage yet.</span>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => setImportOpen(true)}>Show {importable === 1 ? 'it' : 'them'}</button>
         </div>
       )}
 
@@ -232,7 +266,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                 </PageEmpty>
               ) : agents.length === 0 ? (
                 <PageEmpty title="No agents yet">
-                  <span>{canManage ? 'Make one with New agent, or import a file found in the IDE folder.' : 'This project has no agent definitions.'}</span>
+                  <span>{canManage ? 'Make one with New agent, or bring in the agent files you already have with Import agents.' : 'This project has no agent definitions.'}</span>
                 </PageEmpty>
               ) : shown.length === 0 ? (
                 <PageEmpty title="No agents match these filters.">
@@ -395,6 +429,16 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
           onCancel={() => setSwitchingOff(null)}
           busy={switchOnce.busy}
           onConfirm={() => void switchOnce.run(async () => { await toggle(switchingOff, false); setSwitchingOff(null); })}
+        />
+      )}
+      {importOpen && (
+        <ImportAgentsDialog
+          found={found}
+          taken={agents.map((agent) => agent.name)}
+          refreshing={list.refreshing || list.loading}
+          onRefresh={() => void list.refetch()}
+          onImport={bringInFound}
+          onClose={() => setImportOpen(false)}
         />
       )}
       {fromTemplate && (

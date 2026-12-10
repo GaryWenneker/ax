@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   NO_FILTER, countItems, draftFrom, draftProblem, filterFrom, filterItems, groupOptions, groupsFrom, itemArgument, resolveGroup, rulesFrom,
-  sectionsOf, skillsFrom, sortItems, summaryOf, withGroups, readOnlyReason, agentArgument, agentDraftFrom, agentDraftProblem, agentsFrom, countAgents, exportNote, filterAgents, toolsOf } from './policyModel.ts';
+  sectionsOf, skillsFrom, sortItems, summaryOf, withGroups, readOnlyReason, agentArgument, agentDraftFrom, agentDraftProblem, agentsFrom, freeAgentName, groupFound, importEffect, countAgents, exportNote, filterAgents, toolsOf } from './policyModel.ts';
 
 const RULES = {
   audits: {},
@@ -153,7 +153,7 @@ test('agentsFrom reads a full answer and survives malformed fields', () => {
   assert.deepEqual(countAgents(full.agents), { total: 2, enabled: 1, disabled: 1, conflicts: 1 });
 
   // Malformed: nothing throws, bad rows are left out, bad fields take a default.
-  for (const bad of [null, undefined, 'text', 42, [], { agents: 'no', unmanaged: 7 }]) assert.deepEqual(agentsFrom(bad), { agents: [], unmanaged: [], problems: [] });
+  for (const bad of [null, undefined, 'text', 42, [], { agents: 'no', unmanaged: 7 }]) assert.deepEqual(agentsFrom(bad), { agents: [], unmanaged: [], found: [], problems: [] });
   const odd = agentsFrom({ agents: [null, 3, {}, { name: 7 }, { name: 'ok', description: 5, model: {}, tools: 9, maxTurns: '30', enabled: 'yes', export: 'written' }], unmanaged: [null, { path: 'x' }, { name: 'a' }] });
   assert.deepEqual(odd.agents, [{ name: 'ok', description: '', model: '', tools: [], maxTurns: null, enabled: true, status: 'approved', scope: 'project', exportState: 'none', exportPath: '', exportReason: '' }]);
   assert.deepEqual(odd.unmanaged, [{ name: 'a', path: '' }]);
@@ -209,4 +209,24 @@ test('an untouched tools list keeps items with a comma; the change notes follow 
   assert.deepEqual(exportNote({ export: { state: 'none' } }), { conflict: false, text: 'It is not in the IDE folder.' });
   assert.deepEqual(exportNote({ export: { state: 'conflict', reason: 'mine' } }), { conflict: true, text: 'mine' });
   assert.equal(exportNote(null).conflict, false);
+});
+
+test('found agent files are read, grouped by source and named', () => {
+  const { found } = agentsFrom({ found: [
+    { source: 'project', sourceLabel: 'Claude Code, this project', path: '.claude/agents/team/Code_Reviewer.md', name: 'code-reviewer', declaredName: 'Code Reviewer', description: 'Reviews', state: 'new' },
+    { source: 'cursor', sourceLabel: 'Cursor', path: '.cursor/agents/helper.md', name: 'helper', description: 'Helps', state: 'conflict', reason: 'policy has another agent named helper' },
+    { source: 'project', sourceLabel: 'Claude Code, this project', path: '.claude/agents/planner.md', name: 'planner', state: 'weird' },
+    { source: 'user', path: '~/.claude/agents/broken.md', name: 'broken', state: 'unreadable', reason: 'the file is not UTF-8 text' },
+    null, { name: 'no-path' }, { path: 'x.md' },
+  ] });
+  assert.equal(found.length, 4);
+  assert.deepEqual(found.map((f) => f.state), ['new', 'conflict', 'new', 'unreadable']);
+  assert.equal(found[0]!.declaredName, 'Code Reviewer');
+  assert.deepEqual(groupFound(found).map((g) => [g.label, g.files.length]), [['Claude Code, this project', 2], ['Cursor', 1], ['user', 1]]);
+  assert.equal(importEffect(found[0]!), 'Moves to .claude/agents/code-reviewer.md, where Ax writes its agents.');
+  assert.equal(importEffect(found[1]!), 'Copied into policy. .cursor/agents/helper.md stays as it is.');
+  assert.equal(importEffect(found[2]!), 'Ax manages this file from now on.');
+  assert.equal(freeAgentName('helper', ['other']), 'helper');
+  assert.equal(freeAgentName('helper', ['helper', 'helper-2']), 'helper-3');
+  assert.equal(freeAgentName('x'.repeat(64), ['x'.repeat(64)]).length, 64);
 });

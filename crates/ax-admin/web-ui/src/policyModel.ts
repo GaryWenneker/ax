@@ -354,7 +354,55 @@ export interface UnmanagedAgent { name: string; path: string }
 /** A policy file Ax could not use: its path in the project and why. */
 export interface AgentProblem { path: string; reason: string }
 
-export interface AgentList { agents: AgentItem[]; unmanaged: UnmanagedAgent[]; problems: AgentProblem[] }
+/** How a found file stands to policy: importable, a name that is taken, or a file Ax cannot read. */
+export type FoundState = 'new' | 'conflict' | 'unreadable';
+
+/** An agent file on the server's computer that policy does not hold. */
+export interface FoundAgent {
+  /** `project`, `user` or another client's id. */
+  source: string;
+  sourceLabel: string;
+  path: string;
+  /** The name the agent gets in policy. */
+  name: string;
+  /** The name the file gives, when Ax has to rewrite it. */
+  declaredName: string;
+  description: string;
+  state: FoundState;
+  reason: string;
+}
+
+export interface AgentList { agents: AgentItem[]; unmanaged: UnmanagedAgent[]; found: FoundAgent[]; problems: AgentProblem[] }
+
+const foundStateOf = (v: unknown): FoundState => (v === 'conflict' || v === 'unreadable' ? v : 'new');
+
+/** The files of one source together, in the order the server gave. */
+export function groupFound(found: readonly FoundAgent[]): { source: string; label: string; files: FoundAgent[] }[] {
+  const groups: { source: string; label: string; files: FoundAgent[] }[] = [];
+  for (const file of found) {
+    const group = groups.find((g) => g.source === file.source);
+    if (group) group.files.push(file);
+    else groups.push({ source: file.source, label: file.sourceLabel || file.source, files: [file] });
+  }
+  return groups;
+}
+
+/** A name no agent has yet: `helper`, then `helper-2`, `helper-3`. Cut to the 64 characters a name may have. */
+export function freeAgentName(name: string, taken: readonly string[]): string {
+  if (!taken.includes(name)) return name;
+  for (let n = 2; ; n += 1) {
+    const suffix = `-${n}`;
+    const next = `${name.slice(0, 64 - suffix.length)}${suffix}`;
+    if (!taken.includes(next)) return next;
+  }
+}
+
+/** What an import does to the file, in words. */
+export function importEffect(file: FoundAgent): string {
+  const place = `.claude/agents/${file.name}.md`;
+  if (file.source !== 'project') return `Copied into policy. ${file.path} stays as it is.`;
+  return file.path === place ? 'Ax manages this file from now on.' : `Moves to ${place}, where Ax writes its agents.`;
+}
 
 /** Tool names from `Read, Grep` or from `["Read", "Grep"]`. */
 export function toolsOf(v: unknown): string[] {
@@ -395,7 +443,16 @@ export function agentsFrom(structured: unknown): AgentList {
   const problems = (Array.isArray(f.problems) ? f.problems : [])
     .map((v) => { const p = fields(v); return { path: str(p.path), reason: str(p.reason) }; })
     .filter((p) => p.path !== '' || p.reason !== '');
-  return { agents, unmanaged, problems };
+  const found = (Array.isArray(f.found) ? f.found : [])
+    .map((v): FoundAgent => {
+      const u = fields(v);
+      return {
+        source: str(u.source), sourceLabel: str(u.sourceLabel), path: str(u.path), name: str(u.name),
+        declaredName: str(u.declaredName), description: str(u.description), state: foundStateOf(u.state), reason: str(u.reason),
+      };
+    })
+    .filter((u) => u.path !== '' && u.source !== '');
+  return { agents, unmanaged, found, problems };
 }
 
 /** What a change did to the agent's file in the IDE folder, in words, from the server's `export`. */

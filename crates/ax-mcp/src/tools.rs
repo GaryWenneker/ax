@@ -3604,6 +3604,7 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let ax_policy::AgentList {
         agents,
         unmanaged,
+        found,
         problems,
     } = ax_policy::list_agents(ax.db_pool(), &root).await?;
     let mut text = format!("{} agents. Load one with ax_agents(name).\n", agents.len());
@@ -3617,8 +3618,22 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
             fm.description.lines().next().unwrap_or("")
         ));
     }
-    for file in &unmanaged {
+    // A file `found` names with more detail is not said twice.
+    for file in unmanaged
+        .iter()
+        .filter(|file| !found.iter().any(|f| f.path == file.path))
+    {
         text.push_str(&format!("Not managed by Ax: {}\n", file.path));
+    }
+    for file in &found {
+        let note = match file.state {
+            "new" => "can be imported".to_string(),
+            _ => file.reason.clone().unwrap_or_default(),
+        };
+        text.push_str(&format!(
+            "Found, not in policy: {} as {} ({note})\n",
+            file.path, file.name
+        ));
     }
     for problem in &problems {
         text.push_str(&format!(
@@ -3632,7 +3647,9 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .iter()
         .map(|p| json!({ "path": p.path, "reason": p.reason }))
         .collect();
-    Ok(json!({ "text": text, "agents": rows, "unmanaged": unmanaged, "problems": problems }))
+    Ok(
+        json!({ "text": text, "agents": rows, "unmanaged": unmanaged, "found": found, "problems": problems }),
+    )
 }
 
 /// What `ax_policy_manage` refuses in a frontmatter before it maps it: a scope
@@ -3918,6 +3935,47 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             value["export"] = json!(export);
             value["policyFileLeft"] = json!(deleted.policy_file_left);
             Ok(value)
+        }
+        // A file the listing found (`ax_agents` `found`), named by its source
+        // and path. `name` gives the agent another name; `replace` lets it
+        // take the place of the agent that has the name.
+        "import" if params.get("path").is_some_and(|v| !v.is_null()) => {
+            let text_of = |key: &str| match params.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.as_str())),
+                Some(_) => Err(format!("{key} must be text")),
+            };
+            let path = text_of("path")?.unwrap_or_default();
+            let source = text_of("source")?.ok_or("source is required with path")?;
+            let name = text_of("name")?;
+            let replace = match params.get("replace") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(replace)) => *replace,
+                Some(_) => return Err("replace is true or false".into()),
+            };
+            let read = ax_policy::read_found_agent(&root, source, path, name)?;
+            let id = read.frontmatter.name.clone();
+            let stored = ax_policy::get_agent(&pool, &root, &id).await?.is_some();
+            if stored && !replace {
+                return Err(format!(
+                    "exists: agent {id} is stored already; pass another name, or replace: true"
+                ));
+            }
+            // The file is held to the same rules as a save (SPEC-04 R3).
+            agent_checks::check_policy_agent(&pool, &root, &read.frontmatter, &read.body).await?;
+            let grants_before = agent_checks::grants_of(&pool, &root, &id).await;
+            let saved = if read.found.in_place && !stored {
+                // `.claude/agents/<name>.md` as Ax expects it stays untouched.
+                ax_policy::import_agent(&pool, &root, &id).await?
+            } else {
+                ax_policy::import_found_agent(&pool, &root, read, replace).await?
+            };
+            agent_checks::audit_policy_grants(&pool, &root, &id, &grants_before).await?;
+            Ok(answer(
+                format!("agent {id} imported from {path}"),
+                &id,
+                Some(&saved),
+            ))
         }
         "import" => {
             let id = id_param()?;
@@ -7886,6 +7944,94 @@ mod tests {
     }
 
     /// SPEC-1B P6: an agent is not matched to a prompt and adds nothing to preflight.
+    #[tokio::test]
+    async fn ax_agents_finds_files_outside_policy_and_imports_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude/agents/team")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".cursor/agents")).unwrap();
+        std::fs::write(
+            dir.path().join(".claude/agents/team/Code_Reviewer.md"),
+            "---\nname: Code Reviewer\ndescription: Reviews code.\n---\nYou review.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".cursor/agents/helper.md"),
+            "---\ndescription: Helps.\n---\nYou help.\n",
+        )
+        .unwrap();
+        // The machine's own user folder may hold agents too: they are left out.
+        let found_here = |listed: &Value| -> Vec<Value> {
+            listed["found"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["source"] != "user")
+                .cloned()
+                .collect()
+        };
+        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
+            .await
+            .unwrap();
+        let found = found_here(&listed);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0]["path"], ".claude/agents/team/Code_Reviewer.md");
+        assert_eq!(found[0]["name"], "code-reviewer");
+        assert_eq!(found[0]["declaredName"], "Code Reviewer");
+        assert_eq!(found[0]["state"], "new");
+        assert_eq!(found[1]["sourceLabel"], "Cursor");
+        assert!(listed["text"]
+            .as_str()
+            .unwrap()
+            .contains("Found, not in policy: .cursor/agents/helper.md as helper"));
+
+        let import = |source: &str, path: &str| json!({"action":"import","kind":"agent","source":source,"path":path});
+        let imported = ToolHandler::call_tool(
+            &mut ax,
+            "ax_policy_manage",
+            import("project", ".claude/agents/team/Code_Reviewer.md"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported["id"], "code-reviewer");
+        assert_eq!(imported["export"]["state"], "written");
+        assert!(dir.path().join(".claude/agents/code-reviewer.md").is_file());
+        assert!(!dir
+            .path()
+            .join(".claude/agents/team/Code_Reviewer.md")
+            .exists());
+
+        let helper = import("cursor", ".cursor/agents/helper.md");
+        ToolHandler::call_tool(&mut ax, "ax_policy_manage", helper.clone())
+            .await
+            .unwrap();
+        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
+            .await
+            .unwrap();
+        assert!(found_here(&listed).is_empty());
+        assert_eq!(listed["agents"].as_array().unwrap().len(), 2);
+
+        // A taken name is refused until the caller renames or replaces.
+        let refused = ToolHandler::call_tool(&mut ax, "ax_policy_manage", helper.clone())
+            .await
+            .unwrap_err();
+        assert!(refused.starts_with("exists: agent helper"), "{refused}");
+        let mut renamed = helper.clone();
+        renamed["name"] = json!("helper-2");
+        let saved = ToolHandler::call_tool(&mut ax, "ax_policy_manage", renamed)
+            .await
+            .unwrap();
+        assert_eq!(saved["id"], "helper-2");
+        // A path the listing does not name is never read.
+        for path in ["../outside.md", ".cursor/agents/../../.ax/x.md"] {
+            assert!(
+                ToolHandler::call_tool(&mut ax, "ax_policy_manage", import("cursor", path))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn preflight_is_unchanged_by_agents() {
         let dir = tempfile::tempdir().unwrap();

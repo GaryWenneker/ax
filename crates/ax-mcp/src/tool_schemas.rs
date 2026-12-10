@@ -248,7 +248,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_policy_manage",
-            "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill, ax_agents and ax_preflight. For kind agent: an enabled agent is also written to .claude/agents/<name>.md when that file is absent or was written by Ax, and import (id) takes over a file found there.",
+            "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill, ax_agents and ax_preflight. For kind agent: an enabled agent is also written to .claude/agents/<name>.md when that file is absent or was written by Ax, and import (id) takes over a file found there. import with source and path (from ax_agents found) brings in an agent file from the project's or the user's Claude Code folder or from another client's agent folder: a file outside .claude/agents is copied, one inside it moves to .claude/agents/<name>.md.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -256,6 +256,10 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "kind": { "type": "string", "enum": ["rule", "skill", "agent"] },
                     "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)" },
                     "enabled": { "type": "boolean", "description": "New state (set_enabled)" },
+                    "source": { "type": "string", "description": "import, kind agent: the source of a found file (project, user or a client id), with path" },
+                    "path": { "type": "string", "description": "import, kind agent: the path of a found file, as ax_agents found gives it" },
+                    "name": { "type": "string", "description": "import with path: the agent's name in policy, when the name from the file is taken or unwanted" },
+                    "replace": { "type": "boolean", "description": "import with path: replace the stored agent of this name (a new version of it)" },
                     "create": { "type": "boolean", "description": "save, kind agent: a new agent; refused with exists when the id is taken. Not with basedOn." },
                     "basedOn": { "type": "integer", "description": "save, kind agent: the version you read (get returns it as version). A save is refused with conflict when another version is stored." },
                     "item": {
@@ -295,7 +299,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_agents",
-            "description": "Agent definitions of this project (policy, next to rules and skills). Without name: every agent (name, description, model, tools, enabled, and whether .claude/agents/<name>.md is written, absent or in conflict) and the files in .claude/agents that Ax does not manage. With name: that agent with its body. Read-only; change agents with ax_policy_manage kind=agent.",
+            "description": "Agent definitions of this project (policy, next to rules and skills). Without name: every agent (name, description, model, tools, enabled, and whether .claude/agents/<name>.md is written, absent or in conflict) the files in .claude/agents that Ax does not manage, and found: agent files in the Claude Code folders of the project and the user and in other clients' agent folders that policy does not hold (source, path, the name it would get, state new, conflict or unreadable). With name: that agent with its body. Read-only; change agents with ax_policy_manage kind=agent.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "name": { "type": "string", "description": "Agent to load; omit to list all agents" } }
