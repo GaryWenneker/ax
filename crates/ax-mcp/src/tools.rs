@@ -4853,6 +4853,20 @@ fn put_registry_fields(
     if record.agent.is_some() && item.get("agent").is_none() {
         item["agent"] = json!(record.agent);
     }
+    // A recovered session was rebuilt from older stores. What those stores never
+    // held is named, so an absent field reads as "not recorded", not as unknown.
+    if record.origin == "recovered" {
+        let mut missing: Vec<&str> = Vec::new();
+        if item.get("agent").is_none_or(Value::is_null) {
+            missing.push("agent");
+        }
+        if record.external_chat_id.is_none() {
+            missing.push("externalChatId");
+        }
+        if !missing.is_empty() {
+            item["notRecorded"] = json!(missing);
+        }
+    }
     let mut specs: std::collections::BTreeSet<String> =
         links.map(|l| l.0.clone()).unwrap_or_default();
     let mut plans: std::collections::BTreeSet<String> =
