@@ -75,6 +75,13 @@ const SHOTS = [
       { args: ['recall', '--cue', 'money-in-cents'] },
     ],
   },
+  {
+    name: 'cli-memory-count.png', title: 'ax tool recall: count, and an unknown session',
+    steps: [
+      { args: ['tool', 'recall', '--args', '{"countText":"charged in cents"}'] },
+      { args: ['recall', 'cents', '--session', 'axs_0000000000000000'], check: false },
+    ],
+  },
   { name: 'cli-policy-rules.png', title: 'ax policy rules', steps: [{ args: ['policy', 'rules'], show: 18 }] },
   { name: 'cli-policy-skills.png', title: 'ax policy skills', steps: [{ args: ['policy', 'skills'], show: 18 }] },
   { name: 'cli-tool-list.png', title: 'ax tool --list', steps: [{ args: ['tool', '--list'], show: 22 }] },

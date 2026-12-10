@@ -617,7 +617,7 @@ Store a durable project memory (decision, fix, convention). Flags similar existi
 
 | Argument / flag | Type | Description |
 |---|---|---|
-| `text` | optional | The memory content — what to remember and why. Omit with `--confirm` |
+| `text` | optional | The memory content — what to remember and why. Omit with `--confirm`. An empty text is refused. A value that looks like a credential is stored as `[redacted]` |
 | `--title` | string | Short title (defaults to first line) |
 | `--kind` | string | `decision` \| `bug_fix` \| `architecture` \| `convention` \| `note` |
 | `--tag` | string (repeat) | Tag |
@@ -645,10 +645,13 @@ Exact cue, id, or free-text search. `--cue` and `--id` see every tier, including
 | `--id` | string | — | Full body and its cues. Same as `ax_recall` `id` |
 | `--depth` | `hot` \| `archive` \| `backup` | `hot` | `archive` searches the permanent tier. `backup` searches memory snapshots. Same as `ax_recall` `depth` |
 | `--limit` | number | `5` | Max results (≤50) |
-| `--json` | flag | — | JSON output (`matches`, `cues`) |
+| `--session` | string | — | Only memories written in this session. Same as `ax_recall` `fromSession` |
+| `--turn` | string | — | Only memories of this turn. With `--session` it needs no query |
+| `--json` | flag | — | JSON output (`matches` with `sessionId` and `turnId` where known, `cues`) |
 
 ```bash
 ax recall --cue reinstall-all
+ax recall --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b
 ax recall "why tiktoken"
 ax recall --id mem-123 --json
 ax recall "old graph change" --depth archive
@@ -880,6 +883,8 @@ Every session is kept in a registry in the usage store (`~/.ax/usage.db`): sessi
 `list` filters: `--status`, `--agent`, `--source` (`cli`, `mcp`, `hook`, `replica`, or `recovered` when repair could not tell), `--spec`, `--plan`, `--since` (last activity on or after) and `--until` (started on or before). Times are `YYYY-MM-DD` or Unix milliseconds.
 
 `doctor` compares the registry with the older records (working-context notes, the activity log, the MCP call index, durable transcripts, turn snapshots under `.ax/cli-turns/` and turn memories) and lists what is missing or does not agree. It writes nothing. `repair --dry-run` lists the changes `repair` would make. `repair` first copies this project's registry rows to `backups/sessions-<hash>-<run>.db` beside the usage store (`~/.ax/backups/` by default), then registers the missing sessions and turns with their original times (`origin: recovered`), records the run, and runs the check again. A second `repair` adds nothing. Conflicts it cannot settle (a snapshot in the wrong folder, a turn memory that no longer exists) are reported and left alone.
+
+A session that `repair` rebuilt has `origin` `recovered`. `get` and `list` then add `notRecorded`, which names what the older records never held: `agent`, `externalChatId` or `turns`. An absent value with its name in `notRecorded` was never stored; ax does not guess it.
 
 ```bash
 ax sessions list --limit 20

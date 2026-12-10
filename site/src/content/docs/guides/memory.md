@@ -246,9 +246,13 @@ Besides automatic injection, agents can explicitly search memories when they nee
 
 - **By name.** `ax_recall` with `cue`, or `ax recall --cue NAME`. Exact match, every tier, including a demoted turn. An unknown cue is empty.
 - **By id.** `ax_recall` with `id`, or `ax recall --id ID`. Returns that row and its cues.
-- **Free text.** `ax_recall` with `query` and `depth` (`hot`, `archive`, or `backup`), or `ax recall QUERY --depth hot|archive|backup`. Hot skips the archive. Archive is only the archive, then one hop. Backup scans `.ax/backups/memory/` snapshots (`.zst` / `.jsonl`) and is not injected. Default depth is hot. `limit` defaults to 5.
+- **Free text.** `ax_recall` with `query` and `depth` (`hot`, `archive`, or `backup`), or `ax recall QUERY --depth hot|archive|backup`. Hot skips the archive. Archive is only the archive, then one hop. Backup scans `.ax/backups/memory/` snapshots (`.zst` / `.jsonl`) and is not injected. Default depth is hot. `limit` defaults to 5. A turn is found by its original request, and each match names the session and turn it was written in (`sessionId`, `turnId`, and a **Written in** list in the text).
+- **One turn.** `ax recall --session SESSION --turn TURN` (MCP: `fromSession`, `turn`) lists the memories of that turn without a query.
+- **Count.** `ax_recall` with `countText` answers how many stored memories hold that exact text in their title or body. It is a count, not a ranked search, and `limit` does not apply.
 - **History.** `ax_history` and `ax history --depth archive` list old turns, graph changes, and selected logs.
 - **ax-admin.** The Memory page searches memories and history through `ax_recall` and `ax_history`.
+
+![ax tool recall with countText answers a count; a session id that was never issued is refused](/screenshots/cli-memory-count.png)
 
 Use explicit recall when you want to check "have we solved this before?" with more results than preflight delivers.
 
@@ -446,6 +450,8 @@ When a sync or the file watcher re-indexes a file, ax writes a `file_change` mem
 ### When did I change X?
 
 `ax_history` (MCP) and `ax history` (CLI) list the turns and git commits that touched a file, a symbol, or a topic, newest first, with date and time, the prompt, the outcome (first 600 characters), the files, and the commits. For a topic, a commit is listed when its message contains every significant word of the query (four letters or more, not a stop word), in any letter case.
+
+A turn that recorded no commit of its own shows **Commits after the turn** (`commitsAfter` in JSON): the commits made after it ended that touch one of its files, up to the next turn that changed those files. This covers a commit you or the agent made once the turn was over.
 
 - A **file path** matches exactly or by its end (`review_language.rs` finds `crates/ax-core/src/review_language.rs`). `git log` for that path adds the commits.
 - A **symbol name** resolves to the file it is defined in, then works like a path.
