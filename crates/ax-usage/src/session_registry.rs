@@ -780,6 +780,52 @@ pub(crate) async fn session_turns_with(
     rows.iter().map(turn_from_row).collect()
 }
 
+/// Gives each recalled match without a `sessionId` the session and turn the
+/// registry records for its memory. A memory written before sessions were
+/// stored on the memory itself, or in a session registered later by repair,
+/// is found this way. A match that already names its session is left alone.
+pub async fn fill_origins(root: &Path, matches: &mut [serde_json::Value]) {
+    let missing: Vec<String> = matches
+        .iter()
+        .filter(|m| m.get("sessionId").is_none())
+        .filter_map(|m| m.get("id").and_then(|id| id.as_str()).map(str::to_owned))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let Ok(pool) = open_pool().await else { return };
+    let Ok(rows) = sqlx::query(
+        "SELECT memory_id, session_id, turn_id FROM ax_session_turn
+         WHERE project_id = ?1 AND memory_id IN (SELECT value FROM json_each(?2))
+         ORDER BY started_at_ms DESC",
+    )
+    .bind(project_scope(root))
+    .bind(serde_json::to_string(&missing).unwrap_or_else(|_| "[]".into()))
+    .fetch_all(&pool)
+    .await
+    else {
+        return;
+    };
+    for row in rows {
+        let (Ok(memory), Ok(session), Ok(turn)) = (
+            row.try_get::<String, _>("memory_id"),
+            row.try_get::<String, _>("session_id"),
+            row.try_get::<String, _>("turn_id"),
+        ) else {
+            continue;
+        };
+        for entry in matches.iter_mut() {
+            let Some(map) = entry.as_object_mut() else {
+                continue;
+            };
+            if map.get("id").and_then(|id| id.as_str()) == Some(memory.as_str()) {
+                map.insert("sessionId".into(), serde_json::json!(session));
+                map.entry("turnId").or_insert(serde_json::json!(turn));
+            }
+        }
+    }
+}
+
 /// JSON shape shared by CLI `--json`, MCP `structuredContent` and ax-admin.
 pub fn session_json(record: &SessionRecord) -> serde_json::Value {
     serde_json::to_value(record).unwrap_or(serde_json::Value::Null)

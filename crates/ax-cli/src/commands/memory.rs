@@ -379,9 +379,10 @@ pub async fn run_recall(
                 .unwrap_or_default(),
             None => Vec::new(),
         };
-        let matches = ax_memory::matches_with_origin(ax.db_pool(), &matches)
+        let mut matches = ax_memory::matches_with_origin(ax.db_pool(), &matches)
             .await
             .map_err(|e| e.to_string())?;
+        ax_usage::fill_origins(&root, &mut matches).await;
         println!(
             "{}",
             serde_json::json!({ "matches": matches, "cues": cues })

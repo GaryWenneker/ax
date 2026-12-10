@@ -2840,9 +2840,10 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
     } else {
         crate::smart_output::memory_results(&matches)
     };
-    let matches = ax_memory::matches_with_origin(ax.db_pool(), &matches)
+    let mut matches = ax_memory::matches_with_origin(ax.db_pool(), &matches)
         .await
         .map_err(|e| e.to_string())?;
+    ax_usage::fill_origins(ax.project_root(), &mut matches).await;
     // The text names the session and turn of each memory that has them, so a
     // reader of the text alone can go on to `ax_sessions get` or `ax_history`.
     let mut text = text;
