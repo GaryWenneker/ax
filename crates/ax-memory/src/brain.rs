@@ -627,7 +627,10 @@ pub async fn recall_explicit(
     if request.depth == Depth::Hot && phrase.chars().count() >= 12 && phrase.contains(' ') {
         let top = matches.iter().map(|m| m.score).fold(0.0_f64, f64::max);
         let mut first = Vec::new();
-        for id in store::ids_holding(pool, phrase, limit).await? {
+        let holding = store::ids_holding(pool, phrase, limit)
+            .await
+            .unwrap_or_default();
+        for id in holding {
             let found = match matches.iter().position(|m| m.memory.id == id) {
                 Some(at) => Some(matches.remove(at)),
                 None => store::get(pool, &id).await?.map(|memory| MemoryMatch {
@@ -645,20 +648,35 @@ pub async fn recall_explicit(
     }
     // A number or id in the query tells memories apart that share every other
     // word: the memories that hold all the query's words come first.
-    let words: Vec<String> = phrase
+    // Only a short query: a pasted document is not a lookup by number, and one
+    // SQL term per word of it would exceed what SQLite accepts.
+    const WORDS_MAX: usize = 12;
+    let mut words: Vec<String> = Vec::new();
+    for word in phrase
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
-        .map(str::to_string)
-        .collect();
+        .map(str::to_lowercase)
+    {
+        if !words.contains(&word) {
+            words.push(word);
+        }
+        if words.len() > WORDS_MAX {
+            break;
+        }
+    }
     if request.depth == Depth::Hot
-        && words.len() >= 2
+        && (2..=WORDS_MAX).contains(&words.len())
         && words
             .iter()
             .any(|word| word.chars().any(|c| c.is_ascii_digit()))
     {
         let top = matches.iter().map(|m| m.score).fold(0.0_f64, f64::max);
         let mut first = Vec::new();
-        for id in store::ids_holding_words(pool, &words, limit).await? {
+        // The ranked answer stands when this extra look fails.
+        let holding = store::ids_holding_words(pool, &words, limit)
+            .await
+            .unwrap_or_default();
+        for id in holding {
             let found = match matches.iter().position(|m| m.memory.id == id) {
                 Some(at) => Some(matches.remove(at)),
                 None => store::get(pool, &id).await?.map(|memory| MemoryMatch {
