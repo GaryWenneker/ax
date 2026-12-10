@@ -643,8 +643,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_tool_economics",
-            "description": "Model use and its estimated cost. usage: this month's model calls, tokens and cost per model, from the agent sessions recorded on this machine. report: tool and model economics of one Pi session recorded by the Ax adapter. Estimates only. Does not include prompts or tool output.",
-            "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" } } }
+            "description": "Model use and its estimated cost. usage: this month's model calls, tokens and cost per model, from the agent sessions recorded on this machine. import: the transcript folders those sessions were read from and what each held. savings: what graph answers saved this project this month, in tokens and money. report: tool and model economics of one Pi session recorded by the Ax adapter. Estimates only. Does not include prompts or tool output.",
+            "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" }, "import": { "type": "boolean", "description": "true reads the agent transcripts now and waits for it; without it they are read at most once per 5 minutes" } } }
         }),
         json!({
             "name": "ax_optimization_advice",
@@ -653,8 +653,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_cost",
-            "description": "Estimated model cost, using the existing Ax price catalog. usage: this month's model calls, tokens and cost per model, from the agent sessions recorded on this machine. report: one recorded Pi session. Unknown rates stay unknown.",
-            "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" } } }
+            "description": "Estimated model cost, using the existing Ax price catalog. usage: this month's model calls, tokens and cost per model, from the agent sessions recorded on this machine. import: the transcript folders those sessions were read from and what each held. savings: what graph answers saved this project this month, in tokens and money. report: one recorded Pi session. Unknown rates stay unknown.",
+            "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" }, "import": { "type": "boolean", "description": "true reads the agent transcripts now and waits for it; without it they are read at most once per 5 minutes" } } }
         }),
         json!({
             "name": "ax_recall",

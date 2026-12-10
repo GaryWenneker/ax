@@ -337,7 +337,7 @@ Every figure on this page comes from a CLI command:
 | `ax agent economics`, `ax agent optimize` | Estimated tokens, cost, and avoidable context for a recorded Pi session. See [Pi integration](/guides/pi/) |
 | `ax mcp audit` | MCP quality score and tokens at risk. See [MCP Logging & Quality](/guides/mcp-quality/) |
 
-In [ax-admin](/guides/remote-admin/), the **Usage** page shows cost, tool economics, budget, and advice. It reads the `ax_cost`, `ax_tool_economics`, `ax_budget`, and `ax_optimization_advice` MCP tools and appears only when the connection has the admin grant. The **Logging** page lists the MCP calls handled for the project.
+In [ax-admin](/guides/remote-admin/), the **Usage** page shows cost, tool economics, budget, and advice. It reads the `ax_cost`, `ax_tool_economics`, `ax_budget`, and `ax_optimization_advice` MCP tools and appears only when the connection has the admin grant. It reads the agent transcripts by itself and lists the folders it looked in, and it shows what the project saved this month in tokens and in money. The **Logging** page lists the MCP calls handled for the project.
 
 The full ax, which is no longer released, also has Savings and Prices pages in its Command Center, with a savings timeline, an activity heatmap, a token path graph, and price charts; see [Command Center](/guides/command-center/).
 

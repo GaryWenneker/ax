@@ -8,10 +8,10 @@ import {
   SAVINGS_PERIODS, axisTicks, bestSavingCall, compact, cumulativeSaved, logPageFrom, logStats, periodLabel, savedBy, savingsOverTime, savingsWindow, toolSavings,
   type SavingsBucket, type SavingsPeriod,
 } from '../logModel';
-import { AdviceItem, BudgetReset, MonthUsageBlock } from '../components/usageCards';
+import { AdviceItem, BudgetReset, ImportNow, MonthSavingsFacts, MonthUsageBlock, NoSavingsNote, TranscriptSources } from '../components/usageCards';
 import {
-  adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, meterReading, money,
-  monthUsageFrom, overBudgetUsd,
+  adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, importFrom, meterReading, money,
+  monthSavingsFrom, monthUsageFrom, overBudgetUsd,
   type Budget, type BudgetCurrency, type BudgetDraft, type Economics,
 } from '../usageModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
@@ -100,6 +100,16 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const budget = budgetQ.result ? budgetFrom(budgetQ.result.structuredContent, budgetQ.result.text) : null;
   const economics = costQ.result ? economicsFrom(costQ.result.structuredContent) : null;
   const monthUsage = costQ.result ? monthUsageFrom(costQ.result.structuredContent) : null;
+  const transcripts = costQ.result ? importFrom(costQ.result.structuredContent) : null;
+  const monthSavings = costQ.result ? monthSavingsFrom(costQ.result.structuredContent) : null;
+  // A long import answers "running": look again until it is done.
+  const importRunning = transcripts?.state === 'running';
+  const refetchCost = costQ.refetch;
+  useEffect(() => {
+    if (!importRunning) return undefined;
+    const timer = window.setTimeout(() => void refetchCost(), 3000);
+    return () => window.clearTimeout(timer);
+  }, [importRunning, refetchCost, costQ.result]);
   const budgetReading = budget?.percentUsed != null ? meterReading(budget.percentUsed) : null;
   const advice = adviceQ.result ? adviceFrom(adviceQ.result.structuredContent) : null;
   const page = useMemo(() => logPageFrom(logsQ.result?.structuredContent), [logsQ.result]);
@@ -156,6 +166,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
             {scope.truncated && <span className="usage-warn"> Only the latest {entries.length.toLocaleString()} calls are loaded, so older calls in this period are missing.</span>}
             <span className="hint"> A saving is what reading the files would have cost minus what the graph answer sent; each period counts from its first call, nothing is reset.</span>
           </p>
+          {monthSavings && <NoSavingsNote savings={monthSavings} />}
         </>
       )}
 
@@ -209,7 +220,8 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         {logs && (
           <PageCard title="Savings detail" description="The calls behind the figures." className="usage-a-detail">
             <div className="card-body usage-scroll">
-              {logsQ.loading ? <Skeleton lines={4} /> : !best ? <PageEmpty title="Nothing saved in this period" /> : (
+              {monthSavings && <MonthSavingsFacts savings={monthSavings} />}
+              {logsQ.loading ? <Skeleton lines={4} /> : !best ? (monthSavings ? null : <PageEmpty title="Nothing saved in this period" />) : (
                 <dl className="usage-facts">
                   <div><dt>Best single call</dt><dd><span className="mono">{best.entry.tool}</span> saved <strong className="num">{best.saved.toLocaleString()}</strong> tokens at {when(best.entry.at)}{best.entry.counterfactualFiles ? `, ${best.entry.counterfactualFiles.toLocaleString()} files not read` : ''}</dd></div>
                   <div><dt>Saved per call</dt><dd><strong className="num">{avgPerCall.toLocaleString()}</strong> on average, <strong className="num">{median.toLocaleString()}</strong> median</dd></div>
@@ -263,11 +275,16 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         )}
 
         {(has('ax_cost') || has('ax_tool_economics')) && (
-          <PageCard title="Tokens and cost" description={hasMonthUsage(monthUsage) ? 'This month, from the model calls recorded on this machine.' : 'Model calls recorded on this machine.'} className="usage-a-cost">
+          <PageCard
+            title="Tokens and cost"
+            description="Model calls this month, on this machine."
+            className="usage-a-cost"
+            actions={transcripts ? <ImportNow tool={has('ax_cost') ? 'ax_cost' : 'ax_tool_economics'} running={importRunning} /> : undefined}
+          >
             <div className="card-body usage-scroll">
               {costQ.loading ? <Skeleton lines={5} /> : !hasMonthUsage(monthUsage) && !hasSessionUse(economics) ? (
                 <PageEmpty title="No model use recorded this month">
-                  <span className="hint">Tokens and cost come from the agent transcripts (Claude Code, Cursor and others) that Ax imports on the machine it runs on. Calls to Ax itself are in the call log.</span>
+                  <span className="hint">Tokens and cost come from the transcripts of Claude Code and Cursor on the machine Ax runs on. Calls to Ax itself are in the call log.</span>
                 </PageEmpty>
               ) : (
                 <>
@@ -275,6 +292,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
                   {economics && hasSessionUse(economics) && <SessionBlock economics={economics} />}
                 </>
               )}
+              {!costQ.loading && transcripts && <TranscriptSources status={transcripts} when={when} />}
             </div>
           </PageCard>
         )}

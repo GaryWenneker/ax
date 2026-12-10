@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { PAGES } from '../src/pages';
@@ -50,6 +51,21 @@ test.beforeAll(() => {
   for (const step of steps) {
     try { ax(...step); } catch { /* shown as it is */ }
   }
+  // Model use for the Usage page: one made-up Claude Code transcript in the harness's own
+  // home folder (tools/ax-admin-e2e.sh points HOME into its temp directory). Ax reads it
+  // when the page opens.
+  const slug = ALPHA_DIR.replace(/[^A-Za-z0-9]/g, '-');
+  const transcript = path.join(os.homedir(), '.claude', 'projects', slug, 'docs-sample.jsonl');
+  const turn = (id: string, model: string, input: number, output: number, cacheRead: number) => JSON.stringify({
+    type: 'assistant', timestamp: new Date().toISOString(), requestId: id,
+    message: { id, role: 'assistant', model, usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: cacheRead } },
+  });
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, `${[
+    turn('m1', 'claude-sonnet', 18_400, 2_100, 96_000),
+    turn('m2', 'claude-sonnet', 9_200, 3_400, 121_000),
+    turn('m3', 'claude-haiku', 6_100, 900, 14_000),
+  ].join('\n')}\n`);
 });
 
 test.beforeEach(async ({ page }) => {
@@ -125,6 +141,15 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
     ready: async (page) => { await page.locator('.page-frame:not([hidden])').locator('[role=tab], button').filter({ hasText: /^Run$/ }).first().click(); },
   },
   { name: 'ax-admin-detail-spec', route: '/#/policy/specs/billing' },
+  {
+    // Usage, scrolled to the cards that say where model use comes from and what was saved.
+    name: 'ax-admin-detail-usage-cost', route: '/#/activity/usage',
+    ready: async (page) => {
+      const sources = page.locator('.page-frame:not([hidden])').getByRole('heading', { name: 'Where this comes from' });
+      await expect(sources).toBeVisible({ timeout: 30_000 });
+      await sources.evaluate((el) => el.closest('.card')?.scrollIntoView({ block: 'center' }));
+    },
+  },
   {
     name: 'ax-admin-detail-workflow-designer', route: '/#/agents/workflows',
     ready: async (page) => {

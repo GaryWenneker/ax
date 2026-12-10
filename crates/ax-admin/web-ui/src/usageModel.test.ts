@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetResetArgs, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, meterReading, money,
-  monthUsageFrom, overBudgetUsd,
+  IMPORT_NOW_ARGS, agentName, importFrom, monthSavingsFrom, monthUsageFrom, noSavingsReason, overBudgetUsd, sourceFinding,
 } from './usageModel.ts';
 
 test('the budget takes its numbers from the report text', () => {
@@ -189,4 +189,77 @@ test('the multiple keeps whole tenths exact', () => {
     assert.equal(meterReading(tenths * 10).value, expected, `${tenths * 10}%`);
     assert.equal(meterReading(tenths * 10 + 9.99).value, expected, `${tenths * 10 + 9.99}%`);
   }
+});
+
+// A7, N6
+test('the transcript import of ax_cost is read with its folders', () => {
+  const status = importFrom({
+    import: {
+      state: 'done',
+      at: 1_700_000_000_000,
+      sources: [
+        { agent: 'claude', dir: 'C:\\Users\\me\\.claude\\projects', exists: true, transcripts: 4, imported: 1 },
+        { agent: 'cursor', dir: 'C:\\Users\\me\\.cursor\\projects', exists: false, transcripts: 0, imported: 0 },
+        { dir: 'no agent' },
+      ],
+    },
+  });
+  assert.deepEqual(status, {
+    state: 'done',
+    at: 1_700_000_000_000,
+    error: '',
+    sources: [
+      { agent: 'claude', dir: 'C:\\Users\\me\\.claude\\projects', exists: true, transcripts: 4, imported: 1 },
+      { agent: 'cursor', dir: 'C:\\Users\\me\\.cursor\\projects', exists: false, transcripts: 0, imported: 0 },
+    ],
+  });
+  assert.equal(importFrom({ usage: {} }), null, 'an older server sends no import');
+  assert.equal(importFrom({ import: { state: 'running', at: null, sources: [] } })?.state, 'running');
+  const failed = importFrom({ import: { state: 'failed', at: 5, sources: [], error: 'disk full' } });
+  assert.equal(failed?.state, 'failed');
+  assert.equal(failed?.error, 'disk full');
+  assert.equal(importFrom({ import: { state: 'odd' } })?.state, 'done');
+  assert.deepEqual(IMPORT_NOW_ARGS, { import: true });
+});
+
+// C3
+test('a transcript folder says in words what it held', () => {
+  const base = { agent: 'claude', dir: '/home/me/.claude/projects', exists: true, transcripts: 0, imported: 0 };
+  assert.equal(sourceFinding({ ...base, dir: '' }), 'the home folder of this machine is unknown');
+  assert.equal(sourceFinding({ ...base, exists: false }), 'folder not found');
+  assert.equal(sourceFinding(base), 'no transcripts in it');
+  assert.equal(sourceFinding({ ...base, transcripts: 1 }), '1 transcript, all read before');
+  assert.equal(sourceFinding({ ...base, transcripts: 1200, imported: 3 }), '1,200 transcripts, 3 new or changed');
+  assert.equal(agentName('claude'), 'Claude Code');
+  assert.equal(agentName('cursor'), 'Cursor');
+  assert.equal(agentName('copilot'), 'copilot');
+});
+
+// B1, C2
+test('this month\'s savings are read, and zero savings get a reason', () => {
+  const savings = monthSavingsFrom({
+    savings: {
+      calls: 57, graphCalls: 0, callsWithSavings: 0, cliCalls: 57, tokensSaved: 0, withoutAxTokens: 0, sentTokens: 0,
+      costSavedUsd: 0, referenceModel: 'claude-sonnet', topTools: [{ tool: 'ax_preflight', calls: 54 }, { tool: 'ax_status', calls: 3 }, { calls: 1 }],
+    },
+  });
+  assert.equal(savings?.calls, 57);
+  assert.equal(savings?.cliCalls, 57);
+  assert.equal(savings?.referenceModel, 'claude-sonnet');
+  assert.deepEqual(savings?.topTools, [{ tool: 'ax_preflight', calls: 54 }, { tool: 'ax_status', calls: 3 }]);
+  assert.equal(noSavingsReason(savings), '57 calls this month: ax_preflight (54), ax_status (3). None asked the graph, so nothing was saved.');
+
+  assert.equal(monthSavingsFrom({ usage: {} }), null, 'an older server sends no savings');
+  assert.equal(monthSavingsFrom({ savings: null }), null, 'a call log that could not be read');
+  assert.equal(noSavingsReason(null), null);
+
+  const none = monthSavingsFrom({ savings: {} });
+  assert.equal(noSavingsReason(none), 'No call to ax was recorded for this project this month.');
+  const one = monthSavingsFrom({ savings: { calls: 1, topTools: [] } });
+  assert.equal(noSavingsReason(one), '1 call this month. None asked the graph, so nothing was saved.');
+  const graphNoGain = monthSavingsFrom({ savings: { calls: 1200, graphCalls: 2, tokensSaved: 0 } });
+  assert.equal(noSavingsReason(graphNoGain), '1,200 calls this month, 2 of them graph answers, but none was smaller than the files it replaced.');
+  const saved = monthSavingsFrom({ savings: { calls: 5, graphCalls: 2, tokensSaved: 1000, costSavedUsd: 0.003 } });
+  assert.equal(noSavingsReason(saved), null);
+  assert.equal(saved?.costSavedUsd, 0.003);
 });

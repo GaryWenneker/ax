@@ -337,3 +337,110 @@ export function hasMonthUsage(u: MonthUsage | null): boolean {
 export function hasSessionUse(e: Economics | null): boolean {
   return e !== null && (e.turns > 0 || e.inputTokens + e.outputTokens > 0);
 }
+
+/** One folder of agent transcripts and what the last import found there. */
+export interface TranscriptSource {
+  /** `claude` or `cursor`. */
+  agent: string;
+  /** Empty when the server could not tell the folder. */
+  dir: string;
+  exists: boolean;
+  transcripts: number;
+  imported: number;
+}
+
+export interface ImportStatus {
+  state: 'done' | 'running' | 'failed';
+  /** When the last import finished, in Unix milliseconds; null before the first one. */
+  at: number | null;
+  sources: TranscriptSource[];
+  error: string;
+}
+
+/** Arguments for `ax_cost` that read the agent transcripts now. */
+export const IMPORT_NOW_ARGS: Record<string, unknown> = { import: true };
+
+/** `ax_cost`: `{ import: {...} }`. Null from an older server, which does not import. */
+export function importFrom(structured: unknown): ImportStatus | null {
+  const raw = fields(structured).import;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const i = fields(raw);
+  const state = i.state === 'running' || i.state === 'failed' ? i.state : 'done';
+  const sources = (Array.isArray(i.sources) ? i.sources.map(fields) : [])
+    .filter((s) => str(s.agent))
+    .map((s) => ({
+      agent: str(s.agent),
+      dir: str(s.dir),
+      exists: s.exists === true,
+      transcripts: num(s.transcripts) ?? 0,
+      imported: num(s.imported) ?? 0,
+    }));
+  return { state, at: num(i.at), sources, error: str(i.error) };
+}
+
+const AGENT_NAMES: Record<string, string> = { claude: 'Claude Code', cursor: 'Cursor' };
+
+/** "Claude Code" for `claude`; an unknown agent keeps its id. */
+export function agentName(agent: string): string {
+  return AGENT_NAMES[agent] ?? agent;
+}
+
+/** What one transcript folder held, in words. */
+export function sourceFinding(source: TranscriptSource): string {
+  if (!source.dir) return 'the home folder of this machine is unknown';
+  if (!source.exists) return 'folder not found';
+  if (source.transcripts === 0) return 'no transcripts in it';
+  const found = `${source.transcripts.toLocaleString('en-US')} ${source.transcripts === 1 ? 'transcript' : 'transcripts'}`;
+  return source.imported > 0 ? `${found}, ${source.imported.toLocaleString('en-US')} new or changed` : `${found}, all read before`;
+}
+
+/** What graph answers saved this project this month. */
+export interface MonthSavings {
+  calls: number;
+  graphCalls: number;
+  callsWithSavings: number;
+  cliCalls: number;
+  tokensSaved: number;
+  withoutAxTokens: number;
+  sentTokens: number;
+  costSavedUsd: number;
+  referenceModel: string;
+  topTools: { tool: string; calls: number }[];
+}
+
+/** `ax_cost`: `{ savings: {...} }`. Null from an older server or when the call log could not be read. */
+export function monthSavingsFrom(structured: unknown): MonthSavings | null {
+  const raw = fields(structured).savings;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const s = fields(raw);
+  return {
+    calls: num(s.calls) ?? 0,
+    graphCalls: num(s.graphCalls) ?? 0,
+    callsWithSavings: num(s.callsWithSavings) ?? 0,
+    cliCalls: num(s.cliCalls) ?? 0,
+    tokensSaved: num(s.tokensSaved) ?? 0,
+    withoutAxTokens: num(s.withoutAxTokens) ?? 0,
+    sentTokens: num(s.sentTokens) ?? 0,
+    costSavedUsd: num(s.costSavedUsd) ?? 0,
+    referenceModel: str(s.referenceModel),
+    topTools: (Array.isArray(s.topTools) ? s.topTools.map(fields) : [])
+      .filter((t) => str(t.tool))
+      .map((t) => ({ tool: str(t.tool), calls: num(t.calls) ?? 0 })),
+  };
+}
+
+/**
+ * Why this month shows no savings, in words; null when there are savings to
+ * show. Savings are counted for graph answers only, so a month of
+ * `ax_preflight` calls reads 0 and needs saying why.
+ */
+export function noSavingsReason(savings: MonthSavings | null): string | null {
+  if (!savings || savings.tokensSaved > 0) return null;
+  if (savings.calls === 0) return 'No call to ax was recorded for this project this month.';
+  const calls = `${savings.calls.toLocaleString('en-US')} ${savings.calls === 1 ? 'call' : 'calls'}`;
+  if (savings.graphCalls > 0) {
+    return `${calls} this month, ${savings.graphCalls.toLocaleString('en-US')} of them graph answers, but none was smaller than the files it replaced.`;
+  }
+  const tools = savings.topTools.map((t) => `${t.tool} (${t.calls.toLocaleString('en-US')})`).join(', ');
+  return `${calls} this month${tools ? `: ${tools}` : ''}. None asked the graph, so nothing was saved.`;
+}

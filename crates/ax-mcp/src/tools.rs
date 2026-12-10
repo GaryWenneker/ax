@@ -588,11 +588,57 @@ async fn pi_economics_tool(ax: &Ax, params: Value) -> Result<Value, String> {
                 json!({ "text": "AX_PI_INTEGRATION_ERROR", "degraded": true, "error": err })
             }
         };
+    // The month's model use comes from agent transcripts. Read them here, so a
+    // machine where nobody runs `ax costs` still has figures to show.
+    let forced = params.get("import").and_then(Value::as_bool) == Some(true);
+    let wait = if forced {
+        ax_usage::IMPORT_FORCED_WAIT
+    } else {
+        ax_usage::IMPORT_READ_WAIT
+    };
+    let import = ax_usage::refresh_agent_logs(forced, wait).await;
     let usage = ax_usage::month_usage(Some(ax.project_root())).await;
     if let Err(err) = &usage {
         tracing::warn!("AX_USAGE_ERROR {err}");
     }
-    Ok(attach_month_usage(session_report, usage))
+    let savings = ax_usage::project_savings_month(ax.project_root()).await;
+    if let Err(err) = &savings {
+        tracing::warn!("AX_USAGE_ERROR {err}");
+    }
+    let result = attach_month_usage(session_report, usage);
+    Ok(attach_savings(attach_import(result, &import), savings))
+}
+
+/// Add the transcript import's status to an `ax_cost` result as `import`.
+fn attach_import(result: Value, import: &ax_usage::ImportStatus) -> Value {
+    let Value::Object(mut out) = result else {
+        return result;
+    };
+    out.insert("import".into(), json!(import));
+    Value::Object(out)
+}
+
+/// Add this month's savings of the project to an `ax_cost` result as
+/// `savings`, and its one-line summary to the text. When the call log could
+/// not be read, `savings` is null and `savingsError` says why.
+fn attach_savings(result: Value, savings: Result<Value, String>) -> Value {
+    let Value::Object(mut out) = result else {
+        return result;
+    };
+    match savings {
+        Ok(savings) => {
+            if let Some(Value::String(text)) = out.get_mut("text") {
+                text.push('\n');
+                text.push_str(&ax_usage::project_savings_line(&savings));
+            }
+            out.insert("savings".into(), savings);
+        }
+        Err(err) => {
+            out.insert("savings".into(), Value::Null);
+            out.insert("savingsError".into(), Value::String(err));
+        }
+    }
+    Value::Object(out)
 }
 
 /// Add this month's recorded model use to an `ax_cost` result as `usage`, and
@@ -6923,6 +6969,78 @@ mod tests {
         let out = attach_month_usage(degraded, Ok(json!({ "events": 1 })));
         assert_eq!(out["degraded"], json!(true));
         assert_eq!(out["usage"]["events"], json!(1));
+    }
+
+    // A7, B4, N1
+    #[test]
+    fn import_and_savings_are_added_and_the_rest_is_kept() {
+        let base = json!({
+            "text": "AX AGENT ECONOMICS\n\nMonth to date: $1.00, 3 model calls",
+            "report": { "turns": 2 },
+            "usage": { "events": 3 },
+            "degraded": false
+        });
+        let import = ax_usage::ImportStatus {
+            state: "done",
+            at: Some(1_700_000_000_000),
+            sources: vec![ax_usage::TranscriptSource {
+                agent: "claude".into(),
+                dir: Some("/home/me/.claude/projects".into()),
+                exists: true,
+                transcripts: 4,
+                imported: 1,
+            }],
+            error: None,
+        };
+        let savings =
+            json!({ "tokensSaved": 1000, "costSavedUsd": 0.003, "graphCalls": 2, "calls": 5 });
+        let out = attach_savings(attach_import(base.clone(), &import), Ok(savings.clone()));
+        assert_eq!(out["report"], base["report"]);
+        assert_eq!(out["usage"], base["usage"]);
+        assert_eq!(out["degraded"], json!(false));
+        assert_eq!(
+            out["import"],
+            json!({
+                "state": "done",
+                "at": 1_700_000_000_000_i64,
+                "sources": [{
+                    "agent": "claude",
+                    "dir": "/home/me/.claude/projects",
+                    "exists": true,
+                    "transcripts": 4,
+                    "imported": 1
+                }]
+            })
+        );
+        assert_eq!(out["savings"], savings);
+        assert!(out.get("savingsError").is_none(), "{out}");
+        assert_eq!(
+            out["text"],
+            json!("AX AGENT ECONOMICS\n\nMonth to date: $1.00, 3 model calls\nSaved this month: 1000 tokens ($0.00), 2 graph calls of 5 calls")
+        );
+    }
+
+    // A9, B3
+    #[test]
+    fn a_failed_import_or_savings_read_names_the_reason_and_keeps_the_rest() {
+        let base = json!({ "text": "AX AGENT ECONOMICS", "report": { "turns": 2 } });
+        let import = ax_usage::ImportStatus {
+            state: "failed",
+            at: Some(5),
+            sources: Vec::new(),
+            error: Some("disk full".into()),
+        };
+        let out = attach_savings(
+            attach_import(base.clone(), &import),
+            Err("database is locked".into()),
+        );
+        assert_eq!(out["report"], base["report"]);
+        assert_eq!(out["text"], base["text"]);
+        assert_eq!(out["import"]["state"], json!("failed"));
+        assert_eq!(out["import"]["error"], json!("disk full"));
+        assert!(out.as_object().unwrap().contains_key("savings"));
+        assert_eq!(out["savings"], Value::Null);
+        assert_eq!(out["savingsError"], json!("database is locked"));
     }
 
     #[test]
