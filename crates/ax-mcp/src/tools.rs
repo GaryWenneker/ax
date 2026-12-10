@@ -4863,6 +4863,14 @@ fn put_registry_fields(
         if record.external_chat_id.is_none() {
             missing.push("externalChatId");
         }
+        let shown_turns = item
+            .get("turnCount")
+            .or_else(|| item.get("turns"))
+            .and_then(Value::as_i64)
+            .unwrap_or(record.turn_count);
+        if shown_turns == 0 {
+            missing.push("turns");
+        }
         if !missing.is_empty() {
             item["notRecorded"] = json!(missing);
         }
