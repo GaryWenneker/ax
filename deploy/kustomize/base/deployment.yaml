@@ -35,7 +35,7 @@ spec:
       containers:
         - name: ax
           # The ax release this file was published with (deploy/scripts/set-version.mjs).
-          image: ghcr.io/garywenneker/ax-slim:2026.6.0-server
+          image: ghcr.io/garywenneker/ax-slim:2026.7.0-server
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

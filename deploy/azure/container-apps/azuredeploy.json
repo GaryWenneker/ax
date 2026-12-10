@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "3891173276273079101"
+      "templateHash": "18359910453646882354"
     },
     "description": "ax remote MCP server on Azure Container Apps: one replica, HTTPS ingress, no volume (state rebuilt at start). Generated from main.bicep; https://getax.wenneker.io/deploy/"
   },
@@ -28,7 +28,7 @@
     },
     "axVersion": {
       "type": "string",
-      "defaultValue": "2026.6.0",
+      "defaultValue": "2026.7.0",
       "metadata": {
         "description": "Published ax release; the image is ghcr.io/garywenneker/ax-slim:<axVersion>-server."
       }
