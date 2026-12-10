@@ -5,7 +5,7 @@
       "id": 1,
       "type": 3,
       "title": "ax remote MCP server",
-      "description": "ax headless remote MCP server for one git repository, with automatic HTTPS (Caddy). Image ghcr.io/garywenneker/ax-slim:2026.6.0-server. Deployment Center: https://getax.wenneker.io/deploy/",
+      "description": "ax headless remote MCP server for one git repository, with automatic HTTPS (Caddy). Image ghcr.io/garywenneker/ax-slim:2026.7.0-server. Deployment Center: https://getax.wenneker.io/deploy/",
       "note": "Point the domain in AX_PUBLIC_URL at this host and keep ports 80 and 443 free before you deploy. AX_API_KEY needs at least 32 characters (openssl rand -hex 32). Agents connect to AX_PUBLIC_URL/projects/project/mcp with Authorization: Bearer AX_API_KEY. Run one stack per repository and never scale it.",
       "categories": ["Development"],
       "platform": "linux",
