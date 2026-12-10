@@ -656,7 +656,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_recall",
-            "description": "Fetch a memory by exact cue before explore (cue, CLI: ax recall --cue NAME). Free text is the fallback (query, CLI: ax recall QUERY). depth=archive searches old turns and engrams and is not injected by preflight (CLI: --depth archive). id returns the full body and its cues (CLI: ax recall --id ID). countText counts the memories that hold a text.",
+            "description": "Fetch a memory by exact cue before explore (cue). Free text is the fallback (query). depth=archive searches old turns and engrams and is not injected by preflight. id returns the full body and its cues.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -666,7 +666,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "depth": { "type": "string", "enum": ["hot", "archive", "backup"], "description": "hot skips the archive. archive is only the archive. backup searches snapshots. CLI: --depth" },
                     "limit": { "type": "number" },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Open files that boost a memory naming them" },
-                    "countText": { "type": "string", "description": "Instead of a search: how many stored memories hold exactly this text in their title or body. Answers count, and the number as the text" }
+                    "countText": { "type": "string", "description": "Not a search: counts memories holding this exact text" }
                 }
             }
         }),

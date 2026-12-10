@@ -63,6 +63,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_global_policy",
     "ax_api_keys",
     "ax_knowledge_export",
+    "ax_delivery",
     "ax_neural_status",
     "ax_neural_search",
     "ax_neural_rank",

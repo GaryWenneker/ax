@@ -906,6 +906,28 @@ ax specs save ax-admin-pillars --based-on 3 --file SPEC.md
 ax specs approve ax-admin-pillars --version 4
 ```
 
+### `ax delivery manifest|artifact|replay`
+
+What a finished turn delivered, exactly as it was. When `ax turn finish` closes a turn, ax writes one manifest for it into the project database and never changes it. The manifest covers the session up to that turn: the commit the session started from, the commit and tree at the end of the turn, every request and output so far, the patch, the change list and each added or changed file, all with their size and sha256. Same engine as MCP `ax_delivery`.
+
+| Command | What it gives |
+|---|---|
+| `ax delivery manifest --session S --turn T` | The manifest as JSON, with its digest |
+| `ax delivery artifact --session S --turn T --role R [--index N]` | The original bytes of one artifact on standard output, nothing added. `--out FILE` writes a file, `--json` gives the manifest entry and the bytes as base64 (`content`), `--sha256` refuses another artifact |
+| `ax delivery replay --session S --turn T --destination DIR` | The delivered tree rebuilt in a new or empty directory and verified. `--base` and `--final` refuse a delivery with other commits |
+
+Roles are `user_request`, `assistant_output`, `patch`, `changes` and `file`; `--index` is the position within the role, from 0. Every read checks the stored bytes against their sha256. A missing or changed object is an error with exit code 1, and `replay` checks all of them before it writes anything. The rebuilt tree is hashed by git and must have the tree id of the manifest. The session, its turns and your working tree are not touched.
+
+A request or output holds what the turn record holds, so a credential that was redacted there is not stored here either. One artifact is kept up to 8 MB; what is not kept is named in the manifest with `stored: false`. A turn that ended before ax wrote manifests has none, and a turn without a commit since the session's base has `status: uncommitted`.
+
+![ax delivery manifest and ax delivery replay in a terminal](/screenshots/cli-delivery.png)
+
+```bash
+ax delivery manifest --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b
+ax delivery artifact --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b --role patch --out delivered.patch
+ax delivery replay --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b --destination ../rebuilt
+```
+
 ### `ax durable`
 
 Transcript and task persistence (same engine as `ax_durable`).

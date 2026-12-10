@@ -1165,6 +1165,192 @@ mod tests {
         (dir, pool, guard)
     }
 
+    fn git_in(root: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {:?}", out);
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A finished turn leaves a manifest that never changes, its artifacts come
+    /// back byte for byte, and the delivered tree is rebuilt and verified; a
+    /// changed stored object stops the rebuild before anything is written.
+    #[tokio::test]
+    async fn a_finished_turn_leaves_a_delivery_that_can_be_read_and_rebuilt() {
+        let (root, pool, _guard) = fixture().await;
+        fs::write(root.join(".gitignore"), ".ax/\nusage.db*\n").unwrap();
+        fs::write(root.join("a.txt"), "one\n").unwrap();
+        fs::write(root.join("gone.txt"), "old\n").unwrap();
+        git_in(&root, &["init", "-q", "."]);
+        git_in(&root, &["add", "."]);
+        git_in(&root, &["commit", "-q", "-m", "base"]);
+        let base = git_in(&root, &["rev-parse", "HEAD"]);
+
+        let first = turn_begin(&root, "sess-d", "Change a.txt", None)
+            .await
+            .unwrap();
+        fs::write(root.join("a.txt"), "two\n").unwrap();
+        git_in(&root, &["commit", "-q", "-am", "first"]);
+        let finish = |turn: String, outcome: &'static str| {
+            let (root, pool) = (root.clone(), pool.clone());
+            async move {
+                let input = TurnFinishInput {
+                    outcome: outcome.into(),
+                    ..TurnFinishInput::default()
+                };
+                turn_finish(&root, &pool, "sess-d", &turn, input)
+                    .await
+                    .unwrap()
+            }
+        };
+        let receipt = finish(first.turn_id.clone(), "Changed it.").await;
+        assert!(receipt.warnings.is_empty(), "{:?}", receipt.warnings);
+        let second = turn_begin(&root, "sess-d", "Remove gone.txt, add b.bin", None)
+            .await
+            .unwrap();
+        fs::remove_file(root.join("gone.txt")).unwrap();
+        fs::write(root.join("b.bin"), [0u8, 1, 255]).unwrap();
+        git_in(&root, &["add", "-A"]);
+        git_in(&root, &["commit", "-q", "-m", "second"]);
+        finish(second.turn_id.clone(), "Done.").await;
+        let last = git_in(&root, &["rev-parse", "HEAD"]);
+        let tree = git_in(&root, &["rev-parse", "HEAD^{tree}"]);
+
+        let manifest = crate::delivery::manifest(&pool, "sess-d", &second.turn_id)
+            .await
+            .unwrap();
+        assert_eq!(manifest["status"], "committed");
+        assert_eq!(manifest["git"]["baseCommit"], base.as_str());
+        assert_eq!(manifest["git"]["finalCommit"], last.as_str());
+        assert_eq!(manifest["git"]["finalTree"], tree.as_str());
+        assert_eq!(
+            manifest["turnIds"],
+            json!([first.turn_id.clone(), second.turn_id.clone()])
+        );
+        // The first turn's manifest is as it was written: one turn, its own final commit.
+        let earlier = crate::delivery::manifest(&pool, "sess-d", &first.turn_id)
+            .await
+            .unwrap();
+        assert_eq!(earlier["turnIds"], json!([first.turn_id.clone()]));
+        assert_ne!(earlier["git"]["finalCommit"], last.as_str());
+        finish(second.turn_id.clone(), "Another text.").await;
+        let again = crate::delivery::manifest(&pool, "sess-d", &second.turn_id)
+            .await
+            .unwrap();
+        assert_eq!(again, manifest, "a manifest is written once");
+
+        let bytes = |role: &'static str, index: usize| {
+            let (pool, turn) = (pool.clone(), second.turn_id.clone());
+            async move {
+                crate::delivery::artifact_bytes(&pool, "sess-d", &turn, role, index, None)
+                    .await
+                    .map(|(_, bytes)| bytes)
+            }
+        };
+        assert_eq!(bytes("user_request", 0).await.unwrap(), b"Change a.txt");
+        assert_eq!(bytes("assistant_output", 1).await.unwrap(), b"Done.");
+        assert_eq!(bytes("file", 1).await.unwrap(), [0u8, 1, 255]);
+        let patch = String::from_utf8(bytes("patch", 0).await.unwrap()).unwrap();
+        assert!(
+            patch.contains("GIT binary patch") && patch.contains("+two"),
+            "{patch}"
+        );
+        assert!(bytes("file", 9).await.is_err());
+        assert!(crate::delivery::artifact_bytes(
+            &pool,
+            "sess-d",
+            &second.turn_id,
+            "patch",
+            0,
+            Some("00")
+        )
+        .await
+        .is_err());
+
+        let out = root.join(".ax").join("rebuilt");
+        let done = crate::delivery::replay(
+            &root,
+            &pool,
+            "sess-d",
+            &second.turn_id,
+            Some(&base),
+            Some(&last),
+            &out,
+        )
+        .await
+        .unwrap();
+        assert_eq!(done["finalTree"], tree.as_str());
+        assert_eq!(fs::read_to_string(out.join("a.txt")).unwrap(), "two\n");
+        assert!(!out.join("gone.txt").exists());
+        assert_eq!(fs::read(out.join("b.bin")).unwrap(), [0u8, 1, 255]);
+        // A directory that holds something else is left alone; another base is refused.
+        assert!(
+            crate::delivery::replay(&root, &pool, "sess-d", &second.turn_id, None, None, &out)
+                .await
+                .unwrap_err()
+                .contains("not empty")
+        );
+        let other = root.join(".ax").join("other");
+        assert!(crate::delivery::replay(
+            &root,
+            &pool,
+            "sess-d",
+            &second.turn_id,
+            Some(&last),
+            None,
+            &other
+        )
+        .await
+        .is_err());
+        // An interrupted attempt is replaced.
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join(".ax-replay-in-progress"), "").unwrap();
+        fs::write(other.join("half.txt"), "x").unwrap();
+        crate::delivery::replay(&root, &pool, "sess-d", &second.turn_id, None, None, &other)
+            .await
+            .unwrap();
+        assert!(!other.join("half.txt").exists());
+
+        sqlx::query("UPDATE delivery_objects SET bytes = x'00' WHERE size = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let broken = root.join(".ax").join("broken");
+        let refused =
+            crate::delivery::replay(&root, &pool, "sess-d", &second.turn_id, None, None, &broken)
+                .await
+                .unwrap_err();
+        assert!(refused.contains("corrupted"), "{refused}");
+        assert!(
+            !broken.exists(),
+            "nothing is written before the objects are checked"
+        );
+        sqlx::query("DELETE FROM delivery_objects WHERE size = 3")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(crate::delivery::replay(
+            &root,
+            &pool,
+            "sess-d",
+            &second.turn_id,
+            None,
+            None,
+            &broken
+        )
+        .await
+        .unwrap_err()
+        .contains("missing"));
+    }
+
     #[tokio::test]
     async fn research_turn_without_files_is_saved() {
         let (root, pool, _guard) = fixture().await;

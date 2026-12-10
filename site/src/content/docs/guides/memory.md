@@ -474,6 +474,12 @@ To switch it off for a project, set this in `ax.json`:
 
 `AX_NO_STOP_HOOK=1` switches it off (together with the Claude turn-end policy check) for one environment.
 
+### What a turn delivered
+
+A turn memory is a summary. The delivery is the original: when `ax turn finish` closes a turn, ax also writes an immutable manifest and keeps the bytes of the request, the output, the patch and the changed files in the project database. `ax delivery manifest`, `artifact` and `replay` read them back and rebuild the delivered tree in a separate directory, verified against the tree id of the manifest. See [`ax delivery`](/reference/cli/#ax-delivery-manifestartifactreplay).
+
+![ax delivery manifest and ax delivery replay in a terminal](/screenshots/cli-delivery.png)
+
 ## Benchmark
 
 `scripts/memory-bench.sh` scores a fixed coding fixture and a plain BM25 baseline, then writes `benchmarks/memory/results/<commit>.json`. The bundled LongMemEval and LoCoMo files are shape samples, not the public datasets. A missing dataset is recorded as skipped. The harness does not open the project vault. When `AX_LONGMEMEVAL_PATH` or `AX_LOCOMO_PATH` points at a real dataset, the result's `scorer` is `text_stack`: an in-memory copy of ax's text ranking (normalization, stemming, a BM25 mix and a sibling boost) whose constants were tuned on those same sets. It does not run `ax recall`, so it does not measure FTS weights, fusion, the vector leg or abstention, and it is not a held-out score. The shape samples use `scorer: bm25`.

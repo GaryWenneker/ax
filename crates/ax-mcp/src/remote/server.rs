@@ -96,6 +96,8 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_sessions",
     "ax_specs",
     "ax_settings",
+    // Read-only remotely: the manifest and the original artifacts of a turn.
+    "ax_delivery",
     // Read-only: what Neural Intelligence reports about itself and finds.
     "ax_neural_status",
     "ax_neural_search",
@@ -1800,6 +1802,7 @@ const READ_TOOLS: &[&str] = &[
     "ax_optimization_advice",
     "ax_logs",
     "ax_sessions",
+    "ax_delivery",
     "ax_neural_status",
     "ax_neural_search",
     "ax_neural_rank",
@@ -2535,6 +2538,15 @@ async fn post_request(
             // the project's removal history and restores a removed item of the
             // project. `audit`, and a restore of the machine's global policy,
             // reach policy that belongs to every project on this host.
+            // A rebuild writes a directory on this server; only the machine's
+            // own CLI does that.
+            if name == "ax_delivery" && args.get("action").and_then(Value::as_str) == Some("replay")
+            {
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "Only action=manifest and artifact are available remotely",
+                );
+            }
             if name == "ax_policy_index"
                 && args.get("action").is_some_and(|action| {
                     !matches!(action.as_str(), Some("index" | "history" | "restore"))

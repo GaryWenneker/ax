@@ -10,7 +10,7 @@
  * Cursor frost accent), and photographed with puppeteer.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,6 +43,7 @@ function ax(args, { check = true } = {}) {
   return `${result.stdout}${result.stderr}`
     .replace(/\x1b\[[0-9;]*m/g, '')
     .replaceAll(project, '~/billing').replaceAll(home, '~')
+    .replaceAll(realpathSync(work), '~').replaceAll(work, '~')
     .trimEnd();
 }
 
@@ -82,6 +83,14 @@ const SHOTS = [
       { args: ['recall', 'cents', '--session', 'axs_0000000000000000'], check: false },
     ],
   },
+  {
+    name: 'cli-delivery.png', title: 'ax delivery manifest, ax delivery replay',
+    steps: [
+      { delivery: true },
+      { args: ['delivery', 'manifest', '--session', '@session', '--turn', '@turn'], show: 16 },
+      { args: ['delivery', 'replay', '--session', '@session', '--turn', '@turn', '--destination', path.join(work, 'rebuilt')] },
+    ],
+  },
   { name: 'cli-policy-rules.png', title: 'ax policy rules', steps: [{ args: ['policy', 'rules'], show: 18 }] },
   { name: 'cli-policy-skills.png', title: 'ax policy skills', steps: [{ args: ['policy', 'skills'], show: 18 }] },
   { name: 'cli-tool-list.png', title: 'ax tool --list', steps: [{ args: ['tool', '--list'], show: 22 }] },
@@ -98,6 +107,7 @@ const SHOTS = [
   },
 ];
 
+const delivery = { session: '', turn: '' };
 const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const quote = (arg) => (/^[A-Za-z0-9_.,:=/@-]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"')}"`);
 
@@ -131,6 +141,22 @@ try {
   for (const shot of SHOTS) {
     const blocks = [];
     for (const step of shot.steps) {
+      if (step.delivery) {
+        // One real turn with a commit, so the manifest and the rebuild show a delivery of this build.
+        execFileSync('git', ['add', '-A'], { cwd: project, env });
+        execFileSync('git', ['commit', '-q', '-m', 'Sample project'], { cwd: project, env });
+        delivery.session = JSON.parse(ax(['session', 'start', '--title', 'Late fee', '--json'])).session;
+        const begin = spawnSync(axBin, ['turn', 'begin', '--session', delivery.session, '--prompt-stdin', '--json'],
+          { cwd: project, env, encoding: 'utf8', input: 'Add a note that late fees are charged in cents.' });
+        delivery.turn = JSON.parse(begin.stdout).turnId;
+        writeFileSync(path.join(project, 'LATE-FEES.md'), 'Late fees are charged in cents.\n');
+        execFileSync('git', ['add', '-A'], { cwd: project, env });
+        execFileSync('git', ['commit', '-q', '-m', 'Note on late fees'], { cwd: project, env });
+        spawnSync(axBin, ['turn', 'finish', '--session', delivery.session, '--turn', delivery.turn, '--outcome-stdin', '--json'],
+          { cwd: project, env, encoding: 'utf8', input: 'Added LATE-FEES.md.' });
+        continue;
+      }
+      step.args = step.args.map((arg) => (arg === '@session' ? delivery.session : arg === '@turn' ? delivery.turn : arg));
       let output = ax(step.args, { check: step.check !== false });
       if (step.quiet) continue;
       const lines = output.split('\n').map((line) => (line.length > 132 ? `${line.slice(0, 131)}…` : line));

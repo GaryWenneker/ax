@@ -81,10 +81,11 @@ pub(crate) async fn tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             )
             .await?;
             let inject = format!(
-                "Rebuilt the delivery of turn {turn} in {}: {} stored files on base {}, tree {} verified.",
+                "Rebuilt the delivery of turn {turn}\n  destination: {}\n  base commit: {}\n  final commit: {}\n  stored files placed: {}\n  tree: {} (verified)",
                 done["destination"].as_str().unwrap_or_default(),
-                done["files"],
                 done["baseCommit"].as_str().unwrap_or_default(),
+                done["finalCommit"].as_str().unwrap_or_default(),
+                done["files"],
                 done["finalTree"].as_str().unwrap_or_default(),
             );
             let mut done = done;
