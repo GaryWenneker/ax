@@ -309,6 +309,7 @@ pub async fn run_agents(path: Option<String>, json: bool) -> Result<(), String> 
     let ax_policy::AgentList {
         agents,
         unmanaged,
+        found,
         problems,
     } = ax_policy::list_agents(ax.db_pool(), &root).await?;
     if json {
@@ -332,7 +333,7 @@ pub async fn run_agents(path: Option<String>, json: bool) -> Result<(), String> 
         println!(
             "{}",
             serde_json::to_string_pretty(
-                &serde_json::json!({ "agents": rows, "unmanaged": unmanaged, "problems": problems })
+                &serde_json::json!({ "agents": rows, "unmanaged": unmanaged, "found": found, "problems": problems })
             )
             .unwrap_or_default()
         );
@@ -353,8 +354,27 @@ pub async fn run_agents(path: Option<String>, json: bool) -> Result<(), String> 
             fm.description.lines().next().unwrap_or("")
         );
     }
-    for file in &unmanaged {
+    // A file `found` says more about is not named twice.
+    for file in unmanaged
+        .iter()
+        .filter(|file| !found.iter().any(|f| f.path == file.path))
+    {
         println!("not managed: {}", file.path);
+    }
+    for file in &found {
+        match file.state {
+            "new" => println!("found: {} (import as {})", file.path, file.name),
+            _ => println!(
+                "found: {} ({})",
+                file.path,
+                file.reason.as_deref().unwrap_or(file.state)
+            ),
+        }
+    }
+    if found.iter().any(|file| file.state != "unreadable") {
+        println!(
+            "Import a found file in ax-admin (Agents, Import agents) or with ax tool ax_policy_manage --args '{{\"action\":\"import\",\"kind\":\"agent\",\"source\":\"<source>\",\"path\":\"<path>\"}}'; ax policy agents --json gives each source."
+        );
     }
     for problem in &problems {
         eprintln!("not used: {} ({})", problem.path, problem.reason);

@@ -1811,11 +1811,11 @@ ax policy skill startup
 
 ### `ax policy agents [path]`
 
-List the project's agent definitions: the files in `.agents/agents/`, the third kind of policy next to rules and skills. Each line says whether the agent is disabled and whether its copy in `.claude/agents/` was written by Ax or is in conflict with a file Ax did not write. Files in `.claude/agents/` that no agent is named after are listed as `not managed`. Policy files Ax could not use are listed on standard error as `not used`, with the reason.
+List the project's agent definitions: the files in `.agents/agents/`, the third kind of policy next to rules and skills. Each line says whether the agent is disabled and whether its copy in `.claude/agents/` was written by Ax or is in conflict with a file Ax did not write. Agent files that policy does not hold yet are listed as `found`, each with the name it would get on import: files in `.claude/agents/` of the project (subfolders included), in `~/.claude/agents/`, and in the agent folders of Cursor, GitHub Copilot, Codex, Gemini CLI, OpenCode, Kiro and Qwen Code in the project. Import one in ax-admin (**Import agents**) or with `ax tool ax_policy_manage` (`action: "import"`, `source`, `path`). Policy files Ax could not use are listed on standard error as `not used`, with the reason.
 
 | Flag | Description |
 |---|---|
-| `--json` | `{ agents, unmanaged, problems }`, the same rows as the MCP tool `ax_agents` |
+| `--json` | `{ agents, unmanaged, found, problems }`, the same rows as the MCP tool `ax_agents` |
 
 ```bash
 ax policy agents

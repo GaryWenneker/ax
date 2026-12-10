@@ -316,7 +316,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Overview | `ax_status` | One card per pillar with live numbers and a link onwards; ask the memory a question straight from it |
 | Policy | Rules | `ax_rules` | Every rule with level, scope and state; filters; the full text; which rules match a prompt |
 | | Skills | `ax_skill` | Every skill with its text, without typing a name (needs an Ax that lists skills) |
-| | Agents | `ax_agents` | Every agent definition with its model, tools and state, and whether its file in `.claude/agents` is written or in conflict; files found there that Ax does not manage (Pro mode) |
+| | Agents | `ax_agents` | Every agent definition with its model, tools and state, and whether its file in `.claude/agents` is written or in conflict; agent files on the server's computer that policy does not hold, with **Import agents** (Pro mode) |
 | | Specs & plans | `ax_specs` (admin) | Every registered spec with its state (approved, waiting for approval, never approved), the text of any revision, what changed since the approved one, and the revision history. A spec's plans are rows under it in the list: collapse or expand them with the chevron (or the left and right arrow keys), find one by typing its name in the filter, and open one to read it and its own revision history at its own address. Plans are read here, not edited or approved. In Pro mode: edit as a new draft, approve a revision, and **Import project plans** from the project's agent plan folders |
 | | Capture | `ax_policy_capture` | Turn a sentence such as "Always …" into a rule; saving needs write access |
 | Orchestration | Overview | `ax_orchestration` (admin), module on | Whether runs can execute here (module, orchestration service, vendor runtimes, kill switch), the health model, and the run figures: running, queued, waiting for approval, blocked, failures, cost and the next scheduled runs |
@@ -519,7 +519,24 @@ The detail has five tabs. **Definition** shows the text; **Show source** shows t
 
 With orchestration on, **From a template** installs one of the templates (disabled), and **Global agents** lists the machine's global agents. A global agent can be read and run from here; it is changed on the machine (`ax agent …`), so it offers no edit.
 
-Files in `.claude/agents` that no agent is named after are listed under **Found in the IDE folder**. **Import** copies one into policy and makes Ax its owner; nothing is imported without that action. Policy files Ax could not use (a file that cannot be read, one changed both in the database and on disk, a symbolic link) are listed under **Files Ax could not use**, each with the reason. When a delete leaves a file in place, the message names it. On a server that does not offer `ax_agents` yet, the page says it needs a newer Ax.
+#### Import agents you already have
+
+Ax looks for agent files that policy does not hold yet every time the page reads the list. It looks in:
+
+| Folder | What happens on import |
+|---|---|
+| `.claude/agents/<name>.md` in the project | Ax becomes the owner of the file; the file is not changed |
+| `.claude/agents` in the project, in a subfolder or under a name Ax cannot use (`Code_Reviewer.md`, or a `name:` with capitals or spaces) | The agent gets a usable name (`code-reviewer`) and the file moves to `.claude/agents/<name>.md`, so Claude Code does not see it twice |
+| `~/.claude/agents` of the user the server runs as | Copied into the project's policy; the file stays |
+| `.cursor/agents`, `.github/agents`, `.codex/agents`, `.gemini/agents`, `.opencode/agents`, `.kiro/agents`, `.qwen/agents` in the project | Copied into the project's policy; the file stays |
+
+When there is something to import, a note above the list says how many files Ax found, and **Import agents** in the page header shows the number. The dialog lists every file by folder, with the name the agent gets and what the import does to the file. **Import** brings in one file, **Import all** every file that can be imported, and **Look again** reads the folders once more. Nothing is imported without one of those actions.
+
+![The Import agents dialog: files found in the project, the user folder and another client's folder](/screenshots/ax-admin-agents-import.png)
+
+A file whose name policy already has for another agent is marked **name taken**. **Import as `<name>-2`** keeps both; **Replace** stores the file as a new version of the existing agent. A file that cannot be read as text is listed with the reason and has no import button. A file without frontmatter or without a description is still imported: the name comes from the file name and the description from the first line of the text. An imported agent keeps where it came from in `importedFrom`, and a file that was imported once is not offered again. Symbolic links are never followed, and only Markdown files (`.md`) are read.
+
+On a server older than this feature the page shows the files in `.claude/agents` that no agent is named after under **Found in the IDE folder**, each with an **Import** button. Policy files Ax could not use (a file that cannot be read, one changed both in the database and on disk, a symbolic link) are listed under **Files Ax could not use**, each with the reason. When a delete leaves a file in place, the message names it. On a server that does not offer `ax_agents` yet, the page says it needs a newer Ax.
 
 ### Select several rows
 

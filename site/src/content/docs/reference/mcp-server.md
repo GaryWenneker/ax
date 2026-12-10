@@ -207,8 +207,20 @@ An agent definition is the third kind of policy, next to rules and skills. It is
 
 | Call | Result |
 |---|---|
-| `ax_agents({})` | `agents`: every agent as `{ name, description, model, tools, maxTurns, enabled, status, scope, export }`, no bodies. `unmanaged`: files in `.claude/agents/` that no agent is named after and that could be imported, as `{ name, path }`. `problems`: policy files Ax could not use, as `{ path, reason }`, with paths inside the project |
+| `ax_agents({})` | `agents`: every agent as `{ name, description, model, tools, maxTurns, enabled, status, scope, export }`, no bodies. `unmanaged`: files in `.claude/agents/` that no agent is named after and that could be imported, as `{ name, path }`. `found`: agent files on this computer that policy does not hold, as `{ source, sourceLabel, path, name, declaredName, description, state, reason }` (see below). `problems`: policy files Ax could not use, as `{ path, reason }`, with paths inside the project |
 | `ax_agents({ "name": "spec-validator" })` | That agent with its `body`. An unknown name answers `agent not found: <name>` |
+
+`found` names the agent files Ax sees outside policy. Ax looks in `.claude/agents/` of the project (subfolders up to four deep), in `~/.claude/agents/` of the user the server runs as (shown as `~/…`), and in `.cursor/agents/`, `.github/agents/`, `.codex/agents/`, `.gemini/agents/`, `.opencode/agents/`, `.kiro/agents/` and `.qwen/agents/` of the project. Only `.md` files are read, and no symbolic link is followed.
+
+| Field | Meaning |
+|---|---|
+| `source` | `project`, `user`, or the client: `cursor`, `copilot`, `codex`, `gemini`, `opencode`, `kiro`, `qwen` |
+| `path` | The file, inside the project or as `~/.claude/agents/…` |
+| `name` | The name the agent gets: the file's `name` (or the file name) in lower case, with every other character than `a-z` and `0-9` turned into `-` |
+| `declaredName` | The name the file gives, when it differs from `name` |
+| `state` | `new`: can be imported. `conflict`: policy has another agent of this name. `unreadable`: cannot be imported, `reason` says why |
+
+A file is left out when policy has an agent of that name with the same text, or an agent that was imported from that file before (`importedFrom`).
 
 `export` says what the copy in the IDE folder is:
 
@@ -227,6 +239,7 @@ Agents are changed with `ax_policy_manage` and `kind: "agent"`:
 | `set_enabled` | `id`, `enabled` | A disabled agent keeps its policy file with `enabled: false`; the IDE file Ax wrote is removed |
 | `delete` | `id` | Removes the agent, its policy file and the IDE file Ax wrote. A file that was changed outside Ax, or cannot be removed, stays; `policyFileLeft` and the text name it |
 | `import` | `id` | Makes an agent from the unmanaged file `.claude/agents/<id>.md`. The file is not changed; Ax owns it from then on. A name that is already in policy is refused |
+| `import` | `source`, `path` (both from `ax_agents` `found`); optional `name`, `replace: true` | Makes an agent from a found file. A file outside the project's `.claude/agents/` is copied and stays; a file inside it moves to `.claude/agents/<name>.md` (a file already there, readable as it is, is not changed). A name that is already in policy is refused with `exists: …` unless `name` gives another one or `replace` is true, which stores the file as a new version of that agent. A `path` the listing does not name is refused |
 
 Refused: a `name` that is not 1 to 64 characters of `a-z`, `0-9` and `-`; a missing `description`; a `maxTurns` that is not a positive whole number; a `scope` other than `project`; a `rootId`; a save over a policy file that was changed outside Ax and cannot be read as this agent. Ax never reads or writes through a symbolic link in `.claude/agents/` or `.agents/agents/`. A save whose IDE file is a conflict, or cannot be written, still saves the agent and says which path it left alone.
 

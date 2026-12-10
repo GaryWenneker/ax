@@ -682,7 +682,11 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   await expect(found.getByRole('listitem').filter({ hasText: 'e2e-found' })).toHaveCount(0);
   await importing.getByRole('button', { name: /^Import all/ }).click();
   await expect(page.getByText(/e2e-nested is imported/)).toBeVisible();
-  await expect(importing.getByText('Nothing to import')).toBeVisible();
+  // What is left is the hand-edited file of e2e-agent: its name is taken, so it is not imported with the rest.
+  await expect(found.getByRole('listitem')).toHaveCount(1);
+  await expect(found.getByRole('listitem')).toContainText('name taken');
+  await expect(importing.getByRole('button', { name: 'Replace e2e-agent with .claude/agents/e2e-agent.md' })).toBeVisible();
+  await expect(importing.getByRole('button', { name: 'Import all (0)' })).toBeDisabled();
   await importing.getByRole('button', { name: 'Close' }).click();
   await expect(agents.getByRole('listitem').filter({ hasText: 'e2e-found' })).toBeVisible();
   await expect(agents.getByRole('listitem').filter({ hasText: 'e2e-nested' })).toBeVisible();
