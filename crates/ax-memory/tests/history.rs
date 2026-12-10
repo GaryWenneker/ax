@@ -443,6 +443,7 @@ fn query(text: &str) -> HistoryQuery {
     HistoryQuery {
         query: text.into(),
         since_ms: None,
+        until_ms: None,
         limit: 20,
         archive: false,
     }

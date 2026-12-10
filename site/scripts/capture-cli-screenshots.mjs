@@ -109,6 +109,15 @@ const SHOTS = [
       { args: ['durable', 'read', '--session', 'chat-late-fees'] },
     ],
   },
+  {
+    name: 'cli-history-conversations.png', title: 'An answer found across sessions',
+    steps: [
+      { args: ['turn-hook', 'start'], quiet: true, input: JSON.stringify({ session_id: 'chat-rounding', cwd: project, hook_event_name: 'UserPromptSubmit', prompt: 'How are late fees rounded?' }) },
+      { args: ['turn-hook', 'end'], quiet: true, input: JSON.stringify({ session_id: 'chat-rounding', cwd: project, hook_event_name: 'Stop', last_assistant_message: 'Late fees are kept in cents and rounded half up per invoice.' }) },
+      { args: ['history', '--conversations', 'late fees cents'] },
+      { args: ['history', '--conversations', 'fees', '--kind', 'user'] },
+    ],
+  },
   { name: 'cli-agent-run.png', title: 'ax agent run --help', steps: [{ args: ['agent', 'run', '--help'] }] },
   { name: 'cli-policy-rules.png', title: 'ax policy rules', steps: [{ args: ['policy', 'rules'], show: 18 }] },
   { name: 'cli-policy-skills.png', title: 'ax policy skills', steps: [{ args: ['policy', 'skills'], show: 18 }] },

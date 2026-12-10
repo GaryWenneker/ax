@@ -261,15 +261,53 @@ pub async fn run_capture_git(limit: Option<u32>, quiet: bool, json: bool) -> Res
     Ok(())
 }
 
+/// The period and, for a conversation search, the session and entry kind of `ax history`.
+#[derive(Default)]
+pub struct HistoryRange {
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub conversations: bool,
+    pub session: Option<String>,
+    pub kind: Option<String>,
+}
+
 pub async fn run_history(
     query: Option<String>,
-    since: Option<String>,
+    range: HistoryRange,
     limit: Option<u32>,
     id: Option<String>,
     depth: String,
     json: bool,
 ) -> Result<(), String> {
     let root = resolve_project_root(None);
+    let since_ms = match range.since.as_deref() {
+        Some(date) => Some(ax_memory::parse_since(date).ok_or("--since must be YYYY-MM-DD")?),
+        None => None,
+    };
+    let until_ms = match range.until.as_deref() {
+        Some(date) => Some(ax_memory::parse_until(date).ok_or("--until must be YYYY-MM-DD")?),
+        None => None,
+    };
+    if range.conversations {
+        let search = ax_usage::ConversationSearch {
+            query: query.unwrap_or_default(),
+            session: range.session,
+            kind: range.kind,
+            since_ms,
+            until_ms,
+            limit: limit.unwrap_or(20).clamp(1, 100) as usize,
+        };
+        let hits = ax_usage::search_conversations(&root, &search).await?;
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({ "hits": hits, "count": hits.len() })
+            );
+        } else {
+            println!("{}", ax_usage::format_conversation_hits(&hits));
+        }
+        return Ok(());
+    }
     let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
     let by_id = id.is_some();
     let entries = if let Some(id) = id {
@@ -284,13 +322,10 @@ pub async fn run_history(
         let query = query
             .filter(|q| !q.trim().is_empty())
             .ok_or("give a file, symbol, or topic (or --id)")?;
-        let since_ms = match since.as_deref() {
-            Some(date) => Some(ax_memory::parse_since(date).ok_or("--since must be YYYY-MM-DD")?),
-            None => None,
-        };
         let history_query = ax_memory::HistoryQuery {
             query,
             since_ms,
+            until_ms,
             limit: limit.unwrap_or(20).clamp(1, 50) as usize,
             archive: ax_memory::Depth::parse(&depth)? == ax_memory::Depth::Archive,
         };

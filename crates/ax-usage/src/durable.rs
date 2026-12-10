@@ -38,6 +38,169 @@ pub struct DurableEntry {
     pub head: Option<i64>,
 }
 
+/// A search over the conversations of every session of one project.
+#[derive(Debug, Clone, Default)]
+pub struct ConversationSearch {
+    pub query: String,
+    /// Only this session's conversation.
+    pub session: Option<String>,
+    /// `user`, `assistant`, `tool`, ...; empty means every kind.
+    pub kind: Option<String>,
+    pub since_ms: Option<i64>,
+    pub until_ms: Option<i64>,
+    pub limit: usize,
+}
+
+/// Most query words a conversation search looks for.
+const SEARCH_WORDS: usize = 12;
+/// Entries read per batch while filtering.
+const PROJECT_BATCH: i64 = 500;
+/// Most entries one search reads.
+const SEARCH_SCAN: i64 = 200_000;
+/// Characters of an entry shown around the match.
+const SNIPPET_CHARS: usize = 240;
+
+/// Entries in this project's conversations that hold every word of the query,
+/// in any letter case. An entry holding the query word for word comes first,
+/// then newest first. Each hit names its session, so a request or an answer is
+/// found without knowing which chat it was in.
+pub async fn search_conversations(
+    root: &std::path::Path,
+    search: &ConversationSearch,
+) -> Result<Vec<Value>, String> {
+    let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
+    search_conversations_with(&pool, &crate::context_cache::project_scope(root), search).await
+}
+
+async fn search_conversations_with(
+    pool: &SqlitePool,
+    project: &str,
+    search: &ConversationSearch,
+) -> Result<Vec<Value>, String> {
+    let phrase = search.query.trim().to_lowercase();
+    let mut words: Vec<String> = phrase.split_whitespace().map(str::to_string).collect();
+    words.sort();
+    words.dedup();
+    if words.is_empty() {
+        return Err("search needs a query".into());
+    }
+    if words.len() > SEARCH_WORDS {
+        return Err(format!(
+            "a conversation search takes at most {SEARCH_WORDS} different words"
+        ));
+    }
+    let limit = if search.limit == 0 { 20 } else { search.limit };
+    let (mut exact, mut other): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
+    let mut before = i64::MAX;
+    let mut scanned = 0i64;
+    while scanned < SEARCH_SCAN && exact.len() < limit {
+        let rows: Vec<(i64, String, String, String, i64)> = sqlx::query_as(
+            "SELECT e.id, s.session, e.kind, e.body, e.created_at
+             FROM ax_durable_entry e
+             JOIN ax_durable_scope s ON s.conversation = e.conversation_id
+             WHERE s.project = ? AND e.id < ?
+               AND (? IS NULL OR s.session = ?)
+               AND (? IS NULL OR e.kind = ?)
+               AND (? IS NULL OR e.created_at >= ?)
+               AND (? IS NULL OR e.created_at <= ?)
+             ORDER BY e.id DESC LIMIT ?",
+        )
+        .bind(project)
+        .bind(before)
+        .bind(search.session.as_deref())
+        .bind(search.session.as_deref())
+        .bind(search.kind.as_deref())
+        .bind(search.kind.as_deref())
+        .bind(search.since_ms.map(|ms| ms.div_euclid(1000)))
+        .bind(search.since_ms.map(|ms| ms.div_euclid(1000)))
+        .bind(search.until_ms.map(|ms| ms.div_euclid(1000)))
+        .bind(search.until_ms.map(|ms| ms.div_euclid(1000)))
+        .bind(PROJECT_BATCH)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        let Some(last) = rows.last() else {
+            break;
+        };
+        before = last.0;
+        scanned += rows.len() as i64;
+        for (id, session, kind, body, created_at) in rows {
+            let lower = body.to_lowercase();
+            if !words.iter().all(|word| lower.contains(word.as_str())) {
+                continue;
+            }
+            let word_for_word = lower.contains(&phrase);
+            let at = lower
+                .find(if word_for_word {
+                    phrase.as_str()
+                } else {
+                    words[0].as_str()
+                })
+                .unwrap_or(0);
+            let hit = json!({
+                "session": session,
+                "entry": id,
+                "kind": kind,
+                "atMs": created_at * 1000,
+                "wordForWord": word_for_word,
+                "snippet": snippet(&body, &lower, at),
+            });
+            if word_for_word {
+                exact.push(hit);
+            } else if other.len() < limit {
+                other.push(hit);
+            }
+        }
+    }
+    exact.extend(other);
+    exact.truncate(limit);
+    Ok(exact)
+}
+
+/// About `SNIPPET_CHARS` characters of `body` around byte `at` of its lowercase form.
+fn snippet(body: &str, lower: &str, at: usize) -> String {
+    // Lowercasing can change byte lengths, so the position is carried over as a character count.
+    let skip = lower[..at]
+        .chars()
+        .count()
+        .saturating_sub(SNIPPET_CHARS / 3);
+    let total = body.chars().count();
+    let mut text: String = body.chars().skip(skip).take(SNIPPET_CHARS).collect();
+    text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if skip > 0 {
+        text.insert_str(0, "… ");
+    }
+    if skip + SNIPPET_CHARS < total {
+        text.push_str(" …");
+    }
+    text
+}
+
+/// One line per hit: when, session, kind, entry id and the text around the match.
+pub fn format_conversation_hits(hits: &[Value]) -> String {
+    if hits.is_empty() {
+        return "No conversation entry holds those words.".to_string();
+    }
+    let mut out = String::new();
+    for hit in hits {
+        let when = chrono::DateTime::from_timestamp_millis(hit["atMs"].as_i64().unwrap_or(0))
+            .map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "{when}  {}  {} #{}\n  {}\n",
+            hit["session"].as_str().unwrap_or(""),
+            hit["kind"].as_str().unwrap_or(""),
+            hit["entry"],
+            hit["snippet"].as_str().unwrap_or(""),
+        ));
+    }
+    out.trim_end().to_string()
+}
+
 /// MCP conversations are namespaced by project, independently of hook session IDs.
 /// Unscoped legacy transcripts are retained but never silently assigned an owner.
 pub async fn durable_project_apply(
@@ -1390,6 +1553,99 @@ mod tests {
             "{view}"
         );
     }
+    #[tokio::test]
+    async fn a_conversation_search_covers_every_session_of_one_project_only() {
+        let pool = pool().await;
+        let a = std::path::Path::new("/search-a");
+        let b = std::path::Path::new("/search-b");
+        for (root, session, kind, body) in [
+            (a, "s1", "user", "Which port does the Quokka gateway use?"),
+            (
+                a,
+                "s1",
+                "assistant",
+                "The Quokka gateway listens on port 7411.",
+            ),
+            (
+                a,
+                "s2",
+                "assistant",
+                "The gateway named QUOKKA is slow, the port is unrelated.",
+            ),
+            (a, "s2", "user", "ÜBER caching for invoices"),
+            (
+                b,
+                "s1",
+                "assistant",
+                "The Quokka gateway listens on port 9999.",
+            ),
+        ] {
+            project_apply_with(
+                &pool,
+                root,
+                session,
+                &json!({"action":"append","kind":kind,"body":body}),
+            )
+            .await
+            .unwrap();
+        }
+        let project = crate::context_cache::project_scope(a);
+        let find = |search: ConversationSearch| {
+            let (pool, project) = (pool.clone(), project.clone());
+            async move {
+                search_conversations_with(&pool, &project, &search)
+                    .await
+                    .unwrap()
+            }
+        };
+        let query = |text: &str| ConversationSearch {
+            query: text.into(),
+            ..ConversationSearch::default()
+        };
+
+        // Every word must be there; the word-for-word entry comes first; project b stays out.
+        let hits = find(query("quokka gateway listens")).await;
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0]["snippet"].as_str().unwrap().contains("7411"));
+        let hits = find(query("gateway quokka port")).await;
+        assert_eq!(hits.len(), 3, "{hits:?}");
+        assert!(hits
+            .iter()
+            .all(|hit| !hit["snippet"].as_str().unwrap().contains("9999")));
+
+        let hits = find(ConversationSearch {
+            session: Some("s2".into()),
+            ..query("quokka")
+        })
+        .await;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["session"], "s2");
+        let hits = find(ConversationSearch {
+            kind: Some("user".into()),
+            ..query("quokka")
+        })
+        .await;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(find(query("über CACHING")).await.len(), 1);
+
+        let future = chrono::Utc::now().timestamp_millis() + 86_400_000;
+        let none = find(ConversationSearch {
+            since_ms: Some(future),
+            ..query("quokka")
+        })
+        .await;
+        assert!(none.is_empty());
+        let all = find(ConversationSearch {
+            until_ms: Some(future),
+            ..query("quokka")
+        })
+        .await;
+        assert_eq!(all.len(), 3);
+        assert!(search_conversations_with(&pool, &project, &query("  "))
+            .await
+            .is_err());
+    }
+
     #[tokio::test]
     async fn projects_cannot_read_each_others_transcripts_forks_or_tasks() {
         let pool = pool().await;

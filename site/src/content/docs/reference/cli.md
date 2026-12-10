@@ -666,16 +666,25 @@ When did I change X: dated agent turns (prompt, outcome, files, commits) and git
 |---|---|---|---|
 | `query` | optional | — | File path, symbol name, or topic (required unless `--id`) |
 | `--since` | `YYYY-MM-DD` | — | Only entries on or after this date |
-| `--limit` | number | `20` | Max entries (1–50) |
+| `--until` | `YYYY-MM-DD` | — | Only entries on or before this date (the whole day counts) |
+| `--conversations` | flag | — | Search the requests and answers of every session of this project instead of turns and commits. Every word of the query must be in the entry, in any letter case; an entry holding the query word for word comes first, then newest first |
+| `--session` | string | — | With `--conversations`: only this session |
+| `--kind` | `user` \| `assistant` \| `tool` | — | With `--conversations`: only requests, answers, or tool entries |
+| `--limit` | number | `20` | Max entries (1–50; 1–100 with `--conversations`) |
 | `--id` | string | — | Show one turn memory with its full outcome |
 | `--depth` | `hot` \| `archive` \| `backup` | `hot` | `archive` includes demoted turns, graph diffs, and activity; `backup` searches like `hot`. Same as `ax_history` `depth` |
-| `--json` | flag | — | JSON output (`entries`, `count`) |
+| `--json` | flag | — | JSON output (`entries`, `count`; with `--conversations`: `hits`, `count`) |
 
 ```bash
 ax history review_language.rs
-ax history "review comment language" --since 2026-09-01
+ax history "review comment language" --since 2026-09-01 --until 2026-09-30
 ax history --id turn-1a2b3c4d5e6f7a8b
+ax history --conversations "late fees cents" --kind assistant
 ```
+
+A conversation hit names the date and time, the session, the entry kind and id, and about 240 characters around the match (`session`, `entry`, `kind`, `atMs`, `wordForWord`, `snippet` in JSON). `ax durable read --session <id>` gives the whole exchange. The search reads the conversations the agent hooks and `ax_durable` wrote for this project; a query takes at most 12 different words.
+
+![ax history --conversations: an answer found across sessions](/screenshots/cli-history-conversations.png)
 
 ### `ax capture-git`
 

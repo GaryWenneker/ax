@@ -2915,6 +2915,38 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
         Some(date) => Some(ax_memory::parse_since(date).ok_or("since must be YYYY-MM-DD")?),
         None => None,
     };
+    let until_ms = match params.get("until").and_then(|v| v.as_str()) {
+        Some(date) => Some(ax_memory::parse_until(date).ok_or("until must be YYYY-MM-DD")?),
+        None => None,
+    };
+    if params.get("conversations").and_then(Value::as_bool) == Some(true) {
+        let text = |key: &str| {
+            params
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .map(str::to_string)
+        };
+        let search = ax_usage::ConversationSearch {
+            query: query.to_string(),
+            // `session` names the caller's own chat on the remote server.
+            session: text("fromSession"),
+            kind: text("kind"),
+            since_ms,
+            until_ms,
+            limit: params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(20)
+                .clamp(1, 100) as usize,
+        };
+        let hits = ax_usage::search_conversations(ax.project_root(), &search).await?;
+        return Ok(json!({
+            "text": ax_usage::format_conversation_hits(&hits),
+            "count": hits.len(),
+            "hits": hits,
+        }));
+    }
     let limit = params
         .get("limit")
         .and_then(|v| v.as_u64())
@@ -2925,6 +2957,7 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let history_query = ax_memory::HistoryQuery {
         query: query.to_string(),
         since_ms,
+        until_ms,
         limit,
         archive: depth == ax_memory::Depth::Archive,
     };

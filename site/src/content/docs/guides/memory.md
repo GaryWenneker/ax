@@ -457,7 +457,8 @@ A turn that recorded no commit of its own shows **Commits after the turn** (`com
 - A **file path** matches exactly or by its end (`review_language.rs` finds `crates/ax-core/src/review_language.rs`). `git log` for that path adds the commits.
 - A **symbol name** resolves to the file it is defined in, then works like a path.
 - **Anything else** is a topic: turns that `ax_recall` finds and that share a word with it.
-- `since` (`--since`, `YYYY-MM-DD`) drops older entries. `id` (`--id`) shows one turn with its full outcome.
+- `since` (`--since`, `YYYY-MM-DD`) drops older entries and `until` (`--until`) newer ones. `id` (`--id`) shows one turn with its full outcome.
+- `conversations` (`--conversations`) searches what was asked and answered in every session of the project, word for word, and names the session of each hit. Use it when you remember the words of a chat but not which chat it was.
 
 When a prompt asks "wanneer heb ik…", "when did I…" or "what did I change…", preflight adds an `<ax_history_hint>` telling the agent to call `ax_history`.
 

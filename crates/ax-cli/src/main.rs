@@ -273,6 +273,26 @@ enum Commands {
         query: Option<String>,
         #[arg(long, help = "Only entries on or after this date (YYYY-MM-DD)")]
         since: Option<String>,
+        #[arg(long, help = "Only entries on or before this date (YYYY-MM-DD)")]
+        until: Option<String>,
+        #[arg(
+            long,
+            help = "Search the requests and answers of every session instead of turns and commits"
+        )]
+        conversations: bool,
+        #[arg(
+            long,
+            requires = "conversations",
+            help = "With --conversations: only this session"
+        )]
+        session: Option<String>,
+        #[arg(
+            long,
+            requires = "conversations",
+            value_parser = ["user", "assistant", "tool"],
+            help = "With --conversations: only requests (user), answers (assistant) or tool entries"
+        )]
+        kind: Option<String>,
         #[arg(long, help = "Max entries (default 20)")]
         limit: Option<u32>,
         #[arg(long, help = "Show one turn memory with its full outcome")]
@@ -2827,11 +2847,24 @@ async fn async_main() {
         Some(Commands::History {
             query,
             since,
+            until,
+            conversations,
+            session,
+            kind,
             limit,
             id,
             depth,
             json,
-        }) => commands::memory::run_history(query, since, limit, id, depth, json).await,
+        }) => {
+            let range = commands::memory::HistoryRange {
+                since,
+                until,
+                conversations,
+                session,
+                kind,
+            };
+            commands::memory::run_history(query, range, limit, id, depth, json).await
+        }
         Some(Commands::CaptureGit { limit, quiet, json }) => {
             commands::memory::run_capture_git(limit, quiet, json).await
         }

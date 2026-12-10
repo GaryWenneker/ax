@@ -112,7 +112,10 @@ pub use domain_log::{
     log_action, log_cli, log_domain_event, log_embed, log_lsp, log_memory, log_plugin, log_policy,
     log_share, log_ship, log_ship_ci, log_workspace,
 };
-pub use durable::{durable_project_apply, note_project_tool_if_open};
+pub use durable::{
+    durable_project_apply, format_conversation_hits, note_project_tool_if_open,
+    search_conversations, ConversationSearch,
+};
 pub use log_brand::{format_ax_mcp_trace, format_ax_tagged, AX_LOG_ICON};
 pub use mcp_audit::{
     audit_project, cursor_project_slug, find_cursor_transcripts, format_markdown_report,
