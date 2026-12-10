@@ -6,7 +6,7 @@ Creates:
 
 - an Artifact Registry **remote repository** `ghcr` (format Docker, custom upstream
   `https://ghcr.io`), because Cloud Run only pulls from Artifact Registry and Docker Hub. The
-  service image is `<region>-docker.pkg.dev/<project>/ghcr/garywenneker/ax-slim:2026.4.0-server`;
+  service image is `<region>-docker.pkg.dev/<project>/ghcr/garywenneker/ax-slim:2026.5.0-server`;
 - Secret Manager secrets `<name>-api-key` and `<name>-repo-url`, with versions from the
   sensitive variables;
 - a service account `<name>-run` that may read only those two secrets;

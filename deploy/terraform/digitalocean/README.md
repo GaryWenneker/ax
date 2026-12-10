@@ -5,7 +5,7 @@ Deployment Center: <https://getax.wenneker.io/deploy/>
 Creates one Droplet (Ubuntu 24.04, `s-1vcpu-2gb`, monitoring agent on), a tag, a cloud
 firewall attached through that tag (80/tcp, 443/tcp, 443/udp in; 22/tcp only from
 `ssh_source_cidrs`, empty by default; all outbound), and the SSH key for root. The shared
-cloud-init user data installs Podman, ax (`ghcr.io/garywenneker/ax-slim:2026.4.0-server`) and
+cloud-init user data installs Podman, ax (`ghcr.io/garywenneker/ax-slim:2026.5.0-server`) and
 Caddy. The checkout, the index and the memories live on a Podman volume on the Droplet disk.
 
 ```bash
