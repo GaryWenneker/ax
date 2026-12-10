@@ -176,8 +176,12 @@ mod with_admin {
             .unwrap();
         let stdout = child.stdout.take().unwrap();
         let _running = Running(child);
+        // Keep the reader open while ax admin runs: it prints a second line
+        // after the address, and a closed stdout ends ax (exit 141), which
+        // the next request would see as a reset connection.
+        let mut stdout = BufReader::new(stdout);
         let mut line = String::new();
-        BufReader::new(stdout).read_line(&mut line).unwrap();
+        stdout.read_line(&mut line).unwrap();
         let address = line
             .trim()
             .strip_prefix("ax admin is running at ")
