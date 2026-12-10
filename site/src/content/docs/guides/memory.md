@@ -161,7 +161,7 @@ ax-admin: Add memory ────────────────┼──�
 
 ### Ingest paths
 
-1. **Automatic — git commits.** Post-commit and post-merge hooks run `ax capture-git` after every commit. Non-trivial commit messages become `kind: git` archive memories linked to the files they touched. Preflight does not inject them. A commit that states a decision becomes a candidate until a second source or `--confirm` enables it. Trivial subjects (merges, bumps, WIPs, typos, formatting, anything under 12 characters) are skipped. IDs are derived from the commit hash (`git-{hash12}`) so re-running never duplicates.
+1. **Automatic — git commits.** Post-commit and post-merge hooks run `ax capture-git` after every commit. Non-trivial commit messages become `kind: git` archive memories linked to the files they touched. Below the message the memory holds the full commit id and its date, the agent turn that made the commit when the hooks recorded one (`Turn: turn-…`), and the changed files with their added and deleted lines (the first 20). A commit memory that an older build wrote with the message only gets these details on the next capture, unless you edited it. `ax recall <commit id> --depth archive` finds the commit memory, and `ax recall <commit id>` the turn that made it. Preflight does not inject them. A commit that states a decision becomes a candidate until a second source or `--confirm` enables it. Trivial subjects (merges, bumps, WIPs, typos, formatting, anything under 12 characters) are skipped. IDs are derived from the commit hash (`git-{hash12}`) so re-running never duplicates.
 
 2. **Automatic — agent turns.** In Cursor and Claude Code, every agent turn becomes a local `kind: turn` memory with the prompt, the agent's final reply (the outcome), and the files and commit subjects when it changed any. The request and the answer are also written to the session's conversation (`ax durable read`). Preflight gives related past turns back to the agent, and `ax_history` answers "when did I change X". See [Per-turn memories](#per-turn-memories).
 
@@ -423,7 +423,7 @@ You can also run `ax capture-git` manually to backfill history.
 
 | Moment | Cursor | Claude Code | What runs |
 |---|---|---|---|
-| Turn start | `beforeSubmitPrompt` | `UserPromptSubmit` | `ax turn-hook start` saves a snapshot in `.ax/turns/`: the prompt (first 300 characters, secrets redacted), `HEAD`, and a content hash of every dirty file (a file over 32 MiB is fingerprinted by its size and modification time instead of being read) |
+| Turn start | `beforeSubmitPrompt` | `UserPromptSubmit` | `ax turn-hook start` saves a snapshot in `.ax/turns/`: the prompt (first 4,000 characters, secrets redacted), `HEAD`, and a content hash of every dirty file (a file over 32 MiB is fingerprinted by its size and modification time instead of being read) |
 | Agent reply | `afterAgentResponse` | — | `ax turn-hook response` keeps the latest reply in the snapshot, secrets redacted |
 | Turn end | `stop` | `Stop` (inside `ax stop-hook`) | `ax turn-hook end` compares the tree with the snapshot and writes one memory. Claude Code's reply comes from `last_assistant_message` |
 

@@ -640,7 +640,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "fromSession": { "type": "string" },
                     "kind": { "type": "string", "description": "user, assistant" },
                     "limit": { "type": "number" },
-                    "id": { "type": "string", "description": "Turn memory id" },
+                    "id": { "type": "string", "description": "Turn id" },
                     "depth": { "type": "string", "enum": ["hot", "archive", "backup"] }
                 }
             }

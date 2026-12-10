@@ -254,8 +254,12 @@ pub async fn run_capture_git(limit: Option<u32>, quiet: bool, json: bool) -> Res
         );
     } else {
         println!(
-            "Git capture: {} commits scanned, {} new memories, {} already captured, {} trivial skipped.",
-            result.scanned, result.captured, result.skipped_existing, result.skipped_trivial
+            "Git capture: {} commits scanned, {} new memories, {} already captured ({} got details added), {} trivial skipped.",
+            result.scanned,
+            result.captured,
+            result.skipped_existing,
+            result.upgraded,
+            result.skipped_trivial
         );
     }
     Ok(())

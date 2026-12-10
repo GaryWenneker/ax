@@ -43,7 +43,8 @@ struct Snapshot {
     outcome: Option<String>,
 }
 
-const PROMPT_CHARS: usize = 300;
+/// A turn memory keeps this much of the request; the conversation keeps all of it.
+const PROMPT_CHARS: usize = 4_000;
 const OUTCOME_CHARS: usize = 20_000;
 const TITLE_CHARS: usize = 80;
 const MAX_COMMITS: &str = "50";
@@ -1314,16 +1315,16 @@ mod tests {
     }
 
     #[test]
-    fn prompt_is_cut_to_300_characters_and_title_to_80() {
+    fn prompt_is_cut_to_4000_characters_and_title_to_80() {
         let dir = repo();
         let root = dir.path();
-        let prompt = "word ".repeat(100);
+        let prompt = "word ".repeat(1000);
         start_turn(root, &input(&prompt, Some("g1"))).unwrap();
         write(root, "src/a.rs", "fn a() { 1 }\n");
         let record = turn_record(root, "conv-1", None).unwrap();
         assert_eq!(record.title.chars().count(), 80);
-        assert!(record.body.contains(&prompt[..300]));
-        assert!(!record.body.contains(&prompt[..301]));
+        assert!(record.body.contains(&prompt[..4000]));
+        assert!(!record.body.contains(&prompt[..4001]));
     }
 
     #[test]

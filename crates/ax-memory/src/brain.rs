@@ -624,7 +624,13 @@ pub async fn recall_explicit(
     // A memory that holds a whole phrase word for word is what was asked for:
     // it comes first, whatever the ranking of its separate words says.
     let phrase = request.query.trim();
-    if request.depth == Depth::Hot && phrase.chars().count() >= 12 && phrase.contains(' ') {
+    // A commit id is asked for word for word too: the turn and the commit memory name it.
+    let commit_id = (7..=40).contains(&phrase.len())
+        && phrase.chars().all(|c| c.is_ascii_hexdigit())
+        && phrase.chars().any(|c| c.is_ascii_digit());
+    if request.depth == Depth::Hot
+        && (commit_id || (phrase.chars().count() >= 12 && phrase.contains(' ')))
+    {
         let top = matches.iter().map(|m| m.score).fold(0.0_f64, f64::max);
         let mut first = Vec::new();
         let holding = store::ids_holding(pool, phrase, limit)
