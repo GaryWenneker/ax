@@ -1667,6 +1667,9 @@ mod workspace_tests {
         let root = dir.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q", "."]).await;
+        // Windows runners convert line endings on checkout (core.autocrlf);
+        // this test compares the bytes of the base commit.
+        git(&root, &["config", "core.autocrlf", "false"]).await;
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
         git(&root, &["add", "-A"]).await;
         git(&root, &["commit", "-q", "-m", "first"]).await;
