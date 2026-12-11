@@ -8,7 +8,7 @@ are the steps in the Railway dashboard. They have not been run.
 
 1. Open <https://railway.com/new> and choose **Empty project**, then **Create > Docker Image**
    (or **Deploy a Docker Image**), and enter
-   `ghcr.io/garywenneker/ax-slim:2026.9.0-server` (a pinned release; never a floating tag).
+   `ghcr.io/garywenneker/ax-slim:2026.10.0-server` (a pinned release; never a floating tag).
 2. In the service's **Variables** tab add:
 
    | Variable | Value |
@@ -39,4 +39,4 @@ are the steps in the Railway dashboard. They have not been run.
   and index.
 - No UDP discovery or replication: the headless image has neither.
 - ax-admin connects to the endpoint, but its management pages need an API key with the admin
-  grant, which `ax-serve-repo` in 2026.9.0 cannot issue.
+  grant, which `ax-serve-repo` in 2026.10.0 cannot issue.
