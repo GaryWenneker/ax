@@ -670,6 +670,31 @@ ax recall --file src/ledger.rs --json
 ax recall f9ab242fa34f66d9a0ccc1bc0b5eb203112671ba
 ```
 
+### `ax model list|check|pull|use|off|remove|status`
+
+The local embedding model for [semantic search](/guides/semantic-search/). Same code as the MCP tool `ax_neural_model` and the Semantic search section of AX Admin. Every subcommand takes `--json`.
+
+| Command | Description |
+|---|---|
+| `ax model list` | The models ax knows: size, languages, license, recommended, installed, on |
+| `ax model check [id]` | Whether the GitHub release and the Hugging Face fallback can be reached, or the error |
+| `ax model pull [id] [--from <folder>] [--use]` | Download (GitHub, Hugging Face as fallback) or copy from a folder; SHA-256 checked. `--use` turns semantic search on |
+| `ax model use <id>` | Turn semantic search on with an installed model |
+| `ax model off` | Turn semantic search off; the files stay |
+| `ax model remove <id>` | Delete a model |
+| `ax model status` | What semantic search does now |
+
+Without an id, `check` and `pull` use the recommended model, `multilingual-e5-small`. `AX_MODELS_DIR` moves the models folder (default `~/.ax/models`).
+
+![ax model list](/screenshots/cli-model-list.png)
+
+```bash
+ax model check
+ax model pull --use
+ax model pull multilingual-e5-small --from ~/Downloads/ax-models --use
+ax recall "wanneer onderzochten we database vergrendeling"
+```
+
 ### `ax history [query]`
 
 When did I change X: dated agent turns (prompt, outcome, files, commits) and git commits that touched a file, symbol, or topic, newest first. See [Memory](/guides/memory/#when-did-i-change-x).

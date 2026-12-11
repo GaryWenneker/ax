@@ -78,6 +78,7 @@ const SHOTS = [
     ],
   },
   { name: 'cli-status.png', title: 'ax status', steps: [{ args: ['status'] }] },
+  { name: 'cli-model-list.png', title: 'ax model list, ax model check', steps: [{ args: ['model', 'list'] }, { args: ['model', 'check'] }] },
   {
     name: 'cli-admin.png', title: 'ax admin',
     steps: [{ args: ['admin', 'version'] }, { args: ['admin', 'connections'] }, { args: ['admin', '--help'] }],
