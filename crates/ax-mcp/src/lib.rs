@@ -22,6 +22,7 @@ pub mod graph_view;
 pub mod invoke;
 pub mod links;
 pub mod liveness_watchdog;
+pub mod model_tool;
 pub mod neural_tool;
 pub mod offline_tool;
 #[cfg(feature = "orchestration")]

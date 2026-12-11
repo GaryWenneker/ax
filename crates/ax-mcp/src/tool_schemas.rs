@@ -742,6 +742,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             "description": "Promoted checksum for a model id. CLI: ax neural model-status",
             "inputSchema": { "type": "object", "properties": { "modelId": { "type": "string" } } }
         }),
+        crate::model_tool::schema(),
         json!({
             "name": "ax_neural_register",
             "description": "Register a model artifact by checksum. Registering does not promote. CLI: ax neural register",

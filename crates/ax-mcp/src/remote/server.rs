@@ -89,6 +89,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_tool_economics",
     "ax_budget",
     "ax_offline",
+    "ax_neural_model",
     "ax_optimization_advice",
     "ax_logs",
     "ax_policy_manage",
@@ -710,6 +711,11 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     }
     if name == "ax_memory_manage" {
         return write || !memory_manage_writes(args);
+    }
+    // Reading the model catalogue, reachability and progress is open like
+    // `ax_neural_status`; a download, import, use or remove is admin-only.
+    if name == "ax_neural_model" {
+        return !crate::model_tool::writes(args);
     }
     CONTEXT_TOOLS.contains(&name) || (write && WRITE_TOOLS.contains(&name))
 }
@@ -1821,6 +1827,7 @@ fn admin_read(name: &str, args: &Value) -> bool {
             !admin_call_mutates(name, args)
         }
         "ax_memory_manage" => !memory_manage_writes(args),
+        "ax_neural_model" => !crate::model_tool::writes(args),
         _ => READ_TOOLS.contains(&name),
     }
 }
@@ -1980,6 +1987,7 @@ fn client_tool_permitted(
         "ax_offline" => "memory:write",
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
         "ax_memory_manage" => "memory:read",
+        "ax_neural_model" if crate::model_tool::writes(args) => "admin:nodes",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
             "share:write"
         }

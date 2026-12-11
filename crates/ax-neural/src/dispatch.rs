@@ -149,16 +149,26 @@ pub async fn handle(
                 if let Some((spec, hits)) =
                     crate::semantic::memory::search(pool, text, limit).await?
                 {
+                    let mut rows = Vec::with_capacity(hits.len());
+                    for h in &hits {
+                        let title = ax_memory::store::get(pool, &h.id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|m| m.title);
+                        rows.push(json!({
+                            "entityKind": crate::semantic::memory::ENTITY_KIND,
+                            "entityId": h.id,
+                            "title": title,
+                            "modelId": spec.id,
+                            "score": h.score,
+                        }));
+                    }
                     return Ok(json!({
                         "enabled": true,
                         "semantic": true,
                         "model": spec.id,
-                        "hits": hits.iter().map(|h| json!({
-                            "entityKind": crate::semantic::memory::ENTITY_KIND,
-                            "entityId": h.id,
-                            "modelId": spec.id,
-                            "score": h.score,
-                        })).collect::<Vec<_>>(),
+                        "hits": rows,
                         "scannedMemoryColumn": false
                     }));
                 }

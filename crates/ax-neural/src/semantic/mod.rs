@@ -109,7 +109,7 @@ static CATALOG: [ModelSpec; 2] = [
         dims: 384,
         query_prefix: "query: ",
         passage_prefix: "passage: ",
-        min_score: 0.78,
+        min_score: 0.76,
         files: [
             ModelFile {
                 role: FileRole::Model,

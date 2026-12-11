@@ -57,11 +57,9 @@ impl Progress {
         }
     }
     pub fn percent(&self) -> u32 {
-        if self.total == 0 {
-            0
-        } else {
-            ((self.bytes.min(self.total) * 100) / self.total) as u32
-        }
+        (self.bytes.min(self.total) * 100)
+            .checked_div(self.total)
+            .unwrap_or(0) as u32
     }
     pub fn running(&self) -> bool {
         matches!(self.phase, Phase::Downloading | Phase::Verifying)
@@ -164,9 +162,9 @@ pub async fn check(id: &str) -> Result<Value, String> {
     Ok(json!({ "model": spec.id, "reachable": any, "sources": out }))
 }
 
-/// Starts a background pull and returns at once. A pull of the same model already running
-/// is not started twice.
-pub fn start_pull(id: &str) -> Result<Progress, String> {
+/// Starts a background pull and returns at once; with `use_after` the model is turned on
+/// when it is in place. A pull of the same model already running is not started twice.
+pub fn start_pull(id: &str, use_after: bool) -> Result<Progress, String> {
     let spec = spec(id)?;
     if let Some(p) = progress(spec.id).filter(Progress::running) {
         return Ok(p);
@@ -176,7 +174,9 @@ pub fn start_pull(id: &str) -> Result<Progress, String> {
     let handle = tokio::runtime::Handle::try_current()
         .map_err(|_| "no async runtime for a background download".to_string())?;
     handle.spawn(async move {
-        let _ = pull(spec.id, |_| {}).await;
+        if pull(spec.id, |_| {}).await.is_ok() && use_after {
+            let _ = super::use_model(spec.id);
+        }
     });
     Ok(first)
 }
