@@ -25,7 +25,7 @@ param name string = 'ax-mcp'
 param location string = resourceGroup().location
 
 @description('Published ax release; the image is ghcr.io/garywenneker/ax-slim:<axVersion>-server.')
-param axVersion string = '2026.6.0'
+param axVersion string = '2026.7.0'
 
 @description('Git URL of the repository to serve. May carry a read token for a private repository.')
 @secure()
