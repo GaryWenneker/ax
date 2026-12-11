@@ -93,7 +93,7 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
         "ax_sessions" => matches!(action, None | Some("list" | "get" | "context")),
         "ax_session" => matches!(action, None | Some("get")),
         "ax_durable" => matches!(action, Some("read" | "search" | "doc_get")),
-        "ax_memory_manage" => matches!(action, Some("list" | "get")),
+        "ax_memory_manage" => matches!(action, Some("list" | "get" | "cleanup")),
         "ax_specs" => matches!(action, None | Some("list" | "get" | "plan")),
         "ax_budget" => matches!(action, None | Some("check")),
         "ax_offline" => matches!(

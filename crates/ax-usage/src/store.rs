@@ -357,9 +357,14 @@ pub fn usage_db_path() -> PathBuf {
 /// builds; any change to the DDL changes it and the schema runs again.
 fn schema_fingerprint() -> i32 {
     let mut hash: u32 = 0x811c_9dc5;
-    let parts = [SCHEMA, PRICING_SCHEMA, MIGRATION_DROP_TOKEN_USAGE]
-        .into_iter()
-        .chain(MIGRATION_ADD_COLUMNS.iter().copied());
+    let parts = [
+        SCHEMA,
+        PRICING_SCHEMA,
+        crate::history_use::HISTORY_USE_SCHEMA,
+        MIGRATION_DROP_TOKEN_USAGE,
+    ]
+    .into_iter()
+    .chain(MIGRATION_ADD_COLUMNS.iter().copied());
     for part in parts {
         for byte in part.bytes().chain(std::iter::once(0)) {
             hash ^= u32::from(byte);
@@ -506,6 +511,16 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
             .execute(&pool)
             .await
             .map_err(|e| AxError::Database(DatabaseError::new(format!("pricing schema: {e}"))))?;
+    }
+
+    for stmt in crate::history_use::HISTORY_USE_SCHEMA
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sqlx::query(stmt).execute(&pool).await.map_err(|e| {
+            AxError::Database(DatabaseError::new(format!("history use schema: {e}")))
+        })?;
     }
 
     for stmt in MIGRATION_ADD_COLUMNS {
