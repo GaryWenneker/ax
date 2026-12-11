@@ -120,7 +120,7 @@ The installers ask the GitHub API which release is newest. A company proxy can b
 When neither can be read either, name the release yourself:
 
 ```powershell
-$env:AX_VERSION = 'v2026.1.0'; irm https://getax.wenneker.io/install-admin.ps1 | iex
+$env:AX_VERSION = 'v2026.1.0'; irm https://getax.wenneker.io/install-slim.ps1 | iex
 ```
 
 ```bash
@@ -138,20 +138,19 @@ $ExecutionContext.SessionState.LanguageMode
 Get-ExecutionPolicy -List
 ```
 
-[A managed Windows computer](/guides/headless-ax/#a-managed-windows-computer) shows how to run the downloaded script file, and how to install `ax` by hand with built-in cmdlets, checked against `SHA256SUMS`; [the same for ax-admin](/guides/remote-admin/#a-managed-windows-computer).
+[A managed Windows computer](/guides/headless-ax/#a-managed-windows-computer) shows how to run the downloaded script file, and how to install `ax` by hand with built-in cmdlets, checked against `SHA256SUMS`. The visual interface needs no install of its own: run [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax).
 
 ## Windows: "Access is denied" during install
 
-`install-slim.ps1` and `install-admin.ps1` run the downloaded program once (`version`) before they replace the installed one. They do that inside their install folder (`%LOCALAPPDATA%\ax-slim` or `%LOCALAPPDATA%\ax-admin`), not in `%TEMP%`, because device policy on managed computers (AppLocker, App Control for Business, attack surface reduction rules or the antivirus) often blocks programs in the temp folder.
+`install-slim.ps1` runs the downloaded program once (`version`) before it replaces the installed one. It does that inside its install folder (`%LOCALAPPDATA%\ax-slim`), not in `%TEMP%`, because device policy on managed computers (AppLocker, App Control for Business, attack surface reduction rules or the antivirus) often blocks programs in the temp folder.
 
 When Windows still answers "Access is denied", that policy also covers the install folder. Ask your IT department to allow the program, or install it to a folder where programs may run:
 
 ```powershell
-$env:AX_ADMIN_INSTALL_DIR = 'C:\Tools\ax-admin'; irm https://getax.wenneker.io/install-admin.ps1 | iex
 $env:AX_SLIM_INSTALL_DIR = 'C:\Tools\ax'; irm https://getax.wenneker.io/install-slim.ps1 | iex
 ```
 
-The installed program is left as it was when the check fails.
+The installed program is left as it was when the check fails. For the separate `ax-admin` program, see [Separate ax-admin program (optional)](/guides/remote-admin/#separate-ax-admin-program-optional).
 
 ### "Access is denied" after an upgrade that worked
 
@@ -165,9 +164,9 @@ Wait a few minutes and start `ax` again first. A security scan can hold a new pr
 $env:AX_ROLLBACK = '1'; irm https://getax.wenneker.io/install-slim.ps1 | iex
 ```
 
-The same command swaps the two programs again, for when the new ax is allowed. If it answers that there is no previous ax, that install was made by an installer from before this, or it was a first install: install the release that worked by name, for example `$env:AX_VERSION = 'v2026.5.0'; irm https://getax.wenneker.io/install-slim.ps1 | iex`. See [Back to the previous ax](/guides/headless-ax/#back-to-the-previous-ax). `install-admin.ps1` keeps no previous program yet.
+The same command swaps the two programs again, for when the new ax is allowed. If it answers that there is no previous ax, that install was made by an installer from before this, or it was a first install: install the release that worked by name, for example `$env:AX_VERSION = 'v2026.5.0'; irm https://getax.wenneker.io/install-slim.ps1 | iex`. See [Back to the previous ax](/guides/headless-ax/#back-to-the-previous-ax).
 
-When `ax.exe` runs and only `ax-admin.exe` is refused, also after you put it in the folder where `ax.exe` works, policy allows programs one by one and `ax-admin.exe` is not on its list. Start the interface from ax instead; it needs no second program:
+When `ax.exe` runs and the separate `ax-admin.exe` is refused, policy allows programs one by one and `ax-admin.exe` is not on its list. Start the interface from ax instead; it needs no second program:
 
 ```powershell
 ax admin
@@ -263,7 +262,7 @@ irm https://getax.wenneker.io/install-slim.ps1 | iex
 
 In the full ax, `ax upgrade` also installs headless ax in place of the running binary. The program folders of the full ax stay until you run the installer once.
 
-Project data in each project's `.ax/` directory and user data in `~/.ax/` stay as they are. For the visual interface, install [`ax-admin`](/guides/remote-admin/#install); see [Headless ax and ax-admin](/guides/phase-out/) for what replaces each Command Center page.
+Project data in each project's `.ax/` directory and user data in `~/.ax/` stay as they are. For the visual interface, run [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax); see [Headless ax and ax-admin](/guides/phase-out/) for what replaces each Command Center page.
 
 ### Still stuck?
 
@@ -283,7 +282,7 @@ curl -fsSL https://getax.wenneker.io/install-slim.sh | sh
 irm https://getax.wenneker.io/install-slim.ps1 | iex
 ```
 
-Reinstall `ax-admin` with its own installer; see [ax-admin](/guides/remote-admin/#install).
+The visual interface comes with ax: run `ax admin`. For the separate `ax-admin` program, see [Separate ax-admin program (optional)](/guides/remote-admin/#separate-ax-admin-program-optional).
 
 ## Sharing one checkout between Windows and WSL
 

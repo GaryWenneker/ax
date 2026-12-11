@@ -3,7 +3,7 @@ title: Headless ax
 description: Install or build headless ax, the CLI and MCP server without a built-in interface, on Linux, macOS, Windows and WSL2, and in sandboxes and containers.
 ---
 
-Headless ax is ax: the CLI and the MCP server, without a built-in interface. It runs on Linux, macOS and Windows, in WSL2 and in containers, including places with no screen and no browser: a server, a Vercel Sandbox, an Azure Container Apps job, a CI runner. Its interface is [ax-admin](/guides/remote-admin/), a separate application on your own computer.
+Headless ax is ax: the CLI and the MCP server, without a built-in interface. It runs on Linux, macOS and Windows, in WSL2 and in containers, including places with no screen and no browser: a server, a Vercel Sandbox, an Azure Container Apps job, a CI runner. Its interface is [ax-admin](/guides/remote-admin/): run `ax admin` on your own computer.
 
 :::note[The only ax that is released]
 The full ax is no longer released. Headless ax is ax on Linux, macOS, Windows and WSL2 and in containers, with [ax-admin](/guides/remote-admin/) as the only visual interface. See [Headless ax and ax-admin](/guides/phase-out/).
@@ -155,7 +155,7 @@ To install a specific release instead of the newest, use `https://github.com/Gar
 
 When `& "$dir\bin\ax.exe" version` answers "Access is denied" or "This program is blocked by group policy", application control covers that folder too. Set `AX_SLIM_INSTALL_DIR` (or `$dir` in the steps above) to a folder where programs may run, or ask your IT department to allow `ax.exe`. The program has no Authenticode signature, so a publisher rule cannot allow it; a file hash rule or a path rule can. The SHA-256 of `ax.exe` changes with every release. See also [Troubleshooting](/troubleshooting/#windows-access-is-denied-during-install).
 
-`ax-admin` installs the same way; see [ax-admin on a managed Windows computer](/guides/remote-admin/#a-managed-windows-computer). When policy allows `ax.exe` and refuses `ax-admin.exe`, start the interface from ax itself with [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax): it is the same interface, and there is no second program to allow. ax downloads the pages of the interface on the first start, as files for the browser and not as a program.
+The visual interface needs no second program: start it from ax itself with [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax). There is only `ax.exe` to allow. ax downloads the pages of the interface on the first start, as files for the browser and not as a program.
 
 ##### Back to the previous ax
 
@@ -545,13 +545,13 @@ Clients connect to `https://<your domain>/projects/project/mcp` with `Authorizat
 
 ## An interface for headless ax
 
-[ax-admin](/guides/remote-admin/) is the interface of headless ax, and the only visual interface of Ax. It is a separate application that runs on your own computer and manages the environment through `ax mcp remote serve`. Install it there, not in the container:
+[ax-admin](/guides/remote-admin/) is the interface of headless ax, and the only visual interface of Ax. It runs on your own computer and manages the environment through `ax mcp remote serve`. Start it with headless ax on your own computer, not in the container:
 
 ```bash
-curl -fsSL https://getax.wenneker.io/install-admin.sh | sh
+ax admin
 ```
 
-It runs on Windows, macOS and Linux; on Windows use `install-admin.ps1` (see [Install](/guides/remote-admin/#install)). It connects to a hosted server from the section above with that server's address and `AX_API_KEY`. Its pages cover status, search, nodes, explore, insights, rules, skills, memory and sessions. To re-index, sync and read the MCP call log from it, the key needs the [admin grant](/guides/remote-mcp/#admin-access) in the server's remote MCP configuration; the configuration that `ax-serve-repo` writes does not grant it.
+The first start downloads the pages of the interface. It runs on Windows, macOS and Linux (see [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax)). It connects to a hosted server from the section above with that server's address and `AX_API_KEY`. Its pages cover status, search, nodes, explore, insights, rules, skills, memory and sessions. To re-index, sync and read the MCP call log from it, the key needs the [admin grant](/guides/remote-mcp/#admin-access) in the server's remote MCP configuration; the configuration that `ax-serve-repo` writes does not grant it.
 
 ## Limits
 

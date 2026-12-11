@@ -1,14 +1,16 @@
 ---
 title: ax-admin
-description: The visual interface of Ax. A separate application that looks after any Ax, including headless ax, through its remote MCP endpoint.
+description: The visual interface of Ax. Start it with ax admin from headless ax. It looks after any Ax, including headless ax, through its remote MCP endpoint.
 ---
 
-`ax-admin` is the interface of Ax. `ax` itself is headless: the CLI and the MCP server. `ax-admin` is the application you open to look at an Ax and to look after it: status, search, symbols, insights, rules, skills, memory, sessions, usage and the MCP call log.
+ax-admin is the interface of Ax. `ax` itself is headless: the CLI and the MCP server. ax-admin is what you open to look at an Ax and to look after it: status, search, symbols, insights, rules, skills, memory, sessions, usage and the MCP call log.
 
-It is a separate application. It runs on your own computer and connects to an Ax through that Ax's [remote MCP](/guides/remote-mcp/) address, wherever it runs: in a container, in a sandbox, on a server or on another computer. It is not part of `ax` and does not need `ax` installed. One `ax-admin` can hold connections to several environments.
+You get it with `ax admin`. Headless ax downloads the interface the first time and serves it on your own computer. There is nothing else to install.
+
+The interface runs on your own computer and connects to an Ax through that Ax's [remote MCP](/guides/remote-mcp/) address, wherever it runs: in a container, in a sandbox, on a server or on another computer. One ax-admin can hold connections to several environments.
 
 :::note[Direction]
-`ax-admin` becomes the only visual interface of Ax. The Command Center (`ax web`) and the desktop client are being phased out together with the full ax. `ax-admin` works the same against the [headless ax](/guides/headless-ax/) and against a full ax. See [Headless ax and ax-admin](/guides/phase-out/) for what moves where.
+ax-admin is the only visual interface of Ax. The Command Center (`ax web`) and the desktop client are being phased out together with the full ax. ax-admin works the same against the [headless ax](/guides/headless-ax/) and against a full ax. See [Headless ax and ax-admin](/guides/phase-out/) for what moves where.
 :::
 
 ![ax-admin connected to a headless Ax, with sync and rebuild index](/screenshots/ax-admin-operations.png)
@@ -16,124 +18,54 @@ It is a separate application. It runs on your own computer and connects to an Ax
 ## How it connects
 
 ```text
-browser (this computer only)  ->  ax-admin  ->  HTTPS  ->  ax mcp remote serve
+browser (this computer only)  ->  ax admin  ->  HTTPS  ->  ax mcp remote serve
                                                            /projects/<id>/mcp
 ```
 
-- The only thing `ax-admin` talks to is the environment's [remote MCP](/guides/remote-mcp/) address. It uses no `ax web` API, no replication API and no local `.ax` database.
-- The `ax-admin` process makes the calls, not the browser page. The server therefore needs no CORS setting and no `allowed_origins` entry.
+- The only thing ax-admin talks to is the environment's [remote MCP](/guides/remote-mcp/) address. It uses no `ax web` API, no replication API and no local `.ax` database.
+- The `ax admin` process makes the calls, not the browser page. The server therefore needs no CORS setting and no `allowed_origins` entry.
 - The interface is served on `127.0.0.1` only. There is no option to bind another address.
-- Pages follow the tools the connected server offers. An Ax without a tool simply shows fewer pages, so one `ax-admin` works with different Ax versions.
+- Pages follow the tools the connected server offers. An Ax without a tool simply shows fewer pages, so one ax-admin works with different Ax versions.
 
 ## Install
 
-macOS and Linux:
+[Install headless ax](/getting-started/installation/). Then start the interface:
 
 ```bash
-curl -fsSL https://getax.wenneker.io/install-admin.sh | sh
+ax admin
 ```
 
-Windows (PowerShell):
+That is all. The first start downloads the pages of the interface, about 0.8 MB, and later starts need no network. See [`ax admin` in headless ax](#ax-admin-in-headless-ax) for the options, the download and a computer without internet.
 
-```powershell
-irm https://getax.wenneker.io/install-admin.ps1 | iex
-```
+### Separate ax-admin program (optional)
 
-Homebrew (macOS and Linux):
+The interface also exists as a separate program, `ax-admin`. Use it only on a computer that has no `ax`. It holds the same pages, takes the same options and uses the same saved connections, and it downloads nothing on first start.
 
-```bash
-brew install garywenneker/ax/ax-admin
-```
+- **Release archives.** Every release on [GitHub Releases](https://github.com/GaryWenneker/ax/releases) has one `ax-admin` archive per platform, next to the headless ax archives and listed in the same `SHA256SUMS`: `ax-admin-<os>-<cpu>.tar.gz` for `darwin` and `linux`, and `ax-admin-win32-<cpu>.zip` for Windows, with `x64` or `arm64` as the CPU. For example `https://github.com/GaryWenneker/ax/releases/latest/download/ax-admin-linux-x64.tar.gz`. Check the archive against `SHA256SUMS`, unpack it and put `ax-admin` on your `PATH`. See [Signatures and privacy](/reference/code-signing/).
+- **Homebrew** (macOS and Linux): `brew install garywenneker/ax/ax-admin`. Upgrade with `brew upgrade`, remove with `brew uninstall ax-admin`.
+- **Chocolatey** (Windows): `choco install ax-admin -y`. Upgrade with `choco upgrade ax-admin -y`, remove with `choco uninstall ax-admin -y`.
 
-Chocolatey (Windows):
-
-```powershell
-choco install ax-admin -y
-```
-
-Homebrew and Chocolatey install the same release archive in their own folders. Upgrade with `brew upgrade` or `choco upgrade ax-admin -y`; `brew uninstall ax-admin` or `choco uninstall ax-admin -y` removes it. Use one way to install per computer.
-
-The installer puts one binary, `ax-admin`, in `/usr/local/bin` (as root) or `~/.local/bin`, and on Windows in `%LOCALAPPDATA%\ax-admin\bin`. It verifies the download against the release's `SHA256SUMS`. It never installs, replaces or removes `ax`.
-
-Options for `install-admin.sh`: `--version vX.Y.Z`, `--bin-dir DIR` and `--uninstall`. For `install-admin.ps1`: `-Version vX.Y.Z` and `-Uninstall`. Run the installer again to upgrade. Uninstalling removes the binary and leaves saved connections and keys in place.
-
-### A managed Windows computer
-
-`install-admin.ps1` needs no administrator rights: it writes under `%LOCALAPPDATA%\ax-admin` and to the `PATH` of your own account, checks the download against `SHA256SUMS`, and runs the new `ax-admin.exe` once inside the install folder before it replaces the installed one. It finds the newest version without the GitHub API when a proxy blocks that. The hosts it needs, running it when `irm … | iex` is not allowed, and what device policy can block are the same as for headless ax; see [A managed Windows computer](/guides/headless-ax/#a-managed-windows-computer).
-
-When the `PATH` of your account cannot be changed, the installer says so and prints the full path; start `ax-admin` by that path, or add `%LOCALAPPDATA%\ax-admin\bin` yourself under **Edit environment variables for your account**.
-
-When PowerShell runs in constrained language mode and the installer stops, install by hand with built-in cmdlets:
-
-```powershell
-$base = 'https://github.com/GaryWenneker/ax/releases/latest/download'
-$asset = 'ax-admin-win32-x64'         # ax-admin-win32-arm64 on an arm64 computer
-$dir = "$env:LOCALAPPDATA\ax-admin"
-New-Item -ItemType Directory -Force "$dir\bin", "$dir\download" | Out-Null
-Invoke-WebRequest "$base/$asset.zip" -OutFile "$dir\download\$asset.zip" -UseBasicParsing
-Invoke-WebRequest "$base/SHA256SUMS" -OutFile "$dir\download\SHA256SUMS" -UseBasicParsing
-Get-FileHash "$dir\download\$asset.zip" -Algorithm SHA256
-Select-String -Path "$dir\download\SHA256SUMS" -Pattern "$asset.zip"
-```
-
-Continue only when the two hashes are equal:
-
-```powershell
-Expand-Archive "$dir\download\$asset.zip" -DestinationPath "$dir\download" -Force
-Copy-Item "$dir\download\$asset\ax-admin.exe" "$dir\bin\ax-admin.exe" -Force
-& "$dir\bin\ax-admin.exe" version
-```
-
-Close a running `ax-admin` before you upgrade this way. Saved connections (`%USERPROFILE%\.ax-admin`) and keys (Windows Credential Manager) stay.
-
-When device policy lets `ax.exe` run and refuses `ax-admin.exe` ("Access is denied" when it starts, also from a folder where `ax.exe` works), you do not need the separate program: start the same interface from ax with [`ax admin`](#ax-admin-in-headless-ax).
-
-### Download without the installer
-
-Every release publishes one `ax-admin` archive per platform on [GitHub Releases](https://github.com/GaryWenneker/ax/releases), next to the headless ax archives (`ax-slim-…`) and listed in the same `SHA256SUMS`. The installers pick the newest release that has the archive for your platform.
-
-| Platform | File |
-|---|---|
-| Windows x64 | `ax-admin-win32-x64.zip` |
-| Windows arm64 | `ax-admin-win32-arm64.zip` |
-| macOS Apple Silicon | `ax-admin-darwin-arm64.tar.gz` |
-| macOS Intel | `ax-admin-darwin-x64.tar.gz` |
-| Linux x64 | `ax-admin-linux-x64.tar.gz` |
-| Linux arm64 | `ax-admin-linux-arm64.tar.gz` |
-
-The newest one is always at this address (replace the file name):
-
-```text
-https://github.com/GaryWenneker/ax/releases/latest/download/ax-admin-linux-x64.tar.gz
-```
-
-Each archive holds one folder with the `ax-admin` program (`ax-admin.exe` on Windows). Check the download against `SHA256SUMS` of the same release, or its build provenance with `gh attestation verify <archive> --repo GaryWenneker/ax` (see [Check where an archive was built](/getting-started/installation/#check-where-an-archive-was-built)), unpack it and put the program in a folder on your `PATH`. Every archive also has a Sigstore signature; see [Signatures and privacy](/reference/code-signing/). macOS may ask you to confirm the first start of a program downloaded with a browser.
-
-To build from source instead (Node.js and Rust required):
-
-```bash
-cargo build --release -p ax-admin
-```
+Start it with `ax-admin` instead of `ax admin`. An `ax-admin` you installed earlier with its install script keeps working; run that script again to upgrade it, or with `--uninstall` (PowerShell: `-Uninstall`) to remove it. Saved connections and keys stay.
 
 ## Start
 
 ```bash
-ax-admin
+ax admin
 ```
 
 This serves the interface on `http://127.0.0.1:7080/` and opens your browser. Use another port, or do not open the browser:
 
 ```bash
-ax-admin --port 0 --no-open
+ax admin --port 0 --no-open
 ```
 
-Port `0` picks a free port; the address is printed. Stop the application with Ctrl+C.
+Port `0` picks a free port; the address is printed. Stop it with Ctrl+C.
 
-While it runs, ax-admin keeps the computer awake: it does not sleep and the screen does not lock through idleness, so the work it shows goes on. On macOS this is `caffeinate`, on Windows `SetThreadExecutionState`, on Linux `systemd-inhibit`. The hold ends when ax-admin stops, also after a crash. Pass `--allow-sleep`, or set `AX_ADMIN_ALLOW_SLEEP=1`, to let the computer sleep as usual. `ax admin` does the same.
+While it runs, `ax admin` keeps the computer awake: it does not sleep and the screen does not lock through idleness, so the work it shows goes on. On macOS this is `caffeinate`, on Windows `SetThreadExecutionState`, on Linux `systemd-inhibit`. The hold ends when `ax admin` stops, also after a crash. Pass `--allow-sleep`, or set `AX_ADMIN_ALLOW_SLEEP=1`, to let the computer sleep as usual. The separate `ax-admin` does the same.
 
 ### `ax admin` in headless ax
 
-Headless ax serves the same interface itself:
+`ax admin` is the ax-admin server inside the `ax` program:
 
 ```bash
 ax admin
@@ -147,16 +79,11 @@ ax admin --port 0 --no-open
 ax admin connections
 ```
 
-`ax admin` is the ax-admin server inside the `ax` program: the same pages, the same options (`--port`, `--no-open`, `--verbose`), the same saved connections (`~/.ax-admin`, or `AX_ADMIN_HOME`) and the same key store. A connection you saved with one is there in the other. It serves on `127.0.0.1` only, and it reaches an Ax through its remote MCP address like the separate program does; it reads no project on the computer it runs on.
+It has the options `--port`, `--no-open` and `--verbose`, and keeps saved connections in `~/.ax-admin` (or `AX_ADMIN_HOME`) with keys in the key store of the computer. The [separate program](#separate-ax-admin-program-optional) uses the same folder and key store, so a connection you saved with one is there in the other. It serves on `127.0.0.1` only, and it reaches an Ax through its remote MCP address; it reads no project on the computer it runs on.
 
 ![ax admin in a terminal: the version, the saved connections and the options](/screenshots/cli-admin.png)
 
-Use it when:
-
-- a managed Windows computer allows `ax.exe` and refuses a second program. Application control (AppLocker, App Control for Business) decides per program, so an allowed `ax.exe` does not make `ax-admin.exe` allowed. With `ax admin` there is one program to allow;
-- you already have headless ax and do not want a second install.
-
-Use the separate `ax-admin` on a computer that has no `ax`, or where you want the interface without the CLI.
+On a managed Windows computer there is one program to allow: application control (AppLocker, App Control for Business) decides per program, and `ax admin` needs nothing besides `ax.exe`.
 
 ![The ax-admin interface served by ax admin, connected to a headless Ax](/screenshots/ax-admin-in-ax.png)
 
@@ -221,13 +148,13 @@ An operation you start from `ax-admin` (sync, rebuild, reload policy, saving a m
 `ax-admin` keeps its own diagnostics on standard error and never in Ax. By default it reports warnings and errors only. Turn on debug output while troubleshooting:
 
 ```bash
-ax-admin --verbose
+ax admin --verbose
 ```
 
 `AX_ADMIN_LOG` takes a full filter and wins over `--verbose`:
 
 ```bash
-AX_ADMIN_LOG=ax_admin=trace ax-admin
+AX_ADMIN_LOG=ax_admin=trace ax admin
 ```
 
 Calls ax-admin made before this behaviour existed stay in the call log. Ax stored no client name with them, so they cannot be told apart from an agent's calls and are not removed.
@@ -294,7 +221,7 @@ Saved connections stay saved across restarts: names and addresses in `~/.ax-admi
 List the saved connections from a terminal (names and addresses only):
 
 ```bash
-ax-admin connections
+ax admin connections
 ```
 
 ## Where credentials are kept

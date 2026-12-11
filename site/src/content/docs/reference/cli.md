@@ -7,7 +7,7 @@ Run `ax <command> --help` for the same information from the installed binary. Gl
 
 The MCP server (`ax serve --mcp`) is started by your agent — you do not run it manually. See [MCP Server](/reference/mcp-server/).
 
-This page describes the CLI of the headless ax: the CLI and the MCP server, without a built-in interface. The visual interface is [`ax-admin`](#ax-admin), a separate program.
+This page describes the CLI of the headless ax: the CLI and the MCP server, without a built-in interface. The visual interface comes with it: run [`ax admin`](#ax-admin).
 
 ## Which build has which command
 
@@ -1658,7 +1658,7 @@ ax neural export --out neural-feedback.json
 
 Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
-For a visual interface next to headless ax, use [`ax-admin`](#ax-admin), or [`ax admin`](#ax-admin-in-headless-ax) from headless ax itself.
+For a visual interface next to headless ax, run [`ax admin`](#ax-admin).
 
 ### `ax web [path]`
 
@@ -2679,38 +2679,9 @@ ax upgrade
 ax upgrade --local
 ```
 
-## `ax-admin`
+## `ax admin`
 
-`ax-admin` is a separate program with its own installer. It manages a remote Ax through that environment's remote MCP address and serves its interface on this computer only. See the [ax-admin guide](/guides/remote-admin/).
-
-```bash
-ax-admin
-```
-
-```bash
-ax-admin --port 0 --no-open
-```
-
-```bash
-ax-admin connections
-```
-
-```bash
-ax-admin version
-```
-
-| Option or command | Meaning |
-|---|---|
-| `--port N` | Loopback port for the interface (default 7080; `0` picks a free port and prints it) |
-| `--no-open` | Do not open the browser |
-| `connections` | List saved connections: name, address and kind of credential. Never keys |
-| `version` | Print the version |
-
-`AX_ADMIN_HOME` selects the folder that holds `connections.json` (default `~/.ax-admin`).
-
-### `ax admin` (in headless ax)
-
-The same interface, served by headless ax itself: for a computer that has `ax` and may not run, or does not need, the separate program. A headless build made without the `admin` feature does not have the command. See [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax).
+The visual interface, ax-admin, served by headless ax itself. It manages a remote Ax through that environment's remote MCP address and serves its interface on this computer only. There is nothing else to install. A headless build made without the `admin` feature does not have the command. See [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax).
 
 ```bash
 ax admin
@@ -2720,15 +2691,26 @@ ax admin
 ax admin --port 0 --no-open
 ```
 
+```bash
+ax admin connections
+```
+
+```bash
+ax admin version
+```
+
+![ax admin in a terminal: the version, the saved connections and the options](/screenshots/cli-admin.png)
+
 | Option or command | Meaning |
 |---|---|
 | `--port N` | Loopback port for the interface (default 7080; `0` picks a free port and prints it) |
 | `--no-open` | Do not open the browser |
+| `--allow-sleep` | Let the computer sleep as usual while the interface runs (also `AX_ADMIN_ALLOW_SLEEP=1`) |
 | `--verbose` | Log the interface's own debug diagnostics to standard error (default: warnings and errors). `AX_ADMIN_LOG` takes a full filter |
 | `ax admin connections` | List saved connections: name, address and kind of credential. Never keys |
 | `ax admin version` | Print the version of the interface in this `ax`, and the SHA-256 of the interface archive it was built for |
 
-It uses the same `AX_ADMIN_HOME` folder and the same key store as `ax-admin`.
+`AX_ADMIN_HOME` selects the folder that holds `connections.json` (default `~/.ax-admin`).
 
 ax holds the server and not the pages. On the first start `ax admin` downloads `ax-admin-ui.tar.gz` of its own version from the GitHub release, checks its SHA-256 against the one fixed in the program, and keeps the pages in `ui/<version>/` under `AX_ADMIN_HOME`. Later starts need no network.
 
@@ -2740,6 +2722,10 @@ ax holds the server and not the pages. On the first start `ax admin` downloads `
 ```bash
 AX_ADMIN_UI_DIR=~/ax-admin-ui ax admin --port 0 --no-open
 ```
+
+### Separate `ax-admin` program (optional)
+
+For a computer without `ax`, the same interface exists as a separate program, `ax-admin`. It takes the same options and commands (`ax-admin`, `ax-admin connections`, `ax-admin version`), uses the same `AX_ADMIN_HOME` folder and key store, and holds its pages itself. See [Separate ax-admin program (optional)](/guides/remote-admin/#separate-ax-admin-program-optional) for where to get it.
 
 ## `ax server sync`, `apply` and `run`
 

@@ -1,9 +1,9 @@
 ---
 title: Installation
-description: Install headless ax on Linux, macOS, Windows and WSL2 and ax-admin on Windows, macOS and Linux; then run ax install and ax init in your project.
+description: Install headless ax on Linux, macOS, Windows and WSL2, then run ax install and ax init in your project. Run ax admin for the visual interface.
 ---
 
-Ax is two programs. `ax` is headless: the CLI and the MCP server. `ax-admin` is the visual interface, a separate application with its own installer. Each installer downloads a published binary for your operating system and CPU. You do not clone the repository or build ax for this.
+You install one program, `ax`. It is headless: the CLI and the MCP server. The visual interface comes with it: run `ax admin`. The installer downloads a published binary for your operating system and CPU. You do not clone the repository or build ax for this.
 
 ax is a **native Rust binary**. No Node.js and no Rust toolchain are required.
 
@@ -12,7 +12,7 @@ ax is a **native Rust binary**. No Node.js and no Rust toolchain are required.
 | You have | Install | Section |
 |---|---|---|
 | Linux, macOS, Windows, WSL2, a container, a sandbox or CI | headless `ax` with `install-slim.sh` / `install-slim.ps1` | [1](#1-install-ax-headless-on-linux) |
-| Any system, and you want the visual interface | `ax-admin` with `install-admin.sh` / `install-admin.ps1` | [2](#2-install-ax-admin-on-windows-macos-and-linux) |
+| The visual interface | `ax admin`, after step 1; nothing else to install | [2](#2-the-visual-interface-ax-admin) |
 
 <a id="1-install-with-the-shell"></a>
 <a id="linux-sandboxes-and-containers-headless"></a>
@@ -75,37 +75,19 @@ See [Deploy to the cloud](/guides/headless-ax/#deploy-to-the-cloud) for what eac
 
 <a id="ax-admin-separate-application"></a>
 
-## 2. Install ax-admin on Windows, macOS and Linux
+<a id="2-install-ax-admin-on-windows-macos-and-linux"></a>
 
-`ax-admin` is the visual interface. It manages a remote Ax, including headless ax, from your own computer. It has its own installer and does not need `ax` on that computer. It is released for Windows, macOS and Linux, on x64 and arm64, from v10.1.2.
+## 2. The visual interface: ax admin
 
-macOS and Linux:
-
-```bash
-curl -fsSL https://getax.wenneker.io/install-admin.sh | sh
-```
-
-Windows (PowerShell):
-
-```powershell
-irm https://getax.wenneker.io/install-admin.ps1 | iex
-```
-
-With Chocolatey on Windows:
-
-```powershell
-choco install ax-admin -y
-```
-
-With Homebrew on macOS and Linux:
+The visual interface comes with headless ax. Start it with:
 
 ```bash
-brew install garywenneker/ax/ax-admin
+ax admin
 ```
 
-On a Windows computer with device policy, see [ax-admin on a managed Windows computer](/guides/remote-admin/#a-managed-windows-computer).
+The first start downloads the pages of the interface (about 0.8 MB) from the release of your ax version and checks them. Later starts need no network. The interface opens in your browser on `http://127.0.0.1:7080/`.
 
-`ax-admin` connects to an Ax through its remote MCP address, so that Ax must run `ax mcp remote serve`. See [ax-admin](/guides/remote-admin/) for installer options, the connect screen and the pages, and [Remote MCP](/guides/remote-mcp/) for the server side.
+It manages an Ax through its remote MCP address, so that Ax must run `ax mcp remote serve`. See [ax-admin](/guides/remote-admin/) for the connect screen and the pages, [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax) for the options and a computer without internet, and [Remote MCP](/guides/remote-mcp/) for the server side. On a computer without `ax`, see [Separate ax-admin program (optional)](/guides/remote-admin/#separate-ax-admin-program-optional).
 
 <a id="3-macos-and-windows-ax-today"></a>
 <a id="3-the-full-ax"></a>
@@ -198,7 +180,7 @@ Do this again in every other directory where you want ax. You do not run `ax ini
 
 ## Supported platforms
 
-Every release ships six headless ax binaries and six `ax-admin` binaries: Linux, macOS and Windows, each on x64 and arm64. Headless ax is also published as container images.
+Every release ships six headless ax binaries: Linux, macOS and Windows, each on x64 and arm64. Headless ax is also published as container images. `ax admin` brings the visual interface on each of them.
 
 | Program and platform | Architectures | Install |
 |---|---|---|
@@ -206,9 +188,8 @@ Every release ships six headless ax binaries and six `ax-admin` binaries: Linux,
 | ax, headless: WSL2 on Windows | x64, arm64 | `install-slim.sh` inside the WSL2 distribution; it installs the Linux binary ([guide](/guides/headless-ax/#wsl2-on-windows)) |
 | ax, headless: macOS | x64 (Intel), arm64 (Apple Silicon) | `install-slim.sh` ([guide](/guides/headless-ax/#macos)) |
 | ax, headless: Windows | x64, arm64 | `install-slim.ps1` ([guide](/guides/headless-ax/#windows)) |
-| ax-admin: Windows, macOS, Linux | x64, arm64 | `install-admin.sh` / `install-admin.ps1` ([guide](/guides/remote-admin/#install)) |
 
-The headless ax binaries for Linux are static and run on any distribution. `ax-admin` for Linux uses the system C library and needs glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and later, and the default WSL2 distributions.
+The headless ax binaries for Linux are static and run on any distribution.
 
 WSL2 notes:
 
@@ -233,7 +214,6 @@ The installers download from [GitHub Releases](https://github.com/GaryWenneker/a
 | Program | Archives |
 |---|---|
 | ax, headless | `ax-slim-linux-x64.tar.gz`, `ax-slim-linux-arm64.tar.gz`, `ax-slim-darwin-x64.tar.gz`, `ax-slim-darwin-arm64.tar.gz`, `ax-slim-win32-x64.zip`, `ax-slim-win32-arm64.zip` |
-| ax-admin | `ax-admin-linux-x64.tar.gz`, `ax-admin-linux-arm64.tar.gz`, `ax-admin-darwin-x64.tar.gz`, `ax-admin-darwin-arm64.tar.gz`, `ax-admin-win32-x64.zip`, `ax-admin-win32-arm64.zip` |
 | The pages of the interface for [`ax admin`](/guides/remote-admin/#ax-admin-in-headless-ax), the same for every platform | `ax-admin-ui.tar.gz` |
 
 ```bash
@@ -244,7 +224,7 @@ tar -xzf ax-slim-linux-x64.tar.gz
 ./ax-slim-linux-x64/ax version
 ```
 
-Each archive holds one folder with one program: `ax` (or `ax.exe`) in an `ax-slim-…` archive, `ax-admin` (or `ax-admin.exe`) in an `ax-admin-…` archive. Put it in a directory on your `PATH`.
+Each `ax-slim-…` archive holds one folder with one program, `ax` (or `ax.exe`). Put it in a directory on your `PATH`. The release also has archives of the [separate ax-admin program](/guides/remote-admin/#separate-ax-admin-program-optional), for a computer without `ax`.
 
 #### Check where an archive was built
 
@@ -269,19 +249,21 @@ To remove the headless binary itself, run its installer with `--uninstall`:
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --uninstall
 ```
 
-`ax-admin` is removed the same way with its own installer; see [ax-admin](/guides/remote-admin/#install).
+`ax admin` keeps saved connections in `~/.ax-admin` and the pages it downloaded in `~/.ax-admin/ui/`. Remove that folder too if you no longer need them.
 
-Installed with Chocolatey, remove them with Chocolatey:
+Installed with Chocolatey, remove it with Chocolatey:
 
 ```powershell
-choco uninstall ax-agent ax-admin -y
+choco uninstall ax-agent -y
 ```
 
-Installed with Homebrew, remove them with Homebrew:
+Installed with Homebrew, remove it with Homebrew:
 
 ```bash
-brew uninstall ax ax-admin
+brew uninstall ax
 ```
+
+To remove the separate `ax-admin` program, see [Separate ax-admin program (optional)](/guides/remote-admin/#separate-ax-admin-program-optional).
 
 ## Published versions
 
@@ -291,10 +273,10 @@ The installers install published GitHub releases. The latest published release i
 
 ```bash
 ax version
-ax-admin version
+ax admin version
 ```
 
-`ax version` ends in `(headless)`. Neither program updates itself: run its installer again to upgrade. To install a specific release, pass `--version` (`-Version` in PowerShell) or set `AX_VERSION`:
+`ax version` ends in `(headless)`. `ax admin version` names the version of the interface in your `ax`. ax does not update itself: run the installer again to upgrade. The interface comes along with each new `ax`. To install a specific release, pass `--version` (`-Version` in PowerShell) or set `AX_VERSION`:
 
 ```bash
 curl -fsSL https://getax.wenneker.io/install-slim.sh | sh -s -- --version v2026.1.0
