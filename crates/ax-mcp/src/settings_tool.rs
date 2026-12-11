@@ -47,6 +47,12 @@ const ORCH_MONTHLY: &str = "orchestration.monthlyLimitUsd";
 // What a project may restrict, in its ax.json.
 const ORCH_PROJECT: &str = "orchestration.project.enabled";
 const ORCH_PROJECT_MAX: &str = "orchestration.project.maxConcurrency";
+// Neural Intelligence: the parts a project switches on in its ax.json.
+const NEURAL_FEEDBACK: &str = "neural.learning.feedback_collection";
+const NEURAL_PREDICTION: &str = "neural.prediction.enabled";
+const NEURAL_CONFIDENCE: &str = "neural.prediction.minimum_confidence";
+const NEURAL_GRAPH: &str = "neural.graph.enabled";
+const NEURAL_SEMANTIC: &str = "neural.semantic.enabled";
 /// The machine keys, each with its field in the `orchestration` object.
 const MACHINE_KEYS: &[(&str, &str)] = &[
     (ORCH_ENABLED, "enabled"),
@@ -696,6 +702,7 @@ fn in_ship_toml(key: &str) -> bool {
     key != BUDGET
         && key != LANGUAGE
         && !key.starts_with("policy.")
+        && !key.starts_with("neural.")
         && !key.starts_with("orchestration.")
 }
 
@@ -806,6 +813,14 @@ fn current(ship: &ShipConfig, ax_json: &Value, global: Option<&str>) -> Map<Stri
     map.insert(POLICY_REVIEW.into(), json!(review));
     map.insert(POLICY_STORAGE.into(), json!(storage.as_str()));
     map.insert(POLICY_DIR.into(), json!(agents_dir));
+    // Read by the code that enforces them, so an invalid stored value shows
+    // as the default that actually applies.
+    let neural = ax_neural::config::from_ax_json(ax_json);
+    map.insert(NEURAL_FEEDBACK.into(), json!(neural.feedback_collection));
+    map.insert(NEURAL_PREDICTION.into(), json!(neural.prediction_enabled));
+    map.insert(NEURAL_CONFIDENCE.into(), json!(neural.minimum_confidence));
+    map.insert(NEURAL_GRAPH.into(), json!(neural.graph_enabled));
+    map.insert(NEURAL_SEMANTIC.into(), json!(neural.semantic_enabled));
     // The orchestration module, read by the same code that enforces it. A
     // build without it has no `orchestration.*` setting (SPEC-12 V8).
     #[cfg(feature = "orchestration")]
@@ -887,6 +902,30 @@ fn apply(
             let mode = one_of(key, value, STORAGES)?;
             object_at(ax_json, "policy")?.insert("storage".into(), json!(mode));
         }
+        NEURAL_FEEDBACK => {
+            let on = boolean(key, value)?;
+            neural_section(ax_json, "learning")?.insert("feedback_collection".into(), json!(on));
+        }
+        NEURAL_PREDICTION => {
+            let on = boolean(key, value)?;
+            neural_section(ax_json, "prediction")?.insert("enabled".into(), json!(on));
+        }
+        NEURAL_CONFIDENCE => {
+            let share = value
+                .as_f64()
+                .filter(|share| (0.0..=1.0).contains(share))
+                .ok_or_else(|| format!("{key} must be a number from 0 to 1"))?;
+            neural_section(ax_json, "prediction")?
+                .insert("minimum_confidence".into(), json!(share));
+        }
+        NEURAL_GRAPH => {
+            let on = boolean(key, value)?;
+            neural_section(ax_json, "graph")?.insert("enabled".into(), json!(on));
+        }
+        NEURAL_SEMANTIC => {
+            let on = boolean(key, value)?;
+            neural_section(ax_json, "semantic")?.insert("enabled".into(), json!(on));
+        }
         #[cfg(feature = "orchestration")]
         ORCH_PROJECT => {
             let on = boolean(key, value)?;
@@ -940,6 +979,19 @@ fn object_at<'a>(ax_json: &'a mut Value, name: &str) -> Result<&'a mut Map<Strin
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or_else(|| format!("ax.json {name} is not a JSON object"))
+}
+
+/// The object `neural.<name>` of `ax.json`, made when it is absent. Every
+/// other key of the `neural` section stays as it is.
+fn neural_section<'a>(
+    ax_json: &'a mut Value,
+    name: &str,
+) -> Result<&'a mut Map<String, Value>, String> {
+    object_at(ax_json, "neural")?
+        .entry(name)
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| format!("ax.json neural.{name} is not a JSON object"))
 }
 
 fn set_budget(key: &str, value: &Value, ax_json: &mut Value) -> Result<(), String> {
@@ -1089,6 +1141,11 @@ const SCHEMA: &[Def] = &[
     Def { key: POLICY_REVIEW, group: "policy", label: "Review required", description: "A new or changed rule or skill waits for approval before agents receive it.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: POLICY_STORAGE, group: "policy", label: "Default storage", description: "Where a new rule or skill is kept. Existing ones stay where they are.", kind: "enum", default: || json!("files"), options: STORAGES },
     Def { key: POLICY_DIR, group: "policy", label: "Rules folder", description: "Name of the folder with rules and skills in the project. Saving another name moves that folder on the server machine.", kind: "string", default: || json!(".agents"), options: NO_OPTIONS },
+    Def { key: NEURAL_FEEDBACK, group: "neural", label: "Feedback collection", description: "Store what an agent reports after a task: which rules, skills and context it had and how the task ended. Prediction and the statistical graph learn from these rows. They stay in this project's database; text that looks like a secret is refused. Costs a few hundred bytes per report.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: NEURAL_PREDICTION, group: "neural", label: "Prediction", description: "Predict which rules, skills and context a new task needs from the feedback of earlier tasks like it, and say so in preflight. Needs feedback collection: without stored feedback there is nothing to predict from. Runs on the CPU, no model download.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: NEURAL_CONFIDENCE, group: "neural", label: "Prediction confidence", description: "How sure a prediction must be before it is shown, from 0 to 1. Lower shows more predictions, with more wrong ones among them.", kind: "number", default: || json!(0.75), options: NO_OPTIONS },
+    Def { key: NEURAL_GRAPH, group: "neural", label: "Statistical graph", description: "Suggest links between pieces of context that are used together in successful tasks or share neighbours in the code graph. Computed on request from the code graph and stored feedback; it is statistics, not a neural network.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
+    Def { key: NEURAL_SEMANTIC, group: "neural", label: "Semantic search", description: "Let ax_neural_search rank stored vectors by meaning. It only ranks with a retrieval model that passed the built-in measurement; until then the answer stays on hash-v1 and says so.", kind: "boolean", default: || json!(true), options: NO_OPTIONS },
     Def { key: ORCH_ENABLED, group: "modules", label: "Agent orchestration", description: "The master switch of the optional Agent orchestration module on this machine. Off (the default): no agent run, schedule, event, workflow, retry or replay starts, running runs are stopped, and its pages are hidden. Stored data stays. A project can switch it off for itself, never on.", kind: "boolean", default: || json!(false), options: NO_OPTIONS },
     Def { key: ORCH_AUTO_START, group: "modules", label: "Start the service automatically", description: "Run the orchestration service inside the long-running ax process of this machine (ax mcp remote serve, ax server run): it starts when the module is switched on and stops when it is switched off. Off: nothing runs by itself; `ax schedule serve` runs it in a terminal.", kind: "boolean", default: || json!(true), options: NO_OPTIONS },
     Def { key: ORCH_MAX, group: "modules", label: "Maximum concurrent runs", description: "Most agent runs that may be active at once in a project on this machine. A project can lower it.", kind: "integer", default: || json!(1), options: NO_OPTIONS },
@@ -1136,6 +1193,11 @@ fn schema_json() -> Value {
             }
             if def.key.starts_with("remote.azure_devops.") {
                 entry["when"] = json!({ "key": PROVIDER, "equals": "azure_devops" });
+            }
+            if def.key == NEURAL_CONFIDENCE {
+                entry["min"] = json!(0);
+                entry["max"] = json!(1);
+                entry["when"] = json!({ "key": NEURAL_PREDICTION, "equals": true });
             }
             // Where a value is kept: the machine decides, a project only restricts.
             entry["scope"] = json!(if machine_field(def.key).is_some() {
@@ -1199,6 +1261,75 @@ mod tests {
         std::fs::read_to_string(ship_path(root)).ok()
     }
 
+    #[test]
+    fn neural_switches_are_stored_in_ax_json_and_read_by_the_neural_code() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ax.json"),
+            r#"{"neural":{"mode":"local","semantic":{"similarity_threshold":0.5}},"policySync":true}"#,
+        )
+        .unwrap();
+        let out = run(dir.path(), json!({})).unwrap();
+        assert_eq!(out["settings"][NEURAL_FEEDBACK], json!(false));
+        assert_eq!(out["settings"][NEURAL_PREDICTION], json!(false));
+        assert_eq!(out["settings"][NEURAL_CONFIDENCE], json!(0.75));
+        assert_eq!(out["settings"][NEURAL_GRAPH], json!(false));
+        assert_eq!(out["settings"][NEURAL_SEMANTIC], json!(true));
+
+        let out = run(
+            dir.path(),
+            json!({ "action": "set", "values": {
+                NEURAL_FEEDBACK: true, NEURAL_PREDICTION: true, NEURAL_CONFIDENCE: 0.6,
+                NEURAL_GRAPH: true, NEURAL_SEMANTIC: false,
+            } }),
+        )
+        .unwrap();
+        assert_eq!(
+            out["changed"],
+            json!([NEURAL_FEEDBACK, NEURAL_PREDICTION, NEURAL_CONFIDENCE, NEURAL_GRAPH, NEURAL_SEMANTIC])
+        );
+        // The code that enforces them reads the same file.
+        let cfg = ax_neural::load(dir.path());
+        assert!(cfg.feedback_active() && cfg.prediction_active() && cfg.graph_enabled);
+        assert!(!cfg.semantic_enabled);
+        assert_eq!(cfg.minimum_confidence, 0.6);
+        assert_eq!(cfg.config_error, None);
+        // What was already in the section, and beside it, stays.
+        assert_eq!(cfg.mode, "local");
+        assert_eq!(cfg.similarity_threshold, 0.5);
+        let stored: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("ax.json")).unwrap())
+                .unwrap();
+        assert_eq!(stored["policySync"], json!(true));
+
+        let out = set_one(dir.path(), NEURAL_FEEDBACK, json!(false)).unwrap();
+        assert_eq!(out["changed"], json!([NEURAL_FEEDBACK]));
+        assert!(!ax_neural::load(dir.path()).feedback_active());
+        assert!(ax_neural::load(dir.path()).prediction_active());
+    }
+
+    #[test]
+    fn an_invalid_neural_value_is_refused_and_nothing_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        for (key, value, problem) in [
+            (NEURAL_FEEDBACK, json!("yes"), "must be true or false"),
+            (NEURAL_GRAPH, json!(1), "must be true or false"),
+            (NEURAL_CONFIDENCE, json!(1.5), "must be a number from 0 to 1"),
+            (NEURAL_CONFIDENCE, json!("high"), "must be a number from 0 to 1"),
+        ] {
+            let err = run(
+                dir.path(),
+                json!({ "action": "set", "values": { NEURAL_PREDICTION: true, key: value } }),
+            )
+            .unwrap_err();
+            assert!(err.contains(problem), "{err}");
+            assert!(!dir.path().join("ax.json").exists());
+        }
+        std::fs::write(dir.path().join("ax.json"), r#"{"neural":{"graph":true}}"#).unwrap();
+        let err = set_one(dir.path(), NEURAL_GRAPH, json!(true)).unwrap_err();
+        assert_eq!(err, "ax.json neural.graph is not a JSON object");
+    }
+
     // Behavior 1
     #[test]
     fn get_returns_every_setting_with_its_default_and_schema() {
@@ -1206,8 +1337,8 @@ mod tests {
         for params in [json!({}), json!({ "action": "get" })] {
             let out = run(dir.path(), params).unwrap();
             let schema = out["schema"].as_array().unwrap();
-            // 18 project rows and 10 rows of the optional orchestration module.
-            assert_eq!(schema.len(), 28);
+            // 23 project rows and 10 rows of the optional orchestration module.
+            assert_eq!(schema.len(), 33);
             for def in schema {
                 let key = def["key"].as_str().unwrap();
                 assert_eq!(out["settings"][key], def["default"], "{key}");
@@ -1218,7 +1349,7 @@ mod tests {
                     );
                 }
             }
-            assert_eq!(out["settings"].as_object().unwrap().len(), 28);
+            assert_eq!(out["settings"].as_object().unwrap().len(), 33);
             assert_eq!(out["settings"][WEB_PORT], json!(7070));
             assert_eq!(out["settings"][GIT_ROOTS], json!(""));
             assert_eq!(out["settings"][VERBOSE], json!(true));

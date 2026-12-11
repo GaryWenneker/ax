@@ -77,6 +77,7 @@ export const SECTIONS: readonly SectionDef[] = [
   { id: 'ship', label: 'Ship', icon: 'rocket', about: 'The quality gate that runs before work is shipped.' },
   { id: 'provider', label: 'PR provider', icon: 'git-pull-request', about: 'Where ship opens and updates pull requests.' },
   { id: 'policy', label: 'Policy', icon: 'law', about: 'How rules and skills are kept and shared for this project.' },
+  { id: 'neural', label: 'Neural Intelligence', icon: 'sparkle', about: 'Learning from finished tasks: feedback, prediction, the statistical graph and semantic search. Each part is off until you switch it on, except semantic search, which waits for a measured model.' },
   { id: 'modules', label: 'Optional modules', icon: 'extensions', about: 'Parts of Ax that are off until you switch them on. A machine setting applies to every project on that machine; a project can only restrict it.' },
   // Sent by a full Ax only; a headless Ax keeps these two rows under Ship.
   { id: 'command-center', label: 'Dashboard (full Ax)', icon: 'dashboard', about: 'Settings of the dashboard that a full Ax runs on its machine. A headless Ax has none.' },

@@ -2190,7 +2190,7 @@ async fn settings_are_read_and_changed_by_an_admin_on_its_own_project_only() {
         "{body}"
     );
     // 18 project rows and 10 rows of the optional orchestration module.
-    assert_eq!(got["schema"].as_array().map(Vec::len), Some(28), "{body}");
+    assert_eq!(got["schema"].as_array().map(Vec::len), Some(33), "{body}");
 
     let (status, body) = call(
         &app,

@@ -649,6 +649,7 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Ship | Target branch, test runner, index scope |
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
 | Policy | Policy sync, review required, the default storage for new rules and skills, and the name of the rules folder |
+| Neural Intelligence | Switch the parts of Neural Intelligence on or off for the project: feedback collection, prediction (and how sure a prediction must be before it is shown), the statistical graph, and semantic search. Kept in the project's `ax.json`; the Status section shows the state that applies |
 | Optional modules | Agent orchestration: the master switch and its machine settings (automatic start, maximum concurrent runs, default runtime, timeout, turn limit and cost limits), and what a project restricts. Machine rows are marked **whole machine**. Switching it off asks first. The **Orchestration** group (Overview, Schedules, Workflows, Runs, Events, Workers, Vendors, Budgets and Audit trail; see [Agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp)) and the run tabs of Policy > Agents appear only while it is on |
 | Review | Rules and skills received from a replication Primary or a policy pack: see both versions, approve or reject |
 | Policy pack | Export and import the policy pack of the project, and create or restore a zip package of rules and skills |
@@ -663,7 +664,7 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Replication | This node: set up as Primary or Replica, start, stop, credential, remove. Trusted nodes: block, allow re-enrollment, remove |
 | API keys | The server's API keys for this project: create, change access, remove |
 | Connect an IDE | The MCP address of this project and the entry to copy for Cursor, VS Code, Claude Code and the Ax proxy |
-| This browser | The theme, the accent color and the experience mode. All three are kept in the browser; nothing is sent to the server |
+| This browser | The theme, the accent color (one of six, or **Multi color**, which gives every navigation group its own colour) and the experience mode. All three are kept in the browser; nothing is sent to the server |
 
 An edited row is marked as modified and a bar shows how many changes are unsaved. **Save changes** sends them in one call. If the server refuses a value, nothing is saved and the row says why. **Discard** drops the edits, and the arrow on a row sets it back to its default. Leaving the page with unsaved changes asks first; choosing **Leave** drops them.
 
