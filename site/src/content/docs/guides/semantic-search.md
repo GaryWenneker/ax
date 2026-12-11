@@ -5,11 +5,17 @@ description: Find memories by meaning, also across languages, with a small local
 
 Recall matches the words of a question by default. With semantic search on, `ax recall`, `ax_recall`, `ax neural search` and `ax_neural_search` also rank memories by meaning. A Dutch question then finds an English memory: "wanneer onderzochten we database vergrendeling" finds the memory about SQLite lock contention.
 
+![ax recall finds nothing for a Dutch question until the model is on; then it finds the English memory about the SQLite lock](/screenshots/cli-semantic-recall.png)
+
 The model runs inside ax. There is no extra program, library or service, and no text leaves the machine.
+
+A recall within a period, a session or a kind uses meaning too: `ax recall "database vergrendeling" --since "vorige week"` finds the lock memory of last week and leaves out older ones. The History page in AX Admin searches its period the same way.
 
 ## Turn it on
 
 In AX Admin, open **Settings → Semantic search** and press **Download and turn on**. The card shows whether GitHub can be reached first, then the download progress. The Vault shows a link to this section while semantic search is off.
+
+![AX Admin, Settings, Semantic search: the two models, whether GitHub and Hugging Face can be reached, the Download and turn on button and the folder field](/screenshots/ax-admin-detail-semantic-search.png)
 
 From a terminal:
 
@@ -18,6 +24,8 @@ ax model list
 ax model check
 ax model pull multilingual-e5-small --use
 ```
+
+![ax model list shows the two models; ax model check says whether GitHub and Hugging Face can be reached](/screenshots/cli-model-list.png)
 
 `ax model use <id>` turns an installed model on, `ax model off` turns semantic search off, `ax model remove <id>` deletes a model and `ax model status` says what is on. Every command takes `--json`. Agents use the MCP tool `ax_neural_model` with the same actions.
 
