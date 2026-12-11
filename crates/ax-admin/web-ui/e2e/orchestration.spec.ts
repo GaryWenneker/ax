@@ -41,9 +41,9 @@ async function connectAdmin(page: Page) {
   await page.goto('/');
   const fresh = page.getByTestId('connect-screen');
   await expect(fresh.or(nav(page))).toBeVisible();
-  if (await page.getByTestId('active-name').filter({ hasText: 'Alpha orchestration' }).count()) return;
+  if (await page.getByTestId('active-name').filter({ hasText: /^Alpha orchestration$/ }).count()) return;
   if (!(await fresh.isVisible())) {
-    await page.getByRole('button', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await page.getByRole('dialog', { name: 'Connections' }).getByRole('button', { name: 'Add connection' }).click();
   }
   await page.getByLabel('Address').fill(ALPHA);

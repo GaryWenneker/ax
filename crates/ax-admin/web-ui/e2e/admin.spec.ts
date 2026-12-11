@@ -55,7 +55,7 @@ async function fillConnection(page: Page, url: string, key: string, name = '') {
 }
 
 async function addConnection(page: Page, url: string, key: string, name = '') {
-  await page.getByRole('button', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: 'Connections', exact: true }).click();
   await connections(page).getByRole('button', { name: 'Add connection' }).click();
   // The form takes the focus when the panel switches to it.
   await expect(page.getByLabel('Address')).toBeFocused();
@@ -133,7 +133,7 @@ test('A1: first start shows only the connect screen', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Connect to an Ax environment' })).toBeVisible();
   await shot(page, 'ax-admin-connect');
   await expect(nav(page)).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Connections' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Connections', exact: true })).toHaveCount(0);
   // A deep link does not get past it either.
   await page.goto('/#/operations');
   await expect(page.getByTestId('connect-screen')).toBeVisible();
@@ -260,7 +260,7 @@ test('A6, E9: more environments are added through the Connections button and swi
   await expect(nav(page).getByRole('link', { name: 'Index & sync', exact: true })).toHaveCount(0);
 
   // Switch back to the admin connection.
-  await page.getByRole('button', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: 'Connections', exact: true }).click();
   await connections(page).getByRole('option', { name: /Alpha admin/ }).click();
   await connections(page).getByRole('button', { name: 'Switch to this' }).click();
   await expect(connections(page).getByRole('status')).toHaveText('Switched to Alpha admin.');
@@ -278,7 +278,7 @@ test('a page that still shows another environment runs nothing and says why', as
   // Another window switches ax-admin to a different environment.
   const other = await context.newPage();
   await other.goto('/');
-  await other.getByRole('button', { name: 'Connections' }).click();
+  await other.getByRole('button', { name: 'Connections', exact: true }).click();
   await connections(other).getByRole('option', { name: /Alpha read-only/ }).click();
   await connections(other).getByRole('button', { name: 'Switch to this' }).click();
   await expect(connections(other).getByRole('status')).toHaveText('Switched to Alpha read-only.');
@@ -988,7 +988,7 @@ test('focus lap: a light laps the border of every text box on every page, once p
   }
 
   // F3: the dialogs. The connection form, and the palette (F2: the lap is on the field around the input).
-  await page.getByRole('button', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: 'Connections', exact: true }).click();
   await connections(page).getByRole('button', { name: 'Add connection' }).click();
   await expect(page.getByLabel('Address')).toBeFocused();
   const form = await sweepLaps(page);
@@ -2153,7 +2153,7 @@ test('E6, E9: every operation asks first, runs on the environment, and its new c
   expect(await callCount(page, 'ax_index')).toBe(rebuildsBefore + 1);
 
   // A6: the other environment answers for itself. Its project has no such file.
-  await page.getByRole('button', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: 'Connections', exact: true }).click();
   await connections(page).getByRole('option', { name: /beta/ }).click();
   await connections(page).getByRole('button', { name: 'Switch to this' }).click();
   await connections(page).getByRole('button', { name: 'Done' }).click();
@@ -2165,7 +2165,7 @@ test('E6, E9: every operation asks first, runs on the environment, and its new c
 test('A7: removing connections deletes them, another one becomes active, and the last removal returns to the connect screen', async ({ page }) => {
   await page.goto('/');
   const remove = async (name: RegExp) => {
-    await page.getByRole('button', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await connections(page).getByRole('option', { name }).click();
     await connections(page).getByRole('button', { name: 'Remove', exact: true }).click();
     const ask = page.getByRole('dialog', { name: /^Remove / });

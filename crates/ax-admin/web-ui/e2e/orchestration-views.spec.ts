@@ -84,9 +84,9 @@ async function connect(page: Page, key = ADMIN_KEY, name = NAME) {
   const fresh = page.getByTestId('connect-screen');
   // The top bar, not the navigation: below 860 px the navigation is behind its button.
   await expect(fresh.or(page.getByRole('banner'))).toBeVisible();
-  if (await page.getByTestId('active-name').filter({ hasText: name }).count()) return;
+  if (await page.getByTestId('active-name').filter({ hasText: new RegExp(`^${name}$`) }).count()) return;
   if (!(await fresh.isVisible())) {
-    await page.getByRole('button', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await page.getByRole('dialog', { name: 'Connections' }).getByRole('button', { name: 'Add connection' }).click();
   }
   await page.getByLabel('Address').fill(ALPHA);
@@ -447,7 +447,7 @@ test('08 U6: a new agent starts with approval, a timeout, 20 turns, read-only fi
   await sectionOf(editor, 'Permissions').click();
   await expect(editor.getByLabel('Files')).toHaveValue('read');
   await expect(editor.getByLabel('Network')).toHaveValue('none');
-  for (const flag of ['Git commit', 'Git push', 'Deploy']) await expect(editor.getByLabel(flag)).toHaveValue('off');
+  for (const flag of ['Git commit', 'Git push', 'Deploy']) await expect(editor.getByLabel(flag, { exact: true })).toHaveValue('off');
   await expect(editor.getByLabel(/^Allowed tools/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', '');
   await expect(editor.getByText('empty: all tools of the runtime')).toBeVisible();
   await sectionOf(editor, 'Execution').click();
@@ -2766,7 +2766,7 @@ test('fix 10-A4: every text, icon and the border of a selected option list row m
       await page.reload();
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await expect(page.locator('html')).toHaveAttribute('data-accent', accent);
-      await page.getByRole('button', { name: 'Connections' }).click();
+      await page.getByRole('button', { name: 'Connections', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'Connections' });
       await expect(dialog.getByRole('listbox', { name: 'Saved connections' }).getByRole('option', { selected: true })).toHaveCount(1);
       // Out of the way: a hovered row is drawn the same, but the pointer should not decide it.

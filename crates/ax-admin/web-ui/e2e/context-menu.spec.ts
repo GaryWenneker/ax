@@ -60,7 +60,7 @@ async function connect(page: Page, key: string, name: string) {
   // The connection of an earlier test in this file is still the active one.
   if (!(await fresh.isVisible()) && (await page.getByTestId('active-name').textContent()) === name) return;
   if (!(await fresh.isVisible())) {
-    await page.getByRole('button', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await page.getByRole('dialog', { name: 'Connections' }).getByRole('button', { name: 'Add connection' }).click();
   }
   await page.getByLabel('Address').fill(ALPHA);

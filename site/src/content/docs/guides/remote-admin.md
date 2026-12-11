@@ -666,6 +666,8 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Connect an IDE | The MCP address of this project and the entry to copy for Cursor, VS Code, Claude Code and the Ax proxy |
 | This browser | The theme, the accent color (one of six, or **Multi color**, which gives every navigation group its own colour) and the experience mode. All three are kept in the browser; nothing is sent to the server |
 
+![Settings, Neural Intelligence: each part with its own switch and the key it sets](/screenshots/ax-admin-settings-neural.png)
+
 An edited row is marked as modified and a bar shows how many changes are unsaved. **Save changes** sends them in one call. If the server refuses a value, nothing is saved and the row says why. **Discard** drops the edits, and the arrow on a row sets it back to its default. Leaving the page with unsaved changes asks first; choosing **Leave** drops them.
 
 ### Policy
