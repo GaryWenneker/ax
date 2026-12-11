@@ -1,6 +1,6 @@
 [package]
 name = "ax-context"
-version = "2026.10.1"
+version = "2026.11.0"
 license = "MIT"
 edition = "2021"
 
