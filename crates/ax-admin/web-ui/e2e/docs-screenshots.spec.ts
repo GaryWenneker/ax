@@ -158,6 +158,15 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
   },
   { name: 'ax-admin-detail-spec', route: '/#/policy/specs/billing' },
   {
+    // Settings → This browser → Multi color: each sidebar group in its own colour.
+    name: 'ax-admin-detail-accent-multi', route: '/#/system/settings',
+    ready: async (page) => {
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'This browser', exact: true }).click();
+      await page.getByRole('radiogroup', { name: 'Accent color' }).getByRole('radio', { name: 'Multi color' }).click();
+      await page.waitForTimeout(400);
+    },
+  },
+  {
     // Agents → Import agents: agent files on this computer that Ax does not manage yet.
     name: 'ax-admin-agents-import', route: '/#/shared/agents',
     ready: async (page) => {
