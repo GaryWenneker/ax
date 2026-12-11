@@ -17,6 +17,7 @@ import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout
 import { Problem, useAccess } from './settingsAccess';
 import '../styles/pages/environment.css';
 import '../styles/pages/settings.css';
+import { Growing } from '../ui/InfiniteScroll';
 
 const STATUS_ARGS = { action: 'status' };
 const REFRESH_MS = 15_000;
@@ -351,12 +352,12 @@ function Events({ status, onChanged }: { status: OfflineStatus; onChanged: () =>
               <PageEmpty title={filterArg ? 'No event matches' : `Nothing in ${folder}/`} />
             ) : (
               <div className="admin-table-wrap">
-                <table className="admin-table offline-table">
+                <Growing items={listing.events} what="events">{(grown) => (<table className="admin-table offline-table">
                   <thead>
                     <tr><th>Event</th><th>Type</th><th>Agent</th><th>Session</th><th>Plan / step</th><th>Status</th><th>Reason</th><th className="num">Age</th></tr>
                   </thead>
                   <tbody>
-                    {listing.events.map((e: EventRow) => (
+                    {grown.map((e: EventRow) => (
                       <tr
                         key={e.eventId}
                         className={`offline-row${selected === e.eventId ? ' offline-row--selected' : ''}`}
@@ -376,7 +377,7 @@ function Events({ status, onChanged }: { status: OfflineStatus; onChanged: () =>
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table>)}</Growing>
               </div>
             )}
           </>
@@ -405,8 +406,8 @@ function AuditAndDoctor({ version }: { version: number }) {
       <PageCard title="Decisions" description="Every retry, dismissal and authorized delete, newest last (.ax/offline/resolutions.jsonl).">
         <div className="card-body">
           {audit.length === 0 ? <p className="hint">No decisions recorded yet.</p> : (
-            <ul className="calm-list offline-audit">
-              {audit.slice().reverse().map((a, i) => (
+            <Growing items={audit.slice().reverse()} what="decisions">{(grown) => (<ul className="calm-list offline-audit">
+              {grown.map((a, i) => (
                 <li key={`${a.eventId}-${i}`} className="offline-audit-row">
                   <Badge icon={a.action === 'apply' ? 'shield' : a.action === 'dismiss' ? 'circle-slash' : 'debug-restart'} label={a.action} tone={a.action === 'apply' ? 'warn' : undefined} />
                   <span className="mono">{a.eventId.slice(0, 13)}…</span>
@@ -414,21 +415,21 @@ function AuditAndDoctor({ version }: { version: number }) {
                   {a.note && <span className="offline-audit-note">{a.note}</span>}
                 </li>
               ))}
-            </ul>
+            </ul>)}</Growing>
           )}
         </div>
       </PageCard>
       <PageCard title="Doctor" description="Problems with the spool and what to do about them.">
         <div className="card-body">
           {doctor.loading && <Skeleton lines={2} />}
-          <ul className="calm-list">
-            {findings.map((f) => (
+          <Growing items={findings} what="findings">{(grown) => (<ul className="calm-list">
+            {grown.map((f) => (
               <li key={`${f.code}-${f.detail}`} className="offline-audit-row">
                 <Badge icon={f.level === 'error' ? 'error' : f.level === 'warn' ? 'warning' : 'info'} label={f.code} tone={f.level === 'error' ? 'danger' : f.level === 'warn' ? 'warn' : 'info'} />
                 <span>{f.detail}</span>
               </li>
             ))}
-          </ul>
+          </ul>)}</Growing>
         </div>
       </PageCard>
     </>
@@ -455,10 +456,10 @@ function Clients() {
             <p className="hint"><Icon name="question" /> A client that never uploaded is not listed: its state is {UNKNOWN}, not empty.</p>
             {clients.length > 0 && (
               <div className="admin-table-wrap">
-                <table className="admin-table">
+                <Growing items={clients} what="clients">{(grown) => (<table className="admin-table">
                   <thead><tr><th>Client</th><th>State</th><th>Reported</th><th className="num">Pending</th><th className="num">Conflicts</th><th className="num">Rejected</th><th className="num">Oldest pending</th><th className="num">Uploads</th></tr></thead>
                   <tbody>
-                    {clients.map((c) => (
+                    {grown.map((c) => (
                       <tr key={c.clientId}>
                         <td><span className="mono">{c.clientId}</span>{c.label && <span className="hint"> {c.label}</span>}</td>
                         <td><Badge icon={c.state === 'RECENT' ? 'pass' : 'history'} label={c.state} tone={c.state === 'RECENT' ? 'ok' : 'info'} /></td>
@@ -471,7 +472,7 @@ function Clients() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table>)}</Growing>
               </div>
             )}
           </>

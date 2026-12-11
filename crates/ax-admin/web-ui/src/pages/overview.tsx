@@ -118,6 +118,7 @@ export function OverviewPage({ tools, pages }: { tools: readonly Tool[]; pages: 
           )}
           {memoryPage.memories.length > 0 && (
             <ul className="pillar-recent">
+              {/* fixed-list: the latest few memories; the Memory page lists them all */}
               {memoryPage.memories.map((m) => (
                 <li key={m.id}><button type="button" onClick={() => nav.go('memory-vault', m.id)}>{m.title}</button></li>
               ))}

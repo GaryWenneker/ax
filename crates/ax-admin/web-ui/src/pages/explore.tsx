@@ -11,6 +11,7 @@ import '../styles/pages/insight.css';
 import { useLanguageReady } from '../components/Code';
 import { highlightLine } from '../graph/sourceHighlight';
 import { languageFromPath } from '../searchModel';
+import { Growing } from '../ui/InfiniteScroll';
 
 const SOURCE_PREVIEW = 14;
 const CHAIN_SHOWN = 4;
@@ -83,6 +84,7 @@ export function ExplorePage() {
           <div className="ex-suggest">
             <span className="ex-suggest-label">Try</span>
             <ul className="chip-list" aria-label="Suggested questions">
+              {/* fixed-list: a few suggested questions */}
               {suggestions.map((s, i) => (
                 <li key={s} style={{ animationDelay: `${i * 40}ms` }} className="ex-suggest-item">
                   <button type="button" className="chip chip--button" onClick={() => ask(s)}>{s}</button>
@@ -123,8 +125,8 @@ export function ExplorePage() {
         <aside className="ex-side">
           {answer && answer.entries.length > 1 && (
             <PageCard title="In this answer">
-              <ol className="ex-outline">
-                {answer.entries.map((e) => (
+              <Growing items={answer.entries} what="entries">{(grown) => (<ol className="ex-outline">
+                {grown.map((e) => (
                   <li key={`${e.rank}-${e.name}`}>
                     <button type="button" className="ex-outline-item" onClick={() => document.getElementById(entryAnchor(e))?.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' })}>
                       <Icon name={kindIcon(e.kind)} />
@@ -132,7 +134,7 @@ export function ExplorePage() {
                     </button>
                   </li>
                 ))}
-              </ol>
+              </ol>)}</Growing>
             </PageCard>
           )}
           <PageCard
@@ -140,8 +142,8 @@ export function ExplorePage() {
             actions={history.length > 0 ? <button type="button" className="btn btn-subtle btn-sm" onClick={() => setHistory([])}>Clear</button> : undefined}
           >
             {history.length === 0 ? <PageEmpty title="Nothing asked yet" /> : (
-              <ul className="ex-history" aria-label="Earlier questions">
-                {history.map((h, i) => (
+              <Growing items={history} what="questions">{(grown) => (<ul className="ex-history" aria-label="Earlier questions">
+                {grown.map((h, i) => (
                   <li key={h} className="ex-history-row" style={{ animationDelay: `${Math.min(i, 10) * 25}ms` }}>
                     <button type="button" className="ex-history-item" aria-current={h === current ? 'true' : undefined} onClick={() => ask(h)}>
                       <Icon name="history" />
@@ -152,7 +154,7 @@ export function ExplorePage() {
                     </button>
                   </li>
                 ))}
-              </ul>
+              </ul>)}</Growing>
             )}
           </PageCard>
         </aside>

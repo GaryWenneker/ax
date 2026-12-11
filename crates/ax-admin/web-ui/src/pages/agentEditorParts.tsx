@@ -14,6 +14,7 @@ import type { Query } from '../store/hooks';
 import { failureOf } from '../viewState';
 import { limitText } from '../runDialogModel';
 import { FormField } from '../ui/Form';
+import { Growing } from '../ui/InfiniteScroll';
 
 type OnChange = (path: string, value: unknown) => void;
 
@@ -75,9 +76,9 @@ export function ContextPicker({ draft, path, field, kind, label, options, previe
                   </>
                 )}
               </div>
-              <ul className="agent-picker-list">
+              <Growing items={shown} what="items">{(grown) => (<ul className="agent-picker-list">
                 {shown.length === 0 && <li className="hint">{items.length === 0 ? `This project has no ${label.toLowerCase()}.` : 'Nothing matches.'}</li>}
-                {shown.map((item) => (
+                {grown.map((item) => (
                   <li key={item.id}>
                     <label className="toggle-line">
                       <input type="checkbox" checked={own.includes(item.id)} onChange={(e) => toggle(item.id, e.target.checked)} />
@@ -87,16 +88,16 @@ export function ContextPicker({ draft, path, field, kind, label, options, previe
                     </label>
                   </li>
                 ))}
-              </ul>
+              </ul>)}</Growing>
               {missing.length > 0 && <p className="agent-field-error" role="alert">Not in this project: {missing.join(', ')}. A save is refused until they exist or are removed.</p>}
             </>
           );
         }}
       </QueryView>
       {selected.length > 0 && (
-        <ul className="agent-picker-selected" aria-label={`${label} the agent gets`}>
-          {selected.map((row) => <li key={row.id}><span className="mono">{row.id}</span> <span className="hint">{row.origin}</span></li>)}
-        </ul>
+        <Growing items={selected} what="items">{(grown) => (<ul className="agent-picker-selected" aria-label={`${label} the agent gets`}>
+          {grown.map((row) => <li key={row.id}><span className="mono">{row.id}</span> <span className="hint">{row.origin}</span></li>)}
+        </ul>)}</Growing>
       )}
     </fieldset>
   );
@@ -140,6 +141,7 @@ export function ControlsTable({ preview }: { preview: Record<string, unknown> })
     <table className="admin-table agent-controls" aria-label={vendor ? `Controls on ${vendor}` : 'Controls'}>
       <thead><tr><th scope="col">Control</th><th scope="col">On {vendor ?? 'no runtime'}</th></tr></thead>
       <tbody>
+        {/* fixed-list: the controls of one runtime, a fixed set */}
         {rows.map((row) => {
           const said = controlText(row);
           return <tr key={row.key}><th scope="row">{row.label}</th><td className={`agent-control agent-control--${said.tone}`}>{said.text}</td></tr>;
@@ -165,6 +167,7 @@ export function PreviewView({ preview }: { preview: Record<string, unknown> }) {
         : (
           <div className="orch-degraded" role="status">
             <strong>Not ready to run</strong>
+            // fixed-list: the reasons one agent cannot run
             <ul>{blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul>
           </div>
         )}

@@ -5,6 +5,7 @@ import { parsePlugins, pluginsSummary, trustAsk, untrustAsk, type PluginRow } fr
 import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
+import { Growing } from '../ui/InfiniteScroll';
 
 export const PLUGINS_SECTION = 'plugins';
 
@@ -42,10 +43,10 @@ export function PluginsPanel() {
         <>
           <p className="stg-panel-about" data-testid="plugins-summary">{pluginsSummary(rows)}</p>
           {rows.length > 0 && (
-            <table className="stg-table" data-testid="plugins">
+            <Growing items={rows} what="plugins">{(grown) => (<table className="stg-table" data-testid="plugins">
               <thead><tr><th scope="col">Plugin</th><th scope="col">File types</th><th scope="col">Runs</th><th scope="col">May run</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {rows.map((row) => (
+                {grown.map((row) => (
                   <tr key={row.name}>
                     <th scope="row"><code>{row.name}</code></th>
                     <td>{row.extensions.length > 0 ? row.extensions.map((ext) => <span key={ext} className="chip mono">{ext}</span>) : <span className="stg-cap-detail">none listed</span>}</td>
@@ -59,7 +60,7 @@ export function PluginsPanel() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table>)}</Growing>
           )}
           <p className="stg-panel-about">Trust is bound to the plugin's files: when one of them changes, the plugin stops running until it is trusted again.</p>
         </>

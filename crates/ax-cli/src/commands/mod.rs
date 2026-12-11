@@ -48,6 +48,7 @@ pub mod orch;
 pub mod path;
 pub mod plugins_cmd;
 pub mod policy;
+pub mod policy_managers;
 pub mod policy_pull;
 pub mod policy_share;
 pub mod preflight;

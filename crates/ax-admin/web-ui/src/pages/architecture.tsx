@@ -30,6 +30,7 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/insight.css';
 import '../styles/pages/architecture-graph.css';
+import { Growing } from '../ui/InfiniteScroll';
 
 type Tab = 'map' | 'insights' | 'report';
 type Selection = string | null;
@@ -260,6 +261,7 @@ function InsightsView({ insights, refreshing, onOpen, onAsk }: { insights: Insig
       {insights.questions.length > 0 && (
         <PageCard title="Questions worth asking" description="Open one on the Explore page.">
           <ul className="chip-list arch-questions">
+            {/* fixed-list: a few questions generated for this graph */}
             {insights.questions.map((q, i) => (
               <li key={q} className="ex-suggest-item" style={{ animationDelay: `${i * 40}ms` }}>
                 <button type="button" className="chip chip--button" onClick={() => onAsk(q)}><Icon name="compass" /> {plainQuestion(q)}</button>
@@ -277,11 +279,11 @@ function InsightsView({ insights, refreshing, onOpen, onAsk }: { insights: Insig
 function MemberChips({ names, onOpen }: { names: readonly string[]; onOpen: (name: string) => void }) {
   if (names.length === 0) return <span className="hint">No key members listed.</span>;
   return (
-    <ul className="chip-list arch-members">
-      {names.map((m) => (
+    <Growing items={names} what="members">{(grown) => (<ul className="chip-list arch-members">
+      {grown.map((m) => (
         <li key={m}><button type="button" className="chip chip--button mono" onClick={() => onOpen(m)} title={`Open ${m} on the Symbol page`}>{m}</button></li>
       ))}
-    </ul>
+    </ul>)}</Growing>
   );
 }
 
@@ -333,8 +335,8 @@ function Detail({ map, selected, godById, communityById, insights, onSelect, onO
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => onAsk(`Why does ${a?.label ?? 'one part'} depend on ${b?.label ?? 'the other'}?`)}><Icon name="compass" /> Ask why they are linked</button>
           </div>
         </div>
-        <ul className="arch-detail-edges">
-          {link.links.map((s, i) => (
+        <Growing items={link.links} what="links">{(grown) => (<ul className="arch-detail-edges">
+          {grown.map((s, i) => (
             <li key={`${s.sourceId}-${s.targetId}-${i}`}>
               <button type="button" className="chip chip--button mono" onClick={() => onOpen(s.sourceName)}>{s.sourceName}</button>
               <Icon name="arrow-right" />
@@ -342,7 +344,7 @@ function Detail({ map, selected, godById, communityById, insights, onSelect, onO
               <span className="hint arch-detail-edge-meta">{[s.kind, s.confidence, `${s.sourceModule} → ${s.targetModule}`].filter(Boolean).join(' · ')}</span>
             </li>
           ))}
-        </ul>
+        </ul>)}</Growing>
       </section>
     );
   }
@@ -399,8 +401,8 @@ function GodLinks({ g, insights, communityById, onOpen }: { g: GodNode; insights
   return (
     <>
       <h3 className="arch-detail-sub">Surprising links ({links.length})</h3>
-      <ul className="arch-detail-edges">
-        {links.slice(0, 12).map((s, i) => {
+      <Growing items={links} what="links" step={12}>{(grown) => (<ul className="arch-detail-edges">
+        {grown.map((s, i) => {
           const other = s.sourceName === g.name ? { name: s.targetName, c: s.targetCommunity } : { name: s.sourceName, c: s.sourceCommunity };
           return (
             <li key={`${s.sourceId}-${s.targetId}-${i}`}>
@@ -409,7 +411,7 @@ function GodLinks({ g, insights, communityById, onOpen }: { g: GodNode; insights
             </li>
           );
         })}
-      </ul>
+      </ul>)}</Growing>
     </>
   );
 }
@@ -459,11 +461,11 @@ function CommunityDetail({ node, c, map, insights, communityById, onSelect, onOp
         {gods.length > 0 && (
           <>
             <h3 className="arch-detail-sub">Most connected here</h3>
-            <ul className="chip-list">
-              {gods.map((g) => (
+            <Growing items={gods} what="symbols">{(grown) => (<ul className="chip-list">
+              {grown.map((g) => (
                 <li key={g.id}><button type="button" className="chip chip--button mono" onClick={() => onSelect(g.id)}><Icon name="pulse" /> {g.label} <span className="hint">{g.weight}</span></button></li>
               ))}
-            </ul>
+            </ul>)}</Growing>
           </>
         )}
         {partnerList.length > 0 && (
@@ -553,8 +555,8 @@ const CommunityList = memo(function CommunityList({ communities, hueOf, open, on
 function GodRanking({ gods, selected, onSelect, onOpen }: { gods: readonly GodNode[]; selected: Selection; onSelect: (g: GodNode) => void; onOpen: (name: string) => void }) {
   const max = Math.max(1, ...gods.map((g) => g.degree));
   return (
-    <ol className="arch-rank">
-      {gods.slice(0, 16).map((g, i) => (
+    <Growing items={gods} what="symbols" step={16}>{(grown) => (<ol className="arch-rank">
+      {grown.map((g, i) => (
         <li key={g.id} style={{ animationDelay: `${Math.min(i, 16) * 30}ms` }} className={selected === godNodeId(g.id) ? 'is-selected' : ''}>
           <span className="arch-rank-n num">{i + 1}</span>
           <button type="button" className="arch-rank-main" onClick={() => onSelect(g)} title={g.qualifiedName}>
@@ -571,6 +573,6 @@ function GodRanking({ gods, selected, onSelect, onOpen }: { gods: readonly GodNo
           </button>
         </li>
       ))}
-    </ol>
+    </ol>)}</Growing>
   );
 }

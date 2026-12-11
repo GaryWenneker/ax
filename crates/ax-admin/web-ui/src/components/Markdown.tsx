@@ -41,15 +41,19 @@ function BlockView({ block, links }: { block: Block; links: MarkdownLinks | unde
       return <Code tabIndex={0} text={block.text} language={block.language} />;
     case 'list': {
       const Tag = block.ordered ? 'ol' : 'ul';
+      // fixed-list: the content of one document
       return <Tag>{block.items.map((item, j) => <li key={j}>{inline(item, links)}</li>)}</Tag>;
     }
     case 'table':
       return (
         <div className="admin-table-wrap" tabIndex={0}>
           <table className="admin-table">
+            // fixed-list: the content of one document
             <thead><tr>{block.header.map((cell, j) => <th key={j} scope="col">{inline(cell, links)}</th>)}</tr></thead>
             <tbody>
+              {/* fixed-list: the content of one document */}
               {block.rows.map((row, j) => (
+                // fixed-list: the content of one document
                 <tr key={j}>{row.map((cell, k) => <td key={k}>{inline(cell, links)}</td>)}</tr>
               ))}
             </tbody>

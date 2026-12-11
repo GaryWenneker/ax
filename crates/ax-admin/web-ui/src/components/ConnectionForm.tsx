@@ -5,6 +5,7 @@ import LocalSetupDialog from './LocalSetupDialog';
 import { EMPTY_INPUT, inputProblem, suggestedName, type ConnectionInput, type InputField } from '../connectionInput';
 import CredentialFields from './CredentialFields';
 import SignInWait from './SignInWait';
+import { Growing } from '../ui/InfiniteScroll';
 
 interface Props {
   /** A saved connection to edit; absent for a new one. */
@@ -208,8 +209,8 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
             </button>
           </div>
           {local.length > 0 && (
-            <ul className="admin-local-servers">
-              {local.map((server) => (
+            <Growing items={local} what="servers">{(grown) => (<ul className="admin-local-servers">
+              {grown.map((server) => (
                 <li key={server.url}>
                   {server.running ? (
                     <button
@@ -240,7 +241,7 @@ export default function ConnectionForm({ editing, submitLabel, onSaved, onChange
                   </span>
                 </li>
               ))}
-            </ul>
+            </ul>)}</Growing>
           )}
           <span className="admin-field-hint">
             {local.length > 0

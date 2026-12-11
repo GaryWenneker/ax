@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
 /**
  * The end of a list that grows while it is scrolled: when it comes into view and
@@ -82,4 +82,42 @@ export function useMorePages<Row, Cursor>(key: string, firstNext: Cursor | null,
   }, [key, next]);
   const reset = useCallback(() => setState({ key, rows: [], next: null, started: false, loading: false, error: null }), [key]);
   return { rows: current.rows, more: next !== null, loading: current.loading, error: current.error, loadMore, reset };
+}
+
+/** Rows a growing list adds each time its end comes into view. */
+export const GROW_STEP = 50;
+
+/**
+ * A list held in memory that grows while it is scrolled: the first `step` rows,
+ * then `step` more each time its end comes into view or its button is pressed.
+ * Every list in AX Admin goes through this, `DataTable`, or `useMorePages`
+ * (.agents/rules/ax-admin-infinite-scroll.mdc; `infiniteScroll.test.ts` checks it).
+ * A list that gets shorter (a filter) starts again at one step.
+ */
+export function useGrowing<T>(items: readonly T[] | null | undefined, what: string, step = GROW_STEP) {
+  const list = items ?? [];
+  const [wanted, setWanted] = useState(step);
+  const total = list.length;
+  const last = useRef(total);
+  useEffect(() => {
+    if (total < last.current) setWanted(step);
+    last.current = total;
+  }, [total, step]);
+  const grown = total > wanted ? list.slice(0, wanted) : list;
+  const end = <ScrollEnd what={what} more={total > wanted} onMore={() => setWanted((w) => w + step)} />;
+  return { grown: grown as T[], total, more: total > wanted, end };
+}
+
+/**
+ * `useGrowing` where a hook cannot go, such as a list inside a row of another
+ * list: `children` renders the rows shown so far, and the end of the list follows.
+ */
+export function Growing<T>({ items, what, step = GROW_STEP, children }: {
+  items: readonly T[] | null | undefined;
+  what: string;
+  step?: number;
+  children: (grown: T[]) => ReactNode;
+}) {
+  const grow = useGrowing(items, what, step);
+  return <>{children(grow.grown)}{grow.end}</>;
 }

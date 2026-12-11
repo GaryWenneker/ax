@@ -349,3 +349,84 @@ async fn a10_a_global_delete_removes_every_global_row_and_no_mirror() {
         0
     );
 }
+
+/// B8, closed: the expected version is compared inside the write transaction,
+/// so of two writers that read the same version exactly one wins.
+#[tokio::test]
+async fn b8_two_writers_on_the_same_version_cannot_both_win() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = open_and_init(&dir.path().join("global.db")).await.unwrap();
+    let pid = policy::ensure_project(&pool, &dir.path().join("machine"))
+        .await
+        .unwrap();
+    let write = |body: &'static str, expected: Option<i64>| {
+        let pool = pool.clone();
+        async move {
+            policy::upsert_policy_item_expecting(
+                &pool,
+                pid,
+                PolicyKind::Rules,
+                "raced",
+                &json!({"id": "raced", "body": body}),
+                "test",
+                expected,
+            )
+            .await
+        }
+    };
+    assert_eq!(write("First.", Some(0)).await.unwrap(), Some(1));
+
+    let mut tasks = Vec::new();
+    for body in ["A.", "B.", "C.", "D.", "E.", "F."] {
+        tasks.push(tokio::spawn(write(body, Some(1))));
+    }
+    let mut won = 0;
+    for task in tasks {
+        match task.await.unwrap() {
+            Ok(version) => {
+                assert_eq!(version, Some(2));
+                won += 1;
+            }
+            Err(e) => {
+                let conflict = e
+                    .downcast_ref::<policy::VersionConflict>()
+                    .unwrap_or_else(|| panic!("not a conflict: {e:#}"));
+                assert_eq!(conflict.expected, 1);
+                assert_eq!(conflict.current, 2);
+            }
+        }
+    }
+    assert_eq!(won, 1);
+    assert_eq!(
+        policy::current_version(&pool, PolicyKind::Rules, "raced")
+            .await
+            .unwrap(),
+        2
+    );
+
+    // A delete on a stale version is refused and removes nothing.
+    let stale = policy::delete_global_policy_item_expecting(
+        &pool,
+        PolicyKind::Rules,
+        "raced",
+        "test",
+        Some(1),
+    )
+    .await
+    .unwrap_err();
+    assert!(stale.downcast_ref::<policy::VersionConflict>().is_some());
+    assert_eq!(
+        policy::delete_global_policy_item_expecting(
+            &pool,
+            PolicyKind::Rules,
+            "raced",
+            "test",
+            Some(2),
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    // Without an expected version the old calls behave as before.
+    assert_eq!(write("Again.", None).await.unwrap(), Some(4));
+}

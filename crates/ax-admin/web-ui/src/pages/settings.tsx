@@ -242,6 +242,7 @@ function StatusPanel({ data, connection, neural, server, onStop, notBuiltIn }: {
       <h3 className="stg-sub">Managed on the machine itself</h3>
       <p className="stg-panel-about">These are done with the <code>ax</code> command on the machine that runs Ax.</p>
       <ul className="stg-local">
+        {/* fixed-list: the commands that only run on the machine itself */}
         {LOCAL_ONLY.map((item) => (
           <li key={item.label}>
             <Icon name={item.icon} className="stg-local-icon" />
@@ -661,6 +662,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             <input type="search" placeholder="Filter settings" aria-label="Filter settings" value={filter} onChange={(e) => setFilter(e.target.value)} />
           </label>}
           <ul className="stg-nav-list">
+            {/* fixed-list: the sections of Settings */}
             {navItems.map((item) => {
               const selected = !query && item.id === shownSection;
               return (

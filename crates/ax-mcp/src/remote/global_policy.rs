@@ -321,27 +321,24 @@ async fn refuse(
     Err(message.to_string())
 }
 
-/// The save may only replace the version the caller read.
-async fn expect_version(
-    pool: &SqlitePool,
-    kind: Kind,
-    id: &str,
-    args: &Value,
-) -> Result<(), String> {
-    let expected = match args.get("expected_version") {
-        None | Some(Value::Null) => return Ok(()),
+/// The version the caller read, when it sent one. It is compared inside the
+/// write transaction (`*_expecting` in the store), never before it.
+fn expected_version(args: &Value) -> Result<Option<i64>, String> {
+    match args.get("expected_version") {
+        None | Some(Value::Null) => Ok(None),
         Some(value) => value
             .as_i64()
-            .ok_or("expected_version must be a whole number")?,
-    };
-    let current = version(pool, kind, id).await?;
-    if current != expected {
-        return Err(format!(
-            "{} {id} changed since it was read (version {current}, not {expected}). Read it again.",
-            kinds(kind).1
-        ));
+            .map(Some)
+            .ok_or_else(|| "expected_version must be a whole number".to_string()),
     }
-    Ok(())
+}
+
+/// A store error, with a lost update said in words.
+fn write_failed(kind: Kind, id: &str, e: anyhow::Error) -> String {
+    match e.downcast_ref::<store::VersionConflict>() {
+        Some(conflict) => format!("{} {id} {conflict}. Read it again.", kinds(kind).1),
+        None => failed(e),
+    }
 }
 
 async fn save(
@@ -392,7 +389,7 @@ async fn save(
         Parsed::Rule(fm, _) => fm.id.clone(),
         Parsed::Skill(fm, _) => fm.name.clone(),
     };
-    expect_version(pool, kind, &id, args).await?;
+    let expected = expected_version(args)?;
     // An existing name is updated where it leads; a new one is filed under the machine.
     let level = global_level::load_from_pool(pool).await.map_err(failed)?;
     let existing = level.leader(kind, &id).map(|lead| lead.project_id);
@@ -409,9 +406,17 @@ async fn save(
     }
     .map_err(failed)?;
     let flat = store::flatten_list_item(doc, policy_kind, &id);
-    let written = store::upsert_policy_item_from(pool, project_id, policy_kind, &id, &flat, SOURCE)
-        .await
-        .map_err(failed)?;
+    let written = store::upsert_policy_item_expecting(
+        pool,
+        project_id,
+        policy_kind,
+        &id,
+        &flat,
+        SOURCE,
+        expected,
+    )
+    .await
+    .map_err(|e| write_failed(kind, &id, e))?;
     finish(pool, actor, kind, &id, existing.is_some(), written).await
 }
 
@@ -468,10 +473,11 @@ async fn delete(pool: &SqlitePool, actor: &Actor, args: &Value) -> Result<Value,
     if level.leader(kind, id).is_none() {
         return Err(format!("global {label} not found: {id}"));
     }
-    expect_version(pool, kind, id, args).await?;
-    let removed = store::delete_global_policy_item(pool, policy_kind, id, SOURCE)
-        .await
-        .map_err(failed)?;
+    let expected = expected_version(args)?;
+    let removed =
+        store::delete_global_policy_item_expecting(pool, policy_kind, id, SOURCE, expected)
+            .await
+            .map_err(|e| write_failed(kind, id, e))?;
     audit(
         pool,
         actor,
