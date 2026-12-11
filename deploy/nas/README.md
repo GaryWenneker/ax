@@ -6,7 +6,7 @@ Synology, QNAP and TrueNAS SCALE run the Compose package:
 [`../docker/compose.yaml`](../docker/compose.yaml), [`../docker/Caddyfile`](../docker/Caddyfile)
 and [`../docker/ax.env.example`](../docker/ax.env.example) (saved as `ax.env`, filled in,
 never shared). Unraid uses its own template, [`unraid/ax-mcp.xml`](unraid/ax-mcp.xml).
-Every NAS runs `ghcr.io/garywenneker/ax-slim:2026.7.0-server` (amd64 and arm64).
+Every NAS runs `ghcr.io/garywenneker/ax-slim:2026.8.0-server` (amd64 and arm64).
 
 Rules for every NAS:
 

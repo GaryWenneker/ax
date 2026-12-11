@@ -37,7 +37,7 @@ spec:
       containers:
         - name: ax
           # The ax release this file was published with (deploy/scripts/set-version.mjs).
-          image: <REGION>-docker.pkg.dev/<PROJECT>/ghcr/garywenneker/ax-slim:2026.7.0-server
+          image: <REGION>-docker.pkg.dev/<PROJECT>/ghcr/garywenneker/ax-slim:2026.8.0-server
           ports:
             - name: http1
               containerPort: 8080
