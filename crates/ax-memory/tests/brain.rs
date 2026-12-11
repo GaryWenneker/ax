@@ -662,6 +662,7 @@ async fn selected_activity_is_an_engram_and_history_archive_sees_it() {
         &ax_memory::HistoryQuery {
             query: "indexed the crate".into(),
             since_ms: None,
+            until_ms: None,
             limit: 10,
             archive: true,
         },

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { Tool } from '../api';
 import { callTool } from '../api';
+import { ScrollEnd, useMorePages } from '../ui/InfiniteScroll';
 import { useActiveConnection } from '../activeConnection';
 import { bulkMessage, confirmList, countOf, needing, runBulk, type BulkOutcome } from '../bulkModel';
 import Badge from '../components/Badge';
@@ -23,6 +24,7 @@ import { useFirstRow } from '../useFirstRow';
 import { useSessionLinks, type SessionLinks } from '../useSessionLinks';
 import { useSelection, type SelectionControl } from '../useSelection';
 import { Checkbox, Segmented, Switch } from '../ui/Controls';
+import { FormField, FormFooter, FormGrid, FormGroup, TagInput, tagsFromText, tagsToText } from '../ui/Form';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
@@ -297,7 +299,10 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
                 <MemoryChunk key={i} index={i} args={{ ...baseArgs, offset: i * PAGE }} selected={nav.item} onSelect={(id) => { firstRow.stop(); nav.setItem(id); }} canToggle={canWrite} onToggle={toggle} onRows={report} onMove={move} reachable={!onScreen.some((m) => m.id === nav.item)} picking={canWrite ? picking : null} busy={progress !== null} session={session} sessionName={links.label} onSession={scope} />
               ))}
               {pages * PAGE < firstPage.total && (
-                <li className="list-more"><button type="button" className="btn btn-secondary btn-sm" onClick={() => setPages((p) => p + 1)}>Show {Math.min(PAGE, firstPage.total - pages * PAGE)} more</button></li>
+                <li className="list-more" role="presentation">
+                  {/* The next rows are asked for once the last ones have arrived. */}
+                  <ScrollEnd what="memories" more loading={loaded[pages - 1] === undefined} onMore={() => setPages((p) => p + 1)} />
+                </li>
               )}
             </ul>
             </>
@@ -570,31 +575,25 @@ function MemoryEditor({ memory, onClose, onSaved, manage }: {
   };
 
   return (
-    <Dialog variant="drawer" title={memory ? 'Edit memory' : 'Add memory'} subtitle="Everything an agent recalls in this project." onClose={onClose}>
+    <Dialog variant="drawer" title={memory ? 'Edit memory' : 'Add memory'} subtitle="Everything an agent recalls in this project." onClose={onClose}
+      footer={<FormFooter problem={error} problemRole="alert" busy={busy} disabled={!draft} onCancel={onClose} form="memory-editor" saveLabel={memory ? 'Save' : 'Remember'} />}>
       {!draft ? <Skeleton lines={6} /> : (
-        <form className="admin-form edit-form drawer-editor" onSubmit={(e) => void save(e)} noValidate>
-          {error && <div className="settings-toast settings-toast--err" role="alert">{error}</div>}
-          <div className="admin-field">
-            <label htmlFor="mem-title">Title</label>
-            <input id="mem-title" className="settings-input" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} autoFocus placeholder="We use SQLite for the local index" />
-          </div>
-          <div className="edit-grid">
-            <div className="admin-field">
-              <span className="admin-field-label">Kind</span>
+        <form id="memory-editor" className="edit-form drawer-editor" onSubmit={(e) => void save(e)} noValidate>
+          <FormGrid>
+            <FormField id="mem-title" label="Title" help="One sentence that says what was decided, fixed or agreed." wide>
+              <input id="mem-title" className="settings-input" value={draft.title} aria-describedby="mem-title-help" onChange={(e) => setDraft({ ...draft, title: e.target.value })} autoFocus placeholder="We use SQLite for the local index" />
+            </FormField>
+            <FormGroup label="Kind" help="A decision, a fix and a convention are recalled before a note.">
               <Segmented label="Kind" value={draft.kind} options={['decision', 'fix', 'convention', 'note']} onChange={(kind) => setDraft({ ...draft, kind })} />
-            </div>
-            <div className="admin-field">
-              <label htmlFor="mem-tags">Tags</label>
-              <input id="mem-tags" className="settings-input" value={draft.tags} onChange={(e) => setDraft({ ...draft, tags: e.target.value })} placeholder="database, storage" />
-            </div>
-          </div>
-          <div className="admin-field">
-            <label htmlFor="mem-body">Text <span className="admin-field-hint">(Markdown: what, why, and what to do)</span></label>
-            <textarea id="mem-body" className="drawer-textarea" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
-          </div>
-          <div className="admin-actions admin-actions--end">
-            <button type="button" className="btn btn-subtle" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn" disabled={busy}>{busy ? 'Saving…' : memory ? 'Save' : 'Remember'}</button>
+            </FormGroup>
+            <FormField id="mem-tags" label="Tags" help="Agents and people find the memory by these.">
+              <TagInput id="mem-tags" itemName="tag" placeholder="database, storage" aria-describedby="mem-tags-help" values={tagsFromText(draft.tags)} onChange={(values) => setDraft({ ...draft, tags: tagsToText(values) })} />
+            </FormField>
+          </FormGrid>
+          <div className="drawer-pane form-fill">
+            <label htmlFor="mem-body" className="form-label">Text</label>
+            <textarea id="mem-body" className="drawer-textarea" value={draft.body} aria-describedby="mem-body-help" onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
+            <p className="form-help" id="mem-body-help">Markdown: what, why, and what to do.</p>
           </div>
         </form>
       )}
@@ -619,7 +618,21 @@ function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: 
   const nav = useNavigation();
   const links = useSessionLinks(pages, { titles: false });
   const list = useQuery('ax_sessions', SESSIONS_ARGS, { maxAgeMs: 15_000, refreshMs: 30_000 });
-  const { total, activeToday, sessions } = useMemo(() => sessionListFrom(list.result?.structuredContent), [list.result]);
+  const { total, activeToday, sessions: newest } = useMemo(() => sessionListFrom(list.result?.structuredContent), [list.result]);
+  // The sessions after the first ones come as the list is scrolled.
+  const connection = useActiveConnection();
+  const older = useMorePages<SessionSummary, number>('sessions', newest.length < total ? newest.length : null, async (offset) => {
+    const result = await callTool(connection.id, 'ax_sessions', { ...SESSIONS_ARGS, offset });
+    if (result.isError) throw new Error(result.text || 'The environment refused the call');
+    const page = sessionListFrom(result.structuredContent);
+    const end = offset + page.sessions.length;
+    return { rows: page.sessions, next: page.sessions.length > 0 && end < page.total ? end : null };
+  });
+  const sessions = useMemo(() => {
+    if (older.rows.length === 0) return newest;
+    const seen = new Set<string>();
+    return [...newest, ...older.rows].filter((s) => !seen.has(s.id) && Boolean(seen.add(s.id)));
+  }, [newest, older.rows]);
   const [text, setText] = usePersistentState('sessions:text', '');
   const [status, setStatus] = usePersistentState<'' | SessionStatus>('sessions:status', '');
   const shown = useMemo(() => {
@@ -665,6 +678,11 @@ function AgentSessions({ pages, canLogs }: { pages: readonly PageId[]; canLogs: 
               {shown.map((s, index) => (
                 <SessionRow key={s.id} session={s} index={index} selected={nav.item === s.id} onSelect={() => nav.setItem(s.id)} />
               ))}
+              {(older.more || older.loading || older.error !== null) && (
+                <li className="list-more" role="presentation">
+                  <ScrollEnd what="sessions" more={older.more} loading={older.loading} error={older.error} onMore={older.loadMore} />
+                </li>
+              )}
             </ul>
           )}
         </PageCard>

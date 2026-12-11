@@ -1,6 +1,7 @@
 import { Fragment, memo, useMemo, type ReactNode } from 'react';
 import { linkLabel } from '../linkModel';
 import { parseMarkdown, type Block, type Inline } from '../markdownModel';
+import Code from './Code';
 
 /** Turns `[[name]]` in the text into links. Keep the object stable between renders. */
 export interface MarkdownLinks {
@@ -37,7 +38,7 @@ function BlockView({ block, links }: { block: Block; links: MarkdownLinks | unde
       return <Tag>{inline(block.inline, links)}</Tag>;
     }
     case 'code':
-      return <pre tabIndex={0}><code>{block.text}</code></pre>;
+      return <Code tabIndex={0} text={block.text} language={block.language} />;
     case 'list': {
       const Tag = block.ordered ? 'ol' : 'ul';
       return <Tag>{block.items.map((item, j) => <li key={j}>{inline(item, links)}</li>)}</Tag>;

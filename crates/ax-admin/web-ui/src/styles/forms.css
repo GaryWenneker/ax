@@ -1,0 +1,209 @@
+/*
+ * The form system of ax-admin (src/ui/Form.tsx): every editor uses these
+ * classes, so a field, a switch row, a tag list and the Save bar look and line
+ * up the same in a drawer, a dialog and a card. Tokens: styles/design.css.
+ * Loaded last, so the older per-page field rules do not win over it.
+ */
+:root {
+  --form-gap-x: 20px;
+  --form-gap-y: 18px;
+  --form-control-h: 36px;
+  --form-label: var(--text-hi);
+  --form-max: 880px;
+}
+
+/* ---------- Section ---------- */
+.form-section { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.form-section + .form-section { margin-top: 10px; padding-top: 20px; border-top: 1px solid var(--border); }
+.form-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.form-section-title { margin: 0; font-family: var(--font-display); font-size: 15px; font-weight: 600; letter-spacing: 0.01em; color: var(--text-hi); }
+.form-section-desc { margin: 3px 0 0; max-width: 68ch; font-size: var(--fs-sm); line-height: 1.5; color: var(--text-dim); }
+.form-section-actions { display: flex; gap: 8px; flex-shrink: 0; }
+
+/* ---------- Grid ---------- */
+.form-grid { display: grid; gap: var(--form-gap-y) var(--form-gap-x); align-items: start; max-width: var(--form-max); min-width: 0; }
+.form-grid--1 { grid-template-columns: minmax(0, 1fr); }
+.form-grid--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.form-grid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.form-field--wide { grid-column: 1 / -1; }
+@media (max-width: 900px) {
+  .form-grid--3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .form-grid--2, .form-grid--3 { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---------- Field ---------- */
+.form-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.form-label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-height: 18px; }
+.form-label, .form-group > legend.form-label { padding: 0; font-size: var(--fs-sm); font-weight: 600; line-height: 1.35; color: var(--form-label); }
+.form-group > legend.form-label { margin-bottom: 6px; }
+.form-note { flex-shrink: 0; font-size: var(--fs-xs); color: var(--text-dim); }
+.form-help { margin: 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--text-dim); overflow-wrap: anywhere; }
+.form-help code, .form-help .mono { font-size: 11.5px; color: var(--text); }
+.form-error { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: var(--fs-xs); line-height: 1.5; color: var(--danger); overflow-wrap: anywhere; }
+.form-error .codicon { font-size: 13px; line-height: 1.4; }
+.form-field .settings-input { width: 100%; max-width: none; min-height: var(--form-control-h); }
+.form-field--fit .settings-input, .form-field--fit .unit-input { max-width: 240px; }
+.form-field .segmented { align-self: flex-start; }
+.form-field :is(.settings-input, .tag-input, .unit-input)[aria-invalid='true'] { border-color: var(--danger); }
+.form-field :is(input, select, textarea):disabled, .tag-input--disabled, .unit-input--disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* ---------- Switch and tick rows ---------- */
+.form-rows { display: flex; flex-direction: column; max-width: var(--form-max); border: 1px solid var(--border); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--bg-input) 55%, transparent); }
+.form-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 12px 14px; min-width: 0; }
+.form-row + .form-row { border-top: 1px solid var(--border); }
+.form-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.form-row-label { font-size: var(--fs-sm); font-weight: 600; color: var(--form-label); }
+.form-row-desc { font-size: var(--fs-xs); line-height: 1.5; color: var(--text-dim); }
+.form-row--check { justify-content: flex-start; align-items: flex-start; gap: 12px; cursor: pointer; }
+.form-row--check input { flex-shrink: 0; width: 16px; height: 16px; margin: 1px 0 0; cursor: pointer; }
+.form-row--check:hover { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.form-row--check input:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.form-row--disabled { cursor: not-allowed; opacity: 0.6; }
+.form-group .form-rows { max-width: none; }
+
+/* ---------- Tag input ---------- */
+.tag-input {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: var(--form-control-h); padding: 5px 8px;
+  border: 1px solid var(--field-line); border-radius: var(--radius-sm); background: var(--bg-input); cursor: text;
+  transition: border-color var(--t-fast);
+}
+.tag-input:hover { border-color: var(--field-line-hover); }
+.tag-input:focus-within { border-color: var(--field-line-focus); }
+.tag-input-field { flex: 1 1 120px; min-width: 80px; height: 24px; padding: 0 2px; border: 0; outline: 0; background: transparent; color: var(--text-hi); font: inherit; }
+.tag-input-field::placeholder { color: var(--text-dim); }
+.tag-input--mono :is(.tag-input-field, .tag-chip-text) { font-family: var(--font-mono); font-size: var(--fs-sm); }
+.tag-chip {
+  display: inline-flex; align-items: center; gap: 2px; max-width: 100%; height: 24px; padding: 0 2px 0 8px;
+  border: 1px solid color-mix(in srgb, var(--accent-text) 40%, var(--border-hi)); background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--text-hi); font-size: var(--fs-sm); line-height: 1;
+}
+.tag-chip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-input--disabled .tag-chip { padding-right: 8px; }
+.tag-chip-remove {
+  display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0;
+  border: 0; background: transparent; color: var(--text-dim); cursor: pointer;
+}
+.tag-chip-remove .codicon { font-size: 12px; }
+.tag-chip-remove:hover { color: var(--danger); }
+.tag-chip-remove:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+
+/* ---------- Input with a unit ---------- */
+.unit-input {
+  display: flex; align-items: stretch; min-height: var(--form-control-h);
+  border: 1px solid var(--field-line); border-radius: var(--radius-sm); background: var(--bg-input); overflow: hidden;
+  transition: border-color var(--t-fast);
+}
+.unit-input:hover { border-color: var(--field-line-hover); }
+.unit-input:focus-within { border-color: var(--field-line-focus); }
+.unit-input-field { flex: 1; min-width: 0; padding: 6px 10px; border: 0; outline: 0; background: transparent; color: var(--text-hi); font: inherit; font-variant-numeric: tabular-nums; }
+.unit-input-field::placeholder { color: var(--text-dim); }
+.unit-input-unit { display: flex; align-items: center; padding: 0 10px; border-left: 1px solid var(--border); color: var(--text-dim); font-size: var(--fs-xs); white-space: nowrap; background: color-mix(in srgb, var(--bg-panel) 70%, transparent); }
+
+/* ---------- Footer ---------- */
+.form-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-width: 0; }
+.form-footer-state { min-width: 0; flex: 1; }
+.form-footer-changed { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text-dim); }
+.form-footer-dot { width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--text-dim); }
+.form-footer-changed.is-changed { color: var(--text-hi); }
+.form-footer-changed.is-changed .form-footer-dot { border-color: var(--warn); background: var(--warn); }
+.form-footer-problem { display: inline-flex; align-items: flex-start; gap: 8px; margin: 0; font-size: var(--fs-sm); line-height: 1.45; color: var(--danger); overflow-wrap: anywhere; }
+.form-footer-problem .codicon { font-size: 14px; line-height: 1.35; }
+.form-footer-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.form-footer-actions .btn { min-width: 88px; justify-content: center; }
+.dialog-foot:has(.form-footer) { padding: 14px 24px; background: color-mix(in srgb, var(--bg-raised) 60%, var(--bg-panel)); }
+@media (max-width: 640px) {
+  .form-footer { flex-direction: column; align-items: stretch; }
+  .form-footer-actions { justify-content: flex-end; }
+}
+
+/* ---------- Editors in a drawer or a dialog ---------- */
+.dialog-head { padding: 20px 24px 14px; border-bottom: 1px solid var(--border); }
+.dialog-sub { max-width: 80ch; line-height: 1.5; }
+.drawer-editor { gap: 16px; padding: 16px 24px 20px; }
+.drawer-editor.admin-form { padding-top: 16px; }
+.form-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+/* A form that fills the drawer scrolls inside it; its notes and bar stay put. */
+.form-scroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 22px; padding-right: 6px; }
+.form-scroll > .drawer-body { flex: 1 0 auto; min-height: 360px; }
+
+/* The older field classes, where a page still uses them: the same label, help and spacing. */
+.admin-field { gap: 6px; }
+.admin-field > label, .admin-field > .admin-field-label, .admin-field > legend { font-size: var(--fs-sm); font-weight: 600; line-height: 1.35; color: var(--form-label); }
+.admin-field > label > .admin-field-hint, .admin-field > legend > .admin-field-hint { font-weight: 400; }
+.admin-field-hint { line-height: 1.5; }
+.admin-field .settings-input { min-height: var(--form-control-h); }
+.drawer-meta { gap: var(--form-gap-y) var(--form-gap-x); align-items: start; }
+.admin-form { gap: 18px; }
+.edit-grid { gap: var(--form-gap-y) var(--form-gap-x); }
+.toggle-line { font-size: var(--fs-sm); }
+.dialog-foot > .admin-actions { width: 100%; }
+.dialog-foot > .admin-actions .btn:not(.btn-sm) { min-width: 88px; justify-content: center; }
+
+/* ---------- Agent editor ---------- */
+.agent-editor-layout { grid-template-columns: 200px minmax(0, 1fr); gap: 28px; }
+.agent-editor-nav { padding-right: 14px; }
+.agent-editor-tab { padding: 8px 12px; }
+.agent-editor-section { gap: 18px; padding-right: 6px; }
+.agent-editor-head { display: flex; flex-direction: column; gap: 3px; padding-bottom: 14px; border-bottom: 1px solid var(--border); max-width: var(--form-max); }
+.agent-editor-heading { font-family: var(--font-display); font-size: var(--fs-lg); font-weight: 600; }
+.agent-editor-heading:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 4px; }
+.agent-editor-lede { margin: 0; max-width: 68ch; font-size: var(--fs-sm); line-height: 1.5; color: var(--text-dim); }
+.agent-picker.form-field { gap: 8px; }
+.agent-picker-list { padding: 4px; gap: 0; max-height: 220px; background: color-mix(in srgb, var(--bg-input) 55%, transparent); }
+.agent-picker-list .toggle-line { padding: 6px 8px; border-radius: 4px; align-items: center; gap: 10px; }
+.agent-picker-list .toggle-line:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.agent-picker-list > li.hint { padding: 8px; }
+.agent-picker-selected { gap: 6px 14px; }
+.form-readonly { display: flex; flex-direction: column; gap: 6px; max-width: var(--form-max); padding: 12px 14px; border: 1px dashed var(--border-hi); border-radius: var(--radius-sm); }
+.form-readonly-title { font-size: var(--fs-sm); font-weight: 600; color: var(--form-label); }
+.form-readonly p { margin: 0; font-size: var(--fs-sm); line-height: 1.5; color: var(--text-dim); }
+.form-readonly .mono { color: var(--text); }
+.form-fill { flex: 1; min-height: 0; }
+
+/* ---------- Forms that keep the older field markup ---------- */
+/* The schedule form and the dialogs of the orchestration pages: two columns, a
+   text area and a choice of many over the whole row. */
+.orch-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--form-gap-y) var(--form-gap-x); align-items: start; }
+.orch-form > :is(.admin-field:has(.drawer-textarea), .admin-field:has(textarea), .form-presets, .orch-filter-rows, fieldset) { grid-column: 1 / -1; }
+.orch-form .drawer-textarea { min-height: 120px; flex: none; }
+.form-presets { margin-top: -8px; }
+@media (max-width: 640px) { .orch-form { grid-template-columns: minmax(0, 1fr); } }
+.form-field .segmented, .admin-field .segmented { flex-wrap: wrap; align-self: flex-start; max-width: 100%; }
+.form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 14px; border-top: 1px solid var(--border); }
+.form-actions-gap { flex: 1; }
+.form-actions .btn { min-width: 88px; justify-content: center; }
+.form-problems { margin: 0; padding: 10px 14px 10px 30px; border: 1px solid var(--border); border-left: 3px solid var(--warn); border-radius: var(--radius-sm); font-size: var(--fs-sm); line-height: 1.5; color: var(--text); }
+/* A dialog's own form: room around it, under the head's line. */
+/* What a dialog holds pads itself with the card padding: in a dialog that is the head's. */
+.dialog:not(.dialog--drawer) { --card-pad-x: 24px; --card-pad-y: 18px; }
+.dialog-pad { display: flex; flex-direction: column; gap: 16px; padding: var(--card-pad-y) var(--card-pad-x) 20px; }
+.dialog-pad > .admin-form { padding: 0; }
+.dialog:not(.dialog--drawer) .dialog-foot { padding-left: 24px; padding-right: 24px; }
+/* A long form in a drawer scrolls as a whole; its text area keeps a working height. */
+form.drawer-editor { overflow-y: auto; }
+.drawer-editor > .drawer-body { flex: 1 0 auto; min-height: 420px; }
+.tag-input { align-content: flex-start; max-height: 136px; overflow-y: auto; }
+form.drawer-editor :is(.form-grid, .form-rows) { max-width: none; }
+
+/* ---------- Settings: the global policy editor ---------- */
+.gp-editor { display: flex; flex-direction: column; gap: 20px; }
+.gp-editor-head { display: flex; align-items: flex-start; gap: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.gp-editor-title { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.gp-editor-title h3 { margin: 0; font-size: var(--fs-lg, 16px); font-weight: 600; color: var(--text-hi); }
+.gp-editor-title code { font-family: var(--font-mono); font-weight: 500; color: var(--accent-text); }
+.gp-editor-meta { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+.gp-form { display: flex; flex-direction: column; gap: 24px; }
+.gp-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; min-height: 420px; }
+.gp-body .drawer-pane { min-height: 0; }
+.gp-body .drawer-textarea { min-height: 380px; }
+.gp-note { margin: 0; max-width: 80ch; }
+.gp-savebar {
+  position: sticky; bottom: 0; z-index: 2; margin: 0 calc(-1 * var(--card-pad-x, 16px)); padding: 12px var(--card-pad-x, 16px);
+  border-top: 1px solid var(--border); background: var(--bg-panel);
+}
+@media (max-width: 900px) { .gp-body { grid-template-columns: minmax(0, 1fr); } }
+/* The save bar sticks to the bottom of the page while the editor is open: the settings card
+   must not be a scroll container of its own for that. */
+.stg-body:has(.gp-editor), .stg-body:has(.gp-editor) .stg-panel { overflow: visible; }

@@ -204,6 +204,8 @@
 @media (max-width: 1080px) { .env-files-layout { grid-template-columns: 1fr; } }
 .env-tree { padding: 6px; transition: opacity var(--t-med); }
 .env-tree--stale { opacity: 0.75; }
+/* Rows drawn while scrolling a long tree appear at once, at one fixed height. */
+.env-tree--windowed .env-tree-row { animation: none; height: 30px; }
 .env-tree-row {
   display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 3px 10px; border-radius: var(--radius-sm);
   border: 1px solid transparent; cursor: pointer; color: var(--text); font-size: var(--fs-sm);

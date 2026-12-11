@@ -462,6 +462,58 @@ pub struct McpCallRecord {
     /// The chat this call belongs to, when the caller knows it. The call log
     /// and the Sessions page link to each other through it.
     pub session_id: Option<String>,
+    /// True for a call an ax part made itself (ax-admin, a background job). Its
+    /// answer did not reach an agent, so it is stored with zero sent tokens and
+    /// stays out of every token, cost and context total.
+    pub internal: bool,
+    /// What the caller sent: the arguments or the command line. Stored redacted
+    /// and cut to [`PREVIEW_MAX_BYTES`].
+    pub request_preview: Option<String>,
+}
+
+/// Upkeep tools: their answer tells an agent only that the work ran, so the call
+/// log keeps them but no token, cost or context total counts them.
+pub const INTERNAL_TOOLS: &[&str] = &[
+    "ax_sync",
+    "ax_index",
+    "ax_offline",
+    "ax_policy_index",
+    "ax_lsp",
+    "ax_cache_status",
+];
+
+/// Whether a call of `tool` is internal by its name alone. The MCP server also
+/// marks every call from ax-admin internal.
+pub fn is_internal_tool(tool: &str) -> bool {
+    INTERNAL_TOOLS.contains(&tool)
+}
+
+/// A preview as it is stored: secrets masked, then cut.
+fn stored_preview(text: Option<&str>) -> Option<String> {
+    let text = text.map(str::trim).filter(|t| !t.is_empty())?;
+    Some(truncate_utf8(
+        &ax_utils::redact::redact_text(text),
+        PREVIEW_MAX_BYTES,
+    ))
+}
+
+/// The arguments of a tool call as a request preview: secrets masked by key and
+/// by shape, private `_` keys left out.
+pub fn request_preview_of(args: &Value) -> Option<String> {
+    let shown = match args {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(key, _)| !key.starts_with('_'))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    };
+    if shown.as_object().is_some_and(|map| map.is_empty()) || shown.is_null() {
+        return None;
+    }
+    let text = serde_json::to_string_pretty(&ax_utils::redact::redact_json(&shown)).ok()?;
+    stored_preview(Some(&text))
 }
 
 fn insert_is_retryable(err: &str) -> bool {
@@ -479,22 +531,26 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
          (tool, project, response_chars, response_tokens_est, counterfactual_files,
           counterfactual_exact_files, counterfactual_tokens_est, tokens_saved_est,
           duration_ms, ok, savings_eligible, response_preview, counterfactual_preview,
-          created_at, transport, session_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          created_at, transport, session_id, internal, request_preview)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&record.tool)
     .bind(&record.project)
     .bind(record.response_chars)
-    .bind(record.response_tokens_est)
+    .bind(if record.internal {
+        0
+    } else {
+        record.response_tokens_est
+    })
     .bind(record.counterfactual_files)
     .bind(record.counterfactual_exact_files)
-    .bind(record.counterfactual_tokens_est)
-    .bind(record.tokens_saved_est)
+    .bind(record.counterfactual_tokens_est.filter(|_| !record.internal))
+    .bind(record.tokens_saved_est.filter(|_| !record.internal))
     .bind(record.duration_ms)
     .bind(i64::from(record.ok))
-    .bind(i64::from(record.savings_eligible))
-    .bind(&record.response_preview)
-    .bind(&record.counterfactual_preview)
+    .bind(i64::from(record.savings_eligible && !record.internal))
+    .bind(stored_preview(record.response_preview.as_deref()))
+    .bind(stored_preview(record.counterfactual_preview.as_deref()))
     .bind(now)
     .bind(&record.transport)
     .bind(
@@ -503,9 +559,14 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
             .as_deref()
             .filter(|s| !s.trim().is_empty()),
     )
+    .bind(i64::from(record.internal))
+    .bind(stored_preview(record.request_preview.as_deref()))
     .execute(&pool)
     .await
     .map_err(|e| e.to_string())?;
+    if let Some(project) = record.project.as_deref() {
+        crate::retention::maybe_prune_call_log(&pool, project).await;
+    }
     Ok(())
 }
 
@@ -553,6 +614,15 @@ pub struct McpCallLogEntry {
     /// and on calls made outside a chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// An ax part made this call itself: shown, never counted in a total.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
+    /// What the caller sent (arguments or command line), secrets masked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_preview: Option<String>,
+    /// The start of what ax answered, secrets masked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response_preview: Option<String>,
 }
 
 pub const MCP_CALL_LOG_DEFAULT_LIMIT: i64 = 100;
@@ -575,31 +645,36 @@ pub async fn recent_mcp_calls(
     tool: Option<&str>,
     session: Option<&str>,
 ) -> Result<Vec<McpCallLogEntry>, String> {
+    query_mcp_calls(project, limit, before, tool, session, None).await
+}
+
+/// One call of the call log with what the caller sent and what ax answered,
+/// secrets masked. A page of the log never carries these bodies; one call does.
+pub async fn mcp_call_entry(project: &str, id: i64) -> Result<Option<McpCallLogEntry>, String> {
+    Ok(query_mcp_calls(project, Some(1), None, None, None, Some(id))
+        .await?
+        .into_iter()
+        .next())
+}
+
+async fn query_mcp_calls(
+    project: &str,
+    limit: Option<i64>,
+    before: Option<i64>,
+    tool: Option<&str>,
+    session: Option<&str>,
+    id: Option<i64>,
+) -> Result<Vec<McpCallLogEntry>, String> {
+    use sqlx::Row as _;
     let pool = open_pool().await.map_err(|e| e.to_string())?;
-    type Row = (
-        i64,
-        i64,
-        String,
-        String,
-        i64,
-        Option<i64>,
-        i64,
-        i64,
-        i64,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-    );
-    let rows: Vec<Row> = sqlx::query_as(
+    let rows = sqlx::query(
         "SELECT id, created_at, tool, transport, ok, duration_ms, response_chars, response_tokens_est,
                 savings_eligible, tokens_saved_est, counterfactual_files, counterfactual_tokens_est,
-                counterfactual_exact_files, replica_origin, session_id
+                counterfactual_exact_files, replica_origin, session_id, internal,
+                request_preview, response_preview
          FROM mcp_call_log
          WHERE project = ?1 AND (?2 IS NULL OR id < ?2) AND (?3 IS NULL OR tool = ?3)
-               AND (?5 IS NULL OR session_id = ?5)
+               AND (?5 IS NULL OR session_id = ?5) AND (?6 IS NULL OR id = ?6)
          ORDER BY id DESC LIMIT ?4",
     )
     .bind(project)
@@ -607,47 +682,41 @@ pub async fn recent_mcp_calls(
     .bind(tool)
     .bind(mcp_call_log_limit(limit))
     .bind(session)
+    .bind(id)
     .fetch_all(&pool)
     .await
     .map_err(|e| e.to_string())?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(
-                id,
-                at,
-                tool,
-                transport,
-                ok,
-                duration_ms,
-                response_chars,
-                response_tokens,
-                eligible,
-                tokens_saved,
-                counterfactual_files,
-                counterfactual_tokens,
-                counterfactual_exact_files,
-                replica_origin,
-                session_id,
-            )| McpCallLogEntry {
-                id,
-                at,
-                tool,
-                transport,
-                ok: ok != 0,
-                duration_ms,
-                response_chars,
-                response_tokens,
-                savings_eligible: eligible != 0,
-                tokens_saved,
-                counterfactual_files,
-                counterfactual_tokens,
-                counterfactual_exact_files,
-                replica_origin,
-                session_id: session_id.filter(|s| !s.is_empty()),
-            },
-        )
-        .collect())
+    rows.iter()
+        .map(|row| -> Result<McpCallLogEntry, sqlx::Error> {
+            Ok(McpCallLogEntry {
+                id: row.try_get("id")?,
+                at: row.try_get("created_at")?,
+                tool: row.try_get("tool")?,
+                transport: row.try_get("transport")?,
+                ok: row.try_get::<i64, _>("ok")? != 0,
+                duration_ms: row.try_get("duration_ms")?,
+                response_chars: row.try_get("response_chars")?,
+                response_tokens: row.try_get("response_tokens_est")?,
+                savings_eligible: row.try_get::<i64, _>("savings_eligible")? != 0,
+                tokens_saved: row.try_get("tokens_saved_est")?,
+                counterfactual_files: row.try_get("counterfactual_files")?,
+                counterfactual_tokens: row.try_get("counterfactual_tokens_est")?,
+                counterfactual_exact_files: row.try_get("counterfactual_exact_files")?,
+                replica_origin: row.try_get("replica_origin")?,
+                session_id: row
+                    .try_get::<Option<String>, _>("session_id")?
+                    .filter(|s| !s.is_empty()),
+                internal: row.try_get::<i64, _>("internal")? != 0,
+                request_preview: row
+                    .try_get::<Option<String>, _>("request_preview")?
+                    .filter(|_| id.is_some()),
+                response_preview: row
+                    .try_get::<Option<String>, _>("response_preview")?
+                    .filter(|_| id.is_some()),
+            })
+        })
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())
 }
 
 /// Markdown table of a call-log page.
@@ -771,11 +840,17 @@ pub async fn flush_cli_call(
             )
             .await;
         }
-        if let (true, Some(root)) = (ok && tool != "ax_durable", project) {
+        // Only a chat this command was run for names its transcript: `--session`,
+        // `AX_SESSION` or the turn a hook opened. The CLI's current session is a guess
+        // (another program's command would land in a chat it was never part of).
+        let named = crate::cli_session::process_binding()
+            .is_none_or(|b| matches!(b.origin, "flag" | "env" | "hook-turn"));
+        if let (true, Some(root)) = (ok && named && tool != "ax_durable", project) {
             let summary: String = text.chars().take(160).collect();
             let _ = crate::durable::note_project_tool_if_open(root, session, &tool, &summary).await;
         }
     }
+    let tool_name = tool.clone();
     record_mcp_call(McpCallRecord {
         tool,
         project: project.map(|p| p.display().to_string()),
@@ -791,9 +866,16 @@ pub async fn flush_cli_call(
         response_preview: est.response_preview,
         counterfactual_preview: eligible.then_some(est.counterfactual_preview).flatten(),
         transport: "cli".into(),
+        internal: is_internal_tool(&tool_name),
+        request_preview: stored_preview(Some(&cli_command_line())),
         session_id,
     })
     .await
+}
+
+/// The command line this process ran with, the program name left out.
+fn cli_command_line() -> String {
+    std::env::args().skip(1).collect::<Vec<_>>().join(" ")
 }
 
 #[derive(Debug, Clone)]
@@ -1132,6 +1214,10 @@ pub struct CallTokenDetail {
     pub replica_origin: String,
     pub response_preview: Option<String>,
     pub counterfactual_preview: Option<String>,
+    /// What the caller sent (arguments or command line), secrets masked.
+    pub request_preview: Option<String>,
+    /// An ax part made this call itself; it counts in no total.
+    pub internal: bool,
     pub response_tokens: TokenizeResult,
     pub counterfactual_tokens: TokenizeResult,
 }
@@ -1867,11 +1953,13 @@ pub async fn query_call_token_detail(id: i64) -> Result<CallTokenDetail, String>
         Option<String>,
         Option<String>,
         Option<String>,
+        Option<String>,
+        i64,
     );
     let row = sqlx::query_as::<_, DetailTuple>(
         "SELECT id, tool, project, tokens_saved_est, counterfactual_tokens_est, response_tokens_est,
                 counterfactual_files, ok, savings_eligible, duration_ms, created_at,
-                response_preview, counterfactual_preview, replica_origin
+                response_preview, counterfactual_preview, replica_origin, request_preview, internal
          FROM mcp_call_log WHERE id = ?",
     )
     .bind(id)
@@ -1895,6 +1983,8 @@ pub async fn query_call_token_detail(id: i64) -> Result<CallTokenDetail, String>
         response_preview,
         counterfactual_preview,
         replica_origin,
+        request_preview,
+        internal,
     ) = row;
 
     let response_tokens = tokenize_text(response_preview.as_deref().unwrap_or(""));
@@ -1915,6 +2005,8 @@ pub async fn query_call_token_detail(id: i64) -> Result<CallTokenDetail, String>
         replica_origin: replica_origin.unwrap_or_default(),
         response_preview,
         counterfactual_preview,
+        request_preview,
+        internal: internal != 0,
         response_tokens,
         counterfactual_tokens,
     })
@@ -2023,8 +2115,27 @@ pub async fn record_session_model_tag(
 pub struct ImportResult {
     pub claude_sessions: usize,
     pub cursor_sessions: usize,
+    /// Sessions of the GitHub Copilot CLI read from `~/.copilot/session-state`.
+    pub copilot_sessions: usize,
     pub cursor_state_enriched: usize,
     pub skipped: usize,
+    /// Every transcript folder the import looked in, found or not.
+    pub sources: Vec<TranscriptSource>,
+}
+
+/// One folder of agent transcripts and what an import found there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptSource {
+    /// `claude` or `cursor`.
+    pub agent: String,
+    /// The folder, or `None` when the home directory is unknown.
+    pub dir: Option<String>,
+    pub exists: bool,
+    /// Transcript files found in the folder.
+    pub transcripts: usize,
+    /// Of those, how many were new or changed and are now stored.
+    pub imported: usize,
 }
 
 #[derive(Default)]
@@ -2594,8 +2705,20 @@ fn transcript_project(agent: &str, path: &Path, roots: &[String]) -> Option<Stri
     }
 }
 
+/// Where Claude Code keeps its transcripts: `CLAUDE_CONFIG_DIR/projects` when
+/// that variable is set (Claude Code reads it too), else `<home>/.claude/projects`.
 fn claude_projects_dir() -> Option<PathBuf> {
-    ax_utils::paths::home_dir().map(|h| h.join(".claude").join("projects"))
+    claude_projects_dir_from(
+        std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+        ax_utils::paths::home_dir(),
+    )
+}
+
+fn claude_projects_dir_from(config_dir: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    config_dir
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .or_else(|| home.map(|h| h.join(".claude")))
+        .map(|dir| dir.join("projects"))
 }
 
 fn cursor_projects_dir() -> Option<PathBuf> {
@@ -2619,79 +2742,320 @@ fn cursor_transcript_matches(path: &Path) -> bool {
     parent_name.is_some() && parent_name == file_stem
 }
 
-pub async fn import_agent_logs(claude: bool, cursor: bool) -> Result<ImportResult, String> {
-    let mut claude_sessions = 0usize;
-    let mut cursor_sessions = 0usize;
-    let mut skipped = 0usize;
-    let roots = known_project_roots().await;
+/// Claude Code stores one transcript per chat as `{slug}/{id}.jsonl`; the
+/// transcripts of its subagents are part of that chat and are not counted twice.
+fn claude_transcript_matches(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+        && !path.to_string_lossy().contains("subagents")
+}
 
-    if claude {
-        if let Some(root) = claude_projects_dir() {
-            if root.is_dir() {
-                for entry in WalkDir::new(&root)
-                    .into_iter()
-                    .filter_map(|e| e.ok())
-                    .filter(|e| e.file_type().is_file())
-                {
-                    let path = entry.path();
-                    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                        continue;
-                    }
-                    if path.to_string_lossy().contains("subagents") {
-                        continue;
-                    }
-                    match import_claude_file(path, &roots).await {
-                        Ok(true) => claude_sessions += 1,
-                        Ok(false) => skipped += 1,
-                        Err(e) => eprintln!("ax savings import: {}: {e}", path.display()),
-                    }
-                }
-            }
+/// The transcript files of one agent under `dir`. A missing folder has none.
+fn transcript_files(dir: Option<&Path>, matches: fn(&Path) -> bool) -> Vec<PathBuf> {
+    let Some(dir) = dir.filter(|d| d.is_dir()) else {
+        return Vec::new();
+    };
+    WalkDir::new(dir)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.into_path())
+        .filter(|path| matches(path))
+        .collect()
+}
+
+/// Import every transcript of one agent under `dir`. Returns what was found
+/// and how many files were skipped (unchanged, empty or unreadable).
+async fn import_transcript_dir(
+    agent: &str,
+    dir: Option<&Path>,
+    roots: &[String],
+) -> (TranscriptSource, usize) {
+    let matches: fn(&Path) -> bool = if agent == "cursor" {
+        cursor_transcript_matches
+    } else {
+        claude_transcript_matches
+    };
+    let files = transcript_files(dir, matches);
+    let mut imported = 0usize;
+    let mut skipped = 0usize;
+    for path in &files {
+        let result = if agent == "cursor" {
+            import_cursor_file(path, roots).await
+        } else {
+            import_claude_file(path, roots).await
+        };
+        match result {
+            Ok(true) => imported += 1,
+            Ok(false) => skipped += 1,
+            Err(e) => eprintln!("ax savings import: {}: {e}", path.display()),
         }
     }
+    let source = TranscriptSource {
+        agent: agent.to_string(),
+        dir: dir.map(|d| d.display().to_string()),
+        exists: dir.is_some_and(Path::is_dir),
+        transcripts: files.len(),
+        imported,
+    };
+    (source, skipped)
+}
 
+pub async fn import_agent_logs(claude: bool, cursor: bool) -> Result<ImportResult, String> {
+    let claude_dir = claude.then(claude_projects_dir);
+    let cursor_dir = cursor.then(cursor_projects_dir);
+    let mut result = import_agent_logs_from(
+        claude_dir.as_ref().map(|d| d.as_deref()),
+        cursor_dir.as_ref().map(|d| d.as_deref()),
+    )
+    .await;
     if cursor {
-        if let Some(root) = cursor_projects_dir() {
-            if root.is_dir() {
-                for entry in WalkDir::new(&root)
-                    .into_iter()
-                    .filter_map(|e| e.ok())
-                    .filter(|e| e.file_type().is_file())
-                {
-                    let path = entry.path();
-                    if !cursor_transcript_matches(path) {
-                        continue;
-                    }
-                    match import_cursor_file(path, &roots).await {
-                        Ok(true) => cursor_sessions += 1,
-                        Ok(false) => skipped += 1,
-                        Err(e) => eprintln!("ax savings import: {}: {e}", path.display()),
-                    }
-                }
-            }
-        }
-
         let (state_enriched, state_skipped) =
             import_cursor_composer_state().await.unwrap_or((0, 0));
-        skipped += state_skipped;
-        return Ok(ImportResult {
-            claude_sessions,
-            cursor_sessions,
-            cursor_state_enriched: state_enriched,
-            skipped,
-        });
+        result.cursor_state_enriched = state_enriched;
+        result.skipped += state_skipped;
     }
+    // The Copilot CLI comes with every import of all agents.
+    if claude && cursor {
+        let roots = known_project_roots().await;
+        let dir = copilot_sessions_dir();
+        let (source, skipped) = import_copilot_dir(dir.as_deref(), &roots).await;
+        result.copilot_sessions = source.imported;
+        result.skipped += skipped;
+        result.sources.push(source);
+    }
+    Ok(result)
+}
 
-    Ok(ImportResult {
-        claude_sessions,
-        cursor_sessions,
+/// Where the GitHub Copilot CLI keeps its sessions: `COPILOT_HOME/session-state`
+/// when that variable is set, else `<home>/.copilot/session-state`.
+fn copilot_sessions_dir() -> Option<PathBuf> {
+    std::env::var_os("COPILOT_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .or_else(|| ax_utils::paths::home_dir().map(|h| h.join(".copilot")))
+        .map(|dir| dir.join("session-state"))
+}
+
+/// A Copilot CLI session: `session-state/<id>/events.jsonl`, or the older
+/// `session-state/<id>.jsonl`.
+fn copilot_transcript_matches(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+        && !path.to_string_lossy().contains("subagents")
+}
+
+fn copilot_session_id(path: &Path) -> String {
+    let named = if path.file_name().and_then(|n| n.to_str()) == Some("events.jsonl") {
+        path.parent().and_then(|p| p.file_name())
+    } else {
+        path.file_stem()
+    };
+    named
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+async fn import_copilot_dir(dir: Option<&Path>, roots: &[String]) -> (TranscriptSource, usize) {
+    let files = transcript_files(dir, copilot_transcript_matches);
+    let mut imported = 0usize;
+    let mut skipped = 0usize;
+    for path in &files {
+        match import_copilot_file(path, roots).await {
+            Ok(true) => imported += 1,
+            Ok(false) => skipped += 1,
+            Err(e) => eprintln!("ax savings import: {}: {e}", path.display()),
+        }
+    }
+    let source = TranscriptSource {
+        agent: "copilot".to_string(),
+        dir: dir.map(|d| d.display().to_string()),
+        exists: dir.is_some_and(Path::is_dir),
+        transcripts: files.len(),
+        imported,
+    };
+    (source, skipped)
+}
+
+/// Import one Copilot CLI session. Its usage is the per-model total of the
+/// `session.shutdown` event (`data.modelMetrics.<model>.usage`), where
+/// `inputTokens` includes the cached tokens and reasoning is billed as output.
+/// A session that is still open has no such event yet and is read again later.
+async fn import_copilot_file(path: &Path, roots: &[String]) -> Result<bool, String> {
+    let session_id = copilot_session_id(path);
+    let mtime = file_mtime_ms(path);
+    let stored = stored_source_mtime("copilot", &session_id).await?;
+    if !transcript_needs_import(stored, mtime) {
+        return Ok(false);
+    }
+    let file = path.to_path_buf();
+    let text = tokio::task::spawn_blocking(move || std::fs::read_to_string(file))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let (acc, cwd) = parse_copilot_events(&text, &session_id);
+    if acc.session_input_tokens == 0
+        && acc.session_output_tokens == 0
+        && acc.cache_read_tokens == 0
+        && acc.cache_write_tokens == 0
+    {
+        return Ok(false);
+    }
+    let project = cwd.map(|cwd| copilot_project(&cwd, roots));
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let wrote = upsert_agent_session_in(&mut tx, "copilot", &session_id, &acc, mtime).await?;
+    if wrote {
+        persist_usage_events_in(&mut tx, "copilot", &session_id, project.as_deref(), &acc.events)
+            .await?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(wrote)
+}
+
+/// The known project that holds `cwd` (the deepest one), else `cwd` itself.
+fn copilot_project(cwd: &str, roots: &[String]) -> String {
+    let cwd_path = Path::new(cwd);
+    roots
+        .iter()
+        .filter(|root| cwd_path.starts_with(Path::new(root.as_str())))
+        .max_by_key(|root| root.len())
+        .cloned()
+        .unwrap_or_else(|| cwd.to_string())
+}
+
+/// The usage and working folder of one Copilot CLI events file.
+fn parse_copilot_events(text: &str, session_id: &str) -> (SessionAccum, Option<String>) {
+    let mut acc = SessionAccum::default();
+    let mut cwd: Option<String> = None;
+    let int = |v: &Value, key: &str| v.get(key).and_then(Value::as_i64).unwrap_or(0).max(0);
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let ts = v.get("timestamp").and_then(Value::as_str).and_then(parse_iso_ms);
+        if let Some(ts) = ts {
+            acc.started_at = Some(acc.started_at.map_or(ts, |s| s.min(ts)));
+            acc.ended_at = Some(acc.ended_at.map_or(ts, |e| e.max(ts)));
+        }
+        let data = v.get("data").unwrap_or(&Value::Null);
+        match v.get("type").and_then(Value::as_str) {
+            Some("session.start") if cwd.is_none() => {
+                let context = data.get("context").unwrap_or(&Value::Null);
+                cwd = ["gitRoot", "cwd"]
+                    .iter()
+                    .find_map(|key| context.get(*key).or_else(|| data.get(*key)))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+            }
+            Some("session.shutdown") => {
+                let Some(models) = data.get("modelMetrics").and_then(Value::as_object) else {
+                    continue;
+                };
+                // A session resumed and shut down again repeats its totals: the last one counts.
+                acc.events.clear();
+                acc.session_input_tokens = 0;
+                acc.session_output_tokens = 0;
+                acc.cache_read_tokens = 0;
+                acc.cache_write_tokens = 0;
+                for (model, metrics) in models {
+                    let usage = metrics.get("usage").unwrap_or(&Value::Null);
+                    let cache_read = int(usage, "cacheReadTokens");
+                    let cache_write = int(usage, "cacheWriteTokens");
+                    let input = (int(usage, "inputTokens") - cache_read - cache_write).max(0);
+                    let output = int(usage, "outputTokens") + int(usage, "reasoningTokens");
+                    acc.session_input_tokens += input;
+                    acc.session_output_tokens += output;
+                    acc.cache_read_tokens += cache_read;
+                    acc.cache_write_tokens += cache_write;
+                    let (provider, name) = match model.split_once('/') {
+                        Some((provider, name)) => (provider.to_string(), name.to_string()),
+                        None => ("github-copilot".to_string(), model.clone()),
+                    };
+                    acc.model = Some(name.clone());
+                    acc.events.push(crate::cost::CostUsage {
+                        provider: Some(provider),
+                        model: Some(name),
+                        input_tokens: Some(input),
+                        output_tokens: Some(output),
+                        cache_read_tokens: Some(cache_read),
+                        cache_write_tokens: Some(cache_write),
+                        timestamp_ms: ts,
+                        session_id: Some(session_id.to_string()),
+                        turn_id: Some(format!("shutdown:{model}")),
+                        confidence: crate::cost::CostConfidence::Actual,
+                    });
+                }
+                acc.saw_usage = true;
+            }
+            _ => {}
+        }
+    }
+    (acc, cwd)
+}
+
+/// Import the transcripts under the given folders. The outer `Option` says
+/// whether that agent is imported at all; the inner one is its folder, `None`
+/// when the home directory is unknown.
+pub(crate) async fn import_agent_logs_from(
+    claude: Option<Option<&Path>>,
+    cursor: Option<Option<&Path>>,
+) -> ImportResult {
+    let roots = known_project_roots().await;
+    let mut result = ImportResult {
+        claude_sessions: 0,
+        cursor_sessions: 0,
+        copilot_sessions: 0,
         cursor_state_enriched: 0,
-        skipped,
-    })
+        skipped: 0,
+        sources: Vec::new(),
+    };
+    if let Some(dir) = claude {
+        let (source, skipped) = import_transcript_dir("claude", dir, &roots).await;
+        result.claude_sessions = source.imported;
+        result.skipped += skipped;
+        result.sources.push(source);
+    }
+    if let Some(dir) = cursor {
+        let (source, skipped) = import_transcript_dir("cursor", dir, &roots).await;
+        result.cursor_sessions = source.imported;
+        result.skipped += skipped;
+        result.sources.push(source);
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn copilot_usage_is_the_shutdown_total_per_model() {
+        let text = [
+            r#"{"type":"session.start","timestamp":"2026-12-10T10:00:00Z","data":{"sessionId":"s1","context":{"cwd":"/w/app/src","gitRoot":"/w/app"}}}"#,
+            r#"{"type":"assistant.message","timestamp":"2026-12-10T10:01:00Z","data":{"content":"hi","outputTokens":12}}"#,
+            r#"{"type":"session.shutdown","timestamp":"2026-12-10T10:05:00Z","data":{"modelMetrics":{"claude-sonnet-4.5":{"requests":{"count":3},"usage":{"inputTokens":52030,"outputTokens":3100,"reasoningTokens":40,"cacheReadTokens":48000,"cacheWriteTokens":1200}}}}}"#,
+        ]
+        .join("\n");
+        let (acc, cwd) = parse_copilot_events(&text, "s1");
+        assert_eq!(cwd.as_deref(), Some("/w/app"));
+        assert_eq!(acc.session_input_tokens, 2830);
+        assert_eq!(acc.session_output_tokens, 3140);
+        assert_eq!(acc.cache_read_tokens, 48000);
+        assert_eq!(acc.cache_write_tokens, 1200);
+        assert_eq!(acc.events.len(), 1);
+        assert_eq!(acc.events[0].provider.as_deref(), Some("github-copilot"));
+        assert_eq!(copilot_project("/w/app/src", &["/w".into(), "/w/app".into()]), "/w/app");
+        assert_eq!(copilot_project("/x", &["/w".into()]), "/x");
+    }
+
+    #[test]
+    fn an_open_copilot_session_has_no_usage_yet() {
+        let text = r#"{"type":"session.start","timestamp":"2026-12-10T10:00:00Z","data":{"sessionId":"s2"}}"#;
+        let (acc, _) = parse_copilot_events(text, "s2");
+        assert_eq!(acc.session_input_tokens + acc.session_output_tokens, 0);
+        assert!(acc.events.is_empty());
+        assert_eq!(copilot_session_id(Path::new("/h/.copilot/session-state/abc/events.jsonl")), "abc");
+        assert_eq!(copilot_session_id(Path::new("/h/.copilot/session-state/old.jsonl")), "old");
+    }
+
     use super::*;
     use crate::tokenizer::count_file_tokens;
     use serde_json::json;
@@ -3281,6 +3645,8 @@ mod tests {
             response_preview: None,
             counterfactual_preview: None,
             transport: "mcp".into(),
+            internal: false,
+            request_preview: None,
             session_id: None,
         })
         .await
@@ -3386,6 +3752,8 @@ mod tests {
             response_preview: None,
             counterfactual_preview: None,
             transport: "cli".into(),
+            internal: false,
+            request_preview: None,
             session_id: None,
         }
     }
@@ -3470,6 +3838,26 @@ mod tests {
             .fetch_all(pool)
             .await
             .unwrap()
+    }
+
+    // A6
+    #[test]
+    fn claude_transcripts_follow_claude_config_dir() {
+        let home = Some(PathBuf::from("/home/me"));
+        assert_eq!(
+            claude_projects_dir_from(None, home.clone()),
+            Some(PathBuf::from("/home/me/.claude/projects"))
+        );
+        assert_eq!(
+            claude_projects_dir_from(Some(PathBuf::from("/data/claude")), home.clone()),
+            Some(PathBuf::from("/data/claude/projects"))
+        );
+        // An empty variable is no folder.
+        assert_eq!(
+            claude_projects_dir_from(Some(PathBuf::new()), home),
+            Some(PathBuf::from("/home/me/.claude/projects"))
+        );
+        assert_eq!(claude_projects_dir_from(None, None), None);
     }
 
     #[tokio::test]

@@ -93,6 +93,13 @@ pub fn load(root: &std::path::Path) -> NeuralConfig {
             return cfg;
         }
     };
+    from_ax_json(&value)
+}
+
+/// The Neural settings in an already parsed `ax.json`, exactly as [`load`]
+/// applies them. The settings tool reads through this, so what an admin sees
+/// is what is enforced.
+pub fn from_ax_json(value: &Value) -> NeuralConfig {
     let Some(neural) = value.get("neural") else {
         return NeuralConfig::required();
     };

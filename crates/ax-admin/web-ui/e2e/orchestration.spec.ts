@@ -41,9 +41,9 @@ async function connectAdmin(page: Page) {
   await page.goto('/');
   const fresh = page.getByTestId('connect-screen');
   await expect(fresh.or(nav(page))).toBeVisible();
-  if (await page.getByTestId('active-name').filter({ hasText: 'Alpha orchestration' }).count()) return;
+  if (await page.getByTestId('active-name').filter({ hasText: /^Alpha orchestration$/ }).count()) return;
   if (!(await fresh.isVisible())) {
-    await page.getByRole('button', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await page.getByRole('dialog', { name: 'Connections' }).getByRole('button', { name: 'Add connection' }).click();
   }
   await page.getByLabel('Address').fill(ALPHA);
@@ -251,9 +251,12 @@ test('07-07: the runs table sorts, searches, filters, pages and opens a run in a
   await expect(page.getByText('1–25 of 30 runs')).toBeVisible();
   await expect(table.getByRole('row')).toHaveCount(26);
   await expect(table.getByRole('columnheader', { name: /Started/ })).toHaveAttribute('aria-sort', 'descending');
-  await page.getByRole('button', { name: 'Next' }).click();
-  await expect(page.getByText('26–30 of 30 runs')).toBeVisible();
-  await expect(page.getByText('Page 2 of 2')).toBeVisible();
+  // The rest comes when the end of the table is scrolled into view; there are no pages to turn.
+  await expect(page.getByRole('button', { name: 'Next' })).toHaveCount(0);
+  await page.getByTestId('scroll-end').scrollIntoViewIfNeeded();
+  await expect(page.getByText('1–30 of 30 runs')).toBeVisible();
+  await expect(table.getByRole('row')).toHaveCount(31);
+  await expect(page.getByTestId('scroll-end')).toHaveCount(0);
   // Filter on the server: only alpha-agent (i % 3 === 0: 10 runs); new filters start at page 1.
   const filters = page.getByRole('form', { name: 'Run filters' });
   await filters.getByLabel('Agent', { exact: true }).fill('alpha-agent');

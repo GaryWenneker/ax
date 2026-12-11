@@ -8,14 +8,15 @@ import {
   SAVINGS_PERIODS, axisTicks, bestSavingCall, compact, cumulativeSaved, logPageFrom, logStats, periodLabel, savedBy, savingsOverTime, savingsWindow, toolSavings,
   type SavingsBucket, type SavingsPeriod,
 } from '../logModel';
-import { AdviceItem, BudgetReset, MonthUsageBlock } from '../components/usageCards';
+import { AdviceItem, BudgetReset, ImportNow, MonthSavingsFacts, MonthUsageBlock, NoSavingsNote, TranscriptSources } from '../components/usageCards';
 import {
-  adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, meterReading, money,
-  monthUsageFrom, overBudgetUsd,
+  adviceFrom, budgetDraftFrom, budgetDraftProblem, budgetFrom, budgetSetArgs, economicsFrom, hasMonthUsage, hasSessionUse, importFrom, meterReading, money,
+  monthSavingsFrom, monthUsageFrom, overBudgetUsd,
   type Budget, type BudgetCurrency, type BudgetDraft, type Economics,
 } from '../usageModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import { Segmented, Switch } from '../ui/Controls';
+import { FormField, FormFooter, FormGrid, FormGroup, OptionRows, ToggleRow, UnitInput } from '../ui/Form';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
@@ -100,6 +101,16 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
   const budget = budgetQ.result ? budgetFrom(budgetQ.result.structuredContent, budgetQ.result.text) : null;
   const economics = costQ.result ? economicsFrom(costQ.result.structuredContent) : null;
   const monthUsage = costQ.result ? monthUsageFrom(costQ.result.structuredContent) : null;
+  const transcripts = costQ.result ? importFrom(costQ.result.structuredContent) : null;
+  const monthSavings = costQ.result ? monthSavingsFrom(costQ.result.structuredContent) : null;
+  // A long import answers "running": look again until it is done.
+  const importRunning = transcripts?.state === 'running';
+  const refetchCost = costQ.refetch;
+  useEffect(() => {
+    if (!importRunning) return undefined;
+    const timer = window.setTimeout(() => void refetchCost(), 3000);
+    return () => window.clearTimeout(timer);
+  }, [importRunning, refetchCost, costQ.result]);
   const budgetReading = budget?.percentUsed != null ? meterReading(budget.percentUsed) : null;
   const advice = adviceQ.result ? adviceFrom(adviceQ.result.structuredContent) : null;
   const page = useMemo(() => logPageFrom(logsQ.result?.structuredContent), [logsQ.result]);
@@ -156,6 +167,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
             {scope.truncated && <span className="usage-warn"> Only the latest {entries.length.toLocaleString()} calls are loaded, so older calls in this period are missing.</span>}
             <span className="hint"> A saving is what reading the files would have cost minus what the graph answer sent; each period counts from its first call, nothing is reset.</span>
           </p>
+          {monthSavings && <NoSavingsNote savings={monthSavings} />}
         </>
       )}
 
@@ -209,7 +221,8 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         {logs && (
           <PageCard title="Savings detail" description="The calls behind the figures." className="usage-a-detail">
             <div className="card-body usage-scroll">
-              {logsQ.loading ? <Skeleton lines={4} /> : !best ? <PageEmpty title="Nothing saved in this period" /> : (
+              {monthSavings && <MonthSavingsFacts savings={monthSavings} />}
+              {logsQ.loading ? <Skeleton lines={4} /> : !best ? (monthSavings ? null : <PageEmpty title="Nothing saved in this period" />) : (
                 <dl className="usage-facts">
                   <div><dt>Best single call</dt><dd><span className="mono">{best.entry.tool}</span> saved <strong className="num">{best.saved.toLocaleString()}</strong> tokens at {when(best.entry.at)}{best.entry.counterfactualFiles ? `, ${best.entry.counterfactualFiles.toLocaleString()} files not read` : ''}</dd></div>
                   <div><dt>Saved per call</dt><dd><strong className="num">{avgPerCall.toLocaleString()}</strong> on average, <strong className="num">{median.toLocaleString()}</strong> median</dd></div>
@@ -263,11 +276,16 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
         )}
 
         {(has('ax_cost') || has('ax_tool_economics')) && (
-          <PageCard title="Tokens and cost" description={hasMonthUsage(monthUsage) ? 'This month, from the model calls recorded on this machine.' : 'Model calls recorded on this machine.'} className="usage-a-cost">
+          <PageCard
+            title="Tokens and cost"
+            description="Model calls this month, on this machine."
+            className="usage-a-cost"
+            actions={transcripts ? <ImportNow tool={has('ax_cost') ? 'ax_cost' : 'ax_tool_economics'} running={importRunning} /> : undefined}
+          >
             <div className="card-body usage-scroll">
               {costQ.loading ? <Skeleton lines={5} /> : !hasMonthUsage(monthUsage) && !hasSessionUse(economics) ? (
                 <PageEmpty title="No model use recorded this month">
-                  <span className="hint">Tokens and cost come from the agent transcripts (Claude Code, Cursor and others) that Ax imports on the machine it runs on. Calls to Ax itself are in the call log.</span>
+                  <span className="hint">Tokens and cost come from the transcripts of Claude Code and Cursor on the machine Ax runs on. Calls to Ax itself are in the call log.</span>
                 </PageEmpty>
               ) : (
                 <>
@@ -275,6 +293,7 @@ export function UsagePage({ tools }: { tools: readonly Tool[] }) {
                   {economics && hasSessionUse(economics) && <SessionBlock economics={economics} />}
                 </>
               )}
+              {!costQ.loading && transcripts && <TranscriptSources status={transcripts} when={when} />}
             </div>
           </PageCard>
         )}
@@ -393,40 +412,29 @@ function BudgetEditor({ budget, onClose }: { budget: Budget; onClose: () => void
 
   return (
     <>
-      <Dialog title="Edit budget" subtitle="Stored in this project's ax.json. Prices are in USD, so a euro budget needs the dollar rate." onClose={onClose}>
-        <form className="admin-form edit-form usage-budget-form" onSubmit={submit} noValidate>
-          {error && <div className="settings-toast settings-toast--err" role="alert">{error}</div>}
-          <div className="admin-field usage-budget-switch">
-            <span className="admin-field-label">Check spend against a monthly budget</span>
-            <Switch checked={draft.enabled} label="Check spend against a monthly budget" onChange={(enabled) => setDraft({ ...draft, enabled })} />
-          </div>
-          <div className="edit-grid">
-            <div className="admin-field">
-              <label htmlFor="budget-monthly">Monthly amount</label>
-              <input id="budget-monthly" className="settings-input" inputMode="decimal" value={draft.monthly} disabled={!draft.enabled} autoFocus onChange={(e) => setDraft({ ...draft, monthly: e.target.value })} placeholder="100" />
-            </div>
-            <div className="admin-field">
-              <span className="admin-field-label">Currency</span>
+      <Dialog title="Edit budget" subtitle="Stored in this project's ax.json. Prices are in USD, so a euro budget needs the dollar rate." onClose={onClose}
+        footer={<FormFooter problem={error} problemRole="alert" busy={busy} onCancel={onClose} form="budget-editor" saveLabel="Save budget" />}>
+        <form id="budget-editor" className="admin-form edit-form usage-budget-form" onSubmit={submit} noValidate>
+          <OptionRows>
+            <ToggleRow label="Check spend against a monthly budget" description="Off: the amount stays stored, and ax_budget answers allow." checked={draft.enabled} onChange={(enabled) => setDraft({ ...draft, enabled })} />
+          </OptionRows>
+          <FormGrid>
+            <FormField id="budget-monthly" label="Monthly amount">
+              <UnitInput id="budget-monthly" unit={draft.currency} inputMode="decimal" value={draft.monthly} disabled={!draft.enabled} autoFocus onChange={(e) => setDraft({ ...draft, monthly: e.target.value })} placeholder="100" />
+            </FormField>
+            <FormGroup label="Currency">
               <Segmented label="Currency" value={draft.currency} options={CURRENCIES} onChange={(currency) => setDraft({ ...draft, currency })} />
-            </div>
-          </div>
-          <div className="edit-grid">
+            </FormGroup>
             {draft.currency === 'EUR' && (
-              <div className="admin-field">
-                <label htmlFor="budget-rate">USD per 1 EUR</label>
-                <input id="budget-rate" className="settings-input" inputMode="decimal" value={draft.usdPerEur} disabled={!draft.enabled} onChange={(e) => setDraft({ ...draft, usdPerEur: e.target.value })} placeholder="1.08" />
-              </div>
+              <FormField id="budget-rate" label="USD per 1 EUR" help="Prices are in USD; this rate turns them into euros.">
+                <UnitInput id="budget-rate" unit="USD" inputMode="decimal" value={draft.usdPerEur} disabled={!draft.enabled} aria-describedby="budget-rate-help" onChange={(e) => setDraft({ ...draft, usdPerEur: e.target.value })} placeholder="1.08" />
+              </FormField>
             )}
-            <div className="admin-field">
-              <label htmlFor="budget-days">Working days per month <span className="admin-field-hint">(1 to 23)</span></label>
-              <input id="budget-days" className="settings-input" inputMode="numeric" value={draft.workingDays} disabled={!draft.enabled} onChange={(e) => setDraft({ ...draft, workingDays: e.target.value })} />
-            </div>
-          </div>
-          <p className="hint">Ax never blocks a provider call. At the hard limit, ax_budget answers deny to an integration that asks.</p>
-          <div className="admin-actions admin-actions--end">
-            <button type="button" className="btn btn-subtle" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save budget'}</button>
-          </div>
+            <FormField id="budget-days" label="Working days per month" help="1 to 23. The daily pace is the amount over these days.">
+              <UnitInput id="budget-days" unit="days" inputMode="numeric" value={draft.workingDays} disabled={!draft.enabled} aria-describedby="budget-days-help" onChange={(e) => setDraft({ ...draft, workingDays: e.target.value })} />
+            </FormField>
+          </FormGrid>
+          <p className="form-help">Ax never blocks a provider call. At the hard limit, ax_budget answers deny to an integration that asks.</p>
         </form>
       </Dialog>
       {confirming && <ConfirmDialog title="Change the budget?" message={summary} confirmLabel={draft.enabled ? 'Save budget' : 'Switch off'} onConfirm={() => void save()} onCancel={() => setConfirming(false)} />}

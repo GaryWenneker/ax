@@ -316,6 +316,7 @@ async fn archive_history_lists_the_same_graph_changes_on_every_door() {
         &ax_memory::HistoryQuery {
             query: "save_turn".into(),
             since_ms: None,
+            until_ms: None,
             limit: 20,
             archive: true,
         },

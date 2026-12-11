@@ -647,7 +647,14 @@ Exact cue, id, or free-text search. `--cue` and `--id` see every tier, including
 | `--limit` | number | `5` | Max results (≤50) |
 | `--session` | string | — | Only memories written in this session. Same as `ax_recall` `fromSession` |
 | `--turn` | string | — | Only memories of this turn. With `--session` it needs no query |
+| `--file` | string | — | Only memories that name this file. Without a query it lists the turns that changed it, newest first (`--kind` lists another kind) |
+| `--symbol` | string | — | Only memories that name this symbol word for word |
+| `--since` / `--until` | epoch ms | — | Only memories written in this period: every one of them that holds the query's words, up to `--limit` |
 | `--json` | flag | — | JSON output (`matches` with `sessionId` and `turnId` where known, `cues`) |
+
+A turn memory keeps the first 4,000 characters of a request. When no recalled memory holds the query word for word, recall looks in the recorded conversations of the project and puts first the turn whose request holds it, so a word from the middle or the end of a long request still leads to its turn. A full commit id finds the turn and the commit memory that name its short form.
+
+![ax recall finds the turn of a long request by a word from its middle](/screenshots/cli-recall-long-request.png)
 
 ```bash
 ax recall --cue reinstall-all
@@ -656,6 +663,8 @@ ax recall "why tiktoken"
 ax recall --id mem-123 --json
 ax recall "old graph change" --depth archive
 ax recall "purged phrase" --depth backup
+ax recall --file src/ledger.rs --json
+ax recall f9ab242fa34f66d9a0ccc1bc0b5eb203112671ba
 ```
 
 ### `ax history [query]`
@@ -666,16 +675,25 @@ When did I change X: dated agent turns (prompt, outcome, files, commits) and git
 |---|---|---|---|
 | `query` | optional | — | File path, symbol name, or topic (required unless `--id`) |
 | `--since` | `YYYY-MM-DD` | — | Only entries on or after this date |
-| `--limit` | number | `20` | Max entries (1–50) |
+| `--until` | `YYYY-MM-DD` | — | Only entries on or before this date (the whole day counts) |
+| `--conversations` | flag | — | Search the requests and answers of every session of this project instead of turns and commits. Every word of the query must be in the entry, in any letter case; an entry holding the query word for word comes first, then newest first |
+| `--session` | string | — | With `--conversations`: only this session |
+| `--kind` | `user` \| `assistant` \| `tool` | — | With `--conversations`: only requests, answers, or tool entries |
+| `--limit` | number | `20` | Max entries (1–50; 1–100 with `--conversations`) |
 | `--id` | string | — | Show one turn memory with its full outcome |
 | `--depth` | `hot` \| `archive` \| `backup` | `hot` | `archive` includes demoted turns, graph diffs, and activity; `backup` searches like `hot`. Same as `ax_history` `depth` |
-| `--json` | flag | — | JSON output (`entries`, `count`) |
+| `--json` | flag | — | JSON output (`entries`, `count`; with `--conversations`: `hits`, `count`) |
 
 ```bash
 ax history review_language.rs
-ax history "review comment language" --since 2026-09-01
+ax history "review comment language" --since 2026-09-01 --until 2026-09-30
 ax history --id turn-1a2b3c4d5e6f7a8b
+ax history --conversations "late fees cents" --kind assistant
 ```
+
+A conversation hit names the date and time, the session, the entry kind and id, and about 240 characters around the match (`session`, `entry`, `kind`, `atMs`, `wordForWord`, `snippet` in JSON). `ax durable read --session <id>` gives the whole exchange. The search reads the conversations the agent hooks and `ax_durable` wrote for this project; a query takes at most 12 different words.
+
+![ax history --conversations: an answer found across sessions](/screenshots/cli-history-conversations.png)
 
 ### `ax capture-git`
 
@@ -933,7 +951,7 @@ ax delivery replay --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b --
 
 ### `ax durable`
 
-Transcript and task persistence (same engine as `ax_durable`).
+Transcript and task persistence (same engine as `ax_durable`). `ax durable read` shows the whole transcript from its first entry; `--offset` and `--limit` show one page. A command records itself in a chat's transcript only when it runs for that chat: `--session`, `AX_SESSION`, or the turn an agent hook opened, never the CLI's last session.
 
 ```bash
 ax durable append --session "$SESSION" --kind user --body-stdin <<'EOF'
@@ -1344,7 +1362,7 @@ ax savings hook install
 
 | Subcommand | Description |
 |---|---|
-| `import --all` | Import Cursor + Claude Code session transcripts |
+| `import --all` | Import Cursor, Claude Code and GitHub Copilot CLI session transcripts. Copilot CLI sessions are read from `~/.copilot/session-state` (or `$COPILOT_HOME/session-state`); a session's tokens are the per-model totals of its `session.shutdown` event, so a session that is still open is counted once it ends. Its project is the known ax project that holds the session's git root or working folder |
 | `tag-session` | Manually record model name for a session id |
 | `hook install` | Install the Cursor sessionStart hook into `~/.cursor/hooks/` (executable) and merge it into `~/.cursor/hooks.json`; a `hooks.json` that is not valid JSON is left untouched with a message |
 
@@ -1793,11 +1811,11 @@ ax policy skill startup
 
 ### `ax policy agents [path]`
 
-List the project's agent definitions: the files in `.agents/agents/`, the third kind of policy next to rules and skills. Each line says whether the agent is disabled and whether its copy in `.claude/agents/` was written by Ax or is in conflict with a file Ax did not write. Files in `.claude/agents/` that no agent is named after are listed as `not managed`. Policy files Ax could not use are listed on standard error as `not used`, with the reason.
+List the project's agent definitions: the files in `.agents/agents/`, the third kind of policy next to rules and skills. Each line says whether the agent is disabled and whether its copy in `.claude/agents/` was written by Ax or is in conflict with a file Ax did not write. Agent files that policy does not hold yet are listed as `found`, each with the name it would get on import: files in `.claude/agents/` of the project (subfolders included), in `~/.claude/agents/`, and in the agent folders of Cursor, GitHub Copilot, Codex, Gemini CLI, OpenCode, Kiro and Qwen Code in the project. Import one in ax-admin (**Import agents**) or with `ax tool ax_policy_manage` (`action: "import"`, `source`, `path`). Policy files Ax could not use are listed on standard error as `not used`, with the reason.
 
 | Flag | Description |
 |---|---|
-| `--json` | `{ agents, unmanaged, problems }`, the same rows as the MCP tool `ax_agents` |
+| `--json` | `{ agents, unmanaged, found, problems }`, the same rows as the MCP tool `ax_agents` |
 
 ```bash
 ax policy agents

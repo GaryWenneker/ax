@@ -1480,10 +1480,9 @@ async fn f4_policy_manage_refuses_non_admins_other_scopes_roots_paths_and_bad_id
     }
 
     let session = open(&app, "alpha", ADMIN_KEY).await;
-    // Another scope or a policy root: refused before the tool runs.
+    // A policy root: refused before the tool runs. Another scope is the
+    // capability's to decide (`policy_manage_changes_other_scopes_...` below).
     for fm in [
-        json!({"id":"global-one","level":"INFO","scope":"company"}),
-        json!({"id":"global-two","level":"INFO","scope":"private"}),
         json!({"id":"rooted","level":"INFO","rootId":"shared"}),
         json!({"id":"rooted2","level":"INFO","root_id":"shared"}),
     ] {
@@ -1574,30 +1573,136 @@ async fn f4_policy_manage_refuses_non_admins_other_scopes_roots_paths_and_bad_id
     );
 }
 
+/// docs/specs/admin-context-menus/SPEC.md, part A: whoever may change the
+/// global level may change a rule or skill of another scope with
+/// `ax_policy_manage`. Remotely that is the admin grant, the only credential
+/// offered the tool (f4 above); a call without the capability is refused in
+/// `tools::tests::policy_manage_changes_other_scopes_only_with_the_grant`.
 #[tokio::test]
-async fn f4_policy_manage_does_not_change_items_outside_the_project_scope() {
-    let (_dir, app) = fixture().await;
+async fn policy_manage_changes_other_scopes_for_the_global_policy_capability() {
+    let (dir, app) = fixture().await;
+    let db = ax_global_db::open_and_init(&ax_global_db::global_db_path().unwrap())
+        .await
+        .unwrap();
     let session = open(&app, "alpha", ADMIN_KEY).await;
-    let reader = open(&app, "alpha", CONTEXT_KEY).await;
-    let (_, all) = call(&app, "alpha", CONTEXT_KEY, &reader, "ax_rules", json!({})).await;
-    let Some(foreign) = structured(&all)["rules"]
+    // A private project rule lives in this fixture's own folder, so no other
+    // test of this process sees it.
+    let file = dir
+        .path()
+        .join("alpha/.ax/policy-private/rules/wide-private-rule.mdc");
+    let save = |scope: Option<&str>, body: &str| {
+        let mut fm = json!({"id":"wide-private-rule","level":"INFO","alwaysApply":true});
+        if let Some(scope) = scope {
+            fm["scope"] = json!(scope);
+        }
+        json!({"action":"save","kind":"rule","item":{"frontmatter":fm,"body":body}})
+    };
+
+    // A1: the admin grant holds the capability and says so.
+    let (_, body) = call(
+        &app,
+        "alpha",
+        ADMIN_KEY,
+        &session,
+        "ax_global_policy",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        structured(&body)["policyScopes"],
+        json!(["company", "workspace", "private_user", "private_project"]),
+        "{body}"
+    );
+
+    // A2: a new item goes to the scope its frontmatter names.
+    let (status, body) = manage(&app, &session, save(Some("private_project"), "Say larch.")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!is_error(&body), "{body}");
+    assert_eq!(
+        structured(&body)["item"]["frontmatter"]["scope"],
+        "private_project"
+    );
+    assert!(file.is_file(), "{}", file.display());
+    let (_, all) = call(&app, "alpha", ADMIN_KEY, &session, "ax_rules", json!({})).await;
+    let listed = structured(&all)["rules"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|r| r["scope"].as_str().is_some_and(|s| s != "project"))
-        .and_then(|r| r["id"].as_str().map(str::to_owned))
-    else {
-        // This machine has no global rules indexed into the fixture project.
-        return;
-    };
-    for arguments in [
-        json!({"action":"set_enabled","kind":"rule","id":foreign,"enabled":false}),
-        json!({"action":"delete","kind":"rule","id":foreign}),
-        json!({"action":"save","kind":"rule","item":{"frontmatter":{"id":foreign,"level":"INFO"},"body":"x"}}),
-    ] {
-        let (_, body) = manage(&app, &session, arguments).await;
-        assert!(text(&body).contains("only project scope"), "{body}");
+        .find(|r| r["id"] == "wide-private-rule")
+        .cloned()
+        .expect("the rule is listed");
+    assert_eq!(listed["scope"], "private_project", "{listed}");
+
+    // A3: an existing item stays in its scope and cannot be moved.
+    let (_, body) = manage(&app, &session, save(None, "Say larch twice.")).await;
+    assert!(!is_error(&body), "{body}");
+    assert_eq!(
+        structured(&body)["item"]["frontmatter"]["scope"],
+        "private_project"
+    );
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("Say larch twice."));
+    let (_, body) = manage(&app, &session, save(Some("project"), "Moved.")).await;
+    assert!(text(&body).contains("cannot be moved"), "{body}");
+    let (_, body) = manage(&app, &session, save(Some("nowhere"), "x")).await;
+    assert!(is_error(&body) || body["error"].is_string(), "{body}");
+
+    // A2: switching off and deleting work in that scope too.
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"set_enabled","kind":"rule","id":"wide-private-rule","enabled":false}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    assert_eq!(structured(&body)["item"]["frontmatter"]["enabled"], false);
+    let (_, body) = manage(
+        &app,
+        &session,
+        json!({"action":"delete","kind":"rule","id":"wide-private-rule"}),
+    )
+    .await;
+    assert!(!is_error(&body), "{body}");
+    assert!(!file.exists());
+
+    // A6: every change left one audit row, without the text of the rule.
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT event_type, details FROM security_audit_log
+         WHERE subject_type = 'policy_rule' AND subject_id = 'wide-private-rule' ORDER BY id",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    let events: Vec<&str> = rows.iter().map(|(event, _)| event.as_str()).collect();
+    assert_eq!(
+        events,
+        [
+            "policy_scope.rule_saved",
+            "policy_scope.rule_saved",
+            "policy_scope.rule_disabled",
+            "policy_scope.rule_deleted"
+        ]
+    );
+    for (_, details) in &rows {
+        let details: Value = serde_json::from_str(details).unwrap();
+        assert_eq!(details["scope"], "private_project");
+        assert_eq!(details["tool"], "ax_policy_manage");
+        assert!(details["actor"].is_string());
+        assert!(!details.to_string().contains("larch"), "{details}");
     }
+    // A project item leaves none (N1).
+    let mut project_item = save(None, "Project text.");
+    project_item["item"]["frontmatter"]["id"] = json!("wide-project-rule");
+    let (_, body) = manage(&app, &session, project_item).await;
+    assert_eq!(structured(&body)["item"]["frontmatter"]["scope"], "project");
+    let (count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM security_audit_log WHERE subject_id = 'wide-project-rule'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -2085,7 +2190,7 @@ async fn settings_are_read_and_changed_by_an_admin_on_its_own_project_only() {
         "{body}"
     );
     // 18 project rows and 10 rows of the optional orchestration module.
-    assert_eq!(got["schema"].as_array().map(Vec::len), Some(28), "{body}");
+    assert_eq!(got["schema"].as_array().map(Vec::len), Some(33), "{body}");
 
     let (status, body) = call(
         &app,

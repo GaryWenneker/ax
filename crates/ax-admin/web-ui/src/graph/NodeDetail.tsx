@@ -7,6 +7,7 @@ import { Spinner } from './Spinner';
 import { PreviewZoomToolbar, loadPreviewScale } from './PreviewZoom';
 import { ResizableBlade } from './BladeResize';
 import type { NodeDetail } from './graphApi';
+import Code from '../components/Code';
 
 interface Props {
   nodeId: string;
@@ -125,7 +126,7 @@ export default function NodeDetailPanel({
             {node.signature && (
               <div>
                 <div className="detail-section-title">Signature</div>
-                <pre className="detail-code">{node.signature}</pre>
+                <Code className="detail-code" text={node.signature} language={node.language} />
               </div>
             )}
 

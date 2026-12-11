@@ -3,6 +3,7 @@ import { NavigationContext } from '../store/hooks';
 import { filterValues, pickAll, pickedState, pickOne, tableView, type TableQuery, type TableRow } from '../dataTableModel';
 import { Checkbox } from '../ui/Controls';
 import Dialog from '../ui/Dialog';
+import { ScrollEnd } from '../ui/InfiniteScroll';
 import BulkBar, { type BulkAction } from './BulkBar';
 
 export interface DataColumn<T extends TableRow> {
@@ -24,9 +25,12 @@ interface Props<T extends TableRow> {
   columns: readonly DataColumn<T>[];
   initialSort: string;
   initialDescending?: boolean;
+  /** How many rows are shown at first, and how many more each time the end of the table comes into view. */
   pageSize?: number;
   /** The most rows the server sends; reaching it is said, as older rows are then not loaded. */
   limit?: number;
+  /** Rows the server has not sent yet: read when every loaded row is shown and the end comes into view. */
+  more?: { more: boolean; loading: boolean; error: string | null; onMore: () => void };
   /** The row's name, for the labels of its buttons and the drawer. */
   rowName: (row: T) => string;
   actions?: (row: T) => ReactNode;
@@ -38,11 +42,11 @@ interface Props<T extends TableRow> {
 
 /**
  * The one table of the orchestration pages (SPEC-07 U7): sort by a column
- * head, search, filter by column values, page through the loaded rows,
+ * head, search, filter by column values, scroll on through the rows,
  * select rows for a bulk action, and open a row in a drawer.
  */
 export default function DataTable<T extends TableRow>({
-  label, what, rows, columns, initialSort, initialDescending = false, pageSize = 25, limit, rowName, actions, detail, bulk,
+  label, what, rows, columns, initialSort, initialDescending = false, pageSize = 25, limit, more, rowName, actions, detail, bulk,
 }: Props<T>) {
   const [query, setQuery] = useState<TableQuery>({ sort: initialSort, descending: initialDescending, search: '', filters: {}, page: 0, pageSize });
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
@@ -58,8 +62,14 @@ export default function DataTable<T extends TableRow>({
   // Only rows that are still loaded count as selected.
   const chosen = rows.filter((row) => picked.has(row.id));
   const opened = open === null ? undefined : rows.find((row) => row.id === open);
-  const change = (patch: Partial<TableQuery>) => setQuery((old) => ({ ...old, page: 0, ...patch }));
-  const sortBy = (key: string) => setQuery((old) => ({ ...old, sort: key, descending: old.sort === key ? !old.descending : false }));
+  // Another search or filter starts at the first rows again.
+  const change = (patch: Partial<TableQuery>) => setQuery((old) => ({ ...old, page: 0, pageSize, ...patch }));
+  const hidden = view.matched - view.rows.length;
+  const showMore = () => {
+    if (hidden > 0) setQuery((old) => ({ ...old, page: 0, pageSize: old.pageSize + pageSize }));
+    else more?.onMore();
+  };
+  const sortBy = (key: string) => setQuery((old) => ({ ...old, page: 0, pageSize, sort: key, descending: old.sort === key ? !old.descending : false }));
   const clear = () => setPicked(new Set());
   const hasActions = Boolean(actions || detail);
 
@@ -125,14 +135,8 @@ export default function DataTable<T extends TableRow>({
           {view.matched === 0 ? `0 of ${view.total} ${what}` : `${view.first}–${view.last} of ${view.matched}${view.matched !== view.total ? ` (${view.total} loaded)` : ''} ${what}`}
           {limit !== undefined && view.total >= limit ? `. The latest ${limit} are loaded; older ${what} are not shown.` : ''}
         </span>
-        {view.pages > 1 && (
-          <span className="data-table-pages">
-            <button type="button" className="btn btn-subtle btn-sm" disabled={view.page === 0} onClick={() => setQuery((old) => ({ ...old, page: view.page - 1 }))}>Previous</button>
-            <span className="hint">Page {view.page + 1} of {view.pages}</span>
-            <button type="button" className="btn btn-subtle btn-sm" disabled={view.page >= view.pages - 1} onClick={() => setQuery((old) => ({ ...old, page: view.page + 1 }))}>Next</button>
-          </span>
-        )}
       </div>
+      <ScrollEnd what={what} more={hidden > 0 || Boolean(more?.more)} loading={hidden === 0 && Boolean(more?.loading)} error={hidden === 0 ? more?.error ?? null : null} onMore={showMore} />
       {detail && opened && (
         <Dialog title={rowName(opened)} variant="drawer" onClose={() => setOpen(null)}>
           {detail(opened)}

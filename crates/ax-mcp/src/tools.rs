@@ -491,6 +491,14 @@ impl ToolHandler {
                     ax_utils::paths::home_dir().as_deref(),
                 ))
             }
+            "ax_files" if params.get("action").and_then(|v| v.as_str()) == Some("table") => {
+                let files = ax
+                    .queries()
+                    .get_all_files()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(files_table(&files))
+            }
             "ax_files" => {
                 let files = ax
                     .queries()
@@ -588,11 +596,57 @@ async fn pi_economics_tool(ax: &Ax, params: Value) -> Result<Value, String> {
                 json!({ "text": "AX_PI_INTEGRATION_ERROR", "degraded": true, "error": err })
             }
         };
+    // The month's model use comes from agent transcripts. Read them here, so a
+    // machine where nobody runs `ax costs` still has figures to show.
+    let forced = params.get("import").and_then(Value::as_bool) == Some(true);
+    let wait = if forced {
+        ax_usage::IMPORT_FORCED_WAIT
+    } else {
+        ax_usage::IMPORT_READ_WAIT
+    };
+    let import = ax_usage::refresh_agent_logs(forced, wait).await;
     let usage = ax_usage::month_usage(Some(ax.project_root())).await;
     if let Err(err) = &usage {
         tracing::warn!("AX_USAGE_ERROR {err}");
     }
-    Ok(attach_month_usage(session_report, usage))
+    let savings = ax_usage::project_savings_month(ax.project_root()).await;
+    if let Err(err) = &savings {
+        tracing::warn!("AX_USAGE_ERROR {err}");
+    }
+    let result = attach_month_usage(session_report, usage);
+    Ok(attach_savings(attach_import(result, &import), savings))
+}
+
+/// Add the transcript import's status to an `ax_cost` result as `import`.
+fn attach_import(result: Value, import: &ax_usage::ImportStatus) -> Value {
+    let Value::Object(mut out) = result else {
+        return result;
+    };
+    out.insert("import".into(), json!(import));
+    Value::Object(out)
+}
+
+/// Add this month's savings of the project to an `ax_cost` result as
+/// `savings`, and its one-line summary to the text. When the call log could
+/// not be read, `savings` is null and `savingsError` says why.
+fn attach_savings(result: Value, savings: Result<Value, String>) -> Value {
+    let Value::Object(mut out) = result else {
+        return result;
+    };
+    match savings {
+        Ok(savings) => {
+            if let Some(Value::String(text)) = out.get_mut("text") {
+                text.push('\n');
+                text.push_str(&ax_usage::project_savings_line(&savings));
+            }
+            out.insert("savings".into(), savings);
+        }
+        Err(err) => {
+            out.insert("savings".into(), Value::Null);
+            out.insert("savingsError".into(), Value::String(err));
+        }
+    }
+    Value::Object(out)
 }
 
 /// Add this month's recorded model use to an `ax_cost` result as `usage`, and
@@ -668,6 +722,12 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         _ => None,
     };
     let project = ax.project_root().display().to_string();
+    if let Some(id) = params.get("callId").and_then(Value::as_i64) {
+        let entry = ax_usage::mcp_call_entry(&project, id)
+            .await?
+            .ok_or_else(|| format!("call {id} is not in this project's call log"))?;
+        return Ok(json!({ "text": format!("Call {id}: {}", entry.tool), "call": entry }));
+    }
     let entries = ax_usage::recent_mcp_calls(&project, Some(limit), before, tool, session).await?;
     let text = ax_usage::format_mcp_call_log(&entries);
     // A full page may have older rows behind it; a short page is the end.
@@ -841,6 +901,72 @@ fn config_exclude_patterns(path: &Path, pointer: &str) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// `ax_files action=table`: every indexed file as one compact table, for a page
+/// that shows the whole list. Folders and languages are named once and each row
+/// refers to them by position, so the answer is a fraction of the plain list and
+/// its short text keeps it out of the context cache: a client reads it in one call.
+fn files_table(files: &[ax_types::FileRecord]) -> Value {
+    use std::collections::HashMap;
+    let mut dirs: Vec<String> = Vec::new();
+    let mut dir_at: HashMap<String, usize> = HashMap::new();
+    let mut languages: Vec<Value> = Vec::new();
+    let mut language_at: HashMap<String, usize> = HashMap::new();
+    let mut rows = Vec::with_capacity(files.len());
+    let mut errors = serde_json::Map::new();
+    for (index, file) in files.iter().enumerate() {
+        let path = file.path.replace('\\', "/");
+        let (dir, name) = match path.rfind('/') {
+            Some(cut) => (&path[..cut], &path[cut + 1..]),
+            None => ("", path.as_str()),
+        };
+        let dir_index = match dir_at.get(dir) {
+            Some(at) => *at,
+            None => {
+                dirs.push(dir.to_string());
+                dir_at.insert(dir.to_string(), dirs.len() - 1);
+                dirs.len() - 1
+            }
+        };
+        let language = serde_json::to_value(file.language).unwrap_or(Value::Null);
+        let language_key = language.as_str().unwrap_or("unknown").to_string();
+        let language_index = match language_at.get(&language_key) {
+            Some(at) => *at,
+            None => {
+                languages.push(Value::String(language_key.clone()));
+                language_at.insert(language_key, languages.len() - 1);
+                languages.len() - 1
+            }
+        };
+        let hash: String = file.content_hash.chars().take(16).collect();
+        rows.push(json!([
+            dir_index,
+            name,
+            language_index,
+            file.size,
+            file.node_count,
+            file.modified_at,
+            file.indexed_at,
+            hash,
+        ]));
+        if let Some(list) = file.errors.as_ref().filter(|list| !list.is_empty()) {
+            errors.insert(index.to_string(), json!(list));
+        }
+    }
+    json!({
+        "text": format!(
+            "{} indexed files in {} folders, {} with parser problems",
+            files.len(),
+            dirs.len(),
+            errors.len(),
+        ),
+        "columns": ["dir", "name", "language", "size", "nodeCount", "modifiedAt", "indexedAt", "contentHash"],
+        "dirs": dirs,
+        "languages": languages,
+        "rows": rows,
+        "errors": errors,
+    })
 }
 
 /// `ax_files action=exclusions`: what the index scan leaves out and why. Read-only;
@@ -2823,14 +2949,26 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
         && request.query.trim().is_empty()
         && filter.session.is_none()
         && filter.turn.is_none()
+        && filter.file.is_none()
     {
         return Err(
-            "query, cue, or id required (or fromSession / turn to list their memories)".into(),
+            "query, cue, or id required (or fromSession / turn / file to list their memories)"
+                .into(),
         );
     }
-    let matches = ax_memory::recall_explicit(ax.db_pool(), &request, &filter)
+    let mut matches = ax_memory::recall_explicit(ax.db_pool(), &request, &filter)
         .await
         .map_err(|e| e.to_string())?;
+    if request.id.is_none() && request.cue.is_none() && request.depth != ax_memory::Depth::Backup {
+        ax_usage::add_turns_from_conversations(
+            ax.project_root(),
+            ax.db_pool(),
+            &request.query,
+            &mut matches,
+            limit,
+        )
+        .await;
+    }
     let cues = match request.id.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => ax_memory::cues_for(ax.db_pool(), id)
             .await
@@ -2915,6 +3053,38 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
         Some(date) => Some(ax_memory::parse_since(date).ok_or("since must be YYYY-MM-DD")?),
         None => None,
     };
+    let until_ms = match params.get("until").and_then(|v| v.as_str()) {
+        Some(date) => Some(ax_memory::parse_until(date).ok_or("until must be YYYY-MM-DD")?),
+        None => None,
+    };
+    if params.get("conversations").and_then(Value::as_bool) == Some(true) {
+        let text = |key: &str| {
+            params
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty())
+                .map(str::to_string)
+        };
+        let search = ax_usage::ConversationSearch {
+            query: query.to_string(),
+            // `session` names the caller's own chat on the remote server.
+            session: text("fromSession"),
+            kind: text("kind"),
+            since_ms,
+            until_ms,
+            limit: params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(20)
+                .clamp(1, 100) as usize,
+        };
+        let hits = ax_usage::search_conversations(ax.project_root(), &search).await?;
+        return Ok(json!({
+            "text": ax_usage::format_conversation_hits(&hits),
+            "count": hits.len(),
+            "hits": hits,
+        }));
+    }
     let limit = params
         .get("limit")
         .and_then(|v| v.as_u64())
@@ -2925,6 +3095,7 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let history_query = ax_memory::HistoryQuery {
         query: query.to_string(),
         since_ms,
+        until_ms,
         limit,
         archive: depth == ax_memory::Depth::Archive,
     };
@@ -3435,8 +3606,16 @@ async fn managed_item(
 }
 
 /// A write may only touch a project item that lives in the project itself.
-fn writable_project_item(kind: PolicyKind, id: &str, item: &ManagedItem) -> Result<(), String> {
-    if item.scope != "project" {
+/// `wide` is set for the holder of the global policy capability
+/// ([`crate::policy_scope_grant`]): the scope of the item is then free, a
+/// configured policy root still is not.
+fn writable_project_item(
+    kind: PolicyKind,
+    id: &str,
+    item: &ManagedItem,
+    wide: bool,
+) -> Result<(), String> {
+    if item.scope != "project" && !wide {
         return Err(format!(
             "{} '{id}' has scope {}; only project scope can be changed here",
             kind.label(),
@@ -3450,6 +3629,74 @@ fn writable_project_item(kind: PolicyKind, id: &str, item: &ManagedItem) -> Resu
         ));
     }
     Ok(())
+}
+
+/// The scope a save writes to. Without the capability that is the project,
+/// and any other scope in the frontmatter is refused. With it, an existing
+/// item stays where it is and a new one goes where the frontmatter says.
+fn save_scope(
+    kind: PolicyKind,
+    id: &str,
+    frontmatter: &Value,
+    existing: Option<&ManagedItem>,
+    wide: bool,
+) -> Result<String, String> {
+    if !wide {
+        return match save_shape_problem(frontmatter) {
+            Some(problem) => Err(problem),
+            None => Ok("project".into()),
+        };
+    }
+    if frontmatter.get("rootId").is_some_and(|v| !v.is_null())
+        || frontmatter.get("root_id").is_some_and(|v| !v.is_null())
+    {
+        return Err("rootId is not accepted; a policy root cannot be changed here".into());
+    }
+    let asked = match frontmatter.get("scope") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(scope)) => Some(
+            ax_policy::PolicyScope::parse(scope)
+                .ok_or_else(|| {
+                    format!(
+                        "unknown scope {scope}: use project, {}",
+                        crate::policy_scope_grant::WIDE_SCOPES.join(", ")
+                    )
+                })?
+                .as_str(),
+        ),
+        Some(_) => return Err("scope must be a text".into()),
+    };
+    match existing {
+        Some(item) => match asked {
+            Some(asked) if asked != item.scope => Err(format!(
+                "{} '{id}' is in scope {}; it cannot be moved to {asked} here",
+                kind.label(),
+                item.scope
+            )),
+            _ => Ok(item.scope.clone()),
+        },
+        None => Ok(asked.unwrap_or("project").into()),
+    }
+}
+
+/// The audit row of a change outside the project scope by the holder of the
+/// global policy capability.
+async fn audit_wide_change(ax: &Ax, kind: PolicyKind, id: &str, scope: &str, change: &str) {
+    if scope == "project" {
+        return;
+    }
+    let Some(grant) = crate::policy_scope_grant::current() else {
+        return;
+    };
+    crate::policy_scope_grant::audit(
+        &grant,
+        &format!("policy_scope.{}_{change}", kind.label()),
+        kind.label(),
+        id,
+        scope,
+        &ax.project_root().to_string_lossy(),
+    )
+    .await;
 }
 
 /// One agent as `ax_agents` lists it: no body.
@@ -3485,6 +3732,7 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let ax_policy::AgentList {
         agents,
         unmanaged,
+        found,
         problems,
     } = ax_policy::list_agents(ax.db_pool(), &root).await?;
     let mut text = format!("{} agents. Load one with ax_agents(name).\n", agents.len());
@@ -3498,8 +3746,22 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
             fm.description.lines().next().unwrap_or("")
         ));
     }
-    for file in &unmanaged {
+    // A file `found` names with more detail is not said twice.
+    for file in unmanaged
+        .iter()
+        .filter(|file| !found.iter().any(|f| f.path == file.path))
+    {
         text.push_str(&format!("Not managed by Ax: {}\n", file.path));
+    }
+    for file in &found {
+        let note = match file.state {
+            "new" => "can be imported".to_string(),
+            _ => file.reason.clone().unwrap_or_default(),
+        };
+        text.push_str(&format!(
+            "Found, not in policy: {} as {} ({note})\n",
+            file.path, file.name
+        ));
     }
     for problem in &problems {
         text.push_str(&format!(
@@ -3513,7 +3775,9 @@ async fn agents(ax: &mut Ax, params: Value) -> Result<Value, String> {
         .iter()
         .map(|p| json!({ "path": p.path, "reason": p.reason }))
         .collect();
-    Ok(json!({ "text": text, "agents": rows, "unmanaged": unmanaged, "problems": problems }))
+    Ok(
+        json!({ "text": text, "agents": rows, "unmanaged": unmanaged, "found": found, "problems": problems }),
+    )
 }
 
 /// What `ax_policy_manage` refuses in a frontmatter before it maps it: a scope
@@ -3800,6 +4064,47 @@ async fn agent_manage(ax: &mut Ax, action: &str, params: &Value) -> Result<Value
             value["policyFileLeft"] = json!(deleted.policy_file_left);
             Ok(value)
         }
+        // A file the listing found (`ax_agents` `found`), named by its source
+        // and path. `name` gives the agent another name; `replace` lets it
+        // take the place of the agent that has the name.
+        "import" if params.get("path").is_some_and(|v| !v.is_null()) => {
+            let text_of = |key: &str| match params.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.as_str())),
+                Some(_) => Err(format!("{key} must be text")),
+            };
+            let path = text_of("path")?.unwrap_or_default();
+            let source = text_of("source")?.ok_or("source is required with path")?;
+            let name = text_of("name")?;
+            let replace = match params.get("replace") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(replace)) => *replace,
+                Some(_) => return Err("replace is true or false".into()),
+            };
+            let read = ax_policy::read_found_agent(&root, source, path, name)?;
+            let id = read.frontmatter.name.clone();
+            let stored = ax_policy::get_agent(&pool, &root, &id).await?.is_some();
+            if stored && !replace {
+                return Err(format!(
+                    "exists: agent {id} is stored already; pass another name, or replace: true"
+                ));
+            }
+            // The file is held to the same rules as a save (SPEC-04 R3).
+            agent_checks::check_policy_agent(&pool, &root, &read.frontmatter, &read.body).await?;
+            let grants_before = agent_checks::grants_of(&pool, &root, &id).await;
+            let saved = if read.found.in_place && !stored {
+                // `.claude/agents/<name>.md` as Ax expects it stays untouched.
+                ax_policy::import_agent(&pool, &root, &id).await?
+            } else {
+                ax_policy::import_found_agent(&pool, &root, read, replace).await?
+            };
+            agent_checks::audit_policy_grants(&pool, &root, &id, &grants_before).await?;
+            Ok(answer(
+                format!("agent {id} imported from {path}"),
+                &id,
+                Some(&saved),
+            ))
+        }
         "import" => {
             let id = id_param()?;
             // The file is held to the same rules as a save (SPEC-04 R3).
@@ -3930,6 +4235,8 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
     };
     let store = PolicyStore::new(ax.db_pool().clone(), ax.project_root().to_path_buf());
     let label = kind.label();
+    // Set by the remote server for the holder of the global policy capability.
+    let wide = crate::policy_scope_grant::current().is_some();
     let id_param = || -> Result<String, String> {
         let id = params
             .get("id")
@@ -3962,17 +4269,20 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .ok_or("item.body is required")?
                 .to_string();
-            if let Some(problem) = save_shape_problem(fm) {
-                return Err(problem);
+            if !wide {
+                if let Some(problem) = save_shape_problem(fm) {
+                    return Err(problem);
+                }
             }
             // The id and any external source file are checked like every caller's.
             let id = checked_caller_paths(&store, kind, fm).await?;
             let existing = managed_item(&store, kind, &id).await?;
             if let Some(existing) = &existing {
-                writable_project_item(kind, &id, existing)?;
+                writable_project_item(kind, &id, existing, wide)?;
             }
+            let scope = save_scope(kind, &id, fm, existing.as_ref(), wide)?;
             let mut fm = fm.clone();
-            fm["scope"] = json!("project");
+            fm["scope"] = json!(scope);
             let saved = match kind {
                 PolicyKind::Rule => {
                     let fm: RuleFrontmatter = serde_json::from_value(fm)
@@ -3992,6 +4302,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             } else {
                 "created"
             };
+            audit_wide_change(ax, kind, &id, &scope, "saved").await;
             Ok(json!({
                 "text": format!("{label} {id} {verb}"),
                 "ok": true,
@@ -4009,7 +4320,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let existing = managed_item(&store, kind, &id)
                 .await?
                 .ok_or_else(|| format!("{label} not found: {id}"))?;
-            writable_project_item(kind, &id, &existing)?;
+            writable_project_item(kind, &id, &existing, wide)?;
             // Same steps as PolicyStore::set_enabled, but for this kind only:
             // a rule and a skill may share an id.
             let saved = match kind {
@@ -4041,6 +4352,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 }
             };
             let state = if enabled { "enabled" } else { "disabled" };
+            audit_wide_change(ax, kind, &id, &existing.scope, state).await;
             Ok(json!({
                 "text": format!("{label} {id} {state}"),
                 "ok": true,
@@ -4054,7 +4366,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let existing = managed_item(&store, kind, &id)
                 .await?
                 .ok_or_else(|| format!("{label} not found: {id}"))?;
-            writable_project_item(kind, &id, &existing)?;
+            writable_project_item(kind, &id, &existing, wide)?;
             let removed = match kind {
                 PolicyKind::Rule => store.delete_rule(&id).await,
                 PolicyKind::Skill => store.delete_skill(&id).await,
@@ -4063,6 +4375,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             if !removed {
                 return Err(format!("{label} not found: {id}"));
             }
+            audit_wide_change(ax, kind, &id, &existing.scope, "deleted").await;
             Ok(json!({
                 "text": format!("{label} {id} deleted"),
                 "ok": true,
@@ -6408,6 +6721,54 @@ mod tests {
     /// A typo in `CORE_TOOLS` would silently advertise nothing. Pin every core
     /// name to a tool that actually exists in the catalog.
     #[test]
+    fn files_table_names_folders_and_languages_once() {
+        let file = |path: &str, language, errors| ax_types::FileRecord {
+            path: path.to_string(),
+            content_hash: "0123456789abcdef0123456789abcdef".to_string(),
+            language,
+            size: 10,
+            modified_at: 1,
+            indexed_at: 2,
+            node_count: 3,
+            errors,
+        };
+        let problem = ax_types::ExtractionError {
+            message: "bad".to_string(),
+            file_path: None,
+            line: Some(4),
+            column: None,
+            severity: ax_types::ExtractionSeverity::Error,
+            code: None,
+        };
+        let v = files_table(&[
+            file("src/a.rs", ax_types::Language::Rust, None),
+            file("src\\b.rs", ax_types::Language::Rust, Some(vec![problem])),
+            file("top.ts", ax_types::Language::Typescript, Some(vec![])),
+        ]);
+        assert_eq!(v["dirs"], json!(["src", ""]));
+        assert_eq!(v["languages"], json!(["rust", "typescript"]));
+        assert_eq!(
+            v["rows"][0],
+            json!([0, "a.rs", 0, 10, 3, 1, 2, "0123456789abcdef"])
+        );
+        assert_eq!(v["rows"][1][1], "b.rs");
+        assert_eq!(
+            v["rows"][2],
+            json!([1, "top.ts", 1, 10, 3, 1, 2, "0123456789abcdef"])
+        );
+        assert_eq!(v["errors"]["1"][0]["message"], "bad");
+        assert!(v["errors"].get("2").is_none());
+        assert_eq!(
+            v["columns"].as_array().unwrap().len(),
+            v["rows"][0].as_array().unwrap().len()
+        );
+        assert!(v["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("3 indexed files in 2 folders, 1 with"));
+    }
+
+    #[test]
     fn exclusions_report_lists_sources_with_their_file() {
         let dir = std::env::temp_dir().join(format!("ax-exclusions-{}", std::process::id()));
         let home = dir.join("home");
@@ -6925,6 +7286,78 @@ mod tests {
         assert_eq!(out["usage"]["events"], json!(1));
     }
 
+    // A7, B4, N1
+    #[test]
+    fn import_and_savings_are_added_and_the_rest_is_kept() {
+        let base = json!({
+            "text": "AX AGENT ECONOMICS\n\nMonth to date: $1.00, 3 model calls",
+            "report": { "turns": 2 },
+            "usage": { "events": 3 },
+            "degraded": false
+        });
+        let import = ax_usage::ImportStatus {
+            state: "done",
+            at: Some(1_700_000_000_000),
+            sources: vec![ax_usage::TranscriptSource {
+                agent: "claude".into(),
+                dir: Some("/home/me/.claude/projects".into()),
+                exists: true,
+                transcripts: 4,
+                imported: 1,
+            }],
+            error: None,
+        };
+        let savings =
+            json!({ "tokensSaved": 1000, "costSavedUsd": 0.003, "graphCalls": 2, "calls": 5 });
+        let out = attach_savings(attach_import(base.clone(), &import), Ok(savings.clone()));
+        assert_eq!(out["report"], base["report"]);
+        assert_eq!(out["usage"], base["usage"]);
+        assert_eq!(out["degraded"], json!(false));
+        assert_eq!(
+            out["import"],
+            json!({
+                "state": "done",
+                "at": 1_700_000_000_000_i64,
+                "sources": [{
+                    "agent": "claude",
+                    "dir": "/home/me/.claude/projects",
+                    "exists": true,
+                    "transcripts": 4,
+                    "imported": 1
+                }]
+            })
+        );
+        assert_eq!(out["savings"], savings);
+        assert!(out.get("savingsError").is_none(), "{out}");
+        assert_eq!(
+            out["text"],
+            json!("AX AGENT ECONOMICS\n\nMonth to date: $1.00, 3 model calls\nSaved this month: 1000 tokens ($0.00), 2 graph calls of 5 calls")
+        );
+    }
+
+    // A9, B3
+    #[test]
+    fn a_failed_import_or_savings_read_names_the_reason_and_keeps_the_rest() {
+        let base = json!({ "text": "AX AGENT ECONOMICS", "report": { "turns": 2 } });
+        let import = ax_usage::ImportStatus {
+            state: "failed",
+            at: Some(5),
+            sources: Vec::new(),
+            error: Some("disk full".into()),
+        };
+        let out = attach_savings(
+            attach_import(base.clone(), &import),
+            Err("database is locked".into()),
+        );
+        assert_eq!(out["report"], base["report"]);
+        assert_eq!(out["text"], base["text"]);
+        assert_eq!(out["import"]["state"], json!("failed"));
+        assert_eq!(out["import"]["error"], json!("disk full"));
+        assert!(out.as_object().unwrap().contains_key("savings"));
+        assert_eq!(out["savings"], Value::Null);
+        assert_eq!(out["savingsError"], json!("database is locked"));
+    }
+
     #[test]
     fn the_advice_result_names_a_call_log_error_and_is_not_degraded_by_it() {
         let report = json!({ "items": [], "total_estimated_avoidable_tokens": 0 });
@@ -7374,16 +7807,24 @@ mod tests {
             source: None,
             value: Value::Null,
         };
-        assert!(writable_project_item(PolicyKind::Rule, "r", &item("project", None)).is_ok());
-        assert!(writable_project_item(PolicyKind::Rule, "r", &item("project", Some(""))).is_ok());
+        assert!(
+            writable_project_item(PolicyKind::Rule, "r", &item("project", None), false).is_ok()
+        );
+        assert!(
+            writable_project_item(PolicyKind::Rule, "r", &item("project", Some("")), false).is_ok()
+        );
         for scope in ["company", "private", "workspace"] {
-            let err =
-                writable_project_item(PolicyKind::Skill, "s", &item(scope, None)).unwrap_err();
+            let err = writable_project_item(PolicyKind::Skill, "s", &item(scope, None), false)
+                .unwrap_err();
             assert!(err.contains("only project scope"), "{err}");
         }
-        assert!(
-            writable_project_item(PolicyKind::Rule, "r", &item("project", Some("team"))).is_err()
-        );
+        assert!(writable_project_item(
+            PolicyKind::Rule,
+            "r",
+            &item("project", Some("team")),
+            false
+        )
+        .is_err());
     }
 
     #[tokio::test]
@@ -7439,6 +7880,134 @@ mod tests {
 
     async fn manage_tool(ax: &mut Ax, args: Value) -> Result<Value, String> {
         ToolHandler::call_tool(ax, "ax_policy_manage", args).await
+    }
+
+    /// docs/specs/admin-context-menus/SPEC.md A2 to A5: the scopes outside the
+    /// project open for the holder of the global policy capability only.
+    #[tokio::test]
+    async fn policy_manage_changes_other_scopes_only_with_the_grant() {
+        let _env = crate::test_env::exclusive().await;
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_env::EnvVar::set("AX_HOME_DIR", home.path());
+        let _db = crate::test_env::EnvVar::set("AX_GLOBAL_DB", home.path().join("global.db"));
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let grant = || {
+            Some(crate::policy_scope_grant::Grant {
+                label: "key:test".into(),
+                member_id: None,
+                client_id: None,
+            })
+        };
+        let rule = |id: &str, scope: Option<&str>, body: &str| {
+            let mut fm = json!({"id": id, "level": "INFO", "alwaysApply": true});
+            if let Some(scope) = scope {
+                fm["scope"] = json!(scope);
+            }
+            json!({"action":"save","kind":"rule","item":{"frontmatter":fm,"body":body}})
+        };
+        let skill = json!({"action":"save","kind":"skill","item":{
+            "frontmatter":{"name":"wide-skill","description":"d","scope":"company"},"body":"Skill text."}});
+
+        // Without the grant every other scope is refused, as before.
+        for scope in ["company", "private_user", "workspace", "private_project"] {
+            let err = manage_tool(&mut ax, rule("wide-rule", Some(scope), "x"))
+                .await
+                .unwrap_err();
+            assert_eq!(err, "only project scope can be saved here", "{scope}");
+        }
+
+        // With it a private user rule and a company skill are written under the home of the machine.
+        let saved = crate::policy_scope_grant::with(
+            grant(),
+            manage_tool(
+                &mut ax,
+                rule("wide-rule", Some("private_user"), "Say alder."),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["item"]["frontmatter"]["scope"], "private_user");
+        let rule_file = home.path().join(".ax/private_policy/rules/wide-rule.mdc");
+        assert!(rule_file.is_file());
+        let saved = crate::policy_scope_grant::with(grant(), manage_tool(&mut ax, skill))
+            .await
+            .unwrap();
+        assert_eq!(saved["item"]["frontmatter"]["scope"], "company");
+        assert!(home
+            .path()
+            .join(".ax/global_policy/skills/wide-skill")
+            .exists());
+
+        // An existing item keeps its scope; naming another one is refused.
+        let saved = crate::policy_scope_grant::with(
+            grant(),
+            manage_tool(&mut ax, rule("wide-rule", None, "Say alder twice.")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["item"]["frontmatter"]["scope"], "private_user");
+        assert!(std::fs::read_to_string(&rule_file)
+            .unwrap()
+            .contains("twice"));
+        let err = crate::policy_scope_grant::with(
+            grant(),
+            manage_tool(&mut ax, rule("wide-rule", Some("company"), "x")),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("cannot be moved to company"), "{err}");
+        for bad in [
+            rule("wide-other", Some("nowhere"), "x"),
+            json!({"action":"save","kind":"rule","item":{"frontmatter":{"id":"wide-other","level":"INFO","rootId":"team"},"body":"x"}}),
+        ] {
+            assert!(
+                crate::policy_scope_grant::with(grant(), manage_tool(&mut ax, bad.clone()))
+                    .await
+                    .is_err(),
+                "{bad}"
+            );
+        }
+
+        // The caller without the grant cannot switch, overwrite or delete them.
+        for args in [
+            json!({"action":"set_enabled","kind":"rule","id":"wide-rule","enabled":false}),
+            json!({"action":"delete","kind":"rule","id":"wide-rule"}),
+            rule("wide-rule", None, "Overwritten."),
+            json!({"action":"delete","kind":"skill","id":"wide-skill"}),
+        ] {
+            let err = manage_tool(&mut ax, args.clone()).await.unwrap_err();
+            assert!(err.contains("only project scope"), "{args}: {err}");
+        }
+        assert!(std::fs::read_to_string(&rule_file)
+            .unwrap()
+            .contains("twice"));
+
+        // The holder can.
+        let off = crate::policy_scope_grant::with(
+            grant(),
+            manage_tool(
+                &mut ax,
+                json!({"action":"set_enabled","kind":"rule","id":"wide-rule","enabled":false}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(off["item"]["frontmatter"]["enabled"], false);
+        assert_eq!(off["item"]["frontmatter"]["scope"], "private_user");
+        for (kind, id) in [("rule", "wide-rule"), ("skill", "wide-skill")] {
+            crate::policy_scope_grant::with(
+                grant(),
+                manage_tool(&mut ax, json!({"action":"delete","kind":kind,"id":id})),
+            )
+            .await
+            .unwrap();
+        }
+        assert!(!rule_file.exists());
+        assert!(!home
+            .path()
+            .join(".ax/global_policy/skills/wide-skill/SKILL.md")
+            .exists());
     }
 
     fn agent_save(description: &str) -> Value {
@@ -7719,6 +8288,94 @@ mod tests {
     }
 
     /// SPEC-1B P6: an agent is not matched to a prompt and adds nothing to preflight.
+    #[tokio::test]
+    async fn ax_agents_finds_files_outside_policy_and_imports_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude/agents/team")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".cursor/agents")).unwrap();
+        std::fs::write(
+            dir.path().join(".claude/agents/team/Code_Reviewer.md"),
+            "---\nname: Code Reviewer\ndescription: Reviews code.\n---\nYou review.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".cursor/agents/helper.md"),
+            "---\ndescription: Helps.\n---\nYou help.\n",
+        )
+        .unwrap();
+        // The machine's own user folder may hold agents too: they are left out.
+        let found_here = |listed: &Value| -> Vec<Value> {
+            listed["found"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["source"] != "user")
+                .cloned()
+                .collect()
+        };
+        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
+            .await
+            .unwrap();
+        let found = found_here(&listed);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0]["path"], ".claude/agents/team/Code_Reviewer.md");
+        assert_eq!(found[0]["name"], "code-reviewer");
+        assert_eq!(found[0]["declaredName"], "Code Reviewer");
+        assert_eq!(found[0]["state"], "new");
+        assert_eq!(found[1]["sourceLabel"], "Cursor");
+        assert!(listed["text"]
+            .as_str()
+            .unwrap()
+            .contains("Found, not in policy: .cursor/agents/helper.md as helper"));
+
+        let import = |source: &str, path: &str| json!({"action":"import","kind":"agent","source":source,"path":path});
+        let imported = ToolHandler::call_tool(
+            &mut ax,
+            "ax_policy_manage",
+            import("project", ".claude/agents/team/Code_Reviewer.md"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported["id"], "code-reviewer");
+        assert_eq!(imported["export"]["state"], "written");
+        assert!(dir.path().join(".claude/agents/code-reviewer.md").is_file());
+        assert!(!dir
+            .path()
+            .join(".claude/agents/team/Code_Reviewer.md")
+            .exists());
+
+        let helper = import("cursor", ".cursor/agents/helper.md");
+        ToolHandler::call_tool(&mut ax, "ax_policy_manage", helper.clone())
+            .await
+            .unwrap();
+        let listed = ToolHandler::call_tool(&mut ax, "ax_agents", json!({}))
+            .await
+            .unwrap();
+        assert!(found_here(&listed).is_empty());
+        assert_eq!(listed["agents"].as_array().unwrap().len(), 2);
+
+        // A taken name is refused until the caller renames or replaces.
+        let refused = ToolHandler::call_tool(&mut ax, "ax_policy_manage", helper.clone())
+            .await
+            .unwrap_err();
+        assert!(refused.starts_with("exists: agent helper"), "{refused}");
+        let mut renamed = helper.clone();
+        renamed["name"] = json!("helper-2");
+        let saved = ToolHandler::call_tool(&mut ax, "ax_policy_manage", renamed)
+            .await
+            .unwrap();
+        assert_eq!(saved["id"], "helper-2");
+        // A path the listing does not name is never read.
+        for path in ["../outside.md", ".cursor/agents/../../.ax/x.md"] {
+            assert!(
+                ToolHandler::call_tool(&mut ax, "ax_policy_manage", import("cursor", path))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn preflight_is_unchanged_by_agents() {
         let dir = tempfile::tempdir().unwrap();

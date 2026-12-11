@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { PAGES } from '../src/pages';
@@ -50,6 +51,21 @@ test.beforeAll(() => {
   for (const step of steps) {
     try { ax(...step); } catch { /* shown as it is */ }
   }
+  // Model use for the Usage page: one made-up Claude Code transcript in the harness's own
+  // home folder (tools/ax-admin-e2e.sh points HOME into its temp directory). Ax reads it
+  // when the page opens.
+  const slug = ALPHA_DIR.replace(/[^A-Za-z0-9]/g, '-');
+  const transcript = path.join(os.homedir(), '.claude', 'projects', slug, 'docs-sample.jsonl');
+  const turn = (id: string, model: string, input: number, output: number, cacheRead: number) => JSON.stringify({
+    type: 'assistant', timestamp: new Date().toISOString(), requestId: id,
+    message: { id, role: 'assistant', model, usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: cacheRead } },
+  });
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, `${[
+    turn('m1', 'claude-sonnet', 18_400, 2_100, 96_000),
+    turn('m2', 'claude-sonnet', 9_200, 3_400, 121_000),
+    turn('m3', 'claude-haiku', 6_100, 900, 14_000),
+  ].join('\n')}\n`);
 });
 
 test.beforeEach(async ({ page }) => {
@@ -65,9 +81,9 @@ async function connect(page: Page) {
   await page.goto('/');
   const fresh = page.getByTestId('connect-screen');
   await expect(fresh.or(page.getByRole('banner'))).toBeVisible();
-  if (await page.getByTestId('active-name').filter({ hasText: NAME }).count()) return;
+  if (await page.getByTestId('active-name').filter({ hasText: new RegExp(`^${NAME}$`) }).count()) return;
   if (!(await fresh.isVisible())) {
-    await page.getByRole('button', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await page.getByRole('dialog', { name: 'Connections' }).getByRole('button', { name: 'Add connection' }).click();
   }
   await page.getByLabel('Address').fill(ALPHA);
@@ -124,7 +140,55 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
     name: 'ax-admin-detail-agent-run', route: '/#/shared/agents/e2e-writer',
     ready: async (page) => { await page.locator('.page-frame:not([hidden])').locator('[role=tab], button').filter({ hasText: /^Run$/ }).first().click(); },
   },
+  {
+    // The agent editor: one section of the shared form layout, with its footer.
+    name: 'ax-admin-detail-agent-editor', route: '/#/shared/agents/e2e-writer',
+    ready: async (page) => {
+      await page.locator('.page-frame:not([hidden]) .detail-card').getByRole('button', { name: 'Edit', exact: true }).click();
+      const editor = page.getByRole('dialog', { name: 'Edit e2e-writer' });
+      await editor.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Context', exact: true }).click();
+    },
+  },
+  {
+    name: 'ax-admin-detail-rule-editor', route: '/#/shared/rules',
+    ready: async (page) => {
+      await page.locator('.page-frame:not([hidden])').getByRole('button', { name: 'Edit', exact: true }).first().click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+    },
+  },
   { name: 'ax-admin-detail-spec', route: '/#/policy/specs/billing' },
+  {
+    // Agents → Import agents: agent files on this computer that Ax does not manage yet.
+    name: 'ax-admin-agents-import', route: '/#/shared/agents',
+    ready: async (page) => {
+      const dir = path.join(ALPHA_DIR, '.claude', 'agents');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'ledger-auditor.md'), '---\nname: ledger-auditor\ndescription: Checks every ledger change for rounding and currency errors\n---\nReview changes under src/ledger.rs.\n');
+      await page.reload();
+      await page.locator('.page-frame:not([hidden])').getByRole('button', { name: /^Import agents/ }).click();
+      await expect(page.getByRole('dialog')).toBeVisible({ timeout: 30_000 });
+    },
+  },
+  {
+    // Call log with one ax_search call open: what was sent to ax and what it answered.
+    name: 'ax-admin-detail-call-exchange', route: '/#/activity/logs',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('button', { name: /^Show details of call/ }).first().click();
+      const sent = frame.getByRole('heading', { name: 'Sent to ax' });
+      await expect(sent).toBeVisible({ timeout: 30_000 });
+      await sent.evaluate((el) => el.closest('tr')?.previousElementSibling?.scrollIntoView({ block: 'start' }));
+    },
+  },
+  {
+    // Usage, scrolled to the cards that say where model use comes from and what was saved.
+    name: 'ax-admin-detail-usage-cost', route: '/#/activity/usage',
+    ready: async (page) => {
+      const sources = page.locator('.page-frame:not([hidden])').getByRole('heading', { name: 'Where this comes from' });
+      await expect(sources).toBeVisible({ timeout: 30_000 });
+      await sources.evaluate((el) => el.closest('.card')?.scrollIntoView({ block: 'center' }));
+    },
+  },
   {
     name: 'ax-admin-detail-workflow-designer', route: '/#/agents/workflows',
     ready: async (page) => {
@@ -144,6 +208,16 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
     ready: async (page) => {
       const row = page.getByRole('table', { name: 'Schedules' }).getByRole('row').filter({ hasText: 'e2e-nightly' });
       await row.getByRole('button', { name: /^Open/ }).first().click();
+    },
+  },
+  {
+    // Settings → Sign-ins: the list, the address a client signs in at and why it can stay empty.
+    name: 'ax-admin-detail-sign-ins', route: '/#/system/settings',
+    ready: async (page) => {
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Sign-ins', exact: true }).click();
+      const panel = page.getByRole('region', { name: 'Sign-ins', exact: true });
+      await expect(panel.getByTestId('sign-ins-address')).toBeVisible();
+      await panel.evaluate((el) => el.scrollIntoView({ block: 'start' }));
     },
   },
   {

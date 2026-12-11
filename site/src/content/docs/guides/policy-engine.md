@@ -399,7 +399,7 @@ The `name` is 1 to 64 characters of `a-z`, `0-9` and `-`, and is also the file n
 
 An agent is not matched to a prompt, and `ax_preflight` does not inject it. It reaches the IDE as a file: when an agent is saved or enabled, Ax writes `.claude/agents/<name>.md` (without the three policy fields and without the orchestration keys), and removes it when the agent is disabled or deleted. Ax touches that file only when it is absent or still exactly what Ax last wrote there. Any other file with that name is a conflict: it is reported and left alone, and the save in `.agents/agents/` still succeeds. A project without a `.claude` folder gets no file and no folder. Install, init, upgrade and `ax policy sync --fix` never write an agent file.
 
-A file that is already in `.claude/agents/` and has no agent of that name in policy is shown as not managed. Importing it (`ax_policy_manage` with `action: "import"`, or **Import** in ax-admin) copies it into `.agents/agents/` and makes Ax its owner. Nothing is imported without that action.
+A file that is already in `.claude/agents/` and has no agent of that name in policy is shown as not managed. Importing it (`ax_policy_manage` with `action: "import"`, or **Import** in ax-admin) copies it into `.agents/agents/` and makes Ax its owner. Nothing is imported without that action. Ax also finds agent files in subfolders of `.claude/agents/`, under names it has to rewrite, in `~/.claude/agents/` and in the agent folders of other clients (`.cursor/agents/`, `.github/agents/` and others); `ax_agents` lists them as `found`, and **Import agents** in ax-admin or `ax_policy_manage` with `action: "import"`, `source` and `path` brings one in. See [Import agents you already have](/guides/remote-admin/#import-agents-you-already-have).
 
 With policy storage `database`, agents are kept in `ax.db` like rules and skills, and no file is written in `.agents/agents/`. After a switch back to `files`, each agent changed in the database is written to its file, however the setting was changed.
 
@@ -680,7 +680,7 @@ ax policy skills [--json]
 ax policy skill <name>
 ```
 
-In ax-admin, the **Rules** page lists the policy rules and shows which rules match a prompt, and the **Skills** page lists the skills with their text. With the admin grant (`ax_policy_manage`) both pages have an on/off switch per item and **New**, **Edit** and **Delete** for the project's own rules and skills; agents get the change on their next turn. Company and private policy is read-only there. See [Rules and skills in ax-admin](/guides/remote-admin/#rules-and-skills).
+In ax-admin, the **Rules** page lists the policy rules and shows which rules match a prompt, and the **Skills** page lists the skills with their text. With the admin grant (`ax_policy_manage`) both pages have an on/off switch per item and **New**, **Edit** and **Delete** for the project's own rules and skills; agents get the change on their next turn. Company and private policy can be changed there too by a connection that may change global policy; both pages have a right-click menu per row. See [Rules and skills in ax-admin](/guides/remote-admin/#rules-and-skills).
 
 **Project vs global database:** `ax global sync` copies each project’s `policy_rules` / `policy_skills` into `~/.ax/global.db`. Those copies are storage, not agent-wide matching: agents still match only the current project database.
 

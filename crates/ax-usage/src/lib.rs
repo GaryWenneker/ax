@@ -45,6 +45,7 @@ mod spec_registry;
 mod store;
 mod tokenizer;
 mod tool_trace;
+mod transcript_import;
 mod turn_lifecycle;
 mod working_context;
 
@@ -112,7 +113,10 @@ pub use domain_log::{
     log_action, log_cli, log_domain_event, log_embed, log_lsp, log_memory, log_plugin, log_policy,
     log_share, log_ship, log_ship_ci, log_workspace,
 };
-pub use durable::{durable_project_apply, note_project_tool_if_open};
+pub use durable::{
+    add_turns_from_conversations, durable_project_apply, format_conversation_hits,
+    note_project_tool_if_open, search_conversations, ConversationSearch,
+};
 pub use log_brand::{format_ax_mcp_trace, format_ax_tagged, AX_LOG_ICON};
 pub use mcp_audit::{
     audit_project, cursor_project_slug, find_cursor_transcripts, format_markdown_report,
@@ -157,11 +161,11 @@ pub use reuse_cache::{
 };
 pub use savings::{
     cli_mcp_tool, current_assumptions, estimate_savings, flush_cli_call, format_mcp_call_log,
-    import_agent_logs, is_savings_eligible_tool, mcp_call_log_limit, parse_cursor_hook_model,
+    import_agent_logs, is_internal_tool, mcp_call_entry, is_savings_eligible_tool, request_preview_of, mcp_call_log_limit, parse_cursor_hook_model,
     parse_cursor_hook_session_id, query_call_token_detail, query_savings_summary, recent_mcp_calls,
     record_mcp_call, record_session_model_tag, spawn_record_mcp_call, stash_cli_result,
     CallTokenDetail, ImportResult, McpCallLogEntry, McpCallRecord, SavingsAssumptions,
-    SavingsEstimate, SavingsQuery, SavingsSummary, MCP_CALL_LOG_DEFAULT_LIMIT,
+    SavingsEstimate, SavingsQuery, SavingsSummary, TranscriptSource, MCP_CALL_LOG_DEFAULT_LIMIT,
     MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
 };
 pub use session_recovery::{
@@ -169,7 +173,7 @@ pub use session_recovery::{
 };
 pub use session_registry::{
     checked_session_id, checkpoint, derive_status, end_session, fill_origins, get_session,
-    link_session_spec, list_sessions, matches_filter, provisional_title, record_turn_end,
+    link_session_spec, list_sessions, matches_filter, provisional_title, record_turn_end, spoken_text,
     record_turn_start, register_session, resume_session, session_json, session_turn_records,
     RegisterSession, SessionFilter, SessionRecord, SessionStatus, TurnRecord, TurnStart,
     ABANDONED_AFTER_MS, INTERRUPTED_AFTER_MS,
@@ -207,6 +211,10 @@ pub use tokenizer::{
     TOKENIZE_MAX_INPUT_BYTES, TOKENIZE_MAX_TOKENS,
 };
 pub use tool_trace::{log_tool_error, log_tool_inbound, log_tool_outbound, ToolTrace};
+pub use transcript_import::{
+    project_savings_line, project_savings_month, refresh_agent_logs, ImportStatus,
+    IMPORT_FORCED_WAIT, IMPORT_MAX_AGE, IMPORT_READ_WAIT,
+};
 pub use turn_lifecycle::{
     turn_begin, turn_checkpoint, turn_event, turn_fail, turn_finish, turn_status,
     SemanticMemoryInput, TurnEventInput, TurnFinishInput, TurnFinishReceipt, TurnSnapshot,

@@ -122,3 +122,14 @@ test('only calls that were not in the previous answer have arrived', () => {
   assert.deepEqual(sorted(arrivedIds(new Set([1, 2, 3]), entries())), [], 'U4: an empty answer');
   assert.deepEqual(sorted(arrivedIds(new Set([4, 5, 6]), entries(3, 2, 1))), [1, 2, 3], 'U5: every row unknown');
 });
+
+test('a call an ax part made itself is listed but counted in no total', () => {
+  const page = logPageFrom({ entries: [
+    { id: 2, at: 1_795_000_002_000, tool: 'ax_sync', ok: true, responseTokens: 400, responseChars: 1600, internal: true },
+    { id: 1, at: 1_795_000_001_000, tool: 'ax_explore', ok: true, responseTokens: 100, responseChars: 400, savingsEligible: true, tokensSaved: 900 },
+  ] });
+  assert.equal(page?.entries[0]?.internal, true);
+  assert.equal(page?.entries[1]?.internal, false);
+  const stats = logStats(page?.entries ?? []);
+  assert.deepEqual(stats.tools.map((t) => t.tool), ['ax_explore']);
+});

@@ -514,6 +514,10 @@ async fn call_tool_and_wrap_as(
     if verbose {
         push_inbound(name, &args);
     }
+    // Calls from ax-admin and upkeep tools reach no agent: logged, never counted.
+    let internal =
+        ax_usage::is_internal_tool(name) || engine.policy_sessions().client_name() == "ax-admin";
+    let request_preview = ax_usage::request_preview_of(&args);
     let started = std::time::Instant::now();
     let (args, conversation, graph_conversation) = prepare_call_args(engine, name, args);
     let session_write = name == "ax_session"
@@ -558,6 +562,8 @@ async fn call_tool_and_wrap_as(
                     response_preview: Some(text),
                     counterfactual_preview: None,
                     transport: transport.into(),
+                    internal,
+                    request_preview: request_preview.clone(),
                     session_id: Some(conversation.clone()),
                 });
             }
@@ -762,6 +768,8 @@ async fn call_tool_and_wrap_as(
                     response_preview: est.response_preview.clone(),
                     counterfactual_preview: est.counterfactual_preview.clone(),
                     transport: transport.into(),
+                    internal,
+                    request_preview: request_preview.clone(),
                     session_id: Some(conversation.clone()),
                 });
             }
@@ -793,6 +801,8 @@ async fn call_tool_and_wrap_as(
                     },
                     counterfactual_preview: None,
                     transport: transport.into(),
+                    internal,
+                    request_preview: request_preview.clone(),
                     session_id: Some(conversation.clone()),
                 });
             }
@@ -1009,6 +1019,14 @@ pub(crate) fn lean_structured(name: &str, value: &Value) -> Option<Value> {
         // duplicate it, so omit structuredContent.
         // The exclusions report has a plain-text summary: its data stays structured.
         "ax_files" if value.get("builtin").is_some() => Some(value.clone()),
+        // The file table is data for a page; its text is a one-line count.
+        "ax_files" if value.get("rows").is_some() => {
+            let mut table = value.clone();
+            if let Some(obj) = table.as_object_mut() {
+                obj.remove("text");
+            }
+            Some(table)
+        }
         "ax_search" | "ax_node" | "ax_callers" | "ax_callees" | "ax_impact" | "ax_files"
         | "ax_affected" => None,
         "ax_recall" => Some(crate::smart_output::recall_metadata(value)),
@@ -1128,6 +1146,13 @@ mod wrap_tests {
             json!({"text": "10 built-in folders skipped", "builtin": ["target"], "configured": []});
         assert_eq!(lean_structured("ax_files", &report), Some(report.clone()));
         assert_eq!(lean_structured("ax_files", &json!({"files": []})), None);
+        assert_eq!(
+            lean_structured(
+                "ax_files",
+                &json!({"text": "1 indexed files", "rows": [[0, "a.rs"]]})
+            ),
+            Some(json!({"rows": [[0, "a.rs"]]}))
+        );
     }
 
     #[test]

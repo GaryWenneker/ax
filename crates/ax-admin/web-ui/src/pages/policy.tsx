@@ -3,6 +3,7 @@ import type { Tool } from '../api';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import { bulkMessage, confirmList, countOf, needing, runBulk, type BulkOutcome } from '../bulkModel';
+import { copyName, linkOf, policyMenu } from '../contextMenuModel';
 import Badge from '../components/Badge';
 import BulkBar, { type BulkAction } from '../components/BulkBar';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -13,19 +14,24 @@ import { inTurn, relateItems, resolveLink } from '../linkModel';
 import { hashFor } from '../pages';
 import {
   DEFAULT_SORT, NO_FILTER, countItems, draftFrom, draftProblem, filterFrom, filterItems, groupLabel, groupOptions, groupsFrom, itemArgument, itemFrom,
-  rulesFrom, scopesOf, sectionsOf, skillsFrom, withGroups,
+  rulesFrom, scopeName, scopeReach, scopesOf, sectionsOf, skillsFrom, wideScopesFrom, withGroups,
   type Draft, type GroupBy, type Level, type PolicyFilter, type PolicyItem, type PolicyKind, type PolicySort, type SortKey, readOnlyReason
 } from '../policyModel';
 import { useModeAllows, useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import { triState } from '../selectionModel';
 import { useFirstRow } from '../useFirstRow';
 import { useSelection } from '../useSelection';
+import { useContextMenu } from '../ui/ContextMenu';
 import { Checkbox, Segmented, Switch } from '../ui/Controls';
+import { FormField, FormFooter, FormGrid, FormGroup, OptionRows, TagInput, ToggleRow, tagsFromText, tagsToText } from '../ui/Form';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 
 const LIST_ARGS = {};
+const DESCRIBE = { action: 'describe' };
+/** A link is written into the text of a project item; an item of another scope is not linked from here. */
+const LINK_PROJECT_ONLY = 'A link can be made from a project rule or skill only.';
 const LEVELS: readonly (Level | 'all')[] = ['all', 'CRITICAL', 'WARNING', 'INFO'];
 const LEVEL_TONE: Record<Level, 'danger' | 'warn' | 'info'> = { CRITICAL: 'danger', WARNING: 'warn', INFO: 'info' };
 const GROUP_BY_LABEL: Record<GroupBy, string> = { none: 'No grouping', group: 'Group', level: 'Level', scope: 'Scope' };
@@ -73,6 +79,13 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
       ? 'Novice mode shows rules and skills read-only, with on and off. Switch to Pro to edit, add and delete.'
       : null;
   const showRaw = useModeAllows('hardcore');
+  // Whoever may change global policy may also change the rules and skills of the
+  // other scopes here; the server says which (an older one says none).
+  const hasGlobal = canManage && tools.some((tool) => tool.name === 'ax_global_policy');
+  const capability = useQuery('ax_global_policy', hasGlobal ? DESCRIBE : null, { maxAgeMs: 60_000 });
+  const wide = useMemo(() => (capability.result?.isError ? [] : wideScopesFrom(capability.result?.structuredContent)), [capability.result]);
+  const lockOf = (item: PolicyItem) => readOnlyReason(item, wide);
+  const context = useContextMenu();
 
   const list = useQuery(t.listTool, LIST_ARGS, { maxAgeMs: 20_000 });
   // Groups come from the catalog the server sends with the list, resolved as the Command Center does.
@@ -136,12 +149,12 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
   const selected = items.find((item) => item.id === selectedId) ?? null;
   // Arriving with nothing open shows the first row on screen.
   useFirstRow(shown.map((item) => item.id), list.result !== null && !list.loading && !list.refreshing, selectedId);
-  const [editing, setEditing] = useState<{ item: PolicyItem | null } | null>(null);
+  const [editing, setEditing] = useState<{ item: PolicyItem | null; copyOf?: PolicyItem } | null>(null);
   const [removing, setRemoving] = useState<PolicyItem | null>(null);
   const [linking, setLinking] = useState<PolicyItem | null>(null);
 
   // Ticked rows for a bulk action: only rows on screen, never a read-only one.
-  const rows = shown.map((item) => ({ id: item.id, selectable: readOnlyReason(item) === null }));
+  const rows = shown.map((item) => ({ id: item.id, selectable: lockOf(item) === null }));
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const focusRow = (id: string) => listRef.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.focus();
   const picking = useSelection(canManage ? rows : [], progress !== null, selectedId, focusRow);
@@ -178,7 +191,7 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
     });
     try {
       await manage({ action: 'set_enabled', kind, id: item.id, enabled });
-      toast('ok', `${item.id} is ${enabled ? 'on' : 'off'}. Agents see it on their next turn.`);
+      toast('ok', `${item.id} is ${enabled ? 'on' : 'off'}${item.scope === 'project' ? '' : ` for ${scopeReach(item.scope).split(',')[0]}`}. Agents see it on their next turn.`);
       store.invalidate(['ax_rules', 'ax_skill']);
     } catch (e) {
       rollback();
@@ -247,11 +260,60 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
     store.invalidate(['ax_rules', 'ax_skill', 'ax_policy_manage']);
   };
 
+  const copy = async (what: string, read: () => Promise<string> | string) => {
+    try {
+      await navigator.clipboard.writeText(await read());
+      toast('ok', `${what} is copied.`);
+    } catch (e) {
+      toast('err', `${what} was not copied: ${e instanceof Error && e.message ? e.message : 'the browser refused the clipboard'}`);
+    }
+  };
+  const textOf = async (item: PolicyItem): Promise<string> => {
+    if (item.kind === 'rule' && item.body !== null) return item.body;
+    if (canManage) {
+      // The stored text: `ax_skill` answers a second read in a session with a note, not the text.
+      const got = await manage({ action: 'get', kind: item.kind, id: item.id });
+      const body = ((got.structuredContent as { item?: { body?: unknown } } | undefined)?.item ?? {}).body;
+      if (typeof body === 'string') return body;
+    }
+    const result = await callTool(connection.id, 'ax_skill', { name: item.id });
+    if (result.isError) throw new Error(result.text || 'the text could not be loaded');
+    if ((result.structuredContent as { unchanged?: unknown } | undefined)?.unchanged === true) throw new Error('the server sends this text once per session; select it in the open skill instead');
+    return result.text;
+  };
+  const menuOf = (item: PolicyItem) => policyMenu({
+    one: t.one,
+    enabled: item.enabled,
+    canManage,
+    editBlocked,
+    readOnly: lockOf(item),
+    linkBlocked: item.scope === 'project' ? linkBlocked : LINK_PROJECT_ONLY,
+    picked: picking.selection.has(item.id),
+    busy: progress !== null,
+  });
+  const runMenu = (item: PolicyItem, id: string) => {
+    switch (id) {
+      case 'open': nav.setItem(item.id); break;
+      case 'edit': setEditing({ item }); break;
+      case 'toggle': void toggle(item, !item.enabled); break;
+      case 'duplicate': setEditing({ item: null, copyOf: item }); break;
+      case 'link': setLinking(item); break;
+      case 'select': picking.pick(item.id, false); break;
+      case 'copy-name': void copy('The name', () => item.id); break;
+      case 'copy-link': void copy('The link', () => linkOf(window.location.href, hashFor(kind === 'rule' ? 'shared-rules' : 'shared-skills', item.id))); break;
+      case 'copy-text': void copy(`The text of ${item.id}`, () => textOf(item)); break;
+      case 'delete': setRemoving(item); break;
+    }
+  };
+  const menuLabel = (item: PolicyItem) => `Actions for ${item.id}`;
+
   const firstShownId = shown[0]?.id;
   const renderRow = (item: PolicyItem, index: number) => (
     <li
       key={item.id}
       data-id={item.id}
+      aria-haspopup="menu"
+      onContextMenu={(e) => context.openAt(e, menuLabel(item), menuOf(item), (id) => runMenu(item, id))}
       role="option"
       aria-selected={item.id === selectedId}
       tabIndex={item.id === selectedId || (!shown.some((s) => s.id === selectedId) && item.id === firstShownId) ? 0 : -1}
@@ -260,6 +322,8 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
       onClick={(e) => { if (!picking.onRowClick(e, item.id)) nav.setItem(item.id); }}
       onMouseDown={picking.onRowMouseDown}
       onKeyDown={(e) => {
+        // The Menu key and Shift+F10 open the row's menu, as a right click does.
+        if (e.target === e.currentTarget && context.openByKey(e, menuLabel(item), menuOf(item), (id) => runMenu(item, id))) return;
         // Space ticks the row and Shift+Arrow stretches the selection, where rows can be ticked.
         if (picking.onRowKey(e, item.id)) return;
         // Enter and Space on the tick box or the switch belong to that control; they do not open the row.
@@ -273,8 +337,8 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
         <Checkbox
           state={picking.selection.has(item.id)}
           label={`Select ${item.id}`}
-          title={readOnlyReason(item) ?? undefined}
-          disabled={progress !== null || readOnlyReason(item) !== null}
+          title={lockOf(item) ?? undefined}
+          disabled={progress !== null || lockOf(item) !== null}
           onChange={(shift) => picking.pick(item.id, shift)}
         />
       )}
@@ -287,8 +351,8 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
         {item.alwaysApply && <Badge icon="pin" label="always" />}
       </span>
       {canManage && (
-        <span className="policy-switch" title={readOnlyReason(item) ?? undefined}>
-          <Switch checked={item.enabled} disabled={readOnlyReason(item) !== null} label={`${item.id} ${item.enabled ? 'on' : 'off'}`} onChange={(v) => void toggle(item, v)} />
+        <span className="policy-switch" title={lockOf(item) ?? undefined}>
+          <Switch checked={item.enabled} disabled={lockOf(item) !== null} label={`${item.id} ${item.enabled ? 'on' : 'off'}`} onChange={(v) => void toggle(item, v)} />
         </span>
       )}
     </li>
@@ -476,6 +540,7 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
               groupName={selected.group ? groupLabel(selected.group, catalog) : ''}
               canEdit={canEdit}
               canManage={canManage}
+              locked={lockOf(selected)}
               showRaw={showRaw}
               links={links}
               linkBlocked={linkBlocked}
@@ -491,6 +556,7 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
                 <Icon name={kind === 'rule' ? 'law' : 'book'} />
                 <p>Choose a {t.one} to read it{canEdit ? ', switch it off or change it' : ''}.</p>
                 <p className="hint"><kbd>↑</kbd> <kbd>↓</kbd> move · <kbd>⌘K</kbd> jump anywhere</p>
+                <p className="hint">Right click a row, or press <kbd>Shift</kbd> <kbd>F10</kbd> on it, for its actions.</p>
                 {canManage && <p className="hint"><kbd>Space</kbd> select · <kbd>Shift</kbd> <kbd>↑</kbd> <kbd>↓</kbd> extend · <kbd>⌘</kbd>/<kbd>Ctrl</kbd> click or <kbd>Shift</kbd> click a row</p>}
               </div>
             </PageCard>
@@ -503,6 +569,9 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
         <EditDialog
           kind={kind}
           item={editing.item}
+          copyOf={editing.copyOf ?? null}
+          taken={items.map((item) => item.id)}
+          scopes={wide}
           onClose={() => setEditing(null)}
           onSaved={(id) => {
             setEditing(null);
@@ -526,16 +595,19 @@ export function PolicyPage({ kind, tools }: { kind: PolicyKind; tools: readonly 
       {bulkRemoving && (
         <ConfirmDialog
           title={`Delete ${countOf(bulkRemoving.length, t.one)}?`}
-          message={`${confirmList(bulkRemoving.map((item) => item.id))}. ${bulkRemoving.length === 1 ? `The ${t.one} is` : `These ${t.one}s are`} removed from this project for every agent. This cannot be undone from here.`}
+          message={`${confirmList(bulkRemoving.map((item) => item.id))}. ${bulkRemoving.length === 1 ? `The ${t.one} is` : `These ${t.one}s are`} removed for every agent${bulkRemoving.some((item) => item.scope !== 'project') ? `; ${confirmList(bulkRemoving.filter((item) => item.scope !== 'project').map((item) => item.id))} also outside this project, in ${[...new Set(bulkRemoving.filter((item) => item.scope !== 'project').map((item) => scopeName(item.scope)))].join(' and ')} scope` : ' of this project'}. This cannot be undone from here.`}
           confirmLabel={`Delete ${countOf(bulkRemoving.length, t.one)}`}
           onCancel={() => setBulkRemoving(null)}
           onConfirm={() => void bulkRemove(bulkRemoving)}
         />
       )}
+      {context.menu}
       {removing && (
         <ConfirmDialog
           title={`Delete ${removing.id}?`}
-          message={`The ${t.one} is removed from this project for every agent. This cannot be undone from here.`}
+          message={removing.scope === 'project'
+            ? `The ${t.one} is removed from this project for every agent. This cannot be undone from here.`
+            : `This ${t.one} is in ${scopeName(removing.scope)} scope: it applies to ${scopeReach(removing.scope)}. It is removed there for every agent. This cannot be undone from here.`}
           confirmLabel="Delete"
           onCancel={() => setRemoving(null)}
           onConfirm={() => void remove(removing)}
@@ -554,11 +626,13 @@ function Stat({ label, value, tone }: { label: string; value: number; tone?: 'da
   );
 }
 
-function Detail({ item, groupName, canEdit, canManage, showRaw, links, linkBlocked, onEdit, onLink, onRemove, onToggle, onClose }: {
+function Detail({ item, groupName, canEdit, canManage, locked, showRaw, links, linkBlocked, onEdit, onLink, onRemove, onToggle, onClose }: {
   item: PolicyItem;
   groupName: string;
   canEdit: boolean;
   canManage: boolean;
+  /** Why this item cannot be changed from here, or null. */
+  locked: string | null;
   showRaw: boolean;
   links: MarkdownLinks;
   /** Why a link cannot be made right now (a list is loading or failed), or null. */
@@ -594,9 +668,13 @@ function Detail({ item, groupName, canEdit, canManage, showRaw, links, linkBlock
             {item.tags.length > 0 && <><dt>Tags</dt><dd>{item.tags.map((x) => <span key={x} className="chip">{x}</span>)}</dd></>}
           </dl>
         )}
-        {canManage && readOnlyReason(item) ? (
-          <p className="policy-readonly" role="note"><Icon name="lock" /> {readOnlyReason(item)}</p>
+        {canManage && locked ? (
+          <p className="policy-readonly" role="note"><Icon name="lock" /> {locked}</p>
         ) : (
+          <>
+          {canManage && item.scope !== 'project' && (
+            <p className="policy-readonly policy-wide" role="note"><Icon name="globe" /> {scopeName(item.scope)} scope: a change here applies to {scopeReach(item.scope)}.</p>
+          )}
           <div className="detail-actions">
             {canManage && (
               <button type="button" className="btn btn-secondary btn-sm" onClick={() => onToggle(!item.enabled)}>
@@ -604,9 +682,10 @@ function Detail({ item, groupName, canEdit, canManage, showRaw, links, linkBlock
               </button>
             )}
             {canEdit && <button type="button" className="btn btn-secondary btn-sm" onClick={onEdit}><Icon name="edit" /> Edit</button>}
-            {canEdit && readOnlyReason(item) === null && <button type="button" className="btn btn-secondary btn-sm" disabled={linkBlocked !== null} title={linkBlocked ?? undefined} onClick={onLink}><Icon name="link" /> Link</button>}
+            {canEdit && item.scope === 'project' && <button type="button" className="btn btn-secondary btn-sm" disabled={linkBlocked !== null} title={linkBlocked ?? undefined} onClick={onLink}><Icon name="link" /> Link</button>}
             {canEdit && <button type="button" className="btn btn-subtle--remove btn-sm" onClick={onRemove}><Icon name="trash" /> Delete</button>}
           </div>
+          </>
         )}
       </div>
       <div className="detail-body">
@@ -658,46 +737,55 @@ function MatchTester() {
   );
 }
 
-function EditDialog({ kind, item, onClose, onSaved, manage, links }: {
+function EditDialog({ kind, item, copyOf, taken, scopes, onClose, onSaved, manage, links }: {
   kind: PolicyKind;
   item: PolicyItem | null;
+  /** A new item that starts as a copy of this one. */
+  copyOf: PolicyItem | null;
+  /** The ids in use, for the name of a copy. */
+  taken: readonly string[];
+  /** The scopes besides the project this connection may write to. */
+  scopes: readonly string[];
   onClose: () => void;
   onSaved: (id: string) => void;
   manage: (args: Record<string, unknown>) => Promise<{ structuredContent: unknown }>;
   links: MarkdownLinks;
 }) {
-  const [draft, setDraft] = useState<Draft | null>(item ? null : draftFrom(null, kind === 'rule' ? '# New rule\n\nWhat agents must do, and why.\n' : '# New skill\n\n## When to use\n\n## Steps\n\n1. \n'));
+  const source = item ?? copyOf;
+  const [draft, setDraft] = useState<Draft | null>(source ? null : draftFrom(null, kind === 'rule' ? '# New rule\n\nWhat agents must do, and why.\n' : '# New skill\n\n## When to use\n\n## Steps\n\n1. \n'));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // An existing item stays in its scope; a new one, a copy included, starts in the project.
+  const [scope, setScope] = useState(item?.scope ?? 'project');
+  const [asking, setAsking] = useState(false);
 
-  // An existing item is loaded in full (text and every field) before editing.
+  // An existing item is loaded in full (text and every field) before editing or copying.
   useEffect(() => {
-    if (!item) return;
+    if (!source) return;
     let live = true;
-    void manage({ action: 'get', kind, id: item.id }).then(
+    const named = (d: Draft): Draft => (item ? d : { ...d, id: copyName(source.id, taken) });
+    void manage({ action: 'get', kind, id: source.id }).then(
       (result) => {
         if (!live) return;
         const got = (result.structuredContent ?? {}) as Record<string, unknown>;
         const full = (got.item ?? {}) as Record<string, unknown>;
         const front = (full.frontmatter ?? {}) as Record<string, unknown>;
-        const parsed = itemFrom(kind, { ...front, body: full.body }) ?? item;
-        setDraft(draftFrom(parsed, typeof full.body === 'string' ? full.body : item.body ?? ''));
+        const parsed = itemFrom(kind, { ...front, body: full.body }) ?? source;
+        setDraft(named(draftFrom(parsed, typeof full.body === 'string' ? full.body : source.body ?? '')));
       },
-      (e: unknown) => { if (live) { setError(e instanceof Error ? e.message : 'Could not load it'); setDraft(draftFrom(item, item.body ?? '')); } },
+      (e: unknown) => { if (live) { setError(e instanceof Error ? e.message : 'Could not load it'); setDraft(named(draftFrom(source, source.body ?? ''))); } },
     );
     return () => { live = false; };
-  }, [item, kind, manage]);
+    // `taken` names the copy once, when it is loaded.
+  }, [item, copyOf, kind, manage]);
 
   const set = (patch: Partial<Draft>) => { setDraft((d) => (d ? { ...d, ...patch } : d)); setError(null); };
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
+  const send = async () => {
     if (!draft) return;
-    const problem = draftProblem(kind, draft);
-    if (problem) { setError(problem); return; }
-    if (item && draft.id.trim() !== item.id) { setError('Renaming is not supported here. Create a new one and delete the old one.'); return; }
+    setAsking(false);
     setBusy(true);
     try {
-      await manage({ action: 'save', kind, item: itemArgument(kind, draft) });
+      await manage({ action: 'save', kind, item: itemArgument(kind, draft, scope) });
       onSaved(draft.id.trim());
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Saving failed');
@@ -705,60 +793,67 @@ function EditDialog({ kind, item, onClose, onSaved, manage, links }: {
       setBusy(false);
     }
   };
+  const save = (event: FormEvent) => {
+    event.preventDefault();
+    if (!draft) return;
+    const problem = draftProblem(kind, draft);
+    if (problem) { setError(problem); return; }
+    if (item && draft.id.trim() !== item.id) { setError('Renaming is not supported here. Create a new one and delete the old one.'); return; }
+    if (!item && taken.includes(draft.id.trim())) { setError(`${draft.id.trim()} exists already. Choose another ${kind === 'rule' ? 'id' : 'name'}, or edit that one.`); return; }
+    // A change outside the project reaches other projects: it is asked first.
+    if (scope !== 'project') { setAsking(true); return; }
+    void send();
+  };
 
   const one = kind === 'rule' ? 'rule' : 'skill';
   return (
     <Dialog
       variant="drawer"
-      title={item ? `Edit ${item.id}` : `New ${one}`}
-      subtitle="Project scope. Agents get the change on their next turn."
+      title={item ? `Edit ${item.id}` : copyOf ? `Copy of ${copyOf.id}` : `New ${one}`}
+      subtitle={scope === 'project' ? 'Project scope. Agents get the change on their next turn.' : `${scopeName(scope)} scope: it applies to ${scopeReach(scope)}. Agents get the change on their next turn.`}
       onClose={onClose}
-      footer={
-        <div className="admin-actions admin-actions--end">
-          {error && <span className="drawer-error" role="alert">{error}</span>}
-          <button type="button" className="btn btn-subtle" onClick={onClose}>Cancel</button>
-          <button type="submit" form="policy-editor" className="btn" disabled={busy || !draft}>{busy ? 'Saving…' : 'Save'}</button>
-        </div>
-      }
+      footer={<FormFooter problem={error} problemRole="alert" busy={busy} disabled={!draft} onCancel={onClose} form="policy-editor" />}
     >
       {!draft ? <Skeleton lines={10} /> : (
         <form id="policy-editor" className="drawer-editor" onSubmit={(e) => void save(e)} noValidate>
-          <section className="drawer-meta" aria-label="Settings">
-            <div className="admin-field">
-              <label htmlFor="edit-id">{kind === 'rule' ? 'Id' : 'Name'}</label>
-              <input id="edit-id" className="settings-input settings-input--mono" value={draft.id} disabled={item !== null} onChange={(e) => set({ id: e.target.value })} autoFocus={!item} />
-            </div>
-            {kind === 'rule' ? (
-              <div className="admin-field">
-                <span className="admin-field-label">Level</span>
-                <Segmented label="Level" value={draft.level} options={['CRITICAL', 'WARNING', 'INFO'] as const} onChange={(level) => set({ level })} render={(v) => v.toLowerCase()} />
-              </div>
-            ) : (
-              <div className="admin-field drawer-wide">
-                <label htmlFor="edit-desc">Description</label>
-                <input id="edit-desc" className="settings-input" value={draft.description} onChange={(e) => set({ description: e.target.value })} />
-              </div>
-            )}
-            <div className="admin-field">
-              <label htmlFor="edit-priority">Priority <span className="admin-field-hint">(0–100)</span></label>
-              <input id="edit-priority" className="settings-input num" inputMode="numeric" value={draft.priority} onChange={(e) => set({ priority: e.target.value })} />
-            </div>
-            <div className="admin-field drawer-toggles">
-              <label className="toggle-line"><Switch checked={draft.alwaysApply} label="Always applied" onChange={(alwaysApply) => set({ alwaysApply })} /> Always applied</label>
-              <label className="toggle-line"><Switch checked={draft.enabled} label="On" onChange={(enabled) => set({ enabled })} /> On</label>
-            </div>
-            <div className="admin-field">
-              <label htmlFor="edit-triggers">Triggers <span className="admin-field-hint">(comma-separated)</span></label>
-              <input id="edit-triggers" className="settings-input" value={draft.triggers} onChange={(e) => set({ triggers: e.target.value })} />
-            </div>
-            <div className="admin-field">
-              <label htmlFor="edit-globs">Files <span className="admin-field-hint">(e.g. **/*.tsx)</span></label>
-              <input id="edit-globs" className="settings-input settings-input--mono" value={draft.globs} onChange={(e) => set({ globs: e.target.value })} />
-            </div>
-            <div className="admin-field">
-              <label htmlFor="edit-tags">Tags</label>
-              <input id="edit-tags" className="settings-input" value={draft.tags} onChange={(e) => set({ tags: e.target.value })} />
-            </div>
+          <section className="form-section" aria-label="Settings">
+            <FormGrid cols={3}>
+              <FormField id="edit-id" label={kind === 'rule' ? 'Id' : 'Name'} help={item ? 'It is also the file name, so it cannot change.' : 'Lower-case letters, digits and hyphens. It becomes the file name.'}>
+                <input id="edit-id" className="settings-input settings-input--mono" value={draft.id} disabled={item !== null} aria-describedby="edit-id-help" onChange={(e) => set({ id: e.target.value })} autoFocus={!item} />
+              </FormField>
+              {kind === 'rule' ? (
+                <FormGroup label="Level" help="Critical rules block a write that breaks them; the others advise.">
+                  <Segmented label="Level" value={draft.level} options={['CRITICAL', 'WARNING', 'INFO'] as const} onChange={(level) => set({ level })} render={(v) => v.toLowerCase()} />
+                </FormGroup>
+              ) : (
+                <FormField id="edit-desc" label="Description" help="When an agent should use this skill.">
+                  <input id="edit-desc" className="settings-input" value={draft.description} aria-describedby="edit-desc-help" onChange={(e) => set({ description: e.target.value })} />
+                </FormField>
+              )}
+              {(item ? item.scope !== 'project' : scopes.length > 0) && (
+                <FormField id="edit-scope" label="Scope" help={item ? 'A stored item keeps its scope.' : 'Where it is stored, and how far it reaches.'}>
+                  <select id="edit-scope" className="settings-input" value={scope} disabled={item !== null} aria-describedby="edit-scope-help" onChange={(e) => { setScope(e.target.value); setError(null); }}>
+                    {(item ? [item.scope] : ['project', ...scopes]).map((s) => <option key={s} value={s}>{scopeName(s)}</option>)}
+                  </select>
+                </FormField>
+              )}
+              <FormField id="edit-priority" label="Priority" help="0 to 100. A higher one comes first when several match.">
+                <input id="edit-priority" className="settings-input num" inputMode="numeric" value={draft.priority} aria-describedby="edit-priority-help" onChange={(e) => set({ priority: e.target.value })} />
+              </FormField>
+              <FormField id="edit-triggers" label="Triggers" help="Words in a prompt that bring this in.">
+                <TagInput id="edit-triggers" itemName="trigger" placeholder="Type and press Enter or comma" aria-describedby="edit-triggers-help" values={tagsFromText(draft.triggers)} onChange={(values) => set({ triggers: tagsToText(values) })} />
+              </FormField>
+              <FormField id="edit-globs" label="Files" help="Paths it applies to, such as **/*.tsx.">
+                <TagInput id="edit-globs" mono itemName="path" placeholder="**/*.tsx" aria-describedby="edit-globs-help" values={tagsFromText(draft.globs)} onChange={(values) => set({ globs: tagsToText(values) })} />
+              </FormField>
+              <FormField id="edit-tags" label="Tags" help="For finding and grouping.">
+                <TagInput id="edit-tags" itemName="tag" placeholder="Type and press Enter or comma" aria-describedby="edit-tags-help" values={tagsFromText(draft.tags)} onChange={(values) => set({ tags: tagsToText(values) })} />
+              </FormField>
+            </FormGrid>
+            <OptionRows>
+              <ToggleRow label="Always applied" description="Given to every agent on every turn, whatever the prompt or the files." checked={draft.alwaysApply} onChange={(alwaysApply) => set({ alwaysApply })} />
+              <ToggleRow label="On" description="Off: kept, and not given to agents." checked={draft.enabled} onChange={(enabled) => set({ enabled })} />
+            </OptionRows>
           </section>
           <section className="drawer-body" aria-label="Text">
             <div className="drawer-pane">
@@ -771,6 +866,15 @@ function EditDialog({ kind, item, onClose, onSaved, manage, links }: {
             </div>
           </section>
         </form>
+      )}
+      {asking && draft && (
+        <ConfirmDialog
+          title={`${item ? 'Save' : 'Create'} ${draft.id.trim()} in ${scopeName(scope)} scope?`}
+          message={`It applies to ${scopeReach(scope)}, not to this project alone. Agents there get ${item ? 'the new text' : 'it'} on their next turn.`}
+          confirmLabel={item ? 'Save' : 'Create'}
+          onCancel={() => setAsking(false)}
+          onConfirm={() => void send()}
+        />
       )}
     </Dialog>
   );

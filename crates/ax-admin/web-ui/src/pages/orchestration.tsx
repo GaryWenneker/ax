@@ -458,7 +458,7 @@ export function RunsPage() {
   if (older.key !== key) setOlder({ key, rows: [], cursor: null, loading: false, error: null });
   const nextCursor = older.key === key && (older.rows.length > 0 || older.error !== null) ? older.cursor : first.nextCursor;
   const loadOlder = () => {
-    if (!nextCursor) return;
+    if (!nextCursor || (older.key === key && older.loading)) return;
     const shown = first.rows;
     setOlder((old) => ({ ...old, loading: true, error: null }));
     void callTool(connection.id, TOOL, { ...args, cursor: nextCursor }).then((result) => {
@@ -503,6 +503,7 @@ export function RunsPage() {
             <>
               <DataTable label="Runs" what="runs" rows={loaded(data)} columns={RUN_COLUMNS} initialSort="created" initialDescending
                 rowName={(row) => `run ${short(row.id)} of ${String(row.agent)}`} bulk={bulk}
+                more={{ more: Boolean(nextCursor), loading: older.key === key && older.loading, error: older.key === key ? older.error : null, onMore: loadOlder }}
                 detail={(row) => <RunDetail id={row.id} />}
                 actions={(row) => (
                   <>
@@ -515,13 +516,6 @@ export function RunsPage() {
                 )} />
               {older.key === key && older.error !== null && (
                 <p className="orch-degraded" role="alert" data-field="older-runs-error">Older runs could not be read: {older.error}</p>
-              )}
-              {nextCursor && (
-                <p className="orch-more">
-                  <button type="button" className="btn btn-subtle btn-sm" disabled={older.loading} aria-busy={older.loading} onClick={loadOlder}>
-                    {older.loading ? 'Loading older runs…' : 'Load older runs'}
-                  </button>
-                </p>
               )}
             </>
           )}

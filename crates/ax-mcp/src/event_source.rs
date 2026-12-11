@@ -51,7 +51,6 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "ax_callees",
     "ax_callers",
     "ax_context",
-    "ax_cost",
     "ax_cycles",
     "ax_expand",
     "ax_explore",
@@ -74,7 +73,6 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "ax_search",
     "ax_skill",
     "ax_status",
-    "ax_tool_economics",
 ];
 
 /// Whether this call only reads. Tools with actions read only with a listed
@@ -86,6 +84,11 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
     }
     let action = args.get("action").and_then(Value::as_str);
     match name {
+        // Reading model use is a read. Asking for a transcript import is an
+        // operation the caller starts.
+        "ax_cost" | "ax_tool_economics" => {
+            args.get("import").and_then(Value::as_bool) != Some(true)
+        }
         "ax_settings" => matches!(action, None | Some("get")),
         "ax_sessions" => matches!(action, None | Some("list" | "get" | "context")),
         "ax_session" => matches!(action, None | Some("get")),
@@ -167,6 +170,9 @@ mod tests {
             ("ax_policy_manage", json!({"action": "get"})),
             ("ax_policy_index", json!({"action": "history"})),
             ("ax_durable", json!({"action": "read"})),
+            ("ax_cost", json!({})),
+            ("ax_cost", json!({"sessionId": "s1", "import": false})),
+            ("ax_tool_economics", json!({})),
         ] {
             assert!(read_only_call(name, &args), "{name} {args}");
         }
@@ -193,6 +199,8 @@ mod tests {
             ("ax_stash", json!({})),
             ("ax_future_tool", json!({})),
             ("ax_settings", json!({"action": "something_new"})),
+            ("ax_cost", json!({"import": true})),
+            ("ax_tool_economics", json!({"import": true})),
         ] {
             assert!(!read_only_call(name, &args), "{name} {args}");
         }

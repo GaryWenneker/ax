@@ -859,9 +859,10 @@ async fn save_cli_turn_memory(
     outcome: &str,
     overwrite: bool,
 ) -> Result<Option<String>, String> {
-    let title = snap
-        .prompt
+    let spoken = crate::session_registry::spoken_text(&snap.prompt);
+    let title = spoken
         .lines()
+        .chain(snap.prompt.lines())
         .map(str::trim)
         .find(|l| !l.is_empty())
         .map(|l| clip(l, 80))

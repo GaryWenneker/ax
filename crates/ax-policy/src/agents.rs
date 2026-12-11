@@ -789,6 +789,7 @@ pub async fn list_agents(pool: &SqlitePool, project_root: &Path) -> Result<Agent
     let names: Vec<String> = agents.iter().map(|a| a.frontmatter.name.clone()).collect();
     Ok(AgentList {
         unmanaged: unmanaged_agents(project_root, &names),
+        found: crate::agent_discovery::found_agents(project_root, &agents),
         agents,
         problems: index.skipped,
     })
@@ -799,6 +800,9 @@ pub async fn list_agents(pool: &SqlitePool, project_root: &Path) -> Result<Agent
 pub struct AgentList {
     pub agents: Vec<PolicyAgent>,
     pub unmanaged: Vec<UnmanagedAgent>,
+    /// Agent files on this computer that policy does not hold: the Claude
+    /// Code folders of the project and the user, and other clients' folders.
+    pub found: Vec<crate::agent_discovery::FoundAgent>,
     /// Policy files Ax could not use, with the path inside the project.
     pub problems: Vec<PolicySkip>,
 }
@@ -1576,6 +1580,53 @@ pub async fn import_agent(
         agent,
         export,
         created: true,
+        version,
+    })
+}
+
+/// Make (or, with `replace`, overwrite) an agent from a file the listing
+/// found. A file in another folder is copied and stays where it is. A file in
+/// the project's `.claude/agents` moves to `.claude/agents/<name>.md`, the
+/// one place Ax writes an agent, so Claude Code does not see it twice.
+pub async fn import_found_agent(
+    pool: &SqlitePool,
+    project_root: &Path,
+    read: crate::agent_discovery::FoundRead,
+    replace: bool,
+) -> Result<SavedAgent, String> {
+    let name = read.frontmatter.name.clone();
+    let _writer = crate::write_lock::policy_write_lock(project_root).await;
+    let _agents = crate::write_lock::agent_file_lock(project_root).await?;
+    index_agents_locked(pool, project_root, false).await?;
+    if !replace && select_one(pool, &name).await?.is_some() {
+        return Err(format!("agent already in policy: {name}"));
+    }
+    let in_ide_folder = read.found.source == crate::agent_discovery::SOURCE_PROJECT;
+    let canonical = project_root.join(crate::agent_export::ide_rel_path(&name));
+    let (mut agent, created) =
+        store_locked(pool, project_root, read.frontmatter, &read.body, None).await?;
+    if in_ide_folder && read.file == canonical {
+        // The file that was read is the agent's own IDE copy: Ax owns it now
+        // and writes it the way it writes every agent.
+        let owned = crate::agent_export::bytes_hash(&read.bytes);
+        record_export(pool, &name, Some(&owned)).await?;
+        agent.export_hash = Some(owned);
+    }
+    let export = sync_and_record(pool, project_root, &mut agent).await?;
+    if in_ide_folder
+        && read.file != canonical
+        && export.state == "written"
+        && std::fs::read(&read.file).is_ok_and(|now| now == read.bytes)
+    {
+        // Policy and the new IDE copy hold the text; a failure leaves a
+        // second copy behind, which the next listing shows again.
+        let _ = std::fs::remove_file(&read.file);
+    }
+    let version = agent_version(pool, &name).await?;
+    Ok(SavedAgent {
+        agent,
+        export,
+        created,
         version,
     })
 }
@@ -3146,5 +3197,128 @@ mod tests {
             assert_eq!(read, fm, "case {case}: {text}");
             assert_eq!(read_body, body.trim(), "case {case}");
         }
+    }
+
+    #[tokio::test]
+    async fn found_files_are_imported_copied_or_moved() {
+        let (dir, pool) = project(PolicyStorage::Files).await;
+        let root = dir.path();
+        let put = |rel: &str, text: &str| {
+            let file = root.join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        put(
+            ".claude/agents/team/Code_Reviewer.md",
+            "---\nname: Code Reviewer\ndescription: Reviews code\ncolor: green\n---\nYou review.",
+        );
+        put(
+            ".cursor/agents/helper.md",
+            "---\nmodel: fast\n---\n# Helps out\nBody.",
+        );
+        // At the place Ax writes to, but without the description Ax asks for.
+        put(".claude/agents/bare.md", "---\nname: bare\n---\nBare body.");
+
+        let listed = list_agents(&pool, root).await.unwrap();
+        let project_found: Vec<&str> = listed
+            .found
+            .iter()
+            .filter(|f| f.source != crate::agent_discovery::SOURCE_USER)
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(project_found, ["bare", "code-reviewer", "helper"]);
+
+        let read = |source: &str, path: &str, name: Option<&str>| {
+            crate::agent_discovery::read_found_in(root, None, source, path, name).unwrap()
+        };
+        // A file in the IDE folder under another name moves to its own place.
+        let moved = import_found_agent(
+            &pool,
+            root,
+            read("project", ".claude/agents/team/Code_Reviewer.md", None),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(moved.created);
+        assert_eq!(moved.export.state, "written");
+        assert_eq!(
+            moved.agent.frontmatter.properties["displayName"],
+            "Code Reviewer"
+        );
+        assert_eq!(moved.agent.frontmatter.properties["color"], "green");
+        assert!(!root.join(".claude/agents/team/Code_Reviewer.md").exists());
+        assert!(ide_path(root, "code-reviewer").is_file());
+
+        // Another client's file is copied and stays.
+        let copied = import_found_agent(
+            &pool,
+            root,
+            read("cursor", ".cursor/agents/helper.md", None),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(copied.agent.frontmatter.description, "Helps out");
+        assert_eq!(copied.export.state, "written");
+        assert!(root.join(".cursor/agents/helper.md").is_file());
+
+        // The file at the agent's own place becomes Ax's and is completed.
+        let bare = import_found_agent(
+            &pool,
+            root,
+            read("project", ".claude/agents/bare.md", None),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(bare.export.state, "written");
+        let written = std::fs::read_to_string(ide_path(root, "bare")).unwrap();
+        assert!(
+            written.contains("description:") && written.contains("Bare body."),
+            "{written}"
+        );
+
+        // Nothing is offered a second time.
+        let listed = list_agents(&pool, root).await.unwrap();
+        assert!(listed
+            .found
+            .iter()
+            .all(|f| f.source == crate::agent_discovery::SOURCE_USER));
+
+        // A taken name is refused, replaced on request, or given another name.
+        put(
+            ".cursor/agents/helper.md",
+            "---\ndescription: Helps more\n---\nNew body.",
+        );
+        // Imported from this file before, so the listing leaves it out.
+        assert!(list_agents(&pool, root)
+            .await
+            .unwrap()
+            .found
+            .iter()
+            .all(|f| f.name != "helper"));
+        let again = || read("cursor", ".cursor/agents/helper.md", None);
+        assert_eq!(
+            import_found_agent(&pool, root, again(), false)
+                .await
+                .unwrap_err(),
+            "agent already in policy: helper"
+        );
+        let replaced = import_found_agent(&pool, root, again(), true)
+            .await
+            .unwrap();
+        assert!(!replaced.created);
+        assert_eq!(replaced.agent.body, "New body.");
+        let renamed = import_found_agent(
+            &pool,
+            root,
+            read("cursor", ".cursor/agents/helper.md", Some("helper-2")),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(renamed.created);
+        assert_eq!(renamed.agent.frontmatter.name, "helper-2");
     }
 }

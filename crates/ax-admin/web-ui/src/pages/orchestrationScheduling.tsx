@@ -24,6 +24,7 @@ import { useOnce } from '../useOnce';
 import { failureOf } from '../viewState';
 import { Act, Listing, short, State, time, UnplannedNote, UpcomingItem, useAction, useHostDegraded, useTruthfulSchedules, useUpcoming } from './orchestration';
 import { Facts, FireTime, ScheduleEditor } from './orchestrationEditors';
+import Code from '../components/Code';
 
 const TOOL = 'ax_orchestration';
 
@@ -524,7 +525,7 @@ export function EventDetail({ id }: { id: string }) {
             </section>
             <h3>Payload</h3>
             <p className="hint">Redacted when it was stored.</p>
-            <pre className="orch-log" aria-label="Payload">{event.payload || 'No payload.'}</pre>
+            <Code className="orch-log" aria-label="Payload" text={event.payload || 'No payload.'} />
           </div>
         );
       }}

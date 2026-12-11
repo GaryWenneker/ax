@@ -55,7 +55,7 @@ async function fillConnection(page: Page, url: string, key: string, name = '') {
 }
 
 async function addConnection(page: Page, url: string, key: string, name = '') {
-  await page.getByRole('button', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: 'Connections', exact: true }).click();
   await connections(page).getByRole('button', { name: 'Add connection' }).click();
   // The form takes the focus when the panel switches to it.
   await expect(page.getByLabel('Address')).toBeFocused();
@@ -133,7 +133,7 @@ test('A1: first start shows only the connect screen', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Connect to an Ax environment' })).toBeVisible();
   await shot(page, 'ax-admin-connect');
   await expect(nav(page)).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Connections' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Connections', exact: true })).toHaveCount(0);
   // A deep link does not get past it either.
   await page.goto('/#/operations');
   await expect(page.getByTestId('connect-screen')).toBeVisible();
@@ -260,7 +260,7 @@ test('A6, E9: more environments are added through the Connections button and swi
   await expect(nav(page).getByRole('link', { name: 'Index & sync', exact: true })).toHaveCount(0);
 
   // Switch back to the admin connection.
-  await page.getByRole('button', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: 'Connections', exact: true }).click();
   await connections(page).getByRole('option', { name: /Alpha admin/ }).click();
   await connections(page).getByRole('button', { name: 'Switch to this' }).click();
   await expect(connections(page).getByRole('status')).toHaveText('Switched to Alpha admin.');
@@ -278,7 +278,7 @@ test('a page that still shows another environment runs nothing and says why', as
   // Another window switches ax-admin to a different environment.
   const other = await context.newPage();
   await other.goto('/');
-  await other.getByRole('button', { name: 'Connections' }).click();
+  await other.getByRole('button', { name: 'Connections', exact: true }).click();
   await connections(other).getByRole('option', { name: /Alpha read-only/ }).click();
   await connections(other).getByRole('button', { name: 'Switch to this' }).click();
   await expect(connections(other).getByRole('status')).toHaveText('Switched to Alpha read-only.');
@@ -658,7 +658,7 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   await detail.getByRole('button', { name: 'Edit' }).click();
   const edit = page.getByRole('dialog', { name: 'Edit e2e-agent' });
   await section(edit, 'Permissions');
-  await expect(edit.getByLabel(/^Allowed tools/)).toHaveValue('Read, Grep');
+  await expect(edit.getByLabel(/^Allowed tools/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'Read, Grep');
   await section(edit, 'General');
   await edit.getByLabel(/^Description/).fill('Checks more things.');
   await edit.getByRole('button', { name: 'Save' }).click();
@@ -668,18 +668,34 @@ test('agents: an admin makes an agent, sees its IDE file, a hand edit is a confl
   expect(readFileSync(join(ide, 'e2e-agent.md'), 'utf8')).toBe('edited by hand');
   expect(readFileSync(join(policy, 'e2e-agent.md'), 'utf8')).toContain('Checks more things.');
 
-  // The file Ax does not manage is listed, and imported on request.
-  const found = page.getByRole('list', { name: 'Files Ax does not manage' });
-  await expect(found.getByRole('listitem')).toHaveCount(1);
+  // The files Ax does not manage are found, and imported on request.
+  mkdirSync(join(ide, 'team'), { recursive: true });
+  writeFileSync(join(ide, 'team', 'E2E_Nested.md'), '---\nname: E2E Nested\ndescription: In a subfolder, under a name Ax rewrites.\n---\n\nYou were nested.\n');
   expect(existsSync(join(policy, 'e2e-found.md'))).toBe(false);
-  await found.getByRole('listitem').filter({ hasText: 'e2e-found' }).getByRole('button', { name: 'Import' }).click();
+  await page.getByRole('button', { name: /^Import agents/ }).click();
+  const importing = page.getByRole('dialog', { name: 'Import agents' });
+  const found = importing.getByRole('list', { name: 'Agent files: Claude Code, this project' });
+  await expect(found.getByRole('listitem').filter({ hasText: 'e2e-found' })).toContainText('Ax manages this file from now on.');
+  await expect(found.getByRole('listitem').filter({ hasText: 'e2e-nested' })).toContainText('Moves to .claude/agents/e2e-nested.md');
+  await found.getByRole('button', { name: 'Import e2e-found' }).click();
   await expect(page.getByText(/e2e-found is imported/)).toBeVisible();
+  await expect(found.getByRole('listitem').filter({ hasText: 'e2e-found' })).toHaveCount(0);
+  await importing.getByRole('button', { name: /^Import all/ }).click();
+  await expect(page.getByText(/e2e-nested is imported/)).toBeVisible();
+  // What is left is the hand-edited file of e2e-agent: its name is taken, so it is not imported with the rest.
+  await expect(found.getByRole('listitem')).toHaveCount(1);
+  await expect(found.getByRole('listitem')).toContainText('name taken');
+  await expect(importing.getByRole('button', { name: 'Replace e2e-agent with .claude/agents/e2e-agent.md' })).toBeVisible();
+  await expect(importing.getByRole('button', { name: 'Import all (0)' })).toBeDisabled();
+  await importing.getByRole('button', { name: 'Close' }).click();
   await expect(agents.getByRole('listitem').filter({ hasText: 'e2e-found' })).toBeVisible();
-  await expect(found).toHaveCount(0);
+  await expect(agents.getByRole('listitem').filter({ hasText: 'e2e-nested' })).toBeVisible();
+  expect(existsSync(join(ide, 'team', 'E2E_Nested.md'))).toBe(false);
+  expect(readFileSync(join(ide, 'e2e-nested.md'), 'utf8')).toContain('You were nested.');
   expect(readFileSync(join(policy, 'e2e-found.md'), 'utf8')).toContain('You were found.');
 
   // Delete asks first. The imported agent's IDE file goes with it; the hand-edited one stays.
-  for (const name of ['e2e-found', 'e2e-agent']) {
+  for (const name of ['e2e-found', 'e2e-nested', 'e2e-agent']) {
     await agents.getByRole('listitem').filter({ hasText: name }).click();
     await page.locator('.page-frame:not([hidden]) .detail-card').getByRole('button', { name: 'Delete' }).click();
     await page.getByRole('dialog', { name: `Delete ${name}?` }).getByRole('button', { name: 'Delete' }).click();
@@ -910,7 +926,7 @@ test('accent: the color is chosen under This browser, colors the dot grid, and s
   await nav(page).getByRole('link', { name: 'Settings', exact: true }).click();
   await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'This browser' }).click();
   const picker = page.getByRole('region', { name: 'This browser' }).getByRole('radiogroup', { name: 'Accent color' });
-  await expect(picker.getByRole('radio')).toHaveCount(6);
+  await expect(picker.getByRole('radio')).toHaveCount(7);
   await expect(picker.getByRole('radio', { checked: true })).toHaveAccessibleName('Lime');
 
   // A2: picking colors the page at once and stores the id in the browser only.
@@ -972,7 +988,7 @@ test('focus lap: a light laps the border of every text box on every page, once p
   }
 
   // F3: the dialogs. The connection form, and the palette (F2: the lap is on the field around the input).
-  await page.getByRole('button', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: 'Connections', exact: true }).click();
   await connections(page).getByRole('button', { name: 'Add connection' }).click();
   await expect(page.getByLabel('Address')).toBeFocused();
   const form = await sweepLaps(page);
@@ -1670,8 +1686,11 @@ test('slice D: the dashboard port, the found repositories, the server facts, an 
     await expect(page.getByTestId('project-address')).toContainText('https://ax.example.test/projects/alpha/mcp');
     const entries: Record<string, unknown> = {};
     for (const client of ['cursor', 'vscode', 'claude-code', 'proxy']) {
-      entries[client] = JSON.parse(await page.locator(`[data-client="${client}"]`).getByRole('textbox').inputValue());
+      entries[client] = JSON.parse((await page.locator(`[data-client="${client}"] pre`).textContent()) ?? '');
     }
+    // The entries are shown in colour: keys and strings each in their own.
+    await expect(page.locator('[data-client="cursor"] pre .hljs-attr').first()).toHaveText('"mcpServers"');
+    await expect(page.locator('[data-client="cursor"] pre .hljs-string').first()).toHaveText('"https://ax.example.test/projects/alpha/mcp"');
     expect(entries.cursor).toEqual({ mcpServers: { 'ax-alpha': { url: 'https://ax.example.test/projects/alpha/mcp' } } });
     expect(entries.vscode).toEqual({ servers: { 'ax-alpha': { type: 'http', url: 'https://ax.example.test/projects/alpha/mcp' } } });
     expect(entries['claude-code']).toEqual({ mcpServers: { 'ax-alpha': { type: 'http', url: 'https://ax.example.test/projects/alpha/mcp' } } });
@@ -2134,7 +2153,7 @@ test('E6, E9: every operation asks first, runs on the environment, and its new c
   expect(await callCount(page, 'ax_index')).toBe(rebuildsBefore + 1);
 
   // A6: the other environment answers for itself. Its project has no such file.
-  await page.getByRole('button', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: 'Connections', exact: true }).click();
   await connections(page).getByRole('option', { name: /beta/ }).click();
   await connections(page).getByRole('button', { name: 'Switch to this' }).click();
   await connections(page).getByRole('button', { name: 'Done' }).click();
@@ -2146,7 +2165,7 @@ test('E6, E9: every operation asks first, runs on the environment, and its new c
 test('A7: removing connections deletes them, another one becomes active, and the last removal returns to the connect screen', async ({ page }) => {
   await page.goto('/');
   const remove = async (name: RegExp) => {
-    await page.getByRole('button', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await connections(page).getByRole('option', { name }).click();
     await connections(page).getByRole('button', { name: 'Remove', exact: true }).click();
     const ask = page.getByRole('dialog', { name: /^Remove / });

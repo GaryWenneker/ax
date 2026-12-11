@@ -14,7 +14,7 @@ This guide covers two things: how ax measures savings, and a broader optimizatio
 ```bash
 ax savings                          # month-to-date summary
 ax savings --period week --json     # weekly breakdown as JSON
-ax savings import --all             # import Cursor + Claude Code session logs
+ax savings import --all             # import Cursor, Claude Code and Copilot CLI session logs
 ```
 
 ---
@@ -22,6 +22,8 @@ ax savings import --all             # import Cursor + Claude Code session logs
 ## How ax saves tokens
 
 Each MCP graph call (`ax_explore`, `ax_callers`, `ax_impact`, etc.) returns only the symbols and relationships the agent needs. ax logs how much context it returned versus how many tokens a full-file Read without ax would have cost.
+
+Calls an ax part makes itself never count: every call from ax-admin and the upkeep tools (`ax_sync`, `ax_index`, `ax_offline`, `ax_policy_index`, `ax_lsp`, `ax_cache_status`) are logged with 0 tokens sent and no savings, and the Call log tags them **internal**.
 
 ### Formula
 
@@ -337,7 +339,7 @@ Every figure on this page comes from a CLI command:
 | `ax agent economics`, `ax agent optimize` | Estimated tokens, cost, and avoidable context for a recorded Pi session. See [Pi integration](/guides/pi/) |
 | `ax mcp audit` | MCP quality score and tokens at risk. See [MCP Logging & Quality](/guides/mcp-quality/) |
 
-In [ax-admin](/guides/remote-admin/), the **Usage** page shows cost, tool economics, budget, and advice. It reads the `ax_cost`, `ax_tool_economics`, `ax_budget`, and `ax_optimization_advice` MCP tools and appears only when the connection has the admin grant. The **Logging** page lists the MCP calls handled for the project.
+In [ax-admin](/guides/remote-admin/), the **Usage** page shows cost, tool economics, budget, and advice. It reads the `ax_cost`, `ax_tool_economics`, `ax_budget`, and `ax_optimization_advice` MCP tools and appears only when the connection has the admin grant. It reads the agent transcripts by itself and lists the folders it looked in, and it shows what the project saved this month in tokens and in money. The **Logging** page lists the MCP calls handled for the project.
 
 The full ax, which is no longer released, also has Savings and Prices pages in its Command Center, with a savings timeline, an activity heatmap, a token path graph, and price charts; see [Command Center](/guides/command-center/).
 

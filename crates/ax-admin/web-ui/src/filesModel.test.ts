@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ancestors, buildTree, fileIcon, fileSymbolsFrom, filesFrom, filterFiles, languageCounts, languageSlot, visibleRows } from './filesModel.ts';
+import { ancestors, buildTree, fileIcon, fileSymbolsFrom, filesFrom, filterFiles, languageCounts, languageSlot, rowWindow, visibleRows } from './filesModel.ts';
 
 const FILES = {
   files: [
@@ -74,4 +74,42 @@ test('ax_api symbols are kept for the chosen file only, by line', () => {
   assert.deepEqual(symbols?.map((s) => s.name), ['a', 'b']);
   assert.equal(symbols?.[0]?.qualifiedName, 'core::a');
   assert.equal(fileSymbolsFrom({ text: 'x' }, 'a'), null);
+});
+
+test('the compact table gives the same files as the plain list', () => {
+  const table = {
+    columns: ['dir', 'name', 'language', 'size', 'nodeCount', 'modifiedAt', 'indexedAt', 'contentHash'],
+    dirs: ['crates/core/src', 'web\\src', ''],
+    languages: ['rust', 'tsx'],
+    rows: [
+      [0, 'lib.rs', 0, 100, 5, 1_795_000_000_000, 1_795_000_000_000, 'h1'],
+      [0, 'db.rs', 0, 50, 2, 0, 0, ''],
+      [1, 'App.tsx', 1, 10, 1, 0, 1_795_000_000, ''],
+      [2, 'added.rs', 0, 0, 0, 0, 0, ''],
+      [2, 'added.rs', 0, 0, 0, 0, 0, ''],
+      [9, 'lost.rs', 0, 0, 0, 0, 0, ''],
+      'nope',
+    ],
+    errors: { 1: [{ message: 'bad token', line: 3, severity: 'warning' }, { nope: 1 }] },
+  };
+  const files = filesFrom(table);
+  assert.ok(files);
+  assert.deepEqual(files.map((f) => f.path), ['added.rs', 'crates/core/src/db.rs', 'crates/core/src/lib.rs', 'web/src/App.tsx']);
+  const lib = files.find((f) => f.name === 'lib.rs');
+  assert.deepEqual([lib?.dir, lib?.language, lib?.size, lib?.nodeCount, lib?.contentHash], ['crates/core/src', 'rust', 100, 5, 'h1']);
+  assert.equal(files.find((f) => f.name === 'App.tsx')?.indexedAt, 1_795_000_000_000);
+  assert.equal(files.find((f) => f.name === 'App.tsx')?.modifiedAt, null);
+  assert.deepEqual(files.find((f) => f.name === 'db.rs')?.issues, [{ message: 'bad token', line: 3, column: null, severity: 'warning', code: '' }]);
+  assert.deepEqual(filesFrom({ dirs: [], languages: [], rows: [] }), []);
+  const plain = filesFrom(FILES) ?? [];
+  assert.equal(buildTree(files).children[0]?.nodeCount, buildTree(plain).children[0]?.nodeCount);
+});
+
+test('a long list shows only the rows on screen', () => {
+  assert.deepEqual(rowWindow(50, 30, 900, 300), { start: 0, end: 50, before: 0, after: 0 });
+  assert.deepEqual(rowWindow(10_000, 30, 0, 300, 5), { start: 0, end: 15, before: 0, after: 9_985 * 30 });
+  assert.deepEqual(rowWindow(10_000, 30, 3_000, 300, 5), { start: 95, end: 115, before: 95 * 30, after: 9_885 * 30 });
+  const last = rowWindow(10_000, 30, 10_000 * 30, 300, 5);
+  assert.deepEqual([last.start, last.end, last.after], [9_995, 10_000, 0]);
+  assert.deepEqual(rowWindow(10_000, 0, 0, 300), { start: 0, end: 10_000, before: 0, after: 0 });
 });

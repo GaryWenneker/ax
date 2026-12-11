@@ -84,9 +84,9 @@ async function connect(page: Page, key = ADMIN_KEY, name = NAME) {
   const fresh = page.getByTestId('connect-screen');
   // The top bar, not the navigation: below 860 px the navigation is behind its button.
   await expect(fresh.or(page.getByRole('banner'))).toBeVisible();
-  if (await page.getByTestId('active-name').filter({ hasText: name }).count()) return;
+  if (await page.getByTestId('active-name').filter({ hasText: new RegExp(`^${name}$`) }).count()) return;
   if (!(await fresh.isVisible())) {
-    await page.getByRole('button', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
     await page.getByRole('dialog', { name: 'Connections' }).getByRole('button', { name: 'Add connection' }).click();
   }
   await page.getByLabel('Address').fill(ALPHA);
@@ -329,7 +329,7 @@ test('08 scenario 1: each section of the agent editor edits its fields, saves, a
       await editor.getByLabel(/^Owner/).fill('e2e-team');
     }, async () => {
       await expect(editor.getByLabel(/^Display name/)).toHaveValue('Sections story');
-      await expect(editor.getByLabel(/^Tags/)).toHaveValue('e2e, sections');
+      await expect(editor.getByLabel(/^Tags/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'e2e, sections');
       await expect(editor.getByLabel(/^Owner/)).toHaveValue('e2e-team');
     }],
     ['Instructions', async () => {
@@ -367,7 +367,7 @@ test('08 scenario 1: each section of the agent editor edits its fields, saves, a
     }, async () => {
       await expect(editor.getByLabel('Vendor', { exact: true })).toHaveValue('claude');
       await expect(editor.getByLabel(/^Model/)).toHaveValue('e2e-model');
-      await expect(editor.getByLabel(/^Fallbacks/)).toHaveValue('codex:e2e-fallback');
+      await expect(editor.getByLabel(/^Fallbacks/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'codex:e2e-fallback');
     }],
     ['Permissions', async () => {
       await editor.getByLabel('Files').selectOption('write');
@@ -377,9 +377,9 @@ test('08 scenario 1: each section of the agent editor edits its fields, saves, a
       await editor.getByLabel(/^Allowed tools/).fill('Read, Grep');
     }, async () => {
       await expect(editor.getByLabel('Files')).toHaveValue('write');
-      await expect(editor.getByLabel(/^Hosts/)).toHaveValue('example.org');
+      await expect(editor.getByLabel(/^Hosts/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'example.org');
       await expect(editor.getByLabel('Git commit')).toHaveValue('on');
-      await expect(editor.getByLabel(/^Allowed tools/)).toHaveValue('Read, Grep');
+      await expect(editor.getByLabel(/^Allowed tools/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'Read, Grep');
     }],
     ['Execution', async () => {
       await editor.getByLabel('Needs approval before it runs').selectOption('off');
@@ -447,8 +447,8 @@ test('08 U6: a new agent starts with approval, a timeout, 20 turns, read-only fi
   await sectionOf(editor, 'Permissions').click();
   await expect(editor.getByLabel('Files')).toHaveValue('read');
   await expect(editor.getByLabel('Network')).toHaveValue('none');
-  for (const flag of ['Git commit', 'Git push', 'Deploy']) await expect(editor.getByLabel(flag)).toHaveValue('off');
-  await expect(editor.getByLabel(/^Allowed tools/)).toHaveValue('');
+  for (const flag of ['Git commit', 'Git push', 'Deploy']) await expect(editor.getByLabel(flag, { exact: true })).toHaveValue('off');
+  await expect(editor.getByLabel(/^Allowed tools/).locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', '');
   await expect(editor.getByText('empty: all tools of the runtime')).toBeVisible();
   await sectionOf(editor, 'Execution').click();
   await expect(editor.getByLabel('Needs approval before it runs')).toHaveValue('on');
@@ -594,7 +594,7 @@ test('review 08-2: the network Hosts field takes a second host after a comma', a
   const hosts = editor.getByLabel(/^Hosts/);
   await hosts.fill('');
   await hosts.pressSequentially('example.org, example.com');
-  await expect(hosts).toHaveValue('example.org, example.com');
+  await expect(hosts.locator('xpath=ancestor::*[@data-tag-input][1]')).toHaveAttribute('data-tags', 'example.org, example.com');
   await editor.getByRole('radiogroup', { name: 'Edit as' }).getByRole('radio', { name: 'Source' }).click();
   await expect(editor.getByRole('textbox', { name: /^Frontmatter/ })).toHaveValue(/allowlist:\n\s+- example\.org\n\s+- example\.com/);
 });
@@ -2766,7 +2766,7 @@ test('fix 10-A4: every text, icon and the border of a selected option list row m
       await page.reload();
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await expect(page.locator('html')).toHaveAttribute('data-accent', accent);
-      await page.getByRole('button', { name: 'Connections' }).click();
+      await page.getByRole('button', { name: 'Connections', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'Connections' });
       await expect(dialog.getByRole('listbox', { name: 'Saved connections' }).getByRole('option', { selected: true })).toHaveCount(1);
       // Out of the way: a hovered row is drawn the same, but the pointer should not decide it.
@@ -2922,7 +2922,12 @@ test('11-D: a run outside the newest hundred is found by state and date; its det
     const table = page.getByRole('table', { name: 'Runs' });
     await expect(table).toBeVisible();
     // The newest hundred came; older ones are read with the cursor, not filtered in the browser.
-    await expect(page.getByRole('main').getByRole('button', { name: 'Load older runs' })).toBeVisible();
+    // Scrolling to the end of the table shows the loaded runs, then asks the server for the older ones.
+    await expect(table.getByRole('row')).toHaveCount(26);
+    await expect(async () => {
+      await page.getByRole('main').getByTestId('scroll-end').scrollIntoViewIfNeeded();
+      expect(await table.getByRole('row').count()).toBeGreaterThan(101);
+    }).toPass({ timeout: 30_000 });
     const filters = page.getByRole('form', { name: 'Run filters' });
     // A From after the To is said and cannot be applied.
     await filters.getByLabel('From (UTC date)').fill('2026-02-02');
@@ -2935,7 +2940,7 @@ test('11-D: a run outside the newest hundred is found by state and date; its det
     await filters.getByLabel('To (UTC date)').fill(day);
     await filters.getByRole('button', { name: 'Apply filters' }).click();
     await expect(table.getByRole('row')).toHaveCount(2);
-    await expect(page.getByRole('main').getByRole('button', { name: 'Load older runs' })).toHaveCount(0);
+    await expect(page.getByRole('main').getByTestId('scroll-end')).toHaveCount(0);
     // The CLI finds the same run with the same filters.
     const cli = JSON.parse(ax('run', 'list', '--state', 'completed', '--from', day, '--to', day, '--json')) as { id: string }[];
     expect(cli.map((run) => run.id)).toEqual([target.id]);

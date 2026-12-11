@@ -16,6 +16,8 @@ use crate::types::MemoryRow;
 pub struct HistoryQuery {
     pub query: String,
     pub since_ms: Option<i64>,
+    /// Only entries at or before this moment.
+    pub until_ms: Option<i64>,
     pub limit: usize,
     /// When true, include the permanent archive (demoted turns, graph diffs, activity).
     pub archive: bool,
@@ -45,6 +47,8 @@ pub struct HistoryEntry {
 const MIN_SHARED_WORDS: usize = 2;
 const MIN_WORD_CHARS: usize = 4;
 const RECALL_CANDIDATES: usize = 40;
+/// How far back a lookup with an end date reads before that date is applied.
+const UNTIL_FETCH: usize = 200;
 const BLOCK_OUTCOME_CHARS: usize = 800;
 const BLOCK_FILES: usize = 6;
 const LISTING_FILES: usize = 10;
@@ -355,6 +359,12 @@ pub async fn history(
         return Ok(vec![turn_entry(&row)]);
     }
     let limit = if query.limit == 0 { 20 } else { query.limit };
+    // An end date is applied after the newest-first lookups, so those read further back.
+    let fetch = if query.until_ms.is_some() {
+        limit.max(UNTIL_FETCH)
+    } else {
+        limit
+    };
     let mut verbatim: Vec<String> = Vec::new();
     let paths = resolve_paths(pool, text).await?;
     let mut entries: Vec<HistoryEntry> = if !paths.is_empty() || looks_like_path(text) {
@@ -366,20 +376,20 @@ pub async fn history(
         let mut files = paths.clone();
         files.push(text.to_string());
         let turns =
-            crate::store::matching_turn_rows(pool, query.since_ms, &[], &files, Some(text), limit)
+            crate::store::matching_turn_rows(pool, query.since_ms, &[], &files, Some(text), fetch)
                 .await?;
         let mut found: Vec<HistoryEntry> = turns.iter().map(turn_entry).collect();
         found.extend(
-            git_commits(root, CommitFilter::Paths(&pathspecs), query.since_ms, limit).await,
+            git_commits(root, CommitFilter::Paths(&pathspecs), query.since_ms, fetch).await,
         );
         found
     } else {
         let words = significant_words(text);
         // A turn that holds the query word for word always belongs to the
         // answer and comes first; ranked recall adds the related ones.
-        verbatim = crate::store::turn_ids_holding(pool, text, limit).await?;
+        verbatim = crate::store::turn_ids_holding(pool, text, fetch).await?;
         let mut recalled = verbatim.clone();
-        for id in recalled_turn_ids(pool, text, limit.max(RECALL_CANDIDATES)).await? {
+        for id in recalled_turn_ids(pool, text, fetch.max(RECALL_CANDIDATES)).await? {
             if !recalled.contains(&id) {
                 recalled.push(id);
             }
@@ -398,7 +408,7 @@ pub async fn history(
             .filter(|row| verbatim.contains(&row.id) || shared_words(&words, row) >= 1)
             .map(turn_entry)
             .collect();
-        found.extend(git_commits(root, CommitFilter::Words(&words), query.since_ms, limit).await);
+        found.extend(git_commits(root, CommitFilter::Words(&words), query.since_ms, fetch).await);
         found
     };
     if query.archive {
@@ -411,6 +421,9 @@ pub async fn history(
                 }
             }
         }
+    }
+    if let Some(until) = query.until_ms {
+        entries.retain(|entry| entry.at_ms <= until);
     }
     entries.sort_by_key(|e| (!verbatim.contains(&e.id), std::cmp::Reverse(e.at_ms)));
     entries.truncate(limit);
@@ -568,6 +581,11 @@ pub fn parse_since(date: &str) -> Option<i64> {
         .from_local_datetime(&midnight)
         .earliest()
         .map(|t| t.timestamp_millis())
+}
+
+/// The last millisecond of a `YYYY-MM-DD` date in local time.
+pub fn parse_until(date: &str) -> Option<i64> {
+    parse_since(date).map(|start| start + 24 * 60 * 60 * 1000 - 1)
 }
 
 /// `YYYY-MM-DD HH:MM` in local time.

@@ -2,7 +2,7 @@
 // one editor for a project agent, in sections, with a source mode over the same
 // draft. It saves through `ax_policy_manage`, the one write path, which works
 // with the module off and keeps unknown frontmatter keys.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import Markdown from '../components/Markdown';
@@ -22,10 +22,12 @@ import { NextFire, ScheduleStatus, SCHEDULE_REFRESH_MS } from './orchestrationSc
 import { saveRefusal } from '../orchestrationModel';
 import { useQuery } from '../store/hooks';
 import { useOnce } from '../useOnce';
-import { Segmented, Switch } from '../ui/Controls';
+import { Segmented } from '../ui/Controls';
+import { CheckRow, FormField, FormFooter, FormGrid, FormGroup, OptionRows, TagInput, ToggleRow, UnitInput, describedBy } from '../ui/Form';
 import Dialog from '../ui/Dialog';
 import { Skeleton } from '../ui/Layout';
 import { failureOf } from '../viewState';
+import Code from '../components/Code';
 
 type Answer = { structuredContent: unknown };
 type Refusal = ReturnType<typeof saveRefusal>;
@@ -44,63 +46,47 @@ interface FieldProps {
   draft: Draft;
   path: string;
   label: string;
+  /** Said under the field. */
   hint?: string;
+  /** Shown in the empty field: what an empty value means. */
+  placeholder?: string;
   onChange: (path: string, value: unknown) => void;
   disabled?: boolean;
+  wide?: boolean;
 }
 
 const fieldId = (path: string) => `agent-${path.replace(/\./g, '-')}`;
 
-function Field({ id, label, hint, error, wide, children }: { id: string; label: string; hint?: string | undefined; error?: string | null | undefined; wide?: boolean; children: ReactNode }) {
-  return (
-    <div className={`admin-field${wide ? ' drawer-wide' : ''}`}>
-      <label htmlFor={id}>{label}{hint && <span className="admin-field-hint"> ({hint})</span>}</label>
-      {children}
-      {error && <span className="admin-field-hint agent-field-error" id={`${id}-error`} role="alert">{error}</span>}
-    </div>
-  );
-}
-
-function TextField({ draft, path, label, hint, onChange, disabled, mono, wide }: FieldProps & { mono?: boolean; wide?: boolean }) {
+function TextField({ draft, path, label, hint, placeholder, onChange, disabled, mono, wide }: FieldProps & { mono?: boolean }) {
   const value = getPath(draft.frontmatter, path);
   const id = fieldId(path);
   return (
-    <Field id={id} label={label} hint={hint} wide={wide ?? false}>
-      <input id={id} className={`settings-input${mono ? ' settings-input--mono' : ''}`} disabled={disabled} value={typeof value === 'string' ? value : value === undefined ? '' : String(value)} onChange={(e) => onChange(path, e.target.value)} />
-    </Field>
+    <FormField id={id} label={label} help={hint} wide={wide ?? false}>
+      <input id={id} className={`settings-input${mono ? ' settings-input--mono' : ''}`} disabled={disabled} placeholder={placeholder} aria-describedby={describedBy(id, { help: hint })}
+        value={typeof value === 'string' ? value : value === undefined ? '' : String(value)} onChange={(e) => onChange(path, e.target.value)} />
+    </FormField>
   );
 }
 
-function ListField({ draft, path, label, hint, onChange, disabled }: FieldProps) {
-  const stored = listText(getPath(draft.frontmatter, path));
-  // The text is kept while typing ("a, "), and written as a list.
-  const [text, setText] = useState(stored);
-  const [seen, setSeen] = useState(stored);
-  if (stored !== seen && listText(listValue(text)) !== stored) {
-    setSeen(stored);
-    setText(stored);
-  }
+/** A list, typed as tags and written as a list; an empty one is left out. */
+function ListField({ draft, path, label, hint, placeholder, onChange, disabled, wide, item }: FieldProps & { item?: string }) {
   const id = fieldId(path);
   return (
-    <Field id={id} label={label} hint={hint ?? 'comma-separated'}>
-      <input id={id} className="settings-input settings-input--mono" disabled={disabled} value={text} onChange={(e) => { setText(e.target.value); setSeen(listText(listValue(e.target.value))); onChange(path, listValue(e.target.value)); }} />
-    </Field>
+    <FormField id={id} label={label} help={hint} wide={wide ?? false}>
+      <TagInput id={id} mono disabled={disabled} placeholder={placeholder ?? 'Type and press Enter or comma'} itemName={item} aria-describedby={describedBy(id, { help: hint })}
+        values={listValue(listText(getPath(draft.frontmatter, path))) ?? []} onChange={(values) => onChange(path, listValue(values.join(', ')))} />
+    </FormField>
   );
 }
 
 /** Fallback vendors, tried in order when the first cannot run: `vendor` or `vendor:model`. */
 function FallbacksField({ draft, onChange }: { draft: Draft; onChange: (path: string, value: unknown) => void }) {
-  const stored = fallbacksText(getPath(draft.frontmatter, 'fallbacks'));
-  const [text, setText] = useState(stored);
-  const [seen, setSeen] = useState(stored);
-  if (stored !== seen && fallbacksText(fallbacksValue(text)) !== stored) {
-    setSeen(stored);
-    setText(stored);
-  }
+  const help = 'Tried in this order when the vendor cannot run. Each is a vendor, or vendor:model.';
   return (
-    <Field id="agent-fallbacks" label="Fallbacks" hint="vendor or vendor:model, comma-separated" wide>
-      <input id="agent-fallbacks" className="settings-input settings-input--mono" value={text} onChange={(e) => { setText(e.target.value); setSeen(fallbacksText(fallbacksValue(e.target.value))); onChange('fallbacks', fallbacksValue(e.target.value)); }} />
-    </Field>
+    <FormField id="agent-fallbacks" label="Fallbacks" help={help} wide>
+      <TagInput id="agent-fallbacks" mono placeholder="codex:gpt-5, gemini" itemName="fallback" aria-describedby={describedBy('agent-fallbacks', { help })}
+        values={listValue(fallbacksText(getPath(draft.frontmatter, 'fallbacks'))) ?? []} onChange={(values) => onChange('fallbacks', fallbacksValue(values.join(', ')))} />
+    </FormField>
   );
 }
 
@@ -109,8 +95,10 @@ function FallbacksField({ draft, onChange }: { draft: Draft; onChange: (path: st
  * so it survives a section switch or source mode, and blocks Save until it is
  * fixed or the stored value under it is replaced (review 08-3).
  */
-function NumberInput({ draft, path, label, hint, onChange, disabled, rule, held, onHold }: FieldProps & {
+function NumberInput({ draft, path, label, hint, placeholder = 'Inherited', unit, onChange, disabled, rule, held, onHold }: FieldProps & {
   rule: { integer?: boolean; min?: number };
+  /** What the number counts, shown after the field. */
+  unit?: string;
   /** The text this field held when it was last shown, if it did not read. */
   held: HeldNumber | undefined;
   onHold: (path: string, entry: HeldNumber | null) => void;
@@ -126,8 +114,8 @@ function NumberInput({ draft, path, label, hint, onChange, disabled, rule, held,
   const read = numberField(text, rule);
   const id = fieldId(path);
   return (
-    <Field id={id} label={label} hint={hint ?? 'empty: inherited or no limit'} error={read.error}>
-      <input id={id} className="settings-input num" inputMode="decimal" disabled={disabled} value={text} aria-invalid={read.error !== null} aria-describedby={read.error ? `${id}-error` : undefined}
+    <FormField id={id} label={label} help={hint ?? 'Empty: inherited from the parent, or no limit.'} error={read.error}>
+      <UnitInput id={id} unit={unit} className="num" inputMode="decimal" disabled={disabled} value={text} placeholder={placeholder} aria-invalid={read.error !== null} aria-describedby={describedBy(id, { help: true, error: read.error })}
         onChange={(e) => {
           const next = numberField(e.target.value, rule);
           setText(e.target.value);
@@ -139,23 +127,23 @@ function NumberInput({ draft, path, label, hint, onChange, disabled, rule, held,
             onHold(path, { text: e.target.value, error: next.error, over: storedText });
           }
         }} />
-    </Field>
+    </FormField>
   );
 }
 
 /** A choice where an unset value inherits from the parent agent. */
-function ChoiceField({ draft, path, label, hint, onChange, disabled, options, unset = 'Inherited' }: FieldProps & { options: readonly (readonly [string, string])[]; unset?: string }) {
+function ChoiceField({ draft, path, label, hint, onChange, disabled, options, unset = 'Inherited', wide }: FieldProps & { options: readonly (readonly [string, string])[]; unset?: string }) {
   const value = getPath(draft.frontmatter, path);
   const id = fieldId(path);
   const current = value === undefined ? '' : String(value);
   return (
-    <Field id={id} label={label} hint={hint}>
-      <select id={id} className="settings-input" disabled={disabled} value={current} onChange={(e) => onChange(path, e.target.value === '' ? undefined : e.target.value)}>
+    <FormField id={id} label={label} help={hint} wide={wide ?? false}>
+      <select id={id} className="settings-input" disabled={disabled} value={current} aria-describedby={describedBy(id, { help: hint })} onChange={(e) => onChange(path, e.target.value === '' ? undefined : e.target.value)}>
         <option value="">{unset}</option>
         {options.map(([option, text]) => <option key={option} value={option}>{text}</option>)}
         {current !== '' && !options.some(([option]) => option === current) && <option value={current}>{current}</option>}
       </select>
-    </Field>
+    </FormField>
   );
 }
 
@@ -164,40 +152,35 @@ function FlagField(props: FieldProps) {
   const value = getPath(props.draft.frontmatter, props.path);
   const id = fieldId(props.path);
   return (
-    <Field id={id} label={props.label} hint={props.hint}>
-      <select id={id} className="settings-input" disabled={props.disabled} value={value === true ? 'on' : value === false ? 'off' : ''} onChange={(e) => props.onChange(props.path, e.target.value === '' ? undefined : e.target.value === 'on')}>
+    <FormField id={id} label={props.label} help={props.hint}>
+      <select id={id} className="settings-input" disabled={props.disabled} aria-describedby={describedBy(id, { help: props.hint })} value={value === true ? 'on' : value === false ? 'off' : ''} onChange={(e) => props.onChange(props.path, e.target.value === '' ? undefined : e.target.value === 'on')}>
         <option value="">Inherited</option>
         <option value="on">On</option>
         <option value="off">Off</option>
       </select>
-    </Field>
+    </FormField>
   );
 }
 
 function NetworkField({ draft, onChange, disabled }: { draft: Draft; onChange: (path: string, value: unknown) => void; disabled?: boolean }) {
   const form = networkForm(getPath(draft.frontmatter, 'permissions.network'));
   const set = (next: { mode: NetworkMode; hosts: string }) => onChange('permissions.network', networkValue(next));
-  // The hosts are kept as typed ("a, "), as ListField keeps its text, and written as a list (review 08-2).
-  const [text, setText] = useState(form.hosts);
-  const [seen, setSeen] = useState(form.hosts);
-  if (form.hosts !== seen && listText(listValue(text)) !== form.hosts) {
-    setSeen(form.hosts);
-    setText(form.hosts);
-  }
+  const hostsHelp = 'The only hosts a run may reach, such as api.example.org.';
   return (
     <>
-      <Field id="agent-permissions-network" label="Network">
-        <select id="agent-permissions-network" className="settings-input" disabled={disabled} value={form.mode === 'inherit' ? '' : form.mode} onChange={(e) => set({ mode: (e.target.value || 'inherit') as NetworkMode, hosts: text })}>
+      <FormField id="agent-permissions-network" label="Network" help="Which hosts a run may reach.">
+        <select id="agent-permissions-network" className="settings-input" disabled={disabled} aria-describedby="agent-permissions-network-help" value={form.mode === 'inherit' ? '' : form.mode} onChange={(e) => set({ mode: (e.target.value || 'inherit') as NetworkMode, hosts: form.hosts })}>
           <option value="">Inherited</option>
           <option value="none">None</option>
           <option value="allowlist">These hosts only</option>
           <option value="any">Any host</option>
         </select>
-      </Field>
+      </FormField>
       {form.mode === 'allowlist' && (
-        <Field id="agent-permissions-hosts" label="Hosts" hint="comma-separated">
-          <input id="agent-permissions-hosts" className="settings-input settings-input--mono" disabled={disabled} value={text} onChange={(e) => { setText(e.target.value); setSeen(listText(listValue(e.target.value))); set({ mode: 'allowlist', hosts: e.target.value }); }} />
-        </Field>
+        <FormField id="agent-permissions-hosts" label="Hosts" help={hostsHelp} wide>
+          <TagInput id="agent-permissions-hosts" mono disabled={disabled} placeholder="example.org" itemName="host" aria-describedby="agent-permissions-hosts-help"
+            values={listValue(form.hosts) ?? []} onChange={(values) => set({ mode: 'allowlist', hosts: values.join(', ') })} />
+        </FormField>
       )}
     </>
   );
@@ -208,14 +191,12 @@ function MemoryScopes({ draft, onChange, disabled }: { draft: Draft; onChange: (
   const list = Array.isArray(scopes) ? scopes.map(String) : [];
   const toggle = (scope: string, on: boolean) => onChange('memory.scopes', on ? [...list.filter((s) => s !== scope), scope] : list.filter((s) => s !== scope));
   return (
-    <fieldset className="admin-field agent-scopes">
-      <legend>Memory read <span className="admin-field-hint">(none chosen: both)</span></legend>
-      {(['project', 'global'] as const).map((scope) => (
-        <label key={scope} className="toggle-line">
-          <input type="checkbox" disabled={disabled} checked={list.includes(scope)} onChange={(e) => toggle(scope, e.target.checked)} /> {scope === 'project' ? 'This project' : 'The machine (global)'}
-        </label>
-      ))}
-    </fieldset>
+    <FormGroup label="Memory read" help="With none chosen, a run reads both." wide className="agent-scopes">
+      <OptionRows>
+        <CheckRow label="This project" description="Memories stored in this project." disabled={disabled} checked={list.includes('project')} onChange={(on) => toggle('project', on)} />
+        <CheckRow label="The machine (global)" description="Memories shared by every project on this machine." disabled={disabled} checked={list.includes('global')} onChange={(on) => toggle('global', on)} />
+      </OptionRows>
+    </FormGroup>
   );
 }
 
@@ -346,8 +327,8 @@ function History({ name, live, opened, onRestored }: { name: string | null; live
             </table>
             {other && newest && (
               <section className="agent-compare" aria-label="Compare versions">
-                <div><h4>v{other.version}</h4><pre className="orch-log" tabIndex={0} aria-label={`v${other.version} of ${name}`}>{toSource(other.definition as Record<string, unknown>, 'yaml')}</pre></div>
-                <div><h4>v{newest.version}, stored now</h4><pre className="orch-log" tabIndex={0} aria-label={`v${newest.version} of ${name}, stored now`}>{toSource(newest.definition as Record<string, unknown>, 'yaml')}</pre></div>
+                <div><h4>v{other.version}</h4><Code className="orch-log" tabIndex={0} aria-label={`v${other.version} of ${name}`} text={toSource(other.definition as Record<string, unknown>, 'yaml')} language="yaml" /></div>
+                <div><h4>v{newest.version}, stored now</h4><Code className="orch-log" tabIndex={0} aria-label={`v${newest.version} of ${name}, stored now`} text={toSource(newest.definition as Record<string, unknown>, 'yaml')} language="yaml" /></div>
               </section>
             )}
             {confirming !== null && (
@@ -366,6 +347,23 @@ function History({ name, live, opened, onRestored }: { name: string | null; live
     </QueryView>
   );
 }
+
+/** One line under each section's heading: what the section decides. */
+const SECTION_LEDE: Record<SectionId | 'preview', string> = {
+  general: 'Who this agent is and when it is used.',
+  instructions: 'What the agent is told at the start of every run, in Markdown.',
+  context: 'What a run knows before it starts: memories, and how much context it may take.',
+  skills: 'The skills and rules every run of this agent gets.',
+  specs: 'The specifications and plans a run works to.',
+  vendor: 'Which runtime runs the agent, with which model, and what to fall back to.',
+  permissions: 'What a run may touch: files, the network, git, deploys and tools.',
+  execution: 'How a run is started, how long it may take and what happens when it fails.',
+  scheduling: 'When this agent runs on its own. A schedule is its own record.',
+  budget: 'The most one run may cost and use. Empty fields inherit from the parent, or have no limit.',
+  history: 'Every stored version of this agent. An earlier one can be compared and restored.',
+  advanced: 'How this agent\'s lists combine with its parent\'s.',
+  preview: 'What a run of this draft would get, before anything is saved.',
+};
 
 const NAME_RULE = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -597,21 +595,24 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
 
   const body = (d: Draft) => {
     const p = { draft: d, ...shared };
+    const picked = stale ? null : shownPreview;
     switch (section) {
       case 'general':
         return (
-          <div className="drawer-meta">
-            <TextField {...p} path="name" label="Name" hint="a-z, 0-9 and -; the file name" mono disabled={name !== null} />
-            <TextField {...p} path="displayName" label="Display name" hint="empty: the name" />
-            <ChoiceField {...p} path="kind" label="Kind" options={[['template', 'Template: only a parent']]} unset="Agent: runs" />
-            <TextField {...p} path="parent" label="Parent agent" hint="inherits its settings; may only narrow them" mono />
-            <TextField {...p} path="description" label="Description" hint="when to use this agent" wide />
-            <ListField {...p} path="tags" label="Tags" />
-            <TextField {...p} path="owner" label="Owner" />
-            <div className="admin-field drawer-toggles">
-              <label className="toggle-line"><Switch checked={d.frontmatter.enabled !== false} label="On" onChange={(on) => change('enabled', on)} /> On</label>
-            </div>
-          </div>
+          <>
+            <FormGrid>
+              <TextField {...p} path="name" label="Name" hint="Lower-case letters, digits and hyphens. It is also the file name, so it cannot change later." placeholder="release-notes" mono disabled={name !== null} />
+              <TextField {...p} path="displayName" label="Display name" hint="Shown in lists. Empty: the name." />
+              <TextField {...p} path="description" label="Description" hint="When to use this agent. Other agents and people pick it by this line." wide />
+              <ChoiceField {...p} path="kind" label="Kind" hint="A template never runs; other agents inherit from it." options={[['template', 'Template: only a parent']]} unset="Agent: runs" />
+              <TextField {...p} path="parent" label="Parent agent" hint="Inherits the parent's settings and may only narrow them." placeholder="None" mono />
+              <ListField {...p} path="tags" label="Tags" hint="For finding and grouping agents." item="tag" />
+              <TextField {...p} path="owner" label="Owner" hint="The person or team to ask about this agent." />
+            </FormGrid>
+            <OptionRows>
+              <ToggleRow label="On" description="An agent that is off is kept, and is not offered to people or other agents." checked={d.frontmatter.enabled !== false} onChange={(on) => change('enabled', on)} />
+            </OptionRows>
+          </>
         );
       case 'instructions':
         return (
@@ -628,79 +629,88 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
         );
       case 'vendor':
         return (
-          <div className="drawer-meta">
-            {live ? <VendorChoice draft={d} readiness={readiness} onChange={change} /> : <TextField {...p} path="vendor" label="Vendor" hint="for example claude" mono />}
-            <TextField {...p} path="model" label="Model" hint="the vendor's own model name; ax has no model catalog; empty: the vendor's default" mono />
-            <FallbacksField draft={d} onChange={change} />
-            <div className="admin-field drawer-wide">
-              <span className="admin-field-label">Vendor overrides</span>
-              <p className="hint">{Object.keys((getPath(d.frontmatter, 'vendorOverrides') as Record<string, unknown> | undefined) ?? {}).join(', ') || 'None.'} An override changes the model, tools, permissions, budget or execution for one vendor; change them in source mode.</p>
+          <>
+            <FormGrid>
+              {live ? <VendorChoice draft={d} readiness={readiness} onChange={change} /> : <TextField {...p} path="vendor" label="Vendor" hint="The runtime that runs this agent, for example claude." placeholder="Inherited or the machine default" mono />}
+              <TextField {...p} path="model" label="Model" hint="The vendor's own model name; ax has no model catalog." placeholder="The vendor's default" mono />
+              <FallbacksField draft={d} onChange={change} />
+            </FormGrid>
+            <div className="form-readonly">
+              <span className="form-readonly-title">Vendor overrides</span>
+              <p><span className="mono">{Object.keys((getPath(d.frontmatter, 'vendorOverrides') as Record<string, unknown> | undefined) ?? {}).join(', ') || 'None.'}</span><br />An override changes the model, tools, permissions, budget or execution for one vendor; change them in source mode.</p>
             </div>
-          </div>
+          </>
         );
       case 'context':
         return (
-          <div className="drawer-meta">
-            {live
-              ? <ContextPicker draft={d} path="memory.tags" field={null} kind="memoryTags" label="Memory tags" options={contextOptions} preview={stale ? null : shownPreview} onChange={change} />
-              : <ListField {...p} path="memory.tags" label="Memories with these tags" />}
-            <NumberInput {...p} path="memory.maxItems" label="At most this many memories" rule={{ integer: true, min: 1 }} held={held['memory.maxItems']} onHold={hold} />
-            <MemoryScopes draft={d} onChange={change} />
-            <NumberInput {...p} path="context.maxTokens" label="Context tokens" hint="empty: 8,000" rule={{ integer: true, min: 1 }} held={held['context.maxTokens']} onHold={hold} />
-            <div className="admin-field drawer-toggles">
-              <label className="toggle-line"><Switch checked={getPath(d.frontmatter, 'context.matching') === true} label="Add what the task text matches" onChange={(on) => change('context.matching', on)} /> Add what the task text matches</label>
-              <label className="toggle-line"><Switch checked={getPath(d.frontmatter, 'context.required') === true} label="A run fails without its context" onChange={(on) => change('context.required', on || undefined)} /> A run fails without its context</label>
-            </div>
-            <p className="hint drawer-wide">With matching off, a run gets what is named here and the team rules that always apply.</p>
-          </div>
+          <>
+            <FormGrid>
+              {live
+                ? <ContextPicker draft={d} path="memory.tags" field={null} kind="memoryTags" label="Memory tags" options={contextOptions} preview={picked} onChange={change} />
+                : <ListField {...p} path="memory.tags" label="Memories with these tags" hint="A run gets the memories that carry one of these tags." item="tag" wide />}
+              <NumberInput {...p} path="memory.maxItems" label="At most this many memories" unit="memories" placeholder="Inherited or no limit" rule={{ integer: true, min: 1 }} held={held['memory.maxItems']} onHold={hold} />
+              <NumberInput {...p} path="context.maxTokens" label="Context tokens" unit="tokens" placeholder="8,000" hint="The most context a run gets. Empty: 8,000." rule={{ integer: true, min: 1 }} held={held['context.maxTokens']} onHold={hold} />
+              <MemoryScopes draft={d} onChange={change} />
+            </FormGrid>
+            <OptionRows label="Matching">
+              <ToggleRow label="Add what the task text matches" description="Also adds the rules, skills and memories that match the task. Off: a run gets what is named here and the team rules that always apply." checked={getPath(d.frontmatter, 'context.matching') === true} onChange={(on) => change('context.matching', on)} />
+              <ToggleRow label="A run fails without its context" description="Stops a run when its context cannot be built, instead of starting it without." checked={getPath(d.frontmatter, 'context.required') === true} onChange={(on) => change('context.required', on || undefined)} />
+            </OptionRows>
+          </>
         );
       case 'skills':
         return (
-          <div className="drawer-meta">
+          <FormGrid cols={1}>
             {live ? (
               <>
-                <ContextPicker draft={d} path="skills" field="skills" kind="skills" label="Skills" options={contextOptions} preview={stale ? null : shownPreview} onChange={change} />
-                <ContextPicker draft={d} path="rules" field="rules" kind="rules" label="Rules" options={contextOptions} preview={stale ? null : shownPreview} onChange={change} />
-                <p className="hint drawer-wide">Inherited items are shown after a preview. Team rules that always apply are added to every run.</p>
+                <ContextPicker draft={d} path="skills" field="skills" kind="skills" label="Skills" options={contextOptions} preview={picked} onChange={change} />
+                <ContextPicker draft={d} path="rules" field="rules" kind="rules" label="Rules" options={contextOptions} preview={picked} onChange={change} />
+                <p className="form-help">Inherited items are shown after a preview. Team rules that always apply are added to every run.</p>
               </>
             ) : (
               <>
-                <ListField {...p} path="skills" label="Skills" hint="comma-separated names" />
-                <ListField {...p} path="rules" label="Rules" hint="comma-separated ids" />
+                <ListField {...p} path="skills" label="Skills" hint="The names of the skills every run of this agent gets." item="skill" />
+                <ListField {...p} path="rules" label="Rules" hint="The ids of the rules every run of this agent gets. Team rules that always apply are added to every run." item="rule" />
               </>
             )}
-          </div>
+          </FormGrid>
         );
       case 'specs':
         return (
-          <div className="drawer-meta">
+          <FormGrid cols={1}>
             {live ? (
               <>
-                <ContextPicker draft={d} path="specs" field="specs" kind="specs" label="Specs" options={contextOptions} preview={stale ? null : shownPreview} onChange={change} />
-                <ContextPicker draft={d} path="plans" field="plans" kind="plans" label="Plans" options={contextOptions} preview={stale ? null : shownPreview} onChange={change} />
+                <ContextPicker draft={d} path="specs" field="specs" kind="specs" label="Specs" options={contextOptions} preview={picked} onChange={change} />
+                <ContextPicker draft={d} path="plans" field="plans" kind="plans" label="Plans" options={contextOptions} preview={picked} onChange={change} />
               </>
             ) : (
               <>
-                <ListField {...p} path="specs" label="Specs" hint="comma-separated ids" />
-                <ListField {...p} path="plans" label="Plans" hint="comma-separated ids" />
+                <ListField {...p} path="specs" label="Specs" hint="The ids of the specifications a run works to." item="spec" />
+                <ListField {...p} path="plans" label="Plans" hint="The ids of the plans a run works to." item="plan" />
               </>
             )}
-          </div>
+          </FormGrid>
         );
       case 'permissions':
         return (
-          <div className="drawer-meta">
-            <ChoiceField {...p} path="permissions.filesystem" label="Files" options={[['none', 'None'], ['read', 'Read'], ['write', 'Read and write']]} />
-            <NetworkField draft={d} onChange={change} />
-            <FlagField {...p} path="permissions.gitCommit" label="Git commit" />
-            <FlagField {...p} path="permissions.gitPush" label="Git push" />
-            <ListField {...p} path="permissions.gitBranches" label="Git branches" hint="comma-separated; empty: any" />
-            <FlagField {...p} path="permissions.deploy" label="Deploy" />
-            <ListField {...p} path="tools" label="Allowed tools" hint="comma-separated; empty: all tools of the runtime" />
-            <ListField {...p} path="disallowedTools" label="Denied tools" />
+          <>
+            <FormGrid>
+              <ChoiceField {...p} path="permissions.filesystem" label="Files" hint="What a run may do with the project's files." options={[['none', 'None'], ['read', 'Read'], ['write', 'Read and write']]} />
+              <NetworkField draft={d} onChange={change} />
+            </FormGrid>
+            <FormGrid cols={3} label="Git and deploy">
+              <FlagField {...p} path="permissions.gitCommit" label="Git commit" />
+              <FlagField {...p} path="permissions.gitPush" label="Git push" />
+              <FlagField {...p} path="permissions.deploy" label="Deploy" />
+              <ListField {...p} path="permissions.gitBranches" label="Git branches" hint="The branches a run may commit and push to. Empty: any branch." placeholder="Any branch" item="branch" wide />
+            </FormGrid>
+            <FormGrid>
+              <ListField {...p} path="tools" label="Allowed tools" hint="Empty: all tools of the runtime." placeholder="All tools of the runtime" item="tool" />
+              <ListField {...p} path="disallowedTools" label="Denied tools" hint="Never offered to a run, also when allowed elsewhere." placeholder="None" item="tool" />
+            </FormGrid>
             {live && (
-              <div className="admin-field drawer-wide agent-enforcement">
-                <span className="admin-field-label">What the runtime enforces</span>
+              <div className="form-readonly agent-enforcement">
+                <span className="form-readonly-title">What the runtime enforces</span>
                 <div className="orch-facts">
                   <button type="button" className="btn btn-secondary btn-sm" disabled={previewing.busy} aria-busy={previewing.busy} onClick={runPreview}>{previewing.busy ? 'Checking…' : shownPreview ? 'Check again' : 'Check enforcement'}</button>
                   <span className="hint">For the agent's vendor, or the one chosen under Preview.</span>
@@ -710,31 +720,31 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
                 {shownPreview && <ControlsTable preview={shownPreview} />}
               </div>
             )}
-            <div className="admin-field drawer-wide">
-              <span className="admin-field-label">Grants</span>
-              <p className="hint">{Object.keys((getPath(d.frontmatter, 'grants') as Record<string, unknown> | undefined) ?? {}).join(', ') || 'None.'} Grants are an operator's decision: change them in source mode; the environment checks the role.</p>
+            <div className="form-readonly">
+              <span className="form-readonly-title">Grants</span>
+              <p><span className="mono">{Object.keys((getPath(d.frontmatter, 'grants') as Record<string, unknown> | undefined) ?? {}).join(', ') || 'None.'}</span><br />Grants are an operator's decision: change them in source mode; the environment checks the role.</p>
             </div>
-          </div>
+          </>
         );
       case 'execution':
         return (
-          <div className="drawer-meta">
-            <FlagField {...p} path="executionPolicy.requiresApproval" label="Needs approval before it runs" />
-            <NumberInput {...p} path="executionPolicy.timeoutSecs" label="Timeout (seconds)" rule={{ integer: true, min: 1 }} held={held['executionPolicy.timeoutSecs']} onHold={hold} />
-            <NumberInput {...p} path="executionPolicy.maxRetries" label="Retries" rule={{ integer: true, min: 0 }} held={held['executionPolicy.maxRetries']} onHold={hold} />
-            <FlagField {...p} path="executionPolicy.keepWorktree" label="Keep the run's worktree" />
-            <ListField {...p} path="executionPolicy.env" label="Environment variables" hint="names; each needs the grant env:NAME" />
-          </div>
+          <FormGrid>
+            <FlagField {...p} path="executionPolicy.requiresApproval" label="Needs approval before it runs" hint="On: a person approves each run before it starts." />
+            <FlagField {...p} path="executionPolicy.keepWorktree" label="Keep the run's worktree" hint="On: the folder a run worked in stays after it ends." />
+            <NumberInput {...p} path="executionPolicy.timeoutSecs" label="Timeout" unit="seconds" rule={{ integer: true, min: 1 }} held={held['executionPolicy.timeoutSecs']} onHold={hold} />
+            <NumberInput {...p} path="executionPolicy.maxRetries" label="Retries" unit="times" hint="How often a failed run is started again. Empty: inherited, or none." rule={{ integer: true, min: 0 }} held={held['executionPolicy.maxRetries']} onHold={hold} />
+            <ListField {...p} path="executionPolicy.env" label="Environment variables" hint="Names only. Each needs the grant env:NAME before a run gets it." placeholder="GITHUB_TOKEN" item="variable" wide />
+          </FormGrid>
         );
       case 'budget':
         return (
-          <div className="drawer-meta">
-            <NumberInput {...p} path="budget.maxCostUsd" label="Max cost per run (USD)" rule={{ min: 0 }} held={held['budget.maxCostUsd']} onHold={hold} />
-            <NumberInput {...p} path="budget.maxInputTokens" label="Max input tokens" rule={{ integer: true, min: 1 }} held={held['budget.maxInputTokens']} onHold={hold} />
-            <NumberInput {...p} path="budget.maxOutputTokens" label="Max output tokens" rule={{ integer: true, min: 1 }} held={held['budget.maxOutputTokens']} onHold={hold} />
-            <NumberInput {...p} path="budget.maxDurationSecs" label="Max duration (seconds)" rule={{ integer: true, min: 1 }} held={held['budget.maxDurationSecs']} onHold={hold} />
-            <NumberInput {...p} path="maxTurns" label="Max turns" rule={{ integer: true, min: 1 }} held={held['maxTurns']} onHold={hold} />
-          </div>
+          <FormGrid>
+            <NumberInput {...p} path="budget.maxCostUsd" label="Max cost per run" unit="USD" rule={{ min: 0 }} held={held['budget.maxCostUsd']} onHold={hold} />
+            <NumberInput {...p} path="maxTurns" label="Max turns" unit="turns" rule={{ integer: true, min: 1 }} held={held['maxTurns']} onHold={hold} />
+            <NumberInput {...p} path="budget.maxInputTokens" label="Max input tokens" unit="tokens" rule={{ integer: true, min: 1 }} held={held['budget.maxInputTokens']} onHold={hold} />
+            <NumberInput {...p} path="budget.maxOutputTokens" label="Max output tokens" unit="tokens" rule={{ integer: true, min: 1 }} held={held['budget.maxOutputTokens']} onHold={hold} />
+            <NumberInput {...p} path="budget.maxDurationSecs" label="Max duration" unit="seconds" rule={{ integer: true, min: 1 }} held={held['budget.maxDurationSecs']} onHold={hold} />
+          </FormGrid>
         );
       case 'scheduling':
         return <Scheduling name={name} tool={orchTool} module={orchOn} />;
@@ -743,21 +753,17 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
       case 'preview':
         return (
           <div className="agent-preview-panel">
-            <div className="drawer-meta">
-              <div className="admin-field drawer-wide">
-                <label htmlFor="agent-preview-vendor">Vendor</label>
+            <FormGrid>
+              <FormField id="agent-preview-vendor" label="Vendor" error={vendorsProblem ? <span id="agent-preview-vendors-problem">{vendorsProblem}</span> : null}>
                 <select id="agent-preview-vendor" className="settings-input" value={previewVendor} onChange={(e) => setPreviewVendor(e.target.value)} aria-describedby={vendorsProblem ? 'agent-preview-vendors-problem' : undefined}>
                   <option value="">The agent's vendor</option>
                   {(previewVendors ?? []).map((row) => <option key={row.vendor} value={row.vendor}>{row.name}{row.runnable ? '' : ' (not runnable here)'}</option>)}
                 </select>
-                {/* A failed read is said with its reason, never shown as no vendors (review 08-2). */}
-                {vendorsProblem && <span className="admin-field-hint agent-field-error" id="agent-preview-vendors-problem" role="alert">{vendorsProblem}</span>}
-              </div>
-              <div className="admin-field drawer-wide">
-                <label htmlFor="agent-preview-prompt">Task text <span className="admin-field-hint">(what a run would be asked)</span></label>
-                <input id="agent-preview-prompt" className="settings-input" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
-              </div>
-            </div>
+              </FormField>
+              <FormField id="agent-preview-prompt" label="Task text" help="What a run would be asked.">
+                <input id="agent-preview-prompt" className="settings-input" value={prompt} aria-describedby="agent-preview-prompt-help" onChange={(e) => setPrompt(e.target.value)} />
+              </FormField>
+            </FormGrid>
             <div className="orch-facts">
               <button type="button" className="btn btn-secondary" disabled={previewing.busy} aria-busy={previewing.busy} onClick={runPreview}>{previewing.busy ? 'Previewing…' : preview ? 'Preview again' : 'Preview the draft'}</button>
               <span className="hint">The draft as it would be saved, made by the functions a run uses. Nothing is stored or run.</span>
@@ -769,12 +775,14 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
         );
       case 'advanced':
         return (
-          <div className="drawer-meta">
-            {LIST_MODE_FIELDS.map((field) => (
-              <ChoiceField key={field} {...p} path={`listMode.${field}`} label={`${field}: with the parent's list`} options={[['append', 'Append']]} unset="Replace" />
-            ))}
-            <p className="hint drawer-wide">Metadata, grants, vendor overrides and keys ax does not know are edited as source: switch Edit as to Source.{unknown.length > 0 ? ` Kept as written: ${unknown.join(', ')}.` : ''}</p>
-          </div>
+          <>
+            <FormGrid>
+              {LIST_MODE_FIELDS.map((field) => (
+                <ChoiceField key={field} {...p} path={`listMode.${field}`} label={`${field}: with the parent's list`} options={[['append', 'Append']]} unset="Replace" />
+              ))}
+            </FormGrid>
+            <p className="form-help">Metadata, grants, vendor overrides and keys ax does not know are edited as source: switch Edit as to Source.{unknown.length > 0 ? ` Kept as written: ${unknown.join(', ')}.` : ''}</p>
+          </>
         );
     }
   };
@@ -786,17 +794,13 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
       subtitle="Project scope. Saved in the project's policy; keys ax does not know are kept."
       onClose={requestClose}
       footer={
-        <div className="admin-actions admin-actions--end">
-          {blocker && current && <span className="drawer-error" role="status">{blocker}</span>}
-          <button type="button" className="btn btn-subtle" onClick={requestClose} disabled={saving.busy}>Cancel</button>
-          <button ref={saveRef} type="button" className="btn" disabled={blocker !== null || saving.busy} aria-busy={saving.busy} onClick={save}>{saving.busy ? 'Saving…' : 'Save'}</button>
-        </div>
+        <FormFooter changed={current ? changed : undefined} problem={blocker && current ? blocker : null} disabled={blocker !== null} busy={saving.busy} onCancel={requestClose} onSave={save} saveRef={saveRef} />
       }
     >
       {!draft ? (loadError ? <div className="orch-error" role="alert"><strong>{name} could not be read</strong><p>{loadError}</p></div> : <Skeleton lines={10} />) : (
         // Read-only while Save is in flight: a closed editor would drop what was typed after the click (review 08-3).
         <fieldset className="drawer-editor agent-editor" disabled={saving.busy} aria-busy={saving.busy}>
-          <div className="orch-facts">
+          <div className="form-bar">
             <Segmented label="Edit as" value={mode} options={['Form', 'Source'] as const} onChange={(next) => (next === 'Source' ? toSourceMode() : toFormMode())} />
             {mode === 'Source' && <Segmented label="Source format" value={format} options={['yaml', 'json'] as const} render={(f) => f.toUpperCase()} onChange={switchFormat} />}
             {unknown.length > 0 && <span className="hint">Kept as written: <span className="mono">{unknown.join(', ')}</span></span>}
@@ -817,7 +821,7 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
           {stored && (
             <section className="orch-compare" aria-label="Stored version">
               <h3>Stored now{stored.version !== null ? ` (v${stored.version})` : ''}</h3>
-              <pre className="orch-log" tabIndex={0} aria-label="The stored version">{`${toSource(stored.frontmatter, 'yaml')}---\n${stored.body}`}</pre>
+              <Code className="orch-log" tabIndex={0} aria-label="The stored version" text={`${toSource(stored.frontmatter, 'yaml')}---\n${stored.body}`} language="yaml" />
               <div className="orch-facts">
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(stored); setLoaded(stored); setHeld({}); setGeneration((g) => g + 1); setStored(null); setRefusal(null); setMode('Form'); setRefocus('heading'); }}>Take the stored version</button>
                 <button type="button" className="btn btn-subtle btn-sm" onClick={() => { setDraft((d) => (d ? { ...d, version: stored.version } : d)); setStored(null); setRefusal(null); setRefocus('save'); }}>Keep my changes</button>
@@ -848,7 +852,10 @@ export function StructuredAgentEditor({ name, taken, defaultMaxCostUsd, orchTool
                 {live && <button type="button" className="agent-editor-tab agent-editor-tab--preview" aria-current={section === 'preview' ? 'true' : undefined} onClick={() => setSection('preview')}>Preview</button>}
               </nav>
               <section key={generation} className="agent-editor-section" aria-label={sectionInfo.title}>
-                <h3 ref={headingRef} className="agent-editor-heading" tabIndex={-1}>{sectionInfo.title}</h3>
+                <header className="agent-editor-head">
+                  <h3 ref={headingRef} className="agent-editor-heading" tabIndex={-1}>{sectionInfo.title}</h3>
+                  <p className="agent-editor-lede">{SECTION_LEDE[section]}</p>
+                </header>
                 {body(draft)}
               </section>
             </div>

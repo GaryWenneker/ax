@@ -43,7 +43,8 @@ struct Snapshot {
     outcome: Option<String>,
 }
 
-const PROMPT_CHARS: usize = 300;
+/// A turn memory keeps this much of the request; the conversation keeps all of it.
+const PROMPT_CHARS: usize = 4_000;
 const OUTCOME_CHARS: usize = 20_000;
 const TITLE_CHARS: usize = 80;
 const MAX_COMMITS: &str = "50";
@@ -365,6 +366,7 @@ fn build_record(
         id,
         title: turn_title(&snapshot.prompt, files.len()),
         body: turn_body(
+            (conversation, &snapshot.turn),
             &snapshot.prompt,
             &files,
             commits,
@@ -506,6 +508,7 @@ fn chat_record(
         ),
         title: turn_title(&end.prompt, 0),
         body: turn_body(
+            (conversation, &end.turn),
             &end.prompt,
             &[],
             &[],
@@ -557,8 +560,15 @@ pub(crate) async fn append_to_conversation(
     }
 }
 
+/// The first line the person wrote: wrappers a client adds (`<skill-context>`,
+/// `<system-reminder>`, a slash command line) are not a title.
 fn turn_title(prompt: &str, file_count: usize) -> String {
-    let first_line = prompt.lines().map(str::trim).find(|l| !l.is_empty());
+    let spoken = ax_usage::spoken_text(prompt);
+    let first_line = spoken
+        .lines()
+        .chain(prompt.lines())
+        .map(str::trim)
+        .find(|l| !l.is_empty());
     match first_line {
         Some(line) => clip(line, TITLE_CHARS),
         None => format!("Agent turn changed {file_count} file(s)"),
@@ -600,6 +610,7 @@ fn file_change_lines(root: &Path, since: Option<&str>, files: &[String]) -> Vec<
 }
 
 fn turn_body(
+    chat: (&str, &str),
     prompt: &str,
     files: &[String],
     commits: &[Commit],
@@ -617,6 +628,13 @@ fn turn_body(
         if files.len() > shown.len() {
             body.push_str(&format!(" (+{} more)", files.len() - shown.len()));
         }
+    }
+    // Where the whole exchange is: the chat and its transcript.
+    let (conversation, turn) = chat;
+    if !conversation.is_empty() {
+        body.push_str(&format!(
+            "\n\nChat: {conversation}, turn {turn} (transcript: ax durable read --session {conversation})"
+        ));
     }
     if !commits.is_empty() {
         body.push_str("\n\nCommits:");
@@ -1314,16 +1332,29 @@ mod tests {
     }
 
     #[test]
-    fn prompt_is_cut_to_300_characters_and_title_to_80() {
+    fn prompt_is_cut_to_4000_characters_and_title_to_80() {
         let dir = repo();
         let root = dir.path();
-        let prompt = "word ".repeat(100);
+        let prompt = "word ".repeat(1000);
         start_turn(root, &input(&prompt, Some("g1"))).unwrap();
         write(root, "src/a.rs", "fn a() { 1 }\n");
         let record = turn_record(root, "conv-1", None).unwrap();
         assert_eq!(record.title.chars().count(), 80);
-        assert!(record.body.contains(&prompt[..300]));
-        assert!(!record.body.contains(&prompt[..301]));
+        assert!(record.body.contains(&prompt[..4000]));
+        assert!(!record.body.contains(&prompt[..4001]));
+    }
+
+    #[test]
+    fn a_turn_is_titled_by_what_the_person_wrote_and_names_its_chat() {
+        let dir = repo();
+        let root = dir.path();
+        let prompt = "<skill-context name=\"deploy\">\nHow to deploy\n</skill-context>\nShip the release notes";
+        start_turn(root, &input(prompt, Some("g1"))).unwrap();
+        write(root, "src/a.rs", "fn a() { 1 }\n");
+        let record = turn_record(root, "conv-1", None).unwrap();
+        assert_eq!(record.title, "Ship the release notes");
+        assert!(record.body.contains("Chat: conv-1, turn "), "{}", record.body);
+        assert!(record.body.contains("ax durable read --session conv-1"), "{}", record.body);
     }
 
     #[test]

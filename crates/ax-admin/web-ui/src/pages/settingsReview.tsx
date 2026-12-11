@@ -8,6 +8,7 @@ import {
 import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
+import Code from '../components/Code';
 
 export const REVIEW_SECTION = 'policy-review';
 
@@ -102,12 +103,12 @@ export function ReviewPanel() {
               {item.current !== null && (
                 <div>
                   <h3 className="stg-sub">Active now</h3>
-                  <pre className="stg-review-text" data-testid="review-current" tabIndex={0}>{item.current}</pre>
+                  <Code className="stg-review-text" data-testid="review-current" tabIndex={0} text={item.current} language="markdown" />
                 </div>
               )}
               <div>
                 <h3 className="stg-sub">Received</h3>
-                <pre className="stg-review-text" data-testid="review-incoming" tabIndex={0}>{item.incoming}</pre>
+                <Code className="stg-review-text" data-testid="review-incoming" tabIndex={0} text={item.incoming} language="markdown" />
               </div>
             </div>
             <div className="acc-actions">

@@ -212,7 +212,7 @@ An `ax` you built yourself has no fixed hash and downloads nothing: build the in
 
 ### What ax-admin leaves in Ax
 
-`ax-admin` watches Ax; it does not add to what it watches. Opening it, signing in, leaving a page open, and refreshing a dashboard write nothing to the call log on the **Logging** page, the session index, transcripts or telemetry of the environment. Each request carries the header `x-ax-event-source: observer`, and the server leaves that client's read-only calls out of its activity storage.
+`ax-admin` watches Ax; it does not add to what it watches. Opening it, signing in, leaving a page open, and refreshing a dashboard write nothing to the call log on the **Logging** page, the session index, transcripts or telemetry of the environment. The Usage page does have the server read the agent transcripts into its usage database, which is how model use gets there; that is the agents' use, not a record of the visit. Each request carries the header `x-ax-event-source: observer`, and the server leaves that client's read-only calls out of its activity storage.
 
 An operation you start from `ax-admin` (sync, rebuild, reload policy, saving a memory, rule, setting or budget) is Ax activity: it appears once, as that tool call, exactly as it would for an agent. Security audit rows (access, API keys, sign-ins) are written as before.
 
@@ -277,11 +277,11 @@ The **Connections** button in the title bar is always visible. It lists the save
 
 ![The Connections panel with saved environments](/screenshots/ax-admin-connections.png)
 
-The Logging page shows what the environment was asked, never the content:
+The Logging page lists what the environment was asked. The list itself holds no arguments and no answers; opening one call shows what was sent and the start of the answer, with secrets masked:
 
 ![The MCP call log of an environment](/screenshots/ax-admin-logging.png)
 
-ax-admin's own reads (its pages polling the environment) are not listed: a read that ax-admin makes with an admin key writes no call row, no session event and no verbose-log line. Its changes are listed. See [Management tools over remote MCP](/reference/mcp-server/#management-tools-over-remote-mcp).
+ax-admin's own reads (its pages polling the environment) are not listed: a read that ax-admin makes with an admin key writes no call row, no session event and no verbose-log line. Its changes are listed with the tag **internal** and count in no token, cost or savings total. See [Management tools over remote MCP](/reference/mcp-server/#management-tools-over-remote-mcp).
 
 The list reloads every 15 seconds. A call that arrives while you look has a highlight sweep its text once from left to right; with reduced motion its tool name shows in the accent color for a moment instead.
 
@@ -316,7 +316,7 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Overview | `ax_status` | One card per pillar with live numbers and a link onwards; ask the memory a question straight from it |
 | Policy | Rules | `ax_rules` | Every rule with level, scope and state; filters; the full text; which rules match a prompt |
 | | Skills | `ax_skill` | Every skill with its text, without typing a name (needs an Ax that lists skills) |
-| | Agents | `ax_agents` | Every agent definition with its model, tools and state, and whether its file in `.claude/agents` is written or in conflict; files found there that Ax does not manage (Pro mode) |
+| | Agents | `ax_agents` | Every agent definition with its model, tools and state, and whether its file in `.claude/agents` is written or in conflict; agent files on the server's computer that policy does not hold, with **Import agents** (Pro mode) |
 | | Specs & plans | `ax_specs` (admin) | Every registered spec with its state (approved, waiting for approval, never approved), the text of any revision, what changed since the approved one, and the revision history. A spec's plans are rows under it in the list: collapse or expand them with the chevron (or the left and right arrow keys), find one by typing its name in the filter, and open one to read it and its own revision history at its own address. Plans are read here, not edited or approved. In Pro mode: edit as a new draft, approve a revision, and **Import project plans** from the project's agent plan folders |
 | | Capture | `ax_policy_capture` | Turn a sentence such as "Always …" into a rule; saving needs write access |
 | Orchestration | Overview | `ax_orchestration` (admin), module on | Whether runs can execute here (module, orchestration service, vendor runtimes, kill switch), the health model, and the run figures: running, queued, waiting for approval, blocked, failures, cost and the next scheduled runs |
@@ -335,15 +335,15 @@ The sidebar follows the Command Center (`ax web`): first what you manage (policy
 | | Files | `ax_files` (admin) | The indexed files as a tree, with language, size, symbols and parse problems per file |
 | Reference | Vault | `ax_memory_manage`, `ax_recall`, `ax_history`, `ax_remember` | The memories kept on purpose, newest first, each with the icon and name of its kind. **Scope** switches to the records ax writes by itself (turns, graph changes, file changes) or to everything; the kind menu lists every kind with its count, next to filters by text and on/off, and a memory opens with its full text; a memory names the session it was stored in, with jumps to that session, to its other memories and to its calls; with write access switch off, edit, forget and add; **Ask by meaning** finds memories that answer a question; an open memory shows "Context per recall": its tokens split into title, text, tags and files |
 | | Sessions | `ax_sessions` (admin), else `ax_session`, `ax_durable` | With the admin grant: every agent session of the project with its objective, agent, model, decisions, open questions, files and the memories it left behind. A session opens with "Context from ax": the tokens ax put into the agent's context, as a total, one stacked bar and a row per part (policy, code graph, memory, session notes, cache reads, specs, other) that opens to its tools; turns and list rows carry the same count as a badge. A session also shows its own rows of the call log, with a jump to the Call log and to its memories in the Vault. Without it: this connection's own working context |
-| Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool, session or failures, a compact table per tool; a call of a known session opens with "Context at this call": what ax had put into that session's context up to and including the call, split the way a session's "Context from ax" is, with the part and the tool of the call marked and opened; a call opens with its savings and with jumps to its session and to that session's memories |
+| Activity | Call log | `ax_logs` (admin) | MCP calls handled for this project: time, tool, result, duration, tokens and characters sent, tokens saved and file reads avoided; filter by tool, session or failures, a compact table per tool; a call of a known session opens with "Context at this call": what ax had put into that session's context up to and including the call, split the way a session's "Context from ax" is, with the part and the tool of the call marked and opened; a call opens with what was sent to ax and what ax answered (colour-highlighted, secrets masked), its savings and jumps to its session and to that session's memories; a call an ax part made itself (ax-admin, `ax_sync`, `ax_offline` and the other upkeep tools) carries the tag **internal** and counts in no total |
 | | Stats | `ax_status`, `ax_cache_status` | Index size, languages, symbol and link kinds, freshness, unresolved references and cache counts, on one screen |
-| | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | One-screen dashboard: savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date spend (from twice the budget the ring shows the multiple, such as 12x, and the amount over), and in Pro mode an Edit budget form (amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation, plus Reset and Undo reset, which restart or restore budget counting with `action: "reset"` after a confirmation and delete nothing; tokens and cost for this month (model calls, tokens split by input, output, cache read and cache write, and cost per model) with the latest Pi session below it when there is one; the busiest tools; and savings advice that names the tool called, what to use instead, one sentence of advice and the avoidable tokens |
+| | Usage | `ax_logs`, `ax_cost`, `ax_tool_economics`, `ax_budget`, `ax_optimization_advice` (admin) | Dashboard (one screen on a tall window, a scrolling page on a laptop): savings figures for a chosen period (last 100 or 500 calls, today, 7 days) with the exact time span; a chart of saved and sent tokens per time slice with axes, a tooltip per bar and the running total; savings per tool (calls, sent, without ax, saved, % saved); the best call, average and median saving; the budget with month-to-date spend (from twice the budget the ring shows the multiple, such as 12x, and the amount over), and in Pro mode an Edit budget form (amount, currency, dollar rate, working days, on or off) that calls `ax_budget` `action: "set"` after a confirmation, plus Reset and Undo reset, which restart or restore budget counting with `action: "reset"` after a confirmation and delete nothing; what this project saved this month in tokens and in money (at the input price of the reference model), with the number of graph calls, and a sentence that says why when it is 0; tokens and cost for this month (model calls, tokens split by input, output, cache read and cache write, and cost per model) with the latest Pi session below it when there is one, the transcript folders that use was read from (agent, path, found or not, transcripts in it) and an **Import now** button; the busiest tools; and savings advice that names the tool called, what to use instead, one sentence of advice and the avoidable tokens |
 | System | Index & sync | `ax_sync`, `ax_index`, `ax_policy_index`, `ax_files` with `action: "exclusions"` (admin) | Sync, rebuild the index, reload policy, with the outcome of each run. Each one asks first and names the environment. The card Excluded from the index shows the folders that are always skipped, your `exclude` patterns with the file that sets them (`ax.json` or `~/.ax/config.json`), whether git ignore applies and which ignore files it reads, and the dot folders that are indexed anyway |
 | | Offline & recovery | `ax_offline` (admin) | The offline event spool of the project (memory an agent wrote while ax could not be reached). State: pending, processing, conflicts, rejected and synced counts, the oldest pending event, storage against its limit, snapshot age and the project. Imports: the last try and the last success, outcome, duration, trigger, how many failed in a row and the last error, and which triggers are on. Recovery: **Sync now**, **Validate**, **Prune acknowledged** (asks first, names how many) and **Export diagnostics** (a JSON file without payloads or credentials). Events: one tab per folder with filters by type, status, agent, session, turn, spec, plan, step and project; a row opens the event with its reason in plain words, its receipt and its payload (withheld when it holds a credential). Conflicts and rejected events can be retried or dismissed with a note; a delete is applied only on the server machine with the `ax offline resolve … --apply --yes` command the page shows. Decisions lists the audit trail; Doctor names problems. Clients shows the last state each uploading client reported and how old it is: a number nobody reported reads UNKNOWN, never 0. Settings edits the `"offline"` section of the project's `ax.json` and says which keys the user file also sets. Pro mode |
 | | Settings | `ax_settings` (admin), `ax_access` | Project settings on the server: agent output, review language, ship and PR provider. Access: users and roles, clients and tokens, replication nodes, API keys and browser sign-ins. The entry an IDE needs to connect. And the theme, accent color and experience mode of this browser |
 | | Tools | always | Every tool the server offers, with a form built from its input schema |
 
-The Orchestration group belongs to the optional module [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp) and appears, in Pro mode, only while that module is on (Settings > Optional modules). Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the access level of the active connection: read, write or admin. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
+The Orchestration group belongs to the optional module [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp) and appears, in Pro mode, only while that module is on (Settings > Optional modules). Pages marked admin appear only when the connection has the admin grant. The status line at the bottom shows the version of the connected Ax server, the version of AX Admin itself (`AX Admin 2026.7.0`), the number of tools, and the access level of the active connection: read, write or admin. The two versions differ when the server and AX Admin were not updated together. Old addresses such as `#/environment/logs` and `#/code/index` still open the right page.
 
 ### Every page in a picture
 
@@ -437,6 +437,8 @@ Files:
 
 ![ax-admin Files: the indexed files as a tree with details per file](/screenshots/ax-admin-page-code-files.png)
 
+A long list never has pages to turn. The Call log, the Vault, Sessions and every table (runs, events, audit trail) show their newest rows first and read the next ones when the end of the list is scrolled into view; **Show more** at the end does the same from the keyboard, and a read that failed stays visible with **Try again**. The Files page reads the whole file list in one call (`ax_files` with `action: "table"`) and draws only the rows on screen, so a project of more than ten thousand files opens at once, also with every folder open.
+
 **Reference**
 
 Vault:
@@ -453,6 +455,8 @@ Call log:
 
 ![ax-admin Call log with an open call](/screenshots/ax-admin-page-activity-logs.png)
 
+![An open call: what was sent to ax and what it answered, secrets masked](/screenshots/ax-admin-detail-call-exchange.png)
+
 Stats:
 
 ![ax-admin Stats: index size, languages, symbol and link kinds](/screenshots/ax-admin-page-activity-stats.png)
@@ -460,6 +464,12 @@ Stats:
 Usage:
 
 ![ax-admin Usage: savings, budget, tokens and cost](/screenshots/ax-admin-page-activity-usage.png)
+
+Tokens and cost come from the transcripts of Claude Code and Cursor on the machine that runs Ax. The page reads them by itself, at most once per 5 minutes; no `ax costs` run is needed. Under the figures the card lists every folder it looked in and what it found there, so an empty card says why: the folder is missing, it holds no transcripts, or the agent in use is one Ax does not read. **Import now** reads the folders at once. Set `CLAUDE_CONFIG_DIR` for the server when Claude Code keeps its files somewhere other than `~/.claude`.
+
+![ax-admin Usage: tokens and cost with the transcript folders they were read from, and this month's savings](/screenshots/ax-admin-detail-usage-cost.png)
+
+Savings are counted for graph answers that replace reading files (`ax_explore`, `ax_node`, `ax_search`, `ax_context` and their command-line twins). A project whose agent only calls `ax_preflight` shows 0 saved, and the **Savings detail** card says so with the calls it did see.
 
 **System**
 
@@ -503,21 +513,65 @@ A page with a list and a detail (Rules, Skills, Specs & plans, Vault, Sessions, 
 
 ### Rules and skills
 
-Rules and Skills are a list with a detail pane. Filter by text, level, on/off and scope; the selected item is part of the address (`#/shared/skills/startup`), so it can be bookmarked. With the admin grant (`ax_policy_manage`) each item has an on/off switch, and **Edit**, **Delete** and **New rule** / **New skill** change the project's policy directly: level, triggers, file patterns, tags, priority, "always applied" and the Markdown text. Agents get the change on their next turn. Only project-scope items can be changed from here; company and private policy stay as they are.
+Rules and Skills are a list with a detail pane. Filter by text, level, on/off and scope; the selected item is part of the address (`#/shared/skills/startup`), so it can be bookmarked. With the admin grant (`ax_policy_manage`) each item has an on/off switch, and **Edit**, **Delete** and **New rule** / **New skill** change the project's policy directly: level, triggers, file patterns, tags, priority, "always applied" and the Markdown text. Agents get the change on their next turn. Items of the project scope can always be changed from here.
 
-A text can name a related rule or skill as `[[name]]` (or `[[skills/name]]`, `[[name|shown text]]`). The detail pane and the editor preview show it as a link that opens that item; a name that matches nothing is shown muted. **Link** on a project item opens a list of every other rule and skill: pick one and both get a `- [[…]]` line under `## Related`, so each links to the other. A company or private item is read-only, so only the open item gets the link.
+Company, workspace and private items can be changed from the same page when the connection may change [global policy](/guides/global-policy/): a connection with the admin grant, which counts as an owner, on a server with a current Ax. The detail then shows which scope the item is in and how far a change reaches, the editor shows the scope as a fixed field, and saving, switching off or deleting such an item asks first, because the change applies to more than this project. A new item can be given one of those scopes in the editor. An item is never moved between scopes, and an item that comes from a configured policy root stays read-only. Without that right the detail says why the item cannot be changed here. Each change outside the project scope is written to the audit log as `policy_scope.rule_saved`, `policy_scope.skill_disabled` and so on, with who made it and never the text.
+
+![The Rules page with the editor open on a rule of the private user scope: the scope field is fixed and a note says how far the change reaches](/screenshots/ax-admin-detail-rule-private-edit.png)
+
+#### Right click a row
+
+A right click on a row of Rules, Skills or Agents opens a menu for that row: **Open**, **Edit**, **Enable** or **Disable**, **Duplicate**, **Link to…** (rules and skills), **Select**, **Copy name**, **Copy link**, **Copy text** and **Delete**. The menu holds what the buttons of the detail do, so nothing is only in the menu. An entry that does not apply stays in the menu, greyed out, with the reason under it: a connection without the admin grant sees why it cannot edit, and a company item sees why it cannot be linked.
+
+On the keyboard, move to a row and press <kbd>Shift</kbd>+<kbd>F10</kbd> or the menu key. The arrow keys, <kbd>Home</kbd> and <kbd>End</kbd> move through the entries, a letter jumps to the next entry that starts with it, <kbd>Enter</kbd> chooses and <kbd>Esc</kbd> closes; the focus goes back to the row. **Duplicate** opens the editor with a copy under a new name, and stores nothing until you save.
+
+![The Rules page with the right-click menu open on a rule: open, edit, disable, duplicate, link, select, the three copy entries and delete](/screenshots/ax-admin-detail-rule-menu.png)
+
+A text can name a related rule or skill as `[[name]]` (or `[[skills/name]]`, `[[name|shown text]]`). The detail pane and the editor preview show it as a link that opens that item; a name that matches nothing is shown muted. **Link** on a project item opens a list of every other rule and skill: pick one and both get a `- [[…]]` line under `## Related`, so each links to the other. **Link** is offered on project items only, as it writes to both items.
 
 ### Agents
 
 Agents is a page in the Policy group, after Skills. An agent definition is policy like a rule or a skill: a file in `.agents/agents/` with a name, a description, a model, tools and instructions. The page is a list with a detail pane, filtered by text and on/off, and the open agent is part of the address (`#/shared/agents/spec-validator`).
 
-With the admin grant (`ax_policy_manage`) each agent has an on/off switch, and **New agent**, **Edit** and **Delete** change the project's policy directly. Delete and switching off ask first; switching off waits for the answer and says when it is refused. An agent that is on is also written to `.claude/agents/<name>.md`, where Claude Code reads it; switching it off or deleting it removes that file again. Ax only touches a file there that it wrote itself and that was not changed since. When another file has that name, the row shows an **IDE file conflict** badge, the detail names the path, and the file is left alone.
+With the admin grant (`ax_policy_manage`) each agent has an on/off switch, and **New agent**, **Edit** and **Delete** change the project's policy directly. Delete and switching off ask first; switching off waits for the answer and says when it is refused. A right click on an agent, or <kbd>Shift</kbd>+<kbd>F10</kbd> on its row, opens the same kind of [menu](#right-click-a-row) as on Rules and Skills: open, edit, enable or disable, duplicate (with orchestration on), the copy entries and delete. Agents exist in the project scope only, so there is no other scope to change here. An agent that is on is also written to `.claude/agents/<name>.md`, where Claude Code reads it; switching it off or deleting it removes that file again. Ax only touches a file there that it wrote itself and that was not changed since. When another file has that name, the row shows an **IDE file conflict** badge, the detail names the path, and the file is left alone.
+
+![The Agents page with the right-click menu open on an agent](/screenshots/ax-admin-detail-agent-menu.png)
 
 The detail has five tabs. **Definition** shows the text; **Show source** shows the fields and the text together (the fields need the admin grant). **Run**, **Schedules**, **History** and **Logs** belong to [agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp): what the agent runs with and its latest run (**Run** asks for the prompt first), its schedules (edit, pause, run now, delete), its stored versions, and its runs with their output. They need a key with the admin grant. While orchestration is off they say so and make no call; the Definition tab works either way. This is the only Agents page: the old address `#/agents/list` opens it.
 
 With orchestration on, **From a template** installs one of the templates (disabled), and **Global agents** lists the machine's global agents. A global agent can be read and run from here; it is changed on the machine (`ax agent …`), so it offers no edit.
 
-Files in `.claude/agents` that no agent is named after are listed under **Found in the IDE folder**. **Import** copies one into policy and makes Ax its owner; nothing is imported without that action. Policy files Ax could not use (a file that cannot be read, one changed both in the database and on disk, a symbolic link) are listed under **Files Ax could not use**, each with the reason. When a delete leaves a file in place, the message names it. On a server that does not offer `ax_agents` yet, the page says it needs a newer Ax.
+#### Import agents you already have
+
+Ax looks for agent files that policy does not hold yet every time the page reads the list. It looks in:
+
+| Folder | What happens on import |
+|---|---|
+| `.claude/agents/<name>.md` in the project | Ax becomes the owner of the file; the file is not changed |
+| `.claude/agents` in the project, in a subfolder or under a name Ax cannot use (`Code_Reviewer.md`, or a `name:` with capitals or spaces) | The agent gets a usable name (`code-reviewer`) and the file moves to `.claude/agents/<name>.md`, so Claude Code does not see it twice |
+| `~/.claude/agents` of the user the server runs as | Copied into the project's policy; the file stays |
+| `.cursor/agents`, `.github/agents`, `.codex/agents`, `.gemini/agents`, `.opencode/agents`, `.kiro/agents`, `.qwen/agents` in the project | Copied into the project's policy; the file stays |
+
+When there is something to import, a note above the list says how many files Ax found, and **Import agents** in the page header shows the number. The dialog lists every file by folder, with the name the agent gets and what the import does to the file. **Import** brings in one file, **Import all** every file that can be imported, and **Look again** reads the folders once more. Nothing is imported without one of those actions.
+
+![The Import agents dialog: files found in the project, the user folder and another client's folder](/screenshots/ax-admin-agents-import.png)
+
+A file whose name policy already has for another agent is marked **name taken**. **Import as `<name>-2`** keeps both; **Replace** stores the file as a new version of the existing agent. A file that cannot be read as text is listed with the reason and has no import button. A file without frontmatter or without a description is still imported: the name comes from the file name and the description from the first line of the text. An imported agent keeps where it came from in `importedFrom`, and a file that was imported once is not offered again. Symbolic links are never followed, and only Markdown files (`.md`) are read.
+
+On a server older than this feature the page shows the files in `.claude/agents` that no agent is named after under **Found in the IDE folder**, each with an **Import** button. Policy files Ax could not use (a file that cannot be read, one changed both in the database and on disk, a symbolic link) are listed under **Files Ax could not use**, each with the reason. When a delete leaves a file in place, the message names it. On a server that does not offer `ax_agents` yet, the page says it needs a newer Ax.
+
+### Editors
+
+Every editor uses the same form layout. A field has its label above it, the control, and one line of help below it that says what the value does and what an empty field means. An error appears under the field it belongs to.
+
+- A list (triggers, file patterns, tags, tools, hosts, fallbacks) is a row of tags. Type a value and press Enter or a comma to add it; Backspace in the empty field removes the last one, and each tag has its own remove button. Pasted text is split on commas and line breaks.
+- A number carries its unit (seconds, USD, days) inside the field, and the placeholder shows what applies when it is left empty.
+- A switch or a check box is a row with a name and a sentence that says what it does.
+- The footer stays in view. On the left it says **Unsaved changes** or **No changes**, or names what stops the save; **Cancel** and **Save** are on the right.
+
+![ax-admin: the agent editor on its Context section, with tag fields, help lines and the footer](/screenshots/ax-admin-detail-agent-editor.png)
+
+![ax-admin: the rule editor with level, triggers, file patterns and tags above the Markdown text](/screenshots/ax-admin-detail-rule-editor.png)
 
 ### Select several rows
 
@@ -558,11 +612,19 @@ The interface is dark by default. Under **Settings → This browser** you choose
 
 ### Accent color
 
-The accent is lime by default. Under the gear icon or **Settings → This browser** you choose one of six: Lime, VS Code blue, Cursor frost (in the style of Cursor's dark theme), or one of three greys with a small tint: Graphite, Steel and Sand. The whole interface follows at once, including the connect screen, the dot grid and the Ax mark. The colors for ok, warning, error and information do not change.
+The accent is lime by default. Under the gear icon or **Settings → This browser** you choose one of seven: Lime, VS Code blue, Cursor frost (in the style of Cursor's dark theme), one of three greys with a small tint (Graphite, Steel and Sand), or Multi color. The whole interface follows at once, including the connect screen, the dot grid and the Ax mark. The colors for ok, warning, error and information do not change.
+
+**Multi color** gives every navigation group its own color: Overview lime, Policy violet, Orchestration orange, Code cyan, Reference pink, Activity yellow and System blue. The sidebar shows each group in its color, and the page you open takes the color of its group, so the color tells you where you are. Each color meets the same contrast thresholds as the single accents, in the dark and the light theme.
+
+![ax-admin with the Multi color accent: each group of the sidebar in its own color](/screenshots/ax-admin-detail-accent-multi.png)
 
 The choice is remembered in this browser, for every environment you open in it. Another browser or another machine starts on lime.
 
 When you place the cursor in a text box, a light in the accent color goes once around its border; after that the box shows its normal focus look. With reduced motion switched on in your system, there is no light.
+
+### Navigation icons
+
+A navigation item plays its icon once when you click it: the gear turns, the rocket lifts off, a chart rises. With reduced motion switched on in your system, the icon stays still.
 
 ### Working like an application
 
@@ -587,6 +649,7 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Ship | Target branch, test runner, index scope |
 | PR provider | Azure DevOps or GitHub, and the Azure DevOps organization, project, repository and token variable |
 | Policy | Policy sync, review required, the default storage for new rules and skills, and the name of the rules folder |
+| Neural Intelligence | Switch the parts of Neural Intelligence on or off for the project: feedback collection, prediction (and how sure a prediction must be before it is shown), the statistical graph, and semantic search. Kept in the project's `ax.json`; the Status section shows the state that applies |
 | Optional modules | Agent orchestration: the master switch and its machine settings (automatic start, maximum concurrent runs, default runtime, timeout, turn limit and cost limits), and what a project restricts. Machine rows are marked **whole machine**. Switching it off asks first. The **Orchestration** group (Overview, Schedules, Workflows, Runs, Events, Workers, Vendors, Budgets and Audit trail; see [Agent orchestration](/guides/agent-orchestration/#ax-admin-and-remote-mcp)) and the run tabs of Policy > Agents appear only while it is on |
 | Review | Rules and skills received from a replication Primary or a policy pack: see both versions, approve or reject |
 | Policy pack | Export and import the policy pack of the project, and create or restore a zip package of rules and skills |
@@ -601,7 +664,9 @@ The **Settings** page changes the settings of the project on the server. They ap
 | Replication | This node: set up as Primary or Replica, start, stop, credential, remove. Trusted nodes: block, allow re-enrollment, remove |
 | API keys | The server's API keys for this project: create, change access, remove |
 | Connect an IDE | The MCP address of this project and the entry to copy for Cursor, VS Code, Claude Code and the Ax proxy |
-| This browser | The theme, the accent color and the experience mode. All three are kept in the browser; nothing is sent to the server |
+| This browser | The theme, the accent color (one of six, or **Multi color**, which gives every navigation group its own colour) and the experience mode. All three are kept in the browser; nothing is sent to the server |
+
+![Settings, Neural Intelligence: each part with its own switch and the key it sets](/screenshots/ax-admin-settings-neural.png)
 
 An edited row is marked as modified and a bar shows how many changes are unsaved. **Save changes** sends them in one call. If the server refuses a value, nothing is saved and the row says why. **Discard** drops the edits, and the arrow on a row sets it back to its default. Leaving the page with unsaved changes asks first; choosing **Leave** drops them.
 
@@ -674,8 +739,11 @@ Member passwords and passkeys belong to the login of the Command Center of a ful
 
 **Settings → Sign-ins** appears when the server runs the built-in sign-in and the connection has the admin grant (an API key, or a subject of an external provider). It lists the browser sign-ins for this project: the name the client gave itself, the request ID, the access it asks for, its state and when it expires. The list refreshes on its own.
 
+![Settings, Sign-ins: an empty list, the address a client signs in at and the note that ax-admin reaches the server at another address](/screenshots/ax-admin-detail-sign-ins.png)
+
 - A person who connects with the browser sign-in sees a request ID on the page that waits. **Approve** asks first and names that ID: approve only when it is the one the person reads to you. The client name is what the program calls itself; the server does not check it.
 - **Deny** refuses a waiting sign-in. **Revoke** ends an approved one: the client is refused from its next request. **Remove** deletes a denied, revoked or expired one from the list.
+- Under the list stands the address a client signs in at: the `public_url` of the server with the project. A browser sign-in starts only there, over HTTPS. When `ax-admin` reaches the server at another address, such as `http://127.0.0.1:7081` on the same computer, the page says so: a client that connects to that address cannot sign in with a browser, and when the public address does not lead to this server the list stays empty. Give that client an API key, or set `public_url` to the HTTPS address of a tunnel or proxy in front of the server; see [Remote MCP](/guides/remote-mcp/#configure-the-server).
 - A sign-in gives read or read & write access, never the admin grant. A sign-in of another project is not shown and cannot be decided from this connection.
 - Each decision is written to the audit log of the server, with the key that made it.
 

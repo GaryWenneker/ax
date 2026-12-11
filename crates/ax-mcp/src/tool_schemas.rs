@@ -242,13 +242,14 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "limit": { "type": "number", "description": "Rows per page (default 100, maximum 500)" },
                     "before": { "type": "number", "description": "Continue after an earlier page: pass its nextBefore" },
                     "tool": { "type": "string", "description": "Only calls of this tool, for example ax_explore" },
-                    "fromSession": { "type": "string", "description": "Only calls of this session: an id from ax_sessions or a row's sessionId" }
+                    "fromSession": { "type": "string", "description": "Only calls of this session: an id from ax_sessions or a row's sessionId" },
+                    "callId": { "type": "integer", "description": "One call by its id, with what the caller sent and what ax answered (secrets masked). A page of the log carries no bodies." }
                 }
             }
         }),
         json!({
             "name": "ax_policy_manage",
-            "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill, ax_agents and ax_preflight. For kind agent: an enabled agent is also written to .claude/agents/<name>.md when that file is absent or was written by Ax, and import (id) takes over a file found there.",
+            "description": "Manage this project's own rules, skills and agents: get one (frontmatter + body), save (create or replace), set_enabled, or delete. Project scope only: other scopes, rootId and external sources are refused. The change is visible to the next ax_rules, ax_skill, ax_agents and ax_preflight. For kind agent: an enabled agent is also written to .claude/agents/<name>.md when that file is absent or was written by Ax, and import (id) takes over a file found there. import with source and path (from ax_agents found) brings in an agent file from the project's or the user's Claude Code folder or from another client's agent folder: a file outside .claude/agents is copied, one inside it moves to .claude/agents/<name>.md.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -256,6 +257,10 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "kind": { "type": "string", "enum": ["rule", "skill", "agent"] },
                     "id": { "type": "string", "description": "Rule id, skill name or agent name (get, set_enabled, delete, import)" },
                     "enabled": { "type": "boolean", "description": "New state (set_enabled)" },
+                    "source": { "type": "string", "description": "import, kind agent: the source of a found file (project, user or a client id), with path" },
+                    "path": { "type": "string", "description": "import, kind agent: the path of a found file, as ax_agents found gives it" },
+                    "name": { "type": "string", "description": "import with path: the agent's name in policy, when the name from the file is taken or unwanted" },
+                    "replace": { "type": "boolean", "description": "import with path: replace the stored agent of this name (a new version of it)" },
                     "create": { "type": "boolean", "description": "save, kind agent: a new agent; refused with exists when the id is taken. Not with basedOn." },
                     "basedOn": { "type": "integer", "description": "save, kind agent: the version you read (get returns it as version). A save is refused with conflict when another version is stored." },
                     "item": {
@@ -295,7 +300,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_agents",
-            "description": "Agent definitions of this project (policy, next to rules and skills). Without name: every agent (name, description, model, tools, enabled, and whether .claude/agents/<name>.md is written, absent or in conflict) and the files in .claude/agents that Ax does not manage. With name: that agent with its body. Read-only; change agents with ax_policy_manage kind=agent.",
+            "description": "Agent definitions of this project (policy, next to rules and skills). Without name: every agent (name, description, model, tools, enabled, and whether .claude/agents/<name>.md is written, absent or in conflict) the files in .claude/agents that Ax does not manage, and found: agent files in the Claude Code folders of the project and the user and in other clients' agent folders that policy does not hold (source, path, the name it would get, state new, conflict or unreadable). With name: that agent with its body. Read-only; change agents with ax_policy_manage kind=agent.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "name": { "type": "string", "description": "Agent to load; omit to list all agents" } }
@@ -429,7 +434,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                 }
             }
         }),
-        json!({ "name": "ax_files", "description": "Project file listing; action=exclusions lists what the index scan leaves out (built-in folders, ax.json exclude, git ignore files)", "inputSchema": { "type": "object", "properties": { "action": { "type": "string", "enum": ["list", "exclusions"], "description": "list (default): indexed files; exclusions: folders and patterns excluded from the index" } } } }),
+        json!({ "name": "ax_files", "description": "Project file listing; action=table returns every file as one compact table; action=exclusions lists what the index scan leaves out (built-in folders, ax.json exclude, git ignore files)", "inputSchema": { "type": "object", "properties": { "action": { "type": "string", "enum": ["list", "table", "exclusions"], "description": "list (default): indexed files; table: all files in one structured answer (folders and languages named once, rows refer to them by position), for a page that shows the whole list; exclusions: folders and patterns excluded from the index" } } } }),
         json!({ "name": "ax_context", "description": "Build task context", "inputSchema": { "type": "object", "properties": { "task": { "type": "string" } }, "required": ["task"] } }),
         json!({
             "name": "ax_durable",
@@ -629,15 +634,19 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_history",
-            "description": "When did I change X? Dated agent turns (prompt, outcome, files, commits) and git commits that touched a file, symbol, or topic, newest first. Pass depth=archive for old graph changes, logs, and demoted turns (CLI: ax history --depth archive). Preflight does not contain those hits. Pass id for one turn's full outcome.",
+            "description": "When did I change X? Dated agent turns and git commits for a file, symbol, or topic, newest first. depth=archive adds old graph changes, logs, and demoted turns; preflight does not contain those. id gives one turn in full. conversations=true searches every session's requests and answers.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "File path, symbol name, or topic" },
                     "since": { "type": "string", "description": "YYYY-MM-DD" },
+                    "until": { "type": "string", "description": "YYYY-MM-DD" },
+                    "conversations": { "type": "boolean" },
+                    "fromSession": { "type": "string" },
+                    "kind": { "type": "string", "description": "user, assistant" },
                     "limit": { "type": "number" },
-                    "id": { "type": "string", "description": "Turn memory id from an earlier listing" },
-                    "depth": { "type": "string", "enum": ["hot", "archive", "backup"], "description": "archive searches the permanent engram tier; backup searches zstd JSONL snapshots. CLI: --depth" }
+                    "id": { "type": "string", "description": "Turn id" },
+                    "depth": { "type": "string", "enum": ["hot", "archive", "backup"] }
                 }
             }
         }),
@@ -653,8 +662,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_cost",
-            "description": "Estimated model cost, using the existing Ax price catalog. usage: this month's model calls, tokens and cost per model, from the agent sessions recorded on this machine. report: one recorded Pi session. Unknown rates stay unknown.",
-            "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" } } }
+            "description": "Estimated model cost. usage: this month's model use and cost. import: folders read; import=true reads transcripts now. savings: this project's graph savings this month. report: one Pi session.",
+            "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" }, "import": { "type": "boolean" } } }
         }),
         json!({
             "name": "ax_recall",

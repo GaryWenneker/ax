@@ -582,6 +582,34 @@ pub async fn recall_explicit(
     let limit = request.limit.max(1);
     let named = request.id.as_deref().is_some_and(|id| !id.is_empty())
         || request.cue.as_deref().is_some_and(|cue| !cue.is_empty());
+    if !named
+        && request.query.trim().is_empty()
+        && filter.session.is_none()
+        && filter.turn.is_none()
+    {
+        // No query and no session: a file names what to list.
+        let Some(file) = filter.file.as_deref().filter(|f| !f.trim().is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let rows = store::memories_with_file(pool, file, (limit * 20).max(200)).await?;
+        let mut matches: Vec<MemoryMatch> = rows
+            .into_iter()
+            .map(|memory| MemoryMatch {
+                memory,
+                score: 1.0,
+                why: None,
+            })
+            .collect();
+        // Without a kind, the turns that changed the file: the history of a file.
+        let rest = crate::types::MemoryFilter {
+            file: None,
+            kind: filter.kind.clone().or_else(|| Some("turn".into())),
+            ..filter.clone()
+        };
+        store::apply_memory_filter(pool, &mut matches, &rest).await?;
+        matches.truncate(limit);
+        return Ok(matches);
+    }
     if !named && request.query.trim().is_empty() {
         let rows = store::memories_of(
             pool,
@@ -608,8 +636,52 @@ pub async fn recall_explicit(
         store::apply_memory_filter(pool, &mut matches, &rest).await?;
         return Ok(matches);
     }
-    let mut matches = search(pool, request).await?;
+    // A period or a file narrows a ranking: rank many more first so that the
+    // filter still leaves `limit` of them.
+    let narrowing = filter.since.is_some()
+        || filter.until.is_some()
+        || filter.file.is_some()
+        || filter.symbol.is_some();
+    let mut matches = if narrowing && !named {
+        let mut wide = request.clone();
+        wide.limit = (limit * 20).clamp(200, 1000);
+        search(pool, &wide).await?
+    } else {
+        search(pool, request).await?
+    };
+    // A period lists every memory of it that holds the query's words, after the
+    // ranked ones.
+    if !named && (filter.since.is_some() || filter.until.is_some()) {
+        let words: Vec<String> = request
+            .query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .take(12)
+            .collect();
+        if !words.is_empty() {
+            let floor = matches.iter().map(|m| m.score).fold(0.0_f64, f64::min);
+            for id in store::ids_in_period_holding(pool, &words, filter.since, filter.until, 500)
+                .await
+                .unwrap_or_default()
+            {
+                if matches.iter().any(|m| m.memory.id == id) {
+                    continue;
+                }
+                if let Some(memory) = store::get(pool, &id).await? {
+                    matches.push(MemoryMatch {
+                        memory,
+                        score: floor,
+                        why: None,
+                    });
+                }
+            }
+        }
+    }
     store::apply_memory_filter(pool, &mut matches, filter).await?;
+    if narrowing && !named {
+        matches.truncate(limit);
+    }
     if named || request.depth == Depth::Backup {
         return Ok(matches);
     }
@@ -624,12 +696,30 @@ pub async fn recall_explicit(
     // A memory that holds a whole phrase word for word is what was asked for:
     // it comes first, whatever the ranking of its separate words says.
     let phrase = request.query.trim();
-    if request.depth == Depth::Hot && phrase.chars().count() >= 12 && phrase.contains(' ') {
+    // A commit id is asked for word for word too: the turn and the commit memory name it.
+    let commit_id = (7..=40).contains(&phrase.len())
+        && phrase.chars().all(|c| c.is_ascii_hexdigit())
+        && phrase.chars().any(|c| c.is_ascii_digit());
+    if matches!(request.depth, Depth::Hot | Depth::Archive)
+        && (commit_id || (phrase.chars().count() >= 12 && phrase.contains(' ')))
+    {
         let top = matches.iter().map(|m| m.score).fold(0.0_f64, f64::max);
         let mut first = Vec::new();
-        let holding = store::ids_holding(pool, phrase, limit)
+        let mut holding = store::ids_holding(pool, phrase, limit)
             .await
             .unwrap_or_default();
+        // A full commit id is written short in a turn or a commit memory: the
+        // first seven characters are what git prints.
+        if commit_id && phrase.len() > 7 {
+            for id in store::ids_holding(pool, &phrase[..7], limit)
+                .await
+                .unwrap_or_default()
+            {
+                if !holding.contains(&id) {
+                    holding.push(id);
+                }
+            }
+        }
         for id in holding {
             let found = match matches.iter().position(|m| m.memory.id == id) {
                 Some(at) => Some(matches.remove(at)),
