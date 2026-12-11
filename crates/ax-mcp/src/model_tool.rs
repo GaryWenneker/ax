@@ -199,7 +199,7 @@ pub async fn fuse_recall(
 pub fn schema() -> Value {
     json!({
         "name": "ax_neural_model",
-        "description": "The local embedding model for semantic search (CLI: ax model). action=list (catalogue with size, languages, license, recommended, installed, active), check (can GitHub and the Hugging Face fallback be reached), pull (download in the background, SHA-256 checked; returns at once), progress (bytes, total, phase downloading/verifying/done/failed, error), from_folder (path: copy the files from a local folder, our or upstream names), use (turn semantic search on with an installed model), off, remove, status. With a model on, ax_recall and ax_neural_search also rank memories by meaning, across languages.",
+        "description": "The local embedding model for semantic search; on the command line `ax model`. action=list (catalogue with size, languages, license, recommended, installed, active), check (can GitHub and the Hugging Face fallback be reached), pull (download in the background, SHA-256 checked; returns at once), progress (bytes, total, phase downloading/verifying/done/failed, error), from_folder (path: copy the files from a local folder, our or upstream names), use (turn semantic search on with an installed model), off, remove, status. With a model on, ax_recall and ax_neural_search also rank memories by meaning, across languages (CLI: ax neural search, ax recall).",
         "inputSchema": {
             "type": "object",
             "properties": {

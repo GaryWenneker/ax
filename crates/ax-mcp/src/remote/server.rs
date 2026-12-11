@@ -712,11 +712,6 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     if name == "ax_memory_manage" {
         return write || !memory_manage_writes(args);
     }
-    // Reading the model catalogue, reachability and progress is open like
-    // `ax_neural_status`; a download, import, use or remove is admin-only.
-    if name == "ax_neural_model" {
-        return !crate::model_tool::writes(args);
-    }
     CONTEXT_TOOLS.contains(&name) || (write && WRITE_TOOLS.contains(&name))
 }
 

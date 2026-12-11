@@ -67,7 +67,6 @@ pub const CORE_TOOLS: &[&str] = &[
     "ax_neural_explain",
     "ax_neural_model_list",
     "ax_neural_model_status",
-    "ax_neural_model",
     "ax_neural_benchmark",
 ];
 
