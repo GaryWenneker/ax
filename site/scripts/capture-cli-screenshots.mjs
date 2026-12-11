@@ -62,6 +62,14 @@ writeFileSync(path.join(work, 'nightly.json'), JSON.stringify({
 const SHOTS = [
   { name: 'cli-version-doctor.png', title: 'ax version, ax doctor', steps: [{ args: ['version'] }, { args: ['doctor'] }] },
   {
+    name: 'cli-call-log.png', title: 'CLI calls in the call log',
+    steps: [
+      { args: ['recall', 'ledger', '--limit', '3'], quiet: true },
+      { args: ['history', 'today'], quiet: true, check: false },
+      { args: ['tool', 'ax_logs', '--args', '{"limit":4}'] },
+    ],
+  },
+  {
     name: 'cli-doctor.png', title: 'ax doctor --fix',
     steps: [
       { args: ['session', 'start', '--session', 'copilot-hooktest', '--agent', 'copilot'], quiet: true },

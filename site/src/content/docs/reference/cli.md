@@ -1363,7 +1363,7 @@ Estimated context-token savings from graph queries. Stored locally in `~/.ax/usa
 
 Every CLI command that has an MCP twin (`ax recall` and `ax_recall`, `ax history` and `ax_history`, `ax sync` and `ax_sync`, and so on) writes the same call log row as that MCP call when an agent runs it through a pipe: the characters and estimated tokens of what it printed, the savings, the session and the request, with transport `cli`. The output still reaches the caller unchanged. A command typed in a terminal is logged without its reply size, because nothing is captured from a terminal. The **Call log** in AX Admin shows CLI and MCP rows side by side.
 
-![AX Admin Call log with CLI and MCP rows](/screenshots/ax-admin-call-log-cli.png)
+![CLI calls in the call log, transport cli, with their reply size](/screenshots/cli-call-log.png)
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
