@@ -11,7 +11,7 @@ name: ax-mcp
 services:
   ax:
     # The ax release this file was published with (deploy/scripts/set-version.mjs).
-    image: ghcr.io/garywenneker/ax-slim:2026.10.0-server
+    image: ghcr.io/garywenneker/ax-slim:2026.10.1-server
     environment:
       AX_PUBLIC_URL: ${AX_PUBLIC_URL:?set AX_PUBLIC_URL to https://<your domain>}
       AX_REPO_URL: ${AX_REPO_URL:?set AX_REPO_URL to the git URL of the repository to serve}

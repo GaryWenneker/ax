@@ -12,7 +12,7 @@ Deployment Center: <https://getax.wenneker.io/deploy/>
 
 The VM modules boot the shared cloud-init user data
 ([`../cloud-init/user-data.yaml`](../cloud-init/user-data.yaml)), which installs Podman,
-the Quadlet units for ax (`ghcr.io/garywenneker/ax-slim:2026.10.0-server`) and Caddy, and
+the Quadlet units for ax (`ghcr.io/garywenneker/ax-slim:2026.10.1-server`) and Caddy, and
 `/etc/ax-mcp/ax.env` (mode 600). Caddy gets a certificate for `domain` once the DNS record
 points at the machine. Keep the `deploy/` folder together: the modules read
 `deploy/cloud-init/user-data.yaml` and `deploy/terraform/modules/user-data/` by relative path.
