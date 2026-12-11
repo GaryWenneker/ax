@@ -127,6 +127,10 @@ if [[ "$AX_E2E_SEEDED" == 1 ]]; then
   seed_ax() { (cd "$WORK/alpha" && "$AX_BIN" "$@" </dev/null >/dev/null 2>&1) || { echo "seeding with ax $* failed" >&2; exit 1; }; }
   (cd "$WORK/alpha" && git init -q && git add -A && git commit -qm "e2e seed") || { echo "git init of alpha failed" >&2; exit 1; }
   seed_ax settings set orchestration.enabled=true orchestration.defaultRuntime=claude
+  # Project memory: two topic notes, one with a decision added later.
+  seed_ax notes set release-flow --description "How this project is released" --body "Run the Release workflow by hand after CI is green."
+  seed_ax notes append release-flow "Publish the site after each release"
+  seed_ax notes set billing --description "Money rules for invoices" --body "Amounts are integer cents; never floats."
   cat > "$WORK/seed-writer.yaml" <<'YAML'
 id: e2e-writer
 name: e2e-writer

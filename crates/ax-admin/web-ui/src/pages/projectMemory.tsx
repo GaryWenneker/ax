@@ -67,7 +67,8 @@ export function ProjectMemoryPage() {
   };
 
   const budget = parsed?.budgetChars ?? 0;
-  const folder = parsed?.folder ?? '.agents/memory';
+  // The folder relative to the project: the full path says little and runs long.
+  const folder = '.agents/memory';
   const total = useMemo(() => notes.reduce((n, note) => n + note.chars, 0), [notes]);
 
   return (
