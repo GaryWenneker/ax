@@ -271,15 +271,25 @@ enum Commands {
     /// When did I change X: dated agent turns and git commits for a file, symbol, or topic
     History {
         query: Option<String>,
-        #[arg(long, help = "Only entries on or after this date (YYYY-MM-DD)")]
+        #[arg(
+            long,
+            help = "Only entries from this date (YYYY-MM-DD) or period (\"last week\", \"gisteren\", \"last 3 days\")"
+        )]
         since: Option<String>,
-        #[arg(long, help = "Only entries on or before this date (YYYY-MM-DD)")]
+        #[arg(long, help = "Only entries up to this date (YYYY-MM-DD) or period")]
         until: Option<String>,
         #[arg(
             long,
             help = "Search the requests and answers of every session instead of turns and commits"
         )]
         conversations: bool,
+        #[arg(long, help = "Every project and folder, not only this one")]
+        all: bool,
+        #[arg(
+            long,
+            help = "Import Claude Code chats (~/.claude/projects) into the history first; with --since only those changed since then"
+        )]
+        import_chats: bool,
         #[arg(
             long,
             requires = "conversations",
@@ -2849,6 +2859,8 @@ async fn async_main() {
             since,
             until,
             conversations,
+            all,
+            import_chats,
             session,
             kind,
             limit,
@@ -2862,6 +2874,8 @@ async fn async_main() {
                 conversations,
                 session,
                 kind,
+                all,
+                import_chats,
             };
             commands::memory::run_history(query, range, limit, id, depth, json).await
         }

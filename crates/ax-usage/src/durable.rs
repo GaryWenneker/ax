@@ -49,6 +49,8 @@ pub struct ConversationSearch {
     pub since_ms: Option<i64>,
     pub until_ms: Option<i64>,
     pub limit: usize,
+    /// Search the conversations of every project and folder, not only this one.
+    pub all_projects: bool,
 }
 
 /// Most query words a conversation search looks for.
@@ -69,12 +71,23 @@ pub async fn search_conversations(
     search: &ConversationSearch,
 ) -> Result<Vec<Value>, String> {
     let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
-    search_conversations_with(&pool, &crate::context_cache::project_scope(root), search).await
+    let project = crate::context_cache::project_scope(root);
+    let project = (!search.all_projects).then_some(project.as_str());
+    search_conversations_in(&pool, project, search).await
 }
 
 async fn search_conversations_with(
     pool: &SqlitePool,
     project: &str,
+    search: &ConversationSearch,
+) -> Result<Vec<Value>, String> {
+    search_conversations_in(pool, Some(project), search).await
+}
+
+/// Like [`search_conversations`], in one project or (`None`) in every project.
+pub(crate) async fn search_conversations_in(
+    pool: &SqlitePool,
+    project: Option<&str>,
     search: &ConversationSearch,
 ) -> Result<Vec<Value>, String> {
     let phrase = search.query.trim().to_lowercase();
@@ -94,17 +107,18 @@ async fn search_conversations_with(
     let mut before = i64::MAX;
     let mut scanned = 0i64;
     while scanned < SEARCH_SCAN && exact.len() < limit {
-        let rows: Vec<(i64, String, String, String, i64)> = sqlx::query_as(
-            "SELECT e.id, s.session, e.kind, e.body, e.created_at
+        let rows: Vec<(i64, String, String, String, i64, String)> = sqlx::query_as(
+            "SELECT e.id, s.session, e.kind, e.body, e.created_at, s.project
              FROM ax_durable_entry e
              JOIN ax_durable_scope s ON s.conversation = e.conversation_id
-             WHERE s.project = ? AND e.id < ?
+             WHERE (? IS NULL OR s.project = ?) AND e.id < ?
                AND (? IS NULL OR s.session = ?)
                AND (? IS NULL OR e.kind = ?)
                AND (? IS NULL OR e.created_at >= ?)
                AND (? IS NULL OR e.created_at <= ?)
              ORDER BY e.id DESC LIMIT ?",
         )
+        .bind(project)
         .bind(project)
         .bind(before)
         .bind(search.session.as_deref())
@@ -124,7 +138,7 @@ async fn search_conversations_with(
         };
         before = last.0;
         scanned += rows.len() as i64;
-        for (id, session, kind, body, created_at) in rows {
+        for (id, session, kind, body, created_at, scope) in rows {
             let lower = body.to_lowercase();
             if !words.iter().all(|word| lower.contains(word.as_str())) {
                 continue;
@@ -144,6 +158,7 @@ async fn search_conversations_with(
                 "atMs": created_at * 1000,
                 "wordForWord": word_for_word,
                 "snippet": snippet(&body, &lower, at),
+                "project": scope,
             });
             if word_for_word {
                 exact.push(hit);
@@ -181,6 +196,7 @@ pub async fn add_turns_from_conversations(
     }
     let search = ConversationSearch {
         query: query.trim().to_string(),
+        all_projects: false,
         session: None,
         kind: Some("user".into()),
         since_ms: None,
@@ -348,7 +364,7 @@ pub async fn durable_project_apply(
     project_apply_with(&pool, root, session, request).await
 }
 
-async fn project_conversation(
+pub(crate) async fn project_conversation(
     pool: &SqlitePool,
     root: &std::path::Path,
     session: &str,
@@ -854,6 +870,31 @@ async fn ensure_conversation(
     .await
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Append an entry with the time it was written, for an import.
+pub(crate) async fn append_entry_at(
+    pool: &SqlitePool,
+    conversation: &str,
+    kind: &str,
+    body: &str,
+    at_ms: i64,
+) -> Result<i64, String> {
+    if !KINDS.contains(&kind) {
+        return Err(format!("unknown entry kind {kind:?}"));
+    }
+    ensure_conversation(pool, conversation, None, None).await?;
+    let result = sqlx::query(
+        "INSERT INTO ax_durable_entry (conversation_id, kind, body, head, created_at) VALUES (?, ?, ?, NULL, ?)",
+    )
+    .bind(conversation)
+    .bind(kind)
+    .bind(body)
+    .bind(at_ms.div_euclid(1000))
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(result.last_insert_rowid())
 }
 
 async fn append_entry(

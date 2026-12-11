@@ -572,6 +572,17 @@ pub fn format_history(entries: &[HistoryEntry], outcome_chars: usize) -> String 
         .join("\n")
 }
 
+/// The start of a `--since` value: a `YYYY-MM-DD` date or a named period
+/// such as "last week" or "gisteren".
+pub fn period_since(text: &str, now_ms: i64) -> Option<i64> {
+    named_period(text, now_ms).map(|(start, _)| start)
+}
+
+/// The end of an `--until` value: the last moment of the date or named period.
+pub fn period_until(text: &str, now_ms: i64) -> Option<i64> {
+    named_period(text, now_ms).map(|(_, end)| end)
+}
+
 /// Local midnight of a `YYYY-MM-DD` date, in epoch milliseconds.
 pub fn parse_since(date: &str) -> Option<i64> {
     use chrono::TimeZone;
@@ -596,5 +607,237 @@ pub fn format_when(ms: i64) -> String {
         None => chrono::DateTime::from_timestamp_millis(ms)
             .map(|utc| utc.format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_default(),
+    }
+}
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Local midnight of `day`.
+fn day_start(day: chrono::NaiveDate) -> Option<i64> {
+    use chrono::TimeZone;
+    chrono::Local
+        .from_local_datetime(&day.and_hms_opt(0, 0, 0)?)
+        .earliest()
+        .map(|t| t.timestamp_millis())
+}
+
+/// Relative periods a person names, in English and Dutch, longest first so
+/// "last week" wins over "week".
+const PERIODS: &[(&str, &str)] = &[
+    ("the day before yesterday", "-2d"),
+    ("eergisteren", "-2d"),
+    ("yesterday", "-1d"),
+    ("gisteren", "-1d"),
+    ("today", "0d"),
+    ("vandaag", "0d"),
+    ("this week", "0w"),
+    ("deze week", "0w"),
+    ("last week", "-1w"),
+    ("past week", "7"),
+    ("previous week", "-1w"),
+    ("vorige week", "-1w"),
+    ("afgelopen week", "7"),
+    ("this month", "0m"),
+    ("deze maand", "0m"),
+    ("last month", "-1m"),
+    ("vorige maand", "-1m"),
+    ("afgelopen maand", "30"),
+];
+
+/// The local period a word or phrase names: `YYYY-MM-DD`, today/yesterday,
+/// this/last week or month (also in Dutch), or "last N days" / "afgelopen N
+/// dagen". Weeks start on Monday. `now_ms` is the moment it is relative to.
+pub fn named_period(text: &str, now_ms: i64) -> Option<(i64, i64)> {
+    use chrono::{Datelike, TimeZone};
+    let lower = text.trim().to_lowercase();
+    if let Some(start) = parse_since(&lower) {
+        return Some((start, start + DAY_MS - 1));
+    }
+    let today = chrono::Local
+        .timestamp_millis_opt(now_ms)
+        .single()?
+        .date_naive();
+    let days = |n: i64| -> Option<(i64, i64)> {
+        let start = day_start(today - chrono::Duration::days(n - 1))?;
+        Some((start, now_ms))
+    };
+    if let Some(n) = last_n_days(&lower) {
+        return days(n);
+    }
+    let code = PERIODS.iter().find(|(phrase, _)| lower == *phrase)?.1;
+    let week_start = today - chrono::Duration::days(today.weekday().num_days_from_monday() as i64);
+    let month_start = today.with_day(1)?;
+    match code {
+        "0d" => Some((day_start(today)?, now_ms)),
+        "-1d" | "-2d" => {
+            let back = if code == "-1d" { 1 } else { 2 };
+            let start = day_start(today - chrono::Duration::days(back))?;
+            Some((
+                start,
+                day_start(today - chrono::Duration::days(back - 1))? - 1,
+            ))
+        }
+        "0w" => Some((day_start(week_start)?, now_ms)),
+        "-1w" => Some((
+            day_start(week_start - chrono::Duration::days(7))?,
+            day_start(week_start)? - 1,
+        )),
+        "0m" => Some((day_start(month_start)?, now_ms)),
+        "-1m" => {
+            let previous = (month_start - chrono::Duration::days(1)).with_day(1)?;
+            Some((day_start(previous)?, day_start(month_start)? - 1))
+        }
+        n => days(n.parse().ok()?),
+    }
+}
+
+/// N from "last 3 days", "past 3 days", "afgelopen 3 dagen", "laatste 3 dagen".
+fn last_n_days(lower: &str) -> Option<i64> {
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    match words.as_slice() {
+        [first, n, unit]
+            if matches!(*first, "last" | "past" | "afgelopen" | "laatste")
+                && matches!(*unit, "days" | "dagen" | "day" | "dag") =>
+        {
+            n.parse::<i64>().ok().filter(|n| (1..=366).contains(n))
+        }
+        _ => None,
+    }
+}
+
+/// Words that only frame a question about past work ("what did I do last
+/// week"): without other words the question is about the whole period.
+const FRAME_WORDS: &[&str] = &[
+    "gedaan",
+    "gewerkt",
+    "gemaakt",
+    "doen",
+    "worked",
+    "work",
+    "doing",
+    "happened",
+    "gebeurd",
+    "activiteit",
+    "activiteiten",
+    "activity",
+    "activities",
+    "overzicht",
+    "overview",
+    "allemaal",
+    "everything",
+    "summary",
+    "samenvatting",
+];
+
+/// A period named inside a question, and the question's words without it.
+/// `None` when the text names no period.
+pub fn period_in_question(text: &str, now_ms: i64) -> Option<((i64, i64), String)> {
+    let lower = text.to_lowercase();
+    // "last 3 days" style first: it has a number in it.
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    for i in 0..words.len().saturating_sub(2) {
+        let phrase = words[i..i + 3].join(" ");
+        if let Some(n) = last_n_days(&phrase) {
+            let rest = [&words[..i], &words[i + 3..]].concat().join(" ");
+            let start = named_period(&format!("last {n} days"), now_ms)?;
+            return Some((start, rest));
+        }
+    }
+    for (phrase, _) in PERIODS {
+        if let Some(at) = find_phrase(&lower, phrase) {
+            let period = named_period(phrase, now_ms)?;
+            let rest = format!("{}{}", &lower[..at], &lower[at + phrase.len()..]);
+            return Some((period, rest));
+        }
+    }
+    None
+}
+
+/// Byte offset of `phrase` in `text` as whole words.
+fn find_phrase(text: &str, phrase: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(found) = text[from..].find(phrase) {
+        let at = from + found;
+        let end = at + phrase.len();
+        let before = text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after = text[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if before && after {
+            return Some(at);
+        }
+        from = end;
+    }
+    None
+}
+
+/// Whether a question has no topic beyond its period: only frame words.
+pub fn is_period_only(rest: &str) -> bool {
+    significant_words(rest)
+        .iter()
+        .all(|w| FRAME_WORDS.contains(&w.as_str()))
+}
+
+#[cfg(test)]
+mod period_tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn at(y: i32, m: u32, d: u32, h: u32) -> i64 {
+        chrono::Local
+            .with_ymd_and_hms(y, m, d, h, 0, 0)
+            .earliest()
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    #[test]
+    fn named_periods_are_local_days_weeks_and_months() {
+        // Friday 2026-12-11, 09:00.
+        let now = at(2026, 12, 11, 9);
+        assert_eq!(
+            named_period("gisteren", now),
+            Some((at(2026, 12, 10, 0), at(2026, 12, 11, 0) - 1))
+        );
+        assert_eq!(
+            named_period("vorige week", now),
+            Some((at(2026, 11, 30, 0), at(2026, 12, 7, 0) - 1))
+        );
+        assert_eq!(
+            named_period("this week", now),
+            Some((at(2026, 12, 7, 0), now))
+        );
+        assert_eq!(
+            named_period("last month", now),
+            Some((at(2026, 11, 1, 0), at(2026, 12, 1, 0) - 1))
+        );
+        assert_eq!(
+            named_period("afgelopen 3 dagen", now),
+            Some((at(2026, 12, 9, 0), now))
+        );
+        assert_eq!(
+            named_period("2026-12-10", now),
+            Some((at(2026, 12, 10, 0), at(2026, 12, 11, 0) - 1))
+        );
+        assert_eq!(named_period("footer", now), None);
+    }
+
+    #[test]
+    fn a_question_names_its_period_and_maybe_a_topic() {
+        let now = at(2026, 12, 11, 9);
+        let (period, rest) = period_in_question("Wat heb ik vorige week gedaan?", now).unwrap();
+        assert_eq!(period.0, at(2026, 11, 30, 0));
+        assert!(is_period_only(&rest), "{rest}");
+        let (_, rest) =
+            period_in_question("what did I change in the footer yesterday", now).unwrap();
+        assert!(!is_period_only(&rest));
+        assert!(rest.contains("footer"));
+        assert!(period_in_question("when did I add the footer", now).is_none());
+        // "weekly" is no week.
+        assert!(period_in_question("the weekly report", now).is_none());
     }
 }

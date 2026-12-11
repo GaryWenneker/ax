@@ -3044,20 +3044,58 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
         };
         return Ok(json!({ "text": text }));
     }
-    let query = params
-        .get("query")
-        .and_then(|v| v.as_str())
-        .filter(|q| !q.trim().is_empty())
-        .ok_or("query or id required")?;
-    let since_ms = match params.get("since").and_then(|v| v.as_str()) {
-        Some(date) => Some(ax_memory::parse_since(date).ok_or("since must be YYYY-MM-DD")?),
-        None => None,
+    let text_param = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|v| !v.trim().is_empty())
+            .map(str::to_string)
     };
-    let until_ms = match params.get("until").and_then(|v| v.as_str()) {
-        Some(date) => Some(ax_memory::parse_until(date).ok_or("until must be YYYY-MM-DD")?),
-        None => None,
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    // Chats the hooks missed (another client, a folder without hooks) are found too.
+    let _ =
+        ax_usage::chat_import::import_new_claude_chats(&ax_context::directory::chat_place).await;
+    if params.get("conversations").and_then(Value::as_bool) != Some(true) {
+        let depth =
+            ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
+        let ask = ax_usage::work_overview::HistoryAsk {
+            query: text_param("query"),
+            since: text_param("since"),
+            until: text_param("until"),
+            limit: params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize),
+            archive: depth == ax_memory::Depth::Archive,
+            now_ms: now,
+        };
+        let answer =
+            ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;
+        let mut value = answer.value;
+        value["text"] = json!(answer.text);
+        return Ok(value);
+    }
+    let plan = ax_usage::work_overview::plan_history(
+        text_param("query").as_deref(),
+        text_param("since").as_deref(),
+        text_param("until").as_deref(),
+        now,
+    )?;
+    let (query, since_ms, until_ms) = match plan {
+        ax_usage::work_overview::HistoryPlan::Search {
+            query,
+            since_ms,
+            until_ms,
+        } => (query, since_ms, until_ms),
+        ax_usage::work_overview::HistoryPlan::Overview { since_ms, until_ms } => (
+            text_param("query").unwrap_or_default(),
+            Some(since_ms),
+            Some(until_ms),
+        ),
     };
-    if params.get("conversations").and_then(Value::as_bool) == Some(true) {
+    {
         let text = |key: &str| {
             params
                 .get(key)
@@ -3066,6 +3104,7 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .map(str::to_string)
         };
         let search = ax_usage::ConversationSearch {
+            all_projects: params.get("allProjects").and_then(Value::as_bool) == Some(true),
             query: query.to_string(),
             // `session` names the caller's own chat on the remote server.
             session: text("fromSession"),
@@ -3079,34 +3118,12 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .clamp(1, 100) as usize,
         };
         let hits = ax_usage::search_conversations(ax.project_root(), &search).await?;
-        return Ok(json!({
+        Ok(json!({
             "text": ax_usage::format_conversation_hits(&hits),
             "count": hits.len(),
             "hits": hits,
-        }));
+        }))
     }
-    let limit = params
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(20)
-        .clamp(1, 50) as usize;
-    let depth =
-        ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
-    let history_query = ax_memory::HistoryQuery {
-        query: query.to_string(),
-        since_ms,
-        until_ms,
-        limit,
-        archive: depth == ax_memory::Depth::Archive,
-    };
-    let entries = ax_memory::history(ax.db_pool(), ax.project_root(), &history_query)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(json!({
-        "text": ax_memory::format_history(&entries, HISTORY_OUTCOME_CHARS),
-        "count": entries.len(),
-        "entries": entries,
-    }))
 }
 
 /// Preflight `files` as project-relative `/` paths, the form turn memories store.
@@ -8684,7 +8701,7 @@ mod tests {
         .await;
         assert!(bad.unwrap_err().contains("YYYY-MM-DD"));
         let empty = ToolHandler::call_tool(&mut ax, "ax_history", json!({})).await;
-        assert!(empty.unwrap_err().contains("query"));
+        assert!(empty.unwrap_err().contains("period"));
     }
 
     #[tokio::test]

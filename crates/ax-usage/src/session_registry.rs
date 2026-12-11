@@ -197,6 +197,11 @@ pub fn checked_session_id(raw: &str) -> Result<&str, String> {
     Ok(id)
 }
 
+/// A request as the turn registry keeps it.
+pub(crate) fn summary_line(prompt: &str) -> String {
+    clip_line(&crate::redact::redact_text(prompt), SUMMARY_MAX_CHARS)
+}
+
 fn clip_line(text: &str, max: usize) -> String {
     let line = text
         .lines()

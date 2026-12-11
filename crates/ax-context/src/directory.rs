@@ -74,6 +74,26 @@ pub fn find_nearest_ax_root(cwd: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Where the chats of an agent running in `dir` are kept: the nearest ax project
+/// (a linked worktree counts as its main checkout; the home folder is never one),
+/// else the folder itself. The second value is the folder when it is not that root.
+pub fn chat_place(dir: &Path) -> (PathBuf, Option<String>) {
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let home = ax_utils::paths::home_dir().and_then(|h| h.canonicalize().ok());
+    let root = dir
+        .ancestors()
+        .filter(|d| Some(*d) != home.as_deref())
+        .find_map(|d| {
+            if is_initialized(d) {
+                return Some(d.to_path_buf());
+            }
+            worktree_main_checkout(d).filter(|main| is_initialized(main))
+        })
+        .unwrap_or_else(|| dir.clone());
+    let source = (root != dir).then(|| dir.to_string_lossy().into_owned());
+    (root, source)
+}
+
 /// The main checkout of the linked git worktree whose top folder is `dir`: its
 /// `.git` is a file naming `<main>/.git/worktrees/<name>`. `None` for anything else.
 pub fn worktree_main_checkout(dir: &Path) -> Option<PathBuf> {
