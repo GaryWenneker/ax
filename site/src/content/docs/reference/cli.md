@@ -1796,6 +1796,21 @@ ax policy rules
 ax policy rules --json
 ```
 
+### `ax policy managers`
+
+Who besides the owners may change the global rules and skills of this machine. The CLI acts as the owner of `~/.ax`. See [Global rules and skills](/guides/global-policy/#appoint-managers-from-the-command-line).
+
+| Command | Description |
+|---|---|
+| `ax policy managers list [--json]` | Owners, appointed managers (with whether each holds the capability now) and who could be appointed |
+| `ax policy managers grant <member> [--json]` | Appoint an active, not read-only team member |
+| `ax policy managers revoke <member> [--json]` | Revoke the appointment; it works at once, also for tokens in use |
+
+```bash
+ax policy managers list
+ax policy managers grant dana
+```
+
 ### `ax policy skills [path]`
 
 List indexed skills.

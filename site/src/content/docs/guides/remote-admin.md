@@ -573,6 +573,12 @@ Every editor uses the same form layout. A field has its label above it, the cont
 
 ![ax-admin: the rule editor with level, triggers, file patterns and tags above the Markdown text](/screenshots/ax-admin-detail-rule-editor.png)
 
+### Long lists
+
+Every list in ax-admin grows while you scroll: it shows its first rows, and when its end comes into view the next rows are added. The end of the list is also a button (**Show more …**), for the keyboard and a screen reader. A list the server sends in pages asks for the next page there; a failed read stays visible with **Try again** and is never shown as the end of the list. Summaries that used to stop at their top 12 or 16 (the most connected symbols, impact files, document types) now continue the same way. Only sets that cannot grow, such as the sections of Settings or the legend beside a chart, are shown whole.
+
+![The end of a long list in ax-admin: the next rows come when it scrolls into view, or with Show more](/screenshots/ax-admin-detail-infinite-scroll.png)
+
 ### Select several rows
 
 Rules, Skills and the Vault can change several rows at once. With the grant that allows changes (`ax_policy_manage` for rules and skills, `ax_remember` for the Vault) every row has a tick box.

@@ -259,12 +259,13 @@ An agent save runs the same checks as `ax agent` and `ax_orchestration`: orchest
 
 ### Managing memories: `ax_memory_manage`
 
-Lists and changes this project's memories through the same vault as `ax_remember` and `ax_recall`. A change shows in the next `ax_recall` and `ax_preflight`. Opt-in locally (`AX_MCP_TOOLS=all` or `memory_manage`). Over remote MCP every credential may `list` and `get`, since `ax_recall` already returns any memory of the project; `update`, `set_enabled` and `forget` need the write grant (an OAuth client needs `memory:read`, or `memory:write` for the changes).
+Lists and changes this project's memories through the same vault as `ax_remember` and `ax_recall`. A change shows in the next `ax_recall` and `ax_preflight`. Opt-in locally (`AX_MCP_TOOLS=all` or `memory_manage`). Over remote MCP every credential may `list`, `get` and `cleanup`, since `ax_recall` already returns any memory of the project; `update`, `set_enabled` and `forget` need the write grant (an OAuth client needs `memory:read`, or `memory:write` for the changes).
 
 | `action` | Arguments | Result |
 |---|---|---|
 | `list` | `limit` (default 50, maximum 100), `offset`, and the optional filters `kind`, `scope` (`kept`, `automatic` or `all`), `text` (case-insensitive, in title, body or tags), `fromSession` (memories stored in that session), `enabled` (`true` or `false`) | `{ total, memories: [...], kinds: [{ kind, count }] }`, newest change first, without bodies |
 | `get` | `id` | `{ memory: { ..., body, tokens } }`; `tokens` is `{ total, title, body, tags, files }`, what the memory puts into an agent's context each time it is recalled |
+| `cleanup` | `idleDays` (default 180, 0 to 36500), `limit` (default 50, maximum 500), and the filters of `list` | `{ idleDays, considered, suggestions: [{ id, title, memoryKind, createdMs, uses, lastUsedMs, idleDays, weight }] }`: the memories no search, recall or pre-flight returned for `idleDays`, longest idle first. A suggestion only; nothing is removed (see [Clean up what nobody uses](/guides/memory/#clean-up-what-nobody-uses)) |
 | `update` | `id` and at least one of `title`, `body`, `tags` (replace the old tags), `kind` | `{ ok, memory: { ..., body } }` |
 | `set_enabled` | `id`, `enabled` | `{ ok, memoryId, enabled }`; a memory that is off is not recalled |
 | `forget` | `id` | `{ ok, memoryId, forgotten }`; the memory, its cues, links and vectors are removed, and a tombstone keeps a sync or restore from bringing it back |
@@ -280,6 +281,7 @@ ax_memory_manage({ "action": "list", "kind": "decision", "enabled": true, "limit
 ax_memory_manage({ "action": "list", "scope": "kept" })
 ax_memory_manage({ "action": "get", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff" })
 ax_memory_manage({ "action": "update", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff", "title": "Use WAL mode", "tags": ["sqlite"] })
+ax_memory_manage({ "action": "cleanup", "idleDays": 365, "scope": "kept" })
 ax_memory_manage({ "action": "forget", "id": "8f0c2a4e-1b2c-4d5e-9f00-aabbccddeeff" })
 ```
 
