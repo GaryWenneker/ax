@@ -4,16 +4,18 @@ import { callTool } from '../api';
 import { useActiveConnection } from '../activeConnection';
 import Badge from '../components/Badge';
 import ConfirmDialog from '../components/ConfirmDialog';
+import { agentMenu, linkOf } from '../contextMenuModel';
 import Markdown from '../components/Markdown';
 import {
   agentsFrom, countAgents, exportNote, filterAgents,
   type AgentItem, type AgentStateFilter, type FoundAgent, type UnmanagedAgent,
 } from '../policyModel';
 import { AGENT_PAGE_TABS, AGENT_TEXT, agentBody, agentSource, globalAgents, runTabsState, type AgentPageTab } from '../agentPageModel';
-import { PAGES, type PageId } from '../pages';
+import { PAGES, hashFor, type PageId } from '../pages';
 import { useNavigation, usePersistentState, useQuery, useStore, useToast } from '../store/hooks';
 import { useFirstRow } from '../useFirstRow';
 import { useOnce } from '../useOnce';
+import { useContextMenu } from '../ui/ContextMenu';
 import { Segmented, Switch } from '../ui/Controls';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
@@ -181,6 +183,35 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
   };
 
   const firstShown = shown[0]?.name;
+
+  // The row's menu: right click, the Menu key or Shift+F10.
+  const context = useContextMenu();
+  const copy = async (what: string, read: () => Promise<string> | string) => {
+    try {
+      await navigator.clipboard.writeText(await read());
+      toast('ok', `${what} is copied.`);
+    } catch (e) {
+      toast('err', `${what} was not copied: ${e instanceof Error && e.message ? e.message : 'the browser refused the clipboard'}`);
+    }
+  };
+  const textOf = async (agent: AgentItem): Promise<string> => {
+    const result = await callTool(connection.id, 'ax_agents', { name: agent.name });
+    if (result.isError) throw new Error(result.text || 'the text could not be loaded');
+    return agentBody(result.structuredContent);
+  };
+  const menuOf = (agent: AgentItem) => agentMenu({ enabled: agent.enabled, canManage, editBlocked, canDuplicate: orchTool && orchOn });
+  const runMenu = (agent: AgentItem, id: string) => {
+    switch (id) {
+      case 'open': nav.setItem(agent.name); break;
+      case 'edit': setEditing({ agent }); break;
+      case 'toggle': request(agent, !agent.enabled); break;
+      case 'duplicate': setDuplicating(agent.name); break;
+      case 'copy-name': void copy('The name', () => agent.name); break;
+      case 'copy-link': void copy('The link', () => linkOf(window.location.href, hashFor('shared-agents', agent.name))); break;
+      case 'copy-text': void copy(`The text of ${agent.name}`, () => textOf(agent)); break;
+      case 'delete': setRemoving(agent); break;
+    }
+  };
   return (
     <PageShell className="page--wide page--fill">
       <PageHero
@@ -284,15 +315,18 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         className={`policy-row${agent.enabled ? '' : ' policy-row--off'}${selected ? ' policy-row--selected' : ''}`}
                         style={{ animationDelay: `${Math.min(index, 14) * 16}ms` }}
                         onClick={(e) => { if (!(e.target as HTMLElement).closest('.policy-switch')) nav.setItem(agent.name); }}
+                        onContextMenu={(e) => context.openAt(e, `Actions for ${agent.name}`, menuOf(agent), (id) => runMenu(agent, id))}
                       >
                         <button
                           type="button"
                           className="policy-row-open"
                           data-id={agent.name}
                           aria-current={selected ? 'true' : undefined}
+                          aria-haspopup="menu"
                           tabIndex={selected || (!shown.some((s) => s.name === selectedName) && agent.name === firstShown) ? 0 : -1}
                           onClick={(e) => { e.stopPropagation(); nav.setItem(agent.name); }}
                           onKeyDown={(e) => {
+                            if (context.openByKey(e, `Actions for ${agent.name}`, menuOf(agent), (id) => runMenu(agent, id))) return;
                             if (e.key === 'ArrowDown') { e.preventDefault(); move(1, agent.name); }
                             else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1, agent.name); }
                           }}
@@ -469,6 +503,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
           }}
         />
       )}
+      {context.menu}
       {removing && (
         <ConfirmDialog
           title={`Delete ${removing.name}?`}

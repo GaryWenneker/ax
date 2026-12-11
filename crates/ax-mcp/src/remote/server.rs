@@ -1874,14 +1874,35 @@ fn remote_rule_frontmatter_allowed(frontmatter: &Value) -> bool {
 }
 
 /// Whether an `ax_policy_manage` item stays in this project: no other scope
-/// and no policy root of its own.
-fn remote_policy_manage_allowed(args: &Value) -> bool {
+/// and no policy root of its own. `wide` is the holder of the global policy
+/// capability: another scope is then the tool's to judge, a policy root is
+/// refused as before.
+fn remote_policy_manage_allowed(args: &Value, wide: bool) -> bool {
     let fm = &args["item"]["frontmatter"];
-    !(fm.get("scope")
-        .and_then(Value::as_str)
-        .is_some_and(|scope| scope != "project")
+    !((!wide
+        && fm
+            .get("scope")
+            .and_then(Value::as_str)
+            .is_some_and(|scope| scope != "project"))
         || fm.get("rootId").is_some_and(|id| !id.is_null())
         || fm.get("root_id").is_some_and(|id| !id.is_null()))
+}
+
+/// Who may change a rule or skill outside the project scope with
+/// `ax_policy_manage`: whoever may change the global level with
+/// `ax_global_policy` (docs/specs/admin-context-menus/SPEC.md, A1).
+fn policy_scope_grant(
+    principal: &Principal,
+    client: Option<&ax_global_db::access::ClientPrincipal>,
+    admin: bool,
+) -> Option<crate::policy_scope_grant::Grant> {
+    global_policy_actor(principal, client, admin)
+        .filter(|actor| actor.manage)
+        .map(|actor| crate::policy_scope_grant::Grant {
+            label: actor.label,
+            member_id: actor.member_id,
+            client_id: actor.client_id,
+        })
 }
 
 /// Whether this admin call changes the project (see `ADMIN_MUTATING_TOOLS`).
@@ -2138,6 +2159,9 @@ async fn post_request(
     let mut settings_call = false;
     // A read ax-admin makes with the admin key (SPEC-11 U7).
     let mut unrecorded = false;
+    // Set for an `ax_policy_manage` call by the holder of the global policy
+    // capability: it may change an item outside the project scope.
+    let mut policy_grant = None;
     if request.method == "tools/call" {
         let params = request.params.get_or_insert_with(|| json!({}));
         let name = params
@@ -2593,11 +2617,14 @@ async fn post_request(
                 "Remote policy writes must remain project-local",
             );
         }
-        if name == "ax_policy_manage" && !remote_policy_manage_allowed(&args) {
-            return error(
-                StatusCode::FORBIDDEN,
-                "Remote policy writes must remain project-local",
-            );
+        if name == "ax_policy_manage" {
+            policy_grant = policy_scope_grant(&principal, client.as_ref(), admin);
+            if !remote_policy_manage_allowed(&args, policy_grant.is_some()) {
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "Remote policy writes must remain project-local",
+                );
+            }
         }
         if name == "ax_seeding"
             && args
@@ -2678,8 +2705,11 @@ async fn post_request(
         let mut task = tokio::spawn(async move {
             let _held = (permit, principal_permit, slot, running);
             let _exclusive = lock.write_owned().await;
-            let outcome =
-                as_caller!(caller, handle_request(&mut engine.engine, &method, params)).await;
+            let outcome = crate::policy_scope_grant::with(
+                policy_grant,
+                as_caller!(caller, handle_request(&mut engine.engine, &method, params)),
+            )
+            .await;
             (outcome, engine)
         });
         match tokio::time::timeout(timeout, &mut task).await {
@@ -2743,7 +2773,10 @@ async fn post_request(
             timeout,
             crate::server::recording(
                 unrecorded,
-                as_caller!(caller, handle_request(&mut engine.engine, &method, params)),
+                crate::policy_scope_grant::with(
+                    policy_grant,
+                    as_caller!(caller, handle_request(&mut engine.engine, &method, params)),
+                ),
             ),
         )
         .await

@@ -294,6 +294,9 @@ fn describe(actor: &Actor) -> Value {
     json!({
         "text": "What this credential may do with global rules and skills",
         "can": { "read": true, "manage": actor.manage, "appoint": actor.owner },
+        // What the capability also opens in `ax_policy_manage`: the rules and
+        // skills of these scopes, next to the project's own.
+        "policyScopes": if actor.manage { json!(crate::policy_scope_grant::WIDE_SCOPES) } else { json!([]) },
         "scope": GLOBAL_POLICY_SCOPE,
         "caller": { "label": actor.label, "memberId": actor.member_id, "clientId": actor.client_id },
         "reason": if actor.manage { Value::Null } else { json!(DENIED) },

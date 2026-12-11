@@ -28,6 +28,7 @@ pub mod offline_tool;
 pub mod orchestration_host;
 pub mod perf;
 pub mod pi_knowledge;
+pub mod policy_scope_grant;
 pub mod policy_session;
 pub mod ppid_watchdog;
 pub mod protocol;

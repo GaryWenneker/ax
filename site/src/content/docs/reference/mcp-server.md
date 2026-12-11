@@ -188,10 +188,13 @@ Reads and changes this project's own rules and skills through the same policy st
 
 Every answer has `ok`, `kind` and `id` in `structuredContent`. Refused:
 
-- a `frontmatter.scope` other than `project` (absent means project), and any change to an existing item whose scope is not project (company, private, workspace);
+- a `frontmatter.scope` other than `project` (absent means project), and any change to an existing item whose scope is not project (company, private, workspace), unless the call is remote and its credential may change global policy (see below);
+- a save that names another scope than the one the stored item has: an item is never moved between scopes;
 - a `rootId` (top level or in the frontmatter), an item that lives in a configured policy root, and a `source` the caller sets;
 - an id that is empty, longer than 128 characters, has leading or trailing spaces, or contains `/`, `\` or `..`;
 - remotely: a credential without the admin grant (the tool is not listed and a call gets HTTP 403), and `projectPath` like every remote tool.
+
+Remotely, a credential that may change global policy (the admin grant, which counts as an owner of [global policy](/guides/global-policy/)) can change rules and skills of the `company`, `workspace`, `private_user` and `private_project` scopes as well: `save` with that `frontmatter.scope` creates the item there, and `save`, `set_enabled` and `delete` on a stored item act in the scope it has. `ax_global_policy` with `action: "describe"` lists those scopes in `policyScopes` (empty for a caller that may not). Each such change writes a row to the security audit log (`policy_scope.rule_saved`, `policy_scope.rule_enabled`, `policy_scope.rule_disabled`, `policy_scope.rule_deleted`, and the same with `skill`), with the caller, the scope and the project, and never the text. Agents stay project scope. A local call (stdio) is not given this right.
 
 ```json
 ax_skill({})

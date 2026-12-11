@@ -3606,8 +3606,16 @@ async fn managed_item(
 }
 
 /// A write may only touch a project item that lives in the project itself.
-fn writable_project_item(kind: PolicyKind, id: &str, item: &ManagedItem) -> Result<(), String> {
-    if item.scope != "project" {
+/// `wide` is set for the holder of the global policy capability
+/// ([`crate::policy_scope_grant`]): the scope of the item is then free, a
+/// configured policy root still is not.
+fn writable_project_item(
+    kind: PolicyKind,
+    id: &str,
+    item: &ManagedItem,
+    wide: bool,
+) -> Result<(), String> {
+    if item.scope != "project" && !wide {
         return Err(format!(
             "{} '{id}' has scope {}; only project scope can be changed here",
             kind.label(),
@@ -3621,6 +3629,74 @@ fn writable_project_item(kind: PolicyKind, id: &str, item: &ManagedItem) -> Resu
         ));
     }
     Ok(())
+}
+
+/// The scope a save writes to. Without the capability that is the project,
+/// and any other scope in the frontmatter is refused. With it, an existing
+/// item stays where it is and a new one goes where the frontmatter says.
+fn save_scope(
+    kind: PolicyKind,
+    id: &str,
+    frontmatter: &Value,
+    existing: Option<&ManagedItem>,
+    wide: bool,
+) -> Result<String, String> {
+    if !wide {
+        return match save_shape_problem(frontmatter) {
+            Some(problem) => Err(problem),
+            None => Ok("project".into()),
+        };
+    }
+    if frontmatter.get("rootId").is_some_and(|v| !v.is_null())
+        || frontmatter.get("root_id").is_some_and(|v| !v.is_null())
+    {
+        return Err("rootId is not accepted; a policy root cannot be changed here".into());
+    }
+    let asked = match frontmatter.get("scope") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(scope)) => Some(
+            ax_policy::PolicyScope::parse(scope)
+                .ok_or_else(|| {
+                    format!(
+                        "unknown scope {scope}: use project, {}",
+                        crate::policy_scope_grant::WIDE_SCOPES.join(", ")
+                    )
+                })?
+                .as_str(),
+        ),
+        Some(_) => return Err("scope must be a text".into()),
+    };
+    match existing {
+        Some(item) => match asked {
+            Some(asked) if asked != item.scope => Err(format!(
+                "{} '{id}' is in scope {}; it cannot be moved to {asked} here",
+                kind.label(),
+                item.scope
+            )),
+            _ => Ok(item.scope.clone()),
+        },
+        None => Ok(asked.unwrap_or("project").into()),
+    }
+}
+
+/// The audit row of a change outside the project scope by the holder of the
+/// global policy capability.
+async fn audit_wide_change(ax: &Ax, kind: PolicyKind, id: &str, scope: &str, change: &str) {
+    if scope == "project" {
+        return;
+    }
+    let Some(grant) = crate::policy_scope_grant::current() else {
+        return;
+    };
+    crate::policy_scope_grant::audit(
+        &grant,
+        &format!("policy_scope.{}_{change}", kind.label()),
+        kind.label(),
+        id,
+        scope,
+        &ax.project_root().to_string_lossy(),
+    )
+    .await;
 }
 
 /// One agent as `ax_agents` lists it: no body.
@@ -4159,6 +4235,8 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
     };
     let store = PolicyStore::new(ax.db_pool().clone(), ax.project_root().to_path_buf());
     let label = kind.label();
+    // Set by the remote server for the holder of the global policy capability.
+    let wide = crate::policy_scope_grant::current().is_some();
     let id_param = || -> Result<String, String> {
         let id = params
             .get("id")
@@ -4191,17 +4269,20 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .ok_or("item.body is required")?
                 .to_string();
-            if let Some(problem) = save_shape_problem(fm) {
-                return Err(problem);
+            if !wide {
+                if let Some(problem) = save_shape_problem(fm) {
+                    return Err(problem);
+                }
             }
             // The id and any external source file are checked like every caller's.
             let id = checked_caller_paths(&store, kind, fm).await?;
             let existing = managed_item(&store, kind, &id).await?;
             if let Some(existing) = &existing {
-                writable_project_item(kind, &id, existing)?;
+                writable_project_item(kind, &id, existing, wide)?;
             }
+            let scope = save_scope(kind, &id, fm, existing.as_ref(), wide)?;
             let mut fm = fm.clone();
-            fm["scope"] = json!("project");
+            fm["scope"] = json!(scope);
             let saved = match kind {
                 PolicyKind::Rule => {
                     let fm: RuleFrontmatter = serde_json::from_value(fm)
@@ -4221,6 +4302,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             } else {
                 "created"
             };
+            audit_wide_change(ax, kind, &id, &scope, "saved").await;
             Ok(json!({
                 "text": format!("{label} {id} {verb}"),
                 "ok": true,
@@ -4238,7 +4320,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let existing = managed_item(&store, kind, &id)
                 .await?
                 .ok_or_else(|| format!("{label} not found: {id}"))?;
-            writable_project_item(kind, &id, &existing)?;
+            writable_project_item(kind, &id, &existing, wide)?;
             // Same steps as PolicyStore::set_enabled, but for this kind only:
             // a rule and a skill may share an id.
             let saved = match kind {
@@ -4270,6 +4352,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 }
             };
             let state = if enabled { "enabled" } else { "disabled" };
+            audit_wide_change(ax, kind, &id, &existing.scope, state).await;
             Ok(json!({
                 "text": format!("{label} {id} {state}"),
                 "ok": true,
@@ -4283,7 +4366,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let existing = managed_item(&store, kind, &id)
                 .await?
                 .ok_or_else(|| format!("{label} not found: {id}"))?;
-            writable_project_item(kind, &id, &existing)?;
+            writable_project_item(kind, &id, &existing, wide)?;
             let removed = match kind {
                 PolicyKind::Rule => store.delete_rule(&id).await,
                 PolicyKind::Skill => store.delete_skill(&id).await,
@@ -4292,6 +4375,7 @@ async fn policy_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             if !removed {
                 return Err(format!("{label} not found: {id}"));
             }
+            audit_wide_change(ax, kind, &id, &existing.scope, "deleted").await;
             Ok(json!({
                 "text": format!("{label} {id} deleted"),
                 "ok": true,
@@ -7723,16 +7807,24 @@ mod tests {
             source: None,
             value: Value::Null,
         };
-        assert!(writable_project_item(PolicyKind::Rule, "r", &item("project", None)).is_ok());
-        assert!(writable_project_item(PolicyKind::Rule, "r", &item("project", Some(""))).is_ok());
+        assert!(
+            writable_project_item(PolicyKind::Rule, "r", &item("project", None), false).is_ok()
+        );
+        assert!(
+            writable_project_item(PolicyKind::Rule, "r", &item("project", Some("")), false).is_ok()
+        );
         for scope in ["company", "private", "workspace"] {
-            let err =
-                writable_project_item(PolicyKind::Skill, "s", &item(scope, None)).unwrap_err();
+            let err = writable_project_item(PolicyKind::Skill, "s", &item(scope, None), false)
+                .unwrap_err();
             assert!(err.contains("only project scope"), "{err}");
         }
-        assert!(
-            writable_project_item(PolicyKind::Rule, "r", &item("project", Some("team"))).is_err()
-        );
+        assert!(writable_project_item(
+            PolicyKind::Rule,
+            "r",
+            &item("project", Some("team")),
+            false
+        )
+        .is_err());
     }
 
     #[tokio::test]
@@ -7788,6 +7880,134 @@ mod tests {
 
     async fn manage_tool(ax: &mut Ax, args: Value) -> Result<Value, String> {
         ToolHandler::call_tool(ax, "ax_policy_manage", args).await
+    }
+
+    /// docs/specs/admin-context-menus/SPEC.md A2 to A5: the scopes outside the
+    /// project open for the holder of the global policy capability only.
+    #[tokio::test]
+    async fn policy_manage_changes_other_scopes_only_with_the_grant() {
+        let _env = crate::test_env::exclusive().await;
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_env::EnvVar::set("AX_HOME_DIR", home.path());
+        let _db = crate::test_env::EnvVar::set("AX_GLOBAL_DB", home.path().join("global.db"));
+        let dir = tempfile::tempdir().unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let grant = || {
+            Some(crate::policy_scope_grant::Grant {
+                label: "key:test".into(),
+                member_id: None,
+                client_id: None,
+            })
+        };
+        let rule = |id: &str, scope: Option<&str>, body: &str| {
+            let mut fm = json!({"id": id, "level": "INFO", "alwaysApply": true});
+            if let Some(scope) = scope {
+                fm["scope"] = json!(scope);
+            }
+            json!({"action":"save","kind":"rule","item":{"frontmatter":fm,"body":body}})
+        };
+        let skill = json!({"action":"save","kind":"skill","item":{
+            "frontmatter":{"name":"wide-skill","description":"d","scope":"company"},"body":"Skill text."}});
+
+        // Without the grant every other scope is refused, as before.
+        for scope in ["company", "private_user", "workspace", "private_project"] {
+            let err = manage_tool(&mut ax, rule("wide-rule", Some(scope), "x"))
+                .await
+                .unwrap_err();
+            assert_eq!(err, "only project scope can be saved here", "{scope}");
+        }
+
+        // With it a private user rule and a company skill are written under the home of the machine.
+        let saved = crate::policy_scope_grant::with(
+            grant(),
+            manage_tool(
+                &mut ax,
+                rule("wide-rule", Some("private_user"), "Say alder."),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["item"]["frontmatter"]["scope"], "private_user");
+        let rule_file = home.path().join(".ax/private_policy/rules/wide-rule.mdc");
+        assert!(rule_file.is_file());
+        let saved = crate::policy_scope_grant::with(grant(), manage_tool(&mut ax, skill))
+            .await
+            .unwrap();
+        assert_eq!(saved["item"]["frontmatter"]["scope"], "company");
+        assert!(home
+            .path()
+            .join(".ax/global_policy/skills/wide-skill")
+            .exists());
+
+        // An existing item keeps its scope; naming another one is refused.
+        let saved = crate::policy_scope_grant::with(
+            grant(),
+            manage_tool(&mut ax, rule("wide-rule", None, "Say alder twice.")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved["item"]["frontmatter"]["scope"], "private_user");
+        assert!(std::fs::read_to_string(&rule_file)
+            .unwrap()
+            .contains("twice"));
+        let err = crate::policy_scope_grant::with(
+            grant(),
+            manage_tool(&mut ax, rule("wide-rule", Some("company"), "x")),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("cannot be moved to company"), "{err}");
+        for bad in [
+            rule("wide-other", Some("nowhere"), "x"),
+            json!({"action":"save","kind":"rule","item":{"frontmatter":{"id":"wide-other","level":"INFO","rootId":"team"},"body":"x"}}),
+        ] {
+            assert!(
+                crate::policy_scope_grant::with(grant(), manage_tool(&mut ax, bad.clone()))
+                    .await
+                    .is_err(),
+                "{bad}"
+            );
+        }
+
+        // The caller without the grant cannot switch, overwrite or delete them.
+        for args in [
+            json!({"action":"set_enabled","kind":"rule","id":"wide-rule","enabled":false}),
+            json!({"action":"delete","kind":"rule","id":"wide-rule"}),
+            rule("wide-rule", None, "Overwritten."),
+            json!({"action":"delete","kind":"skill","id":"wide-skill"}),
+        ] {
+            let err = manage_tool(&mut ax, args.clone()).await.unwrap_err();
+            assert!(err.contains("only project scope"), "{args}: {err}");
+        }
+        assert!(std::fs::read_to_string(&rule_file)
+            .unwrap()
+            .contains("twice"));
+
+        // The holder can.
+        let off = crate::policy_scope_grant::with(
+            grant(),
+            manage_tool(
+                &mut ax,
+                json!({"action":"set_enabled","kind":"rule","id":"wide-rule","enabled":false}),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(off["item"]["frontmatter"]["enabled"], false);
+        assert_eq!(off["item"]["frontmatter"]["scope"], "private_user");
+        for (kind, id) in [("rule", "wide-rule"), ("skill", "wide-skill")] {
+            crate::policy_scope_grant::with(
+                grant(),
+                manage_tool(&mut ax, json!({"action":"delete","kind":kind,"id":id})),
+            )
+            .await
+            .unwrap();
+        }
+        assert!(!rule_file.exists());
+        assert!(!home
+            .path()
+            .join(".ax/global_policy/skills/wide-skill/SKILL.md")
+            .exists());
     }
 
     fn agent_save(description: &str) -> Value {

@@ -680,7 +680,7 @@ ax policy skills [--json]
 ax policy skill <name>
 ```
 
-In ax-admin, the **Rules** page lists the policy rules and shows which rules match a prompt, and the **Skills** page lists the skills with their text. With the admin grant (`ax_policy_manage`) both pages have an on/off switch per item and **New**, **Edit** and **Delete** for the project's own rules and skills; agents get the change on their next turn. Company and private policy is read-only there. See [Rules and skills in ax-admin](/guides/remote-admin/#rules-and-skills).
+In ax-admin, the **Rules** page lists the policy rules and shows which rules match a prompt, and the **Skills** page lists the skills with their text. With the admin grant (`ax_policy_manage`) both pages have an on/off switch per item and **New**, **Edit** and **Delete** for the project's own rules and skills; agents get the change on their next turn. Company and private policy can be changed there too by a connection that may change global policy; both pages have a right-click menu per row. See [Rules and skills in ax-admin](/guides/remote-admin/#rules-and-skills).
 
 **Project vs global database:** `ax global sync` copies each project’s `policy_rules` / `policy_skills` into `~/.ax/global.db`. Those copies are storage, not agent-wide matching: agents still match only the current project database.
 

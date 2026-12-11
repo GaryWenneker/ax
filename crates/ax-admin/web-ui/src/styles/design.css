@@ -297,6 +297,34 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
   .policy-row-badges .admin-badge, .log-row .admin-badge { border-color: color-mix(in srgb, var(--badge-hue) 26%, transparent); }
 }
 
+/* ---------- Context menu ---------- */
+/* Opens on a right click, the Menu key or Shift+F10. Above the page and its dialogs, under the toasts. */
+.ctx-menu {
+  position: fixed; z-index: 55; display: flex; flex-direction: column; min-width: 210px; max-width: min(340px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px); overflow-y: auto; padding: 5px;
+  border: 1px solid var(--border-hi); border-radius: 10px; background: var(--bg-panel);
+  box-shadow: 0 18px 48px rgb(0 0 0 / 0.55), 0 0 0 1px color-mix(in srgb, var(--accent) 8%, transparent);
+  animation: fade-in var(--t-fast) var(--ease-out);
+  /* Placed in one step: it is measured unseen first, and that must not fade or slide in afterwards. */
+  transition-property: none;
+}
+.ctx-item {
+  display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 7px 10px; border: 0; border-radius: 6px;
+  background: none; color: var(--text-hi); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer;
+}
+.ctx-item .codicon { margin-top: 2px; color: var(--text-dim); }
+.ctx-item:focus-visible, .ctx-item:focus { outline: none; background: var(--bg-hover); }
+.ctx-item:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-dim); }
+.ctx-item--first { margin-top: 5px; position: relative; }
+.ctx-item--first::before { content: ''; position: absolute; left: 6px; right: 6px; top: -3px; border-top: 1px solid var(--border); }
+.ctx-item-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ctx-item-why { color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.35; white-space: normal; }
+.ctx-item--danger:not(.ctx-item--blocked), .ctx-item--danger:not(.ctx-item--blocked) .codicon { color: var(--danger); }
+/* A blocked action is dimmed by colour, not opacity, so its reason keeps WCAG AA contrast. */
+.ctx-item--blocked { cursor: not-allowed; }
+.ctx-item--blocked .ctx-item-label { color: var(--text-dim); }
+@media (prefers-reduced-motion: reduce) { .ctx-menu { animation: none; } }
+
 /* ---------- Dialog ---------- */
 .dialog-overlay {
   position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px;

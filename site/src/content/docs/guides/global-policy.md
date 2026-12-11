@@ -30,6 +30,14 @@ Connect [ax-admin](/guides/remote-admin/) to the environment and open **Settings
 - A save names the version you opened. When somebody else changed the item in the meantime, the save is refused and nothing is overwritten.
 - **Who can change global policy** lists the owners and the appointed managers. An owner sees **Appoint as manager** and **Revoke**; everybody else sees the list only.
 
+## Change other scopes on the Rules and Skills pages
+
+A rule or skill has a scope: project, company, workspace, private user or private project. The Rules and Skills pages of ax-admin list them all. A connection with the admin grant, which counts as an owner, can change every one of them there, not only the project's: open the item and choose **Edit**, or right click its row. The detail names the scope and how far a change reaches, and saving, switching off or deleting asks first.
+
+![The editor of ax-admin on a rule of the private user scope](/screenshots/ax-admin-detail-rule-private-edit.png)
+
+The pages work through `ax_policy_manage`, which only a connection with the admin grant is offered. An appointed manager, whose client token has no admin grant, changes the global level under **Settings › Global policy** as before.
+
 ## Tokens
 
 A client token (`axc_…`) changes global policy only when it carries the scope `admin:global-policy`. That scope can be given only to a client of an owner or of an appointed manager, and it stops working the moment the appointment is revoked. After the member is appointed, tick `admin:global-policy` for the member's client under **Settings → Clients & tokens**.
@@ -47,6 +55,8 @@ The Command Center has no screen for appointing managers yet. Use ax-admin, the 
 ## Audit
 
 Every change is written to the security audit log of `global.db` with who made it and how it arrived: `global_policy.rule_saved`, `global_policy.rule_deleted`, `global_policy.skill_saved`, `global_policy.skill_deleted`, `global_policy.manager_granted` and `global_policy.manager_revoked`. A refused attempt is recorded as `authorization.denied`. The text of a rule or skill is never written there; its versions are kept in the global revision history.
+
+A change to a company, workspace or private item from the Rules or Skills page is recorded as `policy_scope.rule_saved`, `policy_scope.rule_enabled`, `policy_scope.rule_disabled`, `policy_scope.rule_deleted` (and the same with `skill`), with the caller, the scope and the project.
 
 ## Upgrading
 

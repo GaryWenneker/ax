@@ -297,8 +297,11 @@ export function draftProblem(kind: PolicyKind, draft: Draft): string | null {
   return null;
 }
 
-/** The `item` argument of `ax_policy_manage` save. Scope is always project. */
-export function itemArgument(kind: PolicyKind, draft: Draft): { frontmatter: Record<string, unknown>; body: string } {
+/**
+ * The `item` argument of `ax_policy_manage` save. The scope is the project
+ * unless the item lives elsewhere and the connection may change it there.
+ */
+export function itemArgument(kind: PolicyKind, draft: Draft, scope = 'project'): { frontmatter: Record<string, unknown>; body: string } {
   const common = {
     alwaysApply: draft.alwaysApply,
     enabled: draft.enabled,
@@ -306,7 +309,7 @@ export function itemArgument(kind: PolicyKind, draft: Draft): { frontmatter: Rec
     tags: list(draft.tags),
     triggers: list(draft.triggers),
     globs: list(draft.globs),
-    scope: 'project',
+    scope,
   };
   const frontmatter = kind === 'rule'
     ? { id: draft.id.trim(), level: draft.level, ...common }
@@ -315,16 +318,55 @@ export function itemArgument(kind: PolicyKind, draft: Draft): { frontmatter: Rec
 }
 
 /**
- * Remotely only project rules and skills can be changed; company and private
- * ones belong to one computer. Returns why an item is read-only here, or null.
+ * The scopes besides the project that this connection may change, from the
+ * answer of `ax_global_policy` describe: the server lists them for whoever
+ * may change global policy. An older server lists none, and so does anything
+ * unreadable.
  */
-export function readOnlyReason(item: Pick<PolicyItem, 'scope' | 'kind'>): string | null {
-  if (item.scope === 'project') return null;
+export function wideScopesFrom(structured: unknown): string[] {
+  const f = fields(structured);
+  if (fields(f.can).manage !== true) return [];
+  return strings(f.policyScopes).filter((scope) => scope !== '' && scope !== 'project');
+}
+
+const SCOPE_NAME: Record<string, string> = {
+  project: 'Project',
+  company: 'Company',
+  workspace: 'Workspace',
+  private_user: 'Private, user',
+  private_project: 'Private, project',
+};
+
+/** A scope as a person reads it: "Private, user". An unknown one is shown as it is. */
+export function scopeName(scope: string): string {
+  return SCOPE_NAME[scope] ?? scope;
+}
+
+/** Who gets an item of this scope, to end the sentence "It applies to ...". */
+export function scopeReach(scope: string): string {
+  switch (scope) {
+    case 'project': return 'this project';
+    case 'company': return 'every project on the computer behind this connection';
+    case 'workspace': return 'every project of this workspace';
+    case 'private_user': return 'every project of its user on the computer behind this connection, and is never shared through git';
+    case 'private_project': return 'this project on the computer behind this connection only, and is never shared through git';
+    default: return `the ${scope} scope`;
+  }
+}
+
+/**
+ * Why an item cannot be changed from here, or null. Project rules and skills
+ * can be changed with the admin grant. One of another scope belongs to a
+ * computer, not to the project: it can be changed when the server lists its
+ * scope in `wide` (see `wideScopesFrom`).
+ */
+export function readOnlyReason(item: Pick<PolicyItem, 'scope' | 'kind'>, wide: readonly string[] = []): string | null {
+  if (item.scope === 'project' || wide.includes(item.scope)) return null;
   const what = item.kind === 'skill' ? 'skill' : 'rule';
   const where = item.scope === 'company' ? 'the company scope, shared by all projects on that computer'
     : item.scope.startsWith('private') ? `a private scope (${item.scope})`
     : `the ${item.scope} scope`;
-  return `This ${what} is in ${where}. From here only project ${what}s can be changed; change it with ax on the computer it belongs to.`;
+  return `This ${what} is in ${where}. Changing it from here needs the right to change global policy, on a server with a current Ax; this connection can change project ${what}s only. It can also be changed with ax on the computer it belongs to.`;
 }
 
 // ---------- Agents: the third kind of policy ----------

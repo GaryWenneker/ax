@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   NO_FILTER, countItems, draftFrom, draftProblem, filterFrom, filterItems, groupOptions, groupsFrom, itemArgument, resolveGroup, rulesFrom,
-  sectionsOf, skillsFrom, sortItems, summaryOf, withGroups, readOnlyReason, agentArgument, agentDraftFrom, agentDraftProblem, agentsFrom, freeAgentName, groupFound, importEffect, countAgents, exportNote, filterAgents, toolsOf } from './policyModel.ts';
+  sectionsOf, skillsFrom, sortItems, summaryOf, withGroups, readOnlyReason, agentArgument, agentDraftFrom, agentDraftProblem, agentsFrom, freeAgentName, groupFound, importEffect, countAgents, exportNote, filterAgents, toolsOf, scopeName, scopeReach, wideScopesFrom } from './policyModel.ts';
 
 const RULES = {
   audits: {},
@@ -229,4 +229,41 @@ test('found agent files are read, grouped by source and named', () => {
   assert.equal(freeAgentName('helper', ['other']), 'helper');
   assert.equal(freeAgentName('helper', ['helper', 'helper-2']), 'helper-3');
   assert.equal(freeAgentName('x'.repeat(64), ['x'.repeat(64)]).length, 64);
+});
+
+test('A1: the scopes a connection may change besides the project come from the server', () => {
+  const answer = { can: { read: true, manage: true, appoint: true }, policyScopes: ['company', 'workspace', 'private_user', 'private_project'] };
+  assert.deepEqual(wideScopesFrom(answer), ['company', 'workspace', 'private_user', 'private_project']);
+  // Without the capability, on an older server, or from anything unreadable: none.
+  assert.deepEqual(wideScopesFrom({ ...answer, can: { manage: false } }), []);
+  assert.deepEqual(wideScopesFrom({ can: { manage: true } }), []);
+  assert.deepEqual(wideScopesFrom({ can: { manage: true }, policyScopes: 'company' }), []);
+  assert.deepEqual(wideScopesFrom({ can: { manage: true }, policyScopes: ['project', '', 7, 'company'] }), ['company']);
+  for (const raw of [null, undefined, 'x', [], {}]) assert.deepEqual(wideScopesFrom(raw), []);
+});
+
+test('C1: an item of another scope is writable only where the server lists its scope', () => {
+  const wide = ['company', 'private_user'];
+  assert.equal(readOnlyReason({ scope: 'private_user', kind: 'rule' }, wide), null);
+  assert.equal(readOnlyReason({ scope: 'company', kind: 'skill' }, wide), null);
+  assert.match(readOnlyReason({ scope: 'workspace', kind: 'rule' }, wide) ?? '', /the workspace scope/);
+  assert.match(readOnlyReason({ scope: 'private_user', kind: 'rule' }, []) ?? '', /right to change global policy/);
+  assert.equal(readOnlyReason({ scope: 'project', kind: 'rule' }, []), null);
+});
+
+test('C2: a save names the scope of the item, the project unless told otherwise', () => {
+  const draft = { ...draftFrom(null, 'Body'), id: 'r1' };
+  assert.equal(itemArgument('rule', draft).frontmatter.scope, 'project');
+  assert.equal(itemArgument('rule', draft, 'private_user').frontmatter.scope, 'private_user');
+  assert.equal(itemArgument('skill', { ...draft, description: 'd' }, 'company').frontmatter.scope, 'company');
+});
+
+test('C3: a scope is named and its reach is said in words', () => {
+  assert.equal(scopeName('private_user'), 'Private, user');
+  assert.equal(scopeName('company'), 'Company');
+  assert.equal(scopeName('odd'), 'odd');
+  assert.match(scopeReach('company'), /every project on the computer/);
+  assert.match(scopeReach('private_user'), /never shared through git/);
+  assert.equal(scopeReach('project'), 'this project');
+  assert.equal(scopeReach('odd'), 'the odd scope');
 });
