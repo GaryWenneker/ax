@@ -13,6 +13,8 @@ Current vault behavior (schema 44+): FTS ranks over normalized `search_text` wit
 
 There are five tiers. Forgetting moves a memory down. It does not erase it.
 
+For what the whole team should know, such as how the project is released, use [project memory](/guides/project-memory/): Markdown notes in `.agents/memory/`, shared through git and shown in every preflight.
+
 **Working notes** are this chat only. `ax session` and `ax_session` hold the objective, the facts, and the open questions. They do not enter the vault.
 
 **Recent turns** are the last 90 days of agent work. Preflight can show related turn history. A turn is not a durable decision.
@@ -478,22 +480,77 @@ A turn that recorded no commit of its own shows **Commits after the turn** (`com
 
 When a prompt asks "wanneer heb ik…", "when did I…", "what did I change…" or "wat heb ik vorige week gedaan", preflight adds an `<ax_history_hint>` telling the agent to call `ax_history`.
 
-### What did I do last week?
+<a id="what-did-i-do-last-week"></a>
 
-Give `ax_history` / `ax history` only a period and it answers with an overview: per day, every chat with what was asked and what was answered, and every commit. No search word is needed.
+### What did I do when?
 
-- A period can be a date (`2026-12-09`), `today`/`vandaag`, `yesterday`/`gisteren`, `eergisteren`/`the day before yesterday`, `this week`/`deze week`, `last week`/`vorige week` (Monday to Sunday), `past week`/`afgelopen week` (the last 7 days), `this month`, `last month`, or `last 3 days`/`laatste 3 dagen`. It works as the query (`ax history vorige week`) and in `--since` (`ax history --since gisteren`).
-- The overview covers the chats of every project and folder this machine ran an agent in, so work done in a parent folder or another repository is in it too. Each chat names its folder.
-- A period with words (`ax history netlify --since "vorige week"`) searches those words in that period instead.
-- `--json` (MCP: the default JSON reply) gives the days, chats, turns and commits as data.
+Ask ax what you did in a period, about a topic, in a folder, with an agent or in a commit. `ax history` (CLI), `ax_history` (MCP) and the **History** page in AX Admin answer the same question.
+
+**A period alone** gives an overview: per day, every chat with what was asked and what was answered, and every commit. No search word is needed.
+
+```bash
+ax history "vorige week"
+```
+
+**A period with a topic** gives the turns, commits and chats about that topic in that period:
+
+```bash
+ax history "release flow" --since "last month"
+```
+
+A period can be English or Dutch. Put it in `--since` or `--until`, or inside the question:
+
+- a date, `YYYY-MM-DD` (`2026-12-09`);
+- `today` / `vandaag`, `yesterday` / `gisteren`, `eergisteren` (the day before yesterday);
+- `this week` / `deze week`, `last week` / `vorige week` (Monday to Sunday);
+- `this month`, `last month` / `vorige maand`;
+- `last 3 days` / `laatste 3 dagen`.
+
+**Filters** narrow the answer. They combine with a period and a topic:
+
+| Filter | Gives |
+|---|---|
+| `--agent copilot` | Only the chats of that agent |
+| `--folder ax-validator` | Only the chats and commits of folders whose path holds that text |
+| `--commit d3a22b86` | That commit, and the turns that made it |
+| `--from-session <id>` | Only that session |
+| `--all` | Every project and folder on this machine |
 
 ```bash
 ax history eergisteren
-ax history "vorige week"
+ax history --agent copilot --since yesterday
+ax history --folder ax-validator "last 3 days"
+ax history --commit d3a22b86
 ax history --since 2026-12-01 --until 2026-12-07
 ```
 
+- The overview covers the chats of every project and folder this machine ran an agent in, so work done in a parent folder or another repository is in it too. Each chat names its folder.
+- `--json` (MCP: the default JSON reply) gives the days, chats, turns and commits as data.
+
 ![ax history today lists per day the chats with their requests and answers, and the commits](/screenshots/cli-history-period.png)
+
+**Over MCP**, `ax_history` takes the same: `query`, `since`, `until`, `agent`, `fromSession`, `folder`, `commit`, `conversations`, `kind`, `allProjects`, `limit`, `depth` and `id`.
+
+**Memories in a period.** `ax recall` and `ax_recall` take `--since` and `--until` (MCP: `since`, `until`) as dates or as periods in words too:
+
+```bash
+ax recall "lock" --since "vorige week"
+```
+
+To find memories by meaning instead of by their words, see [Semantic search](/guides/semantic-search/).
+
+#### History in AX Admin
+
+**Persistent Memory → History** (`/memory/history`) shows the same overview in the browser:
+
+- period buttons: **Today**, **Yesterday**, **This week**, **Last week**, **Last 30 days**, **This month**, **Last month** and **Dates** for a range of your own;
+- a field for a topic, a file or a symbol;
+- filters for agent, folder or project, commit and session;
+- per day, the chats with their requests and answers, and the commits;
+- older weeks load while you scroll;
+- **Memories from this period**: a search in the memories written in the chosen period.
+
+![AX Admin History: per day the chats and commits of a period, with filters](/screenshots/ax-admin-page-memory-history.png)
 
 ### Chats from every folder
 

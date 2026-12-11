@@ -54,3 +54,8 @@ public/deploy/fly/
 public/deploy/railway/
 public/deploy/koyeb/
 public/deploy/render/
+
+# tsc emit next to the TypeScript tests; npm test runs the .ts files only
+tests/*.test.js
+tests/*.test.js.map
+tests/*.test.d.ts

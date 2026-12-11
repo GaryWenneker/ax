@@ -100,6 +100,15 @@ const SHOTS = [
     ],
   },
   {
+    name: 'cli-notes.png', title: 'ax notes: project memory in .agents/memory',
+    steps: [
+      { args: ['notes', 'set', 'release-flow', '--description', 'How this project is released', '--body', 'Run the Release workflow by hand after CI is green.'], quiet: true },
+      { args: ['notes', 'append', 'release-flow', 'Publish the site after each release'], quiet: true },
+      { args: ['notes'] },
+      { args: ['notes', 'preflight', 'how do we release?'] },
+    ],
+  },
+  {
     name: 'cli-delivery.png', title: 'ax delivery manifest, ax delivery replay',
     steps: [
       { delivery: true },

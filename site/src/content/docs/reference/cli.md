@@ -7,7 +7,7 @@ Run `ax <command> --help` for the same information from the installed binary. Gl
 
 The MCP server (`ax serve --mcp`) is started by your agent — you do not run it manually. See [MCP Server](/reference/mcp-server/).
 
-This page describes the CLI of the headless ax: the CLI and the MCP server, without a built-in interface. The visual interface is [`ax-admin`](#ax-admin), a separate program.
+This page describes the CLI of the headless ax: the CLI and the MCP server, without a built-in interface. The visual interface comes with it: run [`ax admin`](#ax-admin).
 
 ## Which build has which command
 
@@ -626,6 +626,7 @@ Store a durable project memory (decision, fix, convention). Flags similar existi
 | `--tag` | string (repeat) | Tag |
 | `--file` | string (repeat) | Related file path |
 | `--trigger` | string (repeat) | Exact cue name. Same as `ax_remember` `triggers` |
+| `--topic` | string | Add the title as a dated line to this [project memory](/guides/project-memory/) note, such as `release-flow`. Same as `ax_remember` `topic` |
 | `--confirm` | string | Confirm a candidate memory by id. Same as `ax_remember` `action=confirm` |
 | `--purge` | string | Purge a memory by id (row, cues, links, vectors, tombstone). Same as `ax_remember` `action=purge` |
 | `--when` | string | Prospective trigger (`file:glob` \| `symbol:name` \| `error:pat` \| `command:pat`). Stored as a `when:` tag. A file glob matches the whole project-relative path: `*` stays within one folder, `**` spans folders, and a pattern without `/` (`*.sql`, `Cargo.toml`) matches the file name in any folder. For the other kinds, a glob must match the whole value and plain text matches anywhere in it |
@@ -635,6 +636,7 @@ Store a durable project memory (decision, fix, convention). Flags similar existi
 ```bash
 ax remember "We use tiktoken o200k_base for token counts" --kind decision --tag tokenizer
 ax remember "Sonar proxy strips Content-Encoding after decompression" --kind bug_fix --file crates/ax-web/src/sonar_proxy.rs
+ax remember "Release only from main after CI is green" --kind decision --topic release-flow
 ```
 
 ### `ax recall [query]`
@@ -652,7 +654,7 @@ Exact cue, id, or free-text search. `--cue` and `--id` see every tier, including
 | `--turn` | string | — | Only memories of this turn. With `--session` it needs no query |
 | `--file` | string | — | Only memories that name this file. Without a query it lists the turns that changed it, newest first (`--kind` lists another kind) |
 | `--symbol` | string | — | Only memories that name this symbol word for word |
-| `--since` / `--until` | epoch ms | — | Only memories written in this period: every one of them that holds the query's words, up to `--limit` |
+| `--since` / `--until` | date, period or epoch ms | — | Only memories written in this period: every one of them that holds the query's words, up to `--limit`. A date (`YYYY-MM-DD`) or a period in English or Dutch (`yesterday`, `vorige week`, `last 3 days`); see [periods](#periods) |
 | `--json` | flag | — | JSON output (`matches` with `sessionId` and `turnId` where known, `cues`) |
 
 A turn memory keeps the first 4,000 characters of a request. When no recalled memory holds the query word for word, recall looks in the recorded conversations of the project and puts first the turn whose request holds it, so a word from the middle or the end of a long request still leads to its turn. A full commit id finds the turn and the commit memory that name its short form.
@@ -665,6 +667,7 @@ ax recall --session axs_1a2b3c4d5e6f7a8b --turn trn_1a2b3c4d5e6f7a8b
 ax recall "why tiktoken"
 ax recall --id mem-123 --json
 ax recall "old graph change" --depth archive
+ax recall "lock" --since "vorige week"
 ax recall "purged phrase" --depth backup
 ax recall --file src/ledger.rs --json
 ax recall f9ab242fa34f66d9a0ccc1bc0b5eb203112671ba
@@ -672,27 +675,65 @@ ax recall f9ab242fa34f66d9a0ccc1bc0b5eb203112671ba
 
 ### `ax history [query]`
 
-When did I change X: dated agent turns (prompt, outcome, files, commits) and git commits that touched a file, symbol, or topic, newest first. See [Memory](/guides/memory/#when-did-i-change-x).
+What did I do when: dated agent turns (prompt, outcome, files, commits), chats and git commits, by period, topic, file, symbol, agent, folder, commit or session, newest first. See [Memory](/guides/memory/#what-did-i-do-when).
+
+```text
+ax history [QUERY] [--since X] [--until Y] [--agent NAME] [--folder TEXT] [--commit HASH_OR_TEXT]
+           [--from-session ID] [--conversations] [--session ID] [--kind user|assistant|tool] [--all]
+           [--depth hot|archive] [--limit N] [--json]
+```
 
 | Argument / flag | Type | Default | Description |
 |---|---|---|---|
-| `query` | optional | — | File path, symbol name, or topic (required unless `--id`) |
-| `--since` | `YYYY-MM-DD` | — | Only entries on or after this date |
-| `--until` | `YYYY-MM-DD` | — | Only entries on or before this date (the whole day counts) |
-| `--conversations` | flag | — | Search the requests and answers of every session of this project instead of turns and commits. Every word of the query must be in the entry, in any letter case; an entry holding the query word for word comes first, then newest first |
+| `query` | optional | — | A period, a file path, a symbol name or a topic, or a topic with a period in it (`"release flow last month"`). Optional when a filter or `--id` is given |
+| `--since` | date or period | — | Only entries on or after this date or the start of this period |
+| `--until` | date or period | — | Only entries on or before this date or the end of this period (the whole day counts) |
+| `--agent` | string | — | Only the chats of this agent, such as `copilot`, `claude-code` or `cursor` |
+| `--folder` | text | — | Only chats and commits of folders whose path holds this text, such as `ax-validator` |
+| `--commit` | hash or text | — | That commit, and the turns that made it. A short or full hash, or words of the commit message |
+| `--from-session` | string | — | Only this session: its turns, chats and commits. Same as `ax_history` `fromSession` |
+| `--conversations` | flag | — | Search the requests and answers of every session instead of turns and commits. Every word of the query must be in the entry, in any letter case; an entry holding the query word for word comes first, then newest first |
 | `--session` | string | — | With `--conversations`: only this session |
 | `--kind` | `user` \| `assistant` \| `tool` | — | With `--conversations`: only requests, answers, or tool entries |
+| `--all` | flag | — | Every project and folder on this machine, not only this project. Same as `ax_history` `allProjects` |
 | `--limit` | number | `20` | Max entries (1–50; 1–100 with `--conversations`) |
 | `--id` | string | — | Show one turn memory with its full outcome |
 | `--depth` | `hot` \| `archive` \| `backup` | `hot` | `archive` includes demoted turns, graph diffs, and activity; `backup` searches like `hot`. Same as `ax_history` `depth` |
-| `--json` | flag | — | JSON output (`entries`, `count`; with `--conversations`: `hits`, `count`) |
+| `--json` | flag | — | JSON output (`entries`, `count`; for a period the days with their chats, turns and commits; with `--conversations`: `hits`, `count`) |
+
+The filters combine with a period and a topic.
+
+#### Periods
+
+A period works in `--since`, in `--until` and inside the question itself. It can be English or Dutch:
+
+| Period | Means |
+|---|---|
+| `today` / `vandaag` | Today |
+| `yesterday` / `gisteren` | Yesterday |
+| `eergisteren` / `the day before yesterday` | Two days ago |
+| `this week` / `deze week` | Monday of this week until now |
+| `last week` / `vorige week` | Monday to Sunday of the week before |
+| `last month` / `vorige maand`, `this month` | That calendar month |
+| `last 3 days` / `laatste 3 dagen` | The last 3 days, today included |
+| `2026-12-09` | That date |
+
+A period alone gives an overview: every chat and commit of that period, per day. With a topic it gives the turns, commits and chats about that topic in that period.
 
 ```bash
+ax history "vorige week"
+ax history "release flow" --since "last month"
+ax history --since 2026-12-01 --until 2026-12-07
+ax history --agent copilot --since yesterday
+ax history --folder ax-validator "last 3 days"
+ax history --commit d3a22b86
+ax history --from-session axs_1a2b3c4d5e6f7a8b
 ax history review_language.rs
-ax history "review comment language" --since 2026-09-01 --until 2026-09-30
 ax history --id turn-1a2b3c4d5e6f7a8b
 ax history --conversations "late fees cents" --kind assistant
 ```
+
+![ax history today lists per day the chats with their requests and answers, and the commits](/screenshots/cli-history-period.png)
 
 A conversation hit names the date and time, the session, the entry kind and id, and about 240 characters around the match (`session`, `entry`, `kind`, `atMs`, `wordForWord`, `snippet` in JSON). `ax durable read --session <id>` gives the whole exchange. The search reads the conversations the agent hooks and `ax_durable` wrote for this project; a query takes at most 12 different words.
 
@@ -715,6 +756,30 @@ ax capture-git
 ax capture-git --limit 50
 ax capture-git --limit 1 --quiet    # same as the post-commit hook
 ```
+
+### `ax notes`
+
+The [project memory](/guides/project-memory/): a short index and one Markdown note per topic in `.agents/memory/` of the project, shared through git. `ax_preflight` shows the index and the notes a prompt is about.
+
+| Command | Does |
+|---|---|
+| `ax notes` | List the notes: topic, description and date |
+| `ax notes show <topic>` | Print one note |
+| `ax notes set <topic> --description "..." --body "..."` | Create or replace a note. Without `--body`, the body is read from standard input |
+| `ax notes append <topic> "line"` | Add one line to a note, and create it when it does not exist |
+| `ax notes delete <topic>` | Remove a note and its line in the index |
+| `ax notes preflight "<prompt>"` | Show the block `ax_preflight` would add for this prompt (at most 6000 characters) |
+
+Every command takes `--json`. Same as MCP `ax_project_memory`.
+
+```bash
+ax notes set release-flow --description "How this project is released" --body "Run the Release workflow by hand after CI is green."
+ax notes append release-flow "Publish the site after each release"
+ax notes
+ax notes preflight "how do we release?"
+```
+
+![ax notes lists the project memory notes and previews the preflight block for a prompt](/screenshots/cli-notes.png)
 
 ### `ax memory list|get|edit|enable|disable|forget`
 
@@ -1658,7 +1723,7 @@ ax neural export --out neural-feedback.json
 
 Full ax only. Not in headless ax. The full ax is no longer released; see [Headless ax and ax-admin](/guides/phase-out/).
 
-For a visual interface next to headless ax, use [`ax-admin`](#ax-admin), or [`ax admin`](#ax-admin-in-headless-ax) from headless ax itself.
+For a visual interface next to headless ax, run [`ax admin`](#ax-admin).
 
 ### `ax web [path]`
 
@@ -2679,38 +2744,9 @@ ax upgrade
 ax upgrade --local
 ```
 
-## `ax-admin`
+## `ax admin`
 
-`ax-admin` is a separate program with its own installer. It manages a remote Ax through that environment's remote MCP address and serves its interface on this computer only. See the [ax-admin guide](/guides/remote-admin/).
-
-```bash
-ax-admin
-```
-
-```bash
-ax-admin --port 0 --no-open
-```
-
-```bash
-ax-admin connections
-```
-
-```bash
-ax-admin version
-```
-
-| Option or command | Meaning |
-|---|---|
-| `--port N` | Loopback port for the interface (default 7080; `0` picks a free port and prints it) |
-| `--no-open` | Do not open the browser |
-| `connections` | List saved connections: name, address and kind of credential. Never keys |
-| `version` | Print the version |
-
-`AX_ADMIN_HOME` selects the folder that holds `connections.json` (default `~/.ax-admin`).
-
-### `ax admin` (in headless ax)
-
-The same interface, served by headless ax itself: for a computer that has `ax` and may not run, or does not need, the separate program. A headless build made without the `admin` feature does not have the command. See [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax).
+The visual interface, ax-admin, served by headless ax itself. It manages a remote Ax through that environment's remote MCP address and serves its interface on this computer only. There is nothing else to install. A headless build made without the `admin` feature does not have the command. See [`ax admin` in headless ax](/guides/remote-admin/#ax-admin-in-headless-ax).
 
 ```bash
 ax admin
@@ -2720,15 +2756,26 @@ ax admin
 ax admin --port 0 --no-open
 ```
 
+```bash
+ax admin connections
+```
+
+```bash
+ax admin version
+```
+
+![ax admin in a terminal: the version, the saved connections and the options](/screenshots/cli-admin.png)
+
 | Option or command | Meaning |
 |---|---|
 | `--port N` | Loopback port for the interface (default 7080; `0` picks a free port and prints it) |
 | `--no-open` | Do not open the browser |
+| `--allow-sleep` | Let the computer sleep as usual while the interface runs (also `AX_ADMIN_ALLOW_SLEEP=1`) |
 | `--verbose` | Log the interface's own debug diagnostics to standard error (default: warnings and errors). `AX_ADMIN_LOG` takes a full filter |
 | `ax admin connections` | List saved connections: name, address and kind of credential. Never keys |
 | `ax admin version` | Print the version of the interface in this `ax`, and the SHA-256 of the interface archive it was built for |
 
-It uses the same `AX_ADMIN_HOME` folder and the same key store as `ax-admin`.
+`AX_ADMIN_HOME` selects the folder that holds `connections.json` (default `~/.ax-admin`).
 
 ax holds the server and not the pages. On the first start `ax admin` downloads `ax-admin-ui.tar.gz` of its own version from the GitHub release, checks its SHA-256 against the one fixed in the program, and keeps the pages in `ui/<version>/` under `AX_ADMIN_HOME`. Later starts need no network.
 
@@ -2740,6 +2787,10 @@ ax holds the server and not the pages. On the first start `ax admin` downloads `
 ```bash
 AX_ADMIN_UI_DIR=~/ax-admin-ui ax admin --port 0 --no-open
 ```
+
+### Separate `ax-admin` program (optional)
+
+For a computer without `ax`, the same interface exists as a separate program, `ax-admin`. It takes the same options and commands (`ax-admin`, `ax-admin connections`, `ax-admin version`), uses the same `AX_ADMIN_HOME` folder and key store, and holds its pages itself. See [Separate ax-admin program (optional)](/guides/remote-admin/#separate-ax-admin-program-optional) for where to get it.
 
 ## `ax server sync`, `apply` and `run`
 
