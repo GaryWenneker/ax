@@ -1702,6 +1702,15 @@ async fn preflight_as(
     stages.lap("memory_blocks");
     if run.is_none() {
         optional_blocks.extend(turn_history_block(ax, &prompt, &files).await);
+        let (period, blocks) = chat_history_blocks(ax, &prompt, &params).await;
+        // The overview of a named period is the answer itself: it is always sent.
+        if let Some(period) = period {
+            if !inject.is_empty() {
+                inject.push('\n');
+            }
+            inject.push_str(&period);
+        }
+        optional_blocks.extend(blocks);
     }
     stages.lap("turn_history");
     if let Some(run) = run {
@@ -1720,7 +1729,7 @@ async fn preflight_as(
         if !inject.is_empty() {
             inject.push('\n');
         }
-        inject.push_str("<ax_history_hint>This asks when something changed: call ax_history with the file, symbol, or topic. It lists dated agent turns (prompt, outcome, files, commits) and git commits.</ax_history_hint>");
+        inject.push_str("<ax_history_hint>This asks about earlier work: call ax_history with the file, symbol, topic or period (\"last week\", \"gisteren\", a date). A period alone lists every chat and commit per day; a topic lists dated turns, commits and the chats about it from every folder.</ax_history_hint>");
     }
 
     match ax_core::review_language::resolve_for_project(ax.project_root()) {
@@ -2186,6 +2195,115 @@ async fn memory_blocks(
     }
     blocks
 }
+
+/// Characters the chat history blocks of a preflight may use.
+const CHAT_HISTORY_CHARS: usize = 1_500;
+const OVERVIEW_CHARS: usize = 4_000;
+
+/// History from the chats of every folder: for a question about a period the
+/// overview of that period; otherwise the earlier chats about the prompt and
+/// this project's latest turns from other chats.
+async fn chat_history_blocks(
+    ax: &Ax,
+    prompt: &str,
+    params: &Value,
+) -> (Option<String>, Vec<ax_usage::ContextBlock>) {
+    let mut blocks = Vec::new();
+    let spoken = ax_usage::spoken_text(prompt);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    if let Some(((since, until), rest)) = ax_memory::period_in_question(&spoken, now) {
+        if ax_memory::is_period_only(&rest) {
+            if let Ok(text) =
+                ax_usage::work_overview::overview_text(None, since, until, 300, false).await
+            {
+                let mut text: String = text.chars().take(OVERVIEW_CHARS).collect();
+                if text.chars().count() == OVERVIEW_CHARS {
+                    // Whole lines only; ax_history has the rest.
+                    if let Some(end) = text.rfind('\n') {
+                        text.truncate(end);
+                    }
+                    text.push_str("\n…");
+                }
+                return (
+                    Some(format!(
+                        "<ax_period_history>The work of the period this prompt names, from every chat and folder (ax_history gives it in full):\n{text}</ax_period_history>"
+                    )),
+                    blocks,
+                );
+            }
+        }
+    }
+    let current = chat_of(params);
+    let hits = ax_usage::work_overview::chat_hits(None, &spoken, None, None, 6)
+        .await
+        .unwrap_or_default();
+    let hits: Vec<_> = hits
+        .into_iter()
+        .filter(|h| h.session != current && h.score >= 0.5)
+        .take(3)
+        .collect();
+    if !hits.is_empty() {
+        let mut text = ax_usage::work_overview::format_chat_hits(&hits, true);
+        text.truncate(text.floor_char_boundary(CHAT_HISTORY_CHARS));
+        let sessions: Vec<String> = hits.iter().map(|h| h.session.clone()).collect();
+        ax_usage::history_use::record_use(
+            ax.project_root(),
+            ax_usage::history_use::UseKind::Conversation,
+            &sessions,
+            ax_usage::history_use::UseVia::Preflight,
+        )
+        .await;
+        blocks.push(ax_usage::ContextBlock {
+            id: "history:chats".into(),
+            class: ax_usage::ContextClass::Optional,
+            text: format!(
+                "<ax_chat_history>Earlier chats about this (ax durable read --session <id> for one in full):\n{text}</ax_chat_history>"
+            ),
+        });
+    }
+    // This project's latest work in other chats, so a new chat starts where they ended.
+    let project = ax_usage::project_scope(ax.project_root());
+    let since = now - RECENT_WORK_MS;
+    if let Ok(chats) =
+        ax_usage::work_overview::chats_in_period(Some(&project), since, now, 40).await
+    {
+        let mut lines = Vec::new();
+        let mut chats = chats;
+        chats.sort_by_key(|c| std::cmp::Reverse(c.turns.last().map_or(0, |t| t.at_ms)));
+        for chat in chats.iter().filter(|c| c.session != current).take(4) {
+            if let Some(turn) = chat.turns.iter().rev().find(|t| !t.request.is_empty()) {
+                let mut line = format!(
+                    "- {} \"{}\"",
+                    ax_memory::format_when(turn.at_ms),
+                    turn.request
+                );
+                if let Some(answer) = &turn.answer {
+                    line.push_str(&format!(" → {answer}"));
+                }
+                if let Some(dir) = &chat.source_dir {
+                    line.push_str(&format!(" (in {dir})"));
+                }
+                lines.push(line);
+            }
+        }
+        if !lines.is_empty() {
+            blocks.push(ax_usage::ContextBlock {
+                id: "history:recent".into(),
+                class: ax_usage::ContextClass::Optional,
+                text: format!(
+                    "<ax_recent_work>Latest requests in this project's other chats (last two days):\n{}</ax_recent_work>",
+                    lines.join("\n")
+                ),
+            });
+        }
+    }
+    (None, blocks)
+}
+
+/// How far back a preflight looks for this project's recent work.
+const RECENT_WORK_MS: i64 = 2 * 24 * 60 * 60 * 1000;
 
 /// Earlier agent turns about the prompt or the open files.
 async fn turn_history_block(

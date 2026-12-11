@@ -73,6 +73,11 @@ const HISTORY_PHRASES: &[&str] = &[
     "when did we",
     "what did i change",
     "what did we change",
+    "wat heb ik gedaan",
+    "wat hebben we gedaan",
+    "what did i do",
+    "what did we do",
+    "what have i done",
 ];
 
 fn db_err(e: impl std::fmt::Display) -> AxError {
@@ -214,7 +219,12 @@ pub fn format_turn_history_block(rows: &[MemoryRow], max_chars: usize) -> String
 /// Whether the prompt asks when something was changed.
 pub fn is_history_question(prompt: &str) -> bool {
     let lower = prompt.to_lowercase();
-    HISTORY_PHRASES.iter().any(|p| lower.contains(p))
+    if HISTORY_PHRASES.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    // "wat heb ik vorige week gedaan": a period with only words that frame it.
+    let now = chrono::Utc::now().timestamp_millis();
+    period_in_question(&lower, now).is_some_and(|(_, rest)| is_period_only(&rest))
 }
 
 fn looks_like_path(query: &str) -> bool {

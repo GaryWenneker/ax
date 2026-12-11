@@ -760,8 +760,17 @@ fn topic_words(query: &str) -> Vec<String> {
         .collect();
     words.sort();
     words.dedup();
+    // A long prompt is searched by its most telling (longest) words.
+    if words.len() > TOPIC_WORDS {
+        words.sort_by_key(|w| std::cmp::Reverse(w.chars().count()));
+        words.truncate(TOPIC_WORDS);
+        words.sort();
+    }
     words
 }
+
+/// Most words a topic search uses.
+const TOPIC_WORDS: usize = 8;
 
 /// Whether `text` (lower case) holds `word` or its stem: a Dutch compound such
 /// as "versienummer" is found as "versie" too.
@@ -864,9 +873,10 @@ pub(crate) async fn chat_hits_with(
             .then(a.kind.cmp(&b.kind).reverse())
             .then(b.at_ms.cmp(&a.at_ms))
     });
-    // One line per request: the first hit of a session at one moment.
+    // One line per chat: its best hit. A chat that repeats a long brief in
+    // every turn would fill the list otherwise.
     let mut seen = std::collections::BTreeSet::new();
-    hits.retain(|h| seen.insert((h.session.clone(), h.at_ms / 60_000)));
+    hits.retain(|h| seen.insert(h.session.clone()));
     hits.truncate(limit.max(1));
     Ok(hits)
 }
