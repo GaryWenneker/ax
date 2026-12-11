@@ -1836,7 +1836,8 @@ async fn m1_context_key_lists_pages_filters_and_opens_memories() {
         .expect("listed for a context key");
     assert_eq!(
         tool["inputSchema"]["properties"]["action"]["enum"],
-        json!(["list", "get"])
+        // cleanup only suggests: it deletes nothing.
+        json!(["list", "get", "cleanup"])
     );
     assert_eq!(tool["annotations"]["readOnlyHint"], json!(true));
 

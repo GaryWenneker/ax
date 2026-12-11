@@ -3092,7 +3092,7 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if request.id.is_none() && request.cue.is_none() {
         ax_usage::history_use::weigh_memory_matches(ax.project_root(), &mut matches).await;
     }
-    record_recalled(ax.project_root(), &matches).await;
+    ax_usage::history_use::record_recalled(ax.project_root(), &matches).await;
     let cues = match request.id.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => ax_memory::cues_for(ax.db_pool(), id)
             .await
@@ -3156,18 +3156,6 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
 }
 
 /// Count each recalled memory and turn as consulted (best effort).
-async fn record_recalled(root: &Path, matches: &[ax_memory::MemoryMatch]) {
-    use ax_usage::history_use::{record_use, UseKind, UseVia};
-    let (turns, memories): (Vec<_>, Vec<_>) = matches.iter().partition(|m| m.memory.kind == "turn");
-    let ids = |list: Vec<&ax_memory::MemoryMatch>| -> Vec<String> {
-        list.into_iter().map(|m| m.memory.id.clone()).collect()
-    };
-    record_use(root, UseKind::Memory, &ids(memories), UseVia::Recall).await;
-    record_use(root, UseKind::Turn, &ids(turns), UseVia::Recall).await;
-}
-
-const HISTORY_OUTCOME_CHARS: usize = 600;
-
 async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
         let entry = ax_memory::history_entry(ax.db_pool(), id)

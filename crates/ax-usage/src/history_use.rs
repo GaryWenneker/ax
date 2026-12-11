@@ -384,6 +384,16 @@ fn suggest(
     out
 }
 
+/// Count each recalled memory (and turn) as used once, now.
+pub async fn record_recalled(root: &Path, matches: &[ax_memory::MemoryMatch]) {
+    let (turns, memories): (Vec<_>, Vec<_>) = matches.iter().partition(|m| m.memory.kind == "turn");
+    let ids = |list: Vec<&ax_memory::MemoryMatch>| -> Vec<String> {
+        list.into_iter().map(|m| m.memory.id.clone()).collect()
+    };
+    record_use(root, UseKind::Memory, &ids(memories), UseVia::Recall).await;
+    record_use(root, UseKind::Turn, &ids(turns), UseVia::Recall).await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

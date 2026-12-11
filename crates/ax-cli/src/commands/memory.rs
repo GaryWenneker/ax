@@ -332,7 +332,6 @@ pub async fn run_history(
             now,
         )?)
     };
-    let project_root = (!range.all).then_some(root.as_path());
     if let Some(ax_usage::work_overview::HistoryPlan::Overview { since_ms, until_ms }) = plan {
         if !range.conversations {
             let limit = limit.unwrap_or(500).clamp(1, 2000) as usize;
@@ -415,6 +414,7 @@ pub async fn run_history(
         .unwrap_or_default(),
         _ => Vec::new(),
     };
+    ax_usage::work_overview::record_found_chats(ax.project_root(), &chats).await;
     if json {
         println!(
             "{}",
@@ -489,6 +489,11 @@ pub async fn run_recall(
                 ax_usage::add_turns_from_conversations(&root, ax.db_pool(), &query, &mut m, limit)
                     .await;
             }
+            // The same weighting and use count as ax_recall (MCP).
+            if request.id.is_none() && request.cue.is_none() {
+                ax_usage::history_use::weigh_memory_matches(&root, &mut m).await;
+            }
+            ax_usage::history_use::record_recalled(&root, &m).await;
             m
         }
         Err(e) => {

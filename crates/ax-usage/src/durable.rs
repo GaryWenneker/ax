@@ -73,9 +73,25 @@ pub async fn search_conversations(
     let pool = crate::store::open_pool().await.map_err(|e| e.to_string())?;
     let project = crate::context_cache::project_scope(root);
     let project = (!search.all_projects).then_some(project.as_str());
-    search_conversations_in(&pool, project, search).await
+    let hits = search_conversations_in(&pool, project, search).await?;
+    // A chat a search found counts as used, so its weight grows.
+    let mut sessions: Vec<String> = hits
+        .iter()
+        .filter_map(|h| h["session"].as_str().map(str::to_string))
+        .collect();
+    sessions.sort();
+    sessions.dedup();
+    crate::history_use::record_use(
+        root,
+        crate::history_use::UseKind::Conversation,
+        &sessions,
+        crate::history_use::UseVia::Search,
+    )
+    .await;
+    Ok(hits)
 }
 
+#[cfg(test)]
 async fn search_conversations_with(
     pool: &SqlitePool,
     project: &str,

@@ -882,6 +882,19 @@ pub(crate) async fn chat_hits_with(
 }
 
 /// Chat hits as lines under the turn and commit listing.
+/// Counts the chats a search found as used, so their weight grows.
+pub async fn record_found_chats(root: &Path, chats: &[ChatHit]) {
+    let mut sessions: Vec<String> = chats.iter().map(|c| c.session.clone()).collect();
+    sessions.dedup();
+    crate::history_use::record_use(
+        root,
+        crate::history_use::UseKind::Conversation,
+        &sessions,
+        crate::history_use::UseVia::Search,
+    )
+    .await;
+}
+
 pub fn format_chat_hits(hits: &[ChatHit], all_projects: bool) -> String {
     if hits.is_empty() {
         return String::new();
@@ -1006,6 +1019,7 @@ pub async fn answer_history(
             let chats = chat_hits(None, &query, since_ms, until_ms, limit.min(10))
                 .await
                 .unwrap_or_default();
+            record_found_chats(root, &chats).await;
             let listing = ax_memory::format_history(&entries, 600);
             let chat_text = format_chat_hits(&chats, true);
             let text = if entries.is_empty() && !chat_text.is_empty() {
