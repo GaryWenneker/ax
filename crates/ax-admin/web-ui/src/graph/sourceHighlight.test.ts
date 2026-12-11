@@ -34,6 +34,17 @@ test('a text without a named language is JSON or front matter, else plain', () =
   assert.equal(guessLanguage('No payload.'), '');
 });
 
+test('XML, also wrapped around plain text, is recognised and coloured', async () => {
+  assert.equal(guessLanguage('<?xml version="1.0"?><a/>'), 'xml');
+  assert.equal(guessLanguage('<relay from="coordinator">\n  <note>Fix it</note>\n</relay>'), 'xml');
+  assert.equal(guessLanguage('Context first.\n<ax_policy note="x">\nRules\n</ax_policy>'), 'xml');
+  assert.equal(guessLanguage('a < b and c > d'), '');
+  assert.equal(guessLanguage('Use <T> here'), '');
+  assert.equal(await loadLanguage('xml'), true);
+  const html = highlightBlock('<note kind="a">Fix</note>', 'xml');
+  assert.ok(html?.includes('hljs-tag'), html ?? 'null');
+});
+
 test('an MCP entry is coloured as JSON and its text stays exactly the entry', async () => {
   const entry = entryFor('claude-code', 'https://ax.example/projects/demo/mcp');
   assert.equal(highlightBlock(entry, 'json'), null, 'plain until the grammar is loaded');

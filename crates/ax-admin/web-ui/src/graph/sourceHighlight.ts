@@ -139,7 +139,18 @@ export function guessLanguage(text: string): string {
       return '';
     }
   }
-  return /^---\r?\n/.test(body) ? 'yaml' : '';
+  if (/^---\r?\n/.test(body)) return 'yaml';
+  return looksLikeXml(body) ? 'xml' : '';
+}
+
+/**
+ * XML or HTML, also mixed with plain text (a prompt wrapped in `<relay>` or
+ * `<system-reminder>` tags): a tag that is closed again, or a document that
+ * starts with a tag or an XML declaration.
+ */
+function looksLikeXml(body: string): boolean {
+  if (/^<\?xml[\s?]/.test(body) || /^<!DOCTYPE\s/i.test(body)) return true;
+  return /<([A-Za-z][\w:.-]*)(\s[^<>]*)?>[\s\S]*?<\/\1\s*>/.test(body) || /^<[A-Za-z][\w:.-]*(\s[^<>]*)?\/>/.test(body);
 }
 
 function escapeHtml(text: string): string {
