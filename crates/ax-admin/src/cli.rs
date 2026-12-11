@@ -23,6 +23,10 @@ pub struct Options {
     /// Do not open the browser
     #[arg(long)]
     pub no_open: bool,
+    /// Let the computer sleep and lock while ax-admin runs (by default it
+    /// stays awake). AX_ADMIN_ALLOW_SLEEP=1 does the same.
+    #[arg(long)]
+    pub allow_sleep: bool,
     /// Log ax-admin's own debug diagnostics (default: WARN and ERROR only).
     /// AX_ADMIN_LOG takes a full filter, such as `ax_admin=trace`.
     #[arg(long)]
@@ -126,6 +130,18 @@ pub async fn run(options: Options, program: &str, ui: Ui) -> Result<(), String> 
         Some(Command::Connections) => list_connections(program),
         None => {
             crate::diagnostics::init(options.verbose);
+            let _awake = if crate::keep_awake::allowed_to_sleep(options.allow_sleep) {
+                None
+            } else {
+                let (hold, how) = crate::keep_awake::KeepAwake::start();
+                match how {
+                    Ok(how) => tracing::info!("keeping the computer awake ({how})"),
+                    Err(error) => {
+                        eprintln!("{program}: could not keep the computer awake: {error}")
+                    }
+                }
+                Some(hold)
+            };
             serve(options.port, !options.no_open, program, ui).await
         }
     }

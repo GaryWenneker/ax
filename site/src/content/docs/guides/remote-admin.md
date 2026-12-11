@@ -129,6 +129,8 @@ ax-admin --port 0 --no-open
 
 Port `0` picks a free port; the address is printed. Stop the application with Ctrl+C.
 
+While it runs, ax-admin keeps the computer awake: it does not sleep and the screen does not lock through idleness, so the work it shows goes on. On macOS this is `caffeinate`, on Windows `SetThreadExecutionState`, on Linux `systemd-inhibit`. The hold ends when ax-admin stops, also after a crash. Pass `--allow-sleep`, or set `AX_ADMIN_ALLOW_SLEEP=1`, to let the computer sleep as usual. `ax admin` does the same.
+
 ### `ax admin` in headless ax
 
 Headless ax serves the same interface itself:

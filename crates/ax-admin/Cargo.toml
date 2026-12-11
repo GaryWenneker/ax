@@ -34,6 +34,9 @@ url = "2"
 subtle = "2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_System_Power"] }
+
 [dev-dependencies]
 ax-mcp = { workspace = true, default-features = true }
 ax-core = { workspace = true }
