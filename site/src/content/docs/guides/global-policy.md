@@ -30,6 +30,26 @@ Connect [ax-admin](/guides/remote-admin/) to the environment and open **Settings
 - A save names the version you opened. When somebody else changed the item in the meantime, the save is refused and nothing is overwritten.
 - **Who can change global policy** lists the owners and the appointed managers. An owner sees **Appoint as manager** and **Revoke**; everybody else sees the list only.
 
+![Settings, Global policy in ax-admin: who may change global rules and skills, with Appoint and Revoke for an owner](/screenshots/ax-admin-detail-global-policy-managers.png)
+
+## Appoint managers from the command line
+
+On the machine itself, the owner appoints and revokes with `ax policy managers`. The CLI acts as the person who owns `~/.ax`, which is an owner, so it needs no sign-in.
+
+```bash
+ax policy managers list            # owners, appointed managers, and who could be appointed
+ax policy managers grant dana      # dana may change global rules and skills
+ax policy managers revoke dana     # and no longer may
+```
+
+`list --json` gives the same as JSON. A member that does not exist, an owner (who already holds the capability) and a read-only member are refused, and nothing is stored. Each change is written to the audit log as `global_policy.manager_granted` or `global_policy.manager_revoked`, with `"via": "cli"`.
+
+![ax policy managers list, and a grant to a member that does not exist being refused](/screenshots/cli-policy-managers.png)
+
+## Two people saving at once
+
+A save or delete names the version that was read (`expected_version`). That version is compared inside the same database transaction as the write, so of two managers who opened the same version only the first save goes through. The second is refused with "changed since it was read (version 2, not 1)", nothing of it is written, and it can read the item again and redo the change.
+
 ## Change other scopes on the Rules and Skills pages
 
 A rule or skill has a scope: project, company, workspace, private user or private project. The Rules and Skills pages of ax-admin list them all. A connection with the admin grant, which counts as an owner, can change every one of them there, not only the project's: open the item and choose **Edit**, or right click its row. The detail names the scope and how far a change reaches, and saving, switching off or deleting asks first.
@@ -46,7 +66,7 @@ A client token (`axc_…`) changes global policy only when it carries the scope 
 
 With web sign-in off (see the [Web API reference](/reference/web-api/)), only requests from the computer that runs `ax web` change global rules and skills. With sign-in on, the signed-in member must be an owner or an appointed manager; sitting at the computer does not replace that. A share token is never an identity: it reaches the vault, and changes a global page only from that computer itself (the drive the owner mounted there). This covers saving a global rule or skill, moving one between a project and the global level, deleting a global copy, and writing a page under `global/` in the [vault](/guides/obsidian-vault/). A refused change answers `403` with `"code": "global_policy_forbidden"`.
 
-The Command Center has no screen for appointing managers yet. Use ax-admin, the remote tool, or the `/api/access/global-policy` endpoints in the [Web API reference](/reference/web-api/#global-policy-managers).
+The Command Center is the old interface and gets no new screens. Appoint managers in ax-admin (**Settings → Global policy**), with `ax policy managers`, the remote tool, or the `/api/access/global-policy` endpoints in the [Web API reference](/reference/web-api/#global-policy-managers).
 
 ## Remote MCP
 

@@ -484,7 +484,8 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 
 /* Memory vault: clean-up suggestions (pages/memoryCleanup.tsx). */
 .cleanup-list { margin-top: var(--space-2, 8px); }
-.cleanup-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; }
-.cleanup-row .cleanup-title { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cleanup-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.cleanup-row:last-child { border-bottom: 0; }
+.cleanup-row .cleanup-title { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 0; }
 .cleanup-row > .hint { grid-column: 1; }
 .cleanup-row > .btn-secondary { grid-column: 2; grid-row: 1 / span 2; }

@@ -218,6 +218,22 @@ Confidence starts at 1.0 when a memory is created or updated. It halves every 90
 
 Updating or re-saving a memory resets its confidence to 1.0. This prevents stale, outdated knowledge from dominating agent context while keeping fresh memories highly ranked.
 
+### Step 5 — Use
+
+ax counts every time a search, a recall or the pre-flight returns a memory (the table `ax_history_use` in `~/.ax/usage.db`, per project). The score is then multiplied by a use weight:
+
+```
+weight = (0.6 + 0.4 * 0.5 ^ (idle_days / 90)) * (1 + min(0.15, 0.05 * ln(1 + uses)))
+```
+
+`idle_days` counts from the last time the memory was returned, or from when it was made if it never was. A memory consulted yesterday keeps its full score however old it is; one nobody consulted for 90 days keeps 80%, and never less than 60%. Frequent use adds at most 15%. A strong match still beats a weak one: the weight only reorders memories that match about equally well. Recall by exact `id` or `cue` is not reweighed.
+
+### Clean up what nobody uses
+
+Nothing is ever removed because it was not used. `ax_memory_manage` with `action: "cleanup"` lists the kept memories that no search, recall or pre-flight returned for `idleDays` (default 180), longest first, with how often each was used. It is a suggestion only. In ax-admin, **Memory → Vault** shows the same list in a **Clean up** card (90, 180 or 365 days); **Forget** on one row asks first and then removes that one memory. Forgetting a memory also forgets its use.
+
+![ax-admin, Memory, Vault: the Clean up card with kept memories nobody consulted for a year, each with Forget](/screenshots/ax-admin-detail-memory-cleanup.png)
+
 ## Automatic injection via `ax_preflight`
 
 This is the mechanism that makes memories useful without agent action:

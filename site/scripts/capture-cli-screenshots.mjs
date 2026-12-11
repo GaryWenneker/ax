@@ -146,6 +146,7 @@ const SHOTS = [
   { name: 'cli-agent-run.png', title: 'ax agent run --help', steps: [{ args: ['agent', 'run', '--help'] }] },
   { name: 'cli-policy-rules.png', title: 'ax policy rules', steps: [{ args: ['policy', 'rules'], show: 18 }] },
   { name: 'cli-policy-skills.png', title: 'ax policy skills', steps: [{ args: ['policy', 'skills'], show: 18 }] },
+  { name: 'cli-policy-managers.png', title: 'ax policy managers', steps: [{ args: ['policy', 'managers', 'list'] }, { args: ['policy', 'managers', 'grant', 'nobody'], check: false }] },
   { name: 'cli-tool-list.png', title: 'ax tool --list', steps: [{ args: ['tool', '--list'], show: 22 }] },
   {
     name: 'cli-agents.png', title: 'ax agent, ax schedule',
