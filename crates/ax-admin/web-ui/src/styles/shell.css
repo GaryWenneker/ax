@@ -1088,3 +1088,10 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 @media (prefers-reduced-motion: reduce) {
   .side-link .nav-motion { animation: none; }
 }
+
+/* Multi color: the sidebar shows each group in its color, also where the page is another one. */
+:root[data-accent='multi'] .side-nav [data-pillar] .side-section-label { color: var(--accent-dim); }
+:root[data-accent='multi'] .side-nav [data-pillar] .side-link .codicon { color: var(--accent-dim); }
+:root[data-accent='multi'] .side-nav [data-pillar] .side-link:hover .codicon,
+:root[data-accent='multi'] .side-nav [data-pillar] .side-link--active .codicon { color: var(--accent); }
+.side-home { display: contents; }

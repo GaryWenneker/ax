@@ -300,6 +300,13 @@ export default function Shell(props: Props) {
   const access = hasAdminAccess(tools) ? 'admin' : names.includes('ax_remember') ? 'write' : 'read';
   // Until the server's tools are known no page is chosen yet; show none rather than the fallback.
   const currentPage = remote.state === 'ready' ? PAGES.find((p) => p.id === route.page) : undefined;
+  // The group of the open page, for the multi color accent (design.css). No page, no group.
+  const pillar = currentPage?.group;
+  useEffect(() => {
+    const root = document.documentElement;
+    if (pillar) root.setAttribute('data-pillar', pillar); else root.removeAttribute('data-pillar');
+    return () => root.removeAttribute('data-pillar');
+  }, [pillar]);
   const currentGroup = NAV_GROUPS.find((g) => g.id === currentPage?.group);
 
   return (
@@ -319,10 +326,10 @@ export default function Shell(props: Props) {
                 {groups.map((group) => {
                   const list = pages.filter((p) => p.group === group.id);
                   if (group.id === 'home') {
-                    return list.map((p) => <NavLink key={p.id} page={p.id} label={p.label} icon={p.icon} active={route.page === p.id} />);
+                    return <div key={group.id} className="side-home" data-pillar={group.id}>{list.map((p) => <NavLink key={p.id} page={p.id} label={p.label} icon={p.icon} active={route.page === p.id} />)}</div>;
                   }
                   return (
-                    <div key={group.id} className="side-section">
+                    <div key={group.id} className="side-section" data-pillar={group.id}>
                       <div className="side-section-label">
                         <span>{group.label}</span>
                       </div>

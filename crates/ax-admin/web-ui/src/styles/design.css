@@ -79,6 +79,16 @@
 :root[data-accent='graphite'] { --accent: #c9d3cc; --accent-dim: #98a39c; --accent-ink: #0c110e; }
 :root[data-accent='steel'] { --accent: #b7c6d9; --accent-dim: #8b99ab; --accent-ink: #0a0f16; }
 :root[data-accent='sand'] { --accent: #d9cfb8; --accent-dim: #a89f8a; --accent-ink: #14100a; }
+:root[data-accent='multi'] { --accent: #b9ff6a; --accent-dim: #8fc94f; --accent-ink: #0b1206; }
+/* Multi color: the page takes the color of its navigation group (data-pillar on the root), and
+   each group of the sidebar keeps its own. The table is PILLAR_ACCENTS in accentModel.ts. */
+:root[data-accent='multi'][data-pillar='home'], :root[data-accent='multi'] [data-pillar='home'] { --accent: #b9ff6a; --accent-dim: #8fc94f; --accent-ink: #0b1206; }
+:root[data-accent='multi'][data-pillar='policy'], :root[data-accent='multi'] [data-pillar='policy'] { --accent: #c4a7ff; --accent-dim: #9a80d4; --accent-ink: #130a24; }
+:root[data-accent='multi'][data-pillar='agents'], :root[data-accent='multi'] [data-pillar='agents'] { --accent: #ffb86b; --accent-dim: #cc8f4c; --accent-ink: #1c1004; }
+:root[data-accent='multi'][data-pillar='code'], :root[data-accent='multi'] [data-pillar='code'] { --accent: #6ee7f2; --accent-dim: #4fb3bd; --accent-ink: #04181a; }
+:root[data-accent='multi'][data-pillar='reference'], :root[data-accent='multi'] [data-pillar='reference'] { --accent: #ff9ecb; --accent-dim: #cc7aa0; --accent-ink: #1f0612; }
+:root[data-accent='multi'][data-pillar='activity'], :root[data-accent='multi'] [data-pillar='activity'] { --accent: #ffe066; --accent-dim: #c9ae45; --accent-ink: #1a1503; }
+:root[data-accent='multi'][data-pillar='system'], :root[data-accent='multi'] [data-pillar='system'] { --accent: #8fb8ff; --accent-dim: #6b8fd1; --accent-ink: #06101f; }
 
 /*
  * The light theme, chosen under Settings > This browser. The same tokens with
@@ -112,6 +122,14 @@
 :root[data-theme='light'][data-accent='graphite'] { --accent: #4a544d; --accent-dim: #5d6860; --accent-ink: #ffffff; }
 :root[data-theme='light'][data-accent='steel'] { --accent: #3f546f; --accent-dim: #52698a; --accent-ink: #ffffff; }
 :root[data-theme='light'][data-accent='sand'] { --accent: #6b5a2e; --accent-dim: #7d6b3a; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'] { --accent: #3a6b00; --accent-dim: #47800a; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='home'], :root[data-theme='light'][data-accent='multi'] [data-pillar='home'] { --accent: #3a6b00; --accent-dim: #47800a; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='policy'], :root[data-theme='light'][data-accent='multi'] [data-pillar='policy'] { --accent: #5b3cc4; --accent-dim: #6d50d0; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='agents'], :root[data-theme='light'][data-accent='multi'] [data-pillar='agents'] { --accent: #8f4400; --accent-dim: #a35207; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='code'], :root[data-theme='light'][data-accent='multi'] [data-pillar='code'] { --accent: #006172; --accent-dim: #0a7384; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='reference'], :root[data-theme='light'][data-accent='multi'] [data-pillar='reference'] { --accent: #a81e63; --accent-dim: #b93474; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='activity'], :root[data-theme='light'][data-accent='multi'] [data-pillar='activity'] { --accent: #6e5200; --accent-dim: #80610a; --accent-ink: #ffffff; }
+:root[data-theme='light'][data-accent='multi'][data-pillar='system'], :root[data-theme='light'][data-accent='multi'] [data-pillar='system'] { --accent: #1d4fb0; --accent-dim: #2f62c2; --accent-ink: #ffffff; }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; }
@@ -462,3 +480,4 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 .accent-swatch[aria-checked='true'] { border-color: var(--accent); color: var(--text-hi); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
 .accent-swatch-dot { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font-size: 14px; }
 .accent-swatch-dot .codicon { font-size: 14px; color: inherit; }
+.accent-swatch-dot--multi { background: conic-gradient(#b9ff6a, #6ee7f2, #8fb8ff, #c4a7ff, #ff9ecb, #ffb86b, #ffe066, #b9ff6a); color: #0b1206; }

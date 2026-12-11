@@ -612,11 +612,19 @@ The interface is dark by default. Under **Settings → This browser** you choose
 
 ### Accent color
 
-The accent is lime by default. Under the gear icon or **Settings → This browser** you choose one of six: Lime, VS Code blue, Cursor frost (in the style of Cursor's dark theme), or one of three greys with a small tint: Graphite, Steel and Sand. The whole interface follows at once, including the connect screen, the dot grid and the Ax mark. The colors for ok, warning, error and information do not change.
+The accent is lime by default. Under the gear icon or **Settings → This browser** you choose one of seven: Lime, VS Code blue, Cursor frost (in the style of Cursor's dark theme), one of three greys with a small tint (Graphite, Steel and Sand), or Multi color. The whole interface follows at once, including the connect screen, the dot grid and the Ax mark. The colors for ok, warning, error and information do not change.
+
+**Multi color** gives every navigation group its own color: Overview lime, Policy violet, Orchestration orange, Code cyan, Reference pink, Activity yellow and System blue. The sidebar shows each group in its color, and the page you open takes the color of its group, so the color tells you where you are. Each color meets the same contrast thresholds as the single accents, in the dark and the light theme.
+
+![ax-admin with the Multi color accent: each group of the sidebar in its own color](/screenshots/ax-admin-detail-accent-multi.png)
 
 The choice is remembered in this browser, for every environment you open in it. Another browser or another machine starts on lime.
 
 When you place the cursor in a text box, a light in the accent color goes once around its border; after that the box shows its normal focus look. With reduced motion switched on in your system, there is no light.
+
+### Navigation icons
+
+A navigation item plays its icon once when you click it: the gear turns, the rocket lifts off, a chart rises. With reduced motion switched on in your system, the icon stays still.
 
 ### Working like an application
 
