@@ -215,8 +215,62 @@ fn clip_line(text: &str, max: usize) -> String {
 
 /// A provisional session title from a prompt: its first non-empty line, redacted and clipped.
 pub fn provisional_title(prompt: &str) -> Option<String> {
-    let title = clip_line(&crate::redact::redact_text(prompt), TITLE_MAX_CHARS);
+    let spoken = spoken_text(prompt);
+    let title = clip_line(&crate::redact::redact_text(&spoken), TITLE_MAX_CHARS);
     (!title.is_empty()).then_some(title)
+}
+
+/// Tags whose content is what the person typed: kept, the tags dropped.
+const SPOKEN_TAGS: &[&str] = &["command-args", "user-prompt", "user_query", "user-message"];
+
+/// What the person wrote, without what a client wraps around it: blocks such as
+/// `<skill-context>`, `<system-reminder>`, `<command-message>` or `<ide_selection>`
+/// (any tag with a `-` or `_` in its name) are left out, and a line that only
+/// names a slash command is skipped. Ordinary HTML-like text stays.
+pub fn spoken_text(prompt: &str) -> String {
+    let mut out = String::with_capacity(prompt.len());
+    let mut rest = prompt;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let name: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        let wrapper = !name.is_empty() && name.contains(['-', '_']);
+        let Some(open_end) = after.find('>').filter(|_| wrapper) else {
+            out.push('<');
+            rest = after;
+            continue;
+        };
+        let body_start = start + 1 + open_end + 1;
+        let close = format!("</{name}>");
+        let (inner, next) = match rest[body_start..].find(&close) {
+            Some(at) => (&rest[body_start..body_start + at], body_start + at + close.len()),
+            // An unclosed wrapper runs to the end of the prompt.
+            None => (&rest[body_start..], rest.len()),
+        };
+        if SPOKEN_TAGS.contains(&name.as_str()) {
+            out.push_str(inner);
+        }
+        out.push('\n');
+        rest = &rest[next..];
+    }
+    out.push_str(rest);
+    let kept: Vec<&str> = out
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && !(line.starts_with('/') && !line.contains(' ') && line.len() < 40)
+                && !line.starts_with("Caveat:")
+        })
+        .collect();
+    if kept.is_empty() {
+        String::new()
+    } else {
+        kept.join("\n")
+    }
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -1154,6 +1208,19 @@ mod tests {
             Some("Fix the login page")
         );
         assert!(provisional_title("   \n").is_none());
+        assert_eq!(
+            provisional_title("<skill-context name=\"deploy\">\nlong skill text\n</skill-context>\nShip the new release notes").as_deref(),
+            Some("Ship the new release notes")
+        );
+        assert_eq!(
+            provisional_title("<command-message>review is running</command-message>\n<command-name>/review</command-name>\n<command-args>the payment module</command-args>").as_deref(),
+            Some("the payment module")
+        );
+        assert_eq!(
+            provisional_title("<system-reminder>x</system-reminder>Why does <div> wrap?").as_deref(),
+            Some("Why does <div> wrap?")
+        );
+        assert!(provisional_title("<skill-context>only context</skill-context>").is_none());
         assert!(checked_session_id("../x").is_err());
         assert!(checked_session_id("a/b").is_err());
         assert!(checked_session_id("").is_err());

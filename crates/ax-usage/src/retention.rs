@@ -12,7 +12,14 @@
 //! durable_max_bytes = 0         # 0 or missing = no limit
 //! verbose_log_days = 30         # .ax/mcp-verbose-YYYY-MM-DD.log files
 //! verbose_log_max_bytes = 0
+//! call_log_days = 180           # mcp_call_log rows (default 180; 0 = keep all)
+//! call_log_preview_days = 30    # their request and answer text (default 30; 0 = keep)
 //! ```
+//!
+//! The MCP call log is the one kind with a default limit: it is written on
+//! every tool call and was the largest table of `usage.db`. Its numbers stay
+//! for `call_log_days`; the request and answer previews, most of its bytes,
+//! are blanked after `call_log_preview_days`.
 //!
 //! A missing, zero or unreadable value means "keep everything" for that key;
 //! the other keys still apply. Cleanup runs where the existing cache TTL
@@ -54,11 +61,31 @@ impl RetentionLimit {
 }
 
 /// The `[retention]` section of a project's `.ax/ship.toml`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionSettings {
     pub activity: RetentionLimit,
     pub durable: RetentionLimit,
     pub verbose_log: RetentionLimit,
+    /// Days a call log row is kept; `None` keeps them all.
+    pub call_log_days: Option<u32>,
+    /// Days a call log row keeps its request and answer text; `None` keeps it.
+    pub call_log_preview_days: Option<u32>,
+}
+
+/// Defaults of the call log limits, used when ship.toml does not name them.
+pub const CALL_LOG_DAYS: u32 = 180;
+pub const CALL_LOG_PREVIEW_DAYS: u32 = 30;
+
+impl Default for RetentionSettings {
+    fn default() -> Self {
+        Self {
+            activity: RetentionLimit::default(),
+            durable: RetentionLimit::default(),
+            verbose_log: RetentionLimit::default(),
+            call_log_days: Some(CALL_LOG_DAYS),
+            call_log_preview_days: Some(CALL_LOG_PREVIEW_DAYS),
+        }
+    }
 }
 
 /// Parse the `[retention]` section from ship.toml text. Each key is read on
@@ -92,7 +119,63 @@ pub fn parse_retention_settings(text: &str) -> RetentionSettings {
         activity: RetentionLimit::new(days("activity_days"), bytes("activity_max_bytes")),
         durable: RetentionLimit::new(days("durable_days"), bytes("durable_max_bytes")),
         verbose_log: RetentionLimit::new(days("verbose_log_days"), bytes("verbose_log_max_bytes")),
+        // A missing key takes the default; 0 keeps everything.
+        call_log_days: days("call_log_days")
+            .or(section.get("call_log_days").map(|_| 0).or(Some(CALL_LOG_DAYS)))
+            .filter(|d| *d > 0),
+        call_log_preview_days: days("call_log_preview_days")
+            .or(section.get("call_log_preview_days").map(|_| 0).or(Some(CALL_LOG_PREVIEW_DAYS)))
+            .filter(|d| *d > 0),
     }
+}
+
+/// Apply the call log limits of `project` (its root path, as the call log
+/// stores it). Runs at most every few minutes per project in one process.
+pub(crate) async fn maybe_prune_call_log(pool: &SqlitePool, project: &str) {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    if !db_prune_due("call_log", project, now_ms / 1000) {
+        return;
+    }
+    let settings = read_retention_settings(Path::new(project));
+    if let Err(err) = prune_call_log(pool, project, settings, now_ms).await {
+        tracing::warn!("call log retention failed: {err}");
+    }
+}
+
+/// Delete this project's call log rows older than `call_log_days` and blank
+/// the text of rows older than `call_log_preview_days`. Returns rows touched.
+pub(crate) async fn prune_call_log(
+    pool: &SqlitePool,
+    project: &str,
+    settings: RetentionSettings,
+    now_ms: i64,
+) -> Result<u64, String> {
+    let mut touched = 0;
+    if let Some(days) = settings.call_log_days {
+        touched += sqlx::query("DELETE FROM mcp_call_log WHERE project = ? AND created_at < ?")
+            .bind(project)
+            .bind(now_ms - i64::from(days) * DAY_SECS * 1000)
+            .execute(pool)
+            .await
+            .map_err(|e| e.to_string())?
+            .rows_affected();
+    }
+    if let Some(days) = settings.call_log_preview_days {
+        touched += sqlx::query(
+            "UPDATE mcp_call_log
+             SET response_preview = NULL, counterfactual_preview = NULL, request_preview = NULL
+             WHERE project = ? AND created_at < ?
+               AND (response_preview IS NOT NULL OR counterfactual_preview IS NOT NULL
+                    OR request_preview IS NOT NULL)",
+        )
+        .bind(project)
+        .bind(now_ms - i64::from(days) * DAY_SECS * 1000)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+    }
+    Ok(touched)
 }
 
 /// Retention settings for `project_root`; the default when ship.toml is missing.
@@ -438,6 +521,47 @@ mod tests {
         .unwrap();
         assert_eq!(n, 0);
         assert_eq!(activity_ids(&pool).await, ["a"]);
+    }
+
+    #[test]
+    fn the_call_log_is_limited_by_default_and_zero_keeps_it() {
+        let s = parse_retention_settings("");
+        assert_eq!(s.call_log_days, Some(CALL_LOG_DAYS));
+        assert_eq!(s.call_log_preview_days, Some(CALL_LOG_PREVIEW_DAYS));
+        let s = parse_retention_settings("[retention]\ncall_log_days = 0\ncall_log_preview_days = 7\n");
+        assert_eq!(s.call_log_days, None);
+        assert_eq!(s.call_log_preview_days, Some(7));
+        let s = parse_retention_settings("[retention]\ncall_log_days = \"soon\"\n");
+        assert_eq!(s.call_log_days, None, "an unreadable value keeps everything");
+    }
+
+    #[tokio::test]
+    async fn the_call_log_drops_old_rows_and_old_text_of_this_project_only() {
+        let (_dir, pool) = pool().await;
+        let now = 400 * DAY_SECS * 1000;
+        for (project, age_days) in [("p", 200), ("p", 40), ("p", 1), ("other", 200)] {
+            sqlx::query(
+                "INSERT INTO mcp_call_log (tool, project, response_chars, response_tokens_est, ok, created_at, response_preview, request_preview)
+                 VALUES ('ax_explore', ?, 1, 1, 1, ?, 'answer', 'asked')",
+            )
+            .bind(project)
+            .bind(now - age_days * DAY_SECS * 1000)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let n = prune_call_log(&pool, "p", parse_retention_settings(""), now).await.unwrap();
+        assert_eq!(n, 2, "one row deleted, one row blanked");
+        let rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
+            "SELECT project, created_at, response_preview FROM mcp_call_log ORDER BY project, created_at",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].0, "other");
+        assert_eq!(rows[1].2, None, "40 days old: numbers kept, text gone");
+        assert_eq!(rows[2].2.as_deref(), Some("answer"));
     }
 
     #[tokio::test]

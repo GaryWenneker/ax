@@ -173,7 +173,7 @@ pub use session_recovery::{
 };
 pub use session_registry::{
     checked_session_id, checkpoint, derive_status, end_session, fill_origins, get_session,
-    link_session_spec, list_sessions, matches_filter, provisional_title, record_turn_end,
+    link_session_spec, list_sessions, matches_filter, provisional_title, record_turn_end, spoken_text,
     record_turn_start, register_session, resume_session, session_json, session_turn_records,
     RegisterSession, SessionFilter, SessionRecord, SessionStatus, TurnRecord, TurnStart,
     ABANDONED_AFTER_MS, INTERRUPTED_AFTER_MS,

@@ -564,6 +564,9 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
     .execute(&pool)
     .await
     .map_err(|e| e.to_string())?;
+    if let Some(project) = record.project.as_deref() {
+        crate::retention::maybe_prune_call_log(&pool, project).await;
+    }
     Ok(())
 }
 
