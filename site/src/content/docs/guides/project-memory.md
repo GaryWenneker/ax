@@ -1,0 +1,113 @@
+---
+title: Project memory
+description: A short index and one Markdown note per topic in .agents/memory/, shared with the team through git and shown to the agent in every preflight.
+---
+
+Project memory is what every agent in the project should know before it starts: how the project is released, which conventions hold, what was decided. It is plain Markdown in the project, so the team shares it through git.
+
+![ax notes lists the project memory notes and previews the preflight block for a prompt](/screenshots/cli-notes.png)
+
+## What it is
+
+Project memory lives in `.agents/memory/` of the project:
+
+| File | What it holds |
+|---|---|
+| `MEMORY.md` | The index: one line per note with its topic and description. ax writes it; do not edit it by hand |
+| `<topic>.md` | One note per topic, such as `release-flow.md`. Front matter with `description` and `updated`, then the text |
+
+A note looks like this:
+
+```markdown
+---
+description: How this project is released
+updated: 2026-12-11
+---
+
+Run the Release workflow by hand after CI is green.
+Publish the site after each release
+```
+
+Commit `.agents/memory/` like any other file. Everyone who pulls gets the same notes, and so do their agents.
+
+Project memory is not the [memory vault](/guides/memory/). The vault is a database of memories, turns and history on one machine. Project memory is a few short files that the whole team reads and edits.
+
+## What an agent gets
+
+Every `ax_preflight` shows the project memory inside `<ax_section name="project_memory">`:
+
+- the index, so the agent knows which notes exist;
+- the notes the prompt is about. A note counts when its words appear in the prompt. Words of the topic name count double.
+
+The block holds at most 6000 characters. A note that is about the prompt but does not fit is named, not cut silently:
+
+```text
+Also about this prompt, not shown for size: deploy-azure, release-flow
+```
+
+The agent can then read such a note with `ax notes show <topic>` or `ax_project_memory` `action: "get"`.
+
+## CLI
+
+```bash
+ax notes
+ax notes show release-flow
+ax notes set release-flow --description "How this project is released" --body "Run the Release workflow by hand after CI is green."
+ax notes append release-flow "Publish the site after each release"
+ax notes delete release-flow
+ax notes preflight "how do we release?"
+```
+
+| Command | Does |
+|---|---|
+| `ax notes` | List the notes: topic, description and date |
+| `ax notes show <topic>` | Print one note |
+| `ax notes set <topic> --description "..." --body "..."` | Create or replace a note. Without `--body`, the body is read from standard input |
+| `ax notes append <topic> "line"` | Add one line to a note, and create it when it does not exist |
+| `ax notes delete <topic>` | Remove a note and its line in the index |
+| `ax notes preflight "<prompt>"` | Show the block that `ax_preflight` would add for this prompt |
+
+Every command takes `--json`. See [`ax notes`](/reference/cli/#ax-notes).
+
+## MCP
+
+`ax_project_memory` does the same over MCP:
+
+| Field | Meaning |
+|---|---|
+| `action` | `list`, `get`, `preflight`, `set`, `append` or `delete` |
+| `topic` | The note, for `get`, `set`, `append` and `delete` |
+| `body` | The text, for `set` and `append` |
+| `description` | The one-line description, for `set` |
+| `prompt` | The prompt, for `preflight` |
+
+On a [remote server](/guides/remote-mcp/), `set`, `append` and `delete` need memory write access. See [`ax_project_memory`](/reference/mcp-server/#memory-tools).
+
+## Decisions land in it
+
+A decision you store with a topic is added to that note on its own, as a dated line with its title:
+
+```bash
+ax remember "Release only from main after CI is green" --kind decision --topic release-flow
+```
+
+Over MCP, pass `topic` to `ax_remember`. The decision is kept in the vault as before, and `release-flow.md` gets a line such as `- 2026-12-11: Release only from main after CI is green`.
+
+## AX Admin
+
+**Persistent Memory → Project memory** (`/memory/notes`) shows the same notes in the browser:
+
+- the index of all notes;
+- open, edit and delete a note;
+- **New note**;
+- **What an agent gets**: type a prompt and see the preflight block it would get.
+
+![AX Admin Project memory: the index, an open note and the preview of what an agent gets](/screenshots/ax-admin-page-memory-notes.png)
+
+Editing needs write access on the connection.
+
+## See also
+
+- [Memory](/guides/memory/) — the vault, turns and history.
+- [What did I do when?](/guides/memory/#what-did-i-do-when) — history by period, topic, agent, folder and commit.
+- [Semantic search](/guides/semantic-search/) — find memories by meaning.
