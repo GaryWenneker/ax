@@ -3,7 +3,17 @@ import { test } from 'node:test';
 import { guessLanguage, highlightBlock, highlightLine, loadLanguage, mapLanguage } from './sourceHighlight.ts';
 import { entryFor } from '../connectModel.ts';
 
-const plain = (html: string) => html.replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#x27;/g, "'").replace(/&amp;/g, '&');
+/** The text of highlighted HTML: tags removed until none is left, then entities decoded. */
+const stripTags = (html: string): string => {
+  let previous = '';
+  let text = html;
+  while (text !== previous) {
+    previous = text;
+    text = text.replace(/<[^>]*>/g, '');
+  }
+  return text;
+};
+const plain = (html: string) => stripTags(html).replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#x27;/g, "'").replace(/&amp;/g, '&');
 
 test('config and fence names map to a grammar, unknown names to none', () => {
   assert.equal(mapLanguage('json'), 'json');
