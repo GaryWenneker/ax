@@ -2291,6 +2291,11 @@ enum PolicyCommands {
         #[command(subcommand)]
         action: PolicyShareCommands,
     },
+    /// Who besides the owners may change global rules and skills (owner only)
+    Managers {
+        #[command(subcommand)]
+        action: PolicyManagersCommands,
+    },
     /// Enable a rule, skill or agent (matcher/preflight include a rule or skill; an agent is written to the IDE folder)
     Enable {
         /// Rule id, skill name or agent name (`agent:<name>` when a rule or skill shares it)
@@ -2433,6 +2438,36 @@ enum PolicyPackCommands {
         rules: Option<String>,
         #[arg(long, help = "Comma-separated skill names")]
         skills: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PolicyManagersCommands {
+    /// List the owners, the appointed global policy managers and who could be appointed
+    List {
+        #[arg(long)]
+        json: bool,
+        /// global.db to use (default ~/.ax/global.db or AX_GLOBAL_DB)
+        #[arg(long, hide = true)]
+        db: Option<std::path::PathBuf>,
+    },
+    /// Appoint a team member as global policy manager
+    Grant {
+        /// Team member id
+        member: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, hide = true)]
+        db: Option<std::path::PathBuf>,
+    },
+    /// Revoke a global policy manager
+    Revoke {
+        /// Team member id
+        member: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, hide = true)]
+        db: Option<std::path::PathBuf>,
     },
 }
 
@@ -3498,6 +3533,19 @@ async fn async_main() {
                     push,
                     json,
                 } => commands::policy_share::run_sync(path, pull, push, json).await,
+            },
+            PolicyCommands::Managers { action } => match action {
+                PolicyManagersCommands::List { json, db } => {
+                    commands::policy_managers::run_list(json, db.as_deref()).await
+                }
+                PolicyManagersCommands::Grant { member, json, db } => {
+                    commands::policy_managers::run_change(&member, true, json, db.as_deref())
+                        .await
+                }
+                PolicyManagersCommands::Revoke { member, json, db } => {
+                    commands::policy_managers::run_change(&member, false, json, db.as_deref())
+                        .await
+                }
             },
             PolicyCommands::Enable { id, path } => commands::policy::run_enable(path, id).await,
             PolicyCommands::Disable { id, path } => commands::policy::run_disable(path, id).await,

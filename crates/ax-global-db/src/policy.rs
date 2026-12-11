@@ -176,11 +176,84 @@ pub async fn upsert_policy_item_from(
     payload: &Value,
     source: &str,
 ) -> Result<Option<i64>> {
+    upsert_policy_item_expecting(global, project_id, kind, item_id, payload, source, None).await
+}
+
+/// A write that may only replace the version its caller read.
+///
+/// The stored version is compared inside the write transaction, so two writers
+/// that read the same version cannot both succeed: the second gets a
+/// [`VersionConflict`] (downcast from the error) and nothing is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VersionConflict {
+    pub current: i64,
+    pub expected: i64,
+}
+
+impl std::fmt::Display for VersionConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "changed since it was read (version {}, not {})",
+            self.current, self.expected
+        )
+    }
+}
+
+impl std::error::Error for VersionConflict {}
+
+/// The version of the newest revision, read on the writer's own connection.
+async fn version_in(
+    conn: &mut sqlx::SqliteConnection,
+    kind: PolicyKind,
+    item_id: &str,
+) -> Result<i64> {
+    if let Some(max) = max_version(conn, kind, item_id).await? {
+        return Ok(max);
+    }
+    let table = table_for(kind);
+    let stored: Option<(i64,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT 1 FROM {table} WHERE item_id = ? LIMIT 1"
+    )))
+    .bind(item_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(i64::from(stored.is_some()))
+}
+
+async fn check_expected(
+    conn: &mut sqlx::SqliteConnection,
+    kind: PolicyKind,
+    item_id: &str,
+    expected: Option<i64>,
+) -> Result<()> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let current = version_in(conn, kind, item_id).await?;
+    if current != expected {
+        return Err(VersionConflict { current, expected }.into());
+    }
+    Ok(())
+}
+
+/// [`upsert_policy_item_from`] with an optional expected version, compared in
+/// the same transaction as the write.
+pub async fn upsert_policy_item_expecting(
+    global: &SqlitePool,
+    project_id: i64,
+    kind: PolicyKind,
+    item_id: &str,
+    payload: &Value,
+    source: &str,
+    expected: Option<i64>,
+) -> Result<Option<i64>> {
     let table = table_for(kind);
     let text = payload.to_string();
     // Reserve the writer before reading the previous payload: upgrading a deferred
     // WAL read transaction can fail immediately when another writer commits.
     let mut tx = global.begin_with("BEGIN IMMEDIATE").await?;
+    check_expected(&mut tx, kind, item_id, expected).await?;
     let current: Option<(String,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT payload FROM {table} WHERE project_id = ? AND item_id = ?"
     )))
@@ -439,8 +512,21 @@ pub async fn delete_global_policy_item(
     item_id: &str,
     source: &str,
 ) -> Result<usize> {
+    delete_global_policy_item_expecting(global, kind, item_id, source, None).await
+}
+
+/// [`delete_global_policy_item`] with an optional expected version, compared in
+/// the same transaction as the delete.
+pub async fn delete_global_policy_item_expecting(
+    global: &SqlitePool,
+    kind: PolicyKind,
+    item_id: &str,
+    source: &str,
+    expected: Option<i64>,
+) -> Result<usize> {
     let table = table_for(kind);
     let mut tx = global.begin_with("BEGIN IMMEDIATE").await?;
+    check_expected(&mut tx, kind, item_id, expected).await?;
     let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT project_id, payload FROM {table}
          WHERE item_id = ? AND level = 'global' ORDER BY project_id"
