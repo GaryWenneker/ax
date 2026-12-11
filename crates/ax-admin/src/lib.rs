@@ -6,6 +6,7 @@
 pub mod cli;
 pub mod diagnostics;
 pub mod discover;
+pub mod keep_awake;
 pub mod login;
 pub mod mcp;
 pub mod secrets;

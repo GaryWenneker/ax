@@ -313,6 +313,7 @@ cannot reach GitHub; AX_ADMIN_UI_URL names another address for the same file.
 Options:
   --port <port>   Loopback port for the interface (default 7080; 0 picks a free port)
   --no-open       Do not open the browser
+  --allow-sleep   Let the computer sleep and lock (by default it stays awake)
   --verbose       Log ax-admin's own debug diagnostics
 
 Examples:
