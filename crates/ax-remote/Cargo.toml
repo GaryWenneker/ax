@@ -1,6 +1,6 @@
 [package]
 name = "ax-remote"
-version = "2026.8.0"
+version = "2026.9.0"
 license = "MIT"
 edition = "2021"
 
