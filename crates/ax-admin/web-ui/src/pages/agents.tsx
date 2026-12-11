@@ -25,6 +25,7 @@ import { StructuredAgentEditor } from './agentEditor';
 import { DuplicateDialog, TemplatesDialog } from './agentTemplates';
 import Code from '../components/Code';
 import { ImportAgentsDialog, type ImportChoice } from './agentImport';
+import { Growing } from '../ui/InfiniteScroll';
 
 const LIST_ARGS = {};
 const STATES: readonly AgentStateFilter[] = ['all', 'enabled', 'disabled'];
@@ -379,8 +380,8 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
               )}
               {globalList.length > 0 && (
                 <PageCard title="Global agents" description="Shared by every project on this machine. They are changed on the machine (ax agent …); from here they can be read and run.">
-                  <ul className="policy-list" aria-label="Global agents">
-                    {globalList.map((agent) => (
+                  <Growing items={globalList} what="agents">{(grown) => (<ul className="policy-list" aria-label="Global agents">
+                    {grown.map((agent) => (
                       <li key={agent.id} className="policy-row">
                         <button type="button" className="policy-row-main btn-reset" onClick={() => nav.setItem(`${GLOBAL}${agent.id}`)}>
                           <span className="policy-row-title mono">{agent.id}</span>
@@ -389,13 +390,13 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         <Badge icon={agent.status === 'enabled' ? 'pass' : 'circle-slash'} label={agent.status.replace(/_/g, ' ') || 'unknown'} tone={agent.status === 'enabled' ? 'ok' : undefined} />
                       </li>
                     ))}
-                  </ul>
+                  </ul>)}</Growing>
                 </PageCard>
               )}
               {problems.length > 0 && (
                 <PageCard title="Files Ax could not use" description="Ax leaves these as they are. An agent indexed from one of them earlier stays as it was until the file is fixed.">
-                  <ul className="policy-list" aria-label="Files Ax could not use">
-                    {problems.map((problem) => (
+                  <Growing items={problems} what="files">{(grown) => (<ul className="policy-list" aria-label="Files Ax could not use">
+                    {grown.map((problem) => (
                       <li key={problem.path} className="policy-row">
                         <span className="policy-row-main">
                           <span className="policy-row-title mono">{problem.path}</span>
@@ -404,13 +405,13 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         <Badge icon="warning" label="not used" tone="warn" />
                       </li>
                     ))}
-                  </ul>
+                  </ul>)}</Growing>
                 </PageCard>
               )}
               {unmanaged.length > 0 && (
                 <PageCard title="Found in the IDE folder" description="Files in .claude/agents that Ax does not manage. Import copies one into policy and makes Ax its owner; the file itself is not changed.">
-                  <ul className="policy-list" aria-label="Files Ax does not manage">
-                    {unmanaged.map((file) => (
+                  <Growing items={unmanaged} what="files">{(grown) => (<ul className="policy-list" aria-label="Files Ax does not manage">
+                    {grown.map((file) => (
                       <li key={file.name} className="policy-row">
                         <span className="policy-row-main">
                           <span className="policy-row-title mono">{file.name}</span>
@@ -423,7 +424,7 @@ export function AgentsPage({ tools, pages }: { tools: readonly Tool[]; pages: re
                         )}
                       </li>
                     ))}
-                  </ul>
+                  </ul>)}</Growing>
                 </PageCard>
               )}
             </div>

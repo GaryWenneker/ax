@@ -1,0 +1,30 @@
+---
+id: ax-admin-infinite-scroll
+level: CRITICAL
+alwaysApply: false
+globs: ["crates/ax-admin/web-ui/src/**"]
+triggers: ["ax-admin","admin","list","lijst","table","tabel","scroll","oneindig scrollen","infinite scroll"]
+tags: ["captured","ax-admin","ui"]
+priority: 80
+enabled: true
+status: approved
+scope: project
+---
+
+# Every list in AX Admin scrolls without end
+
+Captured from the owner on 2026-12-11: "neem dan even op dat oneindig scrollen voor alle lijsten geldt."
+
+## Required
+
+1. Every list or table in AX Admin that shows rows of data grows while it is scrolled. It shows a first step of rows and adds the next step when its end comes into view, with a button for the keyboard and a reader.
+2. Use the shared parts, never a new mechanism:
+   - `DataTable` (`components/DataTable.tsx`) for a sortable, filterable table;
+   - `useGrowing(items, what)` or `<Growing items what>{(grown) => …}</Growing>` (`ui/InfiniteScroll.tsx`) for a list held in memory, mapping over `grown`;
+   - `useMorePages` with `ScrollEnd` for a list the server sends in pages.
+3. A set that cannot grow (navigation, the parts of one row, a chart legend, a form's problems) carries a comment with its reason on the line of the `.map(` or just above it: `{/* fixed-list: <reason> */}`.
+4. A top-N summary is not a reason: it grows from its first N rows (`step={N}`).
+
+## Enforced
+
+`crates/ax-admin/web-ui/src/infiniteScroll.test.ts` (part of `npm test`) finds every `.map(` that renders `<tr>` or `<li>` rows in `pages/` and `components/` and fails for one that does none of the above.

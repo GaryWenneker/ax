@@ -19,6 +19,7 @@ import { canonical, designEdges, designNodes, fromSource, problemsOf, problemTex
 import { WorkflowDesigner } from './workflowDesigner';
 import { failureOf } from '../viewState';
 import Code from '../components/Code';
+import { Growing } from '../ui/InfiniteScroll';
 
 const TOOL = 'ax_orchestration';
 type Fields = Record<string, unknown>;
@@ -495,6 +496,7 @@ function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZo
           </label>
         ) : <label className="admin-field"><span className="admin-field-label">Prompt</span><textarea className="drawer-textarea" value={form.prompt} onChange={(e) => set('prompt', e.target.value)} /></label>}
       </div>
+      {/* fixed-list: the problems of the form being filled in */}
       {problems.length > 0 && <ul className="form-problems">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
       {notice}
       <div className="form-actions">
@@ -515,6 +517,8 @@ function ScheduleFields({ edit, form, setForm, agents, targets, editId, storedZo
               <ol className="orch-times">{previewTimesOf(preview.times.slice(0, 10), form.timezone).map((time) => <FireTime key={time.at} at={time.at} local={time.local} />)}</ol>
               <h3>Calendar</h3>
               <p className="hint">{CALENDAR_HINT(form.timezone)}</p>
+              {/* fixed-list: the times of one day in the preview */}
+              {/* fixed-list: the days of the schedule preview */}
               <ul className="orch-calendar">{calendar(preview.times, form.timezone).map((day) => (
                 <li key={day.key}><strong>{day.day}</strong><span>{day.times.map((time, i) => <span key={time.at}>{i > 0 && ', '}{time.yours}{time.wall && <> <span className="mono">({time.wall})</span></>}{time.dst && <> <span className="orch-dst"><Badge icon="warning" label={time.dst} tone="warn" /></span></>}</span>)}</span></li>
               ))}</ul>
@@ -565,8 +569,8 @@ export function WorkflowTriggers({ id }: { id: string }) {
       <h3 className="wf-panel-title">{title}</h3>
       {failed && <p className="orch-degraded" role="alert">The schedules could not be read again: {failed.replace(/[.\s]+$/, '')}. This is the last list read.</p>}
       {triggers.length === 0 ? <p className="hint">No schedule or event starts this workflow. Make one on the Schedules page and choose Workflow under Starts.</p> : (
-        <ul className="wf-trigger-list">
-          {triggers.map((t) => (
+        <Growing items={triggers} what="triggers">{(grown) => (<ul className="wf-trigger-list">
+          {grown.map((t) => (
             <li key={t.id} className="wf-trigger" data-trigger={t.id}>
               <Badge icon={TRIGGER_ICONS[t.kind] ?? 'symbol-misc'} label={t.kind} tone={t.kind === 'event' ? 'info' : undefined} />
               <span className="mono">{t.id}</span>
@@ -575,7 +579,7 @@ export function WorkflowTriggers({ id }: { id: string }) {
               {t.sentences.map((sentence) => <span key={sentence} className="hint wf-trigger-why" data-field="trigger-why">{sentence}</span>)}
             </li>
           ))}
-        </ul>
+        </ul>)}</Growing>
       )}
     </section>
   );
@@ -748,6 +752,7 @@ export function WorkflowEditor({ source: initial, version = null, unknownKeys: o
       {unknownKeys.length > 0 && (
         <section className="wf-unknown" aria-label="Keys ax does not know">
           <p><Badge icon="warning" label="Keys ax does not know" tone="warn" /> The stored version has keys this ax does not know. They are left out of the canvas and the source below. Saving stores the workflow without them; Save asks first. To keep them, close without saving and use the ax version that wrote them.</p>
+          {/* fixed-list: the problems of one stored version */}
           <ul className="hint">{unknownKeys.map((p, i) => <li key={`${i}-${p.message}`}>{problemText(p)}</li>)}</ul>
         </section>
       )}

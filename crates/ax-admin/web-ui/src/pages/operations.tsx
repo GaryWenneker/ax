@@ -16,6 +16,7 @@ import { useTool, type ToolState } from '../useTool';
 import { CHANGING_TOOLS } from './management';
 import { FreshnessPill, useNow } from './stats';
 import '../styles/pages/environment.css';
+import { Growing } from '../ui/InfiniteScroll';
 
 // ---------- Runs of this browser session ----------
 
@@ -224,9 +225,9 @@ const EXCLUSIONS = { action: 'exclusions' };
 
 function Chips({ items, mono = true }: { items: readonly string[]; mono?: boolean }) {
   return (
-    <ul className="chip-list env-excl-chips">
-      {items.map((item) => <li key={item} className={`chip${mono ? ' mono' : ''}`}>{item}</li>)}
-    </ul>
+    <Growing items={items} what="items">{(grown) => (<ul className="chip-list env-excl-chips">
+      {grown.map((item) => <li key={item} className={`chip${mono ? ' mono' : ''}`}>{item}</li>)}
+    </ul>)}</Growing>
   );
 }
 
@@ -359,8 +360,8 @@ function RemovedPolicyCard({ onRestored }: { onRestored: () => void }) {
     <PageCard title="Removed policy" description={removedSummary(items)} className="env-removed-card">
       {error && <div className="card-body"><p className="hint" role="alert"><Icon name="error" /> {error}</p></div>}
       {items.length > 0 && (
-        <ul className="env-removed" data-testid="removed-policy">
-          {items.map((item) => (
+        <Growing items={items} what="items">{(grown) => (<ul className="env-removed" data-testid="removed-policy">
+          {grown.map((item) => (
             <li key={`${item.kind}:${item.id}`} className="env-removed-row">
               <Badge icon={item.kind === 'rule' ? 'law' : 'mortar-board'} label={item.kind} />
               <span className="env-removed-name mono">{item.name}</span>
@@ -368,7 +369,7 @@ function RemovedPolicyCard({ onRestored }: { onRestored: () => void }) {
               <button type="button" className="btn btn-subtle" disabled={busy !== null} aria-label={`Restore the ${item.kind} ${item.name}`} onClick={() => setAsk(item)}>{busy === item.id ? 'Restoring…' : 'Restore'}</button>
             </li>
           ))}
-        </ul>
+        </ul>)}</Growing>
       )}
       {ask && (
         <ConfirmDialog
@@ -448,8 +449,8 @@ export function OperationsPage({ tools }: { tools: readonly Tool[] }) {
             {runs.length === 0 ? (
               <PageEmpty title="Nothing ran yet"><span className="hint">Runs you start here are listed until you close this tab.</span></PageEmpty>
             ) : (
-              <ol className="env-runs">
-                {runs.map((r, index) => (
+              <Growing items={runs} what="runs">{(grown) => (<ol className="env-runs">
+                {grown.map((r, index) => (
                   <li key={r.id} className={`env-run${r.ok ? '' : ' env-run--failed'}`} style={{ animationDelay: `${Math.min(index, 10) * 30}ms` }}>
                     <span className="env-run-dot" aria-label={r.ok ? 'succeeded' : 'failed'} role="img" />
                     <span className="env-run-main">
@@ -462,7 +463,7 @@ export function OperationsPage({ tools }: { tools: readonly Tool[] }) {
                     </span>
                   </li>
                 ))}
-              </ol>
+              </ol>)}</Growing>
             )}
           </PageCard>
         </aside>

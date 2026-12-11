@@ -27,6 +27,7 @@ import { FormField, FormFooter, FormGrid, FormGroup, OptionRows, TagInput, Toggl
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
+import { Growing } from '../ui/InfiniteScroll';
 
 const LIST_ARGS = {};
 const DESCRIBE = { action: 'describe' };
@@ -725,11 +726,11 @@ function MatchTester() {
       {asked && (
         <div className="match-result">
           {match.loading ? <Skeleton lines={2} /> : matched.length === 0 ? <p className="hint">No rules match this request.</p> : (
-            <ul className="chip-list">
-              {matched.map((rule) => (
+            <Growing items={matched} what="rules">{(grown) => (<ul className="chip-list">
+              {grown.map((rule) => (
                 <li key={rule.id}><button type="button" className="chip chip--button match-chip" onClick={() => nav.setItem(rule.id)} title={rule.level ? rule.level.toLowerCase() : undefined}><span className={`match-dot match-dot--${rule.level ? LEVEL_TONE[rule.level] : 'none'}`} aria-label={rule.level ? rule.level.toLowerCase() : 'no level'} /> {rule.id}</button></li>
               ))}
-            </ul>
+            </ul>)}</Growing>
           )}
         </div>
       )}

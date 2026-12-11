@@ -8,6 +8,7 @@ import {
 import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
+import { Growing } from '../ui/InfiniteScroll';
 
 export const KNOWLEDGE_SECTION = 'knowledge-export';
 
@@ -120,6 +121,7 @@ export function KnowledgePanel() {
           <strong>{exportSummary(exported)}</strong>
           {exported.byKind.length > 0 && (
             <ul className="stg-kinds">
+              {/* fixed-list: one line per kind of note, a handful */}
               {exported.byKind.map(([kind, n]) => <li key={kind}><span className="chip mono">{kind}</span> {n}</li>)}
             </ul>
           )}
@@ -129,9 +131,9 @@ export function KnowledgePanel() {
         <div className={`stg-result${checked.ok ? '' : ' stg-result--warn'}`} data-testid="knowledge-checked" role="status">
           <strong><Icon name={checked.ok ? 'check' : 'warning'} /> {validationSummary(checked)}</strong>
           {checked.danglingLinks.length > 0 && (
-            <ul className="stg-links">
-              {checked.danglingLinks.map((link) => <li key={link}><code>{link}</code></li>)}
-            </ul>
+            <Growing items={checked.danglingLinks} what="links">{(grown) => (<ul className="stg-links">
+              {grown.map((link) => <li key={link}><code>{link}</code></li>)}
+            </ul>)}</Growing>
           )}
         </div>
       )}

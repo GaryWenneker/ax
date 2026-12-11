@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { contextShares, tokenLabel, type Breakdown } from '../memoryModel';
 import Icon from '../ui/Icon';
+import { Growing } from '../ui/InfiniteScroll';
 
 /**
  * Tokens split into parts: a total, one stacked bar and a row per part that opens
@@ -36,6 +37,7 @@ export default function ContextBreakdown({ breakdown, title, icon = 'layers', co
         ))}
       </div>
       <ul className="ctx-parts">
+        {/* fixed-list: the parts of one context, a fixed set */}
         {breakdown.parts.map((part, i) => {
           const expanded = open === part.id;
           return (
@@ -48,11 +50,11 @@ export default function ContextBreakdown({ breakdown, title, icon = 'layers', co
                 <Icon name={expanded ? 'chevron-up' : 'chevron-down'} className="turn-caret" />
               </button>
               {expanded && (
-                <ul className="calm-list ctx-tools">
-                  {part.items.map((item) => (
+                <Growing items={part.items} what="tools">{(grown) => (<ul className="calm-list ctx-tools">
+                  {grown.map((item) => (
                     <li key={item.name} className={item.name === highlight ? 'is-current' : undefined} title={item.name === highlight ? 'This call' : undefined}><span className={itemsMono ? 'mono' : undefined}>{item.name}</span><span className="num hint">{item.count} {item.count === 1 ? unit[0] : unit[1]}</span><span className="ctx-tokens num">{tokenLabel(item.tokens)}</span></li>
                   ))}
-                </ul>
+                </ul>)}</Growing>
               )}
             </li>
           );

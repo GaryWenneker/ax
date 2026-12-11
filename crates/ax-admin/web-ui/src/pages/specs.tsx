@@ -17,6 +17,7 @@ import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { useFirstRow } from '../useFirstRow';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
+import { Growing } from '../ui/InfiniteScroll';
 
 const LIST_ARGS = { action: 'list' };
 
@@ -375,8 +376,8 @@ function Timeline({ revisions, approvedVersion, onRead, onApprove }: {
   onApprove?: ((revision: Revision) => void) | undefined;
 }) {
   return (
-    <ol className="spec-timeline">
-      {[...revisions].reverse().map((r, index) => (
+    <Growing items={[...revisions].reverse()} what="revisions">{(grown) => (<ol className="spec-timeline">
+      {grown.map((r, index) => (
         <li key={r.version} className={`spec-tick${r.version === approvedVersion ? ' spec-tick--approved' : ''}`} style={{ animationDelay: `${index * 30}ms` }}>
           <span className="spec-tick-dot" aria-hidden="true" />
           <span className="spec-tick-main">
@@ -389,7 +390,7 @@ function Timeline({ revisions, approvedVersion, onRead, onApprove }: {
           </span>
         </li>
       ))}
-    </ol>
+    </ol>)}</Growing>
   );
 }
 

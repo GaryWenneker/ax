@@ -4,6 +4,7 @@ import { loginSummary, memberAsk, parseLogin, passkeyAsk, seen, sessionAsk, type
 import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
+import { Growing } from '../ui/InfiniteScroll';
 
 export const LOGIN_SECTION = 'login-sessions';
 
@@ -36,10 +37,10 @@ export function LoginPanel() {
           {login.sessions.length > 0 && (
             <>
               <h3 className="stg-sub">Sessions</h3>
-              <table className="stg-table" data-testid="login-sessions">
+              <Growing items={login.sessions} what="sessions">{(grown) => (<table className="stg-table" data-testid="login-sessions">
                 <thead><tr><th scope="col">Member</th><th scope="col">Last used</th><th scope="col">Ends</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
                 <tbody>
-                  {login.sessions.map((session) => (
+                  {grown.map((session) => (
                     <tr key={session.id}>
                       <th scope="row">{session.member}</th>
                       <td>{seen(session.lastSeen, now)}</td>
@@ -50,7 +51,7 @@ export function LoginPanel() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table>)}</Growing>
               <div className="acc-actions">
                 {login.members.map((member) => (
                   <button key={member.id} type="button" className="stg-btn" disabled={busy} onClick={() => confirm(memberAsk(member), { action: 'revoke_member_sessions', member_id: member.id }, `Signed ${member.name} out everywhere.`)}>
@@ -62,10 +63,10 @@ export function LoginPanel() {
           )}
           <h3 className="stg-sub">Passkeys</h3>
           {login.passkeys.length === 0 ? <p className="stg-panel-about">No passkey is registered.</p> : (
-            <table className="stg-table" data-testid="login-passkeys">
+            <Growing items={login.passkeys} what="passkeys">{(grown) => (<table className="stg-table" data-testid="login-passkeys">
               <thead><tr><th scope="col">Passkey</th><th scope="col">Member</th><th scope="col">Added</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {login.passkeys.map((passkey) => (
+                {grown.map((passkey) => (
                   <tr key={passkey.id}>
                     <th scope="row">{passkey.label}</th>
                     <td>{passkey.member}</td>
@@ -76,7 +77,7 @@ export function LoginPanel() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table>)}</Growing>
           )}
           <p className="stg-panel-about">A passkey is bound to the address of the Command Center, so a new one is added there, not here. The last way an owner can sign in is never removed.</p>
         </>

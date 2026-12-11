@@ -9,6 +9,7 @@ import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
 import Code from '../components/Code';
+import { Growing } from '../ui/InfiniteScroll';
 
 export const REVIEW_SECTION = 'policy-review';
 
@@ -61,10 +62,10 @@ export function ReviewPanel() {
         <>
           <p className="stg-panel-about" data-testid="review-summary">{queueSummary(rows)}</p>
           {rows.length > 0 && (
-            <table className="stg-table" data-testid="review-queue">
+            <Growing items={rows} what="items">{(grown) => (<table className="stg-table" data-testid="review-queue">
               <thead><tr><th scope="col">Item</th><th scope="col">From</th><th scope="col">Effect</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {rows.map((row) => {
+                {grown.map((row) => {
                   const effect = effectLabel(row.effect);
                   return (
                     <tr key={`${row.kind}:${row.id}`}>
@@ -76,7 +77,7 @@ export function ReviewPanel() {
                   );
                 })}
               </tbody>
-            </table>
+            </table>)}</Growing>
           )}
           {invalid.length > 0 && (
             <div className="stg-banner stg-banner--warn" role="alert" data-testid="review-invalid">

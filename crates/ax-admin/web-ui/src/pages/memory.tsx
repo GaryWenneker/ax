@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { Tool } from '../api';
 import { callTool } from '../api';
-import { ScrollEnd, useMorePages } from '../ui/InfiniteScroll';
+import { ScrollEnd, useMorePages, Growing } from '../ui/InfiniteScroll';
 import { useActiveConnection } from '../activeConnection';
 import { bulkMessage, confirmList, countOf, needing, runBulk, type BulkOutcome } from '../bulkModel';
 import Badge from '../components/Badge';
@@ -737,9 +737,9 @@ function Section({ title, icon, items, mono }: { title: string; icon: string; it
   return (
     <section className="session-section">
       <h3 className="session-section-title"><Icon name={icon} /> {title} <span className="hint">{items.length}</span></h3>
-      <ul className={`session-items${mono ? ' mono' : ''}`}>
-        {items.map((item, i) => <li key={`${i}:${item}`}>{item}</li>)}
-      </ul>
+      <Growing items={items} what="items">{(grown) => (<ul className={`session-items${mono ? ' mono' : ''}`}>
+        {grown.map((item, i) => <li key={`${i}:${item}`}>{item}</li>)}
+      </ul>)}</Growing>
     </section>
   );
 }
@@ -806,6 +806,7 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
                 </button>
                 {!expanded && (turn.tools.length > 0 || turn.memories.length > 0) && (
                   <ul className="chip-list turn-chips">
+                    {/* fixed-list: a preview of a closed turn; opening it shows every tool */}
                     {turn.tools.slice(0, TURN_CHIPS).map((t) => (
                       <li key={t.tool}><span className="chip mono" title={t.tool}>{toolLabel(t.tool)}{t.count > 1 && <span className="turn-count num">×{t.count}</span>}</span></li>
                     ))}
@@ -821,18 +822,18 @@ function TurnsSection({ turns, onMemory }: { turns: SessionTurn[]; onMemory: (id
                       <dt>Calls</dt><dd className="num">{turn.calls}</dd>
                     </dl>
                     {turn.tools.length > 0 && (
-                      <ul className="calm-list turn-tools">
-                        {turn.tools.map((t) => (
+                      <Growing items={turn.tools} what="tools">{(grown) => (<ul className="calm-list turn-tools">
+                        {grown.map((t) => (
                           <li key={t.tool}><span className="mono">{t.tool}</span><span className="num hint">{t.count}</span></li>
                         ))}
-                      </ul>
+                      </ul>)}</Growing>
                     )}
                     {turn.memories.length > 0 && (
-                      <ul className="chip-list">
-                        {turn.memories.map((m) => (
+                      <Growing items={turn.memories} what="memories">{(grown) => (<ul className="chip-list">
+                        {grown.map((m) => (
                           <li key={m.id}><button type="button" className="chip chip--button" onClick={() => onMemory(m.id)}><Icon name={kindIcon(m.kind)} /> {m.title}</button></li>
                         ))}
-                      </ul>
+                      </ul>)}</Growing>
                     )}
                   </div>
                 )}
@@ -910,6 +911,7 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
         )}
         {session.warnings.length > 0 && (
           <ul className="calm-list session-warnings" role="status">
+            {/* fixed-list: the warnings of one session */}
             {session.warnings.map((w) => <li key={w}><Badge icon="warning" label="check" tone="warn" /> {w}</li>)}
           </ul>
         )}
@@ -935,9 +937,9 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
               <Icon name="database" /> Memories left behind <span className="hint">{memories.length}</span>
               {links.canVault && <button type="button" className="btn btn-subtle btn-sm session-section-link" onClick={() => links.toVault(id)}>Show in the Vault <Icon name="arrow-right" /></button>}
             </h3>
-            <ul className="chip-list">
-              {memories.map((m) => <li key={m.id}><button type="button" className="chip chip--button" onClick={() => links.toMemory(m.id)}><Icon name={kindIcon(m.kind)} /> {m.title}</button></li>)}
-            </ul>
+            <Growing items={memories} what="memories">{(grown) => (<ul className="chip-list">
+              {grown.map((m) => <li key={m.id}><button type="button" className="chip chip--button" onClick={() => links.toMemory(m.id)}><Icon name={kindIcon(m.kind)} /> {m.title}</button></li>)}
+            </ul>)}</Growing>
           </section>
         )}
         {logged.length > 0 ? (
@@ -946,7 +948,7 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
               <Icon name="output" /> Call log <span className="hint">{logged.length === SESSION_CALLS && logPage?.nextBefore != null ? `latest ${logged.length}` : logged.length}</span>
               {links.canLog && <button type="button" className="btn btn-subtle btn-sm session-section-link" onClick={() => links.toLog(id)}>Open in the Call log <Icon name="arrow-right" /></button>}
             </h3>
-            <table className="session-calls">
+            <Growing items={logged} what="calls">{(grown) => (<table className="session-calls">
               <thead>
                 <tr>
                   <th scope="col"><span className="sr-only">Result</span></th>
@@ -958,7 +960,7 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
                 </tr>
               </thead>
               <tbody>
-                {logged.map((c) => {
+                {grown.map((c) => {
                   const saved = savedBy(c);
                   return (
                     <tr key={c.id} className={c.ok ? '' : 'is-failed'}>
@@ -972,19 +974,19 @@ function SessionDetailCard({ id, links, canLogs, onClose }: { id: string; links:
                   );
                 })}
               </tbody>
-            </table>
+            </table>)}</Growing>
           </section>
         ) : calls.length > 0 && (
           <section className="session-section">
             <h3 className="session-section-title"><Icon name="pulse" /> Recent calls <span className="hint">{calls.length}</span></h3>
-            <ul className="calm-list log-list">
-              {calls.map((c, i) => (
+            <Growing items={calls} what="calls">{(grown) => (<ul className="calm-list log-list">
+              {grown.map((c, i) => (
                 <li key={`${i}:${c.tool}`} className="log-row">
                   <span className="log-dot" data-ok={c.ok} aria-hidden="true" />
                   <span className="log-main"><span className="log-tool mono">{c.tool}</span><span className="log-sub">{[ago(c.at), c.durationMs === null ? '' : `${c.durationMs} ms`].filter(Boolean).join(' · ')}</span></span>
                 </li>
               ))}
-            </ul>
+            </ul>)}</Growing>
           </section>
         )}
       </div>
