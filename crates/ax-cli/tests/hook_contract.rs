@@ -151,3 +151,28 @@ fn doctor_fix_removes_hook_test_sessions_and_reports_turn_hooks() {
         "{report}"
     );
 }
+
+#[test]
+fn init_leaves_the_sync_to_a_live_process_that_holds_the_index_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    init(dir.path());
+    // This test process plays the ax server that is updating the index.
+    let mut lock = ax_utils::file_lock::FileLock::new(&dir.path().join(".ax"));
+    lock.acquire().unwrap();
+    let started = std::time::Instant::now();
+    let out = ax_command()
+        .current_dir(dir.path())
+        .args(["init"])
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    lock.release().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("init leaves the sync to it"), "{text}");
+    assert!(elapsed < std::time::Duration::from_secs(60), "{elapsed:?}");
+}

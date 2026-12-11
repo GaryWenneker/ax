@@ -336,11 +336,36 @@ async fn run_inner(
         ax_core::Ax::init(&root).await.map_err(|e| e.to_string())?
     };
 
-    let progress = index_progress_bar(false);
+    // An ax server that is updating this index already does what the sync
+    // would do. Waiting for its lock (up to 3 minutes) and then failing helps
+    // nobody, so the sync is left to it.
+    let indexing_elsewhere = if already_initialized {
+        ax_utils::file_lock::live_holder(&ax_dir).filter(|pid| *pid != std::process::id())
+    } else {
+        None
+    };
+    if let Some(pid) = indexing_elsewhere {
+        println!(
+            "{}",
+            info_line(format!(
+                "The index is being updated by PID {pid} (an ax server); init leaves the sync to it."
+            ))
+        );
+    }
+    let progress = if indexing_elsewhere.is_some() {
+        None
+    } else {
+        index_progress_bar(false)
+    };
     let on_progress = progress
         .as_ref()
         .map(|pb| index_progress_callback(Arc::clone(pb)));
-    let indexed = if already_initialized {
+    let indexed = if indexing_elsewhere.is_some() {
+        Ok(ax_extraction::orchestrator::IndexResult {
+            files_indexed: 0,
+            duration_ms: 0,
+        })
+    } else if already_initialized {
         ax.sync(IndexOptions::default(), on_progress).await
     } else {
         ax.index_all(IndexOptions::default(), on_progress).await
@@ -354,7 +379,9 @@ async fn run_inner(
         }
     }
 
-    if already_initialized {
+    if indexing_elsewhere.is_some() {
+        // Reported above.
+    } else if already_initialized {
         let summary = if result.files_indexed == 0 {
             ok_line("Already up to date")
         } else {

@@ -182,6 +182,22 @@ impl FileLock {
     }
 }
 
+/// The live process that holds the index lock of `ax_dir` right now, without
+/// waiting. `None` when the lock is free or its holder cannot be named.
+pub fn live_holder(ax_dir: &Path) -> Option<u32> {
+    let mut probe = FileLock::new(ax_dir);
+    if !probe.path.exists() {
+        return None;
+    }
+    match probe.try_acquire_once() {
+        Ok(()) => {
+            let _ = probe.release();
+            None
+        }
+        Err(_) => read_lock_pid(&probe.path).filter(|pid| is_pid_alive(*pid)),
+    }
+}
+
 impl Drop for FileLock {
     fn drop(&mut self) {
         let _ = self.release();

@@ -154,6 +154,9 @@ ax init --workspace
 ax init --all
 ```
 
+
+When an ax server is updating the index of an initialized project at that moment (it holds `.ax/ax.lock`), `ax init` and `ax init --all` leave the sync to it and say which process that is, instead of waiting up to three minutes for the lock and then failing.
+
 ### `ax configure [path]`
 
 Choose which optional bundled skills and rules a project (or, with `--machine`, this machine) uses. Without options on a terminal it opens the same picker as `ax init`; without a terminal it lists the state. Every change is shown as a plan first. See [Optional skills and rules](/guides/skills-and-rules/).
