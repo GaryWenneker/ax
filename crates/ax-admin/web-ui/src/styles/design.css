@@ -481,3 +481,10 @@ input[type='checkbox'], input[type='radio'] { accent-color: var(--accent); }
 .accent-swatch-dot { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font-size: 14px; }
 .accent-swatch-dot .codicon { font-size: 14px; color: inherit; }
 .accent-swatch-dot--multi { background: conic-gradient(#b9ff6a, #6ee7f2, #8fb8ff, #c4a7ff, #ff9ecb, #ffb86b, #ffe066, #b9ff6a); color: #0b1206; }
+
+/* Memory vault: clean-up suggestions (pages/memoryCleanup.tsx). */
+.cleanup-list { margin-top: var(--space-2, 8px); }
+.cleanup-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; }
+.cleanup-row .cleanup-title { justify-self: start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cleanup-row > .hint { grid-column: 1; }
+.cleanup-row > .btn-secondary { grid-column: 2; grid-row: 1 / span 2; }

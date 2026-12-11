@@ -29,6 +29,7 @@ import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import { MemoryPage, SessionsPage } from './knowledge';
+import { CleanupCard } from './memoryCleanup';
 
 const PAGE = 50;
 const SCOPES: readonly MemoryScope[] = ['kept', 'automatic', 'all'];
@@ -332,6 +333,22 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
                 <p>Choose a memory to read it{canEdit ? ', correct it or switch it off' : ''}.</p>
               </div>
             </PageCard>
+          )}
+          {tools.some((t) => t.name === 'ax_memory_manage') && (
+            <CleanupCard
+              canForget={canWrite}
+              onOpen={(id) => nav.setItem(id)}
+              onForget={async (s) => {
+                try {
+                  await manage({ action: 'forget', id: s.id });
+                  toast('ok', `“${s.title}” is forgotten.`);
+                  if (nav.item === s.id) nav.setItem(null);
+                  refresh();
+                } catch (e) {
+                  toast('err', e instanceof Error ? e.message : 'Forgetting failed');
+                }
+              }}
+            />
           )}
           {tools.some((t) => t.name === 'ax_recall') && (
             <QueryCard title="Ask by meaning" description="Finds memories that answer a question, also when the words differ." tool="ax_recall" argument="query" placeholder="Why did we choose SQLite?" idle="Ask the memory a question" />

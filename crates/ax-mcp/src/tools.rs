@@ -2969,6 +2969,12 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
         )
         .await;
     }
+    // A memory not consulted for a long time weighs less; one consulted often a
+    // little more (ax_usage::history_use). An exact id or cue is not re-ranked.
+    if request.id.is_none() && request.cue.is_none() {
+        ax_usage::history_use::weigh_memory_matches(ax.project_root(), &mut matches).await;
+    }
+    record_recalled(ax.project_root(), &matches).await;
     let cues = match request.id.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => ax_memory::cues_for(ax.db_pool(), id)
             .await
@@ -3029,6 +3035,17 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
         "cues": cues,
         "inject": text,
     }))
+}
+
+/// Count each recalled memory and turn as consulted (best effort).
+async fn record_recalled(root: &Path, matches: &[ax_memory::MemoryMatch]) {
+    use ax_usage::history_use::{record_use, UseKind, UseVia};
+    let (turns, memories): (Vec<_>, Vec<_>) = matches.iter().partition(|m| m.memory.kind == "turn");
+    let ids = |list: Vec<&ax_memory::MemoryMatch>| -> Vec<String> {
+        list.into_iter().map(|m| m.memory.id.clone()).collect()
+    };
+    record_use(root, UseKind::Memory, &ids(memories), UseVia::Recall).await;
+    record_use(root, UseKind::Turn, &ids(turns), UseVia::Recall).await;
 }
 
 const HISTORY_OUTCOME_CHARS: usize = 600;
@@ -4598,7 +4615,7 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let action = params
         .get("action")
         .and_then(Value::as_str)
-        .ok_or("action is required: list, get, update, set_enabled or forget")?;
+        .ok_or("action is required: list, get, cleanup, update, set_enabled or forget")?;
     let pool = ax.db_pool();
     match action {
         "list" => {
@@ -4764,6 +4781,79 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 "enabled": enabled,
             }))
         }
+        "cleanup" => {
+            // Suggestions only: what was not consulted for long. Removing one is a
+            // separate forget the owner confirms (AX Admin, Memory, Clean up).
+            let idle_days = match params.get("idleDays") {
+                None | Some(Value::Null) => ax_usage::history_use::DEFAULT_IDLE_DAYS,
+                Some(v) => v
+                    .as_i64()
+                    .filter(|d| (0..=36_500).contains(d))
+                    .ok_or("idleDays must be a whole number of days, 0 to 36500")?,
+            };
+            let limit = match params.get("limit") {
+                None | Some(Value::Null) => 50,
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| (1..=500).contains(n))
+                    .ok_or("limit must be 1 to 500")? as usize,
+            };
+            let filter = memory_list_filter(&params)?;
+            let (rows, _) = ax_memory::list_filtered(pool, &filter, 100_000, 0)
+                .await
+                .map_err(|e| e.to_string())?;
+            let candidates: Vec<ax_usage::history_use::CleanupCandidate> = rows
+                .iter()
+                .map(|row| ax_usage::history_use::CleanupCandidate {
+                    id: row.id.clone(),
+                    title: row.title.clone(),
+                    created: row.created_at,
+                })
+                .collect();
+            let suggestions = ax_usage::history_use::cleanup_suggestions(
+                ax.project_root(),
+                ax_usage::history_use::UseKind::Memory,
+                &candidates,
+                idle_days,
+                limit,
+            )
+            .await?;
+            let kinds: std::collections::HashMap<&str, &str> = rows
+                .iter()
+                .map(|row| (row.id.as_str(), row.kind.as_str()))
+                .collect();
+            let suggestions: Vec<Value> = suggestions
+                .into_iter()
+                .map(|s| {
+                    let mut v = json!(s);
+                    v["memoryKind"] = json!(kinds.get(s.id.as_str()).copied().unwrap_or(""));
+                    v
+                })
+                .collect();
+            let mut text = if suggestions.is_empty() {
+                format!("Every memory was consulted in the last {idle_days} days.")
+            } else {
+                format!(
+                    "{} memories not consulted in {idle_days} days or more, longest first. Nothing is removed: forget one to remove it.\n",
+                    suggestions.len()
+                )
+            };
+            for s in &suggestions {
+                text.push_str(&format!(
+                    "- {} ({}): {} days, {} uses\n",
+                    s["title"].as_str().unwrap_or(""),
+                    s["id"].as_str().unwrap_or(""),
+                    s["idleDays"],
+                    s["uses"]
+                ));
+            }
+            Ok(json!({
+                "text": text,
+                "idleDays": idle_days,
+                "considered": rows.len(),
+                "suggestions": suggestions,
+            }))
+        }
         "forget" => {
             let id = memory_id_param(&params)?;
             // Purge, not a plain delete: the memory's cues, links and vectors go too,
@@ -4774,6 +4864,12 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             if !purged {
                 return Err(format!("memory not found: {id}"));
             }
+            ax_usage::history_use::forget_use(
+                ax.project_root(),
+                ax_usage::history_use::UseKind::Memory,
+                &id,
+            )
+            .await;
             Ok(json!({
                 "text": format!("Memory {id} forgotten."),
                 "ok": true,
@@ -4782,7 +4878,7 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             }))
         }
         other => Err(format!(
-            "unknown action {other}: use list, get, update, set_enabled or forget"
+            "unknown action {other}: use list, get, cleanup, update, set_enabled or forget"
         )),
     }
 }
@@ -7132,6 +7228,115 @@ mod tests {
                 "{tool} {args}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn recall_counts_its_memories_and_cleanup_suggests_the_unconsulted_without_removing() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let mut ids = Vec::new();
+        for (title, body) in [
+            ("Zebra tokens decision", "We store zebra tokens per tenant."),
+            (
+                "Unrelated walrus note",
+                "The walrus importer runs at night.",
+            ),
+        ] {
+            let out = ToolHandler::call_tool(
+                &mut ax,
+                "ax_remember",
+                json!({ "title": title, "body": body, "kind": "decision" }),
+            )
+            .await
+            .unwrap();
+            let id = out["id"]
+                .as_str()
+                .or_else(|| out["memory"]["id"].as_str())
+                .unwrap_or_else(|| panic!("no id in {out}"))
+                .to_string();
+            ids.push(id);
+        }
+        let recalled =
+            ToolHandler::call_tool(&mut ax, "ax_recall", json!({ "query": "zebra tokens" }))
+                .await
+                .unwrap();
+        assert!(
+            recalled["inject"].as_str().unwrap().contains("Zebra"),
+            "{recalled}"
+        );
+
+        let pool = ax_usage::open_pool().await.unwrap();
+        let project = ax_usage::project_scope(ax.project_root());
+        let stats = ax_usage::history_use::use_stats_in(
+            &pool,
+            &project,
+            ax_usage::history_use::UseKind::Memory,
+            &ids,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.get(&ids[0]).map(|s| s.uses), Some(1), "{stats:?}");
+        assert!(!stats.contains_key(&ids[1]));
+
+        // Suggestions only: the never-consulted memory comes first, and both stay.
+        let cleanup = ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({ "action": "cleanup", "idleDays": 0, "scope": "kept" }),
+        )
+        .await
+        .unwrap();
+        let order: Vec<&str> = cleanup["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(order, [ids[1].as_str(), ids[0].as_str()], "{cleanup}");
+        assert_eq!(cleanup["suggestions"][1]["uses"], 1);
+        assert!(ax_memory::get(ax.db_pool(), &ids[1])
+            .await
+            .unwrap()
+            .is_some());
+        let none = ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({ "action": "cleanup", "scope": "kept" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            none["suggestions"],
+            json!([]),
+            "fresh memories are not suggested"
+        );
+        assert!(ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({ "action": "cleanup", "idleDays": -1 }),
+        )
+        .await
+        .is_err());
+
+        // Forgetting a memory forgets its use.
+        ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({ "action": "forget", "id": ids[0] }),
+        )
+        .await
+        .unwrap();
+        let after = ax_usage::history_use::use_stats_in(
+            &pool,
+            &project,
+            ax_usage::history_use::UseKind::Memory,
+            &ids,
+        )
+        .await
+        .unwrap();
+        assert!(after.is_empty(), "{after:?}");
     }
 
     #[tokio::test]

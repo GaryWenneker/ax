@@ -308,13 +308,14 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_memory_manage",
-            "description": "Browse and maintain this project's memories. list: newest first with a one-line summary (no bodies), filtered by kind, scope, text (title, body or tags), fromSession and enabled; it also returns kinds, the number of matches per kind. get: one memory with its body. update (title, body, tags, kind), set_enabled and forget change it; forget removes it for good. The change shows in the next ax_recall.",
+            "description": "Browse and maintain this project's memories. list: newest first with a one-line summary (no bodies), filtered by kind, scope, text (title, body or tags), fromSession and enabled; it also returns kinds, the number of matches per kind. get: one memory with its body. cleanup: suggestions only, the memories not consulted by a search, recall or pre-flight for idleDays (default 180), longest first, with their uses; nothing is removed. update (title, body, tags, kind), set_enabled and forget change it; forget removes it for good. The change shows in the next ax_recall.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["list", "get", "update", "set_enabled", "forget"] },
+                    "action": { "type": "string", "enum": ["list", "get", "cleanup", "update", "set_enabled", "forget"] },
                     "id": { "type": "string", "description": "Memory id (get, update, set_enabled, forget)" },
-                    "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100)" },
+                    "limit": { "type": "number", "description": "list: rows per page (default 50, maximum 100); cleanup: suggestions (default 50, maximum 500)" },
+                    "idleDays": { "type": "number", "description": "cleanup: suggest memories not consulted for at least this many days (default 180)" },
                     "offset": { "type": "number", "description": "list: rows to skip" },
                     "kind": { "type": "string", "description": "list: only this kind; update: the new kind" },
                     "scope": { "type": "string", "enum": ["kept", "automatic", "all"], "description": "list: kept = memories kept on purpose; automatic = records ax writes by itself (turn, doc, graph_diff, activity, file_change); all (default) = both" },

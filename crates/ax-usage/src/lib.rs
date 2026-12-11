@@ -18,6 +18,7 @@ mod cursor_state;
 pub mod delivery;
 mod domain_log;
 mod durable;
+pub mod history_use;
 mod log_brand;
 mod mcp_audit;
 mod mcp_verbose_log;
