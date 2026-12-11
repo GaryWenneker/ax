@@ -4,7 +4,7 @@ Headless ax is ax going forward: the CLI and the MCP server, without a
 built-in interface. It runs on Linux, macOS and Windows, in WSL2, and in
 sandboxes and containers (Vercel Sandbox, Azure Container Apps, CI runners). It
 is not a fork: it is `crates/ax-cli` built with
-`--no-default-features --features "minimal-grammars mimalloc replication orchestration admin"` and the
+`--no-default-features --features "minimal-grammars mimalloc replication orchestration admin semantic"` and the
 size-focused `release-slim` profile. The full ax distribution is unchanged and
 is being phased out.
 
@@ -272,7 +272,7 @@ docker build -f slim/Dockerfile --target ubuntu -t "ax-slim:$(git rev-parse --sh
 apply to it as well):
 
 ```bash
-cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration admin" --profile release-slim
+cargo build --locked -p ax-cli --no-default-features --features "minimal-grammars mimalloc replication orchestration admin semantic" --profile release-slim
 ```
 
 On Linux that binary links glibc dynamically. For a static binary add

@@ -563,6 +563,15 @@ pub async fn run_recall(
             if request.id.is_none() && request.cue.is_none() {
                 ax_usage::history_use::weigh_memory_matches(&root, &mut m).await;
             }
+            // With a model on (`ax model use`), memories found by meaning join the result.
+            ax_neural::semantic::memory::fuse_recall(
+                ax.db_pool(),
+                &request,
+                &filter,
+                &mut m,
+                limit,
+            )
+            .await;
             ax_usage::history_use::record_recalled(&root, &m).await;
             m
         }

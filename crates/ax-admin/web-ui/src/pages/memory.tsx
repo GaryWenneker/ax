@@ -30,6 +30,7 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import { MemoryPage, SessionsPage } from './knowledge';
 import { CleanupCard } from './memoryCleanup';
+import { SemanticHint } from './settingsSemantic';
 
 const PAGE = 50;
 const SCOPES: readonly MemoryScope[] = ['kept', 'automatic', 'all'];
@@ -350,6 +351,7 @@ function Vault({ tools, pages: shown }: { tools: readonly Tool[]; pages: readonl
               }}
             />
           )}
+          {tools.some((t) => t.name === 'ax_recall') && <SemanticHint tools={tools} />}
           {tools.some((t) => t.name === 'ax_recall') && (
             <QueryCard title="Ask by meaning" description="Finds memories that answer a question, also when the words differ." tool="ax_recall" argument="query" placeholder="Why did we choose SQLite?" idle="Ask the memory a question" />
           )}

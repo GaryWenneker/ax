@@ -89,6 +89,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_tool_economics",
     "ax_budget",
     "ax_offline",
+    "ax_neural_model",
     "ax_optimization_advice",
     "ax_logs",
     "ax_policy_manage",
@@ -1832,6 +1833,7 @@ fn admin_read(name: &str, args: &Value) -> bool {
         }
         "ax_memory_manage" => !memory_manage_writes(args),
         "ax_project_memory" => !project_memory_writes(args),
+        "ax_neural_model" => !crate::model_tool::writes(args),
         _ => READ_TOOLS.contains(&name),
     }
 }
@@ -1993,6 +1995,7 @@ fn client_tool_permitted(
         "ax_project_memory" if project_memory_writes(args) => "memory:write",
         "ax_project_memory" => "memory:read",
         "ax_memory_manage" => "memory:read",
+        "ax_neural_model" if crate::model_tool::writes(args) => "admin:nodes",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
             "share:write"
         }

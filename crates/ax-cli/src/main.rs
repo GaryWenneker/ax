@@ -857,6 +857,13 @@ enum Commands {
         #[command(subcommand)]
         action: Option<OffloadCommands>,
     },
+    /// The local embedding model for semantic search: list, check, pull, use, remove, status.
+    Model {
+        #[arg(long, global = true, help = "Print JSON")]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<commands::model::ModelCommands>,
+    },
     /// Neural Intelligence. Required. ax.json cannot turn it off.
     Neural {
         #[arg(long, help = "Project root. Defaults to the current directory")]
@@ -3959,6 +3966,7 @@ async fn async_main() {
             }
             None => commands::offload::run(Some("status".into()), None, None),
         },
+        Some(Commands::Model { json, action }) => commands::model::run(action, json).await,
         Some(Commands::Neural { path, action }) => match commands::neural::project_root(path) {
             Err(error) => Err(error),
             Ok(root) => match action {
@@ -4358,6 +4366,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Global { .. }) => Some("global".into()),
         Some(Commands::Mcp { .. }) => Some("mcp".into()),
         Some(Commands::Offload { .. }) => Some("offload".into()),
+        Some(Commands::Model { .. }) => Some("model".into()),
         Some(Commands::Neural { .. }) => Some("neural".into()),
         Some(Commands::Web { .. }) => Some("web".into()),
         #[cfg(feature = "admin")]

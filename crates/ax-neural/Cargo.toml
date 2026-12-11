@@ -10,7 +10,10 @@ default = []
 ## Pure-Rust CPU backend (ADR 003). Still no Candle/ONNX link.
 neural-runtime = []
 ## Optional ONNX Runtime + HuggingFace tokenizer for local MiniLM (offline; model under ~/.ax/models).
-neural-ort = ["dep:ort", "dep:tokenizers", "neural-runtime"]
+neural-ort = ["dep:ort", "dep:tokenizers", "tokenizers/onig", "neural-runtime"]
+## Pure-Rust ONNX embeddings (tract + tokenizers with fancy-regex) for semantic memory
+## search with a model from `ax model pull`. No native library, no extra file to ship.
+neural-tract = ["dep:tract-onnx", "dep:tokenizers", "tokenizers/fancy-regex"]
 ## Retrieval experiments (query prior, code-aware discovery, recovery, learn validation).
 ## Nothing in dispatch reaches them; they build for tests and with this feature only.
 neural-lab = []
@@ -31,7 +34,11 @@ futures-util = { workspace = true }
 ## Graph, prediction and fixture harness work runs on the blocking pool.
 tokio = { workspace = true }
 ort = { version = "2.0.0-rc.10", optional = true, default-features = false, features = ["download-binaries", "ndarray", "std", "tls-rustls"] }
-tokenizers = { version = "0.23", optional = true, default-features = false, features = ["onig"] }
+tokenizers = { version = "0.23", optional = true, default-features = false }
+tract-onnx = { version = "0.22.6", optional = true }
+## Model downloads for semantic search (`ax model pull`), checked with SHA-256.
+reqwest = { workspace = true }
+sha2 = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ## Reads process RSS with proc_pidinfo instead of spawning `ps`.

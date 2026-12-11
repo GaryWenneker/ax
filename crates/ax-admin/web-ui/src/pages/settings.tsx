@@ -29,6 +29,7 @@ import { GLOBAL_POLICY_SECTION, GlobalPolicyPanel } from './settingsGlobalPolicy
 import { PACK_SECTION, PackPanel } from './settingsPack';
 import { SHARE_SECTION, SharePanel } from './settingsShare';
 import { LOGIN_SECTION, LoginPanel } from './settingsLogin';
+import { SEMANTIC_SECTION, SemanticPanel } from './settingsSemantic';
 import { parseNeural, type NeuralFacts } from '../neuralModel';
 import { parseServer, stopAsk, stopped, type ServerFacts } from '../serverModel';
 import '../styles/pages/settings.css';
@@ -360,6 +361,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const hasSeeding = tools.some((tool) => tool.name === 'ax_seeding');
   const hasSignIns = tools.some((tool) => tool.name === 'ax_sign_ins');
   const hasVault = tools.some((tool) => tool.name === 'ax_vault_folders');
+  const hasSemantic = tools.some((tool) => tool.name === 'ax_neural_model');
   const hasReview = tools.some((tool) => tool.name === 'ax_policy_review');
   const hasGlobalPolicy = tools.some((tool) => tool.name === 'ax_global_policy');
   const hasPack = tools.some((tool) => tool.name === 'ax_policy_pack');
@@ -377,7 +379,8 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   const { id: connectionId, changed: connectionChanged } = connection;
   const [load, setLoad] = useState<Load>({ state: 'loading' });
   const [draft, setDraft] = useState<Record<string, SettingValue>>({});
-  const [section, setSection] = useState(hasSettings ? 'agent' : '');
+  // `#/system/settings/semantic-search` (the hint on recall surfaces) opens that section.
+  const [section, setSection] = useState(() => (window.location.hash.endsWith(`/${SEMANTIC_SECTION}`) ? SEMANTIC_SECTION : hasSettings ? 'agent' : ''));
   const [access, setAccess] = useState<AccessInfo | null>(null);
   const [filter, setFilter] = useState('');
   const [saving, setSaving] = useState(false);
@@ -618,6 +621,7 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
   ];
   const navItems: { id: string; label: string; icon: string; count: number; group?: string }[] = [
     ...sections.map((s) => ({ id: s.section.id, label: s.section.label, icon: s.section.icon, count: countIn(s.defs) })),
+    ...(hasSemantic ? [{ id: SEMANTIC_SECTION, label: 'Semantic search', icon: 'search-fuzzy', count: 0 }] : []),
     ...(hasReview ? [{ id: REVIEW_SECTION, label: 'Review', icon: 'checklist', count: 0 }] : []),
     ...(hasGlobalPolicy ? [{ id: GLOBAL_POLICY_SECTION, label: 'Global policy', icon: 'globe', count: 0 }] : []),
     ...(hasPack ? [{ id: PACK_SECTION, label: 'Policy pack', icon: 'package', count: 0 }] : []),
@@ -703,6 +707,8 @@ export function SettingsPage({ tools }: { tools: readonly Tool[] }) {
             <SeedingPanel />
           ) : shownSection === PLUGINS_SECTION ? (
             <PluginsPanel />
+          ) : shownSection === SEMANTIC_SECTION ? (
+            <SemanticPanel />
           ) : shownSection === VAULT_SECTION ? (
             <VaultPanel />
           ) : shownSection === LOGIN_SECTION ? (

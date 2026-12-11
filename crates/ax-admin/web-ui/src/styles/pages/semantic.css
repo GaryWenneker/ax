@@ -1,0 +1,36 @@
+/* Semantic search section of Settings, and its hint on recall surfaces. Tokens from
+   styles/design.css; the fallbacks keep it readable if a token is renamed. */
+
+.sem-state {
+  display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 10px 14px;
+  border: 1px solid var(--border, #2b2b2b); border-radius: var(--radius-sm, 6px);
+  color: var(--text-hi, #ffffff); font-weight: 600;
+}
+.sem-state > span { flex: 1; }
+.sem-state--on { border-color: var(--ok, #3fb950); }
+.sem-state--on .codicon { color: var(--ok, #3fb950); }
+
+.sem-progress { display: flex; align-items: center; gap: 12px; margin-top: 12px; color: var(--text-dim, #9d9d9d); }
+.sem-progress progress { flex: 1; height: 8px; accent-color: var(--accent, #3ee4b2); }
+
+.sem-models { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.sem-model { padding: 10px 14px; border: 1px solid var(--border, #2b2b2b); border-radius: var(--radius-sm, 6px); }
+.sem-model--chosen { border-color: var(--accent, #3ee4b2); }
+.sem-model label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.sem-model-name { color: var(--text-hi, #ffffff); font-weight: 600; }
+.sem-model-facts { margin: 4px 0 0 24px; color: var(--text-dim, #9d9d9d); font-size: 12px; }
+.sem-model-actions { display: flex; gap: 8px; margin: 8px 0 0 24px; }
+.sem-tag {
+  padding: 1px 8px; border-radius: 999px; font-size: 11px;
+  border: 1px solid var(--border-hi, #454545); color: var(--text-dim, #9d9d9d);
+}
+.sem-tag--on { border-color: var(--ok, #3fb950); color: var(--ok, #3fb950); }
+
+.sem-reach { margin-top: 16px; color: var(--text-dim, #9d9d9d); }
+.sem-go { margin-top: 8px; }
+.sem-folder { display: flex; gap: 8px; margin-top: 8px; }
+.sem-folder .stg-input { flex: 1; }
+.sem-cli { margin-top: 8px; }
+
+.sem-hint { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--text-dim, #9d9d9d); font-size: 12px; }
+.sem-hint a { color: var(--accent-text, #3ee4b2); }

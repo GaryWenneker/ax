@@ -548,6 +548,7 @@ impl ToolHandler {
             "ax_insights" => insights(ax, params).await,
             "ax_graph" => crate::graph_view::tool(ax, params).await,
             "ax_report" => report(ax, params).await,
+            "ax_neural_model" => crate::model_tool::handle(&params).await,
             name if name.starts_with("ax_neural_") => {
                 ax_neural::dispatch::handle(ax.project_root(), name, &params, Some(ax.db_pool()))
                     .await
@@ -3142,6 +3143,7 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if request.id.is_none() && request.cue.is_none() {
         ax_usage::history_use::weigh_memory_matches(ax.project_root(), &mut matches).await;
     }
+    crate::model_tool::fuse_recall(ax.db_pool(), &request, &filter, &mut matches, limit).await;
     ax_usage::history_use::record_recalled(ax.project_root(), &matches).await;
     let cues = match request.id.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => ax_memory::cues_for(ax.db_pool(), id)

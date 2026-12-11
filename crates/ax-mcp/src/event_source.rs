@@ -110,6 +110,7 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
                     | "settings"
             )
         ),
+        "ax_neural_model" => !crate::model_tool::writes(args),
         "ax_policy_manage" => action == Some("get"),
         "ax_seeding" => {
             matches!(action, None | Some("list" | "plan" | "export"))
