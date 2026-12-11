@@ -40,7 +40,7 @@ test('settings: every section opens without an error for an admin', async ({ pag
   const names = await sections.getByRole('button').allInnerTexts();
   const problems: string[] = [];
   for (const raw of names) {
-    const name = raw.trim().split('\n')[0];
+    const name = raw.trim().split('\n')[0] ?? '';
     await sections.getByRole('button', { name, exact: true }).click();
     await page.waitForTimeout(1500);
     const errors = page.locator('.stg-banner--error, .stg-row-problem, .stg-savebar-failure');

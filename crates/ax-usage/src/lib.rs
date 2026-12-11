@@ -161,9 +161,10 @@ pub use reuse_cache::{
 };
 pub use savings::{
     cli_mcp_tool, current_assumptions, estimate_savings, flush_cli_call, format_mcp_call_log,
-    import_agent_logs, is_internal_tool, mcp_call_entry, is_savings_eligible_tool, request_preview_of, mcp_call_log_limit, parse_cursor_hook_model,
-    parse_cursor_hook_session_id, query_call_token_detail, query_savings_summary, recent_mcp_calls,
-    record_mcp_call, record_session_model_tag, spawn_record_mcp_call, stash_cli_result,
+    import_agent_logs, is_internal_tool, is_savings_eligible_tool, mcp_call_entry,
+    mcp_call_log_limit, parse_cursor_hook_model, parse_cursor_hook_session_id,
+    query_call_token_detail, query_savings_summary, recent_mcp_calls, record_mcp_call,
+    record_session_model_tag, request_preview_of, spawn_record_mcp_call, stash_cli_result,
     CallTokenDetail, ImportResult, McpCallLogEntry, McpCallRecord, SavingsAssumptions,
     SavingsEstimate, SavingsQuery, SavingsSummary, TranscriptSource, MCP_CALL_LOG_DEFAULT_LIMIT,
     MCP_CALL_LOG_MAX_LIMIT, PREVIEW_MAX_BYTES,
@@ -173,10 +174,10 @@ pub use session_recovery::{
 };
 pub use session_registry::{
     checked_session_id, checkpoint, derive_status, end_session, fill_origins, get_session,
-    link_session_spec, list_sessions, matches_filter, provisional_title, record_turn_end, spoken_text,
+    link_session_spec, list_sessions, matches_filter, provisional_title, record_turn_end,
     record_turn_start, register_session, resume_session, session_json, session_turn_records,
-    RegisterSession, SessionFilter, SessionRecord, SessionStatus, TurnRecord, TurnStart,
-    ABANDONED_AFTER_MS, INTERRUPTED_AFTER_MS,
+    spoken_text, RegisterSession, SessionFilter, SessionRecord, SessionStatus, TurnRecord,
+    TurnStart, ABANDONED_AFTER_MS, INTERRUPTED_AFTER_MS,
 };
 pub use session_turns::{
     context_part_of, group_session_calls, group_session_turns, session_calls, session_calls_many,

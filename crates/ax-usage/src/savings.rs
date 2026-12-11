@@ -544,7 +544,11 @@ async fn record_mcp_call_once(record: &McpCallRecord) -> Result<(), String> {
     })
     .bind(record.counterfactual_files)
     .bind(record.counterfactual_exact_files)
-    .bind(record.counterfactual_tokens_est.filter(|_| !record.internal))
+    .bind(
+        record
+            .counterfactual_tokens_est
+            .filter(|_| !record.internal),
+    )
     .bind(record.tokens_saved_est.filter(|_| !record.internal))
     .bind(record.duration_ms)
     .bind(i64::from(record.ok))
@@ -651,10 +655,12 @@ pub async fn recent_mcp_calls(
 /// One call of the call log with what the caller sent and what ax answered,
 /// secrets masked. A page of the log never carries these bodies; one call does.
 pub async fn mcp_call_entry(project: &str, id: i64) -> Result<Option<McpCallLogEntry>, String> {
-    Ok(query_mcp_calls(project, Some(1), None, None, None, Some(id))
-        .await?
-        .into_iter()
-        .next())
+    Ok(
+        query_mcp_calls(project, Some(1), None, None, None, Some(id))
+            .await?
+            .into_iter()
+            .next(),
+    )
 }
 
 async fn query_mcp_calls(
@@ -2905,8 +2911,14 @@ async fn import_copilot_file(path: &Path, roots: &[String]) -> Result<bool, Stri
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let wrote = upsert_agent_session_in(&mut tx, "copilot", &session_id, &acc, mtime).await?;
     if wrote {
-        persist_usage_events_in(&mut tx, "copilot", &session_id, project.as_deref(), &acc.events)
-            .await?;
+        persist_usage_events_in(
+            &mut tx,
+            "copilot",
+            &session_id,
+            project.as_deref(),
+            &acc.events,
+        )
+        .await?;
     }
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(wrote)
@@ -2932,7 +2944,10 @@ fn parse_copilot_events(text: &str, session_id: &str) -> (SessionAccum, Option<S
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let ts = v.get("timestamp").and_then(Value::as_str).and_then(parse_iso_ms);
+        let ts = v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_iso_ms);
         if let Some(ts) = ts {
             acc.started_at = Some(acc.started_at.map_or(ts, |s| s.min(ts)));
             acc.ended_at = Some(acc.ended_at.map_or(ts, |e| e.max(ts)));
@@ -3042,7 +3057,10 @@ mod tests {
         assert_eq!(acc.cache_write_tokens, 1200);
         assert_eq!(acc.events.len(), 1);
         assert_eq!(acc.events[0].provider.as_deref(), Some("github-copilot"));
-        assert_eq!(copilot_project("/w/app/src", &["/w".into(), "/w/app".into()]), "/w/app");
+        assert_eq!(
+            copilot_project("/w/app/src", &["/w".into(), "/w/app".into()]),
+            "/w/app"
+        );
         assert_eq!(copilot_project("/x", &["/w".into()]), "/x");
     }
 
@@ -3052,8 +3070,14 @@ mod tests {
         let (acc, _) = parse_copilot_events(text, "s2");
         assert_eq!(acc.session_input_tokens + acc.session_output_tokens, 0);
         assert!(acc.events.is_empty());
-        assert_eq!(copilot_session_id(Path::new("/h/.copilot/session-state/abc/events.jsonl")), "abc");
-        assert_eq!(copilot_session_id(Path::new("/h/.copilot/session-state/old.jsonl")), "old");
+        assert_eq!(
+            copilot_session_id(Path::new("/h/.copilot/session-state/abc/events.jsonl")),
+            "abc"
+        );
+        assert_eq!(
+            copilot_session_id(Path::new("/h/.copilot/session-state/old.jsonl")),
+            "old"
+        );
     }
 
     use super::*;
