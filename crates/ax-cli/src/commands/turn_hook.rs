@@ -1353,8 +1353,16 @@ mod tests {
         write(root, "src/a.rs", "fn a() { 1 }\n");
         let record = turn_record(root, "conv-1", None).unwrap();
         assert_eq!(record.title, "Ship the release notes");
-        assert!(record.body.contains("Chat: conv-1, turn "), "{}", record.body);
-        assert!(record.body.contains("ax durable read --session conv-1"), "{}", record.body);
+        assert!(
+            record.body.contains("Chat: conv-1, turn "),
+            "{}",
+            record.body
+        );
+        assert!(
+            record.body.contains("ax durable read --session conv-1"),
+            "{}",
+            record.body
+        );
     }
 
     #[test]

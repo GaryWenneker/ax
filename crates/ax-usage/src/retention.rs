@@ -121,10 +121,16 @@ pub fn parse_retention_settings(text: &str) -> RetentionSettings {
         verbose_log: RetentionLimit::new(days("verbose_log_days"), bytes("verbose_log_max_bytes")),
         // A missing key takes the default; 0 keeps everything.
         call_log_days: days("call_log_days")
-            .or(section.get("call_log_days").map(|_| 0).or(Some(CALL_LOG_DAYS)))
+            .or(section
+                .get("call_log_days")
+                .map(|_| 0)
+                .or(Some(CALL_LOG_DAYS)))
             .filter(|d| *d > 0),
         call_log_preview_days: days("call_log_preview_days")
-            .or(section.get("call_log_preview_days").map(|_| 0).or(Some(CALL_LOG_PREVIEW_DAYS)))
+            .or(section
+                .get("call_log_preview_days")
+                .map(|_| 0)
+                .or(Some(CALL_LOG_PREVIEW_DAYS)))
             .filter(|d| *d > 0),
     }
 }
@@ -528,11 +534,15 @@ mod tests {
         let s = parse_retention_settings("");
         assert_eq!(s.call_log_days, Some(CALL_LOG_DAYS));
         assert_eq!(s.call_log_preview_days, Some(CALL_LOG_PREVIEW_DAYS));
-        let s = parse_retention_settings("[retention]\ncall_log_days = 0\ncall_log_preview_days = 7\n");
+        let s =
+            parse_retention_settings("[retention]\ncall_log_days = 0\ncall_log_preview_days = 7\n");
         assert_eq!(s.call_log_days, None);
         assert_eq!(s.call_log_preview_days, Some(7));
         let s = parse_retention_settings("[retention]\ncall_log_days = \"soon\"\n");
-        assert_eq!(s.call_log_days, None, "an unreadable value keeps everything");
+        assert_eq!(
+            s.call_log_days, None,
+            "an unreadable value keeps everything"
+        );
     }
 
     #[tokio::test]
@@ -550,7 +560,9 @@ mod tests {
             .await
             .unwrap();
         }
-        let n = prune_call_log(&pool, "p", parse_retention_settings(""), now).await.unwrap();
+        let n = prune_call_log(&pool, "p", parse_retention_settings(""), now)
+            .await
+            .unwrap();
         assert_eq!(n, 2, "one row deleted, one row blanked");
         let rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
             "SELECT project, created_at, response_preview FROM mcp_call_log ORDER BY project, created_at",

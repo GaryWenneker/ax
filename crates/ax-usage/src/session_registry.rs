@@ -246,7 +246,10 @@ pub fn spoken_text(prompt: &str) -> String {
         let body_start = start + 1 + open_end + 1;
         let close = format!("</{name}>");
         let (inner, next) = match rest[body_start..].find(&close) {
-            Some(at) => (&rest[body_start..body_start + at], body_start + at + close.len()),
+            Some(at) => (
+                &rest[body_start..body_start + at],
+                body_start + at + close.len(),
+            ),
             // An unclosed wrapper runs to the end of the prompt.
             None => (&rest[body_start..], rest.len()),
         };
@@ -1217,7 +1220,8 @@ mod tests {
             Some("the payment module")
         );
         assert_eq!(
-            provisional_title("<system-reminder>x</system-reminder>Why does <div> wrap?").as_deref(),
+            provisional_title("<system-reminder>x</system-reminder>Why does <div> wrap?")
+                .as_deref(),
             Some("Why does <div> wrap?")
         );
         assert!(provisional_title("<skill-context>only context</skill-context>").is_none());

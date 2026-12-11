@@ -1286,7 +1286,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             out["changed"],
-            json!([NEURAL_FEEDBACK, NEURAL_PREDICTION, NEURAL_CONFIDENCE, NEURAL_GRAPH, NEURAL_SEMANTIC])
+            json!([
+                NEURAL_FEEDBACK,
+                NEURAL_PREDICTION,
+                NEURAL_CONFIDENCE,
+                NEURAL_GRAPH,
+                NEURAL_SEMANTIC
+            ])
         );
         // The code that enforces them reads the same file.
         let cfg = ax_neural::load(dir.path());
@@ -1314,8 +1320,16 @@ mod tests {
         for (key, value, problem) in [
             (NEURAL_FEEDBACK, json!("yes"), "must be true or false"),
             (NEURAL_GRAPH, json!(1), "must be true or false"),
-            (NEURAL_CONFIDENCE, json!(1.5), "must be a number from 0 to 1"),
-            (NEURAL_CONFIDENCE, json!("high"), "must be a number from 0 to 1"),
+            (
+                NEURAL_CONFIDENCE,
+                json!(1.5),
+                "must be a number from 0 to 1",
+            ),
+            (
+                NEURAL_CONFIDENCE,
+                json!("high"),
+                "must be a number from 0 to 1",
+            ),
         ] {
             let err = run(
                 dir.path(),
