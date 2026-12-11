@@ -924,6 +924,44 @@ pub fn session_json(record: &SessionRecord) -> serde_json::Value {
     serde_json::to_value(record).unwrap_or(serde_json::Value::Null)
 }
 
+/// When this project's last turn started (any source), if it has one.
+pub async fn last_turn_started(root: &Path) -> Option<i64> {
+    let pool = open_pool().await.ok()?;
+    let project = project_scope(root);
+    sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT MAX(started_at_ms) FROM ax_session_turn WHERE project_id = ? AND source != 'import'",
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Removes a session and its turns from this project's registry. The call
+/// log and memories it wrote stay. Returns whether the session existed.
+pub async fn delete_session(root: &Path, session_id: &str) -> Result<bool, String> {
+    let id = checked_session_id(session_id)?;
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let project = project_scope(root);
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM ax_session_turn WHERE project_id = ? AND session_id = ?")
+        .bind(&project)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let removed = sqlx::query("DELETE FROM ax_session WHERE project_id = ? AND session_id = ?")
+        .bind(&project)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(removed > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

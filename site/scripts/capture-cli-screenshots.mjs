@@ -61,6 +61,14 @@ writeFileSync(path.join(work, 'nightly.json'), JSON.stringify({
  */
 const SHOTS = [
   { name: 'cli-version-doctor.png', title: 'ax version, ax doctor', steps: [{ args: ['version'] }, { args: ['doctor'] }] },
+  {
+    name: 'cli-doctor.png', title: 'ax doctor --fix',
+    steps: [
+      { args: ['session', 'start', '--session', 'copilot-hooktest', '--agent', 'copilot'], quiet: true },
+      { args: ['session', 'end', '--session', 'copilot-hooktest'], quiet: true },
+      { args: ['doctor', '--fix'] },
+    ],
+  },
   { name: 'cli-status.png', title: 'ax status', steps: [{ args: ['status'] }] },
   {
     name: 'cli-admin.png', title: 'ax admin',

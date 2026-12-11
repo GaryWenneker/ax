@@ -39,6 +39,7 @@ mod reuse_cache;
 mod savings;
 mod session_recovery;
 mod session_registry;
+pub use session_registry::{delete_session, last_turn_started};
 mod session_turns;
 mod spec_documents;
 mod spec_hierarchy;

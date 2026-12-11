@@ -44,6 +44,8 @@ fn refresh_ide_files_once_per_version(project_root: &Path, version: &str) -> boo
     {
         return false;
     }
+    // Hooks follow the new binary and its hook contract.
+    let _ = ax_installer::targets::refresh_agent_hooks();
     if ax_policy::seed_ide_agent_workflow(project_root).is_ok() {
         let _ = ax_utils::atomic_write(&stamp, version.as_bytes());
     }

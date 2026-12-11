@@ -116,11 +116,21 @@ pub async fn run(phase: TurnPhase) -> Result<(), String> {
                 // A lost marker only means MCP calls fall back to the id preflight printed.
                 let _ = ax_usage::write_active_cursor_session(&chat);
             }
+            if parse_input(&value).is_none() && !raw.trim().is_empty() {
+                hook_error("turn start: the hook input names no chat (session_id, conversation_id or sessionId)");
+            }
             if let Some(input) = parse_input(&value) {
                 let place = hook_place(&input);
                 let (at, hook) = (place.clone(), input.clone());
                 // A missing snapshot only means this turn writes no memory.
                 let started = tokio::task::spawn_blocking(move || start_turn_at(&at, &hook)).await;
+                if !matches!(started, Ok(Some(()))) {
+                    hook_error(&format!(
+                        "turn start not recorded: chat {} in {}",
+                        input.conversation,
+                        place.store.display()
+                    ));
+                }
                 if matches!(started, Ok(Some(()))) {
                     register_hook_turn_start_from(&place, &input).await;
                     append_to_conversation(
@@ -184,6 +194,9 @@ fn hook_agent(input: &HookInput) -> Option<String> {
     if input.generation.is_some() {
         return Some("cursor".into());
     }
+    if input.event.as_deref() == Some(COPILOT_EVENT) {
+        return Some("copilot".into());
+    }
     ax_usage::detect_cli_agent().or_else(|| Some("claude".into()))
 }
 
@@ -238,10 +251,12 @@ pub(crate) async fn register_hook_turn_end(root: &Path, conversation: &str, memo
 
 /// The chat id for `~/.ax/active-cursor-session`, in the session hook's order.
 pub(crate) fn chat_id(v: &serde_json::Value) -> Option<String> {
-    ["session_id", "conversation_id"].iter().find_map(|key| {
-        let id = v.get(*key)?.as_str()?.trim();
-        (!id.is_empty()).then(|| id.to_string())
-    })
+    ["session_id", "conversation_id", "sessionId"]
+        .iter()
+        .find_map(|key| {
+            let id = v.get(*key)?.as_str()?.trim();
+            (!id.is_empty()).then(|| id.to_string())
+        })
 }
 
 pub(crate) fn parse_input(v: &serde_json::Value) -> Option<HookInput> {
@@ -251,7 +266,11 @@ pub(crate) fn parse_input(v: &serde_json::Value) -> Option<HookInput> {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
-    let conversation = text("conversation_id").or_else(|| text("session_id"))?;
+    // GitHub Copilot sends camelCase (`sessionId`, `cwd`, `prompt`).
+    let copilot = text("sessionId").is_some() && text("session_id").is_none();
+    let conversation = text("conversation_id")
+        .or_else(|| text("session_id"))
+        .or_else(|| text("sessionId"))?;
     let root = v
         .get("workspace_roots")
         .and_then(|r| r.get(0))
@@ -264,8 +283,27 @@ pub(crate) fn parse_input(v: &serde_json::Value) -> Option<HookInput> {
         prompt: text("prompt").unwrap_or_default(),
         root,
         reply: text("text").or_else(|| text("last_assistant_message")),
-        event: text("hook_event_name"),
+        event: text("hook_event_name").or_else(|| copilot.then(|| COPILOT_EVENT.to_string())),
     })
+}
+
+/// The `event` of a GitHub Copilot hook payload, which names no event.
+const COPILOT_EVENT: &str = "copilot";
+
+/// One line in `<ax home>/hook-errors.log` when a hook could not record a
+/// turn. The hook itself stays silent and exits 0.
+pub(crate) fn hook_error(message: &str) {
+    use std::io::Write;
+    let path = ax_usage::usage_db_path().with_file_name("hook-errors.log");
+    // Milliseconds since 1970 (UTC), so the line needs no date library.
+    let line = format!("{} {}\n", now_ms(), message.replace('\n', " "));
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
 }
 
 pub(crate) fn disabled_by_env(value: Option<&str>) -> bool {

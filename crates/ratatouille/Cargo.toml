@@ -1,6 +1,6 @@
 [package]
 name = "ratatouille"
-version = "2026.9.0"
+version = "2026.10.0"
 license = "MIT"
 edition = "2021"
 description = "Menu for building, running, and publishing ax and the public site"

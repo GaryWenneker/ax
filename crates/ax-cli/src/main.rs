@@ -483,6 +483,11 @@ enum Commands {
         /// read-only. Mode is `full` when the CLI works, also with MCP down.
         #[arg(long)]
         capabilities: bool,
+        /// First make the repairs ax can make on its own: drop records of
+        /// exited MCP servers, checkpoint the database log, remove hook test
+        /// sessions, add the project to the recent list, rewrite agent hooks.
+        #[arg(long)]
+        fix: bool,
     },
     /// Check or repair a SQLite database
     Db {
@@ -1690,6 +1695,13 @@ enum SessionsCommands {
         dry_run: bool,
         #[arg(long)]
         json: bool,
+    },
+    /// Remove a session and its turns from this project (test or stray sessions).
+    /// The call log and memories it wrote stay.
+    Delete {
+        id: String,
+        #[arg(long)]
+        path: Option<String>,
     },
 }
 
@@ -3098,6 +3110,17 @@ async fn async_main() {
             SessionsCommands::Repair { dry_run, json } => {
                 commands::memory_manage::run_sessions_recovery("repair", dry_run, json).await
             }
+            SessionsCommands::Delete { id, path } => {
+                let root = commands::resolve_project_root(path);
+                match ax_usage::delete_session(&root, &id).await {
+                    Ok(true) => {
+                        println!("session {id} deleted");
+                        Ok(())
+                    }
+                    Ok(false) => Err(format!("session not found in this project: {id}")),
+                    Err(error) => Err(error),
+                }
+            }
         },
         Some(Commands::Node { name }) => commands::node::run(name).await,
         Some(Commands::Spec { spec }) => commands::spec::show(spec).await,
@@ -3160,11 +3183,12 @@ async fn async_main() {
             path,
             json,
             capabilities,
+            fix,
         }) => {
             if capabilities {
                 commands::doctor::run_capabilities(path, json).await
             } else {
-                commands::doctor::run(mode, path, json).await
+                commands::doctor::run(mode, path, json, fix).await
             }
         },
         Some(Commands::Db { action }) => match action {

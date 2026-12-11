@@ -1117,13 +1117,115 @@ fn install_vscode_mcp(project_root: &Path) -> Result<TargetReport, String> {
         project_root,
         "Reload the VS Code window and set Copilot Chat to Agent mode for MCP tools.",
     )?;
-    // Copilot agent hooks are read from Claude's user settings (same PreToolUse format).
-    install_read_guard(
+    // Copilot in VS Code reads agent hooks from Claude's user settings (same
+    // format): the read guard and the turn hooks that record every turn.
+    install_claude_agent_hooks(
         &mut report,
-        home_dir()?.join(".claude").join("settings.json"),
-        GuardIde::Claude,
-    );
+        &home_dir()?.join(".claude").join("settings.json"),
+    )?;
+    // The Copilot CLI reads its own hook folder.
+    if let Some(action) = install_copilot_cli_hooks(&copilot_hooks_file()?)? {
+        report.push_file(copilot_hooks_file()?, action);
+    }
     Ok(report)
+}
+
+/// After an upgrade: the agent hooks ax installed before are written again for
+/// this binary and this version's hook contract (Claude Code and Copilot in
+/// VS Code through `~/.claude/settings.json`, the Copilot CLI through its hook
+/// file). Hooks that were never installed are not added.
+pub fn refresh_agent_hooks() -> Result<TargetReport, String> {
+    let mut report = TargetReport::new("claude", display_name("claude"));
+    let settings = home_dir()?.join(".claude").join("settings.json");
+    let installed = fs::read_to_string(&settings)
+        .map(|text| text.contains("turn-hook start") || text.contains("stop-hook"))
+        .unwrap_or(false);
+    if installed {
+        install_claude_agent_hooks(&mut report, &settings)?;
+    }
+    let copilot = copilot_hooks_file()?;
+    if copilot.exists() {
+        if let Some(action) = install_copilot_cli_hooks(&copilot)? {
+            report.push_file(copilot, action);
+        }
+    }
+    Ok(report)
+}
+
+/// Whether another file in the Copilot hook folder already runs ax turns
+/// (a hand-written `ax turn begin` script, for example).
+fn other_copilot_turn_hooks(ours: &Path) -> bool {
+    let Some(dir) = ours.parent() else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        path != ours
+            && path.extension().is_some_and(|e| e == "json")
+            && fs::read_to_string(&path).is_ok_and(|text| {
+                text.contains("ax-turn")
+                    || text.contains("turn begin")
+                    || text.contains("turn-hook")
+            })
+    })
+}
+
+/// `~/.copilot/hooks/ax.json` (`$COPILOT_HOME/hooks/ax.json` when set): the
+/// Copilot CLI's turn hooks. The file is ax's own.
+fn copilot_hooks_file() -> Result<PathBuf, String> {
+    let base = match std::env::var_os("COPILOT_HOME").filter(|v| !v.is_empty()) {
+        Some(home) => PathBuf::from(home),
+        None => home_dir()?.join(".copilot"),
+    };
+    Ok(base.join("hooks").join("ax.json"))
+}
+
+/// The Copilot CLI hook file that records every turn: `turn-hook start` on
+/// `userPromptSubmitted`, `turn-hook end` on `agentStop`. Written only when it
+/// differs, so a second install changes nothing.
+fn install_copilot_cli_hooks(path: &Path) -> Result<Option<FileAction>, String> {
+    if other_copilot_turn_hooks(path) {
+        // A hook of the user's own already records turns; a second one
+        // would record each turn twice.
+        return Ok(None);
+    }
+    let raw_bin = ax_bin();
+    let bin = crate::hooks::shell_bin(&raw_bin);
+    let entry = |sub: &str| {
+        serde_json::json!({
+            "type": "command",
+            "bash": format!("{bin} {sub}"),
+            "powershell": format!("& '{}' {sub}", raw_bin.replace('\'', "''")),
+            "timeoutSec": 30
+        })
+    };
+    let wanted = serde_json::json!({
+        "version": 1,
+        "hooks": {
+            "userPromptSubmitted": [entry("turn-hook start")],
+            "agentStop": [entry("turn-hook end")]
+        }
+    });
+    let text = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&wanted).map_err(|e| e.to_string())?
+    );
+    let existed = path.exists();
+    if existed && fs::read_to_string(path).ok().as_deref() == Some(text.as_str()) {
+        return Ok(None);
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Some(if existed {
+        FileAction::Updated
+    } else {
+        FileAction::Created
+    }))
 }
 
 fn continue_mcp_path(project_root: &Path) -> PathBuf {
@@ -1211,6 +1313,9 @@ fn uninstall_vscode_lineage_mcp(target: &'static str) -> Result<TargetReport, St
 }
 
 fn uninstall_vscode_mcp() -> Result<TargetReport, String> {
+    if let Ok(path) = copilot_hooks_file() {
+        let _ = fs::remove_file(path);
+    }
     uninstall_vscode_lineage_mcp("vscode")
 }
 

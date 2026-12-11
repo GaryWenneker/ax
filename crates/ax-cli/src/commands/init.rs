@@ -30,7 +30,14 @@ pub async fn run(
         return refresh_discovered_projects().await;
     }
     let interactive = !seeding.non_interactive;
-    run_inner(path, workspace, true, interactive, &seeding).await
+    let target = path.clone();
+    let result = run_inner(path, workspace, true, interactive, &seeding).await;
+    if result.is_ok() {
+        // The project joins the recent list the admin and `ax projects` show.
+        let root = crate::commands::resolve_project_root(target);
+        let _ = ax_agent::config::touch_recent_project(&root, true);
+    }
+    result
 }
 
 /// Refresh every existing ax project under the home directory.
@@ -76,6 +83,10 @@ pub async fn refresh_discovered_projects() -> Result<(), String> {
         {
             failed += 1;
             eprintln!("{}", dim(format!("init failed for {label}: {err}")));
+        } else {
+            for action in crate::commands::doctor::self_repair(project).await {
+                println!("{}", dim(format!("{label}: {action}")));
+            }
         }
     }
     run_savings_setup().await;

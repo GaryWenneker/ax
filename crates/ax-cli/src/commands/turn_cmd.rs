@@ -37,7 +37,15 @@ pub async fn run(mut args: TurnArgs) -> Result<(), String> {
     // one; registered either way. Without --turn, the turn `ax turn begin` opened.
     // A `--session` nobody issued is refused before anything is bound or logged
     // under it, so a mistyped id never becomes a session.
-    if let Err(error) = ax_usage::cli_session::require_known(&root, args.session.as_deref()).await {
+    // A hook names its agent: `ax turn begin --session <chat> --agent <name>`
+    // starts that chat's session when it is new (hooks written before
+    // 2026.8 rely on it). Without --agent an unknown id is still refused.
+    let hook_begin = matches!(args.action, TurnAction::Begin) && args.agent.is_some();
+    if hook_begin {
+        // The id is taken as given.
+    } else if let Err(error) =
+        ax_usage::cli_session::require_known(&root, args.session.as_deref()).await
+    {
         return Err(match args.action {
             TurnAction::Status => format!("turn not found: {error}"),
             _ => error,
