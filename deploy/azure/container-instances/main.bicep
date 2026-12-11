@@ -20,7 +20,7 @@ param name string = 'ax-mcp'
 param location string = resourceGroup().location
 
 @description('Published ax release; the image is ghcr.io/garywenneker/ax-slim:<axVersion>-server.')
-param axVersion string = '2026.9.0'
+param axVersion string = '2026.10.0'
 
 @description('DNS label of the public IP; the endpoint is <label>.<location>.azurecontainer.io. Must be unique in the region.')
 @minLength(3)
