@@ -163,6 +163,10 @@ command -v tar >/dev/null 2>&1 || die "tar is required"
 # GitHub API GET; a stale GITHUB_TOKEN/GH_TOKEN must not block a public download.
 api_get() {
   token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+  # Without a token the API allows 60 calls an hour per address; gh has one.
+  if [ -z "$token" ] && command -v gh >/dev/null 2>&1; then
+    token="$(gh auth token 2>/dev/null || true)"
+  fi
   if [ -n "$token" ] && fetch "$API_BASE/repos/$REPO/$1" "$token" 2>/dev/null; then return 0; fi
   fetch "$API_BASE/repos/$REPO/$1" 2>/dev/null
 }

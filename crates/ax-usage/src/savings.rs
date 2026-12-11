@@ -802,6 +802,19 @@ pub fn stash_cli_result(tool: &str, structured: &Value, response_text: &str) {
     });
 }
 
+/// Keep what a CLI command printed as its reply, unless the command stashed
+/// its own result. The tool is the command's MCP twin.
+pub fn stash_cli_output(tool: &str, printed: &str) {
+    let mut slot = CLI_STASH.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() && !printed.trim().is_empty() {
+        *slot = Some(CliStash {
+            tool: tool.to_string(),
+            structured: Value::Object(Default::default()),
+            response_text: printed.to_string(),
+        });
+    }
+}
+
 fn take_cli_stash() -> Option<CliStash> {
     CLI_STASH.lock().unwrap_or_else(|e| e.into_inner()).take()
 }

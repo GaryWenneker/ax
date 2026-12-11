@@ -220,7 +220,8 @@ fn clip_line(text: &str, max: usize) -> String {
 
 /// A provisional session title from a prompt: its first non-empty line, redacted and clipped.
 pub fn provisional_title(prompt: &str) -> Option<String> {
-    let spoken = spoken_text(prompt);
+    // A request a project or coordinator wrapped is titled by what the person asked.
+    let spoken = spoken_text(&crate::work_overview::request_text(prompt));
     let title = clip_line(&crate::redact::redact_text(&spoken), TITLE_MAX_CHARS);
     (!title.is_empty()).then_some(title)
 }
@@ -921,6 +922,44 @@ pub async fn fill_origins(root: &Path, matches: &mut [serde_json::Value]) {
 /// JSON shape shared by CLI `--json`, MCP `structuredContent` and ax-admin.
 pub fn session_json(record: &SessionRecord) -> serde_json::Value {
     serde_json::to_value(record).unwrap_or(serde_json::Value::Null)
+}
+
+/// When this project's last turn started (any source), if it has one.
+pub async fn last_turn_started(root: &Path) -> Option<i64> {
+    let pool = open_pool().await.ok()?;
+    let project = project_scope(root);
+    sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT MAX(started_at_ms) FROM ax_session_turn WHERE project_id = ? AND source != 'import'",
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Removes a session and its turns from this project's registry. The call
+/// log and memories it wrote stay. Returns whether the session existed.
+pub async fn delete_session(root: &Path, session_id: &str) -> Result<bool, String> {
+    let id = checked_session_id(session_id)?;
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let project = project_scope(root);
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM ax_session_turn WHERE project_id = ? AND session_id = ?")
+        .bind(&project)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let removed = sqlx::query("DELETE FROM ax_session WHERE project_id = ? AND session_id = ?")
+        .bind(&project)
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(removed > 0)
 }
 
 #[cfg(test)]

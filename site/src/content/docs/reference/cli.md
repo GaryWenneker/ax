@@ -895,7 +895,7 @@ ax session resume --session "$SESSION" --turn trn_1a2b3c4d5e6f7a8b
 
 ![ax session resume at a recorded turn, and a turn the session does not hold](/screenshots/cli-session-resume.png)
 
-### `ax sessions list|get|doctor|repair`
+### `ax sessions list|get|doctor|repair|delete`
 
 Every session of this project, by last activity, with its status, source, title or objective, agent, model and counts (`list`), or one session with its working context, its turns in order, the memories it left behind, its recent activity and what ax put into its context per part and tool (`get`). Same engine as MCP `ax_sessions`, which a remote MCP server offers to admin credentials only; the CLI works on the local project.
 
@@ -914,6 +914,12 @@ ax sessions get axs_870896cd466d482f --json
 ax sessions doctor
 ax sessions repair --dry-run --json
 ax sessions repair
+```
+
+`ax sessions delete <id>` removes a session and its turns from this project's registry, for a test or stray session. The call log rows and memories it wrote stay. A session the project does not hold is refused with exit code 1.
+
+```bash
+ax sessions delete copilot-hooktest
 ```
 
 ### `ax specs list|get|plan|save|import|approve`
@@ -1005,7 +1011,11 @@ ax doctor --mode all --json
 
 `--mode` takes `cli` (the default) or `all`; any other value is rejected.
 
-`ax doctor` also runs a quick integrity check of `.ax/ax.db` and names `ax db repair` when that check finds a problem. When an older MCP build is registered, it names that process and says to restart the MCP server in Cursor. It does not stop the server.
+`ax doctor` also runs a quick integrity check of `.ax/ax.db` and names `ax db repair` when that check finds a problem. When an older MCP build is registered, it names that process and its version and says to restart that MCP server in the agent you run (Cursor, VS Code with Copilot, Claude Code or Codex). It does not stop the server. A registered MCP process that has exited is removed first, so only servers that still run are named.
+
+The `turn_hooks` check tells whether agent turns are still recorded. When turn hooks are installed (Claude Code, Copilot or Cursor) and this project has no recorded turn for three days, it reports `degraded` and points to `~/.ax/hook-errors.log`. A hook never fails the agent's turn: when it cannot record a turn it writes one line there and exits 0.
+
+![ax doctor with the turn_hooks and mcp_builds checks](/screenshots/cli-doctor.png)
 
 `--capabilities` reports what this machine can actually do, in three separate parts, and changes nothing:
 
@@ -1232,6 +1242,12 @@ Partial reads (`offset`/`limit`, `head`, `sed -n`, a piped `cat`) pass where the
 
 Zed, Continue, Kiro, opencode, Antigravity, and Hermes have no blocking tool hook; they get the graph-first instructions only. A hooks file that is not valid JSON is left unchanged and reported by `ax install`. `ax uninstall` removes only the read-guard and turn-hook entries.
 
+#### Turn hooks
+
+`ax install` also wires the turn hooks that record every agent turn: `ax turn-hook start` when a prompt is sent and `ax stop-hook` / `ax turn-hook end` when the agent stops. Claude Code and Copilot in VS Code read them from `~/.claude/settings.json`; the GitHub Copilot CLI reads `~/.copilot/hooks/ax.json` (`$COPILOT_HOME/hooks/ax.json` when set), which `ax install --ide vscode` writes with `userPromptSubmitted` and `agentStop`. Copilot's camelCase payload (`sessionId`, `cwd`, `prompt`) is read as it comes, and the session is registered with agent `copilot`. After `ax upgrade` the hooks that were installed are written again for the new binary, so they keep to the hook contract of that version.
+
+A hook script of your own that runs `ax turn begin --session <chat id> --agent <name>` gets that chat's session started when it is new. Without `--agent`, a `--session` the project does not hold is still refused, so a mistyped id is reported. A hook that cannot record a turn writes one line to `~/.ax/hook-errors.log` and exits 0; `ax doctor` reports it under `turn_hooks`.
+
 | Env var | Effect |
 |---|---|
 | `AX_READ_GUARD=off` | Disable — every call passes (`0`, `false`, `no` also work) |
@@ -1341,6 +1357,10 @@ ax telemetry off
 ### `ax savings`
 
 Estimated context-token savings from graph queries. Stored locally in `~/.ax/usage.db`. Each graph MCP call, and each CLI command with that MCP twin (`ax explore`, `ax query`, `ax node`, and the rest of the graph commands), logs response size and a counterfactual file-read estimate. Commands with no twin, such as `ax install`, are not logged. The combined total is what `ax savings` reports.
+
+Every CLI command that has an MCP twin (`ax recall` and `ax_recall`, `ax history` and `ax_history`, `ax sync` and `ax_sync`, and so on) writes the same call log row as that MCP call when an agent runs it through a pipe: the characters and estimated tokens of what it printed, the savings, the session and the request, with transport `cli`. The output still reaches the caller unchanged. A command typed in a terminal is logged without its reply size, because nothing is captured from a terminal. The **Call log** in AX Admin shows CLI and MCP rows side by side.
+
+![AX Admin Call log with CLI and MCP rows](/screenshots/ax-admin-call-log-cli.png)
 
 | Flag | Type | Default | Description |
 |---|---|---|---|

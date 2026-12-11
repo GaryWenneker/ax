@@ -259,6 +259,14 @@ $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6
 $name = "ax-slim-win32-$arch"
 $asset = "$name.zip"
 $headers = @{ 'User-Agent' = 'ax-install-slim' }
+# GitHub API calls carry a token when one is at hand (GITHUB_TOKEN, GH_TOKEN or
+# `gh auth token`): without one the API allows 60 calls an hour per address.
+$apiHeaders = @{ 'User-Agent' = 'ax-install-slim' }
+$apiToken = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } elseif ($env:GH_TOKEN) { $env:GH_TOKEN } else { $null }
+if (-not $apiToken -and (Get-Command gh -ErrorAction SilentlyContinue)) {
+  try { $apiToken = (& gh auth token 2>$null | Out-String).Trim() } catch { $apiToken = $null }
+}
+if ($apiToken) { $apiHeaders['Authorization'] = "Bearer $apiToken" }
 
 function Get-ReleaseTagsWithAsset($releases) {
   foreach ($release in @($releases)) {
@@ -291,7 +299,7 @@ function Resolve-Tag {
     if ($Version -notmatch '^v') { $script:Version = "v$Version" }
     $pinned = $null
     try {
-      $pinned = Invoke-RestMethod -Uri "$apiBase/repos/$repo/releases/tags/$Version" -Headers $headers
+      $pinned = Invoke-RestMethod -Uri "$apiBase/repos/$repo/releases/tags/$Version" -Headers $apiHeaders
     } catch {
       # API unreachable or the tag is unknown to it: trust the pin; the download
       # and the checksum still verify it.
@@ -301,10 +309,10 @@ function Resolve-Tag {
     Say "release $Version has no $asset; installing the newest release that has one"
   }
   try {
-    $latest = Invoke-RestMethod -Uri "$apiBase/repos/$repo/releases/latest" -Headers $headers
+    $latest = Invoke-RestMethod -Uri "$apiBase/repos/$repo/releases/latest" -Headers $apiHeaders
     $tag = Get-ReleaseTagsWithAsset $latest | Select-Object -First 1
     if ($tag) { return $tag }
-    $releases = Invoke-RestMethod -Uri "$apiBase/repos/$repo/releases?per_page=30" -Headers $headers
+    $releases = Invoke-RestMethod -Uri "$apiBase/repos/$repo/releases?per_page=30" -Headers $apiHeaders
     $tag = Get-ReleaseTagsWithAsset $releases |
       Sort-Object { [version](($_ -replace '^v', '') -replace '[^0-9.].*$', '') } -Descending |
       Select-Object -First 1
@@ -314,6 +322,9 @@ function Resolve-Tag {
     $tag = Resolve-TagWithoutApi
     if ($tag) {
       Say "the GitHub API is not reachable ($apiError); installing $tag, the newest release the website names"
+      if (-not $apiToken -and $apiError -match '403|rate limit') {
+        Say "hint: the GitHub API limits calls without a token; set GITHUB_TOKEN or sign in with 'gh auth login' to avoid this"
+      }
       return $tag
     }
     throw "Cannot find the newest release: the GitHub API refused ($apiError) and $latestUrl could not be read. Set AX_VERSION to a release, for example `$env:AX_VERSION = 'v2026.1.0', and run the installer again."
