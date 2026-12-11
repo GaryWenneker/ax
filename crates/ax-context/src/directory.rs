@@ -61,12 +61,42 @@ pub fn find_nearest_ax_root(cwd: &Path) -> Option<PathBuf> {
         if is_initialized(&dir) {
             return Some(dir);
         }
+        // A linked git worktree without its own ax belongs to its main checkout:
+        // its turns, chats and history go where that checkout's are.
+        if let Some(main) = worktree_main_checkout(&dir).filter(|main| is_initialized(main)) {
+            return Some(main);
+        }
         if !dir.pop() {
             break;
         }
         current = Some(dir);
     }
     None
+}
+
+/// The main checkout of the linked git worktree whose top folder is `dir`: its
+/// `.git` is a file naming `<main>/.git/worktrees/<name>`. `None` for anything else.
+pub fn worktree_main_checkout(dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dir.join(".git")).ok()?;
+    let gitdir = text
+        .lines()
+        .find_map(|line| line.strip_prefix("gitdir:"))?
+        .trim();
+    let gitdir = Path::new(gitdir);
+    let gitdir = if gitdir.is_absolute() {
+        gitdir.to_path_buf()
+    } else {
+        dir.join(gitdir)
+    };
+    let worktrees = gitdir.parent()?;
+    if worktrees.file_name()? != "worktrees" {
+        return None;
+    }
+    let common = worktrees.parent()?;
+    if common.file_name()? != ".git" {
+        return None;
+    }
+    common.parent()?.canonicalize().ok()
 }
 
 /// Why `path` must not be indexed: it is a filesystem root (`/`, `C:\`, any
@@ -663,5 +693,37 @@ mod prompt_tests {
             extract_code_tokens("the Sha256Hasher type"),
             vec!["Sha256Hasher"]
         );
+    }
+}
+
+#[cfg(test)]
+mod worktree_tests {
+    use super::*;
+
+    #[test]
+    fn a_linked_worktree_finds_the_ax_of_its_main_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = tmp.path().canonicalize().unwrap();
+        // An outer folder with its own ax must not win over the main checkout.
+        std::fs::create_dir_all(top.join(AX_DIR)).unwrap();
+        std::fs::write(top.join(AX_DIR).join(DB_FILENAME), "").unwrap();
+        let main = top.join("repo");
+        std::fs::create_dir_all(main.join(".git/worktrees/feature")).unwrap();
+        std::fs::create_dir_all(main.join(AX_DIR)).unwrap();
+        std::fs::write(main.join(AX_DIR).join(DB_FILENAME), "").unwrap();
+        let worktree = top.join("wt/feature");
+        std::fs::create_dir_all(worktree.join("src")).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!(
+                "gitdir: {}\n",
+                main.join(".git/worktrees/feature").display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(worktree_main_checkout(&worktree), Some(main.clone()));
+        assert_eq!(find_nearest_ax_root(&worktree.join("src")), Some(main));
+        // A plain folder is no worktree.
+        assert_eq!(worktree_main_checkout(&top), None);
     }
 }

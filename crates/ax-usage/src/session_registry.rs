@@ -500,6 +500,9 @@ pub struct TurnStart {
     pub started_at_ms: i64,
     /// `registered` (default) or `recovered`.
     pub origin: Option<String>,
+    /// The folder the agent ran in (a worktree, a subfolder, or a folder that is
+    /// no project at all), when it differs from the project.
+    pub source_dir: Option<String>,
 }
 
 /// Record that a turn began: registers the session (a completed session becomes
@@ -546,8 +549,8 @@ pub(crate) async fn record_turn_start_with(
     let inserted = sqlx::query(
         "INSERT OR IGNORE INTO ax_session_turn
            (project_id, session_id, turn_id, seq, state, prompt_summary, agent_turn_id,
-            source, origin, started_at_ms, updated_at_ms)
-         SELECT ?1, ?2, ?3, COALESCE(MAX(seq), 0) + 1, 'open', ?4, ?5, ?6, ?7, ?8, ?9
+            source, origin, started_at_ms, updated_at_ms, source_dir)
+         SELECT ?1, ?2, ?3, COALESCE(MAX(seq), 0) + 1, 'open', ?4, ?5, ?6, ?7, ?8, ?9, ?10
          FROM ax_session_turn WHERE project_id = ?1 AND session_id = ?2",
     )
     .bind(project)
@@ -566,6 +569,7 @@ pub(crate) async fn record_turn_start_with(
     } else {
         now_ms()
     })
+    .bind(non_empty(start.source_dir))
     .execute(&mut *conn)
     .await;
     let finish = if inserted.is_ok() {
@@ -935,6 +939,7 @@ mod tests {
 
     fn start(session: &str, turn: &str, prompt: &str, at: i64) -> TurnStart {
         TurnStart {
+            source_dir: None,
             session_id: session.into(),
             turn_id: turn.into(),
             prompt: prompt.into(),

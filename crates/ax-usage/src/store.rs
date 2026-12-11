@@ -285,6 +285,7 @@ const MIGRATION_ADD_COLUMNS: &[&str] = &[
     "ALTER TABLE mcp_call_log ADD COLUMN internal INTEGER NOT NULL DEFAULT 0",
     // What the caller sent with the call (arguments or command line), redacted and cut.
     "ALTER TABLE mcp_call_log ADD COLUMN request_preview TEXT",
+    "ALTER TABLE ax_session_turn ADD COLUMN source_dir TEXT",
 ];
 
 const PRICING_SCHEMA: &str = "

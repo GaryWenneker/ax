@@ -835,6 +835,7 @@ mod tests {
                 &native,
                 &scope,
                 crate::TurnStart {
+                    source_dir: None,
                     session_id: "s-one".into(),
                     turn_id: turn.into(),
                     prompt: "do it".into(),

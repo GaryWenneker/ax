@@ -731,6 +731,7 @@ pub(crate) async fn repair_with(
                 usage,
                 &project,
                 TurnStart {
+                    source_dir: None,
                     session_id: session_id.clone(),
                     turn_id: turn_id.clone(),
                     prompt: prompt.clone(),
@@ -955,6 +956,7 @@ mod tests {
             &usage,
             &project,
             TurnStart {
+                source_dir: None,
                 session_id: "axs_c".into(),
                 turn_id: "trn_1".into(),
                 prompt: "work".into(),
