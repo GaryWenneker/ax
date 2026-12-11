@@ -111,6 +111,8 @@ const RECORDED_WRITE_LIST: &[&str] = &[
     "ax_path",
     "ax_policy_capture",
     "ax_preflight",
+    // Project memory notes: read with the context grant, written with the write grant.
+    "ax_project_memory",
     "ax_recall",
     "ax_remember",
     "ax_report",
