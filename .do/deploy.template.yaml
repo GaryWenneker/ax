@@ -15,7 +15,7 @@ spec:
         registry: garywenneker
         repository: ax-slim
         # The ax release this file was published with (deploy/scripts/set-version.mjs).
-        tag: 2026.10.0-server
+        tag: 2026.10.1-server
       http_port: 8080
       # One writer per project: never more than one instance.
       instance_count: 1

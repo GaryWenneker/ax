@@ -8,7 +8,7 @@ network tag, an optional SSH rule (only when `ssh_source_cidrs` is set), and a d
 service account that may only write logs and metrics (`roles/logging.logWriter`,
 `roles/monitoring.metricWriter`, scopes `logging-write` and `monitoring-write`). OS Login is
 on and project-wide SSH keys are blocked. The shared cloud-init user data installs Podman, ax
-(`ghcr.io/garywenneker/ax-slim:2026.10.0-server`) and Caddy; the checkout, the index and the
+(`ghcr.io/garywenneker/ax-slim:2026.10.1-server`) and Caddy; the checkout, the index and the
 memories live on a Podman volume on the boot disk.
 
 ```bash
