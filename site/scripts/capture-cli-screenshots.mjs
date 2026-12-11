@@ -25,6 +25,12 @@ const only = (process.env.AX_SHOTS || '').split(',').map((name) => name.trim()).
 const work = mkdtempSync(path.join(os.tmpdir(), 'ax-cli-shots-'));
 const home = path.join(work, 'home');
 const project = path.join(work, 'billing');
+/** A copy of AX_MODEL_FOLDER next to the project, so the picture shows a short relative path. */
+function modelFolder() {
+  const copy = path.join(work, 'e5-small');
+  cpSync(path.resolve(process.env.AX_MODEL_FOLDER), copy, { recursive: true });
+  return '../e5-small';
+}
 mkdirSync(home);
 cpSync(path.join(here, 'sample-project'), project, { recursive: true });
 const env = {
@@ -78,6 +84,18 @@ const SHOTS = [
     ],
   },
   { name: 'cli-status.png', title: 'ax status', steps: [{ args: ['status'] }] },
+  { name: 'cli-model-list.png', title: 'ax model list, ax model check', steps: [{ args: ['model', 'list'] }, { args: ['model', 'check'] }] },
+  {
+    // Needs the model files on disk: AX_MODEL_FOLDER names the folder (as `ax model pull --from` takes it).
+    name: 'cli-semantic-recall.png', title: 'A Dutch question finds an English memory by meaning', needsModel: true,
+    steps: [
+      { args: ['remember', 'SQLite lock contention in usage.db: writers waited on the write lock (SQLITE_BUSY); fixed with a busy timeout', '--kind', 'bug_fix'], quiet: true },
+      { args: ['recall', 'wanneer onderzochten we database vergrendeling'] },
+      { args: ['model', 'pull', 'multilingual-e5-small', '--from', '@models', '--use'] },
+      { args: ['recall', 'wanneer onderzochten we database vergrendeling'] },
+      { args: ['model', 'status'] },
+    ],
+  },
   {
     name: 'cli-admin.png', title: 'ax admin',
     steps: [{ args: ['admin', 'version'] }, { args: ['admin', 'connections'] }, { args: ['admin', '--help'] }],
@@ -97,6 +115,15 @@ const SHOTS = [
     steps: [
       { args: ['tool', 'recall', '--args', '{"countText":"charged in cents"}'] },
       { args: ['recall', 'cents', '--session', 'axs_0000000000000000'], check: false },
+    ],
+  },
+  {
+    name: 'cli-notes.png', title: 'ax notes: project memory in .agents/memory',
+    steps: [
+      { args: ['notes', 'set', 'release-flow', '--description', 'How this project is released', '--body', 'Run the Release workflow by hand after CI is green.'], quiet: true },
+      { args: ['notes', 'append', 'release-flow', 'Publish the site after each release'], quiet: true },
+      { args: ['notes'] },
+      { args: ['notes', 'preflight', 'how do we release?'] },
     ],
   },
   {
@@ -209,6 +236,10 @@ const browser = await puppeteer.launch({
 mkdirSync(outDir, { recursive: true });
 try {
   for (const shot of SHOTS) {
+    if (shot.needsModel && !process.env.AX_MODEL_FOLDER) {
+      console.log(`${shot.name}: skipped, AX_MODEL_FOLDER is not set`);
+      continue;
+    }
     const blocks = [];
     for (const step of shot.steps) {
       if (step.delivery) {
@@ -231,7 +262,8 @@ try {
         step.setup();
         continue;
       }
-      step.args = step.args.map((arg) => (arg === '@session' ? delivery.session : arg === '@turn' ? delivery.turn : arg));
+      step.args = step.args.map((arg) => (arg === '@session' ? delivery.session : arg === '@turn' ? delivery.turn
+        : arg === '@models' ? modelFolder() : arg));
       let output = ax(step.args, { check: step.check !== false, input: step.input || '' });
       if (step.quiet) continue;
       const lines = output.split('\n').map((line) => (line.length > 132 ? `${line.slice(0, 131)}…` : line));

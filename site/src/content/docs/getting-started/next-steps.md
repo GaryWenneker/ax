@@ -41,7 +41,7 @@ You've got ax installed and a graph built. Here's where to go next.
 
 ## ax-admin
 
-- [ax-admin](/guides/remote-admin/) — the separate admin application: status, search, memory, sessions, rules, skills, agents, specs and plans, orchestration, offline recovery, operations, usage and logging of any Ax.
+- [ax-admin](/guides/remote-admin/) — the visual interface, started with `ax admin`: status, search, memory, sessions, rules, skills, agents, specs and plans, orchestration, offline recovery, operations, usage and logging of any Ax.
 
 ## Running and deploying
 

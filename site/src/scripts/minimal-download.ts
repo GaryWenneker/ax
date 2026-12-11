@@ -1,6 +1,5 @@
 import {
-  detectInstallOS, INSTALL_ADMIN_UNIX, INSTALL_ADMIN_WINDOWS, INSTALL_SLIM, INSTALL_SLIM_WINDOWS,
-  type InstallOS,
+  detectInstallOS, INSTALL_SLIM, INSTALL_SLIM_WINDOWS, type InstallOS,
 } from '../lib/install-command.ts';
 
 export type Arch = 'arm64' | 'x64';
@@ -12,18 +11,21 @@ const archives = (prefix: string): Record<InstallOS, Record<Arch, string>> => ({
   wsl2: { arm64: `${prefix}-linux-arm64.tar.gz`, x64: `${prefix}-linux-x64.tar.gz` },
   windows: { arm64: `${prefix}-win32-arm64.zip`, x64: `${prefix}-win32-x64.zip` },
 });
-/** Headless ax and ax-admin are the only programs a release ships. */
+/** The homepage offers the headless ax archives. ax-admin archives stay on the release page. */
 export const releaseAssets: Record<Product, Record<InstallOS, Record<Arch, string>>> = {
   slim: archives('ax-slim'),
-  admin: archives('ax-admin'),
 };
 export const getReleaseAsset = (os: InstallOS, arch: Arch, product: Product = 'slim') => release + releaseAssets[product][os][arch];
 export const getDefaultArch = (os: InstallOS): Arch => os === 'macos' ? 'arm64' : 'x64';
 
 const osLabel: Record<InstallOS, string> = { macos: 'macOS', linux: 'Linux', windows: 'Windows', wsl2: 'WSL2' };
 
-/** `slim` is ax, the headless build; `admin` is ax-admin. The full ax is not distributed. */
-export type Product = 'slim' | 'admin';
+/**
+ * `slim` is ax, the headless build, and the only product the homepage installs.
+ * `ax admin` downloads and serves the visual interface, so the site offers no separate admin download.
+ * The full ax is not distributed.
+ */
+export type Product = 'slim';
 /** What the installer offers first: ax, the headless build. */
 export const defaultProduct: Product = 'slim';
 /** What the homepage installer offers, in menu order; platforms are in menu order too. */
@@ -34,16 +36,9 @@ export const installProducts: Record<Product, { label: string; platforms: Instal
     guide: '/getting-started/installation/',
     help: 'Ax, the CLI and MCP server, for macOS, Linux, Windows and WSL2. The installer selects the correct CPU architecture.',
   },
-  admin: {
-    label: 'Admin app',
-    platforms: ['macos', 'linux', 'windows'],
-    guide: '/guides/remote-admin/',
-    help: 'Separate admin application, the visual interface. It manages a remote Ax over its remote MCP server.',
-  },
 };
 const commands: Record<Product, Partial<Record<InstallOS, string>>> = {
   slim: { macos: INSTALL_SLIM, linux: INSTALL_SLIM, wsl2: INSTALL_SLIM, windows: INSTALL_SLIM_WINDOWS },
-  admin: { macos: INSTALL_ADMIN_UNIX, linux: INSTALL_ADMIN_UNIX, windows: INSTALL_ADMIN_WINDOWS },
 };
 /** The install command for a product on a platform it supports. */
 export const installerCommand = (os: InstallOS, product: Product = defaultProduct): string =>
@@ -57,8 +52,8 @@ export function platformFor(product: Product, os: InstallOS | null): InstallOS |
   return supported[0];
 }
 const productTitle = (product: Product, os: InstallOS): string =>
-  product === 'slim' ? `Copy ${osLabel[os]} install command`
-  : `Copy ax-admin ${osLabel[os]} install command`;
+  product === defaultProduct ? `Copy ${osLabel[os]} install command`
+  : `Copy ${installProducts[product].label} ${osLabel[os]} install command`;
 export const installerShell = (os: InstallOS): string => os === 'windows' ? 'PowerShell' : os === 'wsl2' ? 'your WSL2 Linux terminal' : os === 'macos' ? 'Terminal' : 'your Linux shell';
 
 export function mountMinimalDownload(): void {
@@ -138,8 +133,8 @@ export function mountMinimalDownload(): void {
   }));
   productButtons.forEach(button => button.addEventListener('click', () => {
     const selected = button.dataset.axProduct;
-    if (selected !== 'slim' && selected !== 'admin') return;
-    product = selected;
+    if (!selected || !(selected in installProducts)) return;
+    product = selected as Product;
     os = platformFor(product, os);
     render();
   }));

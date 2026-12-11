@@ -85,7 +85,7 @@ test('hashFor and routeFromHash round-trip', () => {
 });
 
 test('modes show more as they go up, and every page is reachable in hardcore', () => {
-  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status', 'ax_orchestration'];
+  const all = [...CONTEXT, ...MANAGEMENT_TOOLS, 'ax_policy_capture', 'ax_insights', 'ax_durable', 'ax_cache_status', 'ax_orchestration', 'ax_history', 'ax_project_memory'];
   const novice = visiblePages(all, 'novice').map((p) => p.id);
   // Every page, the optional modules' pages included, is reachable with the modules on.
   const pro = visiblePages(all, 'pro', { orchestration: true }).map((p) => p.id);
@@ -93,7 +93,7 @@ test('modes show more as they go up, and every page is reachable in hardcore', (
   assert.ok(novice.length < pro.length && pro.length < hardcore.length);
   for (const id of novice) assert.ok(pro.includes(id), id);
   for (const id of pro) assert.ok(hardcore.includes(id), id);
-  assert.deepEqual(novice, ['overview', 'shared-rules', 'shared-skills', 'policy-specs', 'code-search', 'code-explore', 'memory-vault']);
+  assert.deepEqual(novice, ['overview', 'shared-rules', 'shared-skills', 'policy-specs', 'code-search', 'code-explore', 'memory-vault', 'memory-history', 'memory-notes']);
   assert.ok(!pro.includes('tools') && hardcore.includes('tools'));
   assert.equal(hardcore.length, PAGES.length);
   assert.equal(modeAllows('pro', 'novice'), true);

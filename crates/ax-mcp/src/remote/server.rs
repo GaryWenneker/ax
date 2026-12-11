@@ -89,6 +89,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "ax_tool_economics",
     "ax_budget",
     "ax_offline",
+    "ax_neural_model",
     "ax_optimization_advice",
     "ax_logs",
     "ax_policy_manage",
@@ -657,6 +658,13 @@ fn session_room(sessions: &mut HashMap<String, Session>, principal: &str) -> boo
 
 /// Whether this `ax_memory_manage` call changes a memory. Reads (list, get) need
 /// only the context grant, as `ax_recall` does; changes need write, as `ax_remember`.
+/// Whether this `ax_project_memory` call changes a note.
+fn project_memory_writes(args: &Value) -> bool {
+    args.get("action")
+        .and_then(Value::as_str)
+        .is_some_and(|action| crate::tools::PROJECT_MEMORY_WRITE_ACTIONS.contains(&action))
+}
+
 fn memory_manage_writes(args: &Value) -> bool {
     args.get("action")
         .and_then(Value::as_str)
@@ -710,6 +718,9 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     }
     if name == "ax_memory_manage" {
         return write || !memory_manage_writes(args);
+    }
+    if name == "ax_project_memory" {
+        return write || !project_memory_writes(args);
     }
     CONTEXT_TOOLS.contains(&name) || (write && WRITE_TOOLS.contains(&name))
 }
@@ -1821,6 +1832,8 @@ fn admin_read(name: &str, args: &Value) -> bool {
             !admin_call_mutates(name, args)
         }
         "ax_memory_manage" => !memory_manage_writes(args),
+        "ax_project_memory" => !project_memory_writes(args),
+        "ax_neural_model" => !crate::model_tool::writes(args),
         _ => READ_TOOLS.contains(&name),
     }
 }
@@ -1979,7 +1992,10 @@ fn client_tool_permitted(
         "ax_remember" => "memory:write",
         "ax_offline" => "memory:write",
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
+        "ax_project_memory" if project_memory_writes(args) => "memory:write",
+        "ax_project_memory" => "memory:read",
         "ax_memory_manage" => "memory:read",
+        "ax_neural_model" if crate::model_tool::writes(args) => "admin:nodes",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
             "share:write"
         }
@@ -2594,6 +2610,7 @@ async fn post_request(
             if WRITE_TOOLS.contains(&name.as_str())
                 || name == "ax_policy_capture"
                 || name == "ax_memory_manage"
+                || name == "ax_project_memory"
             {
                 let auth = format!("Bearer resource_metadata=\"{}\", scope=\"{} {}\", error=\"insufficient_scope\"",
                     state.config.metadata_url(), CONTEXT_SCOPE, WRITE_SCOPE);
@@ -3176,7 +3193,12 @@ fn rewrite_tool_list(
         });
         // Outside the local default catalog, but context tools remotely.
         // ax_graph feeds the admin's Architecture map (docs/specs/architecture-restore).
-        for name in ["ax_memory_manage", "ax_agents", "ax_graph"] {
+        for name in [
+            "ax_memory_manage",
+            "ax_project_memory",
+            "ax_agents",
+            "ax_graph",
+        ] {
             if tool_permitted(name, &Value::Null, write)
                 && client_tool_permitted(client, name, &Value::Null)
                 && !tools.iter().any(|t| t["name"] == name)

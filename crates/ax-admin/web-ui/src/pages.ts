@@ -10,7 +10,7 @@ export type PageId =
   | 'overview'
   | 'shared-rules' | 'shared-skills' | 'shared-agents' | 'policy-specs' | 'shared-capture'
   | 'code-search' | 'code-symbol' | 'code-explore' | 'code-architecture' | 'code-files'
-  | 'memory-vault' | 'memory-sessions'
+  | 'memory-vault' | 'memory-history' | 'memory-notes' | 'memory-sessions'
   | 'activity-logs' | 'activity-stats' | 'activity-usage'
   | 'agent-overview' | 'agent-schedules' | 'agent-workflows' | 'agent-runs' | 'agent-events'
   | 'agent-workers' | 'agent-vendors' | 'agent-budgets' | 'agent-audit'
@@ -132,6 +132,8 @@ export const PAGES: readonly PageDef[] = [
   { id: 'code-architecture', mode: 'pro', label: 'Architecture', icon: 'graph', section: 'code', group: 'code', path: '/code/architecture', tools: ['ax_insights', 'ax_report'], hint: 'Communities, hubs, surprising links' },
   { id: 'code-files', mode: 'pro', label: 'Files', icon: 'files', section: 'code', group: 'code', path: '/code/files', tools: ['ax_files'], hint: 'Indexed files' },
   { id: 'memory-vault', mode: 'novice', label: 'Vault', icon: 'database', section: 'memory', group: 'reference', path: '/memory/vault', tools: ['ax_memory_manage', 'ax_recall', 'ax_history', 'ax_remember'], hint: 'Everything the agents remember' },
+  { id: 'memory-history', mode: 'novice', label: 'History', icon: 'history', section: 'memory', group: 'reference', path: '/memory/history', tools: ['ax_history'], hint: 'What was done when: per day, topic, agent, folder or commit' },
+  { id: 'memory-notes', mode: 'novice', label: 'Project memory', icon: 'notebook', section: 'memory', group: 'reference', path: '/memory/notes', tools: ['ax_project_memory'], hint: 'The index and topic notes every agent reads at the start' },
   { id: 'memory-sessions', mode: 'pro', label: 'Sessions', icon: 'comment-discussion', section: 'memory', group: 'reference', path: '/memory/sessions', tools: ['ax_sessions', 'ax_session', 'ax_durable'], hint: 'What every agent is working on' },
   { id: 'activity-logs', mode: 'pro', label: 'Call log', icon: 'output', section: 'environment', group: 'activity', path: '/activity/logs', tools: ['ax_logs'], hint: 'What was called and answered, secrets masked' },
   { id: 'activity-stats', mode: 'pro', label: 'Stats', icon: 'pulse', section: 'code', group: 'activity', path: '/activity/stats', tools: ['ax_status', 'ax_cache_status'], hint: 'Index size, languages and caches' },
@@ -182,6 +184,7 @@ const LEGACY: Readonly<Record<string, PageId>> = {
   'agents/list': 'shared-agents',
   memory: 'memory-vault',
   sessions: 'memory-sessions',
+  history: 'memory-history',
   operations: 'system-operations',
   files: 'code-files',
   usage: 'activity-usage',

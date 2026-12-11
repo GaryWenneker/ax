@@ -248,6 +248,21 @@ body.ax-landing {
 .ax-landing .ax-download-caption a:hover {
   color: var(--ax-ink);
 }
+/* `ax admin` line: the visual interface comes with headless ax. */
+.ax-landing .ax-download-admin {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--ax-muted);
+}
+.ax-landing .ax-download-admin a {
+  color: var(--ax-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ax-landing .ax-download-admin code {
+  font-family: var(--ax-mono);
+  font-size: 12px;
+}
 /* The attestation note: small, under the caption. */
 .ax-landing .ax-download-signing {
   margin: 6px 0 0;

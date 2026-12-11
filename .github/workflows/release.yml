@@ -210,7 +210,7 @@ jobs:
         run: |
           [[ "$AX_ADMIN_UI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the interface hash is missing"; exit 1; }
           cargo build --locked -p ax-cli \
-            --no-default-features --features "minimal-grammars mimalloc replication orchestration admin" \
+            --no-default-features --features "minimal-grammars mimalloc replication orchestration admin semantic" \
             --profile release-slim --target ${{ matrix.target }}
       - name: Take the built program
         run: |
@@ -293,7 +293,7 @@ jobs:
         run: |
           [[ "$AX_ADMIN_UI_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::the interface hash is missing"; exit 1; }
           cargo build --locked -p ax-cli \
-            --no-default-features --features "minimal-grammars mimalloc replication orchestration admin" \
+            --no-default-features --features "minimal-grammars mimalloc replication orchestration admin semantic" \
             --profile release-slim --target ${{ matrix.target }}
       - name: Take the built program
         shell: bash

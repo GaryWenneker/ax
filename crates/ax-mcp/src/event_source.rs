@@ -94,6 +94,7 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
         "ax_session" => matches!(action, None | Some("get")),
         "ax_durable" => matches!(action, Some("read" | "search" | "doc_get")),
         "ax_memory_manage" => matches!(action, Some("list" | "get" | "cleanup")),
+        "ax_project_memory" => matches!(action, None | Some("list" | "get" | "preflight")),
         "ax_specs" => matches!(action, None | Some("list" | "get" | "plan")),
         "ax_budget" => matches!(action, None | Some("check")),
         "ax_offline" => matches!(
@@ -109,6 +110,7 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
                     | "settings"
             )
         ),
+        "ax_neural_model" => !crate::model_tool::writes(args),
         "ax_policy_manage" => action == Some("get"),
         "ax_seeding" => {
             matches!(action, None | Some("list" | "plan" | "export"))

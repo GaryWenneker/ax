@@ -1,14 +1,12 @@
 /**
  * Platform-specific installation. A browser cannot identify Windows' WSL distro.
- * Ax is distributed as two programs: headless ax and ax-admin. The full ax is not.
+ * The site installs headless ax only. `ax admin` brings the visual interface with it.
+ * The full ax is not distributed.
  */
 /** Headless ax: Linux, WSL2 and macOS (workstations, servers, containers, sandboxes). */
 export const INSTALL_SLIM = 'curl -fsSL https://getax.wenneker.io/install-slim.sh | sh';
 /** Headless ax on Windows (PowerShell). */
 export const INSTALL_SLIM_WINDOWS = 'irm https://getax.wenneker.io/install-slim.ps1 | iex';
-/** ax-admin, the separate admin application for a remote Ax. */
-export const INSTALL_ADMIN_UNIX = 'curl -fsSL https://getax.wenneker.io/install-admin.sh | sh';
-export const INSTALL_ADMIN_WINDOWS = 'irm https://getax.wenneker.io/install-admin.ps1 | iex';
 export type InstallOS = 'macos' | 'linux' | 'wsl2' | 'windows';
 
 export function detectInstallOS(platform: string, userAgent = '', touchPoints = 0): InstallOS | null {

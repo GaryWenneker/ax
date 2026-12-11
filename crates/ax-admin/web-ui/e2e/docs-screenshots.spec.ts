@@ -167,6 +167,15 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
     },
   },
   {
+    // Settings → Semantic search: the model list, reachability and the download button.
+    name: 'ax-admin-detail-semantic-search', route: '/#/system/settings',
+    ready: async (page) => {
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Semantic search', exact: true }).click();
+      await expect(page.getByTestId('semantic-models')).toBeVisible();
+      await page.waitForTimeout(1500);
+    },
+  },
+  {
     // Agents → Import agents: agent files on this computer that Ax does not manage yet.
     name: 'ax-admin-agents-import', route: '/#/shared/agents',
     ready: async (page) => {

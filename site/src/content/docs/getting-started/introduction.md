@@ -5,16 +5,16 @@ description: What ax is — a headless knowledge graph, memory vault and policy 
 
 **ax** is **local-first intelligence for AI coding agents** — written in Rust, installed as a single binary, with no cloud index and no API keys.
 
-Ax is two programs:
+You install one program:
 
-- **`ax`** is headless. It holds the knowledge graph, the memory and the policy engine, and serves them through the CLI and the MCP server. It has no built-in interface.
-- **`ax-admin`** is the visual interface. It is a separate application that connects to an Ax through its [remote MCP](/guides/remote-mcp/) address.
+- **`ax`** is headless. It holds the knowledge graph, the memory and the policy engine, and serves them through the CLI and the MCP server.
+- **ax-admin** is the visual interface. It comes with `ax`: run `ax admin`. It connects to an Ax through its [remote MCP](/guides/remote-mcp/) address.
 
 ![ax-admin — sync and rebuild index on a connected environment](/screenshots/ax-admin-operations.png)
 
-The full ax, with its built-in Command Center, is no longer released; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS and Windows, on x64 and arm64, and runs in WSL2 and in containers. `ax-admin` is released for Windows, macOS and Linux. See [Installation](/getting-started/installation/).
+The full ax, with its built-in Command Center, is no longer released; see [Headless ax and ax-admin](/guides/phase-out/). Headless ax is released for Linux, macOS and Windows, on x64 and arm64, and runs in WSL2 and in containers. `ax admin` serves the interface on each of them. See [Installation](/getting-started/installation/).
 
-The first three layers are in `ax` and work together in every project. Agent orchestration is an optional module of `ax`. The last is `ax-admin`:
+The first three layers are in `ax` and work together in every project. Agent orchestration is an optional module of `ax`. The last is ax-admin, which `ax admin` serves:
 
 | Layer | What it does |
 |---|---|
@@ -22,7 +22,7 @@ The first three layers are in `ax` and work together in every project. Agent orc
 | **Memory** | Five tiers in one local database: this chat's notes, recent turns, named long-term decisions, a permanent archive, and the live code graph. A name fetches the exact memory. Preflight injects at most three current titles and never the archive. MCP and the CLI do the same thing. |
 | **Policy engine** | IDE-agnostic rules and skills in `.agents/`, matched and injected per turn |
 | **Agent orchestration** (optional, off until you turn it on) | Agent definitions, runs, schedules, events and workflows with approval, budgets and an audit trail. See [Agents, schedules and workflows](/guides/agent-orchestration/) |
-| **ax-admin** | A separate application and the visual interface: status, search, symbols, insights, rules, skills, agents, specs and plans, memory, sessions, orchestration, operations, offline recovery, files, usage and logging of any Ax, through its remote MCP address. See [ax-admin](/guides/remote-admin/) |
+| **ax-admin** | The visual interface, started with `ax admin`: status, search, symbols, insights, rules, skills, agents, specs and plans, memory, sessions, orchestration, operations, offline recovery, files, usage and logging of any Ax, through its remote MCP address. See [ax-admin](/guides/remote-admin/) |
 
 Agents query structure through MCP (`ax_explore`, `ax_preflight`, …) instead of fanning out across `grep`, `glob`, and `Read`. The win is **surgical context** — fewer tool calls, faster answers, on every codebase.
 

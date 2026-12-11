@@ -56,10 +56,9 @@ test('all primary installation paths offer script commands and correct shells', 
     // The primary path is headless ax. No command points at the full ax.
     assert.equal(installerCommand(os), os === 'windows' ? INSTALL_SLIM_WINDOWS : INSTALL_SLIM);
     assert.ok(installerShell(os).length > 0);
-    for (const product of ['slim', 'admin'] as const) {
-      assert.doesNotMatch(installerCommand(os, product), /releases\/|tar\.gz|\.zip/);
-      assert.match(installerCommand(os, product), /install-(slim|admin)\.(sh|ps1) /);
-    }
+    // Headless ax is the only product; `ax admin` brings the interface, so no ax-admin installer is offered.
+    assert.doesNotMatch(installerCommand(os, 'slim'), /releases\/|tar\.gz|\.zip/);
+    assert.match(installerCommand(os, 'slim'), /install-slim\.(sh|ps1) /);
   }
   assert.equal(installerShell('windows'), 'PowerShell');
   assert.equal(installerShell('wsl2'), 'your WSL2 Linux terminal');
@@ -72,5 +71,8 @@ test('no install command names the installers of the full ax', async () => {
     assert.doesNotMatch(value, /\/install\.(sh|ps1)\b/, name);
   }
   assert.equal('INSTALL_UNIX' in commands, false);
+  // The separate ax-admin installers stay served for old links but are not offered.
+  assert.equal('INSTALL_ADMIN_UNIX' in commands, false);
+  assert.equal('INSTALL_ADMIN_WINDOWS' in commands, false);
   assert.equal('INSTALL_WINDOWS' in commands, false);
 });

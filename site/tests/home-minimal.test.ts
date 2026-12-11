@@ -31,7 +31,7 @@ test('approved three-line slogan, only control receives the accent', () => {
 
 test('homepage copy describes ax as a CLI and MCP server and does not sell what is being phased out', () => {
   const deploy = read('src/components/CloudDeploy.astro');
-  assert.match(page, /const description = 'Ax is a local-first CLI and MCP server[^']*Linux, macOS, Windows or WSL2[^']*container[^']*ax-admin is the visual interface\.'/);
+  assert.match(page, /const description = 'Ax is a local-first CLI and MCP server[^']*Linux, macOS, Windows or WSL2[^']*container[^']*Run ax admin for the visual interface\.'/);
   assert.match(home, /One native binary: a CLI and an MCP server\./);
   assert.match(deploy, />Deploy ax to the cloud</);
   assert.doesNotMatch(page + home + download + deploy, /Command Center|desktop client|ax web|ax desktop|native developer tool/i);
@@ -160,41 +160,34 @@ test('installer offers commands with manual OS selection and keeps optional rele
   assert.match(download, /<button[^>]*data-ax-download/);
   assert.doesNotMatch(download, /releases\/latest\/download|Download for/);
   assert.match(read('src/scripts/minimal-download.ts'), /const command = installerCommand\(selected, chosen\);[\s\S]*writeText\(command\)/);
-  // Six archives of headless ax and six of ax-admin; none of the full ax.
+  // Six archives of headless ax; none of the full ax, and no separate ax-admin download.
   const names = (product: Product) => [...new Set(Object.values(releaseAssets[product]).flatMap(assets => Object.values(assets)))];
-  assert.deepEqual(Object.keys(releaseAssets), ['slim', 'admin']);
+  assert.deepEqual(Object.keys(releaseAssets), ['slim']);
   assert.equal(names('slim').length, 6);
-  assert.equal(names('admin').length, 6);
   for (const name of names('slim')) assert.match(name, /^ax-slim-(darwin|linux|win32)-(x64|arm64)\.(tar\.gz|zip)$/);
-  for (const name of names('admin')) assert.match(name, /^ax-admin-(darwin|linux|win32)-(x64|arm64)\.(tar\.gz|zip)$/);
   assert.equal(getReleaseAsset('macos', 'arm64'), 'https://github.com/GaryWenneker/ax/releases/latest/download/ax-slim-darwin-arm64.tar.gz');
   assert.equal(getReleaseAsset('linux', 'x64'), 'https://github.com/GaryWenneker/ax/releases/latest/download/ax-slim-linux-x64.tar.gz');
   assert.equal(getReleaseAsset('windows', 'arm64'), 'https://github.com/GaryWenneker/ax/releases/latest/download/ax-slim-win32-arm64.zip');
-  assert.equal(getReleaseAsset('windows', 'x64', 'admin'), 'https://github.com/GaryWenneker/ax/releases/latest/download/ax-admin-win32-x64.zip');
   assert.equal(getReleaseAsset('wsl2', 'x64'), getReleaseAsset('linux', 'x64'));
   assert.equal(getDefaultArch('macos'), 'arm64');
   assert.equal(getDefaultArch('windows'), 'x64');
 });
 
-test('homepage installer offers headless ax as Ax and the admin app, and not the full ax', () => {
-  // Menu order: ax (the headless build) first. The full ax is not distributed.
-  assert.deepEqual(Object.keys(installProducts), ['slim', 'admin']);
+test('homepage installer offers only headless ax; ax admin brings the interface; not the full ax', () => {
+  // Headless ax is the only product. `ax admin` downloads and serves the visual interface,
+  // so the site offers no separate admin download. The full ax is not distributed.
+  assert.deepEqual(Object.keys(installProducts), ['slim']);
   assert.equal(defaultProduct, 'slim');
   assert.equal(installProducts.slim.label, 'Headless ax');
-  assert.equal(installProducts.admin.label, 'Admin app');
   // The product is called headless ax on every platform, not headless Linux.
   assert.doesNotMatch(installProducts.slim.label, /linux/i);
   assert.deepEqual(installProducts.slim.platforms, ['macos', 'linux', 'windows', 'wsl2']);
-  assert.deepEqual(installProducts.admin.platforms, ['macos', 'linux', 'windows']);
   // Without a product the command is the headless installer.
   assert.equal(installerCommand('macos'), 'curl -fsSL https://getax.wenneker.io/install-slim.sh | sh');
   assert.equal(installerCommand('windows'), 'irm https://getax.wenneker.io/install-slim.ps1 | iex');
   for (const os of ['macos', 'linux', 'wsl2'] as const) {
     assert.equal(installerCommand(os, 'slim'), 'curl -fsSL https://getax.wenneker.io/install-slim.sh | sh');
   }
-  assert.equal(installerCommand('macos', 'admin'), 'curl -fsSL https://getax.wenneker.io/install-admin.sh | sh');
-  assert.equal(installerCommand('linux', 'admin'), 'curl -fsSL https://getax.wenneker.io/install-admin.sh | sh');
-  assert.equal(installerCommand('windows', 'admin'), 'irm https://getax.wenneker.io/install-admin.ps1 | iex');
   // Every command points at an installer the site actually serves.
   for (const product of Object.keys(installProducts) as Product[]) {
     for (const os of installProducts[product].platforms) {
@@ -202,41 +195,40 @@ test('homepage installer offers headless ax as Ax and the admin app, and not the
       assert.ok(file && existsSync(path.join(site, 'public', file)), `${product}/${os}: ${file}`);
     }
   }
-  // A platform the product does not support moves to one it does.
+  // The old ax-admin installers stay served so old links keep working, but the homepage does not offer them.
+  for (const file of ['install-admin.sh', 'install-admin.ps1']) assert.ok(existsSync(path.join(site, 'public', file)), file);
+  assert.doesNotMatch(download + read('src/scripts/minimal-download.ts') + read('src/lib/install-command.ts'), /install-admin|Admin app/);
   assert.equal(platformFor('slim', 'macos'), 'macos');
   assert.equal(platformFor('slim', 'wsl2'), 'wsl2');
   assert.equal(platformFor('slim', 'windows'), 'windows');
-  assert.equal(installerCommand('windows', 'slim'), 'irm https://getax.wenneker.io/install-slim.ps1 | iex');
-  assert.equal(platformFor('admin', 'wsl2'), 'linux');
-  assert.equal(platformFor('admin', 'windows'), 'windows');
-  // An unknown platform stays unchosen for the default product; another product picks Linux.
+  // An unknown platform stays unchosen.
   assert.equal(platformFor('slim', null), null);
-  assert.equal(platformFor('admin', null), 'linux');
   assert.equal(installProducts.slim.guide, '/getting-started/installation/');
-  assert.equal(installProducts.admin.guide, '/guides/remote-admin/');
   const installation = read('src/content/docs/getting-started/installation.md');
-  // Chocolatey's ax-agent and ax-admin install headless ax and the admin app.
-  assert.doesNotMatch(installation, /getax\.wenneker\.io\/install\.(sh|ps1)|brew install (?!garywenneker\/ax\/(ax|ax-admin)\b)|choco install (?!ax-agent|ax-admin)|npm install -g @garywenneker|cargo install/);
-  // The menu is built from installProducts, so its order and labels are the ones above.
+  // Homebrew and Chocolatey install headless ax; no other package manager or full-ax installer is named.
+  assert.doesNotMatch(installation, /getax\.wenneker\.io\/install\.(sh|ps1)|getax\.wenneker\.io\/install-admin|brew install (?!garywenneker\/ax\/ax\b)|choco install (?!ax-agent)|npm install -g @garywenneker|cargo install/);
+  // The menu is built from installProducts; with one product the product group is not rendered.
   assert.match(download, /productOptions = Object\.entries\(installProducts\)\.map\(\(\[id, product\]\) => \(\{ id, label: product\.label \}\)\)/);
-  assert.match(download, /data-ax-product=\{product\.id\} aria-pressed=\{product\.id === defaultProduct \? 'true' : 'false'\}/);
+  assert.match(download, /const showProducts = productOptions\.length > 1;/);
+  assert.match(download, /\{showProducts && \(/);
   assert.doesNotMatch(download, /Headless ax/);
+  // One line says where the visual interface comes from.
+  assert.match(download, /The visual interface comes with it: run <a href="\/guides\/remote-admin\/#ax-admin-in-headless-ax"><code>ax admin<\/code><\/a>\./);
   // The command shown before the script runs, and without JavaScript, is the headless installer.
   assert.match(download, /<code data-ax-install-code>\{INSTALL_SLIM\}<\/code>/);
   const noscript = download.match(/<noscript>([\s\S]*?)<\/noscript>/)?.[1] ?? '';
-  const order = ['{INSTALL_SLIM}', '{INSTALL_SLIM_WINDOWS}', '/guides/remote-admin/'].map(part => noscript.indexOf(part));
-  assert.ok(order.every(at => at >= 0), 'noscript names both headless commands and the admin app');
+  const order = ['{INSTALL_SLIM}', '{INSTALL_SLIM_WINDOWS}', 'ax admin', '/guides/remote-admin/#ax-admin-in-headless-ax'].map(part => noscript.indexOf(part));
+  assert.ok(order.every(at => at >= 0), 'noscript names both headless commands and ax admin');
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'noscript leads with the headless commands');
   assert.doesNotMatch(download, /full ax/i);
   assert.doesNotMatch(download, /INSTALL_UNIX|INSTALL_WINDOWS\b/);
-  assert.match(download, /data-ax-product=/);
   assert.match(download, /data-ax-guide/);
   // Without the extension Vite bundles the stale compiled minimal-download.js next to the source.
   assert.match(download, /import \{ mountMinimalDownload \} from '\.\.\/scripts\/minimal-download\.ts';/);
   assert.match(css, /\.ax-platform-options button\[hidden\]\{display:none/);
 });
 
-test('choosing a product limits the platforms, keeps the picker visible and copies its own command', async () => {
+test('the installer copies the headless command for the chosen platform and keeps the picker visible', async () => {
   const copied: string[] = [];
   type El = {
     sel: string; dataset: Record<string, string>; hidden: boolean; textContent: string; innerHTML: string;
@@ -274,9 +266,9 @@ test('choosing a product limits the platforms, keeps the picker visible and copi
     'data-ax-install-code', 'data-ax-install-instruction', 'data-ax-install-copy', 'data-ax-install-status',
     'data-ax-guide',
   ].map(name => [name, el(`[${name}]`)]));
-  const products = ['slim', 'admin'].map(p => el('[data-ax-product]', { axProduct: p }));
+  // One product: the page renders no product buttons.
   const platforms = ['macos', 'linux', 'windows', 'wsl2'].map(os => el('[data-ax-os]', { axOs: os }));
-  root.kids.push(...Object.values(parts), ...products, ...platforms);
+  root.kids.push(...Object.values(parts), ...platforms);
   const click = (e: El) => (e.on.get('click') ?? []).forEach(fn => fn());
   const previous = { document: globalThis.document, window: globalThis.window, navigator: globalThis.navigator, Node: globalThis.Node };
   const set = (name: string, value: unknown) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
@@ -286,57 +278,31 @@ test('choosing a product limits the platforms, keeps the picker visible and copi
   set('window', { setTimeout: () => 0, clearTimeout() {}, matchMedia: () => ({ matches: false }) });
   try {
     mountMinimalDownload();
-    const [slim, admin] = products;
-    const [macos, linux, windows, wsl2] = platforms;
-    // Headless ax is the default: pressed, on the primary button and in the command.
-    assert.equal(slim.attrs['aria-pressed'], 'true');
-    assert.equal(admin.attrs['aria-pressed'], 'false');
+    const [macos, , windows, wsl2] = platforms;
+    // Every platform of headless ax is offered; macOS is detected.
+    assert.deepEqual(platforms.map(b => b.hidden), [false, false, false, false]);
+    assert.equal(macos.attrs['aria-pressed'], 'true');
     assert.equal(parts['data-ax-install-code'].textContent, 'curl -fsSL https://getax.wenneker.io/install-slim.sh | sh');
     assert.equal(parts['data-ax-download-label'].textContent, 'Copy macOS install command');
     assert.equal(parts['data-ax-guide'].href, '/getting-started/installation/');
+    assert.equal(parts['data-ax-download'].dataset.axAction, 'copy', 'a detected platform makes the main button copy');
     click(parts['data-ax-download']);
     await Promise.resolve();
     assert.deepEqual(copied, ['curl -fsSL https://getax.wenneker.io/install-slim.sh | sh'], 'the primary button copies the headless installer');
-    copied.length = 0;
-
-    click(admin);
-    assert.equal(parts['data-ax-platform-panel'].hidden, false, 'the picker stays visible');
-    assert.equal(admin.attrs['aria-pressed'], 'true');
-    assert.equal(slim.attrs['aria-pressed'], 'false');
-    assert.equal(parts['data-ax-install-code'].textContent, 'curl -fsSL https://getax.wenneker.io/install-admin.sh | sh');
-    assert.equal(parts['data-ax-download-label'].textContent, 'Copy ax-admin macOS install command');
-    assert.equal(copied.length, 0, 'choosing a product does not copy yet');
-
-    click(admin);
-    assert.deepEqual(platforms.map(b => b.hidden), [false, false, false, true]);
-    assert.equal(macos.attrs['aria-pressed'], 'true', 'macOS stays selected because ax-admin supports it');
-    void linux;
-    assert.equal(parts['data-ax-download'].dataset.axAction, 'copy', 'a detected platform makes the main button copy');
     assert.deepEqual(parts['data-ax-download'].events, []);
+
     click(windows);
     await Promise.resolve();
     assert.equal(parts['data-ax-platform-panel'].hidden, false, 'choosing a platform keeps the picker visible');
     // The copy light runs on the main button, where "Copied" appears.
     assert.deepEqual(parts['data-ax-download'].events, ['ax:sheen']);
-    assert.deepEqual(copied, ['irm https://getax.wenneker.io/install-admin.ps1 | iex']);
-    assert.equal(parts['data-ax-install-code'].textContent, 'irm https://getax.wenneker.io/install-admin.ps1 | iex');
+    assert.equal(copied.at(-1), 'irm https://getax.wenneker.io/install-slim.ps1 | iex');
+    assert.equal(parts['data-ax-install-code'].textContent, 'irm https://getax.wenneker.io/install-slim.ps1 | iex');
     assert.equal(parts['data-ax-download-label'].textContent, 'Copied');
-    click(admin);
-    assert.equal(parts['data-ax-download-label'].textContent, 'Copy ax-admin Windows install command');
-    assert.equal(parts['data-ax-guide'].href, '/guides/remote-admin/');
-
-    click(macos);
-    await Promise.resolve();
-    assert.equal(copied.at(-1), 'curl -fsSL https://getax.wenneker.io/install-admin.sh | sh');
-
-    click(slim);
-    assert.equal(parts['data-ax-download-label'].textContent, 'Copy macOS install command');
     click(wsl2);
     await Promise.resolve();
     assert.equal(copied.at(-1), 'curl -fsSL https://getax.wenneker.io/install-slim.sh | sh');
-    click(windows);
-    await Promise.resolve();
-    assert.equal(copied.at(-1), 'irm https://getax.wenneker.io/install-slim.ps1 | iex');
+    for (const command of copied) assert.doesNotMatch(command, /install-admin/);
     assert.equal(parts['data-ax-guide'].href, '/getting-started/installation/');
   } finally {
     for (const [k, v] of Object.entries(previous)) set(k, v);

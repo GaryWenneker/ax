@@ -1,0 +1,190 @@
+// How an `ax_history` answer reads for the History page: what was done in a
+// period, day by day, or the turns, commits and chats about one topic.
+
+export interface HistoryTurn {
+  atMs: number;
+  turn: string;
+  request: string;
+  answer: string | null;
+}
+
+export interface HistoryChat {
+  project: string;
+  session: string;
+  title: string | null;
+  agent: string | null;
+  sourceDir: string | null;
+  turns: HistoryTurn[];
+}
+
+export interface HistoryCommit {
+  atMs: number;
+  hash: string;
+  subject: string;
+  folder: string | null;
+}
+
+/** One day of an overview: its chats (with the turns of that day) and commits. */
+export interface HistoryDay {
+  /** YYYY-MM-DD in local time. */
+  day: string;
+  chats: HistoryChat[];
+  commits: HistoryCommit[];
+  requests: number;
+}
+
+export interface HistoryEntry {
+  atMs: number;
+  kind: string;
+  id: string;
+  title: string;
+  outcome: string | null;
+  files: string[];
+  commits: string[];
+}
+
+export interface ChatHit {
+  atMs: number;
+  project: string;
+  session: string;
+  kind: string;
+  snippet: string;
+}
+
+export type HistoryAnswer =
+  | { kind: 'overview'; sinceMs: number; untilMs: number; days: HistoryDay[] }
+  | { kind: 'search'; entries: HistoryEntry[]; chats: ChatHit[] };
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+const strOrNull = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const strings = (v: unknown): string[] => list(v).filter((x): x is string => typeof x === 'string');
+
+/** A local calendar day as YYYY-MM-DD. */
+export function dayOf(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function chatFrom(raw: unknown): HistoryChat | null {
+  if (!isRecord(raw)) return null;
+  const turns = list(raw.turns).filter(isRecord).map((t) => ({ atMs: num(t.atMs), turn: str(t.turn), request: str(t.request), answer: strOrNull(t.answer) }));
+  return { project: str(raw.project), session: str(raw.session), title: strOrNull(raw.title), agent: strOrNull(raw.agent), sourceDir: strOrNull(raw.sourceDir), turns };
+}
+
+/** Chats and commits grouped per local day, newest day first; a chat that ran on several days shows on each with that day's turns. */
+export function groupByDay(chats: readonly HistoryChat[], commits: readonly HistoryCommit[]): HistoryDay[] {
+  const days = new Map<string, HistoryDay>();
+  const day = (key: string) => {
+    let d = days.get(key);
+    if (!d) { d = { day: key, chats: [], commits: [], requests: 0 }; days.set(key, d); }
+    return d;
+  };
+  for (const chat of chats) {
+    const perDay = new Map<string, HistoryTurn[]>();
+    for (const turn of chat.turns) {
+      const key = dayOf(turn.atMs);
+      perDay.set(key, [...(perDay.get(key) ?? []), turn]);
+    }
+    for (const [key, turns] of perDay) {
+      const d = day(key);
+      d.chats.push({ ...chat, turns: [...turns].sort((a, b) => b.atMs - a.atMs) });
+      d.requests += turns.length;
+    }
+  }
+  for (const commit of commits) day(dayOf(commit.atMs)).commits.push(commit);
+  const latest = (c: HistoryChat) => Math.max(0, ...c.turns.map((t) => t.atMs));
+  for (const d of days.values()) {
+    d.chats.sort((a, b) => latest(b) - latest(a));
+    d.commits.sort((a, b) => b.atMs - a.atMs);
+  }
+  return [...days.values()].sort((a, b) => b.day.localeCompare(a.day));
+}
+
+/** Reads the answer. `null` when it is not one. */
+export function parseHistory(raw: unknown): HistoryAnswer | null {
+  if (!isRecord(raw)) return null;
+  if (Array.isArray(raw.chats) && ('sinceMs' in raw || Array.isArray(raw.commits)) && !Array.isArray(raw.entries)) {
+    const chats = list(raw.chats).map(chatFrom).filter((c): c is HistoryChat => c !== null);
+    const commits = list(raw.commits).filter(isRecord).map((c) => ({ atMs: num(c.atMs), hash: str(c.hash), subject: str(c.subject), folder: strOrNull(c.folder) }));
+    return { kind: 'overview', sinceMs: num(raw.sinceMs), untilMs: num(raw.untilMs), days: groupByDay(chats, commits) };
+  }
+  if (Array.isArray(raw.entries)) {
+    const entries = list(raw.entries).filter(isRecord).map((e) => ({
+      atMs: num(e.atMs ?? e.at_ms), kind: str(e.kind), id: str(e.id), title: str(e.title), outcome: strOrNull(e.outcome), files: strings(e.files), commits: strings(e.commits),
+    }));
+    const chats = list(raw.chats).filter(isRecord).map((c) => ({ atMs: num(c.atMs ?? c.at_ms), project: str(c.project), session: str(c.session), kind: str(c.kind), snippet: str(c.snippet) }));
+    return { kind: 'search', entries, chats };
+  }
+  return null;
+}
+
+/** The periods the page offers, with the words ax reads (English and Dutch work alike). */
+export const PERIODS = ['today', 'yesterday', 'this week', 'last week', 'last 30 days', 'this month', 'last month', 'custom'] as const;
+export type Period = typeof PERIODS[number];
+
+const DAY_MS = 86_400_000;
+
+/** The first local day a period covers, for paging it in windows. */
+export function periodStart(period: Period, now: number, from: string): string {
+  const d = new Date(now);
+  const midnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const monday = midnight - ((d.getDay() + 6) % 7) * DAY_MS;
+  switch (period) {
+    case 'today': return dayOf(midnight);
+    case 'yesterday': return dayOf(midnight - DAY_MS);
+    case 'this week': return dayOf(monday);
+    case 'last week': return dayOf(monday - 7 * DAY_MS);
+    case 'last 30 days': return dayOf(midnight - 29 * DAY_MS);
+    case 'this month': return dayOf(new Date(d.getFullYear(), d.getMonth(), 1).getTime());
+    case 'last month': return dayOf(new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime());
+    case 'custom': return from || dayOf(midnight - 6 * DAY_MS);
+  }
+}
+
+/** The last local day a period covers. */
+export function periodEnd(period: Period, now: number, to: string): string {
+  const d = new Date(now);
+  const midnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const monday = midnight - ((d.getDay() + 6) % 7) * DAY_MS;
+  switch (period) {
+    case 'yesterday': return dayOf(midnight - DAY_MS);
+    case 'last week': return dayOf(monday - DAY_MS);
+    case 'last month': return dayOf(new Date(d.getFullYear(), d.getMonth(), 0).getTime());
+    case 'custom': return to || dayOf(midnight);
+    default: return dayOf(midnight);
+  }
+}
+
+/** Days a page of the overview reads at once; older windows follow while scrolling. */
+export const WINDOW_DAYS = 7;
+
+/** The window of `WINDOW_DAYS` days that ends on `end`, not before `start`; `next` is the end of the window after it, or null. */
+export function windowOf(start: string, end: string): { since: string; until: string; next: string | null } {
+  const endMs = Date.parse(`${end}T12:00:00`);
+  const startMs = Date.parse(`${start}T12:00:00`);
+  const sinceMs = Math.max(startMs, endMs - (WINDOW_DAYS - 1) * DAY_MS);
+  const since = dayOf(sinceMs);
+  const next = sinceMs > startMs ? dayOf(sinceMs - DAY_MS) : null;
+  return { since, until: end, next };
+}
+
+/** The filters the page sends with every call, left out when empty. */
+export function filterArgs(f: { agent: string; folder: string; commit: string; session: string }): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (f.agent.trim()) out.agent = f.agent.trim();
+  if (f.folder.trim()) out.folder = f.folder.trim();
+  if (f.commit.trim()) out.commit = f.commit.trim();
+  if (f.session.trim()) out.fromSession = f.session.trim();
+  return out;
+}
+
+/** The folder a path ends in, for a short label. */
+export function folderName(path: string | null): string {
+  if (!path) return '';
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
