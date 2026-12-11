@@ -799,18 +799,32 @@ pub(crate) async fn chat_hits_with(
     if words.is_empty() {
         return Ok(Vec::new());
     }
+    // Each word, or the stem that finds its compounds, through the trigram index.
+    let terms: Vec<String> = words
+        .iter()
+        .map(|w| {
+            let stem: String = w.chars().take(6).collect();
+            if stem.chars().count() >= 5 {
+                stem
+            } else {
+                w.clone()
+            }
+        })
+        .collect();
     let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
         "SELECT s.project, s.session, e.kind, e.body, e.created_at
          FROM ax_durable_entry e
          JOIN ax_durable_scope s ON s.conversation = e.conversation_id
          WHERE (?1 IS NULL OR s.project = ?1) AND e.kind IN ('user', 'assistant')
            AND (?2 IS NULL OR e.created_at >= ?2) AND (?3 IS NULL OR e.created_at <= ?3)
+           AND e.id IN (SELECT rowid FROM ax_durable_entry_fts WHERE ax_durable_entry_fts MATCH ?5)
          ORDER BY e.id DESC LIMIT ?4",
     )
     .bind(project)
     .bind(since_ms.map(|ms| ms.div_euclid(1000)))
     .bind(until_ms.map(|ms| ms.div_euclid(1000)))
     .bind(CHAT_SCAN)
+    .bind(crate::durable::fts_any_of(&terms))
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;

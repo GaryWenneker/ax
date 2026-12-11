@@ -3864,7 +3864,13 @@ async fn async_main() {
                 t.record_usage("cli_command", &name, result.is_ok(), None);
                 t.persist_sync();
             }
-            ax_telemetry::flush_global(ax_telemetry::DEFAULT_FLUSH_TIMEOUT_MS).await;
+            // Sending waits on the network: a command does it at most every
+            // quarter of an hour, so it never makes a command slow.
+            ax_telemetry::flush_global_if_due(
+                ax_telemetry::DEFAULT_FLUSH_TIMEOUT_MS,
+                ax_telemetry::CLI_FLUSH_EVERY_MS,
+            )
+            .await;
             // Transport-agnostic activity: one central recorder for every CLI command.
             // Skips hooks (cmd_name is None for those). The session is the CLI
             // binding (`--session`, AX_SESSION, current CLI session), else AX_SESSION.

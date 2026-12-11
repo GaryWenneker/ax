@@ -356,11 +356,23 @@ pub fn usage_db_path() -> PathBuf {
 /// Fingerprint of the schema and migrations below, stored in
 /// `PRAGMA user_version` once they have run. FNV-1a, so it is stable across
 /// builds; any change to the DDL changes it and the schema runs again.
+/// A trigram full-text index over chat entries: a search by words, or by part
+/// of a word (a Dutch compound's stem), reads the index instead of every entry.
+/// Triggers keep it in step; each statement runs on its own.
+const CHAT_SEARCH_SCHEMA: &[&str] = &[
+    "CREATE VIRTUAL TABLE IF NOT EXISTS ax_durable_entry_fts USING fts5(body, content='ax_durable_entry', content_rowid='id', tokenize='trigram')",
+    "CREATE TRIGGER IF NOT EXISTS ax_durable_entry_fts_ai AFTER INSERT ON ax_durable_entry BEGIN INSERT INTO ax_durable_entry_fts(rowid, body) VALUES (new.id, new.body); END",
+    "CREATE TRIGGER IF NOT EXISTS ax_durable_entry_fts_ad AFTER DELETE ON ax_durable_entry BEGIN INSERT INTO ax_durable_entry_fts(ax_durable_entry_fts, rowid, body) VALUES ('delete', old.id, old.body); END",
+    "CREATE TRIGGER IF NOT EXISTS ax_durable_entry_fts_au AFTER UPDATE OF body ON ax_durable_entry BEGIN INSERT INTO ax_durable_entry_fts(ax_durable_entry_fts, rowid, body) VALUES ('delete', old.id, old.body); INSERT INTO ax_durable_entry_fts(rowid, body) VALUES (new.id, new.body); END",
+    "CREATE INDEX IF NOT EXISTS idx_ax_session_turn_started ON ax_session_turn(started_at_ms)",
+];
+
 fn schema_fingerprint() -> i32 {
     let mut hash: u32 = 0x811c_9dc5;
     let parts = [SCHEMA, PRICING_SCHEMA, MIGRATION_DROP_TOKEN_USAGE]
         .into_iter()
-        .chain(MIGRATION_ADD_COLUMNS.iter().copied());
+        .chain(MIGRATION_ADD_COLUMNS.iter().copied())
+        .chain(CHAT_SEARCH_SCHEMA.iter().copied());
     for part in parts {
         for byte in part.bytes().chain(std::iter::once(0)) {
             hash ^= u32::from(byte);
@@ -520,6 +532,26 @@ pub(crate) async fn open_pool_at(path: &std::path::Path) -> Result<SqlitePool, A
                 ))));
             }
         }
+    }
+
+    let had_index: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE name = 'ax_durable_entry_fts'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap_or(0);
+    for stmt in CHAT_SEARCH_SCHEMA {
+        sqlx::query(*stmt)
+            .execute(&pool)
+            .await
+            .map_err(|e| AxError::Database(DatabaseError::new(format!("chat index: {e}"))))?;
+    }
+    if had_index == 0 {
+        // Index the entries written before the index existed.
+        sqlx::query("INSERT INTO ax_durable_entry_fts(ax_durable_entry_fts) VALUES ('rebuild')")
+            .execute(&pool)
+            .await
+            .map_err(|e| AxError::Database(DatabaseError::new(format!("chat index: {e}"))))?;
     }
 
     // Safe: `fingerprint` is an `i32` hash.

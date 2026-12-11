@@ -103,6 +103,12 @@ pub(crate) async fn search_conversations_in(
         ));
     }
     let limit = if search.limit == 0 { 20 } else { search.limit };
+    // Every word through the trigram index; a word under three characters
+    // cannot use it, and the scan alone decides.
+    let fts = words
+        .iter()
+        .all(|w| w.chars().count() >= 3)
+        .then(|| fts_all_of(&words));
     let (mut exact, mut other): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
     let mut before = i64::MAX;
     let mut scanned = 0i64;
@@ -111,13 +117,17 @@ pub(crate) async fn search_conversations_in(
             "SELECT e.id, s.session, e.kind, e.body, e.created_at, s.project
              FROM ax_durable_entry e
              JOIN ax_durable_scope s ON s.conversation = e.conversation_id
-             WHERE (? IS NULL OR s.project = ?) AND e.id < ?
+             WHERE (? IS NULL OR e.id IN
+                    (SELECT rowid FROM ax_durable_entry_fts WHERE ax_durable_entry_fts MATCH ?))
+               AND (? IS NULL OR s.project = ?) AND e.id < ?
                AND (? IS NULL OR s.session = ?)
                AND (? IS NULL OR e.kind = ?)
                AND (? IS NULL OR e.created_at >= ?)
                AND (? IS NULL OR e.created_at <= ?)
              ORDER BY e.id DESC LIMIT ?",
         )
+        .bind(fts.as_deref())
+        .bind(fts.as_deref())
         .bind(project)
         .bind(project)
         .bind(before)
@@ -170,6 +180,24 @@ pub(crate) async fn search_conversations_in(
     exact.extend(other);
     exact.truncate(limit);
     Ok(exact)
+}
+
+/// An FTS5 expression that needs every word, each quoted as a phrase.
+pub(crate) fn fts_all_of(words: &[String]) -> String {
+    words
+        .iter()
+        .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+/// An FTS5 expression that takes any of the terms.
+pub(crate) fn fts_any_of(terms: &[String]) -> String {
+    terms
+        .iter()
+        .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" OR ")
 }
 
 /// Puts first the turn memories whose request holds `query` word for word when
