@@ -926,7 +926,7 @@ test('accent: the color is chosen under This browser, colors the dot grid, and s
   await nav(page).getByRole('link', { name: 'Settings', exact: true }).click();
   await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'This browser' }).click();
   const picker = page.getByRole('region', { name: 'This browser' }).getByRole('radiogroup', { name: 'Accent color' });
-  await expect(picker.getByRole('radio')).toHaveCount(6);
+  await expect(picker.getByRole('radio')).toHaveCount(7);
   await expect(picker.getByRole('radio', { checked: true })).toHaveAccessibleName('Lime');
 
   // A2: picking colors the page at once and stores the id in the browser only.
