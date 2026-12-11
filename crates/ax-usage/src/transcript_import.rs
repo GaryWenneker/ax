@@ -242,6 +242,7 @@ mod tests {
         ImportResult {
             claude_sessions: 0,
             cursor_sessions: 0,
+            copilot_sessions: 0,
             cursor_state_enriched: 0,
             skipped: 0,
             sources: Vec::new(),
@@ -391,6 +392,8 @@ mod tests {
             response_preview: None,
             counterfactual_preview: None,
             transport: transport.into(),
+            internal: false,
+            request_preview: None,
             session_id: None,
         }
     }

@@ -26,6 +26,12 @@ export interface LogEntry {
   replicaOrigin: string;
   /** The session (chat) the call belongs to; null when the environment did not record one. */
   sessionId: string | null;
+  /** Made by an ax part itself (ax-admin, an upkeep tool): shown, never counted in a total. */
+  internal: boolean;
+  /** What the caller sent, secrets masked; null on calls logged before ax kept it. */
+  requestPreview: string | null;
+  /** The start of what ax answered, secrets masked. */
+  responsePreview: string | null;
 }
 
 export interface LogPage {
@@ -58,6 +64,9 @@ export function logPageFrom(structured: unknown): LogPage | null {
         counterfactualExactFiles: num(r.counterfactualExactFiles),
         replicaOrigin: typeof r.replicaOrigin === 'string' ? r.replicaOrigin : '',
         sessionId: typeof r.sessionId === 'string' && r.sessionId ? r.sessionId : null,
+        internal: r.internal === true,
+        requestPreview: typeof r.requestPreview === 'string' && r.requestPreview ? r.requestPreview : null,
+        responsePreview: typeof r.responsePreview === 'string' && r.responsePreview ? r.responsePreview : null,
       };
     })
     .filter((e): e is LogEntry => e !== null);
@@ -105,6 +114,7 @@ export function logStats(entries: readonly LogEntry[]): LogStats {
   let eligibleCalls = 0;
   let filesAvoided = 0;
   for (const e of entries) {
+    if (e.internal) continue;
     const t = byTool.get(e.tool) ?? { calls: 0, errors: 0, ms: [], tokens: 0, saved: 0 };
     t.calls += 1;
     if (!e.ok) t.errors += 1;

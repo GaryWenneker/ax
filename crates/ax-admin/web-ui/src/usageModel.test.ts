@@ -232,7 +232,8 @@ test('a transcript folder says in words what it held', () => {
   assert.equal(sourceFinding({ ...base, transcripts: 1200, imported: 3 }), '1,200 transcripts, 3 new or changed');
   assert.equal(agentName('claude'), 'Claude Code');
   assert.equal(agentName('cursor'), 'Cursor');
-  assert.equal(agentName('copilot'), 'copilot');
+  assert.equal(agentName('copilot'), 'GitHub Copilot CLI');
+  assert.equal(agentName('codex'), 'codex');
 });
 
 // B1, C2

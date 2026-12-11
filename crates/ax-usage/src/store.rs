@@ -281,6 +281,10 @@ const MIGRATION_ADD_COLUMNS: &[&str] = &[
     // The chat a call belongs to, so the call log and a session link to each other.
     "ALTER TABLE mcp_call_log ADD COLUMN session_id TEXT",
     "CREATE INDEX IF NOT EXISTS idx_mcp_call_log_session ON mcp_call_log(session_id, id)",
+    // A call ax-admin or another ax part made: its answer never reached an agent's context.
+    "ALTER TABLE mcp_call_log ADD COLUMN internal INTEGER NOT NULL DEFAULT 0",
+    // What the caller sent with the call (arguments or command line), redacted and cut.
+    "ALTER TABLE mcp_call_log ADD COLUMN request_preview TEXT",
 ];
 
 const PRICING_SCHEMA: &str = "

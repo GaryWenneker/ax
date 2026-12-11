@@ -514,6 +514,10 @@ async fn call_tool_and_wrap_as(
     if verbose {
         push_inbound(name, &args);
     }
+    // Calls from ax-admin and upkeep tools reach no agent: logged, never counted.
+    let internal =
+        ax_usage::is_internal_tool(name) || engine.policy_sessions().client_name() == "ax-admin";
+    let request_preview = ax_usage::request_preview_of(&args);
     let started = std::time::Instant::now();
     let (args, conversation, graph_conversation) = prepare_call_args(engine, name, args);
     let session_write = name == "ax_session"
@@ -558,6 +562,8 @@ async fn call_tool_and_wrap_as(
                     response_preview: Some(text),
                     counterfactual_preview: None,
                     transport: transport.into(),
+                    internal,
+                    request_preview: request_preview.clone(),
                     session_id: Some(conversation.clone()),
                 });
             }
@@ -762,6 +768,8 @@ async fn call_tool_and_wrap_as(
                     response_preview: est.response_preview.clone(),
                     counterfactual_preview: est.counterfactual_preview.clone(),
                     transport: transport.into(),
+                    internal,
+                    request_preview: request_preview.clone(),
                     session_id: Some(conversation.clone()),
                 });
             }
@@ -793,6 +801,8 @@ async fn call_tool_and_wrap_as(
                     },
                     counterfactual_preview: None,
                     transport: transport.into(),
+                    internal,
+                    request_preview: request_preview.clone(),
                     session_id: Some(conversation.clone()),
                 });
             }

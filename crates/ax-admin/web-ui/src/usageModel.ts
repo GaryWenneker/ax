@@ -378,7 +378,7 @@ export function importFrom(structured: unknown): ImportStatus | null {
   return { state, at: num(i.at), sources, error: str(i.error) };
 }
 
-const AGENT_NAMES: Record<string, string> = { claude: 'Claude Code', cursor: 'Cursor' };
+const AGENT_NAMES: Record<string, string> = { claude: 'Claude Code', cursor: 'Cursor', copilot: 'GitHub Copilot CLI' };
 
 /** "Claude Code" for `claude`; an unknown agent keeps its id. */
 export function agentName(agent: string): string {

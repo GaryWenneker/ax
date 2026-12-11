@@ -14,7 +14,7 @@ This guide covers two things: how ax measures savings, and a broader optimizatio
 ```bash
 ax savings                          # month-to-date summary
 ax savings --period week --json     # weekly breakdown as JSON
-ax savings import --all             # import Cursor + Claude Code session logs
+ax savings import --all             # import Cursor, Claude Code and Copilot CLI session logs
 ```
 
 ---
@@ -22,6 +22,8 @@ ax savings import --all             # import Cursor + Claude Code session logs
 ## How ax saves tokens
 
 Each MCP graph call (`ax_explore`, `ax_callers`, `ax_impact`, etc.) returns only the symbols and relationships the agent needs. ax logs how much context it returned versus how many tokens a full-file Read without ax would have cost.
+
+Calls an ax part makes itself never count: every call from ax-admin and the upkeep tools (`ax_sync`, `ax_index`, `ax_offline`, `ax_policy_index`, `ax_lsp`, `ax_cache_status`) are logged with 0 tokens sent and no savings, and the Call log tags them **internal**.
 
 ### Formula
 

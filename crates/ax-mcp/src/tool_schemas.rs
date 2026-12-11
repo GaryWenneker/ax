@@ -242,7 +242,8 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "limit": { "type": "number", "description": "Rows per page (default 100, maximum 500)" },
                     "before": { "type": "number", "description": "Continue after an earlier page: pass its nextBefore" },
                     "tool": { "type": "string", "description": "Only calls of this tool, for example ax_explore" },
-                    "fromSession": { "type": "string", "description": "Only calls of this session: an id from ax_sessions or a row's sessionId" }
+                    "fromSession": { "type": "string", "description": "Only calls of this session: an id from ax_sessions or a row's sessionId" },
+                    "callId": { "type": "integer", "description": "One call by its id, with what the caller sent and what ax answered (secrets masked). A page of the log carries no bodies." }
                 }
             }
         }),

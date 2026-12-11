@@ -1362,7 +1362,7 @@ ax savings hook install
 
 | Subcommand | Description |
 |---|---|
-| `import --all` | Import Cursor + Claude Code session transcripts |
+| `import --all` | Import Cursor, Claude Code and GitHub Copilot CLI session transcripts. Copilot CLI sessions are read from `~/.copilot/session-state` (or `$COPILOT_HOME/session-state`); a session's tokens are the per-model totals of its `session.shutdown` event, so a session that is still open is counted once it ends. Its project is the known ax project that holds the session's git root or working folder |
 | `tag-session` | Manually record model name for a session id |
 | `hook install` | Install the Cursor sessionStart hook into `~/.cursor/hooks/` (executable) and merge it into `~/.cursor/hooks.json`; a `hooks.json` that is not valid JSON is left untouched with a message |
 

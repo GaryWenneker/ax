@@ -722,6 +722,12 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         _ => None,
     };
     let project = ax.project_root().display().to_string();
+    if let Some(id) = params.get("callId").and_then(Value::as_i64) {
+        let entry = ax_usage::mcp_call_entry(&project, id)
+            .await?
+            .ok_or_else(|| format!("call {id} is not in this project's call log"))?;
+        return Ok(json!({ "text": format!("Call {id}: {}", entry.tool), "call": entry }));
+    }
     let entries = ax_usage::recent_mcp_calls(&project, Some(limit), before, tool, session).await?;
     let text = ax_usage::format_mcp_call_log(&entries);
     // A full page may have older rows behind it; a short page is the end.

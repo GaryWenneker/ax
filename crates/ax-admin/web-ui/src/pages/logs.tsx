@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import Code from '../components/Code';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
 import ContextBreakdown from '../components/ContextBreakdown';
@@ -22,7 +23,7 @@ const ARRIVED_MS = 1800;
 const NONE_ARRIVED: ReadonlySet<number> = new Set();
 
 /**
- * Every MCP call this environment handled for the project: what, when, how long, how big, what it saved. Never the content.
+ * Every MCP call this environment handled for the project: what, when, how long, how big, what it saved. Open a call to see what was sent and answered, secrets masked.
  * The address can name a session ("#/activity/logs/<session id>"): the page then shows only that session's calls.
  */
 export function LogsPage({ pages }: { pages: readonly PageId[] }) {
@@ -124,7 +125,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
 
   return (
     <PageShell className="page--wide page--fill log-page">
-      <PageHero eyebrow="Environment" title="Call log" subtitle="Every MCP call this environment handled for the project: what was called, when, how long it took, how big the answer was and what it saved. Never the content." />
+      <PageHero eyebrow="Environment" title="Call log" subtitle="Every MCP call this environment handled for the project: what was called, when, how long it took, how big the answer was and what it saved. Open a call to see what was sent and answered, secrets masked." />
 
       <div className="stat-strip" aria-label="Call log in numbers">
         <span className="stat"><span className="stat-value num"><CountUp value={stats.calls} /></span><span className="stat-label">{older.rows.length === 0 ? 'latest calls' : 'calls loaded'}</span></span>
@@ -253,6 +254,7 @@ export function LogsPage({ pages }: { pages: readonly PageId[] }) {
                             {e.tool}
                             {!e.ok && <span className="log-flag log-flag--err">failed</span>}
                             {e.replicaOrigin && <span className="log-flag" title={`Copied from ${e.replicaOrigin}`}>replica</span>}
+                            {e.internal && <span className="log-flag" title="Made by an ax part itself; counts in no total">internal</span>}
                           </td>
                           {showSession && (
                             <td className="log-c-session">
@@ -329,7 +331,9 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
         {entry.replicaOrigin && <><dt>From</dt><dd className="mono">{entry.replicaOrigin}</dd></>}
         {session && <><dt>Session</dt><dd title={session}>{links.label(session)}</dd></>}
       </dl>
-      <Savings entry={entry} />
+      {entry.internal && <p className="hint">An ax part made this call itself, so it counts in no token, cost or savings total.</p>}
+      <CallExchange id={entry.id} />
+      {!entry.internal && <Savings entry={entry} />}
       {session && <CallContext entry={entry} session={session} />}
       <div className="log-detail-actions">
         <button type="button" className="btn btn-subtle btn-sm" onClick={onTool}><Icon name="filter" /> Only {entry.tool}</button>
@@ -346,6 +350,21 @@ function CallDetail({ entry, showRaw, onTool, links, scoped, onSession }: {
  * The agent's context at the moment of this call: what ax had put into the call's session up
  * to and including it, by part, with the part and tool of this call marked.
  */
+/** What the caller sent and what ax answered, secrets masked: fetched for the one open call. */
+function CallExchange({ id }: { id: number }) {
+  const args = useMemo(() => ({ callId: id }), [id]);
+  const query = useQuery('ax_logs', args, { maxAgeMs: 60_000 });
+  const call = useMemo(() => (query.result?.isError ? null : logPageFrom({ entries: [fields(query.result?.structuredContent).call] })?.entries[0] ?? null), [query.result]);
+  if (query.loading) return <Skeleton lines={2} />;
+  if (!call || (!call.requestPreview && !call.responsePreview)) return null;
+  return (
+    <>
+      {call.requestPreview && <section className="log-exchange"><h4>Sent to ax</h4><Code className="log-exchange-code" text={call.requestPreview} aria-label="What the caller sent" /></section>}
+      {call.responsePreview && <section className="log-exchange"><h4>ax answered</h4><Code className="log-exchange-code" text={call.responsePreview} aria-label="What ax answered" /></section>}
+    </>
+  );
+}
+
 function CallContext({ entry, session }: { entry: LogEntry; session: string }) {
   const args = useMemo(() => ({ action: 'context', id: session, until: entry.at }), [session, entry.at]);
   const query = useQuery('ax_sessions', args, { maxAgeMs: 60_000 });

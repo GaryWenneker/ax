@@ -305,6 +305,12 @@ pub async fn run_import(claude: bool, cursor: bool, all: bool) -> Result<(), Str
             result.claude_sessions, result.cursor_sessions, result.skipped
         );
     }
+    if do_claude && do_cursor {
+        println!(
+            "Imported {} GitHub Copilot CLI session(s)",
+            result.copilot_sessions
+        );
+    }
     Ok(())
 }
 

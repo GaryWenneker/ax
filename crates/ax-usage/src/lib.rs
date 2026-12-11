@@ -161,7 +161,7 @@ pub use reuse_cache::{
 };
 pub use savings::{
     cli_mcp_tool, current_assumptions, estimate_savings, flush_cli_call, format_mcp_call_log,
-    import_agent_logs, is_savings_eligible_tool, mcp_call_log_limit, parse_cursor_hook_model,
+    import_agent_logs, is_internal_tool, mcp_call_entry, is_savings_eligible_tool, request_preview_of, mcp_call_log_limit, parse_cursor_hook_model,
     parse_cursor_hook_session_id, query_call_token_detail, query_savings_summary, recent_mcp_calls,
     record_mcp_call, record_session_model_tag, spawn_record_mcp_call, stash_cli_result,
     CallTokenDetail, ImportResult, McpCallLogEntry, McpCallRecord, SavingsAssumptions,

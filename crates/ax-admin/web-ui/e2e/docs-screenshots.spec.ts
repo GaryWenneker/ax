@@ -142,6 +142,29 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
   },
   { name: 'ax-admin-detail-spec', route: '/#/policy/specs/billing' },
   {
+    // Agents → Import agents: agent files on this computer that Ax does not manage yet.
+    name: 'ax-admin-agents-import', route: '/#/shared/agents',
+    ready: async (page) => {
+      const dir = path.join(ALPHA_DIR, '.claude', 'agents');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'ledger-auditor.md'), '---\nname: ledger-auditor\ndescription: Checks every ledger change for rounding and currency errors\n---\nReview changes under src/ledger.rs.\n');
+      await page.reload();
+      await page.locator('.page-frame:not([hidden])').getByRole('button', { name: /^Import agents/ }).click();
+      await expect(page.getByRole('dialog')).toBeVisible({ timeout: 30_000 });
+    },
+  },
+  {
+    // Call log with one ax_search call open: what was sent to ax and what it answered.
+    name: 'ax-admin-detail-call-exchange', route: '/#/activity/logs',
+    ready: async (page) => {
+      const frame = page.locator('.page-frame:not([hidden])');
+      await frame.getByRole('button', { name: /^Show details of call/ }).first().click();
+      const sent = frame.getByRole('heading', { name: 'Sent to ax' });
+      await expect(sent).toBeVisible({ timeout: 30_000 });
+      await sent.evaluate((el) => el.closest('tr')?.previousElementSibling?.scrollIntoView({ block: 'start' }));
+    },
+  },
+  {
     // Usage, scrolled to the cards that say where model use comes from and what was saved.
     name: 'ax-admin-detail-usage-cost', route: '/#/activity/usage',
     ready: async (page) => {

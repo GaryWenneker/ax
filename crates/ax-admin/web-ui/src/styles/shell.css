@@ -1056,3 +1056,8 @@ fieldset.drawer-editor { border: 0; margin: 0; min-width: 0; }
 .agent-import-row { align-items: flex-start; gap: 12px; cursor: default; }
 .agent-import-row .policy-row-sub { white-space: normal; overflow-wrap: anywhere; }
 .agent-import-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; flex: none; max-width: 45%; }
+
+/* Call log: what the caller sent and what ax answered. */
+.log-exchange { margin: 0.75rem 0 0; grid-column: 1 / -1; min-width: 0; }
+.log-exchange h4 { margin: 0 0 0.35rem; font-size: 0.8rem; font-weight: 600; color: var(--text-dim); }
+.log-exchange-code { max-height: 16rem; overflow: auto; margin: 0; }
