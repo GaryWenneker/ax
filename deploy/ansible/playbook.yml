@@ -1,6 +1,6 @@
 ---
 # ax remote MCP server on Linux hosts (bare metal or VM): installs Podman, the Quadlet units
-# for ax (ghcr.io/garywenneker/ax-slim:2026.8.0-server) and Caddy for HTTPS, and
+# for ax (ghcr.io/garywenneker/ax-slim:2026.9.0-server) and Caddy for HTTPS, and
 # /etc/ax-mcp/ax.env, through deploy/scripts/install-host.sh. Run from a checkout of the
 # repository (the playbook copies files from ../podman, ../docker and ../scripts):
 #
