@@ -42,8 +42,8 @@ function ax(args, { check = true, input = '' } = {}) {
   if (check && result.status !== 0) throw new Error(`ax ${args.join(' ')} failed (${result.status}): ${result.stderr}`);
   return `${result.stdout}${result.stderr}`
     .replace(/\x1b\[[0-9;]*m/g, '')
-    .replaceAll(project, '~/billing').replaceAll(home, '~')
-    .replaceAll(realpathSync(work), '~').replaceAll(work, '~')
+    .replaceAll(realpathSync(project), '~/billing').replaceAll(project, '~/billing')
+    .replaceAll(home, '~').replaceAll(realpathSync(work), '~').replaceAll(work, '~')
     .trimEnd();
 }
 
@@ -119,6 +119,23 @@ const SHOTS = [
     ],
   },
   {
+    name: 'cli-history-period.png', title: 'What was done today, from every chat and folder',
+    steps: [
+      {
+        setup: () => {
+          // A chat in a folder without .ax or git, and a commit in the project.
+          mkdirSync(path.join(work, 'notes'), { recursive: true });
+          writeFileSync(path.join(project, 'ROUNDING.md'), 'Late fees are rounded half up per invoice.\n');
+          execFileSync('git', ['add', '-A'], { cwd: project, env });
+          execFileSync('git', ['commit', '-q', '-m', 'Round late fees half up per invoice'], { cwd: project, env });
+        },
+      },
+      { args: ['turn-hook', 'start'], quiet: true, input: JSON.stringify({ session_id: 'chat-invoice-mail', cwd: path.join(work, 'notes'), hook_event_name: 'UserPromptSubmit', prompt: 'Draft the mail that tells customers about the new late fee' }) },
+      { args: ['turn-hook', 'end'], quiet: true, input: JSON.stringify({ session_id: 'chat-invoice-mail', cwd: path.join(work, 'notes'), hook_event_name: 'Stop', last_assistant_message: 'Drafted the mail in notes/late-fee-mail.md.' }) },
+      { args: ['history', 'today'], show: 24 },
+    ],
+  },
+  {
     name: 'cli-recall-long-request.png', title: 'A word from the middle of a long request finds its turn',
     steps: [
       { args: ['turn-hook', 'start'], quiet: true, input: JSON.stringify({ session_id: 'chat-ledger', cwd: project, hook_event_name: 'UserPromptSubmit', prompt: 'Review the invoice ledger. ' + 'Check every line item and its tax code. '.repeat(120) + 'Keep the escrow holdback at 30 days. ' + 'Then summarise. '.repeat(40) }) },
@@ -191,6 +208,10 @@ try {
         execFileSync('git', ['commit', '-q', '-m', 'Note on late fees'], { cwd: project, env });
         spawnSync(axBin, ['turn', 'finish', '--session', delivery.session, '--turn', delivery.turn, '--outcome-stdin', '--json'],
           { cwd: project, env, encoding: 'utf8', input: 'Added LATE-FEES.md.' });
+        continue;
+      }
+      if (step.setup) {
+        step.setup();
         continue;
       }
       step.args = step.args.map((arg) => (arg === '@session' ? delivery.session : arg === '@turn' ? delivery.turn : arg));

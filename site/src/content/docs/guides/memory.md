@@ -460,7 +460,44 @@ A turn that recorded no commit of its own shows **Commits after the turn** (`com
 - `since` (`--since`, `YYYY-MM-DD`) drops older entries and `until` (`--until`) newer ones. `id` (`--id`) shows one turn with its full outcome.
 - `conversations` (`--conversations`) searches what was asked and answered in every session of the project, word for word, and names the session of each hit. Use it when you remember the words of a chat but not which chat it was.
 
-When a prompt asks "wanneer heb ik…", "when did I…" or "what did I change…", preflight adds an `<ax_history_hint>` telling the agent to call `ax_history`.
+When a prompt asks "wanneer heb ik…", "when did I…", "what did I change…" or "wat heb ik vorige week gedaan", preflight adds an `<ax_history_hint>` telling the agent to call `ax_history`.
+
+### What did I do last week?
+
+Give `ax_history` / `ax history` only a period and it answers with an overview: per day, every chat with what was asked and what was answered, and every commit. No search word is needed.
+
+- A period can be a date (`2026-12-09`), `today`/`vandaag`, `yesterday`/`gisteren`, `eergisteren`/`the day before yesterday`, `this week`/`deze week`, `last week`/`vorige week` (Monday to Sunday), `past week`/`afgelopen week` (the last 7 days), `this month`, `last month`, or `last 3 days`/`laatste 3 dagen`. It works as the query (`ax history vorige week`) and in `--since` (`ax history --since gisteren`).
+- The overview covers the chats of every project and folder this machine ran an agent in, so work done in a parent folder or another repository is in it too. Each chat names its folder.
+- A period with words (`ax history netlify --since "vorige week"`) searches those words in that period instead.
+- `--json` (MCP: the default JSON reply) gives the days, chats, turns and commits as data.
+
+```bash
+ax history eergisteren
+ax history "vorige week"
+ax history --since 2026-12-01 --until 2026-12-07
+```
+
+![ax history today lists per day the chats with their requests and answers, and the commits](/screenshots/cli-history-period.png)
+
+### Chats from every folder
+
+Every agent turn is kept in the running ax, also when the folder has no `.ax` and is no git repository. The turn keeps the folder it came from (`source_dir`):
+
+- In a folder inside an ax project, the turn belongs to that project.
+- In a git worktree, the turn belongs to the worktree's main checkout, with the worktree as its folder.
+- In any other folder, the turn is kept in the central store under that folder.
+
+`ax history <words>` also searches what was asked and answered in the chats of every folder, through a full-text index, and lists the best hit of each chat. `ax_history` with `allProjects: true` and `conversations: true` does the same over MCP.
+
+**Older chats.** `ax history --import-chats` reads the Claude Code transcripts under `~/.claude/projects/` once and adds every request and answer to the store, with its folder and time. After that, new chats are added on their own (at most every 5 minutes); the first automatic run covers the last 30 days. A chat that ax already recorded is not added twice.
+
+### History in the preflight
+
+- A prompt that asks about a period ("wat heb ik eergisteren gedaan") gets the overview of that period in an `<ax_period_history>` block.
+- Other prompts can get `<ax_chat_history>`: up to 3 earlier chats about the same topic, from any folder.
+- `<ax_recent_work>` lists the latest requests in this project's other chats from the last two days, so a new chat starts where the others ended.
+
+The last two are optional blocks: they drop out first when the context budget is tight.
 
 ```bash
 ax history review_language.rs
