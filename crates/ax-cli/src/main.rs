@@ -2775,6 +2775,12 @@ async fn async_main() {
         }
         _ => None,
     };
+    // A command with an MCP twin logs what it printed as its reply, as the MCP
+    // call would (only when an agent reads it through a pipe).
+    let twin = cmd_name.as_deref().and_then(cli_twin_tool);
+    let tap = twin
+        .as_ref()
+        .and_then(|_| ax_utils::stdout_tap::StdoutTap::start());
     let result = match cli.command {
         None => commands::welcome::run(),
         Some(Commands::Install {
@@ -3902,6 +3908,13 @@ async fn async_main() {
         }
     }
 
+    if let Some(tap) = tap {
+        let printed = tap.finish();
+        if let Some(tool) = twin.as_deref() {
+            ax_usage::stash_cli_output(tool, &printed);
+        }
+    }
+
     if result.is_ok() && should_check_update {
         version_check::maybe_notify_update().await;
     }
@@ -4139,6 +4152,16 @@ fn session_flag_from_argv(args: impl IntoIterator<Item = String>) -> Option<Stri
         }
     }
     None
+}
+
+/// The MCP tool a CLI command stands for: the known pairs, else `ax_<command>`
+/// when ax serves a tool of that name. Its call is logged like the tool's.
+fn cli_twin_tool(command: &str) -> Option<String> {
+    if let Some(tool) = ax_usage::cli_mcp_tool(command) {
+        return Some(tool.to_string());
+    }
+    let tool = format!("ax_{}", command.replace('-', "_"));
+    (!ax_mcp::ToolHandler::tool_definitions(&[tool.as_str()]).is_empty()).then_some(tool)
 }
 
 fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {

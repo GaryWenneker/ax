@@ -220,7 +220,8 @@ fn clip_line(text: &str, max: usize) -> String {
 
 /// A provisional session title from a prompt: its first non-empty line, redacted and clipped.
 pub fn provisional_title(prompt: &str) -> Option<String> {
-    let spoken = spoken_text(prompt);
+    // A request a project or coordinator wrapped is titled by what the person asked.
+    let spoken = spoken_text(&crate::work_overview::request_text(prompt));
     let title = clip_line(&crate::redact::redact_text(&spoken), TITLE_MAX_CHARS);
     (!title.is_empty()).then_some(title)
 }
