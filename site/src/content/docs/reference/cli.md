@@ -154,6 +154,9 @@ ax init --workspace
 ax init --all
 ```
 
+
+When an ax server is updating the index of an initialized project at that moment (it holds `.ax/ax.lock`), `ax init` and `ax init --all` leave the sync to it and say which process that is, instead of waiting up to three minutes for the lock and then failing.
+
 ### `ax configure [path]`
 
 Choose which optional bundled skills and rules a project (or, with `--machine`, this machine) uses. Without options on a terminal it opens the same picker as `ax init`; without a terminal it lists the state. Every change is shown as a plan first. See [Optional skills and rules](/guides/skills-and-rules/).
@@ -1360,7 +1363,7 @@ Estimated context-token savings from graph queries. Stored locally in `~/.ax/usa
 
 Every CLI command that has an MCP twin (`ax recall` and `ax_recall`, `ax history` and `ax_history`, `ax sync` and `ax_sync`, and so on) writes the same call log row as that MCP call when an agent runs it through a pipe: the characters and estimated tokens of what it printed, the savings, the session and the request, with transport `cli`. The output still reaches the caller unchanged. A command typed in a terminal is logged without its reply size, because nothing is captured from a terminal. The **Call log** in AX Admin shows CLI and MCP rows side by side.
 
-![AX Admin Call log with CLI and MCP rows](/screenshots/ax-admin-call-log-cli.png)
+![CLI calls in the call log, transport cli, with their reply size](/screenshots/cli-call-log.png)
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
