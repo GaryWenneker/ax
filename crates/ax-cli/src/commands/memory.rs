@@ -273,6 +273,15 @@ pub struct HistoryRange {
     pub conversations: bool,
     pub session: Option<String>,
     pub kind: Option<String>,
+    /// Every project and folder.
+    pub all: bool,
+    /// Import Claude Code chats first.
+    pub import_chats: bool,
+}
+
+/// Where a folder's chats are kept, for imports.
+pub(crate) fn chat_place_of(dir: &std::path::Path) -> (std::path::PathBuf, Option<String>) {
+    ax_context::directory::chat_place(dir)
 }
 
 pub async fn run_history(
@@ -284,16 +293,70 @@ pub async fn run_history(
     json: bool,
 ) -> Result<(), String> {
     let root = resolve_project_root(None);
-    let since_ms = match range.since.as_deref() {
-        Some(date) => Some(ax_memory::parse_since(date).ok_or("--since must be YYYY-MM-DD")?),
-        None => None,
+    let now = now_ms();
+    if range.import_chats {
+        let dir = ax_usage::chat_import::claude_transcripts_dir()
+            .ok_or("no home folder to find ~/.claude/projects in")?;
+        let since = match range.since.as_deref() {
+            Some(text) => Some(
+                ax_memory::period_since(text, now)
+                    .ok_or("--since takes a date (YYYY-MM-DD) or a period")?,
+            ),
+            None => None,
+        };
+        let report =
+            ax_usage::chat_import::import_claude_transcripts(&dir, since, &chat_place_of).await?;
+        ax_usage::chat_import::mark_imported();
+        if json {
+            println!("{}", serde_json::to_string(&report).unwrap_or_default());
+        } else {
+            println!(
+                "Imported {} request(s) from {} chat(s) in {} transcript file(s); {} were already kept.",
+                report.turns, report.sessions, report.files, report.known
+            );
+        }
+        if query.is_none() && id.is_none() {
+            return Ok(());
+        }
+    } else {
+        // Chats the hooks missed (another client, a folder without hooks) are found too.
+        let _ = ax_usage::chat_import::import_new_claude_chats(&chat_place_of).await;
+    }
+    let plan = if id.is_some() {
+        None
+    } else {
+        Some(ax_usage::work_overview::plan_history(
+            query.as_deref(),
+            range.since.as_deref(),
+            range.until.as_deref(),
+            now,
+        )?)
     };
-    let until_ms = match range.until.as_deref() {
-        Some(date) => Some(ax_memory::parse_until(date).ok_or("--until must be YYYY-MM-DD")?),
-        None => None,
+    if let Some(ax_usage::work_overview::HistoryPlan::Overview { since_ms, until_ms }) = plan {
+        if !range.conversations {
+            let limit = limit.unwrap_or(500).clamp(1, 2000) as usize;
+            // "What did I do" is about the person: every project and folder.
+            let text =
+                ax_usage::work_overview::overview_text(None, since_ms, until_ms, limit, json)
+                    .await?;
+            println!("{text}");
+            return Ok(());
+        }
+    }
+    let (query, since_ms, until_ms) = match plan {
+        Some(ax_usage::work_overview::HistoryPlan::Search {
+            query,
+            since_ms,
+            until_ms,
+        }) => (Some(query), since_ms, until_ms),
+        Some(ax_usage::work_overview::HistoryPlan::Overview { since_ms, until_ms }) => {
+            (query, Some(since_ms), Some(until_ms))
+        }
+        None => (query, None, None),
     };
     if range.conversations {
         let search = ax_usage::ConversationSearch {
+            all_projects: range.all,
             query: query.unwrap_or_default(),
             session: range.session,
             kind: range.kind,
@@ -323,11 +386,11 @@ pub async fn run_history(
         };
         vec![entry]
     } else {
-        let query = query
-            .filter(|q| !q.trim().is_empty())
-            .ok_or("give a file, symbol, or topic (or --id)")?;
         let history_query = ax_memory::HistoryQuery {
-            query,
+            query: query
+                .clone()
+                .filter(|q| !q.trim().is_empty())
+                .ok_or("give a file, symbol, topic or period (or --id)")?,
             since_ms,
             until_ms,
             limit: limit.unwrap_or(20).clamp(1, 50) as usize,
@@ -337,15 +400,38 @@ pub async fn run_history(
             .await
             .map_err(|e| e.to_string())?
     };
+    // The chats about the topic: kept for every chat, in any folder.
+    let chats = match (&query, by_id) {
+        // Chats are searched in every folder: the work often ran elsewhere.
+        (Some(q), false) => ax_usage::work_overview::chat_hits(
+            None,
+            q,
+            since_ms,
+            until_ms,
+            limit.unwrap_or(10).clamp(1, 50) as usize,
+        )
+        .await
+        .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    ax_usage::work_overview::record_found_chats(ax.project_root(), &chats).await;
     if json {
         println!(
             "{}",
-            serde_json::json!({ "entries": entries, "count": entries.len() })
+            serde_json::json!({ "entries": entries, "count": entries.len(), "chats": chats })
         );
         return Ok(());
     }
     let outcome_chars = if by_id { usize::MAX } else { 600 };
-    println!("{}", ax_memory::format_history(&entries, outcome_chars));
+    let listing = ax_memory::format_history(&entries, outcome_chars);
+    let chat_text = ax_usage::work_overview::format_chat_hits(&chats, true);
+    if entries.is_empty() && !chat_text.is_empty() {
+        println!("{chat_text}");
+    } else if chat_text.is_empty() {
+        println!("{listing}");
+    } else {
+        println!("{listing}\n\n{chat_text}");
+    }
     Ok(())
 }
 
@@ -403,6 +489,11 @@ pub async fn run_recall(
                 ax_usage::add_turns_from_conversations(&root, ax.db_pool(), &query, &mut m, limit)
                     .await;
             }
+            // The same weighting and use count as ax_recall (MCP).
+            if request.id.is_none() && request.cue.is_none() {
+                ax_usage::history_use::weigh_memory_matches(&root, &mut m).await;
+            }
+            ax_usage::history_use::record_recalled(&root, &m).await;
             m
         }
         Err(e) => {

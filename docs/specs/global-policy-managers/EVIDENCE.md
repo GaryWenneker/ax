@@ -40,3 +40,10 @@ Base: `origin/main` at `8a3f9dae`. All numbers below come from one final run on 
 - No screen in the Command Center to appoint managers (the REST endpoints exist).
 - No CLI command to appoint managers. The local CLI and stdio MCP have no principal and are unchanged.
 - `expected_version` on save and delete is compared before the write, not in one transaction with it.
+
+## Follow-ups (2026-12-11, branch next/policy-weighting)
+
+- `expected_version` on save and delete is now compared inside the write transaction (`upsert_policy_item_expecting`, `delete_global_policy_item_expecting`, `BEGIN IMMEDIATE`). Test: `b8_two_writers_on_the_same_version_cannot_both_win` in `crates/ax-global-db/src/global_policy_access_tests.rs` (six concurrent writers on version 1: exactly one wins).
+- CLI: `ax policy managers list|grant|revoke` (`crates/ax-cli/src/commands/policy_managers.rs`, 2 tests), audited as the remote tool is, with `"via": "cli"`.
+- The Command Center gets no screen: it is old ax (rule slim-ax-only). Appointing is in ax-admin, Settings, Global policy (part D), which already shipped.
+- Validator: `V08-GP-MCP-005` (version race over MCP), `V08-GP-CLI-001` (managers CLI).

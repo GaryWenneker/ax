@@ -11,6 +11,7 @@ import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/code.css';
 import Code from '../components/Code';
+import { Growing } from '../ui/InfiniteScroll';
 
 const DEBOUNCE_MS = 320;
 const MIN_CHARS = 2;
@@ -153,6 +154,7 @@ export function SearchPage() {
         <div className="code-recent" aria-label="Recent searches" role="group">
           <span className="code-recent-label"><Icon name="history" /> Recent</span>
           <ul className="chip-list">
+            {/* fixed-list: the last few searches of this browser */}
             {recent.map((q) => (
               <li key={q}><button type="button" className="chip chip--button mono" onClick={() => run(q)} aria-pressed={q === term}>{q}</button></li>
             ))}
@@ -300,8 +302,8 @@ function FacetGroup({ label, facets, chosen, icon, render, onToggle }: {
   return (
     <div className="code-facet" role="group" aria-label={label}>
       <span className="code-facet-label">{label}</span>
-      <ul className="code-facet-list">
-        {facets.map((f, i) => {
+      <Growing items={facets} what="values">{(grown) => (<ul className="code-facet-list">
+        {grown.map((f, i) => {
           const on = chosen.includes(f.value);
           return (
             <li key={f.value} style={{ animationDelay: `${i * 30}ms` }}>
@@ -314,7 +316,7 @@ function FacetGroup({ label, facets, chosen, icon, render, onToggle }: {
             </li>
           );
         })}
-      </ul>
+      </ul>)}</Growing>
     </div>
   );
 }

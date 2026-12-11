@@ -146,6 +146,31 @@ struct FlushBatch {
 }
 
 /// Flush the global buffer. The telemetry lock is not held while the batch is sent.
+/// A CLI command sends queued telemetry at most this often; the queue is kept
+/// on disk in between, so a command never waits on the network.
+pub const CLI_FLUSH_EVERY_MS: u64 = 15 * 60 * 1000;
+
+/// Flush the queue when the last flush is older than `every_ms`. The time of
+/// the last attempt is kept next to the queue.
+pub async fn flush_global_if_due(timeout_ms: u64, every_ms: u64) {
+    let stamp = lock_recovering(telemetry())
+        .dir
+        .join("telemetry-last-flush");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let last = fs::read_to_string(&stamp)
+        .ok()
+        .and_then(|t| t.trim().parse::<u64>().ok());
+    if last.is_some_and(|last| now.saturating_sub(last) < every_ms) {
+        // Still record the use; it is sent with a later flush.
+        lock_recovering(telemetry()).persist_sync();
+        return;
+    }
+    let _ = fs::write(&stamp, now.to_string());
+    flush_global(timeout_ms).await;
+}
+
 pub async fn flush_global(timeout_ms: u64) {
     let batch = lock_recovering(telemetry()).begin_flush();
     let Some(batch) = batch else {

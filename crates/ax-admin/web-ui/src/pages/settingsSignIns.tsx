@@ -10,6 +10,7 @@ import {
 import { useToast } from '../store/hooks';
 import Icon from '../ui/Icon';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
+import { Growing } from '../ui/InfiniteScroll';
 
 export const SIGN_INS_SECTION = 'access-sign-ins';
 
@@ -98,10 +99,10 @@ export function SignInsPanel() {
           {signInUrl && <p className="stg-panel-about" data-testid="sign-ins-address">A client signs in at <code>{signInUrl}</code>.</p>}
           {note && <div className="stg-banner stg-banner--warn" role="note" data-testid="sign-ins-other-address"><Icon name="warning" /><span>{note}</span></div>}
           {rows.length > 0 && (
-            <table className="stg-table" data-testid="sign-ins">
+            <Growing items={rows} what="sign-ins">{(grown) => (<table className="stg-table" data-testid="sign-ins">
               <thead><tr><th scope="col">Client</th><th scope="col">Request ID</th><th scope="col">Access</th><th scope="col">State</th><th scope="col">Expires</th><th scope="col"><span className="sr-only">Decision</span></th></tr></thead>
               <tbody>
-                {rows.map((row) => (
+                {grown.map((row) => (
                   <tr key={row.id} data-sign-in={row.id}>
                     <th scope="row">{row.client}{row.redirect && <span className="stg-cap-detail"> returns to <code>{row.redirect}</code></span>}</th>
                     <td><code>{row.id}</code></td>
@@ -118,7 +119,7 @@ export function SignInsPanel() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table>)}</Growing>
           )}
           <p className="stg-panel-about">The person who signs in sees a request ID in their browser. Approve a sign-in only when that ID is the one in this list.</p>
         </>

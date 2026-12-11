@@ -12,6 +12,7 @@ import { useToast } from '../store/hooks';
 import Dialog from '../ui/Dialog';
 import Icon from '../ui/Icon';
 import { ThisNodeCard } from './settingsReplication';
+import { Growing } from '../ui/InfiniteScroll';
 
 export type AccessSection = 'access-team' | 'access-clients' | 'access-nodes';
 
@@ -331,8 +332,8 @@ function ClientsPanel({ info }: { info: AccessInfo }) {
                 )}
                 <h4 className="acc-sub">Tokens <span>only the first characters are kept</span></h4>
                 {mine.length === 0 ? <p className="acc-empty">No token issued.</p> : (
-                  <ul className="acc-tokens" aria-label={`Tokens of ${client.name}`}>
-                    {mine.map((token) => (
+                  <Growing items={mine} what="tokens">{(grown) => (<ul className="acc-tokens" aria-label={`Tokens of ${client.name}`}>
+                    {grown.map((token) => (
                       <li key={token.id}>
                         <code>{token.prefix}…</code>
                         <Badge icon={token.revoked ? 'circle-slash' : 'key'} label={token.revoked ? 'revoked' : 'active'} tone={token.revoked ? 'danger' : 'ok'} />
@@ -341,7 +342,7 @@ function ClientsPanel({ info }: { info: AccessInfo }) {
                         {token.revoked && <button type="button" className="stg-btn stg-btn--danger" disabled={busy || locked} title={locked ? why : undefined} aria-label={`Remove the revoked token ${token.prefix}`} onClick={() => setAsk({ title: 'Remove this revoked token?', message: `${token.prefix}… of ${client.name} is deleted from the list on ${environment}. It was revoked already, so nothing loses access. The audit log keeps the record.`, label: 'Remove token', run: async () => { await apply({ action: 'tokens.remove', id: token.id }, 'Revoked token removed.'); } })}><Icon name="trash" /> Remove</button>}
                       </li>
                     ))}
-                  </ul>
+                  </ul>)}</Growing>
                 )}
                 {!client.revoked && (
                   <div className="acc-actions">
@@ -400,9 +401,9 @@ function NodesPanel({ local }: { local: boolean }) {
       <MachineWide environment={environment} />
       <Problem message={error} />
       {nodes === null ? <div className="stg-loading" role="status"><span className="stg-spinner" aria-hidden="true" /> Loading nodes…</div> : (
-        <ul className="acc-list" aria-label="Nodes">
+        <Growing items={nodes} what="nodes">{(grown) => (<ul className="acc-list" aria-label="Nodes">
           {nodes.length === 0 && <li className="acc-empty">No node has registered.</li>}
-          {nodes.map((node) => {
+          {grown.map((node) => {
             const blocked = node.trust === 'revoked';
             return (
               <li key={node.id} className="acc-card" data-node={node.name}>
@@ -424,7 +425,7 @@ function NodesPanel({ local }: { local: boolean }) {
               </li>
             );
           })}
-        </ul>
+        </ul>)}</Growing>
       )}
       {ask && <ConfirmDialog title={ask.title} message={ask.message} confirmLabel={ask.label} onCancel={() => setAsk(null)} onConfirm={() => { const run = ask.run; setAsk(null); void run(); }} />}
     </section>

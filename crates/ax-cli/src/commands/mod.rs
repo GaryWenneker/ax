@@ -48,6 +48,7 @@ pub mod orch;
 pub mod path;
 pub mod plugins_cmd;
 pub mod policy;
+pub mod policy_managers;
 pub mod policy_pull;
 pub mod policy_share;
 pub mod preflight;
@@ -140,8 +141,14 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
         .filter(|dir| Some(*dir) != home.as_deref() && Some(*dir) != home_canonical.as_deref())
-        .find(|dir| ax_context::directory::is_initialized(dir))
-        .map(Path::to_path_buf)
+        .find_map(|dir| {
+            if ax_context::directory::is_initialized(dir) {
+                return Some(dir.to_path_buf());
+            }
+            // A linked git worktree without its own ax uses its main checkout's.
+            ax_context::directory::worktree_main_checkout(dir)
+                .filter(|main| ax_context::directory::is_initialized(main))
+        })
 }
 
 fn current_dir() -> PathBuf {

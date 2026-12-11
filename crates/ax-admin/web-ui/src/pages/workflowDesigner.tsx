@@ -627,6 +627,7 @@ function GraphList({ nodes, edges, selected, problemsByNode, onSelect }: {
                 </button>
                 {into.length > 0 && (
                   <ul aria-label={`Needs of ${n.id}`}>
+                    {/* fixed-list: the needs of one node */}
                     {into.map((e) => (
                       <li key={edgeKey(e.from, e.to)}>
                         <button type="button" className="btn-reset wf-list-item" aria-pressed={selected?.type === 'edge' && selected.from === e.from && selected.to === e.to}
@@ -958,6 +959,7 @@ function ConfigPanel({ doc, node, edge, disabled, storedId, onChange, onSelect, 
         <legend>Needs</legend>
         {node.needs.length === 0 ? <p className="hint">{node.id} needs no node: it starts first.</p> : (
           <ul className="wf-needs">
+            {/* fixed-list: the needs of one node */}
             {node.needs.map((need) => (
               <li key={need}>
                 <button type="button" className="btn-reset wf-list-item" onClick={() => onSelect({ type: 'edge', from: need, to: node.id })}>

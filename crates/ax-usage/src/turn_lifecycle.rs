@@ -409,6 +409,7 @@ pub async fn turn_begin(
     if let Err(error) = crate::session_registry::record_turn_start(
         root,
         crate::session_registry::TurnStart {
+            source_dir: None,
             session_id: session_id.to_string(),
             turn_id: turn_id.clone(),
             prompt: clip(&snap.prompt, MEMORY_PROMPT_MAX),
@@ -1008,6 +1009,7 @@ async fn sync_registry(root: &Path, snap: &TurnSnapshot) {
             crate::session_registry::record_turn_start(
                 root,
                 crate::session_registry::TurnStart {
+                    source_dir: None,
                     session_id: snap.session_id.clone(),
                     turn_id: snap.turn_id.clone(),
                     prompt: clip(&snap.prompt, MEMORY_PROMPT_MAX),

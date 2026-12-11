@@ -129,6 +129,7 @@ export function SeedingPanel() {
                   <th colSpan={3} scope="colgroup" className="seed-group">{group.label} <span className="stg-cap-detail">{groupCount(group.rows, draft)}</span></th>
                   <td className="seed-group"><button type="button" className="stg-btn" disabled={busy} aria-label={`Toggle every item in ${group.label}`} onClick={() => setDraft(toggleGroup(group.rows, draft))}>Toggle group</button></td>
                 </tr>
+                {/* fixed-list: the seed items of one group, a fixed set that ships with ax */}
                 {group.rows.map((row) => (
                   <tr key={row.key}>
                     <td><input type="checkbox" aria-label={`Use ${row.id}`} checked={draft.has(row.key)} disabled={busy} onChange={() => toggle(row)} /></td>

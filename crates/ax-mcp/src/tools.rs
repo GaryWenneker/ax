@@ -1702,6 +1702,15 @@ async fn preflight_as(
     stages.lap("memory_blocks");
     if run.is_none() {
         optional_blocks.extend(turn_history_block(ax, &prompt, &files).await);
+        let (period, blocks) = chat_history_blocks(ax, &prompt, &params).await;
+        // The overview of a named period is the answer itself: it is always sent.
+        if let Some(period) = period {
+            if !inject.is_empty() {
+                inject.push('\n');
+            }
+            inject.push_str(&period);
+        }
+        optional_blocks.extend(blocks);
     }
     stages.lap("turn_history");
     if let Some(run) = run {
@@ -1720,7 +1729,7 @@ async fn preflight_as(
         if !inject.is_empty() {
             inject.push('\n');
         }
-        inject.push_str("<ax_history_hint>This asks when something changed: call ax_history with the file, symbol, or topic. It lists dated agent turns (prompt, outcome, files, commits) and git commits.</ax_history_hint>");
+        inject.push_str("<ax_history_hint>This asks about earlier work: call ax_history with the file, symbol, topic or period (\"last week\", \"gisteren\", a date). A period alone lists every chat and commit per day; a topic lists dated turns, commits and the chats about it from every folder.</ax_history_hint>");
     }
 
     match ax_core::review_language::resolve_for_project(ax.project_root()) {
@@ -2186,6 +2195,115 @@ async fn memory_blocks(
     }
     blocks
 }
+
+/// Characters the chat history blocks of a preflight may use.
+const CHAT_HISTORY_CHARS: usize = 1_500;
+const OVERVIEW_CHARS: usize = 4_000;
+
+/// History from the chats of every folder: for a question about a period the
+/// overview of that period; otherwise the earlier chats about the prompt and
+/// this project's latest turns from other chats.
+async fn chat_history_blocks(
+    ax: &Ax,
+    prompt: &str,
+    params: &Value,
+) -> (Option<String>, Vec<ax_usage::ContextBlock>) {
+    let mut blocks = Vec::new();
+    let spoken = ax_usage::spoken_text(prompt);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    if let Some(((since, until), rest)) = ax_memory::period_in_question(&spoken, now) {
+        if ax_memory::is_period_only(&rest) {
+            if let Ok(text) =
+                ax_usage::work_overview::overview_text(None, since, until, 300, false).await
+            {
+                let mut text: String = text.chars().take(OVERVIEW_CHARS).collect();
+                if text.chars().count() == OVERVIEW_CHARS {
+                    // Whole lines only; ax_history has the rest.
+                    if let Some(end) = text.rfind('\n') {
+                        text.truncate(end);
+                    }
+                    text.push_str("\n…");
+                }
+                return (
+                    Some(format!(
+                        "<ax_period_history>The work of the period this prompt names, from every chat and folder (ax_history gives it in full):\n{text}</ax_period_history>"
+                    )),
+                    blocks,
+                );
+            }
+        }
+    }
+    let current = chat_of(params);
+    let hits = ax_usage::work_overview::chat_hits(None, &spoken, None, None, 6)
+        .await
+        .unwrap_or_default();
+    let hits: Vec<_> = hits
+        .into_iter()
+        .filter(|h| h.session != current && h.score >= 0.5)
+        .take(3)
+        .collect();
+    if !hits.is_empty() {
+        let mut text = ax_usage::work_overview::format_chat_hits(&hits, true);
+        text.truncate(text.floor_char_boundary(CHAT_HISTORY_CHARS));
+        let sessions: Vec<String> = hits.iter().map(|h| h.session.clone()).collect();
+        ax_usage::history_use::record_use(
+            ax.project_root(),
+            ax_usage::history_use::UseKind::Conversation,
+            &sessions,
+            ax_usage::history_use::UseVia::Preflight,
+        )
+        .await;
+        blocks.push(ax_usage::ContextBlock {
+            id: "history:chats".into(),
+            class: ax_usage::ContextClass::Optional,
+            text: format!(
+                "<ax_chat_history>Earlier chats about this (ax durable read --session <id> for one in full):\n{text}</ax_chat_history>"
+            ),
+        });
+    }
+    // This project's latest work in other chats, so a new chat starts where they ended.
+    let project = ax_usage::project_scope(ax.project_root());
+    let since = now - RECENT_WORK_MS;
+    if let Ok(chats) =
+        ax_usage::work_overview::chats_in_period(Some(&project), since, now, 40).await
+    {
+        let mut lines = Vec::new();
+        let mut chats = chats;
+        chats.sort_by_key(|c| std::cmp::Reverse(c.turns.last().map_or(0, |t| t.at_ms)));
+        for chat in chats.iter().filter(|c| c.session != current).take(4) {
+            if let Some(turn) = chat.turns.iter().rev().find(|t| !t.request.is_empty()) {
+                let mut line = format!(
+                    "- {} \"{}\"",
+                    ax_memory::format_when(turn.at_ms),
+                    turn.request
+                );
+                if let Some(answer) = &turn.answer {
+                    line.push_str(&format!(" → {answer}"));
+                }
+                if let Some(dir) = &chat.source_dir {
+                    line.push_str(&format!(" (in {dir})"));
+                }
+                lines.push(line);
+            }
+        }
+        if !lines.is_empty() {
+            blocks.push(ax_usage::ContextBlock {
+                id: "history:recent".into(),
+                class: ax_usage::ContextClass::Optional,
+                text: format!(
+                    "<ax_recent_work>Latest requests in this project's other chats (last two days):\n{}</ax_recent_work>",
+                    lines.join("\n")
+                ),
+            });
+        }
+    }
+    (None, blocks)
+}
+
+/// How far back a preflight looks for this project's recent work.
+const RECENT_WORK_MS: i64 = 2 * 24 * 60 * 60 * 1000;
 
 /// Earlier agent turns about the prompt or the open files.
 async fn turn_history_block(
@@ -2969,6 +3087,12 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
         )
         .await;
     }
+    // A memory not consulted for a long time weighs less; one consulted often a
+    // little more (ax_usage::history_use). An exact id or cue is not re-ranked.
+    if request.id.is_none() && request.cue.is_none() {
+        ax_usage::history_use::weigh_memory_matches(ax.project_root(), &mut matches).await;
+    }
+    ax_usage::history_use::record_recalled(ax.project_root(), &matches).await;
     let cues = match request.id.as_deref().filter(|id| !id.is_empty()) {
         Some(id) => ax_memory::cues_for(ax.db_pool(), id)
             .await
@@ -3031,8 +3155,7 @@ async fn recall(ax: &mut Ax, params: Value) -> Result<Value, String> {
     }))
 }
 
-const HISTORY_OUTCOME_CHARS: usize = 600;
-
+/// Count each recalled memory and turn as consulted (best effort).
 async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
         let entry = ax_memory::history_entry(ax.db_pool(), id)
@@ -3044,20 +3167,58 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
         };
         return Ok(json!({ "text": text }));
     }
-    let query = params
-        .get("query")
-        .and_then(|v| v.as_str())
-        .filter(|q| !q.trim().is_empty())
-        .ok_or("query or id required")?;
-    let since_ms = match params.get("since").and_then(|v| v.as_str()) {
-        Some(date) => Some(ax_memory::parse_since(date).ok_or("since must be YYYY-MM-DD")?),
-        None => None,
+    let text_param = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|v| !v.trim().is_empty())
+            .map(str::to_string)
     };
-    let until_ms = match params.get("until").and_then(|v| v.as_str()) {
-        Some(date) => Some(ax_memory::parse_until(date).ok_or("until must be YYYY-MM-DD")?),
-        None => None,
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    // Chats the hooks missed (another client, a folder without hooks) are found too.
+    let _ =
+        ax_usage::chat_import::import_new_claude_chats(&ax_context::directory::chat_place).await;
+    if params.get("conversations").and_then(Value::as_bool) != Some(true) {
+        let depth =
+            ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
+        let ask = ax_usage::work_overview::HistoryAsk {
+            query: text_param("query"),
+            since: text_param("since"),
+            until: text_param("until"),
+            limit: params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize),
+            archive: depth == ax_memory::Depth::Archive,
+            now_ms: now,
+        };
+        let answer =
+            ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;
+        let mut value = answer.value;
+        value["text"] = json!(answer.text);
+        return Ok(value);
+    }
+    let plan = ax_usage::work_overview::plan_history(
+        text_param("query").as_deref(),
+        text_param("since").as_deref(),
+        text_param("until").as_deref(),
+        now,
+    )?;
+    let (query, since_ms, until_ms) = match plan {
+        ax_usage::work_overview::HistoryPlan::Search {
+            query,
+            since_ms,
+            until_ms,
+        } => (query, since_ms, until_ms),
+        ax_usage::work_overview::HistoryPlan::Overview { since_ms, until_ms } => (
+            text_param("query").unwrap_or_default(),
+            Some(since_ms),
+            Some(until_ms),
+        ),
     };
-    if params.get("conversations").and_then(Value::as_bool) == Some(true) {
+    {
         let text = |key: &str| {
             params
                 .get(key)
@@ -3066,6 +3227,7 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .map(str::to_string)
         };
         let search = ax_usage::ConversationSearch {
+            all_projects: params.get("allProjects").and_then(Value::as_bool) == Some(true),
             query: query.to_string(),
             // `session` names the caller's own chat on the remote server.
             session: text("fromSession"),
@@ -3079,34 +3241,12 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .clamp(1, 100) as usize,
         };
         let hits = ax_usage::search_conversations(ax.project_root(), &search).await?;
-        return Ok(json!({
+        Ok(json!({
             "text": ax_usage::format_conversation_hits(&hits),
             "count": hits.len(),
             "hits": hits,
-        }));
+        }))
     }
-    let limit = params
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(20)
-        .clamp(1, 50) as usize;
-    let depth =
-        ax_memory::Depth::parse(params.get("depth").and_then(Value::as_str).unwrap_or("hot"))?;
-    let history_query = ax_memory::HistoryQuery {
-        query: query.to_string(),
-        since_ms,
-        until_ms,
-        limit,
-        archive: depth == ax_memory::Depth::Archive,
-    };
-    let entries = ax_memory::history(ax.db_pool(), ax.project_root(), &history_query)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(json!({
-        "text": ax_memory::format_history(&entries, HISTORY_OUTCOME_CHARS),
-        "count": entries.len(),
-        "entries": entries,
-    }))
 }
 
 /// Preflight `files` as project-relative `/` paths, the form turn memories store.
@@ -4581,7 +4721,7 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
     let action = params
         .get("action")
         .and_then(Value::as_str)
-        .ok_or("action is required: list, get, update, set_enabled or forget")?;
+        .ok_or("action is required: list, get, cleanup, update, set_enabled or forget")?;
     let pool = ax.db_pool();
     match action {
         "list" => {
@@ -4747,6 +4887,79 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 "enabled": enabled,
             }))
         }
+        "cleanup" => {
+            // Suggestions only: what was not consulted for long. Removing one is a
+            // separate forget the owner confirms (AX Admin, Memory, Clean up).
+            let idle_days = match params.get("idleDays") {
+                None | Some(Value::Null) => ax_usage::history_use::DEFAULT_IDLE_DAYS,
+                Some(v) => v
+                    .as_i64()
+                    .filter(|d| (0..=36_500).contains(d))
+                    .ok_or("idleDays must be a whole number of days, 0 to 36500")?,
+            };
+            let limit = match params.get("limit") {
+                None | Some(Value::Null) => 50,
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| (1..=500).contains(n))
+                    .ok_or("limit must be 1 to 500")? as usize,
+            };
+            let filter = memory_list_filter(&params)?;
+            let (rows, _) = ax_memory::list_filtered(pool, &filter, 100_000, 0)
+                .await
+                .map_err(|e| e.to_string())?;
+            let candidates: Vec<ax_usage::history_use::CleanupCandidate> = rows
+                .iter()
+                .map(|row| ax_usage::history_use::CleanupCandidate {
+                    id: row.id.clone(),
+                    title: row.title.clone(),
+                    created: row.created_at,
+                })
+                .collect();
+            let suggestions = ax_usage::history_use::cleanup_suggestions(
+                ax.project_root(),
+                ax_usage::history_use::UseKind::Memory,
+                &candidates,
+                idle_days,
+                limit,
+            )
+            .await?;
+            let kinds: std::collections::HashMap<&str, &str> = rows
+                .iter()
+                .map(|row| (row.id.as_str(), row.kind.as_str()))
+                .collect();
+            let suggestions: Vec<Value> = suggestions
+                .into_iter()
+                .map(|s| {
+                    let mut v = json!(s);
+                    v["memoryKind"] = json!(kinds.get(s.id.as_str()).copied().unwrap_or(""));
+                    v
+                })
+                .collect();
+            let mut text = if suggestions.is_empty() {
+                format!("Every memory was consulted in the last {idle_days} days.")
+            } else {
+                format!(
+                    "{} memories not consulted in {idle_days} days or more, longest first. Nothing is removed: forget one to remove it.\n",
+                    suggestions.len()
+                )
+            };
+            for s in &suggestions {
+                text.push_str(&format!(
+                    "- {} ({}): {} days, {} uses\n",
+                    s["title"].as_str().unwrap_or(""),
+                    s["id"].as_str().unwrap_or(""),
+                    s["idleDays"],
+                    s["uses"]
+                ));
+            }
+            Ok(json!({
+                "text": text,
+                "idleDays": idle_days,
+                "considered": rows.len(),
+                "suggestions": suggestions,
+            }))
+        }
         "forget" => {
             let id = memory_id_param(&params)?;
             // Purge, not a plain delete: the memory's cues, links and vectors go too,
@@ -4757,6 +4970,12 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             if !purged {
                 return Err(format!("memory not found: {id}"));
             }
+            ax_usage::history_use::forget_use(
+                ax.project_root(),
+                ax_usage::history_use::UseKind::Memory,
+                &id,
+            )
+            .await;
             Ok(json!({
                 "text": format!("Memory {id} forgotten."),
                 "ok": true,
@@ -4765,7 +4984,7 @@ async fn memory_manage(ax: &mut Ax, params: Value) -> Result<Value, String> {
             }))
         }
         other => Err(format!(
-            "unknown action {other}: use list, get, update, set_enabled or forget"
+            "unknown action {other}: use list, get, cleanup, update, set_enabled or forget"
         )),
     }
 }
@@ -7118,6 +7337,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recall_counts_its_memories_and_cleanup_suggests_the_unconsulted_without_removing() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let mut ids = Vec::new();
+        for (title, body) in [
+            ("Zebra tokens decision", "We store zebra tokens per tenant."),
+            (
+                "Unrelated walrus note",
+                "The walrus importer runs at night.",
+            ),
+        ] {
+            let out = ToolHandler::call_tool(
+                &mut ax,
+                "ax_remember",
+                json!({ "title": title, "body": body, "kind": "decision" }),
+            )
+            .await
+            .unwrap();
+            let id = out["id"]
+                .as_str()
+                .or_else(|| out["memory"]["id"].as_str())
+                .unwrap_or_else(|| panic!("no id in {out}"))
+                .to_string();
+            ids.push(id);
+        }
+        let recalled =
+            ToolHandler::call_tool(&mut ax, "ax_recall", json!({ "query": "zebra tokens" }))
+                .await
+                .unwrap();
+        assert!(
+            recalled["inject"].as_str().unwrap().contains("Zebra"),
+            "{recalled}"
+        );
+
+        let pool = ax_usage::open_pool().await.unwrap();
+        let project = ax_usage::project_scope(ax.project_root());
+        let stats = ax_usage::history_use::use_stats_in(
+            &pool,
+            &project,
+            ax_usage::history_use::UseKind::Memory,
+            &ids,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.get(&ids[0]).map(|s| s.uses), Some(1), "{stats:?}");
+        assert!(!stats.contains_key(&ids[1]));
+
+        // Suggestions only: the never-consulted memory comes first, and both stay.
+        let cleanup = ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({ "action": "cleanup", "idleDays": 0, "scope": "kept" }),
+        )
+        .await
+        .unwrap();
+        let order: Vec<&str> = cleanup["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(order, [ids[1].as_str(), ids[0].as_str()], "{cleanup}");
+        assert_eq!(cleanup["suggestions"][1]["uses"], 1);
+        assert!(ax_memory::get(ax.db_pool(), &ids[1])
+            .await
+            .unwrap()
+            .is_some());
+        let none = ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({ "action": "cleanup", "scope": "kept" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            none["suggestions"],
+            json!([]),
+            "fresh memories are not suggested"
+        );
+        assert!(ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({ "action": "cleanup", "idleDays": -1 }),
+        )
+        .await
+        .is_err());
+
+        // Forgetting a memory forgets its use.
+        ToolHandler::call_tool(
+            &mut ax,
+            "ax_memory_manage",
+            json!({ "action": "forget", "id": ids[0] }),
+        )
+        .await
+        .unwrap();
+        let after = ax_usage::history_use::use_stats_in(
+            &pool,
+            &project,
+            ax_usage::history_use::UseKind::Memory,
+            &ids,
+        )
+        .await
+        .unwrap();
+        assert!(after.is_empty(), "{after:?}");
+    }
+
+    #[tokio::test]
     async fn a_session_that_only_left_memories_opens() {
         let _env = crate::test_env::shared().await;
         let dir = tempfile::tempdir().unwrap();
@@ -8684,7 +9012,7 @@ mod tests {
         .await;
         assert!(bad.unwrap_err().contains("YYYY-MM-DD"));
         let empty = ToolHandler::call_tool(&mut ax, "ax_history", json!({})).await;
-        assert!(empty.unwrap_err().contains("query"));
+        assert!(empty.unwrap_err().contains("period"));
     }
 
     #[tokio::test]

@@ -251,7 +251,94 @@ const DETAILS: readonly { name: string; route: string; ready?: (page: Page) => P
       await top();
     },
   },
+  {
+    // Settings → Global policy, at its managers: who besides the owners may change global items.
+    name: 'ax-admin-detail-global-policy-managers', route: '/#/system/settings',
+    ready: async (page) => {
+      await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Global policy', exact: true }).click();
+      const panel = page.getByRole('region', { name: 'Global policy' });
+      await expect(panel.getByTestId('global-policy-summary')).toBeVisible();
+      // Two members: one appointed as manager the way an owner does it, one left as a candidate.
+      if (!(await panel.getByText('Gia Global').count())) {
+        await addMembers(page, ['Gia Global', 'Rik Reviewer']);
+        await page.reload();
+        await settled(page);
+        await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Global policy', exact: true }).click();
+        await panel.getByLabel('Appoint a member').selectOption({ label: 'Gia Global (member)' });
+        await panel.getByRole('button', { name: 'Appoint as manager' }).click();
+        await page.getByRole('dialog', { name: 'Appoint Gia Global as global policy manager?' }).getByRole('button', { name: 'Appoint', exact: true }).click();
+        await expect(panel.getByRole('row', { name: /Gia Global/ })).toBeVisible();
+        await expect(page.locator('.toast, [role=status]').filter({ hasText: /is now a global policy manager/ })).toHaveCount(0, { timeout: 15_000 }).catch(() => undefined);
+      }
+      const managers = panel.getByText(/An owner appoints managers below/);
+      await managers.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    },
+  },
+  {
+    // Memory → Vault, Clean up: kept memories nobody consulted for months. Sixty old notes are
+    // made and dated back, so the list also shows where it grows (infinite scroll).
+    name: 'ax-admin-detail-memory-cleanup', route: '/#/memory/vault',
+    ready: async (page) => {
+      // Sixty `ax remember` calls take longer than one test's default time.
+      test.setTimeout(240_000);
+      await seedOldMemories();
+      await page.reload();
+      await settled(page);
+      const card = page.getByRole('region', { name: 'Clean up', exact: true });
+      await card.getByRole('radio', { name: '365 days' }).click();
+      await expect(card.getByTestId('cleanup-list')).toBeVisible({ timeout: 20_000 });
+      await card.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    },
+  },
+  {
+    // The same list at its end: the next rows come when it scrolls into view, or with the button.
+    name: 'ax-admin-detail-infinite-scroll', route: '/#/memory/vault',
+    ready: async (page) => {
+      // Without IntersectionObserver the list waits for the button, so the picture shows where it grows.
+      await page.addInitScript(() => { Reflect.deleteProperty(window, 'IntersectionObserver'); });
+      await page.reload();
+      await settled(page);
+      const card = page.getByRole('region', { name: 'Clean up', exact: true });
+      await card.getByRole('radio', { name: '365 days' }).click();
+      const end = card.getByTestId('scroll-end');
+      await expect(end).toBeVisible({ timeout: 20_000 });
+      await end.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+    },
+  },
 ];
+
+/** Adds team members through ax_access, the way Users & roles adds them. */
+async function addMembers(page: Page, names: readonly string[]) {
+  const headers = { authorization: `Bearer ${ADMIN_KEY}`, accept: 'application/json, text/event-stream' };
+  const opened = await page.request.post(ALPHA, {
+    headers,
+    data: { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'e2e-docs', version: '1' } } },
+  });
+  const session = opened.headers()['mcp-session-id'] ?? '';
+  for (const [i, name] of names.entries()) {
+    await page.request.post(ALPHA, {
+      headers: { ...headers, 'mcp-session-id': session, 'mcp-protocol-version': '2025-11-25' },
+      data: { jsonrpc: '2.0', id: 2 + i, method: 'tools/call', params: { name: 'ax_access', arguments: { action: 'members.add', display_name: name, roles: ['member'] } } },
+    });
+  }
+}
+
+/** Sixty kept notes, dated 400 days back, for the clean-up pictures. Made once. */
+async function seedOldMemories() {
+  const { openAxDb } = await import('./axDb');
+  const db = openAxDb(ALPHA_DIR);
+  const have = db.prepare("SELECT COUNT(*) AS n FROM memories WHERE title LIKE 'Old note %'").get() as { n: number };
+  db.close();
+  if (have.n < 60) {
+    for (let i = have.n + 1; i <= 60; i += 1) {
+      try { ax('remember', `Old note ${String(i).padStart(2, '0')}: a decision about invoice batch ${i} that nobody asks about any more`, '--kind', 'note'); } catch { /* shown as it is */ }
+    }
+  }
+  const again = openAxDb(ALPHA_DIR);
+  const back = Math.floor(Date.now() / 1000) - 400 * 86_400;
+  again.prepare("UPDATE memories SET created_at = ?, updated_at = ? WHERE title LIKE 'Old note %'").run(back, back);
+  again.close();
+}
 
 for (const detail of DETAILS) {
   test(`detail ${detail.name}`, async ({ page }) => {

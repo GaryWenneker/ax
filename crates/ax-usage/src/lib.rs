@@ -18,6 +18,7 @@ mod cursor_state;
 pub mod delivery;
 mod domain_log;
 mod durable;
+pub mod history_use;
 mod log_brand;
 mod mcp_audit;
 mod mcp_verbose_log;
@@ -206,6 +207,8 @@ pub use spec_registry::{
     SpecListItem, SpecPointer, SpecRevision,
 };
 pub use store::{open_pool, usage_db_path};
+pub mod chat_import;
+pub mod work_overview;
 pub use tokenizer::{
     count_file_tokens, count_tokens, token_cache_status, tokenize_text, tokenizer_available,
     truncate_utf8, warm_tokenizer, TokenCacheStatus, TokenizeResult, FILE_TOKEN_CACHE_CAPACITY,

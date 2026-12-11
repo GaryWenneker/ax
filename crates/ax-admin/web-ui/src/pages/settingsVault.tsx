@@ -8,6 +8,7 @@ import {
   type Question, type VaultFolder,
 } from '../vaultModel';
 import { Head, Problem, useAccess, type Ask } from './settingsAccess';
+import { Growing } from '../ui/InfiniteScroll';
 
 export const VAULT_SECTION = 'vault-folders';
 
@@ -65,10 +66,10 @@ export function VaultPanel() {
       {folders && (
         <>
           {folders.length === 0 ? <p className="stg-panel-about" data-testid="vault-empty">No folder is listed yet.</p> : (
-            <table className="stg-table" data-testid="vault-folders">
+            <Growing items={folders} what="folders">{(grown) => (<table className="stg-table" data-testid="vault-folders">
               <thead><tr><th scope="col">Folder</th><th scope="col">Path on the server</th><th scope="col">Import</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {folders.map((folder) => (
+                {grown.map((folder) => (
                   <tr key={folder.name}>
                     <th scope="row">{folder.name}</th>
                     <td><code className="stg-path">{folder.path}</code>{!folder.exists && <> <Badge icon="warning" label="not found" tone="warn" /></>}</td>
@@ -96,7 +97,7 @@ export function VaultPanel() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table>)}</Growing>
           )}
           {result && <div className="stg-result" role="status" data-testid="vault-result"><strong>{result}</strong></div>}
 

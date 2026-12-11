@@ -9,6 +9,7 @@ import {
 } from '../usageModel';
 import Icon from '../ui/Icon';
 import ConfirmDialog from './ConfirmDialog';
+import { Growing } from '../ui/InfiniteScroll';
 
 // The parts of the Usage page that show the budget reset, this month's model use and savings advice.
 
@@ -89,8 +90,8 @@ export function MonthUsageBlock({ usage }: { usage: MonthUsage }) {
         </>
       )}
       {usage.models.length > 0 && (
-        <ul className="tool-bars usage-bars" aria-label="Cost per model">
-          {usage.models.map((m, index) => (
+        <Growing items={usage.models} what="models">{(grown) => (<ul className="tool-bars usage-bars" aria-label="Cost per model">
+          {grown.map((m, index) => (
             <li key={m.model} style={{ animationDelay: `${index * 30}ms` }}>
               <span className="tool-bar">
                 <span className="tool-bar-name mono">{m.model}</span>
@@ -100,7 +101,7 @@ export function MonthUsageBlock({ usage }: { usage: MonthUsage }) {
               </span>
             </li>
           ))}
-        </ul>
+        </ul>)}</Growing>
       )}
       {usage.sessionsMerged > 0 && <p className="hint">Includes {usage.sessionsMerged.toLocaleString()} imported {usage.sessionsMerged === 1 ? 'session' : 'sessions'} without priced calls of their own.</p>}
     </div>
@@ -167,8 +168,8 @@ export function TranscriptSources({ status, when }: { status: ImportStatus; when
       {status.state === 'failed' && <p className="usage-warn" role="alert">The last import failed: {status.error || 'no reason given'}</p>}
       {status.state === 'running' && <p className="hint" role="status">Reading the transcripts. This card reloads when it is done.</p>}
       {status.sources.length > 0 && (
-        <ul className="usage-source-list">
-          {status.sources.map((source) => (
+        <Growing items={status.sources} what="sources">{(grown) => (<ul className="usage-source-list">
+          {grown.map((source) => (
             <li key={`${source.agent}:${source.dir}`}>
               <Icon name={source.exists && source.transcripts > 0 ? 'pass' : 'warning'} className={source.exists && source.transcripts > 0 ? 'ok-text' : ''} />
               <span>
@@ -177,7 +178,7 @@ export function TranscriptSources({ status, when }: { status: ImportStatus; when
               </span>
             </li>
           ))}
-        </ul>
+        </ul>)}</Growing>
       )}
       <p className="hint">
         {status.at !== null ? `Last read ${when(status.at)}. ` : status.state === 'running' ? '' : 'Not read yet. '}

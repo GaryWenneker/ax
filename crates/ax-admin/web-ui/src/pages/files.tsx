@@ -14,6 +14,7 @@ import Icon from '../ui/Icon';
 import { useFirstRow } from '../useFirstRow';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/environment.css';
+import { Growing } from '../ui/InfiniteScroll';
 
 /** The height of one tree row until the first one is measured (its CSS min-height). */
 const ROW_HEIGHT = 30;
@@ -278,8 +279,8 @@ export function FilesPage() {
           )}
           <PageCard title="By language" description="Files per language. Choose one to show only those.">
             {languages.length === 0 ? <PageEmpty title="Nothing yet" /> : (
-              <ul className="env-lang-bars">
-                {languages.slice(0, 14).map((l, index) => {
+              <Growing items={languages} what="languages" step={14}>{(grown) => (<ul className="env-lang-bars">
+                {grown.map((l, index) => {
                   const max = languages[0]?.files ?? 1;
                   return (
                     <li key={l.language} style={{ animationDelay: `${index * 30}ms` }}>
@@ -292,7 +293,7 @@ export function FilesPage() {
                     </li>
                   );
                 })}
-              </ul>
+              </ul>)}</Growing>
             )}
           </PageCard>
         </div>
@@ -337,15 +338,15 @@ function FileDetail({ file, onClose, onFolder }: { file: IndexedFile; onClose: (
       {file.issues.length > 0 && (
         <div className="env-file-section">
           <h3 className="env-subtitle">Parser problems</h3>
-          <ul className="env-issues">
-            {file.issues.map((issue, index) => (
+          <Growing items={file.issues} what="problems">{(grown) => (<ul className="env-issues">
+            {grown.map((issue, index) => (
               <li key={`${issue.message}-${index}`} className={`env-issue env-issue--${issue.severity === 'warning' ? 'warn' : 'danger'}`}>
                 <Icon name={issue.severity === 'warning' ? 'warning' : 'error'} />
                 <span className="env-issue-text">{issue.message}</span>
                 {issue.line !== null && <span className="mono hint">line {issue.line}{issue.column !== null ? `:${issue.column}` : ''}</span>}
               </li>
             ))}
-          </ul>
+          </ul>)}</Growing>
         </div>
       )}
 
@@ -356,8 +357,8 @@ function FileDetail({ file, onClose, onFolder }: { file: IndexedFile; onClose: (
         ) : symbols.length === 0 ? (
           <p className="hint">No public symbols. Private ones are still indexed and can be found in symbol search.</p>
         ) : (
-          <ul className="env-symbols">
-            {symbols.map((s, index) => (
+          <Growing items={symbols} what="symbols">{(grown) => (<ul className="env-symbols">
+            {grown.map((s, index) => (
               <li key={`${s.qualifiedName || s.name}-${s.line ?? index}`} style={{ animationDelay: `${Math.min(index, 20) * 20}ms` }}>
                 <button type="button" className="env-symbol" onClick={() => nav.go('code-symbol', s.qualifiedName || s.name)} title={s.signature || s.qualifiedName || s.name}>
                   <span className="env-symbol-kind mono">{s.kind || 'symbol'}</span>
@@ -367,7 +368,7 @@ function FileDetail({ file, onClose, onFolder }: { file: IndexedFile; onClose: (
                 </button>
               </li>
             ))}
-          </ul>
+          </ul>)}</Growing>
         )}
       </div>
     </PageCard>

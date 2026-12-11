@@ -271,15 +271,25 @@ enum Commands {
     /// When did I change X: dated agent turns and git commits for a file, symbol, or topic
     History {
         query: Option<String>,
-        #[arg(long, help = "Only entries on or after this date (YYYY-MM-DD)")]
+        #[arg(
+            long,
+            help = "Only entries from this date (YYYY-MM-DD) or period (\"last week\", \"gisteren\", \"last 3 days\")"
+        )]
         since: Option<String>,
-        #[arg(long, help = "Only entries on or before this date (YYYY-MM-DD)")]
+        #[arg(long, help = "Only entries up to this date (YYYY-MM-DD) or period")]
         until: Option<String>,
         #[arg(
             long,
             help = "Search the requests and answers of every session instead of turns and commits"
         )]
         conversations: bool,
+        #[arg(long, help = "Every project and folder, not only this one")]
+        all: bool,
+        #[arg(
+            long,
+            help = "Import Claude Code chats (~/.claude/projects) into the history first; with --since only those changed since then"
+        )]
+        import_chats: bool,
         #[arg(
             long,
             requires = "conversations",
@@ -2291,6 +2301,11 @@ enum PolicyCommands {
         #[command(subcommand)]
         action: PolicyShareCommands,
     },
+    /// Who besides the owners may change global rules and skills (owner only)
+    Managers {
+        #[command(subcommand)]
+        action: PolicyManagersCommands,
+    },
     /// Enable a rule, skill or agent (matcher/preflight include a rule or skill; an agent is written to the IDE folder)
     Enable {
         /// Rule id, skill name or agent name (`agent:<name>` when a rule or skill shares it)
@@ -2433,6 +2448,36 @@ enum PolicyPackCommands {
         rules: Option<String>,
         #[arg(long, help = "Comma-separated skill names")]
         skills: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PolicyManagersCommands {
+    /// List the owners, the appointed global policy managers and who could be appointed
+    List {
+        #[arg(long)]
+        json: bool,
+        /// global.db to use (default ~/.ax/global.db or AX_GLOBAL_DB)
+        #[arg(long, hide = true)]
+        db: Option<std::path::PathBuf>,
+    },
+    /// Appoint a team member as global policy manager
+    Grant {
+        /// Team member id
+        member: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, hide = true)]
+        db: Option<std::path::PathBuf>,
+    },
+    /// Revoke a global policy manager
+    Revoke {
+        /// Team member id
+        member: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, hide = true)]
+        db: Option<std::path::PathBuf>,
     },
 }
 
@@ -2849,6 +2894,8 @@ async fn async_main() {
             since,
             until,
             conversations,
+            all,
+            import_chats,
             session,
             kind,
             limit,
@@ -2862,6 +2909,8 @@ async fn async_main() {
                 conversations,
                 session,
                 kind,
+                all,
+                import_chats,
             };
             commands::memory::run_history(query, range, limit, id, depth, json).await
         }
@@ -3499,6 +3548,19 @@ async fn async_main() {
                     json,
                 } => commands::policy_share::run_sync(path, pull, push, json).await,
             },
+            PolicyCommands::Managers { action } => match action {
+                PolicyManagersCommands::List { json, db } => {
+                    commands::policy_managers::run_list(json, db.as_deref()).await
+                }
+                PolicyManagersCommands::Grant { member, json, db } => {
+                    commands::policy_managers::run_change(&member, true, json, db.as_deref())
+                        .await
+                }
+                PolicyManagersCommands::Revoke { member, json, db } => {
+                    commands::policy_managers::run_change(&member, false, json, db.as_deref())
+                        .await
+                }
+            },
             PolicyCommands::Enable { id, path } => commands::policy::run_enable(path, id).await,
             PolicyCommands::Disable { id, path } => commands::policy::run_disable(path, id).await,
             PolicyCommands::History { path, json } => {
@@ -3850,7 +3912,13 @@ async fn async_main() {
                 t.record_usage("cli_command", &name, result.is_ok(), None);
                 t.persist_sync();
             }
-            ax_telemetry::flush_global(ax_telemetry::DEFAULT_FLUSH_TIMEOUT_MS).await;
+            // Sending waits on the network: a command does it at most every
+            // quarter of an hour, so it never makes a command slow.
+            ax_telemetry::flush_global_if_due(
+                ax_telemetry::DEFAULT_FLUSH_TIMEOUT_MS,
+                ax_telemetry::CLI_FLUSH_EVERY_MS,
+            )
+            .await;
             // Transport-agnostic activity: one central recorder for every CLI command.
             // Skips hooks (cmd_name is None for those). The session is the CLI
             // binding (`--session`, AX_SESSION, current CLI session), else AX_SESSION.

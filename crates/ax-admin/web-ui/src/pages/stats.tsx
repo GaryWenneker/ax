@@ -10,6 +10,7 @@ import CountUp from '../ui/CountUp';
 import Icon from '../ui/Icon';
 import { PageCard, PageEmpty, PageHero, PageShell, Skeleton } from '../ui/Layout';
 import '../styles/pages/environment.css';
+import { Growing, useGrowing } from '../ui/InfiniteScroll';
 
 const NO_ARGS = {};
 
@@ -73,23 +74,25 @@ export function Donut({ rows, total, label, slotOf }: { rows: readonly Row[]; to
 
 /** Horizontal bars that grow in, one per row. */
 export function KindBars({ rows, unit, limit = 12 }: { rows: readonly Row[]; unit: string; limit?: number }) {
-  const shown = rows.slice(0, limit);
-  const max = Math.max(1, ...shown.map((row) => row.value));
+  const grow = useGrowing(rows, 'kinds', limit);
+  const max = Math.max(1, ...grow.grown.map((row) => row.value));
   const total = rows.reduce((sum, row) => sum + row.value, 0);
   return (
-    <ul className="env-bars">
-      {shown.map((row, index) => (
-        <li key={row.label} className="env-bar-row" style={{ animationDelay: `${index * 35}ms` }}>
-          <span className="env-bar-label mono">{row.label}</span>
-          <span className="env-bar-track" aria-hidden="true">
-            <span className="env-bar-fill" style={{ width: `${Math.max(1.5, (row.value / max) * 100)}%`, animationDelay: `${120 + index * 35}ms` }} />
-          </span>
-          <span className="env-bar-value num" title={`${row.value.toLocaleString()} ${unit}`}>{compact(row.value)}</span>
-          <span className="env-bar-share num">{Math.round(percent(row.value, total))}%</span>
-        </li>
-      ))}
-      {rows.length > shown.length && <li className="hint env-bar-more">{rows.length - shown.length} more kinds</li>}
-    </ul>
+    <>
+      <ul className="env-bars">
+        {grow.grown.map((row, index) => (
+          <li key={row.label} className="env-bar-row" style={{ animationDelay: `${(index % limit) * 35}ms` }}>
+            <span className="env-bar-label mono">{row.label}</span>
+            <span className="env-bar-track" aria-hidden="true">
+              <span className="env-bar-fill" style={{ width: `${Math.max(1.5, (row.value / max) * 100)}%`, animationDelay: `${120 + (index % limit) * 35}ms` }} />
+            </span>
+            <span className="env-bar-value num" title={`${row.value.toLocaleString()} ${unit}`}>{compact(row.value)}</span>
+            <span className="env-bar-share num">{Math.round(percent(row.value, total))}%</span>
+          </li>
+        ))}
+      </ul>
+      {grow.end}
+    </>
   );
 }
 
@@ -195,6 +198,7 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
                 <div className="card-body env-donut-body">
                   <Donut rows={languages} total={languageTotal} label="files" slotOf={(row) => (row.label === 'other' ? -1 : languageSlot(row.label))} />
                   <ul className="env-legend">
+                    {/* fixed-list: the legend of the chart beside it */}
                     {languages.map((row, index) => (
                       <li key={row.label} style={{ animationDelay: `${index * 40}ms` }}>
                         <span className={`env-swatch ${slotClass(row.label === 'other' ? -1 : languageSlot(row.label))}`} aria-hidden="true" />
@@ -226,9 +230,9 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
                 {stats.docs.length > 0 && (
                   <div className="env-docs">
                     <span className="env-subtitle">Documents by type</span>
-                    <ul className="chip-list">
-                      {stats.docs.slice(0, 12).map((row) => <li key={row.label}><span className="chip mono">.{row.label} <span className="num env-chip-count">{row.value}</span></span></li>)}
-                    </ul>
+                    <Growing items={stats.docs} what="types" step={12}>{(grown) => (<ul className="chip-list">
+                      {grown.map((row) => <li key={row.label}><span className="chip mono">.{row.label} <span className="num env-chip-count">{row.value}</span></span></li>)}
+                    </ul>)}</Growing>
                   </div>
                 )}
               </div>
@@ -247,6 +251,7 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
                     ))}
                   </div>
                   <ul className="env-legend env-legend--compact">
+                    {/* fixed-list: the legend of the chart beside it */}
                     {stats.edgeKinds.map((row, index) => (
                       <li key={row.label}>
                         <span className={`env-swatch ${slotClass(index)}`} aria-hidden="true" />
@@ -311,15 +316,15 @@ export function StatsPage({ tools }: { tools: readonly Tool[] }) {
 
             {stats.pending.length > 0 && (
               <PageCard className="env-span-2" title="Waiting to be indexed" description="Files the watcher saw change and has not indexed yet.">
-                <ul className="env-pending">
-                  {stats.pending.slice(0, 50).map((p) => (
+                <Growing items={stats.pending} what="files">{(grown) => (<ul className="env-pending">
+                  {grown.map((p) => (
                     <li key={p.path}>
                       <span className={`env-pending-dot${p.indexing ? ' env-pending-dot--on' : ''}`} aria-hidden="true" />
                       <span className="mono env-pending-path">{p.path}</span>
                       <span className="hint">{p.indexing ? 'indexing' : p.lastSeenMs ? `changed ${ago(p.lastSeenMs, now)}` : 'waiting'}</span>
                     </li>
                   ))}
-                </ul>
+                </ul>)}</Growing>
               </PageCard>
             )}
           </div>

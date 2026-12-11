@@ -22,6 +22,7 @@ import { failureOf, staleNote, stateOf } from '../viewState';
 import { SAVE_WAIT, StartDialog, WorkflowEditor } from './orchestrationEditors';
 import { WorkflowRunView } from './workflowRunView';
 import { shownWorkflow, type Problem } from '../workflowDesign';
+import { Growing } from '../ui/InfiniteScroll';
 
 const TOOL = 'ax_orchestration';
 
@@ -163,7 +164,7 @@ export function UnplannedNote({ unplanned }: { unplanned: readonly Unplanned[] }
   return (
     <div className="orch-degraded" role="status" data-field="unplanned">
       <p>{unplanned.length === 1 ? 'One enabled schedule has no times listed here:' : `${unplanned.length} enabled schedules have no times listed here:`}</p>
-      <ul>{unplanned.map((u) => <li key={u.scheduleId}>{unplannedText(u)}</li>)}</ul>
+      <Growing items={unplanned} what="schedules">{(grown) => (<ul>{grown.map((u) => <li key={u.scheduleId}>{unplannedText(u)}</li>)}</ul>)}</Growing>
     </div>
   );
 }
@@ -252,6 +253,7 @@ export function OverviewPage() {
               <PageCard title="Can runs execute?" description="Runs execute only when the module is on, the orchestration service runs, a vendor runtime is found and the kill switch is off."
                 actions={<KillSwitch on={view.killSwitch} />}>
                 <ul className="orch-ready">
+                  {/* fixed-list: the readiness checks, a fixed set */}
                   {view.readiness.map((item) => (
                     <li key={item.field} data-field={item.field}>
                       <Badge icon={item.ok ? 'check' : 'warning'} label={item.label} tone={item.ok ? 'ok' : 'warn'} />
@@ -263,6 +265,7 @@ export function OverviewPage() {
               {health && (
                 <PageCard title="Health" description="The health model (SPEC-11): the service lease and its heartbeats, the runtimes, the database and the queue, each from the server's own evidence.">
                   <ul className="orch-ready" data-testid="orch-health">
+                    {/* fixed-list: the parts of the health model, a fixed set */}
                     {health.map((row) => (
                       <li key={row.field} data-field={row.field}>
                         <Badge icon={row.ok ? 'check' : 'warning'} label={row.label} tone={row.ok ? 'ok' : 'warn'} />
@@ -393,9 +396,9 @@ export function RunDetail({ id }: { id: string }) {
                 confirm={{ title: `Replay run ${short(id)}?`, message: 'A new run starts with the context this run had, without push or deployment permission. A model may still answer differently.', confirmLabel: 'Replay' }} />
             </p>
           )}
-          <ol className="orch-times">
-            {view.events.map((event) => <li key={String(event.seq)}>{when(typeof event.at === 'number' ? event.at : null)}: {String(event.to).replace(/_/g, ' ')}{event.message ? ` (${String(event.message)})` : ''}</li>)}
-          </ol>
+          <Growing items={view.events} what="events">{(grown) => (<ol className="orch-times">
+            {grown.map((event) => <li key={String(event.seq)}>{when(typeof event.at === 'number' ? event.at : null)}: {String(event.to).replace(/_/g, ' ')}{event.message ? ` (${String(event.message)})` : ''}</li>)}
+          </ol>)}</Growing>
           <pre className="orch-log" aria-label="Output">{view.lines.length === 0 ? 'No output.' : view.lines.map((line) => line.text).join('\n')}</pre>
         </>
       )}
@@ -824,6 +827,7 @@ function LimitEditor({ editing, onDone }: { editing: ScopedLimit | null; onDone:
           <span className="admin-field-hint">{field.hint}</span>
         </label>
       ))}
+      {/* fixed-list: the problems of the form being filled in */}
       {problems.length > 0 && <ul className="orch-problems" role="alert">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>}
       <div className="admin-actions">
         <button type="submit" className="btn btn-sm" disabled={!body || once.busy}>{editing ? 'Save limit' : 'Add limit'}</button>
@@ -1016,6 +1020,7 @@ export function VendorsPage() {
                     <section aria-label={`Capabilities of ${vendor.name}`}>
                       {vendor.notes && <p className="hint">{vendor.notes}</p>}
                       <ul className="orch-caps">
+                        {/* fixed-list: the capabilities of one runtime, a fixed set */}
                         {capabilities.map((capability) => (
                           <li key={capability}>
                             <span>{capabilityLabel(capability)}</span>
