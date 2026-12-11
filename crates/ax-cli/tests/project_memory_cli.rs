@@ -81,7 +81,12 @@ fn history_takes_the_new_filters_and_recall_takes_periods_in_words() {
         vec!["history", "last week", "--agent", "copilot"],
         vec!["history", "gisteren", "--folder", "nowhere-xyz"],
         vec!["history", "--since", "last 3 days", "--commit", "abc1234"],
-        vec!["history", "vorige week", "--from-session", "no-such-session"],
+        vec![
+            "history",
+            "vorige week",
+            "--from-session",
+            "no-such-session",
+        ],
         vec!["recall", "release", "--since", "vorige week"],
         vec![
             "recall",

@@ -3193,7 +3193,12 @@ fn rewrite_tool_list(
         });
         // Outside the local default catalog, but context tools remotely.
         // ax_graph feeds the admin's Architecture map (docs/specs/architecture-restore).
-        for name in ["ax_memory_manage", "ax_project_memory", "ax_agents", "ax_graph"] {
+        for name in [
+            "ax_memory_manage",
+            "ax_project_memory",
+            "ax_agents",
+            "ax_graph",
+        ] {
             if tool_permitted(name, &Value::Null, write)
                 && client_tool_permitted(client, name, &Value::Null)
                 && !tools.iter().any(|t| t["name"] == name)

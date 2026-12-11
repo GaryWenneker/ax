@@ -142,6 +142,17 @@ pub async fn search(
     query: &str,
     limit: usize,
 ) -> Result<Option<(&'static ModelSpec, Vec<Hit>)>, String> {
+    search_with(pool, query, limit, true).await
+}
+
+/// `search`; with `near_best` false every hit above the model's floor is kept,
+/// so a later filter (a period) still finds the best hits that pass it.
+async fn search_with(
+    pool: &SqlitePool,
+    query: &str,
+    limit: usize,
+    near_best: bool,
+) -> Result<Option<(&'static ModelSpec, Vec<Hit>)>, String> {
     let Some(spec) = search_active() else {
         return Ok(None);
     };
@@ -153,7 +164,7 @@ pub async fn search(
     let q = tokio::task::spawn_blocking(move || embed_query(spec, &query))
         .await
         .map_err(|e| format!("embedding task failed: {e}"))??;
-    Ok(Some((spec, rank(pool, spec, &q, limit).await?)))
+    Ok(Some((spec, rank(pool, spec, &q, limit, near_best).await?)))
 }
 
 async fn rank(
@@ -161,6 +172,7 @@ async fn rank(
     spec: &ModelSpec,
     q: &[f32],
     limit: usize,
+    near_best: bool,
 ) -> Result<Vec<Hit>, String> {
     let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT e.entity_id, e.embedding FROM neural_embedding e
@@ -188,6 +200,11 @@ async fn rank(
             });
         }
     }
+    if !near_best {
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        hits.truncate(limit);
+        return Ok(hits);
+    }
     Ok(select(hits, limit))
 }
 
@@ -202,7 +219,8 @@ fn select(mut hits: Vec<Hit>, limit: usize) -> Vec<Hit> {
 
 /// Adds semantic hits to a free-text recall and orders the result by reciprocal-rank
 /// fusion of the lexical order and the semantic order. Does nothing when semantic search
-/// is off, for an id or cue lookup, a backup search or a filtered listing.
+/// is off, and for an id or cue lookup or a backup search. A filter keeps the hits
+/// that pass it.
 pub async fn fuse_recall(
     pool: &SqlitePool,
     request: &SearchRequest,
@@ -214,11 +232,18 @@ pub async fn fuse_recall(
         || request.id.as_deref().is_some_and(|s| !s.is_empty())
         || request.cue.as_deref().is_some_and(|s| !s.is_empty())
         || request.depth == ax_memory::Depth::Backup
-        || *filter != MemoryFilter::default()
     {
         return;
     }
-    let hits = match search(pool, &request.query, limit.max(5)).await {
+    // A filter (period, session, kind, file) keeps only the semantic hits that
+    // pass it, the same filter the word search applied: rank more of them first.
+    let filtered = *filter != MemoryFilter::default();
+    let wanted = if filtered {
+        (limit * 10).clamp(50, 400)
+    } else {
+        limit.max(5)
+    };
+    let hits = match search_with(pool, &request.query, wanted, !filtered).await {
         Ok(Some((_, hits))) => hits,
         Ok(None) => return,
         Err(error) => {
@@ -241,6 +266,24 @@ pub async fn fuse_recall(
                 why: None,
             });
         }
+    }
+    let mut hits = hits;
+    if filtered && !extra.is_empty() {
+        if let Err(error) = ax_memory::store::apply_memory_filter(pool, &mut extra, filter).await {
+            tracing_note(&error.to_string());
+            return;
+        }
+        // Only hits close to the best one that passed the filter.
+        let kept: Vec<Hit> = hits
+            .iter()
+            .filter(|h| {
+                extra.iter().any(|m| m.memory.id == h.id)
+                    || matches.iter().any(|m| m.memory.id == h.id)
+            })
+            .cloned()
+            .collect();
+        hits = select(kept, limit.max(5));
+        extra.retain(|m| hits.iter().any(|h| h.id == m.memory.id));
     }
     let lexical = matches.len();
     matches.extend(extra);
