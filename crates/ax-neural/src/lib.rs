@@ -31,6 +31,7 @@ pub mod rank;
 pub mod recovery;
 pub mod rss;
 pub mod runtime;
+pub mod semantic;
 pub mod share;
 #[cfg(test)]
 mod speed;

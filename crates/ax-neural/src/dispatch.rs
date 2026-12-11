@@ -114,6 +114,7 @@ pub async fn handle(
             // even when that computation failed and was not cached.
             let admitted = crate::bakeoff::challenger_admitted_async().await;
             let mut value = status_report_with(root, admitted);
+            value["semanticSearch"] = crate::semantic::status_json();
             if let Some(pool) = pool {
                 add_measured(&mut value, pool, &project_id(root)).await;
             }
@@ -138,6 +139,30 @@ pub async fn handle(
                 }));
             };
             let query = args.get("query").and_then(|v| v.as_str());
+            // A model turned on with `ax model use` ranks memories by meaning.
+            if let Some(text) = query.filter(|q| !q.trim().is_empty()) {
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10)
+                    .min(50) as usize;
+                if let Some((spec, hits)) =
+                    crate::semantic::memory::search(pool, text, limit).await?
+                {
+                    return Ok(json!({
+                        "enabled": true,
+                        "semantic": true,
+                        "model": spec.id,
+                        "hits": hits.iter().map(|h| json!({
+                            "entityKind": crate::semantic::memory::ENTITY_KIND,
+                            "entityId": h.id,
+                            "modelId": spec.id,
+                            "score": h.score,
+                        })).collect::<Vec<_>>(),
+                        "scannedMemoryColumn": false
+                    }));
+                }
+            }
             let model_id = args
                 .get("modelId")
                 .or_else(|| args.get("model_id"))
