@@ -1,0 +1,34 @@
+/* History: a period, day by day, or a topic's turns, commits and chats. */
+.history-filters { display: flex; flex-direction: column; gap: var(--space-3, 12px); }
+.history-periods { display: flex; flex-wrap: wrap; gap: 4px; }
+.history-periods .segmented-item { border: 1px solid var(--border, #333); border-radius: 999px; padding: 4px 12px; background: transparent; color: inherit; cursor: pointer; }
+.history-periods .segmented-item[aria-checked='true'] { background: var(--accent, #4c8dff); border-color: var(--accent, #4c8dff); color: var(--accent-contrast, #fff); }
+.history-dates { display: flex; gap: 12px; flex-wrap: wrap; }
+.history-dates label { display: flex; gap: 6px; align-items: center; }
+.history-more { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.history-more input, .history-dates input { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border, #333); background: var(--surface-2, transparent); color: inherit; }
+.history-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.history-days { display: flex; flex-direction: column; gap: var(--space-3, 12px); }
+.history-chat { border-top: 1px solid var(--border, #333); padding: 8px 0; }
+.history-chat summary { display: flex; gap: 8px; align-items: center; cursor: pointer; flex-wrap: wrap; }
+.history-chat-title { font-weight: 600; flex: 1 1 320px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-turns, .history-hits, .history-commits { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.history-turns li, .history-hits li { display: grid; grid-template-columns: auto 1fr; gap: 10px; }
+.history-hits li { grid-template-columns: auto auto 1fr; }
+.history-turns time, .history-hits time, .history-commits time { color: var(--text-muted, #888); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.history-request { margin: 0; }
+.history-answer { margin: 2px 0 0; color: var(--text-muted, #999); }
+.history-session { margin: 6px 0 0; }
+.history-commits li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.history-commits code { font-size: 0.85em; }
+.history-recall { margin-top: 12px; max-height: 480px; overflow: auto; white-space: pre-wrap; }
+/* Project memory */
+.notes-editor { display: flex; flex-direction: column; gap: 10px; }
+.notes-editor label { display: flex; flex-direction: column; gap: 4px; font-weight: 500; }
+.notes-editor input, .notes-editor textarea { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border, #333); background: var(--surface-2, transparent); color: inherit; font: inherit; }
+.notes-editor textarea { font-family: var(--font-mono, ui-monospace, monospace); }
+.notes-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.notes-list > li { display: grid; grid-template-columns: minmax(160px, auto) 1fr auto auto; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border, #333); }
+.notes-list > li > .notes-body, .notes-list > li > .page-empty { grid-column: 1 / -1; }
+.notes-topic { background: none; border: 0; color: inherit; cursor: pointer; display: flex; gap: 6px; align-items: center; padding: 0; text-align: left; }
+.notes-buttons { display: flex; gap: 4px; }

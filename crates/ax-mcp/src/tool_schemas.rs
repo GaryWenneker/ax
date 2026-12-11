@@ -307,6 +307,20 @@ pub(crate) fn extra_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "ax_project_memory",
+            "description": "Project memory: a short index and one Markdown note per topic in .agents/memory/ of the project, shared through git. Every ax_preflight shows the index and the notes the prompt is about, within a budget, and names the notes left out. list: the index. get: one note. preflight: what a prompt would get. set: write a note (topic, body, description). append: add a dated line (decisions land here). delete: remove a note. CLI: ax notes",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "get", "preflight", "set", "append", "delete"] },
+                    "topic": { "type": "string", "description": "The note's topic, for example release-flow" },
+                    "body": { "type": "string", "description": "set: the whole note; append: the line to add" },
+                    "description": { "type": "string", "description": "set/append: one line for the index" },
+                    "prompt": { "type": "string", "description": "preflight: the prompt to show the block for" }
+                }
+            }
+        }),
+        json!({
             "name": "ax_memory_manage",
             "description": "Browse and maintain this project's memories. list: newest first with a one-line summary (no bodies), filtered by kind, scope, text (title, body or tags), fromSession and enabled; it also returns kinds, the number of matches per kind. get: one memory with its body. cleanup: suggestions only, the memories not consulted by a search, recall or pre-flight for idleDays (default 180), longest first, with their uses; nothing is removed. update (title, body, tags, kind), set_enabled and forget change it; forget removes it for good. The change shows in the next ax_recall.",
             "inputSchema": {
@@ -594,6 +608,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "triggers": { "type": "array", "items": { "type": "string" }, "description": "Exact cue names. CLI: --trigger NAME. The reply includes suggested_triggers; those names are not stored unless you pass them." },
                     "action": { "type": "string", "enum": ["confirm", "useful", "wrong", "purge"], "description": "Acts on the memory named by id instead of storing one. confirm enables a candidate long-term memory (CLI: ax remember --confirm ID); useful and wrong record feedback; purge deletes the memory permanently." },
                     "id": { "type": "string", "description": "Memory id the action applies to" },
+                    "topic": { "type": "string", "description": "Also add the title to this ax_project_memory note" },
                     "operationId": { "type": "string", "description": "Idempotency key, also the memory id (CLI: --operation-id). Retrying with the same id stores nothing new; an offline copy with this event_id is recognised as already imported." }
                 }
             }
@@ -635,19 +650,24 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_history",
-            "description": "When did I change X? Dated agent turns and git commits for a file, symbol, or topic, newest first. depth=archive adds old graph changes, logs, and demoted turns; preflight does not contain those. id gives one turn in full. conversations=true searches every session's requests and answers.",
+            "description": "When did I change X, or what was done in a period? Dated turns, chats and commits, newest first. depth=archive adds old graph changes and logs. id: one turn in full. conversations=true: every session's requests and answers.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "File path, symbol name, or topic" },
-                    "since": { "type": "string", "description": "YYYY-MM-DD" },
-                    "until": { "type": "string", "description": "YYYY-MM-DD" },
+                    "since": { "type": "string", "description": "YYYY-MM-DD or period (last week, gisteren)" },
+                    "until": { "type": "string" },
                     "conversations": { "type": "boolean" },
                     "fromSession": { "type": "string" },
                     "kind": { "type": "string", "description": "user, assistant" },
                     "limit": { "type": "number" },
                     "id": { "type": "string", "description": "Turn id" },
-                    "depth": { "type": "string", "enum": ["hot", "archive", "backup"] }
+                    "depth": { "type": "string", "enum": ["hot", "archive", "backup"] },
+                    "agent": { "type": "string" },
+                    "fromSession": { "type": "string" },
+                    "folder": { "type": "string", "description": "Path text" },
+                    "commit": { "type": "string", "description": "Hash or subject text" },
+                    "allProjects": { "type": "boolean" }
                 }
             }
         }),
@@ -678,7 +698,10 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "depth": { "type": "string", "enum": ["hot", "archive", "backup"], "description": "hot skips the archive. archive is only the archive. backup searches snapshots. CLI: --depth" },
                     "limit": { "type": "number" },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Open files that boost a memory naming them" },
-                    "countText": { "type": "string", "description": "Not a search: counts memories holding this exact text" }
+                    "countText": { "type": "string", "description": "Not a search: counts memories holding this exact text" },
+                    "since": { "type": "string", "description": "Date or period" },
+                    "until": { "type": "string" },
+                    "fromSession": { "type": "string" }
                 }
             }
         }),

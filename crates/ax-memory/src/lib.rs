@@ -25,6 +25,7 @@ pub mod lexicon;
 pub mod offline;
 pub mod pagerank;
 pub mod pmi;
+pub mod project_notes;
 pub mod prospective;
 pub mod provenance;
 pub mod scope;

@@ -118,6 +118,7 @@ impl ToolHandler {
             "ax_seeding" => seeding_tool(ax, params).await,
             "ax_agents" => agents(ax, params).await,
             "ax_memory_manage" => memory_manage(ax, params).await,
+            "ax_project_memory" => project_memory_tool(ax, params),
             "ax_sessions" => sessions_tool(ax, params).await,
             "ax_delivery" => crate::delivery_tool::tool(ax, params).await,
             "ax_specs" => specs_tool(ax, params).await,
@@ -1762,6 +1763,19 @@ async fn preflight_as(
         .await;
         stages.lap("session_context");
 
+        let notes = ax_memory::project_notes::preflight_block(
+            ax.project_root(),
+            params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            ax_memory::project_notes::PREFLIGHT_BUDGET_CHARS,
+        );
+        if !notes.is_empty() {
+            if !inject.is_empty() {
+                inject.push('\n');
+            }
+            inject.push_str(&ax_section("project_memory", &notes));
+        }
+        stages.lap("project_memory");
+
         let spec_text =
             ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat_of(&params))
                 .await;
@@ -2888,6 +2902,42 @@ async fn spec_approve(ax: &mut Ax, mut params: Value) -> Result<Value, String> {
 }
 
 async fn remember(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    let stored = remember_inner(ax, &params).await?;
+    note_decision(ax.project_root(), &params, stored)
+}
+
+/// A decision stored with a `topic` also lands in that project memory note,
+/// as a dated line, so the next chat starts with it.
+fn note_decision(root: &Path, params: &Value, mut stored: Value) -> Result<Value, String> {
+    let Some(topic) = params
+        .get("topic")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+    else {
+        return Ok(stored);
+    };
+    if params.get("action").is_some() {
+        return Ok(stored);
+    }
+    let body = params.get("body").and_then(Value::as_str).unwrap_or("");
+    let title = params.get("title").and_then(Value::as_str).unwrap_or("");
+    let line = if title.is_empty() {
+        body.lines().next().unwrap_or("").to_string()
+    } else {
+        title.to_string()
+    };
+    if line.trim().is_empty() {
+        return Ok(stored);
+    }
+    let note = ax_memory::project_notes::append(root, topic, &line, "")?;
+    if let Some(obj) = stored.as_object_mut() {
+        obj.insert("projectMemory".into(), json!(note.topic));
+    }
+    Ok(stored)
+}
+
+async fn remember_inner(ax: &mut Ax, params: &Value) -> Result<Value, String> {
+    let params = params.clone();
     if params.get("action").and_then(Value::as_str) == Some("confirm") {
         let id = params
             .get("id")
@@ -3193,6 +3243,11 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                 .map(|n| n as usize),
             archive: depth == ax_memory::Depth::Archive,
             now_ms: now,
+            agent: text_param("agent"),
+            // `session` names the caller's own chat on the remote server.
+            session: text_param("fromSession"),
+            folder: text_param("folder"),
+            commit: text_param("commit"),
         };
         let answer =
             ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;
@@ -4541,6 +4596,106 @@ const MEMORY_FILTER_MAX_CHARS: usize = 200;
 
 /// `ax_memory_manage` actions that change a memory. The rest only read.
 pub const MEMORY_MANAGE_WRITE_ACTIONS: &[&str] = &["update", "set_enabled", "forget"];
+/// `ax_project_memory` actions that change a note.
+pub const PROJECT_MEMORY_WRITE_ACTIONS: &[&str] = &["set", "append", "delete"];
+
+/// Project memory (`.agents/memory/`): the index and one note per topic that
+/// every preflight reads. list, get, preflight (what a prompt would get), set,
+/// append (a dated line), delete.
+fn project_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    project_memory_call(ax.project_root(), &params)
+}
+
+/// `ax_project_memory` for the project at `root`; `ax notes` gives the same answers.
+pub fn project_memory_call(root: &Path, params: &Value) -> Result<Value, String> {
+    use ax_memory::project_notes as notes;
+    let root = root.to_path_buf();
+    let text = |key: &str| {
+        params
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let topic = text("topic");
+    let need_topic = || {
+        if topic.trim().is_empty() {
+            Err("give topic".to_string())
+        } else {
+            Ok(())
+        }
+    };
+    match params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+    {
+        "list" => {
+            let all = notes::list(&root);
+            let listing = if all.is_empty() {
+                format!(
+                    "No project memory yet. Add a note with action=set; it is kept in {}/.",
+                    notes::NOTES_DIR
+                )
+            } else {
+                notes::index_text(&all)
+            };
+            Ok(json!({
+                "text": listing,
+                "folder": notes::notes_dir(&root).display().to_string(),
+                "budgetChars": notes::PREFLIGHT_BUDGET_CHARS,
+                "count": all.len(),
+                "notes": all.iter().map(|n| json!({
+                    "topic": n.topic, "description": n.description, "updated": n.updated, "chars": n.chars,
+                })).collect::<Vec<_>>(),
+            }))
+        }
+        "get" => {
+            need_topic()?;
+            match notes::get(&root, &topic)? {
+                Some(note) => Ok(
+                    json!({ "text": format!("# {}\n{}\n\n{}", note.topic, note.description, note.body), "note": note }),
+                ),
+                None => Err(format!("No project memory note \"{topic}\".")),
+            }
+        }
+        "preflight" => {
+            let block =
+                notes::preflight_block(&root, &text("prompt"), notes::PREFLIGHT_BUDGET_CHARS);
+            Ok(
+                json!({ "text": if block.is_empty() { "No project memory yet.".to_string() } else { block.clone() }, "block": block, "budgetChars": notes::PREFLIGHT_BUDGET_CHARS }),
+            )
+        }
+        "set" => {
+            need_topic()?;
+            let note = notes::set(&root, &topic, &text("body"), &text("description"))?;
+            Ok(
+                json!({ "text": format!("Saved project memory note {} ({} characters).", note.topic, note.chars), "note": note }),
+            )
+        }
+        "append" => {
+            need_topic()?;
+            let line = text("body");
+            if line.trim().is_empty() {
+                return Err("give body: the line to add".into());
+            }
+            let note = notes::append(&root, &topic, &line, &text("description"))?;
+            Ok(
+                json!({ "text": format!("Added to project memory note {}.", note.topic), "note": note }),
+            )
+        }
+        "delete" => {
+            need_topic()?;
+            let gone = notes::delete(&root, &topic)?;
+            Ok(
+                json!({ "text": if gone { format!("Deleted project memory note {topic}.") } else { format!("No project memory note \"{topic}\".") }, "deleted": gone }),
+            )
+        }
+        other => Err(format!(
+            "unknown action {other}: list, get, preflight, set, append or delete"
+        )),
+    }
+}
 
 fn page_params(params: &Value) -> Result<(usize, usize), String> {
     let number = |key: &str, default: u64| -> Result<u64, String> {
@@ -6401,12 +6556,55 @@ fn memory_filter_from_params(params: &Value) -> ax_memory::MemoryFilter {
         file: text("file"),
         symbol: text("symbol"),
         kind: text("kind"),
-        since: params.get("since").and_then(Value::as_i64),
+        since: params
+            .get("since")
+            .and_then(Value::as_i64)
+            .or_else(|| period_ms(params.get("since"), true)),
         until: params
             .get("as_of")
             .and_then(Value::as_i64)
-            .or_else(|| params.get("until").and_then(Value::as_i64)),
+            .or_else(|| params.get("until").and_then(Value::as_i64))
+            .or_else(|| period_ms(params.get("until"), false))
+            // A named `since` without `until` means that period ("last week").
+            .or_else(|| {
+                params
+                    .get("until")
+                    .is_none()
+                    .then(|| period_end(params.get("since")))
+                    .flatten()
+            }),
     }
+}
+
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// A date (YYYY-MM-DD) or a named period in English or Dutch as Unix ms:
+/// its start for `since`, its end for `until`.
+fn period_ms(value: Option<&Value>, start: bool) -> Option<i64> {
+    let text = value?.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let now = wall_ms();
+    if start {
+        ax_memory::named_period(text, now).map(|(from, _)| from)
+    } else {
+        ax_memory::period_until(text, now)
+    }
+}
+
+/// The end of a named `since` period ("last week" ends last Sunday); a plain
+/// date has none.
+fn period_end(value: Option<&Value>) -> Option<i64> {
+    let text = value?.as_str()?.trim();
+    if text.is_empty() || ax_memory::parse_since(text).is_some() {
+        return None;
+    }
+    ax_memory::named_period(text, wall_ms()).map(|(_, end)| end)
 }
 
 /// One compact line for a node: `qualifiedName — file:start-end (Kind)`.

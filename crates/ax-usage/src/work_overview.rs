@@ -37,6 +37,9 @@ pub struct OverviewCommit {
     pub at_ms: i64,
     pub hash: String,
     pub subject: String,
+    /// The git folder the commit was read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 /// Commits an overview lists per day (the latest ones).
@@ -307,6 +310,7 @@ pub fn commits_in_period(
                 at_ms,
                 hash: hash.to_string(),
                 subject: subject.to_string(),
+                folder: Some(root.display().to_string()),
             })
         })
         .collect();
@@ -951,6 +955,33 @@ mod request_tests {
     }
 }
 
+/// The agent of each chat in `chats`, from the session registry.
+async fn session_agents(chats: &[ChatHit]) -> std::collections::HashMap<(String, String), String> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(pool) = crate::store::open_pool().await else {
+        return out;
+    };
+    for chat in chats {
+        let key = (chat.project.clone(), chat.session.clone());
+        if out.contains_key(&key) {
+            continue;
+        }
+        let agent: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT agent FROM ax_session WHERE project_id = ? AND session_id = ?",
+        )
+        .bind(&chat.project)
+        .bind(&chat.session)
+        .fetch_optional(&pool)
+        .await
+        .ok()
+        .flatten();
+        if let Some(Some(agent)) = agent {
+            out.insert(key, agent);
+        }
+    }
+    out
+}
+
 /// A history question as CLI and MCP take it.
 #[derive(Debug, Clone, Default)]
 pub struct HistoryAsk {
@@ -960,6 +991,70 @@ pub struct HistoryAsk {
     pub limit: Option<usize>,
     pub archive: bool,
     pub now_ms: i64,
+    /// Only this agent's chats (`claude`, `copilot`, `cursor`, ...).
+    pub agent: Option<String>,
+    /// Only this session or chat id.
+    pub session: Option<String>,
+    /// Only chats and commits of folders whose path holds this text.
+    pub folder: Option<String>,
+    /// Only commits whose hash starts with, or whose subject holds, this text.
+    pub commit: Option<String>,
+}
+
+impl HistoryAsk {
+    fn has_filters(&self) -> bool {
+        self.agent.is_some()
+            || self.session.is_some()
+            || self.folder.is_some()
+            || self.commit.is_some()
+    }
+
+    fn chat_matches(
+        &self,
+        project: &str,
+        session: &str,
+        agent: Option<&str>,
+        source_dir: Option<&str>,
+    ) -> bool {
+        let lower = |t: &str| t.to_lowercase();
+        if let Some(want) = &self.agent {
+            if !agent.is_some_and(|a| lower(a).contains(&lower(want))) {
+                return false;
+            }
+        }
+        if let Some(want) = &self.session {
+            if session != want {
+                return false;
+            }
+        }
+        if let Some(want) = &self.folder {
+            let want = lower(want);
+            if !lower(project).contains(&want)
+                && !source_dir.is_some_and(|d| lower(d).contains(&want))
+            {
+                return false;
+            }
+        }
+        // A commit filter asks about commits: chats are kept only without it.
+        self.commit.is_none() || self.agent.is_some() || self.session.is_some()
+    }
+
+    fn commit_matches(&self, commit: &OverviewCommit) -> bool {
+        if self.agent.is_some() || self.session.is_some() {
+            // Commits carry no agent or chat.
+            return self.commit.is_some() && self.commit_text_matches(commit);
+        }
+        self.commit.is_none() || self.commit_text_matches(commit)
+    }
+
+    fn commit_text_matches(&self, commit: &OverviewCommit) -> bool {
+        let Some(want) = &self.commit else {
+            return true;
+        };
+        let want = want.trim().to_lowercase();
+        commit.hash.to_lowercase().starts_with(&want)
+            || commit.subject.to_lowercase().contains(&want)
+    }
 }
 
 /// The answer to a history question: text, and the same as JSON.
@@ -990,10 +1085,32 @@ pub async fn answer_history(
             let value: serde_json::Value =
                 serde_json::from_str(&overview_text(None, since_ms, until_ms, limit, true).await?)
                     .map_err(|e| e.to_string())?;
-            let chats: Vec<OverviewChat> =
+            let mut value = value;
+            let mut chats: Vec<OverviewChat> =
                 serde_json::from_value(value["chats"].clone()).unwrap_or_default();
-            let commits: Vec<OverviewCommit> =
+            let mut commits: Vec<OverviewCommit> =
                 serde_json::from_value(value["commits"].clone()).unwrap_or_default();
+            if ask.has_filters() {
+                chats.retain(|c| {
+                    ask.chat_matches(
+                        &c.project,
+                        &c.session,
+                        c.agent.as_deref(),
+                        c.source_dir.as_deref(),
+                    )
+                });
+                commits.retain(|c| ask.commit_matches(c));
+                if let Some(want) = &ask.folder {
+                    let want = want.to_lowercase();
+                    commits.retain(|c| {
+                        c.folder
+                            .as_deref()
+                            .is_some_and(|f| f.to_lowercase().contains(&want))
+                    });
+                }
+                value["chats"] = serde_json::to_value(&chats).unwrap_or_default();
+                value["commits"] = serde_json::to_value(&commits).unwrap_or_default();
+            }
             Ok(HistoryAnswer {
                 text: format_overview(&chats, &commits, since_ms, until_ms, true),
                 value,
@@ -1016,9 +1133,33 @@ pub async fn answer_history(
                 .await
                 .map_err(|e| e.to_string())?;
             // Chats are searched in every folder: the work often ran elsewhere.
-            let chats = chat_hits(None, &query, since_ms, until_ms, limit.min(10))
+            let mut chats = chat_hits(None, &query, since_ms, until_ms, limit.min(10))
                 .await
                 .unwrap_or_default();
+            let mut entries = entries;
+            if ask.has_filters() {
+                let agents = session_agents(&chats).await;
+                chats.retain(|c| {
+                    let agent = agents.get(&(c.project.clone(), c.session.clone()));
+                    ask.chat_matches(&c.project, &c.session, agent.map(String::as_str), None)
+                });
+                // Turns and commits of this project: a commit filter keeps the
+                // commits it names and the turns that made them; agent and
+                // session filters leave the chats only.
+                if ask.agent.is_some() || ask.session.is_some() {
+                    entries.clear();
+                } else if let Some(want) = &ask.commit {
+                    let want = want.trim().to_lowercase();
+                    entries.retain(|e| {
+                        let named = |h: &String| h.to_lowercase().starts_with(&want);
+                        (e.kind == "commit"
+                            && (e.id.to_lowercase().starts_with(&want)
+                                || e.title.to_lowercase().contains(&want)))
+                            || e.commits.iter().any(named)
+                            || e.commits_after.iter().any(named)
+                    });
+                }
+            }
             record_found_chats(root, &chats).await;
             let listing = ax_memory::format_history(&entries, 600);
             let chat_text = format_chat_hits(&chats, true);
@@ -1038,5 +1179,57 @@ pub async fn answer_history(
                 }),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    fn commit(hash: &str, subject: &str, folder: &str) -> OverviewCommit {
+        OverviewCommit {
+            at_ms: 1,
+            hash: hash.into(),
+            subject: subject.into(),
+            folder: Some(folder.into()),
+        }
+    }
+
+    #[test]
+    fn agent_session_folder_and_commit_filters() {
+        let ask = HistoryAsk {
+            agent: Some("Copilot".into()),
+            ..Default::default()
+        };
+        assert!(ask.chat_matches("/p", "s", Some("copilot"), None));
+        assert!(!ask.chat_matches("/p", "s", Some("claude"), None));
+        assert!(!ask.chat_matches("/p", "s", None, None));
+        // Commits carry no agent: an agent filter leaves them out.
+        assert!(!ask.commit_matches(&commit("abc1234", "Fix", "/p")));
+
+        let ask = HistoryAsk {
+            folder: Some("ax-validator".into()),
+            ..Default::default()
+        };
+        assert!(ask.chat_matches("/Users/g/io", "s", None, Some("/Users/g/io/ax-validator")));
+        assert!(!ask.chat_matches("/Users/g/io", "s", None, Some("/Users/g/io/ax")));
+
+        let ask = HistoryAsk {
+            session: Some("s1".into()),
+            ..Default::default()
+        };
+        assert!(ask.chat_matches("/p", "s1", None, None));
+        assert!(!ask.chat_matches("/p", "s2", None, None));
+
+        let ask = HistoryAsk {
+            commit: Some("D3A2".into()),
+            ..Default::default()
+        };
+        assert!(ask.commit_matches(&commit("d3a22b86", "XML", "/p")));
+        assert!(ask.commit_matches(&commit("ffff", "Merge d3a2 fix", "/p")));
+        assert!(!ask.commit_matches(&commit("ffff", "other", "/p")));
+        // A commit filter asks about commits, not chats.
+        assert!(!ask.chat_matches("/p", "s", None, None));
+        assert!(!HistoryAsk::default().has_filters());
     }
 }

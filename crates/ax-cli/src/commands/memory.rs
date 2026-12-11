@@ -16,6 +16,8 @@ pub struct RememberArgs {
     pub when: Option<String>,
     pub operation_id: Option<String>,
     pub json: bool,
+    /// Also add the title as a dated line to this project memory note.
+    pub topic: Option<String>,
 }
 
 pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
@@ -31,6 +33,7 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         when,
         operation_id,
         json,
+        topic,
     } = args;
     let root = resolve_project_root(None);
     let text = if confirm.is_none() && purge.is_none() {
@@ -163,6 +166,12 @@ pub async fn run_remember(args: RememberArgs) -> Result<(), String> {
         Some(&root),
         format!("remember ok id={} kind={}", row.id, row.kind),
     );
+    if let Some(topic) = topic.as_deref().filter(|t| !t.trim().is_empty()) {
+        let note = ax_memory::project_notes::append(&root, topic, &row.title, "")?;
+        if !json {
+            println!("Added to project memory note {}.", note.topic);
+        }
+    }
     let suggestions = ax_memory::suggested_triggers(&row.title, &row.files, &row.body, &triggers);
     let summary = format!("Remembered [{}] {}", row.kind, row.title);
     trace.finish_ok(&summary);
@@ -277,6 +286,11 @@ pub struct HistoryRange {
     pub all: bool,
     /// Import Claude Code chats first.
     pub import_chats: bool,
+    pub agent: Option<String>,
+    pub folder: Option<String>,
+    pub commit: Option<String>,
+    /// Only this session or chat, for the overview and topic answers.
+    pub from_session: Option<String>,
 }
 
 /// Where a folder's chats are kept, for imports.
@@ -332,6 +346,30 @@ pub async fn run_history(
             now,
         )?)
     };
+    if plan.is_some() && !range.conversations {
+        // The same answer as MCP ax_history gives, with the same filters.
+        let ax = ax_core::Ax::open(&root).await.map_err(|e| e.to_string())?;
+        let ask = ax_usage::work_overview::HistoryAsk {
+            query: query.clone(),
+            since: range.since.clone(),
+            until: range.until.clone(),
+            limit: limit.map(|n| n as usize),
+            archive: ax_memory::Depth::parse(&depth)? == ax_memory::Depth::Archive,
+            now_ms: now,
+            agent: range.agent.clone(),
+            session: range.from_session.clone(),
+            folder: range.folder.clone(),
+            commit: range.commit.clone(),
+        };
+        let answer =
+            ax_usage::work_overview::answer_history(ax.db_pool(), ax.project_root(), &ask).await?;
+        if json {
+            println!("{}", answer.value);
+        } else {
+            println!("{}", answer.text);
+        }
+        return Ok(());
+    }
     if let Some(ax_usage::work_overview::HistoryPlan::Overview { since_ms, until_ms }) = plan {
         if !range.conversations {
             let limit = limit.unwrap_or(500).clamp(1, 2000) as usize;
@@ -358,7 +396,7 @@ pub async fn run_history(
         let search = ax_usage::ConversationSearch {
             all_projects: range.all,
             query: query.unwrap_or_default(),
-            session: range.session,
+            session: range.session.or(range.from_session),
             kind: range.kind,
             since_ms,
             until_ms,
@@ -433,6 +471,38 @@ pub async fn run_history(
         println!("{listing}\n\n{chat_text}");
     }
     Ok(())
+}
+
+/// A `--since` / `--until` of `ax recall`: Unix ms, a date (YYYY-MM-DD) or a
+/// named period in English or Dutch, as its start (`since`) or end.
+pub fn recall_bound(text: Option<&str>, since: bool) -> Result<Option<i64>, String> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    if let Ok(ms) = text.parse::<i64>() {
+        return Ok(Some(ms));
+    }
+    let now = now_ms();
+    let found = if since {
+        ax_memory::named_period(text, now).map(|(start, _)| start)
+    } else {
+        ax_memory::period_until(text, now)
+    };
+    found.map(Some).ok_or_else(|| {
+        format!(
+            "--{} takes a date (YYYY-MM-DD), a period such as \"last week\" or \"gisteren\", or Unix ms",
+            if since { "since" } else { "until" }
+        )
+    })
+}
+
+/// The end of a named `--since` period; a date or Unix ms has none.
+pub fn recall_period_end(since: Option<&str>) -> Option<i64> {
+    let text = since?.trim();
+    if text.is_empty() || text.parse::<i64>().is_ok() || ax_memory::parse_since(text).is_some() {
+        return None;
+    }
+    ax_memory::named_period(text, now_ms()).map(|(_, end)| end)
 }
 
 pub async fn run_recall(
@@ -700,6 +770,48 @@ pub async fn run_prune_file_changes(apply: bool, json: bool) -> Result<(), Strin
         }
     } else {
         println!("Removed {} memories.", report.purged);
+    }
+    Ok(())
+}
+
+/// `ax notes`: the same actions and answers as MCP `ax_project_memory`.
+pub fn run_notes(command: crate::NotesCommands, json: bool) -> Result<(), String> {
+    use crate::NotesCommands as C;
+    let root = resolve_project_root(None);
+    let args = match command {
+        C::List => serde_json::json!({ "action": "list" }),
+        C::Show { topic } => serde_json::json!({ "action": "get", "topic": topic }),
+        C::Preflight { prompt } => serde_json::json!({ "action": "preflight", "prompt": prompt }),
+        C::Set {
+            topic,
+            body,
+            description,
+        } => {
+            let body = match body {
+                Some(b) => b,
+                None => {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                        .map_err(|e| e.to_string())?;
+                    text
+                }
+            };
+            serde_json::json!({ "action": "set", "topic": topic, "body": body, "description": description.unwrap_or_default() })
+        }
+        C::Append {
+            topic,
+            line,
+            description,
+        } => {
+            serde_json::json!({ "action": "append", "topic": topic, "body": line, "description": description.unwrap_or_default() })
+        }
+        C::Delete { topic } => serde_json::json!({ "action": "delete", "topic": topic }),
+    };
+    let value = ax_mcp::project_memory_call(&root, &args)?;
+    if json {
+        println!("{value}");
+    } else {
+        println!("{}", value["text"].as_str().unwrap_or_default());
     }
     Ok(())
 }

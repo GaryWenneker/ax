@@ -222,6 +222,18 @@ enum Commands {
         operation_id: Option<String>,
         #[arg(long)]
         json: bool,
+        #[arg(
+            long,
+            help = "Also add the title as a dated line to this project memory note (.agents/memory/<topic>.md). Same as ax_remember topic."
+        )]
+        topic: Option<String>,
+    },
+    /// Project memory: the index and topic notes every preflight reads (.agents/memory)
+    Notes {
+        #[command(subcommand)]
+        command: Option<NotesCommands>,
+        #[arg(long, global = true)]
+        json: bool,
     },
     /// Search project memories by cue, id, or free text
     Recall {
@@ -256,10 +268,16 @@ enum Commands {
         symbol: Option<String>,
         #[arg(long, help = "Same as ax_recall kind.")]
         kind: Option<String>,
-        #[arg(long, help = "Same as ax_recall since.")]
-        since: Option<i64>,
-        #[arg(long, help = "Same as ax_recall until.")]
-        until: Option<i64>,
+        #[arg(
+            long,
+            help = "Only memories from this date (YYYY-MM-DD), period (\"last week\", \"gisteren\") or Unix ms. Same as ax_recall since."
+        )]
+        since: Option<String>,
+        #[arg(
+            long,
+            help = "Only memories up to this date, period or Unix ms. Same as ax_recall until."
+        )]
+        until: Option<String>,
         #[arg(
             long = "as-of",
             help = "Only memories created at or before this epoch ms. Same as ax_recall as_of."
@@ -296,6 +314,23 @@ enum Commands {
             help = "With --conversations: only this session"
         )]
         session: Option<String>,
+        #[arg(
+            long = "from-session",
+            help = "Only this session or chat (an id from ax sessions). Same as ax_history fromSession."
+        )]
+        from_session: Option<String>,
+        #[arg(long, help = "Only this agent's chats: claude, copilot, cursor, codex")]
+        agent: Option<String>,
+        #[arg(
+            long,
+            help = "Only chats and commits of folders whose path holds this text"
+        )]
+        folder: Option<String>,
+        #[arg(
+            long,
+            help = "Only commits whose hash starts with, or whose subject holds, this text, and the turns that made them"
+        )]
+        commit: Option<String>,
         #[arg(
             long,
             requires = "conversations",
@@ -2852,8 +2887,10 @@ async fn async_main() {
             when,
             operation_id,
             json,
+            topic,
         }) => {
             commands::memory::run_remember(commands::memory::RememberArgs {
+                topic,
                 text,
                 title,
                 kind,
@@ -2867,6 +2904,9 @@ async fn async_main() {
                 json,
             })
             .await
+        }
+        Some(Commands::Notes { command, json }) => {
+            commands::memory::run_notes(command.unwrap_or(NotesCommands::List), json)
         }
         Some(Commands::Recall {
             query,
@@ -2886,6 +2926,22 @@ async fn async_main() {
             as_of,
             json,
         }) => {
+            let bounds = commands::memory::recall_bound(since.as_deref(), true).and_then(|from| {
+                let to = match (as_of, until.as_deref()) {
+                    (Some(ms), _) => Some(ms),
+                    (None, Some(text)) => commands::memory::recall_bound(Some(text), false)?,
+                    // A named `--since` alone means that period ("last week").
+                    (None, None) => commands::memory::recall_period_end(since.as_deref()),
+                };
+                Ok((from, to))
+            });
+            let (since, until) = match bounds {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(2);
+                }
+            };
             commands::memory::run_recall(
                 query,
                 cue,
@@ -2901,7 +2957,7 @@ async fn async_main() {
                     symbol,
                     kind,
                     since,
-                    until: as_of.or(until),
+                    until,
                 },
                 json,
             )
@@ -2915,6 +2971,10 @@ async fn async_main() {
             all,
             import_chats,
             session,
+            from_session,
+            agent,
+            folder,
+            commit,
             kind,
             limit,
             id,
@@ -2929,6 +2989,10 @@ async fn async_main() {
                 kind,
                 all,
                 import_chats,
+                agent,
+                folder,
+                commit,
+                from_session,
             };
             commands::memory::run_history(query, range, limit, id, depth, json).await
         }
@@ -4205,6 +4269,7 @@ fn cli_command_name(cmd: &Option<Commands>) -> Option<String> {
         Some(Commands::Query { .. }) => Some("query".into()),
         Some(Commands::Explore { .. }) => Some("explore".into()),
         Some(Commands::Remember { .. }) => Some("remember".into()),
+        Some(Commands::Notes { .. }) => Some("project-memory".into()),
         Some(Commands::Recall { .. }) => Some("recall".into()),
         Some(Commands::History { .. }) => Some("history".into()),
         Some(Commands::CaptureGit { .. }) => Some("capture-git".into()),
@@ -4753,4 +4818,32 @@ mod busy_tests {
         assert_eq!(name.as_deref(), Some("welcome"));
         assert!(!refreshes);
     }
+}
+
+/// `ax notes`: the project memory (`.agents/memory/`), as `ax_project_memory`.
+#[derive(Subcommand, Debug, Clone)]
+pub enum NotesCommands {
+    /// The index: one line per topic note
+    List,
+    /// One note
+    Show { topic: String },
+    /// What a preflight with this prompt shows
+    Preflight { prompt: String },
+    /// Write a note; the body is read from --body or stdin
+    Set {
+        topic: String,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long, help = "One line for the index")]
+        description: Option<String>,
+    },
+    /// Add a dated line to a note
+    Append {
+        topic: String,
+        line: String,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Remove a note
+    Delete { topic: String },
 }

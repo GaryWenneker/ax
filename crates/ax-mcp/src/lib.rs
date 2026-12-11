@@ -54,7 +54,7 @@ pub use invoke::{call_tool, format_tool_result};
 pub use liveness_watchdog::run_watchdog_child;
 pub use proxy::{attach_or_spawn, restart_daemon, DaemonRestartReport};
 pub use server::{resolve_mcp_project_root, run_stdio_server};
-pub use tools::ToolHandler;
+pub use tools::{project_memory_call, ToolHandler};
 pub use transport::{JsonRpcRequest, JsonRpcResponse, StdioTransport};
 
 /// Whether this build has the `orchestration` feature (SPEC-12 V8).

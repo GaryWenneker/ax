@@ -7,6 +7,8 @@ import { ExplorePage } from './explore';
 import { SearchPage } from './search';
 import { SymbolPage } from './symbol';
 import { AgentSessionsPage, VaultPage } from './memory';
+import { HistoryPage } from './history';
+import { ProjectMemoryPage } from './projectMemory';
 import { FilesPage } from './files';
 import { OfflinePage } from './offline';
 import { OperationsPage } from './operations';
@@ -25,6 +27,8 @@ export function PageView({ page, tools, pages }: { page: PageId; tools: readonly
   switch (page) {
     case 'overview': return <OverviewPage tools={tools} pages={pages} />;
     case 'memory-vault': return <VaultPage tools={tools} pages={pages} />;
+    case 'memory-history': return <HistoryPage />;
+    case 'memory-notes': return <ProjectMemoryPage />;
     case 'memory-sessions': return <AgentSessionsPage tools={tools} pages={pages} />;
     case 'activity-stats': return <StatsPage tools={tools} />;
     case 'code-search': return <SearchPage />;
