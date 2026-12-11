@@ -182,9 +182,11 @@ impl FileLock {
     }
 }
 
-/// The live process that holds the index lock of `ax_dir` right now, without
-/// waiting. `None` when the lock is free or its holder cannot be named.
-pub fn live_holder(ax_dir: &Path) -> Option<u32> {
+/// Whether another process holds the index lock of `ax_dir` right now,
+/// checked without waiting. `Some(Some(pid))` names it; `Some(None)` when its
+/// pid cannot be read (Windows keeps a locked file unreadable). A lock ends
+/// with its process, so a held lock means a live holder. `None` when free.
+pub fn live_holder(ax_dir: &Path) -> Option<Option<u32>> {
     let mut probe = FileLock::new(ax_dir);
     if !probe.path.exists() {
         return None;
@@ -194,7 +196,8 @@ pub fn live_holder(ax_dir: &Path) -> Option<u32> {
             let _ = probe.release();
             None
         }
-        Err(_) => read_lock_pid(&probe.path).filter(|pid| is_pid_alive(*pid)),
+        Err(AxError::LockUnavailable(_)) => Some(read_lock_pid(&probe.path)),
+        Err(_) => None,
     }
 }
 

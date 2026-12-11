@@ -340,15 +340,19 @@ async fn run_inner(
     // would do. Waiting for its lock (up to 3 minutes) and then failing helps
     // nobody, so the sync is left to it.
     let indexing_elsewhere = if already_initialized {
-        ax_utils::file_lock::live_holder(&ax_dir).filter(|pid| *pid != std::process::id())
+        ax_utils::file_lock::live_holder(&ax_dir).filter(|pid| *pid != Some(std::process::id()))
     } else {
         None
     };
-    if let Some(pid) = indexing_elsewhere {
+    if let Some(holder) = indexing_elsewhere {
+        let who = match holder {
+            Some(pid) => format!("PID {pid} (an ax server)"),
+            None => "another ax process".to_string(),
+        };
         println!(
             "{}",
             info_line(format!(
-                "The index is being updated by PID {pid} (an ax server); init leaves the sync to it."
+                "The index is being updated by {who}; init leaves the sync to it."
             ))
         );
     }
