@@ -28,7 +28,7 @@ export function ToolsPage({ tools }: { tools: readonly Tool[] }) {
             <div className="filter-stack">
               <div className="search-field">
                 <Icon name="search" />
-                <input type="search" className="search-input" placeholder="Filter tools by name or description" aria-label="Filter tools" value={text} onChange={(e) => setText(e.target.value)} />
+                <input type="search" className="search-input" placeholder="Filter tools" aria-label="Filter tools" value={text} onChange={(e) => setText(e.target.value)} />
               </div>
             </div>
             {shown.length === 0 && <p className="admin-split-none" role="status">No tool matches “{text.trim()}”.</p>}
