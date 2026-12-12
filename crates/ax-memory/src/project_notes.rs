@@ -1,8 +1,8 @@
 //! Project memory: a short index and one note per topic, kept as Markdown in
 //! `.ax/memory/` of the project. That folder is outside git (`.ax/.gitignore`),
 //! so the notes belong to the one person who works in this checkout, like their
-//! history. Notes an older ax kept in `.agents/memory/` are copied over once;
-//! the old folder is left alone, removing it from git is the owner's choice.
+//! history. Notes an older ax kept in `.agents/memory/` are moved here, and the
+//! old folder is removed.
 //! Every preflight reads the index; the notes whose topic the prompt names
 //! follow, within a budget. What does not fit is named, never cut silently.
 //!
@@ -61,13 +61,12 @@ fn keep_out_of_git(dir: &Path) {
     }
 }
 
-/// Copies the notes of `.agents/memory/` into `.ax/memory/` once, when the new
-/// folder does not exist yet. Nothing is deleted. A failed copy leaves the new
-/// folder absent, so the next call tries again.
+/// Moves the notes of `.agents/memory/` into `.ax/memory/`. A topic that
+/// exists in both keeps the `.ax` note, with the text of the old note added
+/// below it when it differs. Each old file is removed only after its content is
+/// written; the old index and the empty folder go last. Runs on every read, so
+/// notes that land in the old folder later (a pull, an older ax) move as well.
 fn migrate_old_notes(root: &Path, dir: &Path) {
-    if dir.exists() {
-        return;
-    }
     let old = root.join(OLD_NOTES_DIR);
     let Ok(entries) = std::fs::read_dir(&old) else {
         return;
@@ -77,28 +76,70 @@ fn migrate_old_notes(root: &Path, dir: &Path) {
         .map(|e| e.path())
         .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "md"))
         .collect();
-    if files.is_empty() {
-        return;
-    }
-    let staging = root.join(".ax").join(".memory-migrating");
-    let _ = std::fs::remove_dir_all(&staging);
-    if std::fs::create_dir_all(&staging).is_err() {
-        return;
-    }
-    for file in &files {
-        let Some(name) = file.file_name() else {
-            continue;
-        };
-        if std::fs::copy(file, staging.join(name)).is_err() {
-            let _ = std::fs::remove_dir_all(&staging);
-            return;
-        }
-    }
-    if std::fs::rename(&staging, dir).is_err() {
-        let _ = std::fs::remove_dir_all(&staging);
+    if std::fs::create_dir_all(dir).is_err() {
         return;
     }
     keep_out_of_git(dir);
+    let mut moved = false;
+    for file in &files {
+        let Some(name) = file.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name == INDEX_FILE {
+            continue;
+        }
+        let Some(topic) = name.strip_suffix(".md") else {
+            continue;
+        };
+        let Ok(old_text) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        let target = dir.join(name);
+        let text = match std::fs::read_to_string(&target) {
+            Ok(current) => {
+                let mut note = parse_note(topic, &current);
+                let old_note = parse_note(topic, &old_text);
+                let old_body = old_note.body.trim();
+                if old_body.is_empty() || note.body.contains(old_body) {
+                    None
+                } else {
+                    note.body = format!(
+                        "{}\n\nFrom .agents/memory ({}):\n\n{old_body}",
+                        note.body.trim_end(),
+                        old_note.updated
+                    );
+                    if note.description.is_empty() {
+                        note.description = old_note.description;
+                    }
+                    Some(render_note(&note))
+                }
+            }
+            Err(_) => Some(old_text),
+        };
+        if let Some(text) = text {
+            let tmp = dir.join(format!(".{name}.migrating"));
+            if std::fs::write(&tmp, text).is_err() || std::fs::rename(&tmp, &target).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                continue;
+            }
+        }
+        if std::fs::remove_file(file).is_ok() {
+            moved = true;
+        }
+    }
+    let left: Vec<_> = std::fs::read_dir(&old)
+        .map(|e| e.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    if left
+        .iter()
+        .all(|p| p.file_name().is_some_and(|n| n == INDEX_FILE))
+    {
+        let _ = std::fs::remove_file(old.join(INDEX_FILE));
+        let _ = std::fs::remove_dir(&old);
+    }
+    if moved {
+        let _ = write_index_in(dir);
+    }
 }
 
 /// A topic as a file name: lower case, `-` between words, no path parts.
@@ -160,7 +201,11 @@ fn render_note(note: &ProjectNote) -> String {
 
 /// Every note, sorted by topic.
 pub fn list(root: &Path) -> Vec<ProjectNote> {
-    let Ok(entries) = std::fs::read_dir(notes_dir(root)) else {
+    list_in(&notes_dir(root))
+}
+
+fn list_in(dir: &Path) -> Vec<ProjectNote> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut notes: Vec<ProjectNote> = entries
@@ -291,8 +336,12 @@ pub fn index_text(notes: &[ProjectNote]) -> String {
 }
 
 fn write_index(root: &Path) -> Result<(), String> {
-    let notes = list(root);
-    let path = notes_dir(root).join(INDEX_FILE);
+    write_index_in(&notes_dir(root))
+}
+
+fn write_index_in(dir: &Path) -> Result<(), String> {
+    let notes = list_in(dir);
+    let path = dir.join(INDEX_FILE);
     if notes.is_empty() {
         let _ = std::fs::remove_file(&path);
         return Ok(());
@@ -434,34 +483,41 @@ mod tests {
     }
 
     #[test]
-    fn old_notes_in_agents_memory_are_copied_once_and_kept() {
+    fn old_notes_in_agents_memory_move_and_merge() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let old = root.join(OLD_NOTES_DIR);
         std::fs::create_dir_all(&old).unwrap();
+        let note =
+            |d: &str, b: &str| format!("---\ndescription: {d}\nupdated: 2026-12-11\n---\n\n{b}\n");
         std::fs::write(
             old.join("release.md"),
-            "---\ndescription: How we ship\nupdated: 2026-12-11\n---\nTag, then publish.\n",
+            note("How we ship", "Tag, then publish."),
         )
         .unwrap();
         std::fs::write(old.join("MEMORY.md"), "index").unwrap();
+        let new = root.join(NOTES_DIR);
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("deploy.md"), note("Deploys", "Azure first.")).unwrap();
+        std::fs::write(old.join("deploy.md"), note("Deploys", "Then the site.")).unwrap();
         let notes = list(root);
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].topic, "release");
-        assert!(root.join(NOTES_DIR).join("release.md").is_file());
-        assert!(old.join("release.md").is_file(), "the old note stays");
-        assert!(!root.join(".ax/.memory-migrating").exists());
         assert_eq!(
-            std::fs::read_to_string(root.join(NOTES_DIR).join(".gitignore")).unwrap(),
+            notes.iter().map(|n| n.topic.as_str()).collect::<Vec<_>>(),
+            ["deploy", "release"]
+        );
+        assert!(notes[0].body.contains("Azure first.") && notes[0].body.contains("Then the site."));
+        assert!(!old.exists(), "the old folder is gone");
+        assert!(new.join(INDEX_FILE).is_file());
+        assert_eq!(
+            std::fs::read_to_string(new.join(".gitignore")).unwrap(),
             "*\n"
         );
-        // A later edit of the old folder no longer reaches the notes.
-        std::fs::write(
-            old.join("other.md"),
-            "---\ndescription: x\nupdated: 2026-12-11\n---\ny\n",
-        )
-        .unwrap();
-        assert_eq!(list(root).len(), 1);
+        // A note that lands in the old folder later moves too; the same text twice is not repeated.
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("deploy.md"), note("Deploys", "Then the site.")).unwrap();
+        let again = list(root);
+        assert_eq!(again[0].body.matches("Then the site.").count(), 1);
+        assert!(!old.exists());
     }
 
     #[test]

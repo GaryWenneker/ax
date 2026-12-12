@@ -30,7 +30,7 @@ Publish the site after each release
 
 `.ax/memory/` is not committed: `.ax/.gitignore` keeps it out of git. What the whole team must follow belongs in a [rule or skill](/guides/policy-engine/) under `.agents/`, which git does share.
 
-ax 2026.11.0 kept the notes in `.agents/memory/`, inside git. The first time a newer ax reads the notes, it copies that folder to `.ax/memory/`. The old folder stays as it is; remove it from git yourself when you no longer want it shared.
+ax 2026.11.0 kept the notes in `.agents/memory/`, inside git. A newer ax moves every note from there into `.ax/memory/` the next time it reads the notes, and removes the old folder. A topic that exists in both places keeps the `.ax` note, with the old text added below it. Commit the removal of `.agents/memory/` so it leaves git too.
 
 Project memory is not the [memory vault](/guides/memory/). The vault is a database of memories, turns and history on one machine. Project memory is a few short files that you and your agents read and edit.
 
