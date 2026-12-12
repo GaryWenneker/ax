@@ -25,7 +25,8 @@ import AskAxAnswer from '../components/AskAxAnswer';
 import { isTimeQuestion, periodWords, questionBounds } from '../historyTime';
 import { findRefs, remoteToWeb } from '../refLinks';
 import { correctionAnswer, layoutAnswer, layoutAsk } from '../followUp';
-import { shapeAsk, type Shape } from '../answerViews';
+import { groupAsk, groupsAnswer } from '../featureGroups';
+import { periodRows, shapeAsk, type Shape } from '../answerViews';
 import PeriodAnswerView from '../components/answer/PeriodAnswerView';
 import { CodeAnswerView, PeriodFilesAnswer } from '../components/answer/FilesAnswerView';
 import { fileAsk } from '../fileAnswers';
@@ -563,6 +564,8 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
         return { text, reaction: null };
       }
     }
+    // "groepeer qua functionaliteit": ax groups the period's chats and commits by area itself, at once.
+    if (groupAsk(question) && answer?.kind === 'overview') return { text: groupsAnswer(periodRows(answer.days), lang), reaction: null };
     const ask = layoutAsk(question);
     const text = ask ? layoutAnswer(answer, ask, lang, time, dayLabel) : null;
     // "in een tabel", "als lijst", "als boom": the same data shown by components in that shape
