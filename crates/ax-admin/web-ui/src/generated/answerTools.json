@@ -333,13 +333,25 @@
       "readActions": []
     },
     {
-      "answers": "estimated model cost",
+      "answers": "estimated model cost and Claude's plan limits",
       "cli": "ax costs",
       "description": "Estimated model cost",
       "inputSchema": {
         "properties": {
+          "action": {
+            "description": "usage (default) or limits",
+            "enum": [
+              "usage",
+              "limits"
+            ],
+            "type": "string"
+          },
           "import": {
             "type": "boolean"
+          },
+          "range": {
+            "description": "limits: 24h, 7d, 30d (default), 90d or all",
+            "type": "string"
           },
           "sessionId": {
             "type": "string"
@@ -352,7 +364,10 @@
       ],
       "kind": "fact",
       "name": "ax_cost",
-      "readActions": []
+      "readActions": [
+        "usage",
+        "limits"
+      ]
     },
     {
       "answers": "call-graph cycles",

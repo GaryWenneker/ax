@@ -334,12 +334,42 @@ Every figure on this page comes from a CLI command:
 |---|---|
 | `ax savings` | Tokens saved for a period (`--period`, `--from`, `--to`), by tool, by model, and imported sessions; `--json` adds the daily breakdown |
 | `ax costs` | Spend quoted from the price catalog for imported agent turns: `today`, `month`, `session`, `model`, `project` |
+| `ax costs limits` | Plan limits according to Claude over time (`--range 7d`, `30d`, `90d`, `all`), recorded by `ax statusline`; see [Plan limits](#plan-limits-according-to-claude) |
 | `ax pricing` | Daily model rates: `sync`, `status`, `list`, `history <model>` |
 | `ax budget` | Monthly budget: `plan`, `simulate`, `set`. See [Agent budget](/guides/budget/) |
 | `ax agent economics`, `ax agent optimize` | Estimated tokens, cost, and avoidable context for a recorded Pi session. See [Pi integration](/guides/pi/) |
 | `ax mcp audit` | MCP quality score and tokens at risk. See [MCP Logging & Quality](/guides/mcp-quality/) |
 
 In [ax-admin](/guides/remote-admin/), the **Usage** page shows cost, tool economics, budget, and advice. It reads the `ax_cost`, `ax_tool_economics`, `ax_budget`, and `ax_optimization_advice` MCP tools and appears only when the connection has the admin grant. It reads the agent transcripts by itself and lists the folders it looked in, and it shows what the project saved this month in tokens and in money. The **Logging** page lists the MCP calls handled for the project.
+
+## Plan limits according to Claude
+
+The cost on the Usage page is what the calls would cost at API list prices, counted from the transcripts on this machine. On a Claude subscription what runs out is the plan's limit, and only Claude knows that. Claude Code reports it to its **status line command** after each response, and ax records it there:
+
+```bash
+ax statusline install       # set Claude Code's statusLine to `ax statusline`
+ax costs limits --range 30d # the readings over time, and the same week in ax's tokens
+```
+
+`ax install`, `ax init` and `ax upgrade` set it for you in `~/.claude/settings.json`. A status line you already had is never overwritten: ax keeps it in `~/.ax/statusline.json`, runs it first with the same input and prints its output above its own line. `ax statusline uninstall` puts your command back and keeps the status line off on later installs and upgrades; `--no-statusline` on `ax install` / `ax init`, or `AX_NO_STATUSLINE=1`, does the same before anything is written. `ax doctor` reports what the status line runs.
+
+The status line shows the model, the context used and each limit window Claude Code sent, for example:
+
+```text
+Opus 4.7 · ctx 20% · week 78% (resets Wed 15:00)
+```
+
+**What Claude Code sends.** Claude Code 2.1.278 was checked with a real response: the input holds `rate_limits.seven_day` with `used_percentage` (78) and `resets_at` (Unix seconds), and no `five_hour` window. Other versions and plans may send more windows (`five_hour`, a per-model week such as Fable); ax records every window under `rate_limits` that has a `used_percentage`, under its own name, and shows only what was sent. An API-key account has no `rate_limits`, and nothing is recorded.
+
+**What is stored.** One row per window in the `claude_plan_limit` table of `~/.ax/usage.db`: when, the window, the percentage, when it resets, the session id, the model and the Claude Code version. A row is written when a value changes, and at least once an hour; the other runs read only a small state file (`~/.ax/statusline-state.json`), so the command takes a few milliseconds.
+
+**On the Usage page** three cards use it (`ax_cost` with `action: "limits"`):
+
+- **Plan limits (according to Claude)**: each window with its percentage, when it resets and a sparkline over 7, 30 or 90 days, with a dashed line at every reset.
+- **Claude vs ax** (according to Claude next to according to ax): Claude's week percentage next to the tokens ax saw in the same week, with and without cache reads, and why they differ: Claude reports a share of a limit, not tokens; cache reads are most of ax's total; cloud and remote sessions use the limit but leave no transcript on this machine (the card counts the sessions that reported to the status line without one); and list prices are not what a subscription costs.
+- **Top threads**: Claude Code sessions by share of the tokens in that week (subagents count toward their session), titled with Claude Code's own title from the transcript, else the session's first request without its envelope. The tokens ax cannot see are not computed: Claude gives a percentage, not a token total.
+
+![ax-admin Usage: plan limits according to Claude, the same week in ax's tokens, and the top threads](/screenshots/ax-admin-detail-usage-limits.png)
 
 The full ax, which is no longer released, also has Savings and Prices pages in its Command Center, with a savings timeline, an activity heatmap, a token path graph, and price charts; see [Command Center](/guides/command-center/).
 

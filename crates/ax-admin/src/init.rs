@@ -64,6 +64,10 @@ pub struct Request {
     /// Also write `<folder>/.ax/remote-mcp.json` for serving on this port.
     #[serde(default)]
     pub serve_port: Option<u16>,
+    /// Set Claude Code's status line to `ax statusline` (plan limits). Left
+    /// out: on, as `ax init` does; `false` passes `--no-statusline`.
+    #[serde(default)]
+    pub statusline: Option<bool>,
 }
 
 /// What will run, checked.
@@ -75,6 +79,7 @@ pub struct Plan {
     pub hooks: bool,
     pub ides: Option<Vec<String>>,
     pub serve_port: Option<u16>,
+    pub statusline: bool,
     pub config: PathBuf,
     pub existing: bool,
 }
@@ -168,6 +173,7 @@ pub fn plan(req: &Request, home: Option<&Path>) -> Result<Plan, PlanError> {
         hooks: req.hooks,
         ides,
         serve_port: req.serve_port,
+        statusline: req.statusline != Some(false),
         existing,
     })
 }
@@ -187,6 +193,9 @@ impl Plan {
         }
         if !self.hooks {
             args.push("--no-hooks".into());
+        }
+        if !self.statusline {
+            args.push("--no-statusline".into());
         }
         args
     }
@@ -503,6 +512,7 @@ mod tests {
             ides: Some(vec![]),
             rerun: false,
             serve_port: None,
+            statusline: None,
         }
     }
 
@@ -612,6 +622,18 @@ mod tests {
             ["--non-interactive", "--profile", "full", "--workspace"]
         );
         assert_eq!(p.ides_answer().as_deref(), Some("claude cursor"));
+        let off = plan(
+            &Request {
+                statusline: Some(false),
+                ..req(dir.path())
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            off.init_args().last().map(String::as_str),
+            Some("--no-statusline")
+        );
         let serve = p.serve_args().unwrap();
         assert!(serve.windows(2).any(|w| w == ["--port", "7444"]));
         assert!(serve.contains(&"--json".to_string()));

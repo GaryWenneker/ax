@@ -541,7 +541,7 @@ export async function initOptions(): Promise<InitOptions> {
   };
 }
 
-export interface InitRequest { folder: string; profile: string; workspace: boolean; hooks: boolean; ides: string[] | null; rerun: boolean; servePort: number | null }
+export interface InitRequest { folder: string; profile: string; workspace: boolean; hooks: boolean; ides: string[] | null; rerun: boolean; servePort: number | null; statusline: boolean }
 
 export interface InitJob {
   id: string;

@@ -164,7 +164,11 @@ export function shortPath(host: HostInfo, path: string): string {
 }
 
 /** What `ax init` is asked for from AX Admin. `ides` null: ax chooses (saved list, else found IDEs). */
-export interface InitChoice { profile: string; workspace: boolean; hooks?: boolean; ides: readonly string[] | null; servePort: number | null }
+export interface InitChoice {
+  profile: string; workspace: boolean; hooks?: boolean; ides: readonly string[] | null; servePort: number | null;
+  /** Claude Code's status line runs `ax statusline` (plan limits); off passes `--no-statusline`. On when left out. */
+  statusline?: boolean;
+}
 
 /**
  * The commands AX Admin runs to initialize `folder`, as a person would type them here: `ax init`
@@ -172,7 +176,7 @@ export interface InitChoice { profile: string; workspace: boolean; hooks?: boole
  * is not there yet. Never `--force`.
  */
 export function initCommands(host: HostInfo, folder: string, choice: InitChoice, configExists = false): string {
-  const init = ax(host, 'init', '.', '--non-interactive', '--profile', choice.profile, ...(choice.workspace ? ['--workspace'] : []), ...(choice.hooks === false ? ['--no-hooks'] : []));
+  const init = ax(host, 'init', '.', '--non-interactive', '--profile', choice.profile, ...(choice.workspace ? ['--workspace'] : []), ...(choice.hooks === false ? ['--no-hooks'] : []), ...(choice.statusline === false ? ['--no-statusline'] : []));
   const ides = choice.ides === null ? null : choice.ides.length === 0 ? 'none' : choice.ides.join(' ');
   const lines: string[] = [];
   if (ides !== null) lines.push(host.shell === 'powershell' ? `$env:AX_INIT_IDES = ${quote(host.shell, ides)}` : `export AX_INIT_IDES=${arg(host.shell, ides)}`);

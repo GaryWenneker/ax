@@ -768,8 +768,12 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_cost",
-            "description": "Estimated model cost. usage: this month's model use and cost. import: folders read; import=true reads transcripts now. savings: this project's graph savings this month. report: one Pi session.",
-            "inputSchema": { "type": "object", "properties": { "sessionId": { "type": "string" }, "import": { "type": "boolean" } } }
+            "description": "Estimated model cost. usage: this month's model use and cost. import: folders read; import=true reads transcripts now. savings: this project's graph savings this month. report: one Pi session. action=limits: plan limits according to Claude (week, 5h; recorded by `ax statusline`) over range, with resets, the same week in ax's transcript tokens, and the top threads by token share. CLI: ax costs limits",
+            "inputSchema": { "type": "object", "properties": {
+                "sessionId": { "type": "string" },
+                "import": { "type": "boolean" },
+                "action": { "type": "string", "enum": ["usage", "limits"], "description": "usage (default) or limits" },
+                "range": { "type": "string", "description": "limits: 24h, 7d, 30d (default), 90d or all" } } }
         }),
         json!({
             "name": "ax_recall",

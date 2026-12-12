@@ -183,6 +183,7 @@ pub async fn run(
     }
 
     checks.push(last_turn_check(&root).await);
+    checks.push(statusline_check());
 
     match ax_usage::load_cache_status(None).await.context_error {
         None => checks.push(check(
@@ -329,6 +330,35 @@ pub async fn run(
         }
     }
     Ok(())
+}
+
+/// Claude Code's status line: `ax statusline` records Claude's plan limits.
+/// Off by choice is fine; not set or another command is a hint, not a failure.
+fn statusline_check() -> serde_json::Value {
+    use ax_installer::statusline::{self, StatuslineState};
+    let (Some(settings), Some(config)) = (
+        statusline::claude_settings_path(),
+        statusline::config_path(),
+    ) else {
+        return check("statusline", "skipped", "no home directory".into(), None);
+    };
+    let state = statusline::state(
+        &settings,
+        &config,
+        &ax_installer::ax_command::current().path,
+    );
+    let detail = super::statusline::describe(&state);
+    match state {
+        StatuslineState::Ax { .. } => check("statusline", "operational", detail, None),
+        StatuslineState::OptedOut { .. } => check("statusline", "skipped", detail, None),
+        StatuslineState::Unreadable(_) => check("statusline", "degraded", detail, None),
+        StatuslineState::NotSet | StatuslineState::Other(_) => check(
+            "statusline",
+            "restricted",
+            detail,
+            Some("ax statusline install".into()),
+        ),
+    }
 }
 
 fn check(id: &str, status: &str, detail: String, repair: Option<String>) -> serde_json::Value {

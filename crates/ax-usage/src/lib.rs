@@ -30,6 +30,7 @@ mod mcp_verbose_log;
 pub mod offline;
 mod output_format;
 mod period;
+pub mod plan_limits;
 mod pricing;
 mod pricing_fetch;
 mod pricing_sync;

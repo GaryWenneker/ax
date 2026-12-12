@@ -340,9 +340,9 @@ pub const CATALOG: &[Entry] = &[
     ),
     fact(
         "ax_cost",
-        "estimated model cost",
+        "estimated model cost and Claude's plan limits",
         &["calls"],
-        &[],
+        &["usage", "limits"],
         Some("ax costs"),
     ),
     fact(

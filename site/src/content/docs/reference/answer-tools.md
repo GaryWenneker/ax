@@ -96,7 +96,7 @@ Every MCP tool is also on the command line as `ax tool <name> --args '<json>'`; 
 | MCP tool | Answers questions about | Actions | CLI | Arguments |
 |---|---|---|---|---|
 | `ax_budget` | the budget decision and month-to-date spend | check | `ax budget`, `ax tool ax_budget` | `action`, `billing`, `currency`, `enabled`, `monthly`, `undo`, `usdPerEur`, `workingDays` |
-| `ax_cost` | estimated model cost | — | `ax costs`, `ax tool ax_cost` | `import`, `sessionId` |
+| `ax_cost` | estimated model cost and Claude's plan limits | usage, limits | `ax costs`, `ax tool ax_cost` | `action`, `import`, `range`, `sessionId` |
 | `ax_logs` | the MCP call log: tools called, outcomes, durations, sizes | — | `ax tool ax_logs` | `before`, `callId`, `fromSession`, `limit`, `offset`, `outcome`, `summary`, `tool` |
 | `ax_optimization_advice` | where a cheaper call would have done | — | `ax savings`, `ax tool ax_optimization_advice` | — |
 | `ax_tool_economics` | model use, tokens and estimated cost this month | — | `ax costs`, `ax tool ax_tool_economics` | `sessionId` |

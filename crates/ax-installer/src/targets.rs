@@ -486,6 +486,16 @@ fn home_dir() -> Result<PathBuf, String> {
 /// is `{}`. A file that does not parse, or whose root is not an object, is an
 /// error naming the file, so the caller leaves it untouched instead of
 /// replacing it. `.jsonc` files also accept comments and trailing commas.
+/// Claude's `settings.json` read for a read-modify-write (see [`read_json`]).
+pub(crate) fn read_settings_json(path: &Path) -> Result<Value, String> {
+    read_json(path)
+}
+
+/// Write Claude's `settings.json` (see [`write_json_action`]).
+pub(crate) fn write_settings_json(path: &Path, value: &Value) -> Result<FileAction, String> {
+    write_json_action(path, value)
+}
+
 fn read_json(path: &Path) -> Result<Value, String> {
     let jsonc = path.extension().and_then(|e| e.to_str()) == Some("jsonc");
     read_json_file(path, jsonc)
@@ -684,7 +694,33 @@ pub(crate) fn install_claude_agent_hooks(
         }
     }
     install_read_guard(report, settings.to_path_buf(), GuardIde::Claude);
+    install_claude_statusline(report, settings);
     Ok(())
+}
+
+/// Claude Code's status line runs `ax statusline`, which records the plan's
+/// limits; a status line the user had is chained, an opt-out is respected.
+/// A failure is a note: the hooks above are already in place.
+fn install_claude_statusline(report: &mut TargetReport, settings: &Path) {
+    // The status line's state file lives next to `.claude` (`<home>/.ax`).
+    let Some(config) = settings
+        .parent()
+        .and_then(Path::parent)
+        .map(|home| home.join(".ax").join("statusline.json"))
+    else {
+        return;
+    };
+    match crate::statusline::install(settings, &config, &ax_bin()) {
+        Ok(done) => {
+            if done.action != FileAction::Skipped {
+                report.push_file(settings.to_path_buf(), done.action);
+            }
+            if let Some(note) = done.note {
+                report.note(note);
+            }
+        }
+        Err(e) => report.note(format!("Claude Code status line not set: {e}")),
+    }
 }
 
 /// The Cursor hooks every install gets, MCP or CLI-only: read guard and turn

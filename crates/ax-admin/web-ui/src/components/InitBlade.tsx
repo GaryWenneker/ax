@@ -64,6 +64,7 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
   const [serve, setServe] = useState(true);
   const [port, setPort] = useState(initialPort ? String(initialPort) : '');
   const [rerun, setRerun] = useState(false);
+  const [statusline, setStatusline] = useState(true);
   const [needsRerun, setNeedsRerun] = useState(initialized);
   const [problem, setProblem] = useState<string | null>(null);
   const [job, setJob] = useState<InitJob | null>(null);
@@ -105,9 +106,9 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
 
   const servePort = serve ? Number(port) : null;
   const trimmed = folder.trim();
-  const preview = trimmed ? initCommands(host, trimmed, { profile, workspace, hooks, ides: autoIdes ? null : ides, servePort: servePort && Number.isInteger(servePort) ? servePort : null }) : null;
+  const preview = trimmed ? initCommands(host, trimmed, { profile, workspace, hooks, ides: autoIdes ? null : ides, servePort: servePort && Number.isInteger(servePort) ? servePort : null, statusline }) : null;
   const running = job?.state === 'running';
-  const dirty = !job && (folder !== initialFolder || profile !== 'clean' || workspace || !hooks || !autoIdes);
+  const dirty = !job && (folder !== initialFolder || profile !== 'clean' || workspace || !hooks || !autoIdes || !statusline);
 
   const run = async () => {
     if (!trimmed) { setProblem('Choose the folder to initialize'); folderRef.current?.focus(); return; }
@@ -115,7 +116,7 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
     setProblem(null);
     setLines([]);
     try {
-      const j = await startInit({ folder: trimmed, profile, workspace, hooks, ides: autoIdes ? null : ides, rerun, servePort: serve ? servePort : null });
+      const j = await startInit({ folder: trimmed, profile, workspace, hooks, ides: autoIdes ? null : ides, rerun, servePort: serve ? servePort : null, statusline });
       remember(trimmed);
       setLines(j.lines);
       setJob(j);
@@ -225,9 +226,9 @@ export default function InitBlade({ host, folder: initialFolder = '', port: init
                 <input type="checkbox" checked={hooks} onChange={(e) => setHooks(e.target.checked)} />
                 <span>Git hooks <span className="hint">(ax sync after commit, merge and checkout; off passes --no-hooks, then keep the index fresh with ax sync)</span></span>
               </label>
-              <label className="init-check init-check--fixed">
-                <input type="checkbox" disabled />
-                <span>Status line <span className="hint">(coming in a later ax)</span></span>
+              <label className="init-check">
+                <input type="checkbox" checked={statusline} onChange={(e) => setStatusline(e.target.checked)} />
+                <span>Claude Code status line <span className="hint">(when Claude Code is connected, ax statusline records Claude's plan limits for the Usage page; a status line you have keeps running first)</span></span>
               </label>
               <p className="admin-field-hint init-global" data-testid="init-global-note">
                 Outside this folder, ax init also installs the Cursor savings hook for your user account ({host.shell === 'powershell' ? '%USERPROFILE%\\.cursor\\hooks.json' : '~/.cursor/hooks.json'}, with ax-session-model.sh beside it) and imports the Claude and Cursor savings logs. It is shared by every project and stays when this project is removed.

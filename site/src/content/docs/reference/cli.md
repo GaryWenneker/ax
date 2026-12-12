@@ -86,7 +86,10 @@ Interactive installer — writes MCP config for detected AI agents (Cursor, Clau
 | `--all` | flag | Configure every supported agent, not only detected ones |
 | `--target <id>` | string | Wire a single agent (e.g. `vscode`, `cursor`); ids are case-insensitive |
 | `--path <dir>` | string | Project root for workspace MCP files (default: current directory). |
+| `--no-statusline` | flag | Do not set Claude Code's status line to [`ax statusline`](#ax-statusline); it stays off on upgrade (also `AX_NO_STATUSLINE=1`) |
 | `--mode <mode>` | `full` \| `cli-only` | `full` (default) wires MCP/hooks; `cli-only` (also `cli_only`, any case) seeds IDE instruction files and the same Claude/Cursor agent hooks as `full` (opt out with `AX_CLI_ONLY_NO_HOOKS=1`), without MCP server configs, plugins or daemons (all supported IDEs — see [CLI-only mode](/guides/cli-only/)). Any other value is rejected |
+
+For Claude Code, install also sets the [status line](#ax-statusline) to `ax statusline`, which records Claude's plan limits; a status line you had keeps running first. `ax init` (when it runs the agent installer) and `ax upgrade` do the same; `--no-statusline` or `ax statusline uninstall` turns it off.
 
 Agent configs and hooks get the first `ax` on your `PATH`, exactly as found there: a shim such as `~/.local/bin/ax` stays the shim, so a later upgrade of the binary behind it needs no reinstall. With no `ax` on `PATH`, the binary running the install is written, and the report says so. When the two differ, the report names both. A Claude Code hook whose `ax` path is stale is repaired in place; your own hooks stay as they are.
 
@@ -1591,12 +1594,33 @@ Quote imported agent turns from the price catalog. Known events are estimates. M
 | `session` | Breakdown labeled by model within each reported group |
 | `model` | Breakdown by model |
 | `project` | Breakdown by project |
+| `limits` | Plan limits according to Claude (week, 5h when sent) recorded by `ax statusline`, with resets, the same week in ax's transcript tokens (with and without cache reads) and the top threads. `--range 24h\|7d\|30d\|90d\|all` (default `30d`), `--json` |
 
 ```bash
 ax costs
 ax costs today
 ax costs month
 ax costs model
+ax costs limits --range 7d
+ax costs limits --json
+```
+
+### `ax statusline`
+
+Claude Code's status line command. Claude Code pipes a JSON object on stdin after each response; when the plan has limits it holds `rate_limits.<window>.used_percentage` and `resets_at`. `ax statusline` stores them in `~/.ax/usage.db` (when a value changes, and at least hourly) and prints `model · ctx % · week %` (and every other window Claude Code sent, such as `5h`). A status line you had before runs first with the same input; its output stays. It never fails loudly: bad input still prints a line and exits 0. See [Plan limits according to Claude](/guides/token-savings/#plan-limits-according-to-claude).
+
+| Subcommand | Description |
+|---|---|
+| (none) | The status line itself (what Claude Code runs) |
+| `install` | Set `statusLine` in `~/.claude/settings.json` to `ax statusline`; an existing command is kept in `~/.ax/statusline.json` and chained, never overwritten. Clears an earlier opt-out |
+| `uninstall` | Put your own status line back (or remove ax's) and keep it off on `ax install`, `ax init` and `ax upgrade` |
+| `status` | What the status line runs now |
+
+```bash
+ax statusline install
+ax statusline status
+ax statusline uninstall
+echo '{"model":{"display_name":"Opus"},"rate_limits":{"seven_day":{"used_percentage":78,"resets_at":1797429600}}}' | ax statusline
 ```
 
 ### `ax agent economics`

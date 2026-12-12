@@ -72,6 +72,7 @@ pub mod ship;
 pub mod skill_catalog;
 pub mod spec;
 pub mod status;
+pub mod statusline;
 pub mod stop_hook;
 pub mod sync;
 pub mod telemetry;

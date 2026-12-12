@@ -474,3 +474,13 @@ mod tests {
         assert!(ROOT_AFTER.ends_with("Docs: https://getax.wenneker.io/"));
     }
 }
+
+pub const STATUSLINE_LONG: &str = "Claude Code's status line command. Claude Code pipes a JSON object on stdin \
+after each response; when the plan has limits it holds rate_limits.<window>.used_percentage and resets_at. \
+`ax statusline` stores them in ~/.ax/usage.db (when a value changes, at least hourly) and prints \
+model · context · week (and 5h when sent). A status line you already had runs first; its output stays.
+
+`ax install`, `ax init` and `ax upgrade` set it in ~/.claude/settings.json. Turn it off with \
+`ax statusline uninstall` (your own command comes back), `--no-statusline` or AX_NO_STATUSLINE=1.
+
+History: `ax costs limits --range 30d`, or ax_cost with action=limits.";

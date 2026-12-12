@@ -10,6 +10,7 @@ mod hermes_yaml;
 pub mod hooks;
 pub mod ide_choice;
 pub mod report;
+pub mod statusline;
 pub mod targets;
 
 use std::path::Path;
