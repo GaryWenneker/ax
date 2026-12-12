@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { periodRows, prGroups, sortRows, treeOf, type ChatRow, type CommitRow, type PeriodRow, type PrRef, type Shape, type SortKey } from '../../answerViews';
 import { parseCommitDetail } from '../../commitModel';
-import type { HistoryDay } from '../../historyModel';
+import { parseHistory, type HistoryDay } from '../../historyModel';
 import { UI_LOCALE } from '../../locale';
 import { useQuery } from '../../store/hooks';
 import Icon from '../../ui/Icon';
@@ -245,4 +245,19 @@ export default function PeriodAnswerView({ days, shape, onSession = null }: { da
       {more && <button type="button" className="btn btn-subtle btn-sm av-more" onClick={() => setLimit((l) => l + rows.length)}>Show all {rows.length.toLocaleString(UI_LOCALE)}</button>}
     </div>
   );
+}
+
+/**
+ * Another period than the chat's own, in a shape ("toon dat van vandaag in een tabel"):
+ * ax reads that period's chats and commits, then lays them out like the chat's own.
+ */
+export function PeriodReadView({ since, until, filters, shape, onSession = null }: { since: string | null; until: string | null; filters: Record<string, string>; shape: Shape; onSession?: OnSession }) {
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const args = useMemo(() => ({ since: since ?? '2000-01-01', until: until ?? today, limit: 200, format: 'json', ...filters }), [since, until, today, JSON.stringify(filters)]); // eslint-disable-line react-hooks/exhaustive-deps
+  const q = useQuery('ax_history', args, { maxAgeMs: 30_000 });
+  const parsed = q.result && !q.result.isError ? parseHistory(q.result.structuredContent) : null;
+  if (q.loading && !parsed) return <Thinking label="Reading the period" />;
+  if (parsed?.kind !== 'overview') return <p className="hint">The history of that period could not be read.</p>;
+  return <PeriodAnswerView days={parsed.days} shape={shape} onSession={onSession} />;
 }

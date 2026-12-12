@@ -2799,12 +2799,33 @@ async fn parse_transcript(
 }
 
 async fn import_claude_file(path: &Path, roots: &[String]) -> Result<bool, String> {
-    let session_id = path
+    let session_id = claude_session_id(path);
+    import_transcript("claude", &session_id, path, roots, process_claude_line).await
+}
+
+/// The session id of a Claude Code transcript: the file name, and for a
+/// subagent's transcript (`{slug}/{session}/subagents/agent-{id}.jsonl`) the
+/// parent session and the agent, `{session}/agent-{id}`. A subagent's model
+/// calls are its own API calls; they are in no other transcript.
+fn claude_session_id(path: &Path) -> String {
+    let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("unknown")
         .to_string();
-    import_transcript("claude", &session_id, path, roots, process_claude_line).await
+    match claude_subagent_parent(path) {
+        Some(parent) => format!("{parent}/{stem}"),
+        None => stem,
+    }
+}
+
+/// The parent session folder name when `path` is a subagent transcript.
+fn claude_subagent_parent(path: &Path) -> Option<&str> {
+    let dir = path.parent()?;
+    if dir.file_name()?.to_str()? != "subagents" {
+        return None;
+    }
+    dir.parent()?.file_name()?.to_str()
 }
 
 async fn import_cursor_file(path: &Path, roots: &[String]) -> Result<bool, String> {
@@ -2941,6 +2962,9 @@ fn transcript_project(agent: &str, path: &Path, roots: &[String]) -> Option<Stri
         path.ancestors()
             .find(|a| a.file_name().and_then(|n| n.to_str()) == Some("agent-transcripts"))?
             .parent()?
+    } else if claude_subagent_parent(path).is_some() {
+        // {slug}/{session}/subagents/agent-{id}.jsonl
+        path.parent()?.parent()?.parent()?
     } else {
         path.parent()?
     };
@@ -2995,11 +3019,19 @@ fn cursor_transcript_matches(path: &Path) -> bool {
     parent_name.is_some() && parent_name == file_stem
 }
 
-/// Claude Code stores one transcript per chat as `{slug}/{id}.jsonl`; the
-/// transcripts of its subagents are part of that chat and are not counted twice.
+/// A Claude Code transcript: a chat's `{slug}/{id}.jsonl`, or a subagent's
+/// `{slug}/{id}/subagents/agent-{a}.jsonl`. A subagent's responses carry
+/// message ids no chat transcript holds (checked on 14,415 December
+/// responses: no overlap), so leaving them out undercounted the model calls by
+/// about a third.
 fn claude_transcript_matches(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-        && !path.to_string_lossy().contains("subagents")
+    if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+        return false;
+    }
+    let in_subagents = path
+        .components()
+        .any(|c| c.as_os_str() == std::ffi::OsStr::new("subagents"));
+    !in_subagents || claude_subagent_parent(path).is_some()
 }
 
 /// The transcript files of one agent under `dir`. A missing folder has none.
@@ -3615,6 +3647,29 @@ mod tests {
         assert_eq!(acc.session_input_tokens, 300);
         assert_eq!(acc.session_output_tokens, 20);
         assert_eq!(acc.events.len(), 1);
+    }
+
+    #[test]
+    fn claude_subagent_transcripts_are_their_own_sessions_of_the_chat_project() {
+        let chat = Path::new("/h/.claude/projects/-p-app/abc.jsonl");
+        let sub = Path::new("/h/.claude/projects/-p-app/abc/subagents/agent-a1.jsonl");
+        assert!(claude_transcript_matches(chat));
+        assert!(claude_transcript_matches(sub));
+        // Only a subagents folder directly under a chat counts.
+        assert!(!claude_transcript_matches(Path::new(
+            "/h/.claude/projects/-p-app/abc/subagents/deep/agent-a1.jsonl"
+        )));
+        assert_eq!(claude_session_id(chat), "abc");
+        assert_eq!(claude_session_id(sub), "abc/agent-a1");
+        let roots = vec!["/p/app".to_string()];
+        assert_eq!(
+            transcript_project("claude", sub, &roots).as_deref(),
+            Some("/p/app")
+        );
+        assert_eq!(
+            transcript_project("claude", chat, &roots).as_deref(),
+            Some("/p/app")
+        );
     }
 
     #[test]

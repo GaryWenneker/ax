@@ -17,6 +17,7 @@ import {
 import EmojiPicker from './EmojiPicker';
 import MessageActions from './MessageActions';
 import '../../styles/chat.css';
+import WritingMark from '../../ui/WritingMark';
 
 const POLL_MS = 150;
 /** A model answer with no text after this long counts as failed, so the page's own answer shows. */
@@ -69,6 +70,8 @@ export interface AnswerChatProps {
   /** What the model answers from, after "Answers by ax's local model", e.g. "over the top results". */
   about?: string;
   placeholder?: string;
+  /** New chat was pressed: the page drops what it keeps about the chat (such as the period it moved to). */
+  onNewChat?: (() => void) | undefined;
 }
 
 function sessionStore() {
@@ -85,6 +88,8 @@ function Summary({ message, ground }: { message: ChatMessage; ground: ((t: strin
   if (st === 'pending') return <div className="chat-summary chat-summary--wait"><Thinking label="ax's model is summing up" /></div>;
   const text = message.summary ?? '';
   const shown = ground ? ground(text, st !== 'streaming') : text;
+  // Nothing has passed the check yet: still summing up, not an empty caret.
+  if (st === 'streaming' && !shown.trim()) return <div className="chat-summary chat-summary--wait"><Thinking label="ax's model is summing up" /></div>;
   if (st === 'failed' || (st === 'done' && !shown.trim())) return <p className="chat-fellback" data-testid="chat-summary-none"><Icon name="info" /> No summary from ax's model this time; below is what ax found.</p>;
   return (
     <div className="chat-summary" data-testid="chat-summary">
@@ -119,7 +124,7 @@ export function AnswerText({ message, shown }: { message: ChatMessage; shown: st
   return (
     <div className="model-answer" aria-busy={live} data-done={!live} data-testid="model-answer">
       <Markdown text={text} urls />
-      {live && <span className="typewriter-caret" aria-hidden="true" />}
+      {live && <WritingMark />}
     </div>
   );
 }
@@ -178,7 +183,7 @@ function ChatOptions({ items, onClose }: { items: OptionItem[]; onClose: () => v
  * first question comes from the page's search box; follow-ups from the composer
  * carry the earlier turns. Kept per page in sessionStorage; New chat clears it.
  */
-export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, ownAnswer, summarize = false, ground, renderAnswer, scope = [], title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…' }: AnswerChatProps) {
+export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, ownAnswer, summarize = false, ground, renderAnswer, scope = [], title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…', onNewChat }: AnswerChatProps) {
   const { id: connectionId } = useActiveConnection();
   const toast = useToast();
   const [chat, setChat] = useState<Chat>(() => loadChat(sessionStore(), chatKey));
@@ -419,6 +424,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
   const newChat = () => {
     for (const id of [...jobs.current.keys()]) stopJob(id, false);
     commit(emptyChat(seed.trim()));
+    onNewChat?.();
     setEditing(null);
     setDraft('');
     focusComposer();
@@ -523,7 +529,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
                       <span className="sr-only">{mine ? 'You' : 'ax'}, </span>
                       <time className="chat-time" dateTime={new Date(m.at).toISOString()} title={fullTime(m.at)}>{timeOf(m.at)}</time>
                       {m.edited && <span className="chat-note">edited</span>}
-                      {m.byPage && !m.fellBack && <span className="chat-note">by ax, not the model</span>}
+                      {m.byPage && !m.fellBack && !m.summaryState && <span className="chat-note">by ax, not the model</span>}
                       {!m.byPage && m.by && m.state !== 'pending' && <span className="chat-note" data-testid="chat-by">by {m.by}</span>}
                       {m.state === 'stopped' && <span className="chat-note">stopped</span>}
                     </p>

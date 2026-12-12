@@ -2163,6 +2163,17 @@ test('E6, E9: every operation asks first, runs on the environment, and its new c
 });
 
 test('index stats: Refresh now syncs, the pill says when the index was checked, and stored source never passes 100%', async ({ page }) => {
+  // On the admin connection, which may sync.
+  await page.goto('/#/overview');
+  await expect(page.getByTestId('active-name')).toBeVisible();
+  if ((await page.getByTestId('active-name').textContent()) !== 'Alpha admin') {
+    await page.getByRole('button', { name: 'Connections', exact: true }).click();
+    await connections(page).getByRole('option', { name: /Alpha admin/ }).click();
+    await connections(page).getByRole('button', { name: 'Switch to this' }).click();
+    await expect(connections(page).getByRole('status')).toHaveText('Switched to Alpha admin.');
+    await connections(page).getByRole('button', { name: 'Done' }).click();
+  }
+  await expect(page.getByTestId('access-level')).toHaveText('admin access');
   const syncsBefore = await callCount(page, 'ax_sync');
   await page.goto('/#/activity/stats');
   const pill = visible(page).locator('.env-fresh');

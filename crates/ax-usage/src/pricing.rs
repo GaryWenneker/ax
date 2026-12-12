@@ -186,7 +186,13 @@ fn user_override_in(config: &PricingConfig, model: &str) -> Option<ModelPricing>
 /// longest such id wins), then short id contains the requested id (the
 /// shortest such id wins). `None` when the ids do not match.
 pub(crate) fn catalog_match_score(lowered: &str, catalog_id: &str) -> Option<(u8, usize)> {
-    let key = catalog_id.to_ascii_lowercase();
+    // Claude Code writes `claude-opus-5-5`, the catalog lists
+    // `anthropic/claude-opus-5.5`: a dot and a dash in a version are the same
+    // here. Without this, `claude-opus-5-5` contained the id of the older
+    // `claude-opus-5` and was priced at its rates (cache reads 2.5x too high).
+    let lowered = version_dashes(lowered);
+    let lowered = lowered.as_str();
+    let key = version_dashes(&catalog_id.to_ascii_lowercase());
     let short = key.rsplit('/').next().unwrap_or(&key);
     if lowered == key || lowered == short {
         Some((3, 0))
@@ -197,6 +203,12 @@ pub(crate) fn catalog_match_score(lowered: &str, catalog_id: &str) -> Option<(u8
     } else {
         None
     }
+}
+
+/// `id` with every `.` written as `-`, so `claude-opus-5.5` and
+/// `claude-opus-5-5` are the same model id.
+fn version_dashes(id: &str) -> String {
+    id.replace('.', "-")
 }
 
 fn match_db_entry(model: &str, entries: &[DbPriceEntry]) -> Option<(ModelPricing, String)> {
@@ -478,6 +490,29 @@ mod tests {
         ];
         let (p, _) = match_db_entry("o4-mini", &entries).expect("match");
         assert_eq!(p.input_per_mtok, 1.1);
+    }
+
+    #[test]
+    fn a_dashed_version_matches_its_dotted_catalog_id_not_an_older_model() {
+        // Gary's December data: claude-opus-5-5 was priced as claude-opus-5
+        // (cache read $0.50 instead of $0.20 per million).
+        let entries = vec![
+            db_entry("anthropic/claude-opus-5", 5.0),
+            db_entry("anthropic/claude-opus-5.5", 4.0),
+            db_entry("anthropic/claude-opus-5.5:batch", 2.0),
+            db_entry("anthropic/claude-fable-5", 10.0),
+            db_entry("anthropic/claude-fable-5.2", 8.0),
+        ];
+        let (p, _) = match_db_entry("claude-opus-5-5", &entries).expect("opus");
+        assert_eq!(p.input_per_mtok, 4.0);
+        let (p, _) = match_db_entry("claude-fable-5-2", &entries).expect("fable");
+        assert_eq!(p.input_per_mtok, 8.0);
+        // A dated id still finds its version.
+        let (p, _) = match_db_entry("claude-opus-5-5-20261101", &entries).expect("dated");
+        assert_eq!(p.input_per_mtok, 4.0);
+        // The older model keeps its own price.
+        let (p, _) = match_db_entry("claude-opus-5", &entries).expect("opus 5");
+        assert_eq!(p.input_per_mtok, 5.0);
     }
 
     #[test]

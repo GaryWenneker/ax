@@ -596,6 +596,26 @@ pub fn parse_output(vendor: Vendor, stdout: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+/// `text` cut to at most `max` characters at the end of a line (the local model's token
+/// cap, for a CLI that has none); a first line longer than that is cut at a char.
+pub fn clip_lines(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for line in text.lines() {
+        if out.len() + line.len() + 1 > max {
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if out.is_empty() {
+        out = text.chars().take(max).collect();
+    }
+    out.trim_end().to_string()
+}
+
 fn sign_in_hint(vendor: Vendor, msg: &str) -> String {
     let lower = msg.to_lowercase();
     if lower.contains("not logged in") || lower.contains("/login") || lower.contains("log in") {
@@ -1258,6 +1278,13 @@ mod tests {
         assert_eq!(candidates("claude", false), vec!["claude"]);
         let w = candidates("claude", true);
         assert_eq!(&w[..3], &["claude.exe", "claude.cmd", "claude.bat"]);
+    }
+
+    #[test]
+    fn long_answers_are_cut_at_a_line() {
+        assert_eq!(clip_lines("short", 100), "short");
+        assert_eq!(clip_lines("- one\n- two\n- three", 12), "- one\n- two");
+        assert_eq!(clip_lines("abcdefghij", 4), "abcd");
     }
 
     #[test]

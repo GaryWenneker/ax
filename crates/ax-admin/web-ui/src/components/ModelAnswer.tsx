@@ -4,6 +4,7 @@ import { callTool } from '../api';
 import { parseAnswerStatus, parsePoll, parseStart, prettyFences, startArgs, type AnswerStatus } from '../answerModel';
 import Markdown from './Markdown';
 import Thinking from '../ui/Thinking';
+import WritingMark from '../ui/WritingMark';
 
 export const ANSWER_TOOL = 'ax_answer';
 const POLL_MS = 150;
@@ -102,7 +103,7 @@ export function ModelText({ reply }: { reply: ModelReply }) {
   return (
     <div className="model-answer" aria-live="polite" aria-busy={!done} data-done={done} data-testid="model-answer">
       <Markdown text={text} urls />
-      {!done && <span className="typewriter-caret" aria-hidden="true" />}
+      {!done && <WritingMark />}
     </div>
   );
 }

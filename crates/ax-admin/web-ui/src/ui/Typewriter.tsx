@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { revealed } from '../historyAnswer';
+import WritingMark from './WritingMark';
 
 // Reduced motion, or a page that is not on screen (where animation frames never come): all at once.
 const reduced = () => typeof window !== 'undefined' && (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || document.visibilityState === 'hidden');
@@ -28,7 +29,7 @@ export default function Typewriter({ paragraphs, wordsPerSecond = 45 }: { paragr
     <div className="typewriter" aria-live="polite" aria-busy={!view.done} data-done={view.done}>
       {/* fixed-list: the few paragraphs of one answer */}
       {view.paragraphs.map((p, i) => (
-        <p key={i}>{p}{!view.done && i === view.paragraphs.length - 1 && <span className="typewriter-caret" aria-hidden="true" />}</p>
+        <p key={i}>{p}{!view.done && i === view.paragraphs.length - 1 && <WritingMark />}</p>
       ))}
     </div>
   );

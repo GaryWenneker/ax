@@ -731,6 +731,9 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         _ => None,
     };
     let project = ax.project_root().display().to_string();
+    if let Some(summary) = params.get("summary").filter(|v| !v.is_null()) {
+        return logs_summary(&project, summary).await;
+    }
     if let Some(id) = params.get("callId").and_then(Value::as_i64) {
         let entry = ax_usage::mcp_call_entry(&project, id)
             .await?
@@ -758,6 +761,31 @@ async fn logs_tool(ax: &Ax, params: Value) -> Result<Value, String> {
         "noise": noise,
         "previewMaxBytes": ax_usage::PREVIEW_MAX_BYTES,
     }))
+}
+
+/// `ax_logs` with `summary`: the Usage page's figures over every call of a
+/// period (`since`, Unix ms) or of the latest `latest` calls, computed here
+/// instead of from one page of the log.
+async fn logs_summary(project: &str, summary: &Value) -> Result<Value, String> {
+    use ax_usage::call_summary::{call_log_summary, CallScope};
+    let since = summary.get("since").and_then(Value::as_i64);
+    let latest = summary.get("latest").and_then(Value::as_i64);
+    let scope = match (since, latest) {
+        (Some(ms), None) => CallScope::Since(ms),
+        (None, Some(n)) if n > 0 => CallScope::Latest(n),
+        _ => {
+            return Err(
+                "summary needs exactly one of since (Unix ms) or latest (a number of calls)".into(),
+            )
+        }
+    };
+    let buckets = summary.get("buckets").and_then(Value::as_u64).unwrap_or(24) as usize;
+    let figures = call_log_summary(project, scope, buckets).await?;
+    let text = format!(
+        "{} calls, {} tokens saved of {} without ax, {} calls that count",
+        figures.calls, figures.saved, figures.without_ax, figures.counting_calls
+    );
+    Ok(json!({ "text": text, "summary": figures }))
 }
 
 /// `ax_budget` actions that change the stored budget.
@@ -799,6 +827,7 @@ fn budget_settings_json(settings: &ax_usage::BudgetSettings, root: &std::path::P
         "monthly": settings.monthly,
         "currency": currency,
         "usdPerEur": settings.usd_per_eur,
+        "billing": settings.billing.as_str(),
         "workingDays": settings.working_days,
         "warningPercent": settings.warning_percent,
         "criticalPercent": settings.critical_percent,
@@ -852,6 +881,11 @@ fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
         Some(Value::String(s)) => Some(s.trim().to_ascii_uppercase()),
         Some(_) => return Err("currency must be USD or EUR".into()),
     };
+    let billing = match params.get("billing") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.trim().to_ascii_lowercase()),
+        Some(_) => return Err("billing must be api or subscription".into()),
+    };
     let working_days = match number("workingDays")? {
         None => None,
         Some(d) if d.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&d) => Some(d as u32),
@@ -862,6 +896,7 @@ fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
         monthly: number("monthly")?,
         currency,
         usd_per_eur: number("usdPerEur")?,
+        billing,
         working_days,
         ..Default::default()
     };
@@ -869,10 +904,12 @@ fn budget_set(root: &std::path::Path, params: &Value) -> Result<Value, String> {
         && patch.monthly.is_none()
         && patch.currency.is_none()
         && patch.usd_per_eur.is_none()
+        && patch.billing.is_none()
         && patch.working_days.is_none()
     {
         return Err(
-            "set needs at least one of monthly, currency, usdPerEur, workingDays, enabled".into(),
+            "set needs at least one of monthly, currency, usdPerEur, billing, workingDays, enabled"
+                .into(),
         );
     }
     ax_usage::validate_budget_patch(&patch)?;
@@ -3648,6 +3685,32 @@ async fn answer_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
 }
 
 async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
+    // `ids`: the changed files of many commits at once (a period's file tree), two git
+    // calls in all instead of several per commit.
+    if let Some(ids) = params.get("ids").and_then(Value::as_array) {
+        let ids: Vec<String> = ids
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let root = ax.project_root().to_path_buf();
+        let place = match params
+            .get("folder")
+            .and_then(Value::as_str)
+            .filter(|f| !f.trim().is_empty())
+            .map(std::path::PathBuf::from)
+        {
+            Some(folder) if folder != root && known_history_folder(&folder).await => folder,
+            _ => root,
+        };
+        let commits = tokio::task::spawn_blocking(move || {
+            ax_memory::commit_show::commits_changes(&place, &ids)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let text = format!("{} commits with their changed files", commits.len());
+        return Ok(json!({ "text": text, "commits": commits }));
+    }
     if let Some(id) = params.get("id").and_then(|v| v.as_str()) {
         let entry = ax_memory::history_entry(ax.db_pool(), id)
             .await
@@ -3742,7 +3805,9 @@ async fn history_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
     }
     let plan = ax_usage::work_overview::plan_history(
         text_param("query").as_deref(),
-        text_param("since").or_else(|| text_param("period")).as_deref(),
+        text_param("since")
+            .or_else(|| text_param("period"))
+            .as_deref(),
         text_param("until").as_deref(),
         now,
     )?;
@@ -9738,7 +9803,8 @@ mod tests {
         let empty = ToolHandler::call_tool(&mut ax, "ax_history", json!({})).await;
         assert!(empty.unwrap_err().contains("period"));
         // Agents and models ask with `period`; it means the same as `since`.
-        let today = ToolHandler::call_tool(&mut ax, "ax_history", json!({ "period": "today" })).await;
+        let today =
+            ToolHandler::call_tool(&mut ax, "ax_history", json!({ "period": "today" })).await;
         assert!(today.is_ok(), "{today:?}");
     }
 

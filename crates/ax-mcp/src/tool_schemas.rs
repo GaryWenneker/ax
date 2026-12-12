@@ -211,6 +211,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "monthly": { "type": "number", "description": "set: monthly budget, a positive amount in the budget currency" },
                     "currency": { "type": "string", "enum": ["USD", "EUR"], "description": "set: budget currency" },
                     "usdPerEur": { "type": "number", "description": "set: USD per 1 EUR; needed before a EUR budget is compared with spend" },
+                    "billing": { "type": "string", "enum": ["api", "subscription"], "description": "set: how model calls are paid. subscription: list prices are an API-equivalent value, not spend, and are not compared with the budget" },
                     "workingDays": { "type": "number", "description": "set: working days per month (1 to 23)" },
                     "enabled": { "type": "boolean", "description": "set: false switches the budget check off; saving switches it on otherwise" }
                 }
@@ -257,7 +258,16 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "before": { "type": "number", "description": "Continue after an earlier page: pass its nextBefore" },
                     "tool": { "type": "string", "description": "Only calls of this tool, for example ax_explore" },
                     "fromSession": { "type": "string", "description": "Only calls of this session: an id from ax_sessions or a row's sessionId" },
-                    "callId": { "type": "integer", "description": "One call by its id, with what the caller sent and what ax answered (secrets masked). A page of the log carries no bodies." }
+                    "callId": { "type": "integer", "description": "One call by its id, with what the caller sent and what ax answered (secrets masked). A page of the log carries no bodies." },
+                    "summary": {
+                        "type": "object",
+                        "description": "Totals instead of a page: tokens saved, sent and without ax, per tool, busiest tools and a timeline, over every call of the period. Internal calls are left out.",
+                        "properties": {
+                            "since": { "type": "number", "description": "Every call at or after this time (Unix milliseconds)" },
+                            "latest": { "type": "number", "description": "The latest this many calls" },
+                            "buckets": { "type": "number", "description": "Time slices of the timeline (default 24)" }
+                        }
+                    }
                 }
             }
         }),
@@ -677,6 +687,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "limit": { "type": "number" },
                     "id": { "type": "string", "description": "Turn id, or a commit hash: the commit with its message, files and diff" },
                     "diffChars": { "type": "number", "description": "With a commit id: diff characters to return (default 60000)" },
+                    "ids": { "type": "array", "items": { "type": "string" }, "description": "Commit hashes: the changed files (status, lines added and removed) of each, read in one batch; with folder, from that repository" },
                     "path": { "type": "string", "description": "With a commit id: only this file's diff" },
                     "depth": { "type": "string", "enum": ["hot", "archive", "backup"] },
                     "format": { "type": "string", "enum": ["text", "json"] },

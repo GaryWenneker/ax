@@ -125,7 +125,7 @@ where
 
 /// What the graph saved `project` this month, from its call log: the
 /// `savings` block of `ax_cost`. Money is in USD at the reference model's
-/// input price.
+/// input price. Internal calls (an ax part's own) count in no total.
 pub async fn project_savings_month(project: &Path) -> Result<Value, String> {
     let range = resolve_period(UsagePeriod::MonthToDate, None, None)?;
     let pool = open_pool().await.map_err(|e| e.to_string())?;
@@ -147,7 +147,7 @@ pub async fn project_savings_month(project: &Path) -> Result<Value, String> {
                 COALESCE(SUM(CASE WHEN savings_eligible = 1 THEN MAX(tokens_saved_est, 0) ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN savings_eligible = 1 THEN counterfactual_tokens_est ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN savings_eligible = 1 THEN response_tokens_est ELSE 0 END), 0)
-         FROM mcp_call_log WHERE project = ? AND created_at >= ? AND created_at <= ?",
+         FROM mcp_call_log WHERE project = ? AND internal = 0 AND created_at >= ? AND created_at <= ?",
     )
     .bind(&project)
     .bind(range.from_ms)
@@ -157,7 +157,7 @@ pub async fn project_savings_month(project: &Path) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     let top_tools: Vec<(String, i64)> = sqlx::query_as(
         "SELECT tool, COUNT(*) FROM mcp_call_log
-         WHERE project = ? AND created_at >= ? AND created_at <= ?
+         WHERE project = ? AND internal = 0 AND created_at >= ? AND created_at <= ?
          GROUP BY tool ORDER BY 2 DESC, 1 LIMIT 3",
     )
     .bind(&project)

@@ -279,6 +279,90 @@ pub fn commit_detail_for(
     })
 }
 
+/// The most commits `commits_changes` reads in one go.
+pub const MAX_BATCH_COMMITS: usize = 500;
+
+/// One commit's changed files, read in a batch.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitChanges {
+    /// The hash as it was asked for (short or full).
+    pub id: String,
+    pub hash: String,
+    pub changes: Vec<FileChange>,
+}
+
+/// Per commit, the body of `git log --no-walk -z --format=%x01%H <diff option>`.
+fn split_log(out: &str) -> Vec<(String, String)> {
+    out.split('\u{1}')
+        .filter_map(|chunk| {
+            let (hash, rest) = chunk.split_once('\0')?;
+            Some((hash.trim().to_string(), rest.trim_start_matches('\n').to_string()))
+        })
+        .collect()
+}
+
+/// The changed files of many commits with two git calls in all, instead of several per
+/// commit: what a period's file tree needs. Unknown hashes are left out.
+pub fn commits_changes(root: &Path, ids: &[String]) -> Vec<CommitChanges> {
+    let ids: Vec<&str> = ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| is_commit_hash(s))
+        .take(MAX_BATCH_COMMITS)
+        .collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    // An unknown hash would fail the whole log call: first keep the ones git knows (one call).
+    let checked = {
+        use std::io::Write;
+        let child = std::process::Command::new("git")
+            .current_dir(root)
+            .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let Ok(mut child) = child else { return Vec::new() };
+        if let Some(mut stdin) = child.stdin.take() {
+            for id in &ids {
+                let _ = writeln!(stdin, "{id}^{{commit}}");
+            }
+        }
+        let Ok(out) = child.wait_with_output() else { return Vec::new() };
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // One line per id, in order: "<full> commit", or "<id> missing".
+    let mut asked: Vec<(String, String)> = Vec::new();
+    for (id, line) in ids.iter().zip(checked.lines()) {
+        let mut cols = line.split_whitespace();
+        if let (Some(full), Some("commit")) = (cols.next(), cols.next()) {
+            asked.push(((*id).to_string(), full.to_string()));
+        }
+    }
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    let log = |diff: &str| -> Vec<(String, String)> {
+        let mut a: Vec<&str> = vec!["log", "--no-walk=unsorted", "--no-color", "-z", "-M", "--format=%x01%H", diff];
+        a.extend(asked.iter().map(|(_, full)| full.as_str()));
+        split_log(&git(root, &a).unwrap_or_default())
+    };
+    let status: std::collections::HashMap<String, String> = log("--name-status").into_iter().collect();
+    let numstat: std::collections::HashMap<String, String> = log("--numstat").into_iter().collect();
+    asked
+        .into_iter()
+        .map(|(id, full)| {
+            let changes = parse_changes(
+                status.get(&full).map_or("", String::as_str),
+                numstat.get(&full).map_or("", String::as_str),
+            );
+            CommitChanges { id, hash: full, changes }
+        })
+        .collect()
+}
+
 /// The commit as text for an agent or the CLI: header, message, files and (cut) diff.
 pub fn format_commit(detail: &CommitDetail) -> String {
     let mut out = format!(
@@ -305,6 +389,44 @@ pub fn format_commit(detail: &CommitDetail) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn many_commits_read_in_one_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |args: &[&str]| {
+            assert!(std::process::Command::new("git").current_dir(root).args(args).output().unwrap().status.success(), "{args:?}");
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.email", "t@t"]);
+        run(&["config", "user.name", "t"]);
+        std::fs::write(root.join("a.rs"), "one\ntwo\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "first"]);
+        std::fs::write(root.join("a.rs"), "one\n").unwrap();
+        std::fs::write(root.join("b.bin"), [0u8, 1, 2]).unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "second"]);
+        run(&["mv", "a.rs", "c.rs"]);
+        run(&["commit", "-qm", "rename"]);
+        let hashes: Vec<String> = git(root, &["log", "--format=%h"]).unwrap().lines().map(str::to_string).collect();
+        let mut ids = hashes.clone();
+        ids.push("deadbeef".into());
+        let got = commits_changes(root, &ids);
+        assert_eq!(got.len(), 3, "an unknown hash is left out: {got:?}");
+        assert_eq!(got[0].id, hashes[0]);
+        let rename = &got[0].changes[0];
+        assert_eq!((rename.status.as_str(), rename.path.as_str(), rename.old_path.as_deref()), ("R", "c.rs", Some("a.rs")));
+        let second = &got[1].changes;
+        let a = second.iter().find(|c| c.path == "a.rs").unwrap();
+        assert_eq!((a.status.as_str(), a.added, a.removed), ("M", 0, 1));
+        assert!(second.iter().find(|c| c.path == "b.bin").unwrap().binary);
+        assert_eq!(got[2].changes[0].status, "A");
+        // The batch reads the same as the one-commit reader.
+        for c in &got {
+            assert_eq!(c.changes, commit_detail(root, &c.hash, 1).unwrap().changes);
+        }
+    }
+
     use super::*;
 
     fn run(dir: &Path, args: &[&str]) {

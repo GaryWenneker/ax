@@ -15,7 +15,7 @@ neural-ort = ["dep:ort", "dep:tokenizers", "tokenizers/onig", "neural-runtime"]
 ## search with a model from `ax model pull`. No native library, no extra file to ship.
 neural-tract = ["dep:tract-onnx", "dep:tokenizers", "tokenizers/fancy-regex"]
 ## The answer model: a small local model (quantized Qwen2, GGUF) that writes short answers
-## from what ax found. Pure Rust (candle), CPU only.
+## from what ax found. Pure Rust (candle): Metal on a Mac (see below), the CPU elsewhere.
 neural-answer = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers", "tokenizers/fancy-regex"]
 ## Retrieval experiments (query prior, code-aware discovery, recovery, learn validation).
 ## Nothing in dispatch reaches them; they build for tests and with this feature only.
@@ -47,5 +47,10 @@ reqwest = { workspace = true }
 sha2 = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+## On a Mac the answer model runs on the GPU (Metal): several times faster than the CPU.
+## Same optional crates as above; `neural-answer` turns them on, this adds Metal.
+candle-core = { version = "0.11.1", optional = true, default-features = false, features = ["metal"] }
+candle-nn = { version = "0.11.1", optional = true, default-features = false, features = ["metal"] }
+candle-transformers = { version = "0.11.1", optional = true, default-features = false, features = ["metal"] }
 ## Reads process RSS with proc_pidinfo instead of spawning `ps`.
 libc = "0.2"
