@@ -224,11 +224,11 @@ enum Commands {
         json: bool,
         #[arg(
             long,
-            help = "Also add the title as a dated line to this project memory note (.agents/memory/<topic>.md). Same as ax_remember topic."
+            help = "Also add the title as a dated line to this project memory note (.ax/memory/<topic>.md). Same as ax_remember topic."
         )]
         topic: Option<String>,
     },
-    /// Project memory: the index and topic notes every preflight reads (.agents/memory)
+    /// Project memory: the index and topic notes every preflight reads (.ax/memory)
     Notes {
         #[command(subcommand)]
         command: Option<NotesCommands>,
@@ -4893,7 +4893,7 @@ mod busy_tests {
     }
 }
 
-/// `ax notes`: the project memory (`.agents/memory/`), as `ax_project_memory`.
+/// `ax notes`: the project memory (`.ax/memory/`), as `ax_project_memory`.
 #[derive(Subcommand, Debug, Clone)]
 pub enum NotesCommands {
     /// The index: one line per topic note

@@ -796,7 +796,7 @@ ax capture-git --limit 1 --quiet    # same as the post-commit hook
 
 ### `ax notes`
 
-The [project memory](/guides/project-memory/): a short index and one Markdown note per topic in `.agents/memory/` of the project, shared through git. `ax_preflight` shows the index and the notes a prompt is about.
+The [project memory](/guides/project-memory/): a short index and one Markdown note per topic in `.ax/memory/` of the project, kept outside git for one person. `ax_preflight` shows the index and the notes a prompt is about.
 
 | Command | Does |
 |---|---|

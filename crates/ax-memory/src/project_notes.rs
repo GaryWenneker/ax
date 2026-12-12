@@ -1,9 +1,12 @@
 //! Project memory: a short index and one note per topic, kept as Markdown in
-//! `.agents/memory/` of the project so a team shares it through git.
+//! `.ax/memory/` of the project. That folder is outside git (`.ax/.gitignore`),
+//! so the notes belong to the one person who works in this checkout, like their
+//! history. Notes an older ax kept in `.agents/memory/` are copied over once;
+//! the old folder is left alone, removing it from git is the owner's choice.
 //! Every preflight reads the index; the notes whose topic the prompt names
 //! follow, within a budget. What does not fit is named, never cut silently.
 //!
-//! A note is `.agents/memory/<topic>.md`:
+//! A note is `.ax/memory/<topic>.md`:
 //!
 //! ```text
 //! ---
@@ -20,7 +23,9 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 /// The folder of the notes, relative to the project.
-pub const NOTES_DIR: &str = ".agents/memory";
+pub const NOTES_DIR: &str = ".ax/memory";
+/// Where ax 2026.11.0 kept the notes, inside git.
+pub const OLD_NOTES_DIR: &str = ".agents/memory";
 /// The index file in that folder.
 pub const INDEX_FILE: &str = "MEMORY.md";
 /// Characters a preflight gives the index and the notes together.
@@ -42,7 +47,58 @@ pub struct ProjectNote {
 
 /// The folder of a project's notes.
 pub fn notes_dir(root: &Path) -> PathBuf {
-    root.join(NOTES_DIR)
+    let dir = root.join(NOTES_DIR);
+    migrate_old_notes(root, &dir);
+    dir
+}
+
+/// A `.gitignore` of its own, so the notes stay out of git also in a project
+/// whose `.ax/.gitignore` is missing or was changed.
+fn keep_out_of_git(dir: &Path) {
+    let ignore = dir.join(".gitignore");
+    if !ignore.exists() {
+        let _ = std::fs::write(ignore, "*\n");
+    }
+}
+
+/// Copies the notes of `.agents/memory/` into `.ax/memory/` once, when the new
+/// folder does not exist yet. Nothing is deleted. A failed copy leaves the new
+/// folder absent, so the next call tries again.
+fn migrate_old_notes(root: &Path, dir: &Path) {
+    if dir.exists() {
+        return;
+    }
+    let old = root.join(OLD_NOTES_DIR);
+    let Ok(entries) = std::fs::read_dir(&old) else {
+        return;
+    };
+    let files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "md"))
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    let staging = root.join(".ax").join(".memory-migrating");
+    let _ = std::fs::remove_dir_all(&staging);
+    if std::fs::create_dir_all(&staging).is_err() {
+        return;
+    }
+    for file in &files {
+        let Some(name) = file.file_name() else {
+            continue;
+        };
+        if std::fs::copy(file, staging.join(name)).is_err() {
+            let _ = std::fs::remove_dir_all(&staging);
+            return;
+        }
+    }
+    if std::fs::rename(&staging, dir).is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return;
+    }
+    keep_out_of_git(dir);
 }
 
 /// A topic as a file name: lower case, `-` between words, no path parts.
@@ -143,6 +199,7 @@ fn write_all(root: &Path, note: &ProjectNote) -> Result<(), String> {
     let dir = notes_dir(root);
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    keep_out_of_git(&dir);
     let path = dir.join(format!("{}.md", note.topic));
     let tmp = dir.join(format!(".{}.md.tmp", note.topic));
     std::fs::write(&tmp, render_note(note)).map_err(|e| e.to_string())?;
@@ -373,6 +430,37 @@ mod tests {
         );
         assert!(delete(root, "release flow").unwrap());
         assert!(!delete(root, "release flow").unwrap());
+        assert_eq!(list(root).len(), 1);
+    }
+
+    #[test]
+    fn old_notes_in_agents_memory_are_copied_once_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let old = root.join(OLD_NOTES_DIR);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(
+            old.join("release.md"),
+            "---\ndescription: How we ship\nupdated: 2026-12-11\n---\nTag, then publish.\n",
+        )
+        .unwrap();
+        std::fs::write(old.join("MEMORY.md"), "index").unwrap();
+        let notes = list(root);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].topic, "release");
+        assert!(root.join(NOTES_DIR).join("release.md").is_file());
+        assert!(old.join("release.md").is_file(), "the old note stays");
+        assert!(!root.join(".ax/.memory-migrating").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join(NOTES_DIR).join(".gitignore")).unwrap(),
+            "*\n"
+        );
+        // A later edit of the old folder no longer reaches the notes.
+        std::fs::write(
+            old.join("other.md"),
+            "---\ndescription: x\nupdated: 2026-12-11\n---\ny\n",
+        )
+        .unwrap();
         assert_eq!(list(root).len(), 1);
     }
 

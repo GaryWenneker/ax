@@ -311,7 +311,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_project_memory",
-            "description": "Project memory: a short index and one Markdown note per topic in .agents/memory/ of the project, shared through git. Every ax_preflight shows the index and the notes the prompt is about, within a budget, and names the notes left out. list: the index. get: one note. preflight: what a prompt would get. set: write a note (topic, body, description). append: add a dated line (decisions land here). delete: remove a note. CLI: ax notes",
+            "description": "Project memory: a short index and one Markdown note per topic in .ax/memory/ (outside git, per user) of the project, shared through git. Every ax_preflight shows the index and the notes the prompt is about, within a budget, and names the notes left out. list: the index. get: one note. preflight: what a prompt would get. set: write a note (topic, body, description). append: add a dated line (decisions land here). delete: remove a note. CLI: ax notes",
             "inputSchema": {
                 "type": "object",
                 "properties": {

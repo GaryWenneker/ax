@@ -1,15 +1,15 @@
 ---
 title: Project memory
-description: A short index and one Markdown note per topic in .agents/memory/, shared with the team through git and shown to the agent in every preflight.
+description: A short index and one Markdown note per topic in .ax/memory/, kept outside git for one person and shown to the agent in every preflight.
 ---
 
-Project memory is what every agent in the project should know before it starts: how the project is released, which conventions hold, what was decided. It is plain Markdown in the project, so the team shares it through git.
+Project memory is what every agent in the project should know before it starts: how the project is released, which conventions hold, what was decided. It is plain Markdown in the project's `.ax` folder. That folder is outside git, so the notes are yours, like your history: each person who works in the project has their own.
 
 ![ax notes lists the project memory notes and previews the preflight block for a prompt](/screenshots/cli-notes.png)
 
 ## What it is
 
-Project memory lives in `.agents/memory/` of the project:
+Project memory lives in `.ax/memory/` of the project:
 
 | File | What it holds |
 |---|---|
@@ -28,9 +28,11 @@ Run the Release workflow by hand after CI is green.
 Publish the site after each release
 ```
 
-Commit `.agents/memory/` like any other file. Everyone who pulls gets the same notes, and so do their agents.
+`.ax/memory/` is not committed: `.ax/.gitignore` keeps it out of git. What the whole team must follow belongs in a [rule or skill](/guides/policy-engine/) under `.agents/`, which git does share.
 
-Project memory is not the [memory vault](/guides/memory/). The vault is a database of memories, turns and history on one machine. Project memory is a few short files that the whole team reads and edits.
+ax 2026.11.0 kept the notes in `.agents/memory/`, inside git. The first time a newer ax reads the notes, it copies that folder to `.ax/memory/`. The old folder stays as it is; remove it from git yourself when you no longer want it shared.
+
+Project memory is not the [memory vault](/guides/memory/). The vault is a database of memories, turns and history on one machine. Project memory is a few short files that you and your agents read and edit.
 
 ## What an agent gets
 

@@ -4679,7 +4679,7 @@ pub const MEMORY_MANAGE_WRITE_ACTIONS: &[&str] = &["update", "set_enabled", "for
 /// `ax_project_memory` actions that change a note.
 pub const PROJECT_MEMORY_WRITE_ACTIONS: &[&str] = &["set", "append", "delete"];
 
-/// Project memory (`.agents/memory/`): the index and one note per topic that
+/// Project memory (`.ax/memory/`): the index and one note per topic that
 /// every preflight reads. list, get, preflight (what a prompt would get), set,
 /// append (a dated line), delete.
 fn project_memory_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {

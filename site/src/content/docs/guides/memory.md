@@ -13,7 +13,7 @@ Current vault behavior (schema 44+): FTS ranks over normalized `search_text` wit
 
 There are five tiers. Forgetting moves a memory down. It does not erase it.
 
-For what the whole team should know, such as how the project is released, use [project memory](/guides/project-memory/): Markdown notes in `.agents/memory/`, shared through git and shown in every preflight.
+For notes every turn should see, such as how the project is released, use [project memory](/guides/project-memory/): Markdown notes in `.ax/memory/`, kept outside git for you and shown in every preflight. What the whole team must follow belongs in a rule or skill.
 
 **Working notes** are this chat only. `ax session` and `ax_session` hold the objective, the facts, and the open questions. They do not enter the vault.
 
