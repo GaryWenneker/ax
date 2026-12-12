@@ -126,13 +126,28 @@ fn call(id: i64, tool: &str, request: &str, tokens: i64) -> LaterCall {
         tool: tool.into(),
         request: request.into(),
         tokens,
+        empty: false,
     }
+}
+
+#[test]
+fn a_turn_with_no_later_call_is_not_scored() {
+    // The agent may have used every item with its own tools: nothing shows it.
+    let items = parse_inject(REPLY);
+    let (q, _, missing) = score(&items, &[], &[], &[], 0);
+    assert!(!q.observed);
+    assert_eq!(q.items, 9);
+    assert_eq!((q.relevance, q.noise, q.missing_ratio), (None, None, None));
+    assert!(missing.is_empty());
+    assert!(q.injected_chars > 0, "the size is still measured");
 }
 
 #[test]
 fn nothing_used_scores_zero_relevance_and_all_noise() {
     let items = parse_inject(REPLY);
-    let (q, verdicts, missing) = score(&items, &[], &[], &[], 0);
+    let later = [call(30, "ax_status", "{}", 50)];
+    let (q, verdicts, missing) = score(&items, &[], &later, &[], 0);
+    assert!(q.observed);
     assert_eq!(q.items, 9, "meta lines are not scored");
     assert_eq!(q.used_items, 0);
     assert_eq!(q.relevance, Some(0.0));
@@ -199,6 +214,20 @@ fn fetches_that_match_nothing_are_missing_once_each() {
 }
 
 #[test]
+fn fetches_that_found_nothing_are_not_missing() {
+    let items = parse_inject(REPLY);
+    let mut none = call(40, "ax_search", "{\"query\": \"plan_history\"}", 20);
+    none.empty = true;
+    let later = vec![none, call(41, "ax_search", "{\"query\": \"sync_changed\"}", 60)];
+    let (q, _, missing) = score(&items, &[], &later, &[], 0);
+    assert_eq!(missing.iter().map(|m| m.call_id).collect::<Vec<_>>(), vec![41]);
+    assert_eq!(q.empty_fetches, 1);
+    assert!(empty_reply("Search: plan_history\n(no matches)"));
+    assert!(empty_reply("No memories match '2026-11-30'."));
+    assert!(!empty_reply("Search: sync_changed (1)\n- crates/a.rs::sync_changed"));
+}
+
+#[test]
 fn repeats_in_one_reply_and_bodies_sent_again_are_duplicates() {
     let body = "x".repeat(300);
     let text = format!("<ax_policy>\n### [CRITICAL] a\n{body}\n### [CRITICAL] a\n{body}\n### [CRITICAL] b\nshort\n</ax_policy>\n");
@@ -222,8 +251,9 @@ fn repeats_in_one_reply_and_bodies_sent_again_are_duplicates() {
 fn noise_is_measured_against_what_the_agent_got() {
     let items = parse_inject(REPLY);
     let all: i64 = items.iter().map(|i| i.chars).sum();
-    let (alone, _, _) = score(&items, &[], &[], &[], 0);
-    let (bigger, _, _) = score(&items, &[], &[], &[], all * 2);
+    let later = [call(1, "ax_status", "{}", 10)];
+    let (alone, _, _) = score(&items, &[], &later, &[], 0);
+    let (bigger, _, _) = score(&items, &[], &later, &[], all * 2);
     assert_eq!(alone.injected_chars, all);
     assert_eq!(bigger.injected_chars, all * 2);
     assert!(bigger.noise.unwrap() < alone.noise.unwrap());

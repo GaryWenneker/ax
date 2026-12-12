@@ -465,6 +465,7 @@ fn attach_policy_session(engine: &mut McpEngine, mut args: Value) -> Value {
         "delivered": view.delivered,
         "ctx": view.ctx_id,
         "ctxKnown": view.known,
+        "connectionDelivered": view.connection_delivered,
         "shownOnce": view.shown_once,
         "reset": args.get("__axContextReset").and_then(Value::as_bool).unwrap_or(false),
     });
@@ -1838,15 +1839,21 @@ mod policy_integration {
             second.contains("Already sent to this context window"),
             "{second}"
         );
-        // Another caller in the same chat (a subagent) passes no marker: bodies.
+        // Another caller in the same chat (a subagent) passes no marker: the
+        // connection sent these bodies already, so one reminder line each.
         let sub = reply_text(
             &handle_request(&mut engine, "tools/call", call.clone())
                 .await
                 .result
                 .expect("subagent"),
         );
-        assert!(sub.contains("Rule alpha applies to every change."), "{sub}");
-        // A wrong marker: bodies.
+        assert_eq!(
+            sub.matches("Rule alpha applies to every change.").count(),
+            1,
+            "{sub}"
+        );
+        assert!(sub.contains("- [WARNING] alpha: Rule alpha applies"), "{sub}");
+        // A wrong marker: the same reminder.
         let mut wrong = call.clone();
         wrong["arguments"]["ctx"] = json!("c_not_issued");
         let wrong = reply_text(
@@ -1855,8 +1862,9 @@ mod policy_integration {
                 .result
                 .expect("wrong marker"),
         );
-        assert!(
-            wrong.contains("Rule alpha applies to every change."),
+        assert_eq!(
+            wrong.matches("Rule alpha applies to every change.").count(),
+            1,
             "{wrong}"
         );
         // After a compaction (the hook records it), the same marker gets bodies again.
@@ -1871,8 +1879,8 @@ mod policy_integration {
                 .expect("after compaction"),
         );
         assert!(
-            after.contains("Rule alpha applies to every change."),
-            "{after}"
+            after.matches("Rule alpha applies to every change.").count() > 1,
+            "the full body after a compaction: {after}"
         );
         assert!(
             second.len() * 2 < first.len(),

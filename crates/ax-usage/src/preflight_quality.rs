@@ -359,6 +359,20 @@ pub struct LaterCall {
     /// What the caller sent: JSON arguments or a command line.
     pub request: String,
     pub tokens: i64,
+    /// The reply found nothing (`(no matches)`, `No memories match …`): a
+    /// fetch preflight could not have given, so it is not missing context.
+    pub empty: bool,
+}
+
+/// Whether a fetch reply (its first characters) says it found nothing.
+pub fn empty_reply(reply: &str) -> bool {
+    let head: String = reply.chars().take(300).collect::<String>().to_lowercase();
+    let head = head.trim();
+    head.contains("(no matches)")
+        || head.starts_with("no memories match")
+        || head.starts_with("no results")
+        || head.contains("found 0 entry point")
+        || head.contains("no matching symbol")
 }
 
 /// The values a call names: ids, names, queries and paths, lowercased.
@@ -575,6 +589,14 @@ pub struct Quality {
     pub missing_tokens: i64,
     /// Calls the agent made in the turn after this preflight.
     pub turn_calls: i64,
+    /// Fetches whose reply found nothing: not counted as missing.
+    pub empty_fetches: i64,
+    /// False when nothing after the call shows what the agent did with it:
+    /// no later ax call in its turn and no `used` list. Most agents read and
+    /// edit with their own tools, which the call log does not see; such a
+    /// turn has no relevance, noise or missing figure (it used to score 0 %
+    /// relevance and 100 % noise).
+    pub observed: bool,
 }
 
 fn round3(v: f64) -> f64 {
@@ -645,8 +667,13 @@ pub fn score(
     // Fetches that matched nothing injected: missing context, each target once.
     let mut missing = Vec::new();
     let mut fetched: HashSet<(String, String)> = HashSet::new();
+    let mut empty_fetches = 0;
     for (call, t) in later.iter().zip(&targets) {
         if !FETCH_TOOLS.contains(&call.tool.as_str()) || matched_calls.contains(&call.id) {
+            continue;
+        }
+        if call.empty {
+            empty_fetches += 1;
             continue;
         }
         let Some(target) = t.first() else { continue };
@@ -671,10 +698,13 @@ pub fn score(
         .map(|v| v.chars)
         .sum();
     let missing_count = missing.len() as i64;
+    let observed = !later.is_empty() || !reported.is_empty();
     let quality = Quality {
-        relevance: (!scored.is_empty()).then(|| round3(used as f64 / scored.len() as f64)),
-        noise: (injected > 0).then(|| round3((noise_chars as f64 / injected as f64).min(1.0))),
-        missing_ratio: (used + missing_count > 0)
+        relevance: (observed && !scored.is_empty())
+            .then(|| round3(used as f64 / scored.len() as f64)),
+        noise: (observed && injected > 0)
+            .then(|| round3((noise_chars as f64 / injected as f64).min(1.0))),
+        missing_ratio: (observed && used + missing_count > 0)
             .then(|| round3(missing_count as f64 / (used + missing_count) as f64)),
         items: scored.len() as i64,
         used_items: used,
@@ -684,6 +714,8 @@ pub fn score(
         missing: missing_count,
         missing_tokens: missing.iter().map(|m| m.tokens).sum(),
         turn_calls: later.len() as i64,
+        empty_fetches,
+        observed,
     };
     (quality, verdicts, missing)
 }
@@ -768,6 +800,9 @@ pub struct Averages {
     pub duration_ms: Option<f64>,
     /// Calls whose items were read from the kept 4 KB only.
     pub partial_calls: i64,
+    /// Calls whose turn shows what the agent did (see [`Quality::observed`]);
+    /// relevance, noise and missing average over these only.
+    pub observed_calls: i64,
 }
 
 /// One slice of the trend: calls of one agent in one day or week.
@@ -796,6 +831,7 @@ pub fn averages(rows: &[&QualityRow]) -> Averages {
         tokens: mean(rows.iter().map(|r| r.tokens as f64)).map(f64::round),
         duration_ms: mean(rows.iter().filter_map(|r| r.duration_ms.map(|d| d as f64))).map(f64::round),
         partial_calls: rows.iter().filter(|r| r.partial).count() as i64,
+        observed_calls: rows.iter().filter(|r| r.quality.observed).count() as i64,
     }
 }
 
@@ -915,7 +951,8 @@ async fn turn_after(
     at: i64,
 ) -> Result<(Vec<LaterCall>, Vec<String>, Option<i64>), String> {
     let rows = sqlx::query(
-        "SELECT id, tool, substr(COALESCE(request_preview, ''), 1, ?5), response_tokens_est
+        "SELECT id, tool, substr(COALESCE(request_preview, ''), 1, ?5), response_tokens_est,
+                substr(COALESCE(response_preview, ''), 1, 300)
          FROM mcp_call_log
          WHERE session_id = ?1 AND project = ?2 AND id > ?3 AND created_at <= ?4 AND internal = 0
          ORDER BY id LIMIT ?6",
@@ -936,6 +973,7 @@ async fn turn_after(
             tool: row.try_get(1).map_err(|e| e.to_string())?,
             request: row.try_get(2).map_err(|e| e.to_string())?,
             tokens: row.try_get(3).map_err(|e| e.to_string())?,
+            empty: empty_reply(&row.try_get::<String, _>(4).map_err(|e| e.to_string())?),
         };
         if call.tool == "ax_preflight" {
             let used = used_list(&call.request);
