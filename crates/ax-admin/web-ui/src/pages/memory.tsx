@@ -17,6 +17,7 @@ import Markdown from '../components/Markdown';
 import ChangedFileTree from '../components/ChangedFileTree';
 import { MemoryCommit } from '../components/CommitView';
 import TurnMemoryView, { EnvelopeChip } from '../components/TurnMemoryView';
+import { ProseRefs } from '../projectRepo';
 import { isCommitMemory, parseCommitMemory } from '../commitModel';
 import ContextBreakdown from '../components/ContextBreakdown';
 import {
@@ -793,7 +794,7 @@ function Section({ title, icon, items, mono }: { title: string; icon: string; it
     <section className="session-section">
       <h3 className="session-section-title"><Icon name={icon} /> {title} <span className="hint">{items.length}</span></h3>
       <VirtualItems items={items} what="items">{(shown) => (<ul className={`session-items${mono ? ' mono' : ''}`}>
-        {shown.map((item, i) => <li key={`${i}:${item}`}>{item}</li>)}
+        {shown.map((item, i) => <li key={`${i}:${item}`}>{mono ? item : <ProseRefs text={item} />}</li>)}
       </ul>)}</VirtualItems>
     </section>
   );

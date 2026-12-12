@@ -43,7 +43,7 @@ mod savings;
 mod session_recovery;
 pub mod envelope;
 mod session_registry;
-pub use session_registry::{clean_summary, delete_session, last_turn_started};
+pub use session_registry::{clean_summary, delete_session, first_asks, last_turn_started};
 mod session_turns;
 mod spec_documents;
 mod spec_hierarchy;

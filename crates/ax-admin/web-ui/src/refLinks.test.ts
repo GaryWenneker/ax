@@ -126,3 +126,20 @@ test('a commit subject is cut into text and links to its pull request or work it
   assert.deepEqual(refSegments('Fix (#5)', null).map((s) => s.text).join(''), 'Fix (#5)');
   assert.deepEqual(refSegments('plain subject', gh), [{ text: 'plain subject', ref: null }]);
 });
+
+test('prose links pull requests and issues the words name, and nothing else', async () => {
+  const { refSegments, remoteToWeb } = await import('./refLinks.ts');
+  const repo = remoteToWeb('git@github.com:acme/app.git');
+  const links = (text: string) => refSegments(text, repo, { prose: true }).filter((p) => p.ref).map((p) => [p.text, p.ref!.url]);
+  assert.deepEqual(links('Merged in PR 564 today'), [['PR 564', 'https://github.com/acme/app/pull/564']]);
+  assert.deepEqual(links('see PR #12 and pull request 13'), [['PR #12', 'https://github.com/acme/app/pull/12'], ['pull request 13', 'https://github.com/acme/app/pull/13']]);
+  assert.deepEqual(links('Ledger in cents (#42)'), [['#42', 'https://github.com/acme/app/pull/42']]);
+  assert.deepEqual(links('this fixes #9'), [['#9', 'https://github.com/acme/app/issues/9']]);
+  assert.deepEqual(links('from other/lib#7 too'), [['other/lib#7', 'https://github.com/other/lib/issues/7']]);
+  assert.deepEqual(links('acme/app#8'), [['acme/app#8', 'https://github.com/acme/app/issues/8']]);
+  assert.deepEqual(links('https://github.com/acme/app/pull/564'), [['https://github.com/acme/app/pull/564', 'https://github.com/acme/app/pull/564']]);
+  // False positives stay text.
+  for (const text of ['color #fff and #a0b0c0', '## heading', 'step #2 of 5', 'Item #3', 'channel #general', 'issue-free path/to#x', 'steps #2 and #3']) assert.deepEqual(links(text), [], text);
+  // Without a known repository, a number has no page; a full URL still does.
+  assert.equal(refSegments('PR 5', null, { prose: true }).find((p) => p.ref)?.ref?.url ?? null, null);
+});

@@ -403,7 +403,19 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
     name: 'ax-admin-detail-vault-turn', route: '/#/memory/vault',
     ready: async (page) => {
       seedRelayTurn();
+      // A GitHub remote, so "PR 564" in the note links to the pull request.
+      try { execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/ledger.git'], { cwd: ALPHA_DIR, stdio: 'pipe' }); } catch { /* already there */ }
+      // ax_status names the project's remote; ax caches its status a while, so the picture
+      // fixes the answer to the seeded GitHub remote (crates/ax-mcp tests the real field).
+      await page.route('**/api/remote/tools/ax_status', async (route) => {
+        const res = await route.fetch();
+        const body = await res.json() as { structuredContent?: Record<string, unknown> };
+        body.structuredContent = { ...(body.structuredContent ?? {}), remote: 'git@github.com:acme/ledger.git' };
+        await route.fulfill({ response: res, json: body });
+      });
       await page.evaluate(() => { window.location.hash = '#/memory/vault/turn-docs-relay-gary'; });
+      await page.reload();
+      await settled(page);
       const frame = page.locator('.page-frame:not([hidden])');
       const view = frame.getByTestId('turn-memory-view');
       await expect(view).toBeVisible({ timeout: 20_000 });
@@ -411,12 +423,18 @@ const DETAILS: readonly { name: string; route: string; needs?: string; ready?: (
       await expect(view.getByTestId('request-ask')).toContainText('Gary');
       await expect(view.getByTestId('request-context')).toContainText('De nieuwe versie draait');
       await expect(view.getByTestId('request-note')).toContainText('Gary meldt');
+      // PR 564 links to the pull request on the project's forge; "#2" in "stap #2" stays text.
+      await expect(view.getByTestId('request-note')).toContainText('PR 564');
+      await expect(view.getByTestId('request-note').getByTestId('prose-ref')).toHaveAttribute('href', 'https://github.com/acme/ledger/pull/564');
+      await expect(view.getByTestId('request-note').getByTestId('prose-ref')).toHaveCount(1);
       await expect(view.getByTestId('turn-chat-chip')).toBeVisible();
       await expect(view.locator('.tb-outcome strong').first()).toHaveText('Fixed.');
       await expect(view.getByTestId('request-raw')).not.toHaveAttribute('open', '');
       const shown = await frame.evaluate((el) => (el as HTMLElement).innerText);
       expect(shown).not.toMatch(/<\/?(relay|cited|note)\b/);
       await expect(frame.getByRole('heading', { name: /^als ik aan de scrollbar sleep/ }).first()).toBeVisible();
+      // The picture shows the note with its pull request link.
+      await view.getByTestId('request-note').scrollIntoViewIfNeeded();
     },
   },
   {
@@ -1728,7 +1746,7 @@ function seedRelayTurn() {
       '  </cited>',
       '  The note below was written by the coordinator session, a Claude session, not by your user.',
       '  <note>',
-      '      Gary meldt over de virtuele lijsten: de thumb moet de cursor volgen.',
+      '      Gary meldt over de virtuele lijsten uit PR 564: de thumb moet de cursor volgen (stap #2 van de fix).',
       '  </note>',
       '</relay>',
       '',
@@ -1738,7 +1756,7 @@ function seedRelayTurn() {
     ].join('\n');
     db = new DatabaseSync(path.join(ALPHA_DIR, '.ax', 'ax.db'), { timeout: 15_000 });
     const at = Math.floor(Date.now() / 1000) - 1_800;
-    db.prepare("INSERT OR IGNORE INTO memories (id, kind, title, body, files, source, created_at, updated_at, session_id, tier) VALUES (?, 'turn', ?, ?, '[]', 'turn-hook', ?, ?, ?, 't1')")
+    db.prepare("INSERT OR REPLACE INTO memories (id, kind, title, body, files, source, created_at, updated_at, session_id, tier) VALUES (?, 'turn', ?, ?, '[]', 'turn-hook', ?, ?, ?, 't1')")
       .run('turn-docs-relay-gary', '<relay from="coordinator" session="session_01TiBMPxgKh2GzyocWw9BZMC" current-tim', body, at, at, '7f3c2a91-5d4e-4b8a-9c11-2e6f0a1b3c4d');
   } catch { /* the Vault shows what is there */ } finally {
     db?.close();

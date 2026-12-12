@@ -927,6 +927,48 @@ pub async fn fill_origins(root: &Path, matches: &mut [serde_json::Value]) {
     }
 }
 
+/// The first real ask of each session, from its recorded turns: the first turn whose
+/// stored prompt holds words of its own once envelopes are taken off, and whether
+/// that is the session's very first turn. A session whose turns kept only an
+/// envelope's first line (`<relay …>`) gets none here.
+pub async fn first_asks(
+    root: &Path,
+    session_ids: &[String],
+) -> Result<std::collections::HashMap<String, (bool, String)>, String> {
+    let mut out = std::collections::HashMap::new();
+    if session_ids.is_empty() {
+        return Ok(out);
+    }
+    let pool = open_pool().await.map_err(|e| e.to_string())?;
+    let rows = sqlx::query(
+        "SELECT session_id, prompt_summary FROM ax_session_turn
+         WHERE project_id = ?1 AND session_id IN (SELECT value FROM json_each(?2))
+         ORDER BY session_id, seq, started_at_ms, turn_id",
+    )
+    .bind(project_scope(root))
+    .bind(serde_json::to_string(session_ids).unwrap_or_else(|_| "[]".into()))
+    .fetch_all(&pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        let (Ok(session), Ok(prompt)) = (
+            row.try_get::<String, _>("session_id"),
+            row.try_get::<String, _>("prompt_summary"),
+        ) else {
+            continue;
+        };
+        let first = seen.insert(session.clone());
+        if out.contains_key(&session) {
+            continue;
+        }
+        if let Some(title) = crate::envelope::clean_title(&prompt, TITLE_MAX_CHARS) {
+            out.insert(session, (first, title));
+        }
+    }
+    Ok(out)
+}
+
 /// JSON shape shared by CLI `--json`, MCP `structuredContent` and ax-admin.
 pub fn session_json(record: &SessionRecord) -> serde_json::Value {
     serde_json::to_value(record).unwrap_or(serde_json::Value::Null)

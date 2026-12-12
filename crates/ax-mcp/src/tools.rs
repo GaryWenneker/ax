@@ -1126,6 +1126,10 @@ async fn status(ax: &mut Ax) -> Result<Value, String> {
         "pendingFilesTotal": pending_total,
         "integrity": ax_core::database_incident_value(ax.project_root()),
     });
+    // The project's git remote (credentials dropped), so clients link PRs and commits to the forge.
+    if let Some(remote) = ax_memory::commit_show::repo_remote(ax.project_root()) {
+        out["remote"] = json!(remote);
+    }
     if let Some(note) = ax_core::database_incident_notice(ax.project_root()) {
         let text = out["text"].as_str().unwrap_or("");
         out["text"] = serde_json::Value::String(format!("{text}{note}"));
@@ -6412,6 +6416,72 @@ fn put_turn_summary(item: &mut Value, stored: &str) {
     item["summary"] = json!(clean);
 }
 
+/// Each session's first real ask, for one whose stored title is only an envelope:
+/// its first turn when that holds words of its own, else the earliest turn memory's
+/// ask (a relay's cited user message: memories keep the whole prompt), else the
+/// first later turn with words.
+async fn first_real_asks(
+    root: &std::path::Path,
+    pool: &sqlx::SqlitePool,
+    session_ids: &[String],
+) -> std::collections::HashMap<String, String> {
+    let turns = ax_usage::first_asks(root, session_ids)
+        .await
+        .unwrap_or_default();
+    let memories = first_turn_memory_asks(pool, session_ids).await;
+    pick_first_asks(session_ids, &turns, &memories)
+}
+
+fn pick_first_asks(
+    session_ids: &[String],
+    turns: &std::collections::HashMap<String, (bool, String)>,
+    memories: &std::collections::HashMap<String, String>,
+) -> std::collections::HashMap<String, String> {
+    session_ids
+        .iter()
+        .filter_map(|id| {
+            let turn = turns.get(id);
+            turn.filter(|(first, _)| *first)
+                .map(|(_, t)| t.clone())
+                .or_else(|| memories.get(id).cloned())
+                .or_else(|| turn.map(|(_, t)| t.clone()))
+                .map(|t| (id.clone(), t))
+        })
+        .collect()
+}
+
+/// The ask of each session's earliest turn memory that holds one, unwrapped: a
+/// relay's cited user message, a wake's message. Turn memories keep the whole
+/// prompt, where the registry kept only its first line.
+async fn first_turn_memory_asks(
+    pool: &sqlx::SqlitePool,
+    session_ids: &[String],
+) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    if session_ids.is_empty() {
+        return out;
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT session_id, body FROM memories
+         WHERE kind = 'turn' AND session_id IN (SELECT value FROM json_each(?1))
+         ORDER BY session_id, created_at, id",
+    )
+    .bind(serde_json::to_string(session_ids).unwrap_or_else(|_| "[]".into()))
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    for (session, body) in rows {
+        if out.contains_key(&session) {
+            continue;
+        }
+        let request = body.split("\n\nOutcome: ").next().unwrap_or(&body);
+        if let Some(title) = ax_usage::envelope::clean_title(request, 80) {
+            out.insert(session, title);
+        }
+    }
+    out
+}
+
 /// Registry fields shared by a list row and `get`.
 fn put_registry_fields(
     item: &mut Value,
@@ -6665,6 +6735,9 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let page_ids: Vec<String> = page.iter().map(|entry| entry.id.clone()).collect();
             let mut activities = ax_usage::session_activity_many(&root, &page_ids).await?;
             let call_lists = ax_usage::session_calls_many(&page_ids).await?;
+            // Titles for sessions whose stored title is only an envelope (`<relay …>`):
+            // the first turn with words of its own, else the earliest turn memory's ask.
+            let first_asks = first_real_asks(&root, pool, &page_ids).await;
             for entry in page {
                 let ctx = entry.stored.map(|row| &row.context).unwrap_or(&empty);
                 let memories = memory_counts.get(&entry.id).copied().unwrap_or(0);
@@ -6730,9 +6803,17 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
                     registered.is_some(),
                     links.get(&entry.id),
                 );
-                // A provisional title: the first prompt the MCP hook recorded.
+                // A provisional title: the first real ask of a recorded turn or turn memory,
+                // else the first prompt the MCP hook recorded. Never a tag.
                 if item.get("title").is_none() {
-                    if let Some(title) = mcp_turns.last().and_then(|t| t.title.clone()) {
+                    let title = first_asks.get(&entry.id).cloned().or_else(|| {
+                            mcp_turns
+                                .last()
+                                .and_then(|t| t.title.as_deref())
+                                .map(readable_line)
+                                .filter(|t| !t.is_empty())
+                        });
+                    if let Some(title) = title {
                         item["title"] = json!(title);
                     }
                 }
@@ -6911,7 +6992,18 @@ async fn sessions_tool(ax: &mut Ax, params: Value) -> Result<Value, String> {
             let links = session_spec_links(pool).await;
             put_registry_fields(&mut session, record, registered.is_some(), links.get(&id));
             if session.get("title").is_none() {
-                if let Some(title) = all_turns.last().and_then(|t| t.title.clone()) {
+                let ids = [id.clone()];
+                let title = first_real_asks(&root, pool, &ids)
+                    .await
+                    .remove(&id)
+                    .or_else(|| {
+                        all_turns
+                            .last()
+                            .and_then(|t| t.title.as_deref())
+                            .map(readable_line)
+                            .filter(|t| !t.is_empty())
+                    });
+                if let Some(title) = title {
                     session["title"] = json!(title);
                 }
             }
@@ -8549,6 +8641,111 @@ mod tests {
         .await
         .unwrap();
         assert!(after.is_empty(), "{after:?}");
+    }
+
+    /// A coordinator chat: every prompt is a relay, so the registry kept only
+    /// `<relay from="coordinator" …>` as its title. It is named by the person's
+    /// first cited message, never by the tag, and never left without a title.
+    #[tokio::test]
+    async fn a_session_whose_every_prompt_is_a_relay_is_named_by_the_first_ask() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let id = "f2b2be56-relay-only-chat";
+        ax_usage::register_session(
+            dir.path(),
+            ax_usage::RegisterSession {
+                session_id: id.into(),
+                source: "hook".into(),
+                title: Some(r#"<relay from="coordinator" session="[redacted]" current-time="2026-12-11T07:39:30Z">"#.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let relay = |cited: &str, note: &str| {
+            format!(
+                "<relay from=\"coordinator\" session=\"session_01T\" current-time=\"2026-12-11T07:39:30Z\">\n  The messages below are picked by the coordinator session.\n  <cited id=\"cmsg_01b\" author=\"user\" name=\"Gary\" at=\"2026-12-11T07:39:20Z\" where=\"timeline\">\n      {cited}\n  </cited>\n  <note>\n      {note}\n  </note>\n</relay>\n\nChat: {id}, turn 1\n\nOutcome: Done."
+            )
+        };
+        for (n, (cited, note)) in [
+            ("Make the History answers a real chat, with reactions", "Gary asks for a chat."),
+            ("Now add a hover bar", "Second ask."),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sqlx::query(
+                "INSERT INTO memories (id, kind, title, body, files, source, created_at, updated_at, session_id, tier)
+                 VALUES (?, 'turn', ?, ?, '[]', 'turn-hook', ?, ?, ?, 't1')",
+            )
+            .bind(format!("turn-relay-{n}"))
+            .bind(r#"<relay from="coordinator" session="session_01T" current-tim"#)
+            .bind(relay(cited, note))
+            .bind(1_800_000_000 + n as i64)
+            .bind(1_800_000_000 + n as i64)
+            .bind(id)
+            .execute(ax.db_pool())
+            .await
+            .unwrap();
+        }
+        let list = ToolHandler::call_tool(&mut ax, "ax_sessions", json!({"action": "list"}))
+            .await
+            .expect("list");
+        let list = list.get("structuredContent").unwrap_or(&list).clone();
+        let row = list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap_or_else(|| panic!("listed: {list}"));
+        assert_eq!(row["title"], "Make the History answers a real chat, with reactions");
+        let text = list["text"].as_str().unwrap();
+        assert!(text.contains("Make the History answers a real chat"), "{text}");
+        assert!(!text.contains("<relay") && !text.contains("(no objective)"), "{text}");
+        let got = ToolHandler::call_tool(&mut ax, "ax_sessions", json!({"action": "get", "id": id}))
+            .await
+            .expect("get");
+        let got = got.get("structuredContent").unwrap_or(&got);
+        assert_eq!(got["session"]["title"], "Make the History answers a real chat, with reactions");
+        assert_eq!(got["memories"][0]["title"].as_str().map(|t| t.contains('<')), Some(false));
+    }
+
+    #[tokio::test]
+    async fn status_names_the_project_remote_without_credentials() {
+        let _env = crate::test_env::shared().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git").args(args).current_dir(dir.path()).output().unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "https://user:secret@github.com/acme/ledger.git"]);
+        let mut ax = Ax::init(dir.path()).await.unwrap();
+        let out = ToolHandler::call_tool(&mut ax, "ax_status", json!({})).await.unwrap();
+        let out = out.get("structuredContent").unwrap_or(&out);
+        let remote = out["remote"].as_str().expect("remote");
+        assert!(remote.contains("github.com/acme/ledger"), "{remote}");
+        assert!(!remote.contains("secret"), "{remote}");
+    }
+
+    #[test]
+    fn a_first_turn_with_words_wins_over_a_memory_and_a_later_turn_comes_last() {
+        let ids = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let turns = std::collections::HashMap::from([
+            ("a".to_string(), (true, "First turn".to_string())),
+            ("b".to_string(), (false, "Later turn".to_string())),
+            ("c".to_string(), (false, "Later turn".to_string())),
+        ]);
+        let memories = std::collections::HashMap::from([
+            ("a".to_string(), "Memory ask".to_string()),
+            ("b".to_string(), "Memory ask".to_string()),
+        ]);
+        let picked = pick_first_asks(&ids, &turns, &memories);
+        assert_eq!(picked["a"], "First turn");
+        assert_eq!(picked["b"], "Memory ask");
+        assert_eq!(picked["c"], "Later turn");
     }
 
     #[tokio::test]

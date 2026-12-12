@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  fallbackReaction, jobLine, parseAnswerStatus, parseJobs, parsePoll, parseStart, prettyFences, prettyJson, prettyXml, runningJobs, startArgs,
+  bannerJobs, fallbackReaction, jobLine, parseAnswerStatus, parseJobs, parsePoll, parseStart, prettyFences, prettyJson, prettyXml, runningJobs, startArgs,
 } from './answerModel.ts';
 import type { HistoryAnswer, MemoryHit } from './historyModel.ts';
 
@@ -39,6 +39,8 @@ test('jobs are read and the running ones described', () => {
   assert.equal(jobs[0]?.waiting, true);
   assert.equal(jobs[1]?.waiting, false);
   assert.deepEqual(runningJobs(jobs).map((j) => j.job), ['pf_1', 'x']);
+  // A chat answer is never in the page banner: the chat shows its own indicator.
+  assert.deepEqual(bannerJobs(jobs).map((j) => j.job), ['pf_1']);
   assert.equal(jobLine(jobs[0]!), "ax's model needs longer for: fix the login bug");
   assert.match(jobLine({ ...jobs[0]!, prompt: 'a'.repeat(200) }, 10), /a{9}…$/);
   assert.match(jobLine(jobs[1]!), /writing an answer to: wat deed ik\?/);

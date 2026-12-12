@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useActiveConnection } from '../activeConnection';
 import { callTool } from '../api';
-import { jobLine, parseJobs, runningJobs, type ModelJob } from '../answerModel';
+import { bannerJobs, jobLine, parseJobs, type ModelJob } from '../answerModel';
 import Icon from '../ui/Icon';
 import { useVirtualItems } from '../ui/VirtualList';
 import { ANSWER_TOOL } from './ModelAnswer';
@@ -12,10 +12,10 @@ const POLL_MS = 2_000;
 const BACKOFF_MS = 60_000;
 
 /**
- * Running jobs of ax's local model, as a banner on every page. A preflight that
- * needs longer asks here: Wait, or Go on without it (the agent then gets the
- * standard preflight). An answer can be stopped. When the model finishes first,
- * the job leaves the list, and with it the question.
+ * An agent's preflight that needs ax's local model longer, as a banner on every
+ * page: Wait, or Go on without it (the agent then gets the standard preflight).
+ * When the model finishes first, the job leaves the list, and with it the question.
+ * Answers are not shown here: a chat shows its own writing indicator and Stop.
  */
 export default function ModelJobs() {
   const { id: connectionId } = useActiveConnection();
@@ -27,7 +27,7 @@ export default function ModelJobs() {
     try {
       const result = await callTool(connectionId, ANSWER_TOOL, { action: 'jobs' });
       if (result.isError) return false;
-      setJobs(runningJobs(parseJobs(result.structuredContent)));
+      setJobs(bannerJobs(parseJobs(result.structuredContent)));
       return true;
     } catch {
       return false;
