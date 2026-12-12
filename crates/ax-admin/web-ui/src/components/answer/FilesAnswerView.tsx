@@ -13,6 +13,7 @@ import Blade from '../../ui/Blade';
 import Icon from '../../ui/Icon';
 import Thinking from '../../ui/Thinking';
 import ChangedFileTree from '../ChangedFileTree';
+import { useTreeView } from '../TreeListToggle';
 import Code from '../Code';
 import { HashChip } from '../CommitView';
 import '../../styles/answerViews.css';
@@ -101,8 +102,12 @@ function FileBlade({ file, repo, onClose }: { file: PeriodFile; repo: RepoWeb | 
  * of the period's commits in the shared tree (Tree | List, git status colours, +/−), each
  * opening its diff per commit in a blade. Only what the commits hold; nothing is written by a model.
  */
-export function FilesAnswerView({ days, path, periodName, lang }: { days: readonly HistoryDay[]; path: string | null; periodName: string; lang: 'nl' | 'en' }) {
+export function FilesAnswerView({ days, path, periodName, lang, shape = null }: { days: readonly HistoryDay[]; path: string | null; periodName: string; lang: 'nl' | 'en'; /** "als boom", "as a list": the tree opens in that view. */ shape?: 'tree' | 'list' | null }) {
   const { files, repo } = usePeriodFiles(days);
+  const [, setMode] = useTreeView('history-answer');
+  useEffect(() => {
+    if (shape) setMode(shape);
+  }, [shape, setMode]);
   const shown = useMemo(() => (files ? filesMatching(files, path) : null), [files, path]);
   const byPath = useMemo(() => new Map((shown ?? []).map((f) => [f.path, f])), [shown]);
   const [open, setOpen] = useState<PeriodFile | null>(null);
@@ -149,12 +154,12 @@ export function CodeAnswerView({ symbol }: { symbol: string }) {
 const NO_DAYS: HistoryDay[] = [];
 
 /** The same answer for a period given by its dates: ax reads the period's commits first. */
-export function PeriodFilesAnswer({ since, until, filters, days: given = null, path, periodName, lang }: { since: string | null; until: string | null; filters: Record<string, string>; /** The period's days when the page already read them. */ days?: readonly HistoryDay[] | null; path: string | null; periodName: string; lang: 'nl' | 'en' }) {
-  if (given) return <FilesAnswerView days={given} path={path} periodName={periodName} lang={lang} />;
-  return <PeriodFilesRead since={since} until={until} filters={filters} path={path} periodName={periodName} lang={lang} />;
+export function PeriodFilesAnswer({ since, until, filters, days: given = null, path, periodName, lang, shape = null }: { since: string | null; until: string | null; filters: Record<string, string>; /** The period's days when the page already read them. */ days?: readonly HistoryDay[] | null; path: string | null; periodName: string; lang: 'nl' | 'en'; shape?: 'tree' | 'list' | null }) {
+  if (given) return <FilesAnswerView days={given} path={path} periodName={periodName} lang={lang} shape={shape} />;
+  return <PeriodFilesRead since={since} until={until} filters={filters} path={path} periodName={periodName} lang={lang} shape={shape} />;
 }
 
-function PeriodFilesRead({ since, until, filters, path, periodName, lang }: { since: string | null; until: string | null; filters: Record<string, string>; path: string | null; periodName: string; lang: 'nl' | 'en' }) {
+function PeriodFilesRead({ since, until, filters, path, periodName, lang, shape }: { since: string | null; until: string | null; filters: Record<string, string>; path: string | null; periodName: string; lang: 'nl' | 'en'; shape: 'tree' | 'list' | null }) {
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const args = useMemo(() => ({ since: since ?? '2000-01-01', until: until ?? today, limit: 2000, format: 'json', ...filters }), [since, until, today, JSON.stringify(filters)]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -163,5 +168,5 @@ function PeriodFilesRead({ since, until, filters, path, periodName, lang }: { si
   const days = parsed?.kind === 'overview' ? parsed.days : NO_DAYS;
   if (q.loading && !parsed) return <Thinking label="Reading the changed files" />;
   if (!parsed || parsed.kind !== 'overview') return <p className="hint">The history of that period could not be read.</p>;
-  return <FilesAnswerView days={days} path={path} periodName={periodName} lang={lang} />;
+  return <FilesAnswerView days={days} path={path} periodName={periodName} lang={lang} shape={shape} />;
 }

@@ -70,6 +70,8 @@ export interface AnswerChatProps {
   /** What the model answers from, after "Answers by ax's local model", e.g. "over the top results". */
   about?: string;
   placeholder?: string;
+  /** New chat was pressed: the page drops what it keeps about the chat (such as the period it moved to). */
+  onNewChat?: (() => void) | undefined;
 }
 
 function sessionStore() {
@@ -181,7 +183,7 @@ function ChatOptions({ items, onClose }: { items: OptionItem[]; onClose: () => v
  * first question comes from the page's search box; follow-ups from the composer
  * carry the earlier turns. Kept per page in sessionStorage; New chat clears it.
  */
-export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, ownAnswer, summarize = false, ground, renderAnswer, scope = [], title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…' }: AnswerChatProps) {
+export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst = false, fallback = null, fallbackFor, ownAnswer, summarize = false, ground, renderAnswer, scope = [], title = 'Chat with ax', about = '', placeholder = 'Ask a follow-up question…', onNewChat }: AnswerChatProps) {
   const { id: connectionId } = useActiveConnection();
   const toast = useToast();
   const [chat, setChat] = useState<Chat>(() => loadChat(sessionStore(), chatKey));
@@ -422,6 +424,7 @@ export default function AnswerChat({ chatKey, seed, ready, requestFor, pageFirst
   const newChat = () => {
     for (const id of [...jobs.current.keys()]) stopJob(id, false);
     commit(emptyChat(seed.trim()));
+    onNewChat?.();
     setEditing(null);
     setDraft('');
     focusComposer();

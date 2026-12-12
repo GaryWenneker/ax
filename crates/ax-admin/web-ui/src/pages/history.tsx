@@ -27,7 +27,8 @@ import { findRefs, remoteToWeb } from '../refLinks';
 import { correctionAnswer, layoutAnswer, layoutAsk } from '../followUp';
 import { groupAsk, groupsAnswer } from '../featureGroups';
 import { periodRows, shapeAsk, type Shape } from '../answerViews';
-import PeriodAnswerView from '../components/answer/PeriodAnswerView';
+import PeriodAnswerView, { PeriodReadView } from '../components/answer/PeriodAnswerView';
+import { periodFollowUp } from '../periodFollowUp';
 import { CodeAnswerView, PeriodFilesAnswer } from '../components/answer/FilesAnswerView';
 import { fileAsk } from '../fileAnswers';
 import { HashChip, RefChips, RefText } from '../components/CommitView';
@@ -56,6 +57,17 @@ const NO_FILTERS: Filters = { agent: '', folder: '', commit: '', session: '' };
 
 /** Every call asks for JSON as text, so an answer the server keeps in its context cache reads back as data. */
 const AS_JSON = { format: 'json' } as const;
+
+/** The period a chat moved to with a follow-up ("en vandaag?"), kept with the chat for this tab. */
+interface ChatPeriod { key: string; label: string; since: string; until: string | null }
+const CHAT_PERIOD = 'ax-admin:history-chat-period';
+function storedChatPeriod(): ChatPeriod | null {
+  try {
+    return JSON.parse(window.sessionStorage.getItem(CHAT_PERIOD) ?? 'null') as ChatPeriod | null;
+  } catch {
+    return null;
+  }
+}
 
 /** The answer, or why it could not be read: never the raw text of a cached answer. */
 function readHistory(result: { isError: boolean; text: string; structuredContent: unknown } | null): HistoryAnswer | null {
@@ -524,7 +536,24 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
   // The period the chat's last answer was about: a follow-up about another period moves it, so
   // a correction after "wat gebeurde er vandaag?" speaks of today. Reset with a new question.
   const pageQuestion = text;
-  const lastPeriod = useRef<{ key: string; label: string; since: string; until: string | null } | null>(null);
+  const [chatPeriod, setChatPeriodState] = useState<ChatPeriod | null>(storedChatPeriod);
+  const lastPeriod = useRef<ChatPeriod | null>(chatPeriod);
+  const setChatPeriod = (p: ChatPeriod | null) => {
+    lastPeriod.current = p;
+    setChatPeriodState(p);
+    try {
+      if (p) window.sessionStorage.setItem(CHAT_PERIOD, JSON.stringify(p));
+      else window.sessionStorage.removeItem(CHAT_PERIOD);
+    } catch {
+      // Blocked storage: the period holds until the page is left.
+    }
+  };
+  // The chip follows the period a follow-up moved the chat to; back to the page's own one when named again.
+  const moveTo = (b: { label: string; since: string | null; until: string | null }) => {
+    if (named && b.label === named.label) setChatPeriod(null);
+    else if (b.since) setChatPeriod({ key: pageQuestion, label: b.label, since: b.since, until: b.until });
+  };
+  const movedPeriod = chatPeriod?.key === text ? chatPeriod : null;
   const periodInWords = (lang: 'nl' | 'en') => {
     const last = lastPeriod.current?.key === text ? lastPeriod.current : null;
     const p = last ?? (named && bounds.since ? { label: named.label, since: bounds.since, until: bounds.until ?? null } : null);
@@ -546,21 +575,43 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     // ax's own data as a tree with diffs, or the source in colour.
     const fa = fileAsk(question);
     if (fa?.kind === 'code') return { text: `\`${fa.symbol}\``, reaction: null, view: `code:${fa.symbol}` };
+    // A follow-up may name a period and a layout at once ("toon dat van vandaag in een tabel"):
+    // the chat moves to that period and shows its rows in that layout.
+    const pf = periodFollowUp(question, Date.now());
+    const current = lastPeriod.current?.key === pageQuestion ? lastPeriod.current : null;
     if (fa?.kind === 'files') {
-      // The period the follow-up names, else the chat's own.
-      const b = again ?? { label: named?.label ?? periodName, since: bounds.since ?? null, until: bounds.until ?? null };
+      // The period the follow-up names, else the one the chat moved to, else the chat's own.
+      const b = again ?? current ?? { label: named?.label ?? periodName, since: bounds.since ?? null, until: bounds.until ?? null };
+      if (again) moveTo(again);
+      const shape = pf?.layout === 'tree' || pf?.layout === 'list' ? pf.layout : null;
       const words = periodWords(b.label, lang);
       const text = fa.path ? (lang === 'nl' ? `Wijzigingen aan ${fa.path}, ${words.toLowerCase()}` : `Changes to ${fa.path}, ${words.toLowerCase()}`) : (lang === 'nl' ? `Gewijzigde bestanden, ${words.toLowerCase()}` : `Changed files, ${words.toLowerCase()}`);
-      return { text, reaction: null, view: `files:${JSON.stringify({ lang, label: b.label, since: b.since ?? null, until: b.until ?? null, path: fa.path })}` };
+      return { text, reaction: null, view: `files:${JSON.stringify({ lang, label: b.label, since: b.since ?? null, until: b.until ?? null, path: fa.path, shape })}` };
+    }
+    const target = pf && again && (!named || again.label !== named.label) ? again : pf && !again ? current : null;
+    if (pf && again && named && again.label === named.label) setChatPeriod(null);
+    if (pf && target) {
+      const r = await callTool(connection.id, 'ax_history', { query: '', limit: 200, ...AS_JSON, ...(target.since && target.until ? { since: target.since, until: target.until } : {}), ...filters }).catch(() => null);
+      const parsed = r ? readHistory(r) : null;
+      if (parsed?.kind === 'overview') {
+        moveTo(target);
+        if (pf.layout === 'groups') return { text: groupsAnswer(periodRows(parsed.days), lang), reaction: null };
+        const ask = layoutAsk(question) ?? { shape: pf.layout === 'table' ? 'table' as const : 'list' as const, only: null, group: null, oldestFirst: false };
+        const text = layoutAnswer(parsed, ask, lang, time, dayLabel);
+        if (text) {
+          const view = ask.only || ask.group ? null : `periodAt:${JSON.stringify({ shape: pf.layout, label: target.label, since: target.since ?? null, until: target.until ?? null })}`;
+          return { text, reaction: null, ...(view ? { view } : {}) };
+        }
+      }
     }
     if (again && named && again.label === named.label && bare && (periodQuestion || timeQuestion)) {
-      lastPeriod.current = null;
+      setChatPeriod(null);
       return { text: ownText(question), reaction: null };
     }
     if (again && (!named || again.label !== named.label)) {
       const text = await periodAnswer(question);
       if (text) {
-        if (again.since) lastPeriod.current = { key: pageQuestion, label: again.label, since: again.since, until: again.until };
+        moveTo(again);
         return { text, reaction: null };
       }
     }
@@ -581,10 +632,14 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
     if (m.view === 'ask') return <div data-testid="history-reply"><AskAxAnswer question={m.text} /></div>;
     if (m.view?.startsWith('code:')) return <div data-testid="history-reply"><CodeAnswerView symbol={m.view.slice(5)} /></div>;
     if (m.view?.startsWith('files:')) {
-      const v = JSON.parse(m.view.slice(6)) as { lang: 'nl' | 'en'; label: string; since: string | null; until: string | null; path: string | null };
+      const v = JSON.parse(m.view.slice(6)) as { lang: 'nl' | 'en'; label: string; since: string | null; until: string | null; path: string | null; shape?: 'tree' | 'list' | null };
       // The chat's own period is already read: its commits are reused, not asked again.
       const own = answer?.kind === 'overview' && v.since === (bounds.since ?? null) && v.until === (bounds.until ?? null) ? answer.days : null;
-      return <div data-testid="history-reply"><PeriodFilesAnswer since={v.since} until={v.until} filters={filters} days={own} path={v.path} periodName={periodWords(v.label, v.lang)} lang={v.lang} /></div>;
+      return <div data-testid="history-reply"><PeriodFilesAnswer since={v.since} until={v.until} filters={filters} days={own} path={v.path} periodName={periodWords(v.label, v.lang)} lang={v.lang} shape={v.shape ?? null} /></div>;
+    }
+    if (m.view?.startsWith('periodAt:')) {
+      const v = JSON.parse(m.view.slice(9)) as { shape: Shape | 'groups'; since: string | null; until: string | null };
+      return v.shape === 'groups' ? null : <div data-testid="history-reply"><PeriodReadView since={v.since} until={v.until} filters={filters} shape={v.shape} onSession={links.canSession ? links.toSession : null} /></div>;
     }
     if (m.view?.startsWith('period:')) return answer?.kind === 'overview' ? <div data-testid="history-reply"><PeriodAnswerView days={answer.days} shape={m.view.slice(7) as Shape} onSession={links.canSession ? links.toSession : null} /></div> : null;
     // A period's own answer: ax's words, then what it found as threads and commits.
@@ -600,7 +655,7 @@ function Answer({ text, period, start, end, filters, links }: { text: string; pe
       {named && named.period !== period && <p className="ga-period-note hint" data-testid="history-period-note"><Icon name="calendar" /> Using {named.label} from your question{period !== 'all' || named.period === 'all' ? `, not ${PERIOD_LABEL[period]}` : ''}.</p>}
       {waiting
         ? <PageCard className="history-reply hx-reply" title="Answer"><div className="card-body"><Thinking /></div></PageCard>
-        : <AnswerChat chatKey="history" seed={text} ready={!history.error && (answer !== null || timeQuestion)} requestFor={requestFor} pageFirst={timeQuestion || periodQuestion} summarize={periodQuestion} fallback={pageAnswer} fallbackFor={fallbackFor} ownAnswer={ownAnswer} ground={ground} renderAnswer={renderAnswer} scope={[periodName, ...Object.entries(filters).map(([k, v]) => `${k}: ${v}`)]} title="Answer" />}
+        : <AnswerChat chatKey="history" seed={text} ready={!history.error && (answer !== null || timeQuestion)} requestFor={requestFor} pageFirst={timeQuestion || periodQuestion} summarize={periodQuestion} fallback={pageAnswer} fallbackFor={fallbackFor} ownAnswer={ownAnswer} onNewChat={() => setChatPeriod(null)} ground={ground} renderAnswer={renderAnswer} scope={[movedPeriod?.label ?? periodName, ...Object.entries(filters).map(([k, v]) => `${k}: ${v}`)]} title="Answer" />}
       {waiting ? null
         : history.error || !answer ? <Empty icon="warning" title="The history could not be read">{history.error ? history.error.split('\n')[0] : 'The answer was not in the expected form.'} <button type="button" className="btn btn-subtle btn-sm" onClick={() => void history.refetch()}>Try again</button></Empty>
         : answer.kind === 'overview' ? (
