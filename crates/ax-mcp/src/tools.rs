@@ -1802,6 +1802,11 @@ async fn preflight_as(
     if gate_on {
         let before = memories.len();
         memories.retain(|m| {
+            // A memory the prompt names by its trigger is the point of cues:
+            // it is never left out as unrelated.
+            if ax_memory::brain::is_trigger_hit(m) {
+                return true;
+            }
             let mut labels: Vec<&str> = m.memory.tags.iter().map(String::as_str).collect();
             labels.push(&m.memory.title);
             gate.score(
