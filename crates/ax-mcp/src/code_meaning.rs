@@ -118,7 +118,9 @@ pub fn answer_action(action: &str, args: &Value) -> Result<Value, String> {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            code::start_answer(question, &symbols)?
+            // A follow-up in a chat: its earlier turns, oldest first.
+            let conversation = args.get("conversation").filter(|v| v.is_array());
+            code::start_answer(question, &symbols, conversation)?
         }
     };
     Ok(json!({

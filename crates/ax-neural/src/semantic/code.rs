@@ -475,8 +475,13 @@ pub fn evidence_context(symbols: &[Value], cap: usize) -> String {
 }
 
 /// Starts an answer over the symbols ax found (`symbols`: `{kind, name, file, signature?,
-/// doc?}` in the order of their numbers). Poll it with `ax_answer` `poll`.
-pub fn start_answer(question: &str, symbols: &[Value]) -> Result<String, String> {
+/// doc?}` in the order of their numbers). Poll it with `ax_answer` `poll`. `conversation`
+/// holds the earlier turns of the chat a follow-up belongs to; the evidence stays the hits.
+pub fn start_answer(
+    question: &str,
+    symbols: &[Value],
+    conversation: Option<&Value>,
+) -> Result<String, String> {
     let context = evidence_context(symbols, answer_model::CONTEXT_CAP);
     let lang = if answer_model::is_dutch(question) {
         "Dutch"
@@ -484,7 +489,8 @@ pub fn start_answer(question: &str, symbols: &[Value]) -> Result<String, String>
         "English"
     };
     let user = format!(
-        "FOUND:\n{context}\nQUESTION: {}\n\n(Reply in {lang}.)",
+        "{}FOUND:\n{context}\nQUESTION: {}\n\n(Reply in {lang}.)",
+        answer_model::conversation_block(conversation),
         question.trim()
     );
     answer_model::start_generation(

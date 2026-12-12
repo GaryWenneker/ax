@@ -216,7 +216,7 @@ pub fn schema() -> Value {
                 "question": { "type": "string" },
                 "history": { "type": "object", "description": "An ax_history format=json answer; found by ax when left out." },
                 "memories": { "type": "object", "description": "An ax_recall answer; found by ax when left out." },
-                "conversation": { "type": "array", "items": { "type": "object" }, "description": "start: the earlier turns of a chat this question follows up on, oldest first: [{role: user|assistant, text}]; the last 6 are used." },
+                "conversation": { "type": "array", "items": { "type": "object" }, "description": "start and code: the earlier turns of a chat this question follows up on, oldest first: [{role: user|assistant, text}]; the last 6 are used." },
                 "job": { "type": "string" },
                 "symbols": { "type": "array", "items": { "type": "object" }, "description": "code: the symbols found, numbered in this order." },
                 "choice": { "type": "string", "enum": ["wait", "skip"] }
