@@ -77,6 +77,10 @@ const TEMPLATES: &[Template] = &[
         body: include_str!("../templates/skills/startup/SKILL.md"),
     },
     Template {
+        rel: "skills/capture/SKILL.md",
+        body: include_str!("../templates/skills/capture/SKILL.md"),
+    },
+    Template {
         rel: "skills/subagents/SKILL.md",
         body: include_str!("../templates/skills/subagents/SKILL.md"),
     },

@@ -21,6 +21,7 @@ pub mod engine;
 pub mod event_source;
 pub mod exe_identity;
 pub mod graph_view;
+pub mod intel_tool;
 pub mod invoke;
 pub mod links;
 pub mod liveness_watchdog;

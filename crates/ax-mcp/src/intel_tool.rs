@@ -1,0 +1,959 @@
+//! `ax_artifact` and `ax_intel`: the artifact layer and the project
+//! intelligence of a project, both kept in its `.ax/` folder (outside git,
+//! per person). `ax artifact` and `ax intel` give the same answers.
+
+use std::path::Path;
+
+use ax_memory::artifacts::{self, Change, NewArtifact};
+use ax_memory::intel::{self, Proposal, Proposed};
+use serde_json::{json, Value};
+use sqlx::{Row, SqlitePool};
+
+/// `ax_artifact` actions that change an artifact.
+pub const ARTIFACT_WRITE_ACTIONS: &[&str] = &["create", "update", "restore", "delete"];
+/// `ax_intel` actions that change something.
+pub const INTEL_WRITE_ACTIONS: &[&str] = &["propose", "accept", "dismiss", "edit", "dedupe"];
+
+fn text(params: &Value, key: &str) -> String {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn opt_text(params: &Value, key: &str) -> Option<String> {
+    params.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn number(params: &Value, key: &str) -> Result<Option<u32>, String> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .or_else(|| {
+                v.as_str()
+                    .and_then(|s| s.trim_start_matches('v').parse().ok())
+            })
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be a version number")),
+    }
+}
+
+fn session_of(params: &Value) -> Option<String> {
+    opt_text(params, "session")
+        .or_else(|| opt_text(params, crate::tools::CHAT_ARG))
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn page(params: &Value) -> (usize, usize) {
+    let limit = params
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(50)
+        .clamp(1, 200) as usize;
+    let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    (limit, offset)
+}
+
+fn meta_json(m: &artifacts::ArtifactMeta) -> Value {
+    serde_json::to_value(m).unwrap_or(Value::Null)
+}
+
+/// `ax_artifact`: create, update (a new version), list, get, diff, restore,
+/// search and delete the artifacts of the project at `root`.
+pub fn artifact_call(root: &Path, params: &Value) -> Result<Value, String> {
+    let slug = text(params, "slug");
+    let need_slug = || {
+        if slug.trim().is_empty() {
+            Err("give slug: the artifact's name, as list shows it".to_string())
+        } else {
+            Ok(())
+        }
+    };
+    match params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("list")
+    {
+        "list" => {
+            let topic = text(params, "topic");
+            let query = text(params, "query");
+            let all: Vec<artifacts::ArtifactMeta> = if !query.trim().is_empty() {
+                artifacts::search(root, &query, 500)
+                    .into_iter()
+                    .map(|h| h.meta)
+                    .collect()
+            } else if !topic.trim().is_empty() {
+                artifacts::for_topic(root, &topic)
+            } else {
+                artifacts::list(root)
+            };
+            let (limit, offset) = page(params);
+            let total = all.len();
+            let rows: Vec<&artifacts::ArtifactMeta> = all.iter().skip(offset).take(limit).collect();
+            let mut listing = String::new();
+            if total == 0 {
+                listing.push_str(&format!(
+                    "No artifacts yet. Create one with action=create; it is kept in {}/.",
+                    artifacts::ARTIFACTS_DIR
+                ));
+            }
+            for m in &rows {
+                listing.push_str(&format!(
+                    "- {} \"{}\" ({}, v{}, updated {}){}\n",
+                    m.slug,
+                    m.title,
+                    m.kind,
+                    m.latest,
+                    m.updated.get(..10).unwrap_or(&m.updated),
+                    if m.topic.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", topic {}", m.topic)
+                    }
+                ));
+            }
+            Ok(json!({
+                "text": listing.trim_end(),
+                "folder": artifacts::ARTIFACTS_DIR,
+                "total": total,
+                "offset": offset,
+                "nextOffset": (offset + rows.len() < total).then_some(offset + rows.len()),
+                "artifacts": rows.iter().map(|m| meta_json(m)).collect::<Vec<_>>(),
+            }))
+        }
+        "search" => {
+            let query = text(params, "query");
+            if query.trim().is_empty() {
+                return Err("give query".into());
+            }
+            let hits = artifacts::search(root, &query, page(params).0);
+            let listing: Vec<String> = hits
+                .iter()
+                .map(|h| {
+                    format!(
+                        "- {} \"{}\" ({}): {}",
+                        h.meta.slug, h.meta.title, h.meta.kind, h.snippet
+                    )
+                })
+                .collect();
+            Ok(json!({
+                "text": if listing.is_empty() { "No artifact matches.".to_string() } else { listing.join("\n") },
+                "hits": hits,
+            }))
+        }
+        "get" => {
+            need_slug()?;
+            let got = artifacts::get(root, &slug, number(params, "version")?)?;
+            Ok(json!({
+                "text": format!("# {} (v{} of {}, {})\n\n{}", got.meta.title, got.version, got.meta.latest, got.meta.kind, got.body),
+                "artifact": meta_json(&got.meta),
+                "version": got.version,
+                "body": got.body,
+            }))
+        }
+        "create" => {
+            let meta = artifacts::create(
+                root,
+                NewArtifact {
+                    title: text(params, "title"),
+                    kind: text(params, "kind"),
+                    topic: text(params, "topic"),
+                    body: text(params, "body"),
+                    session: session_of(params),
+                    slug: slug.clone(),
+                },
+            )?;
+            Ok(json!({
+                "text": format!("Created artifact {} \"{}\" (v1) in {}/{}.", meta.slug, meta.title, artifacts::ARTIFACTS_DIR, meta.slug),
+                "artifact": meta_json(&meta),
+            }))
+        }
+        "update" => {
+            need_slug()?;
+            let before = artifacts::get(root, &slug, None)?.meta.latest;
+            let meta = artifacts::update(
+                root,
+                &slug,
+                Change {
+                    body: text(params, "body"),
+                    session: session_of(params),
+                    note: text(params, "note"),
+                    title: opt_text(params, "title"),
+                    topic: opt_text(params, "topic"),
+                    kind: opt_text(params, "kind"),
+                },
+            )?;
+            let said = if meta.latest == before {
+                format!(
+                    "Artifact {} is unchanged (still v{}).",
+                    meta.slug, meta.latest
+                )
+            } else {
+                format!("Saved artifact {} as v{}.", meta.slug, meta.latest)
+            };
+            Ok(json!({ "text": said, "artifact": meta_json(&meta) }))
+        }
+        "diff" => {
+            need_slug()?;
+            let meta = artifacts::get(root, &slug, None)?.meta;
+            let to = number(params, "to")?.unwrap_or(meta.latest);
+            let from = number(params, "from")?.unwrap_or(to.saturating_sub(1).max(1));
+            let diff = artifacts::diff(root, &slug, from, to)?;
+            Ok(json!({
+                "text": if diff.is_empty() { format!("v{from} and v{to} of {slug} are the same.") } else { diff.clone() },
+                "diff": diff,
+                "from": from,
+                "to": to,
+            }))
+        }
+        "restore" => {
+            need_slug()?;
+            let version = number(params, "version")?.ok_or("give version: the one to restore")?;
+            let meta = artifacts::restore(root, &slug, version, session_of(params))?;
+            Ok(json!({
+                "text": format!("Restored v{version} of {} as v{}.", meta.slug, meta.latest),
+                "artifact": meta_json(&meta),
+            }))
+        }
+        "delete" => {
+            need_slug()?;
+            let gone = artifacts::delete(root, &slug)?;
+            Ok(json!({
+                "text": if gone { format!("Deleted artifact {slug} with every version.") } else { format!("No artifact \"{slug}\".") },
+                "deleted": gone,
+            }))
+        }
+        other => Err(format!(
+            "unknown action {other}: list, search, get, create, update, diff, restore or delete"
+        )),
+    }
+}
+
+// ---------------------------------------------------------------- ax_intel
+
+/// Memory kinds that count as decisions for the earlier-work block.
+const DECISION_KINDS: &str = "('decision','convention','fix','lesson','preference','note')";
+
+/// Up to `limit` enabled memories whose title or tags hold every word of `topic`.
+pub async fn topic_memories(
+    pool: &SqlitePool,
+    topic: &str,
+    limit: usize,
+) -> Vec<intel::BlockMemory> {
+    let words: Vec<String> = topic
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3)
+        .map(str::to_lowercase)
+        .collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut sql = format!(
+        "SELECT id, kind, title FROM memories WHERE enabled = 1 AND kind IN {DECISION_KINDS}"
+    );
+    for _ in &words {
+        sql.push_str(" AND (lower(title) LIKE ? OR lower(tags) LIKE ?)");
+    }
+    sql.push_str(" ORDER BY updated_at DESC LIMIT ?");
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for w in &words {
+        let like = format!("%{w}%");
+        q = q.bind(like.clone()).bind(like);
+    }
+    q.bind(limit as i64)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| intel::BlockMemory {
+            id: r.try_get("id").unwrap_or_default(),
+            kind: r.try_get("kind").unwrap_or_default(),
+            title: r.try_get("title").unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// Enabled durable memories (no turns, documents or file changes), newest first.
+async fn durable_memories(pool: &SqlitePool) -> Vec<(String, String, String, i64)> {
+    sqlx::query(
+        "SELECT id, title, body, updated_at FROM memories
+         WHERE enabled = 1 AND kind NOT IN ('turn','doc','file_change','episode')
+         ORDER BY updated_at DESC LIMIT 3000",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .map(|r| {
+        (
+            r.try_get("id").unwrap_or_default(),
+            r.try_get("title").unwrap_or_default(),
+            r.try_get("body").unwrap_or_default(),
+            r.try_get("updated_at").unwrap_or_default(),
+        )
+    })
+    .collect()
+}
+
+async fn cue_owner(pool: &SqlitePool, trigger: &str) -> Option<String> {
+    let cue = ax_memory::normalize_cue(trigger)?;
+    sqlx::query_scalar(
+        "SELECT c.memory_id FROM memory_cues c JOIN memories m ON m.id = c.memory_id
+         WHERE c.cue = ? AND m.enabled = 1 ORDER BY m.updated_at DESC LIMIT 1",
+    )
+    .bind(cue)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// The vault memory a proposal repeats: the same trigger, the same title, or
+/// nearly the same words.
+pub async fn vault_duplicate(pool: &SqlitePool, p: &Proposal) -> Option<String> {
+    if !p.trigger.trim().is_empty() {
+        if let Some(id) = cue_owner(pool, &p.trigger).await {
+            return Some(id);
+        }
+    }
+    durable_memories(pool)
+        .await
+        .into_iter()
+        .find(|(_, title, body, _)| intel::is_duplicate(title, body, "", &p.title, &p.body, ""))
+        .map(|(id, ..)| id)
+}
+
+fn proposal_json(p: &Proposal) -> Value {
+    serde_json::to_value(p).unwrap_or(Value::Null)
+}
+
+fn turn_json(d: &intel::TurnDigest) -> Value {
+    serde_json::to_value(d).unwrap_or(Value::Null)
+}
+
+/// Accepts a proposal: a new memory with its trigger, or, when the vault
+/// already holds it, a merge into that memory (the trigger is added to it).
+async fn accept(root: &Path, pool: &SqlitePool, p: &Proposal) -> Result<Value, String> {
+    if let Some(existing) = vault_duplicate(pool, p).await {
+        if !p.trigger.trim().is_empty() {
+            if let Ok(Some(row)) = ax_memory::get(pool, &existing).await {
+                let mut cues = ax_memory::cues_for(pool, &existing)
+                    .await
+                    .unwrap_or_default();
+                cues.push(p.trigger.clone());
+                let _ = ax_memory::brain::register_cues(pool, &row, &cues).await;
+            }
+        }
+        let settled = intel::settle(root, &p.id, "merged", &existing)?;
+        return Ok(json!({
+            "text": format!("The vault already holds this as {existing}; the proposal is merged into it."),
+            "proposal": proposal_json(&settled),
+            "memoryId": existing,
+            "merged": true,
+        }));
+    }
+    let mut tags = vec!["proposal".to_string()];
+    if !p.topic.is_empty() {
+        tags.push(p.topic.clone());
+    }
+    let triggers: Vec<String> = [p.trigger.clone()]
+        .into_iter()
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    let row = ax_memory::remember_with_triggers(
+        pool,
+        ax_memory::RememberInput {
+            title: p.title.clone(),
+            body: p.body.clone(),
+            kind: Some(if p.kind == "preference" {
+                "convention".into()
+            } else {
+                p.kind.clone()
+            }),
+            tags,
+            files: Vec::new(),
+            source: Some("intel".into()),
+        },
+        &triggers,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    if !p.topic.is_empty() {
+        let _ = ax_memory::project_notes::append(root, &p.topic, &p.title, "");
+    }
+    let settled = intel::settle(root, &p.id, "accepted", &row.id)?;
+    Ok(json!({
+        "text": format!("Saved memory {} \"{}\"{}.", row.id, row.title, if triggers.is_empty() { String::new() } else { format!(" with trigger {}", triggers[0]) }),
+        "proposal": proposal_json(&settled),
+        "memoryId": row.id,
+        "merged": false,
+    }))
+}
+
+/// Groups of vault memories that say the same thing: one is kept (the newest),
+/// the others are turned off and linked to it. `apply` false only lists them.
+async fn dedupe_vault(pool: &SqlitePool, apply: bool) -> Result<Value, String> {
+    let rows = durable_memories(pool).await;
+    let mut cue_rows: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for r in sqlx::query("SELECT memory_id, cue FROM memory_cues WHERE source = 'trigger'")
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+    {
+        let id: String = r.try_get("memory_id").unwrap_or_default();
+        let cue: String = r.try_get("cue").unwrap_or_default();
+        cue_rows.entry(id).or_default().push(cue);
+    }
+    let mut taken = vec![false; rows.len()];
+    let mut groups = Vec::new();
+    for i in 0..rows.len() {
+        if taken[i] {
+            continue;
+        }
+        let mut group = vec![i];
+        for j in (i + 1)..rows.len() {
+            if taken[j] {
+                continue;
+            }
+            let shared_cue = cue_rows.get(&rows[i].0).is_some_and(|a| {
+                cue_rows
+                    .get(&rows[j].0)
+                    .is_some_and(|b| a.iter().any(|c| b.contains(c)))
+            });
+            if shared_cue
+                || intel::is_duplicate(&rows[i].1, &rows[i].2, "", &rows[j].1, &rows[j].2, "")
+            {
+                group.push(j);
+                taken[j] = true;
+            }
+        }
+        if group.len() > 1 {
+            groups.push(group);
+        }
+    }
+    let mut out = Vec::new();
+    for group in &groups {
+        // `rows` is newest first: the first is kept.
+        let keep = &rows[group[0]];
+        let others: Vec<&(String, String, String, i64)> =
+            group[1..].iter().map(|&k| &rows[k]).collect();
+        if apply {
+            for other in &others {
+                ax_memory::set_enabled(pool, &other.0, false)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let _ = ax_memory::link_memories(pool, &keep.0, &other.0, "supersedes").await;
+            }
+        }
+        out.push(json!({
+            "keep": { "id": keep.0, "title": keep.1 },
+            "merged": others.iter().map(|o| json!({ "id": o.0, "title": o.1 })).collect::<Vec<_>>(),
+        }));
+    }
+    let text = if out.is_empty() {
+        "No duplicate memories.".to_string()
+    } else if apply {
+        format!("Merged {} group(s): the newest memory of each is kept, the others are off and linked to it (supersedes).", out.len())
+    } else {
+        format!(
+            "{} group(s) of duplicate memories; call again with apply=true to merge them.",
+            out.len()
+        )
+    };
+    Ok(json!({ "text": text, "groups": out, "applied": apply }))
+}
+
+/// One topic: its note, memories, artifacts and recent turns.
+async fn topic_view(root: &Path, pool: Option<&SqlitePool>, topic: &str) -> Result<Value, String> {
+    let slug = ax_memory::project_notes::topic_slug(topic)?;
+    let note = ax_memory::project_notes::get(root, &slug)?;
+    let arts = artifacts::for_topic(root, &slug);
+    let words = slug.replace('-', " ");
+    let turns: Vec<Value> = intel::earlier_work(root, &words, 20)
+        .map(|w| w.turns.iter().map(turn_json).collect())
+        .unwrap_or_default();
+    let memories: Vec<Value> = match pool {
+        Some(pool) => topic_memories(pool, &words, 30)
+            .await
+            .into_iter()
+            .map(|m| json!({ "id": m.id, "kind": m.kind, "title": m.title }))
+            .collect(),
+        None => Vec::new(),
+    };
+    let proposals: Vec<Value> = intel::proposals(root)
+        .into_iter()
+        .filter(|p| p.topic == slug && p.status == "pending")
+        .map(|p| proposal_json(&p))
+        .collect();
+    Ok(json!({
+        "text": format!("Topic {slug}: {} memory(ies), {} artifact(s), {} turn(s){}.", memories.len(), arts.len(), turns.len(), if note.is_some() { ", a note" } else { "" }),
+        "topic": slug,
+        "note": note,
+        "memories": memories,
+        "artifacts": arts.iter().map(meta_json).collect::<Vec<_>>(),
+        "turns": turns,
+        "proposals": proposals,
+    }))
+}
+
+/// Every topic ax knows: the note topics, the artifact topics and the topics
+/// of proposals, with what each holds.
+fn overview(root: &Path) -> Value {
+    let notes = ax_memory::project_notes::list(root);
+    let arts = artifacts::list(root);
+    let props = intel::proposals(root);
+    let mut topics: std::collections::BTreeMap<String, Value> = Default::default();
+    for n in &notes {
+        topics.insert(
+            n.topic.clone(),
+            json!({ "topic": n.topic, "description": n.description, "updated": n.updated, "hasNote": true, "artifacts": 0, "pending": 0 }),
+        );
+    }
+    let blank = |t: &str| json!({ "topic": t, "description": "", "updated": "", "hasNote": false, "artifacts": 0, "pending": 0 });
+    for a in arts.iter().filter(|a| !a.topic.is_empty()) {
+        let e = topics
+            .entry(a.topic.clone())
+            .or_insert_with(|| blank(&a.topic));
+        e["artifacts"] = json!(e["artifacts"].as_u64().unwrap_or(0) + 1);
+        if e["updated"].as_str().unwrap_or("") < a.updated.get(..10).unwrap_or("") {
+            e["updated"] = json!(a.updated.get(..10).unwrap_or(""));
+        }
+    }
+    for p in props
+        .iter()
+        .filter(|p| !p.topic.is_empty() && p.status == "pending")
+    {
+        let e = topics
+            .entry(p.topic.clone())
+            .or_insert_with(|| blank(&p.topic));
+        e["pending"] = json!(e["pending"].as_u64().unwrap_or(0) + 1);
+    }
+    let mut list: Vec<Value> = topics.into_values().collect();
+    list.sort_by(|a, b| {
+        b["updated"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(a["updated"].as_str().unwrap_or(""))
+            .then(a["topic"].as_str().cmp(&b["topic"].as_str()))
+    });
+    let pending = props.iter().filter(|p| p.status == "pending").count();
+    let turns = intel::recent_turns(root).len();
+    json!({
+        "text": format!("{} topic(s), {} artifact(s), {} recent turn(s), {} pending proposal(s).", list.len(), arts.len(), turns, pending),
+        "topics": list,
+        "counts": { "topics": topics_len(&notes, &arts), "artifacts": arts.len(), "turns": turns, "pending": pending },
+        "folders": { "notes": ax_memory::project_notes::NOTES_DIR, "artifacts": artifacts::ARTIFACTS_DIR, "intel": intel::INTEL_DIR },
+    })
+}
+
+fn topics_len(
+    notes: &[ax_memory::project_notes::ProjectNote],
+    arts: &[artifacts::ArtifactMeta],
+) -> usize {
+    let mut all: std::collections::BTreeSet<&str> =
+        notes.iter().map(|n| n.topic.as_str()).collect();
+    all.extend(
+        arts.iter()
+            .filter(|a| !a.topic.is_empty())
+            .map(|a| a.topic.as_str()),
+    );
+    all.len()
+}
+
+/// `ax_intel`: the project intelligence of the project at `root`. `pool` is
+/// its database (memories); without it, memory actions are refused.
+pub async fn intel_call(
+    root: &Path,
+    pool: Option<&SqlitePool>,
+    params: &Value,
+) -> Result<Value, String> {
+    let id = text(params, "id");
+    let need_pool = || pool.ok_or_else(|| "this action needs the project database".to_string());
+    match params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("overview")
+    {
+        "overview" => Ok(overview(root)),
+        "topic" => {
+            let topic = text(params, "topic");
+            if topic.trim().is_empty() {
+                return Err("give topic".into());
+            }
+            topic_view(root, pool, &topic).await
+        }
+        "turns" => {
+            let (limit, offset) = page(params);
+            let query = text(params, "query");
+            let all = intel::all_turns(root);
+            let all: Vec<intel::TurnDigest> = if query.trim().is_empty() {
+                all
+            } else {
+                let q = query.to_lowercase();
+                all.into_iter()
+                    .filter(|d| {
+                        format!("{} {} {}", d.request, d.summary, d.model_summary)
+                            .to_lowercase()
+                            .contains(&q)
+                    })
+                    .collect()
+            };
+            let total = all.len();
+            let rows: Vec<Value> = all.iter().skip(offset).take(limit).map(turn_json).collect();
+            let listing: Vec<String> = all
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .map(|d| format!("- {} {}: {}", d.turn_id, d.session_id, if d.model_summary.is_empty() { &d.summary } else { &d.model_summary }))
+                .collect();
+            Ok(json!({
+                "text": if listing.is_empty() { "No turns kept yet.".to_string() } else { listing.join("\n") },
+                "total": total,
+                "nextOffset": (offset + rows.len() < total).then_some(offset + rows.len()),
+                "turns": rows,
+            }))
+        }
+        "earlier_work" => {
+            let prompt = text(params, "prompt");
+            let Some(work) = intel::earlier_work(root, &prompt, 4) else {
+                return Ok(json!({ "text": "Nothing earlier matches this prompt.", "block": "" }));
+            };
+            let decisions = match pool {
+                Some(pool) => topic_memories(pool, &work.topic.replace('-', " "), 3).await,
+                None => Vec::new(),
+            };
+            let block = intel::format_earlier_work(&work, &decisions, intel::EARLIER_WORK_BUDGET_CHARS);
+            Ok(json!({ "text": block, "block": block, "work": work }))
+        }
+        "proposals" => {
+            let status = text(params, "status");
+            let all: Vec<Proposal> = intel::proposals(root)
+                .into_iter()
+                .filter(|p| status.is_empty() || status == "all" || p.status == status)
+                .collect();
+            let (limit, offset) = page(params);
+            let total = all.len();
+            let rows: Vec<Value> = all.iter().skip(offset).take(limit).map(proposal_json).collect();
+            let listing: Vec<String> = all
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .map(|p| format!("- {} [{}] {} {}: {}", p.id, p.status, p.kind, p.title, p.body))
+                .collect();
+            Ok(json!({
+                "text": if listing.is_empty() { "No proposals.".to_string() } else { listing.join("\n") },
+                "total": total,
+                "nextOffset": (offset + rows.len() < total).then_some(offset + rows.len()),
+                "proposals": rows,
+            }))
+        }
+        "propose" => {
+            let p = Proposal {
+                id: String::new(),
+                kind: text(params, "kind"),
+                title: text(params, "title"),
+                body: text(params, "body"),
+                trigger: text(params, "trigger"),
+                topic: text(params, "topic"),
+                turn_id: text(params, "turn"),
+                session_id: session_of(params).unwrap_or_default(),
+                at_ms: 0,
+                status: "pending".into(),
+                memory_id: String::new(),
+                origin: "agent".into(),
+            };
+            match intel::propose(root, p)? {
+                Proposed::Added(p) => Ok(json!({ "text": format!("Proposed {} \"{}\".", p.id, p.title), "proposal": proposal_json(&p), "duplicate": false })),
+                Proposed::Duplicate(p) => Ok(json!({ "text": format!("Already proposed as {} ({}).", p.id, p.status), "proposal": proposal_json(&p), "duplicate": true })),
+            }
+        }
+        "accept" => {
+            let pool = need_pool()?;
+            let p = intel::proposals(root)
+                .into_iter()
+                .find(|p| p.id == id)
+                .ok_or_else(|| format!("no proposal {id}"))?;
+            if p.status != "pending" {
+                return Err(format!("proposal {id} is already {}", p.status));
+            }
+            accept(root, pool, &p).await
+        }
+        "dismiss" => {
+            let p = intel::settle(root, &id, "dismissed", "")?;
+            Ok(json!({ "text": format!("Dismissed {}.", p.id), "proposal": proposal_json(&p) }))
+        }
+        "edit" => {
+            let p = intel::edit_proposal(
+                root,
+                &id,
+                opt_text(params, "title").as_deref(),
+                opt_text(params, "body").as_deref(),
+                opt_text(params, "trigger").as_deref(),
+                opt_text(params, "topic").as_deref(),
+            )?;
+            Ok(json!({ "text": format!("Changed {}.", p.id), "proposal": proposal_json(&p) }))
+        }
+        "dedupe" => {
+            let apply = params.get("apply").and_then(Value::as_bool).unwrap_or(false);
+            dedupe_vault(need_pool()?, apply).await
+        }
+        other => Err(format!(
+            "unknown action {other}: overview, topic, turns, earlier_work, proposals, propose, accept, dismiss, edit or dedupe"
+        )),
+    }
+}
+
+/// Writes the answer model's summary and proposals for the newest kept turns
+/// that have none yet (at most `limit`, from the last day). One summarizer
+/// runs at a time per project; a second one returns at once. Returns how many
+/// turns were summarized.
+pub fn summarize_pending(root: &Path, limit: usize) -> Result<usize, String> {
+    use ax_neural::semantic::answer_model;
+    if answer_model::available().is_none() {
+        return Ok(0);
+    }
+    let dir = intel::intel_dir(root);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let lock = dir.join("summarize.lock");
+    let stale = std::fs::metadata(&lock)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age.as_secs() > 15 * 60);
+    if stale {
+        let _ = std::fs::remove_file(&lock);
+    }
+    if std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+        .is_err()
+    {
+        return Ok(0);
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let day_ago = now_ms - 24 * 3600 * 1000;
+    let todo: Vec<intel::TurnDigest> = intel::recent_turns(root)
+        .into_iter()
+        .filter(|d| d.model_summary.is_empty() && d.at_ms >= day_ago)
+        .take(limit)
+        .collect();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut done = 0;
+    for d in todo {
+        let mut reply = String::new();
+        let result = answer_model::generate_blocking(
+            intel::SUMMARY_SYSTEM_PROMPT,
+            &answer_model::user_block(&intel::model_prompt(&d)),
+            260,
+            &mut |piece| reply.push_str(piece),
+            &stop,
+        );
+        if let Err(error) = result {
+            tracing::warn!("turn summary not written: {error}");
+            break;
+        }
+        let (summary, memories) = intel::parse_model_reply(&reply);
+        if !summary.is_empty() {
+            intel::record_model_summary(root, &d.turn_id, &summary)?;
+            done += 1;
+        }
+        for mut m in memories {
+            m.turn_id = d.turn_id.clone();
+            m.session_id = d.session_id.clone();
+            let _ = intel::propose(root, m);
+        }
+    }
+    let _ = std::fs::remove_file(&lock);
+    Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artifact_actions_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let created = artifact_call(
+            root,
+            &json!({"action":"create","title":"Release plan","kind":"plan","topic":"release","body":"1. Tag\n","session":"s-1"}),
+        )
+        .unwrap();
+        assert_eq!(created["artifact"]["slug"], "release-plan");
+        let updated = artifact_call(
+            root,
+            &json!({"action":"update","slug":"release-plan","body":"1. Tag\n2. Publish\n","note":"publish"}),
+        )
+        .unwrap();
+        assert_eq!(updated["artifact"]["latest"], 2);
+        let diff = artifact_call(root, &json!({"action":"diff","slug":"release-plan"})).unwrap();
+        assert!(diff["diff"].as_str().unwrap().contains("+2. Publish"));
+        let listed = artifact_call(root, &json!({"action":"list","limit":1})).unwrap();
+        assert_eq!(listed["total"], 1);
+        assert_eq!(listed["nextOffset"], Value::Null);
+        let got = artifact_call(
+            root,
+            &json!({"action":"get","slug":"release-plan","version":"v1"}),
+        )
+        .unwrap();
+        assert_eq!(got["body"], "1. Tag\n");
+        let restored = artifact_call(
+            root,
+            &json!({"action":"restore","slug":"release-plan","version":1}),
+        )
+        .unwrap();
+        assert_eq!(restored["artifact"]["latest"], 3);
+        assert!(artifact_call(root, &json!({"action":"get"})).is_err());
+        assert!(artifact_call(root, &json!({"action":"nope"})).is_err());
+    }
+
+    #[tokio::test]
+    async fn accept_saves_or_merges_and_dedupe_keeps_the_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() {}\n").unwrap();
+        let ax = ax_core::Ax::init(dir.path()).await.unwrap();
+        let root = dir.path();
+        let pool = ax.db_pool();
+        let propose = |title: &str, trigger: &str| json!({"action":"propose","kind":"decision","title":title,"body":"Collect the work of a batch in one pull request.","trigger":trigger,"topic":"pr flow"});
+        let p = intel_call(root, Some(pool), &propose("One batch PR", "batch-pr"))
+            .await
+            .unwrap();
+        let id = p["proposal"]["id"].as_str().unwrap().to_string();
+        let saved = intel_call(root, Some(pool), &json!({"action":"accept","id":id}))
+            .await
+            .unwrap();
+        assert_eq!(saved["merged"], false);
+        let memory = saved["memoryId"].as_str().unwrap().to_string();
+        assert!(ax_memory::cues_for(pool, &memory)
+            .await
+            .unwrap()
+            .contains(&"batch-pr".to_string()));
+        let note = ax_memory::project_notes::get(root, "pr-flow")
+            .unwrap()
+            .unwrap();
+        assert!(note.body.contains("One batch PR"), "{}", note.body);
+        // A second proposal with the same title, and another trigger, merges into that memory.
+        ax_memory::intel::settle(root, &id, "dismissed", "").unwrap();
+        let q = intel_call(root, Some(pool), &propose("One batch PR", "single-pr"))
+            .await
+            .unwrap();
+        let qid = q["proposal"]["id"].as_str().unwrap().to_string();
+        let merged = intel_call(root, Some(pool), &json!({"action":"accept","id":qid}))
+            .await
+            .unwrap();
+        assert_eq!(merged["merged"], true);
+        assert_eq!(merged["memoryId"], memory.as_str());
+        assert!(ax_memory::cues_for(pool, &memory)
+            .await
+            .unwrap()
+            .contains(&"single-pr".to_string()));
+
+        // Two vault memories with the same title: dedupe lists, then merges.
+        for body in ["Use tabs.", "Use tabs, always."] {
+            ax_memory::remember(
+                pool,
+                ax_memory::RememberInput {
+                    title: "Indent style".into(),
+                    body: body.into(),
+                    kind: Some("convention".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let listed = intel_call(root, Some(pool), &json!({"action":"dedupe"}))
+            .await
+            .unwrap();
+        assert_eq!(listed["groups"].as_array().unwrap().len(), 1);
+        let applied = intel_call(root, Some(pool), &json!({"action":"dedupe","apply":true}))
+            .await
+            .unwrap();
+        let off = applied["groups"][0]["merged"][0]["id"].as_str().unwrap();
+        assert!(!ax_memory::get(pool, off).await.unwrap().unwrap().enabled);
+        let again = intel_call(root, Some(pool), &json!({"action":"dedupe"}))
+            .await
+            .unwrap();
+        assert_eq!(again["groups"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn intel_overview_turns_and_proposals_without_a_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        ax_memory::project_notes::set(root, "release", "- 2026-12-12: tag first", "How we ship")
+            .unwrap();
+        intel::record_turn(
+            root,
+            intel::TurnEnd {
+                turn_id: "t1".into(),
+                session_id: "s-1".into(),
+                request: "Fix the release script".into(),
+                outcome: "Fixed.".into(),
+                ..intel::TurnEnd::default()
+            },
+        )
+        .unwrap();
+        let o = intel_call(root, None, &json!({})).await.unwrap();
+        assert_eq!(o["topics"][0]["topic"], "release");
+        let t = intel_call(root, None, &json!({"action":"turns"}))
+            .await
+            .unwrap();
+        assert_eq!(t["total"], 1);
+        let p = intel_call(
+            root,
+            None,
+            &json!({"action":"propose","kind":"decision","title":"Tag first","body":"Tag before publishing.","trigger":"tag-first","topic":"release"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(p["duplicate"], false);
+        let again = intel_call(
+            root,
+            None,
+            &json!({"action":"propose","title":"Other words","body":"x y z","trigger":"tag-first"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(again["duplicate"], true);
+        let id = p["proposal"]["id"].as_str().unwrap();
+        assert!(intel_call(root, None, &json!({"action":"accept","id":id}))
+            .await
+            .is_err());
+        let topic = intel_call(root, None, &json!({"action":"topic","topic":"release"}))
+            .await
+            .unwrap();
+        assert_eq!(topic["proposals"].as_array().unwrap().len(), 1);
+        assert_eq!(topic["turns"].as_array().unwrap().len(), 1);
+        intel_call(root, None, &json!({"action":"dismiss","id":id}))
+            .await
+            .unwrap();
+        let pending = intel_call(
+            root,
+            None,
+            &json!({"action":"proposals","status":"pending"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending["total"], 0);
+        let block = intel_call(
+            root,
+            None,
+            &json!({"action":"earlier_work","prompt":"release script"}),
+        )
+        .await
+        .unwrap();
+        assert!(block["block"]
+            .as_str()
+            .unwrap()
+            .starts_with("Earlier work on release:"));
+    }
+}

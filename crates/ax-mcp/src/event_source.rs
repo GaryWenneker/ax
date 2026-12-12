@@ -97,6 +97,10 @@ pub fn read_only_call(name: &str, args: &Value) -> bool {
         "ax_durable" => matches!(action, Some("read" | "search" | "doc_get")),
         "ax_memory_manage" => matches!(action, Some("list" | "get" | "cleanup")),
         "ax_project_memory" => matches!(action, None | Some("list" | "get" | "preflight")),
+        "ax_artifact" => {
+            !action.is_some_and(|a| crate::intel_tool::ARTIFACT_WRITE_ACTIONS.contains(&a))
+        }
+        "ax_intel" => !action.is_some_and(|a| crate::intel_tool::INTEL_WRITE_ACTIONS.contains(&a)),
         "ax_specs" => matches!(action, None | Some("list" | "get" | "plan")),
         "ax_budget" => matches!(action, None | Some("check")),
         "ax_offline" => matches!(

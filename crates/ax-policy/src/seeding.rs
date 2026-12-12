@@ -39,6 +39,7 @@ const RECOMMENDED: &[&str] = &[
     "rule:generated-files",
     "rule:policy-capture",
     "skill:startup",
+    "skill:capture",
     "skill:subagents",
     "skill:systematic-debugging",
     "skill:tdd",

@@ -119,6 +119,10 @@ impl ToolHandler {
             "ax_agents" => agents(ax, params).await,
             "ax_memory_manage" => memory_manage(ax, params).await,
             "ax_project_memory" => project_memory_tool(ax, params),
+            "ax_artifact" => crate::intel_tool::artifact_call(ax.project_root(), &params),
+            "ax_intel" => {
+                crate::intel_tool::intel_call(ax.project_root(), Some(ax.db_pool()), &params).await
+            }
             "ax_sessions" => sessions_tool(ax, params).await,
             "ax_delivery" => crate::delivery_tool::tool(ax, params).await,
             "ax_specs" => specs_tool(ax, params).await,
@@ -1801,6 +1805,16 @@ async fn preflight_as(
         }
         stages.lap("project_memory");
 
+        earlier_work_section(
+            ax,
+            params.get("prompt").and_then(Value::as_str).unwrap_or(""),
+            session_delivered.as_ref(),
+            &mut delivered,
+            &mut inject,
+        )
+        .await;
+        stages.lap("earlier_work");
+
         let spec_text =
             ax_usage::gated_preflight_block(ax.db_pool(), ax.project_root(), &chat_of(&params))
                 .await;
@@ -2662,6 +2676,49 @@ fn chat_of(params: &Value) -> String {
             ax_usage::session_from_args(params).unwrap_or_else(crate::chat_session::mint_session)
         }
     }
+}
+
+/// "Earlier work on <topic>": for the prompt's topic, the last turns about it
+/// (with their session), commits, decisions, the note and the artifacts. A
+/// later turn of the same session that would get the same block gets one line
+/// instead, as the session already holds it (the delivered-hash mechanism).
+async fn earlier_work_section(
+    ax: &Ax,
+    prompt: &str,
+    session_delivered: Option<&std::collections::HashMap<String, u64>>,
+    delivered: &mut Vec<(String, u64)>,
+    inject: &mut String,
+) {
+    let root = ax.project_root().to_path_buf();
+    let text = prompt.to_string();
+    let work = tokio::task::spawn_blocking(move || ax_memory::intel::earlier_work(&root, &text, 4))
+        .await
+        .ok()
+        .flatten();
+    let Some(work) = work else {
+        return;
+    };
+    let decisions =
+        crate::intel_tool::topic_memories(ax.db_pool(), &work.topic.replace('-', " "), 3).await;
+    let block = ax_memory::intel::format_earlier_work(
+        &work,
+        &decisions,
+        ax_memory::intel::EARLIER_WORK_BUDGET_CHARS,
+    );
+    let key = format!("block:earlier_work:{}", work.topic);
+    let hash = ax_policy::format::content_hash(&block);
+    let body = if session_delivered.and_then(|d| d.get(&key)) == Some(&hash) {
+        ax_memory::intel::earlier_work_reminder(&work)
+    } else {
+        if session_delivered.is_some() {
+            delivered.push((key, hash));
+        }
+        block
+    };
+    if !inject.is_empty() {
+        inject.push('\n');
+    }
+    inject.push_str(&ax_section("earlier_work", &body));
 }
 
 fn ax_section(name: &str, body: &str) -> String {
@@ -6892,6 +6949,7 @@ pub fn server_instructions(has_policy: bool) -> String {
          Gaps: when a snippet says truncated, call ax_node on that symbol; when a reply ends with an [ax context cache] footer, continue with ax_expand. The index already stores the source: do not Read or Grep a file the graph returned. Read only files the graph does not cover (config, docs, generated output) or a file right before you edit it.\n\n\
          Whole-graph understanding: call ax_insights for Leiden communities (subsystems), god nodes (most-connected concepts), and surprising cross-community connections. Call ax_report for a full Markdown architecture report. Edges carry a confidence tag (extracted / inferred / ambiguous) and Markdown docs are indexed as Doc nodes linked to the code they reference.\n\n\
          Memory vault: when you make a durable decision, fix a tricky bug, or establish a convention, store it with ax_remember. Use ax_recall to search past decisions before re-deriving them. Relevant memories are auto-injected via ax_preflight.\n\n\
+         Project intelligence: preflight's earlier_work section shows what earlier turns did on the prompt's topic (turns, commits, decisions, the note, artifacts). At the end of a turn store what matters in the right layer (skill capture): a decision, fix or convention with ax_remember and a trigger; topic knowledge or a user preference in a project note (ax_project_memory); a phase outcome as a dated line in that note; a plan or report as a versioned artifact (ax_artifact). Never store trivia or secrets. ax_intel lists the memories ax proposes.\n\n\
          Context cache: an oversized graph reply keeps its head inline and ends with a footer id; other oversized replies become a short stub with an id. Call ax_expand with that id to read the rest. ax_stash stores a chat slice or another tool result the same way. Call ax_cache_status at any time for context-cache and file-token-cache counts (no bodies). Preflight lists recent ids and memory titles, not bodies. This is not a dump of the memory vault.\n\n\
          Conversation cache: A repeated graph call in this conversation returns a short `[ax cache hit]` reference; the answer is already in your context or in ax_expand with its id. Read <ax_session_context> in preflight before searching again; pass fresh: true to force a new query. Editing a cited file invalidates the entry.\n\n\
          Working context: Record a durable fact, file, symbol, decision, or open question with `ax_session` (actions add, update, compact, clear). Preflight shows `<ax_working_context>`; pass its hash as known_context and an unchanged snapshot comes back as one line. Pass the `session` id from `<ax_chat>` to every ax call in this chat; a preflight without it starts a new chat. A changed index marks it stale; compact confirms the notes against the current index.\n\n\

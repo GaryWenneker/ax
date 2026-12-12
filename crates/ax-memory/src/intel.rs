@@ -34,7 +34,7 @@ const DIGEST_TEXT_MAX: usize = 1_200;
 /// Characters the earlier-work block may use.
 pub const EARLIER_WORK_BUDGET_CHARS: usize = 2_400;
 /// Bytes read from the end of `turns.jsonl` for a preflight: recent turns only.
-const TAIL_BYTES: u64 = 512 * 1024;
+const TAIL_BYTES: u64 = 256 * 1024;
 
 /// A commit a turn made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,11 +225,23 @@ pub fn deterministic_summary(
     commits: &[DigestCommit],
 ) -> String {
     let mut out = String::new();
-    let asked = first_sentence(request, 140);
+    let end = |s: String| {
+        if s.is_empty() || s.ends_with(['.', '!', '?', '…']) {
+            s
+        } else {
+            format!("{s}.")
+        }
+    };
+    let asked = end(first_sentence(request, 140));
     if !asked.is_empty() {
         out.push_str(&format!("Asked: {asked}"));
     }
-    let result = first_sentence(outcome, 200);
+    // A turn ax closed itself has no outcome of its own.
+    let result = if outcome.starts_with("Closed by ax") {
+        String::new()
+    } else {
+        end(first_sentence(outcome, 200))
+    };
     if !result.is_empty() {
         if !out.is_empty() {
             out.push(' ');
@@ -281,7 +293,13 @@ pub fn record_turn(root: &Path, end: TurnEnd) -> Result<TurnDigest, String> {
     let request = crate::redact_secrets(&clip(&end.request, DIGEST_TEXT_MAX));
     let outcome = crate::redact_secrets(&clip(&end.outcome, DIGEST_TEXT_MAX));
     let commits: Vec<DigestCommit> = end.commits.iter().filter_map(|c| parse_commit(c)).collect();
-    let mut files = end.files.clone();
+    // ax's own files are not the work of the turn.
+    let mut files: Vec<String> = end
+        .files
+        .iter()
+        .filter(|f| !f.starts_with(".ax/") && !f.contains("/.ax/"))
+        .cloned()
+        .collect();
     files.truncate(50);
     let summary = deterministic_summary(&request, &outcome, &files, &commits);
     let at_ms = if end.at_ms > 0 {
@@ -304,6 +322,100 @@ pub fn record_turn(root: &Path, end: TurnEnd) -> Result<TurnDigest, String> {
     };
     append_line(root, TURNS_FILE, &digest)?;
     Ok(digest)
+}
+
+/// `hash subject` for bare commit hashes, read with one `git log` call.
+fn with_subjects(root: &Path, commits: &[String]) -> Vec<String> {
+    let bare: Vec<&str> = commits
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty() && !c.contains(char::is_whitespace))
+        .collect();
+    if bare.is_empty() {
+        return commits.to_vec();
+    }
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["log", "--no-walk=unsorted", "--format=%h %s"])
+        .args(&bare)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let subjects: Vec<String> = match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect(),
+        _ => return commits.to_vec(),
+    };
+    commits
+        .iter()
+        .map(|c| {
+            let c = c.trim();
+            subjects
+                .iter()
+                .find(|s| {
+                    let short = s.split_whitespace().next().unwrap_or("");
+                    !short.is_empty() && (c.starts_with(short) || short.starts_with(c))
+                })
+                .map(|s| {
+                    let subject = s.split_once(' ').map(|x| x.1).unwrap_or("");
+                    format!("{c} {subject}")
+                })
+                .unwrap_or_else(|| c.to_string())
+        })
+        .collect()
+}
+
+/// The end of a turn: keeps it ([`record_turn`], commit subjects read from
+/// git) and starts the background summary of the answer model
+/// ([`spawn_summarizer`]). Never blocks on the model; errors are only logged.
+pub fn on_turn_finished(root: &Path, mut end: TurnEnd) -> Option<TurnDigest> {
+    end.commits = with_subjects(root, &end.commits);
+    match record_turn(root, end) {
+        Ok(digest) => {
+            spawn_summarizer(root);
+            Some(digest)
+        }
+        Err(error) => {
+            tracing::debug!("turn not kept for project intelligence: {error}");
+            None
+        }
+    }
+}
+
+/// Starts `ax intel summarize` for this project as a separate process, which
+/// writes the answer model's summary and proposals for the newest turns and
+/// exits (at once when no answer model is on). Only the `ax` program does
+/// this (not tests); `AX_INTEL_MODEL_SUMMARY=0` turns it off, and it is not
+/// started while a summarizer of this project runs.
+pub fn spawn_summarizer(root: &Path) {
+    if std::env::var("AX_INTEL_MODEL_SUMMARY").is_ok_and(|v| v == "0") {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if exe.file_stem().and_then(|s| s.to_str()) != Some("ax") {
+        return;
+    }
+    if intel_dir(root).join("summarize.lock").exists() {
+        return;
+    }
+    let child = std::process::Command::new(exe)
+        .args(["intel", "summarize", "--quiet", "--path"])
+        .arg(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(mut child) = child {
+        // Reaped on its own thread, so a long-running server keeps no zombies.
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -923,6 +1035,15 @@ mod tests {
         assert_eq!(
             s,
             "Asked: Fix the release flow. Result: Fixed it by tagging first. Changed 4 file(s): a.rs, b.rs, c.rs and 1 more. Commits: abc1234d Release: tag first."
+        );
+        assert_eq!(
+            deterministic_summary(
+                "How does the release work",
+                "Closed by ax: the next turn began without `ax turn finish`.",
+                &[],
+                &[]
+            ),
+            "Asked: How does the release work."
         );
     }
 

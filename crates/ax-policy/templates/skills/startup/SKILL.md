@@ -4,7 +4,7 @@ description: Runs the mandatory ax session-start sequence (ax_preflight with mat
 triggers: ["session start", "new message", "preflight", "startup", "turn start"]
 tags: ["workflow", "preflight"]
 priority: 100
-seedVersion: 8
+seedVersion: 9
 ---
 # ax Startup Protocol
 
@@ -49,6 +49,10 @@ ax_policy_capture({ "action": "save", "rule": { "frontmatter": { ... }, "body": 
 ```
 
 Save writes to **ax.db** in database mode — not a disk-only file. Never auto-save without confirmation.
+
+## SS-01c — Capture at the end of the turn
+
+ax keeps every finished turn by itself and shows it in the next preflight as `<ax_section name="earlier_work">` (turns, commits, decisions, the topic note, artifacts). Read it before re-deriving. At the end of a turn, follow the `capture` skill: a decision, fix, lesson or convention → `ax_remember` with a trigger; topic knowledge or a user preference → `ax_project_memory`; a phase outcome → a dated line in the topic note; a plan or report → `ax_artifact`. Never store trivia or secrets.
 
 ## SS-01a — Reuse what this conversation already knows
 

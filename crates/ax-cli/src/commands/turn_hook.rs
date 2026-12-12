@@ -575,6 +575,7 @@ pub(crate) async fn end_turn(
         return None;
     }
     finish_named_turn(root, conversation, reply.as_deref(), end.as_ref()).await;
+    keep_for_intel(root, conversation, reply.as_deref(), end.as_ref()).await;
     if !per_turn_enabled(root) {
         return None;
     }
@@ -598,6 +599,50 @@ pub(crate) async fn end_turn(
     )
     .await;
     Some(record.id)
+}
+
+/// Keeps the finished turn for project intelligence (`.ax/intel`): request,
+/// reply, files, commits and ax's own summary. A turn without a request (no
+/// snapshot) is left out.
+async fn keep_for_intel(
+    root: &Path,
+    conversation: &str,
+    reply: Option<&str>,
+    end: Option<&TurnEnd>,
+) {
+    let Some(end) = end else {
+        return;
+    };
+    if end.prompt.trim().is_empty() || end.turn.is_empty() {
+        return;
+    }
+    let session_name = ax_usage::get_session(root, conversation)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|s| s.title)
+        .unwrap_or_default();
+    let input = ax_memory::intel::TurnEnd {
+        turn_id: end.turn.clone(),
+        session_id: conversation.to_string(),
+        session_name,
+        request: ax_usage::spoken_text(&end.prompt),
+        outcome: reply
+            .map(outcome_text)
+            .or_else(|| end.outcome.clone())
+            .unwrap_or_default(),
+        files: end
+            .record
+            .as_ref()
+            .map(|r| r.files.clone())
+            .unwrap_or_default(),
+        commits: end.commits.clone(),
+        source: "hook".into(),
+        at_ms: 0,
+    };
+    let root = root.to_path_buf();
+    let _ =
+        tokio::task::spawn_blocking(move || ax_memory::intel::on_turn_finished(&root, input)).await;
 }
 
 /// `ax.json` `memory.chatTurns: false` keeps the older behaviour: only a turn

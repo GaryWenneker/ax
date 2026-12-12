@@ -667,6 +667,18 @@ fn project_memory_writes(args: &Value) -> bool {
         .is_some_and(|action| crate::tools::PROJECT_MEMORY_WRITE_ACTIONS.contains(&action))
 }
 
+/// Whether this `ax_artifact` or `ax_intel` call changes something.
+fn intel_writes(name: &str, args: &Value) -> bool {
+    let action = args.get("action").and_then(Value::as_str);
+    match name {
+        "ax_artifact" => {
+            action.is_some_and(|a| crate::intel_tool::ARTIFACT_WRITE_ACTIONS.contains(&a))
+        }
+        "ax_intel" => action.is_some_and(|a| crate::intel_tool::INTEL_WRITE_ACTIONS.contains(&a)),
+        _ => false,
+    }
+}
+
 fn memory_manage_writes(args: &Value) -> bool {
     args.get("action")
         .and_then(Value::as_str)
@@ -723,6 +735,9 @@ pub fn tool_permitted(name: &str, args: &Value, write: bool) -> bool {
     }
     if name == "ax_project_memory" {
         return write || !project_memory_writes(args);
+    }
+    if name == "ax_artifact" || name == "ax_intel" {
+        return write || !intel_writes(name, args);
     }
     CONTEXT_TOOLS.contains(&name) || (write && WRITE_TOOLS.contains(&name))
 }
@@ -1836,6 +1851,7 @@ fn admin_read(name: &str, args: &Value) -> bool {
         }
         "ax_memory_manage" => !memory_manage_writes(args),
         "ax_project_memory" => !project_memory_writes(args),
+        "ax_artifact" | "ax_intel" => !intel_writes(name, args),
         "ax_neural_model" => !crate::model_tool::writes(args),
         _ => READ_TOOLS.contains(&name),
     }
@@ -1997,6 +2013,8 @@ fn client_tool_permitted(
         "ax_memory_manage" if memory_manage_writes(args) => "memory:write",
         "ax_project_memory" if project_memory_writes(args) => "memory:write",
         "ax_project_memory" => "memory:read",
+        "ax_artifact" | "ax_intel" if intel_writes(name, args) => "memory:write",
+        "ax_artifact" | "ax_intel" => "memory:read",
         "ax_memory_manage" => "memory:read",
         "ax_neural_model" if crate::model_tool::writes(args) => "admin:nodes",
         "ax_policy_capture" if args.get("action").and_then(Value::as_str) == Some("save") => {
@@ -2614,6 +2632,8 @@ async fn post_request(
                 || name == "ax_policy_capture"
                 || name == "ax_memory_manage"
                 || name == "ax_project_memory"
+                || name == "ax_artifact"
+                || name == "ax_intel"
             {
                 let auth = format!("Bearer resource_metadata=\"{}\", scope=\"{} {}\", error=\"insufficient_scope\"",
                     state.config.metadata_url(), CONTEXT_SCOPE, WRITE_SCOPE);
@@ -3199,6 +3219,8 @@ fn rewrite_tool_list(
         for name in [
             "ax_memory_manage",
             "ax_project_memory",
+            "ax_artifact",
+            "ax_intel",
             "ax_agents",
             "ax_graph",
             "ax_answer",

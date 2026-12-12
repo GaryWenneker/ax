@@ -36,6 +36,7 @@ pub mod index;
 pub mod init;
 pub mod insights;
 pub mod install;
+pub mod intel_cmd;
 pub mod lsp;
 pub mod mcp;
 pub mod memory;

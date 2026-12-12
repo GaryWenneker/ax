@@ -311,7 +311,7 @@ pub(crate) fn extra_tools() -> Vec<Value> {
         }),
         json!({
             "name": "ax_project_memory",
-            "description": "Project memory: a short index and one Markdown note per topic in .ax/memory/ (outside git, per user) of the project, shared through git. Every ax_preflight shows the index and the notes the prompt is about, within a budget, and names the notes left out. list: the index. get: one note. preflight: what a prompt would get. set: write a note (topic, body, description). append: add a dated line (decisions land here). delete: remove a note. CLI: ax notes",
+            "description": "Project memory: a short index and one Markdown note per topic in .ax/memory/ of the project (outside git, per person). Every ax_preflight shows the index and the notes the prompt is about, within a budget, and names the notes left out. list: the index. get: one note. preflight: what a prompt would get. set: write a note (topic, body, description). append: add a dated line (decisions land here). delete: remove a note. CLI: ax notes",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -320,6 +320,50 @@ pub(crate) fn extra_tools() -> Vec<Value> {
                     "body": { "type": "string", "description": "set: the whole note; append: the line to add" },
                     "description": { "type": "string", "description": "set/append: one line for the index" },
                     "prompt": { "type": "string", "description": "preflight: the prompt to show the block for" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_artifact",
+            "description": "Artifacts: versioned documents (plans, reports, overviews, reviews) kept in .ax/artifacts/<slug>/ of the project (v1.md, v2.md, meta.json; outside git, per person). Preflight's earlier_work block lists the artifacts of the prompt's topic. create (title, kind, topic, body): version 1. update (slug, body, note): a new version; the same text writes none. list (topic or query, limit, offset), search (query), get (slug, version), diff (slug, from, to: unified diff), restore (slug, version: written as a new version), delete. CLI: ax artifact",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "search", "get", "create", "update", "diff", "restore", "delete"] },
+                    "slug": { "type": "string", "description": "The artifact's name, as list shows it" },
+                    "title": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["plan", "report", "overview", "spec", "review", "notes", "document"] },
+                    "topic": { "type": "string", "description": "The project note topic it belongs to, for example release-flow" },
+                    "body": { "type": "string", "description": "create/update: the whole text (Markdown)" },
+                    "note": { "type": "string", "description": "update: what changed, in a few words" },
+                    "version": { "type": "number", "description": "get/restore: the version" },
+                    "from": { "type": "number", "description": "diff: the older version (default: the one before to)" },
+                    "to": { "type": "number", "description": "diff: the newer version (default: the newest)" },
+                    "query": { "type": "string", "description": "list/search: words of the title, topic or text" },
+                    "limit": { "type": "number" },
+                    "offset": { "type": "number" }
+                }
+            }
+        }),
+        json!({
+            "name": "ax_intel",
+            "description": "Project intelligence of this project (.ax/intel, outside git, per person): ax keeps every finished turn with a summary it writes itself (and a better one from the local answer model when one is on) and proposes memories. overview: every topic with its note, artifacts and pending proposals. topic (topic): note, memories, artifacts, recent turns. turns (query, limit, offset): kept turns, newest first. earlier_work (prompt): the preflight block for a prompt. proposals (status): proposed memories. propose (kind, title, body, trigger, topic): add one; a duplicate (same trigger, title or nearly the same words) is not added. accept (id): save it as a memory with its trigger, or merge it into the vault memory it repeats. dismiss (id), edit (id, title, body, trigger, topic). dedupe (apply): merge duplicate vault memories, keeping the newest and linking the others. CLI: ax intel",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["overview", "topic", "turns", "earlier_work", "proposals", "propose", "accept", "dismiss", "edit", "dedupe"] },
+                    "topic": { "type": "string" },
+                    "prompt": { "type": "string", "description": "earlier_work: the prompt" },
+                    "id": { "type": "string", "description": "accept/dismiss/edit: the proposal id" },
+                    "kind": { "type": "string", "enum": ["decision", "fix", "lesson", "convention", "preference"] },
+                    "title": { "type": "string" },
+                    "body": { "type": "string" },
+                    "trigger": { "type": "string", "description": "The trigger name the memory gets (ax_recall cue)" },
+                    "status": { "type": "string", "enum": ["pending", "accepted", "merged", "dismissed", "all"] },
+                    "apply": { "type": "boolean", "description": "dedupe: merge (default: only list the groups)" },
+                    "query": { "type": "string" },
+                    "limit": { "type": "number" },
+                    "offset": { "type": "number" }
                 }
             }
         }),
